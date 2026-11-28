@@ -159,6 +159,12 @@ public class SalonDayController {
         return day.undoNoShow(me(), id);
     }
 
+    /** Whether a walk-in kept for later can send its customer an SMS with the time: {"sms": true}. */
+    @GetMapping("/walk-ins/texts")
+    public java.util.Map<String, Boolean> walkInTexts() {
+        return java.util.Map.of("sms", day.walkInSmsAvailable(me()));
+    }
+
     /** Walk-in suggestions per barber for these services: free now, or his earliest start today. */
     @GetMapping("/walk-ins/options")
     public List<WalkInOption> walkInOptions(@RequestParam List<UUID> services) {
@@ -169,9 +175,10 @@ public class SalonDayController {
      * What each active service costs for a walk-in starting now: [{serviceId, pricePaise, priceIsFrom, listPricePaise,
      * offerUntil}], with the salon's offer where one applies now (listPricePaise its own price then, else null).
      */
+    /** The prices now, or ?at= a walk-in kept for later today (an offer may start or end in between). */
     @GetMapping("/walk-ins/prices")
-    public List<WalkInPrice> walkInPrices() {
-        return day.walkInPrices(me());
+    public List<WalkInPrice> walkInPrices(@RequestParam(required = false) Instant at) {
+        return day.walkInPrices(me(), at);
     }
 
     /**
