@@ -443,3 +443,35 @@ Tests: `LI` = `LeadsIntegrationTest` (real Postgres and Redis, a fake Mapbox), `
 | 12.46e | A slow Redis | the count runs outside any transaction: no database connection held | — | (by reading) | OK-untested |
 | 12.47 | A super admin's refresh | `shopId` of matched salons (agents: null) | "Open on Clozest" | LI `aSuperAdminGets…` | OK-tested |
 | 12.48 | A salon or lead moves to another pincode, a salon becomes a kirana, a salon gets a new owner or the owner a new phone | not noticed by a check of the old area (its rows don't change) | Shown as before until Search again | — | N/A-v1 |
+
+## 13. Explaining the day: summaries, walk-ins kept for later, Get found on Google Maps too, directions (V100–V101)
+
+Tests: `DH` = `SalonDayHelpIntegrationTest` (real Postgres and Redis, a fake Google Places, a capturing SMS sender),
+`GP` = `GooglePlacesTest`, `WT` = `WalkInTextsTest`, `SB` = `SalonBookingIntegrationTest`.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| 13.1 | 8 am: the salon has bookings today | one "Today: 3 bookings / First at 10:30 AM with Raju" to the owner and each helper (someone who is both owner and barber: one, the salon's); each barber with a sign-in his own ("for you"); in the app only, never an SMS | The message opens Today | DH `theMorningSummary…` | OK-tested |
+| 13.2 | Before 8:00, or after 11:00 (a server down all morning) | nothing sent; never sent late | — | DH same, `theEveningSummary…` | OK-tested |
+| 13.3 | 8 pm: bookings tomorrow; none tomorrow | "Tomorrow: 1 booking / At 9:30 AM with Raju. Plan your day." opening tomorrow's board; none: nothing | Opens `/salon/day?date=` | DH `theEveningSummary…` | OK-tested |
+| 13.4 | The job runs on two servers, or every minute | sent once a day per salon and kind (`salon_summary_sent` primary key, insert-and-return, in the transaction that queues the messages) | — | DH same (second round sends 0); the two-server path by reading | OK-tested |
+| 13.4a | Every salon had it by 8:05; the job runs every minute until 11:00 | the first round that finds nobody left marks the day done (`salon_summary_done`): no more searches of the day's bookings; a booking made after that gets no summary that day | — | DH `theEveningSummary…` | OK-tested |
+| 13.5 | Many salons due at once | batches of `app.jobs.summary-batch` (200), one query each for salons, barbers' days and people; under a job lease | — | DH (batch 1, one salon); several salons by reading | OK-untested |
+| 13.6 | Someone switched a summary off; someone not in a salon changes it | not sent to them, others still get theirs; 404 `NO_SHOP` | You → Booking messages: Morning / Evening switches | DH `someoneWhoSwitched…` | OK-tested |
+| 13.7 | A suspended or closed salon; a cancelled booking | nothing sent; not counted | — | DH `aSalonOffTheApp…` | OK-tested |
+| 13.8 | An account deleted | its summary settings removed | — | (by reading `SalonAccountDeletion`) | OK-untested |
+| 13.9 | A walk-in when the barber is busy: keep his next free time today | `startAt` given: CONFIRMED at that time, the time taken from online booking; event `WALK_IN_KEPT` | "Keep 3:30 PM with Raju" | DH `aWalkInIsKeptForLater…` | OK-tested |
+| 13.10 | With the customer's mobile | after the save, one SMS "{salon}: your time is {time}" (template `SMS_TEMPLATE_SALON_WALK_IN_TIME`); the number stored nowhere (its Redis counter is under a keyed hash); at most 3 a day per number, 50 a day per salon, none once the day's booking-SMS limit is reached (and each counts toward it); counted after the commit, a refusal gives back what was taken | The number field only when SMS is set up (`GET /walk-ins/texts`) | DH same; WT | OK-tested |
+| 13.11 | A later time that just passed; tomorrow or after his hours; just taken; a number without a later time; not a mobile | 409 `WALK_IN_TIME_PASSED`; 400 (startAt); 409 `BARBER_BUSY` "Raju isn't free at 4:00 PM any more. Pick another time."; 400 | The message, the options read again | DH `aLaterWalkInTime…` | OK-tested |
+| 13.12 | A kept walk-in: the customer comes back | started without a code like any walk-in; not started before (`startedAt` empty until then) | Start | DH `aWalkInIsKept…` | OK-tested |
+| 13.12a | An offer starts or ends before the kept time | `GET /walk-ins/prices?at=` prices it at that time, as the walk-in is priced | The screen shows that price | DH (prices at) | OK-tested |
+| 13.12b | A barber with walk-in access kept it on the wrong column | he can cancel or move the walk-in he added, as one in the chair | — | (by reading `addedInChairBy`) | OK-untested |
+| 13.12c | INCONVENIENCE: a kept walk-in cancelled, or added for a barber with his own phone | nobody is messaged (the customer's number isn't kept; the helper is at the salon) | On the board | — | N/A-v1 |
+| 13.13 | Retrying the same walk-in (double tap, a lost answer) | the walk-in it added, whatever it became since (started, cancelled), even if the screen's now/later changed | — | SB; DH `aWalkInIsKept…` (retry after Start) | OK-tested |
+| 13.14 | An approved salon Google clearly doesn't have near its pin | owner told once "Get found on Google Maps too", rechecked after 7 days, one reminder, then nothing | Today: the card with Google's free page | DH Google tests | OK-tested |
+| 13.15 | Google has it, or it's unclear (200–600 m, a common name, a name in Hindi or Telugu), or Google fails | nothing said; a failure retried after a day 5 times, then weekly (a key fixed later still reaches every salon) | — | GP; DH `googleRefusing…` | OK-tested |
+| 13.15a | The owner answers while the job asks Google | his answer and its next check stand; no reminder | — | DH `theOwnersAnswer…` | OK-tested |
+| 13.15b | A told salon is suspended | no card; its recheck stops | No card | DH same | OK-tested |
+| 13.16 | The owner says "I've added it" / "Not now"; a helper tries | answered, card gone (a check 4 days later after "added"); 403 `OWNER_ONLY` | Card gone | DH | OK-tested |
+| 13.17 | Many approved salons when this is deployed | at most 20 a round every 30 minutes, salons never asked first (a new salon isn't held up by rechecks) | — | (by reading `SalonGoogleListingJob`) | OK-untested |
+| 13.18 | Directions in messages and on screens | `mapLink` = Google Maps directions to the salon's pin (no name to search: a very local salon may not be on Google) | Get directions | customer e2e (mock); backend by reading `SalonNotices.mapLink` | OK-untested |
