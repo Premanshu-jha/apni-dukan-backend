@@ -141,12 +141,15 @@ public class SalonDayService {
     private final SalonVersionStore versions;
     private final VisitFollowUpStore followUps;
     private final Clock clock;
+    private final WalkInTexts walkInTexts;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
                            SalonAccessStore salonAccess, StartCodes codes, SalonNotices notices, ShopDirectory shops,
                            ShopMemberships memberships, UserDirectory users, SalonEtags etags, SalonSetups setups,
-                           SalonVersionStore versions, VisitFollowUpStore followUps, Clock clock) {
+                           SalonVersionStore versions, VisitFollowUpStore followUps, WalkInTexts walkInTexts,
+                           Clock clock) {
+        this.walkInTexts = walkInTexts;
         this.followUps = followUps;
         this.etags = etags;
         this.setups = setups;
@@ -476,14 +479,25 @@ public class SalonDayService {
         return options;
     }
 
+    /** Whether a walk-in kept for later can send its customer an SMS (owner and people with walk-in access). */
+    @Transactional(readOnly = true)
+    public boolean walkInSmsAvailable(UUID userId) {
+        access.walkIns(userId);
+        return walkInTexts.available();
+    }
+
     /**
-     * Every active service's price for a walk-in starting now (owner and people with walk-in access): with the salon's
-     * offer where one applies now, as {@link #addWalkIn} prices it. The walk-in screen reads it again every minute.
+     * Every active service's price for a walk-in starting now, or at {@code at} later today (owner and people with
+     * walk-in access): with the salon's offer where one applies then, as {@link #addWalkIn} prices it. The walk-in
+     * screen reads it again every minute.
      */
     @Transactional(readOnly = true)
-    public List<WalkInPrice> walkInPrices(UUID userId) {
+    public List<WalkInPrice> walkInPrices(UUID userId, Instant at) {
         Caller c = access.walkIns(userId);
-        Instant start = now().truncatedTo(ChronoUnit.MINUTES);
+        Instant now = now().truncatedTo(ChronoUnit.MINUTES);
+        // A walk-in kept for later today is priced at its time (as addWalkIn prices it); anything else: now
+        Instant start = at != null && at.isAfter(now) && today(at).equals(today(now))
+                ? at.truncatedTo(ChronoUnit.MINUTES) : now;
         SalonSetups.Setup setup = setups.of(c.shopId());
         List<SalonOffer> offers = setup.offersFrom(today(start));
         Map<UUID, SalonOffer> byId = offers.stream().collect(Collectors.toMap(SalonOffer::id, o -> o));
@@ -504,10 +518,14 @@ public class SalonDayService {
 
     /**
      * Adds a walk-in with the chosen barber, starting now (IN_SERVICE at once; the customer is in the chair, so no
-     * code). Walk-ins are never booked for later. Priced like a booking starting now: the salon's offer applies when
-     * it covers this moment and the service (its price kept on the walk-in whatever happens to the offer later). When
-     * the request says the total it showed and the price now differs: 409 PRICE_CHANGED, nothing added. If he isn't
-     * free now (taken in between): 409 BARBER_BUSY with his next free start. The same Idempotency-Key again returns
+     * code), or, with startAt, kept for a customer who comes back later today (CONFIRMED at that time: on the day
+     * board like a booking, its time taken for online bookings; Start needs no code; not started by its time plus the
+     * usual allowance, it is a no-show like any). A later time must be today, after now, and inside the barber's
+     * hours with nothing of his in it (the walk-in options' "free at"); with a mobile number, the customer gets an SMS
+     * with the time ({@link WalkInTexts}). Priced like a booking starting then: the salon's offer applies when it
+     * covers that moment and the service (its price kept on the walk-in whatever happens to the offer later). When
+     * the request says the total it showed and the price differs: 409 PRICE_CHANGED, nothing added. If he isn't
+     * free then (taken in between): 409 BARBER_BUSY with his next free start. The same Idempotency-Key again returns
      * the walk-in already added.
      */
     @Transactional
@@ -524,6 +542,8 @@ public class SalonDayService {
                     || !hadServices.equals(new ArrayList<>(new java.util.LinkedHashSet<>(in.serviceIds())))) {
                 throw keyReused();   // the same key for a different walk-in: nothing was added
             }
+            // The same request again (an answer lost on the way): the walk-in it added, now or kept for later,
+            // whatever it became since (started, cancelled), even if the screen's options changed in between
             return salonView(c, e);
         }
         Instant now = now();
@@ -536,7 +556,25 @@ public class SalonDayService {
         // From the setup in memory (SalonSetups), with the same checks; once his row is locked below, that he is still
         // active, and (if the setup changed meanwhile) that he still does these services, against the database
         SalonSetups.Setup setup = setups.of(c.shopId());
-        Instant start = now.truncatedTo(ChronoUnit.MINUTES);
+        boolean later = in.startAt() != null;
+        Instant start = later ? in.startAt().truncatedTo(ChronoUnit.MINUTES) : now.truncatedTo(ChronoUnit.MINUTES);
+        Optional<String> phone = WalkInTexts.mobile(in.phone());
+        if (in.phone() != null && !in.phone().isBlank()) {
+            if (!later) {
+                throw SalonCalendar.invalid("phone", "is only for a walk-in kept for later (startAt)");
+            }
+            if (phone.isEmpty()) {
+                throw SalonCalendar.invalid("phone", "must be a 10-digit mobile number");
+            }
+        }
+        if (later && !today(start).equals(today(now))) {
+            throw SalonCalendar.invalid("startAt", "must be later today");
+        }
+        if (later && !start.isAfter(now)) {
+            // The time the screen offered came while the person was still typing
+            throw new ApiException(HttpStatus.CONFLICT, "WALK_IN_TIME_PASSED",
+                    "That time has just passed. Pick another time.");
+        }
         List<BookedService> chosen = SalonOffer.price(
                 calendar.chosenServices(setup, in.serviceIds()), setup.offersFrom(today(start)), start);
         long total = chosen.stream().mapToLong(BookedService::pricePaise).sum();
@@ -553,13 +591,20 @@ public class SalonDayService {
         }
         String guest = in.name() == null || in.name().isBlank() ? null : clean(GUEST_NAME, in.name());
         Appointment a = new Appointment(UUID.randomUUID(), c.shopId(), barber.id(), AppointmentKind.WALK_IN, null,
-                null, null, null, guest, null, start, start.plus(length), AppointmentStatus.IN_SERVICE, now,
+                null, null, null, guest, null, start, start.plus(length),
+                later ? AppointmentStatus.CONFIRMED : AppointmentStatus.IN_SERVICE, later ? null : now,
                 null, null, c.userId(), requestId, now, now);
         if (!appointments.lockActiveBarber(barber.id())) {
             throw staffNotFound();
         }
         if (!calendar.stillFits(c.shopId(), setup.version(), barber.id(), ids(chosen), null)) {
             throw setupChanged();
+        }
+        // A later time must be inside his hours (now is any time: staff may still serve someone after closing)
+        Interval slot = new Interval(start, start.plus(length));
+        if (later && calendar.setupDays(List.of(barber), today(now), null).get(0).working().stream()
+                .noneMatch(w -> w.contains(slot))) {
+            throw SalonCalendar.invalid("startAt", "is outside " + barber.name() + "'s hours today");
         }
         if (!appointments.insertIfFree(a)) {
             BarberDay day = calendar.setupDays(List.of(barber), today(now), null).get(0);
@@ -568,11 +613,15 @@ public class SalonDayService {
             Map<String, Object> details = new LinkedHashMap<>();
             details.put("freeNow", false);
             details.put("freeAt", next.map(s -> (Object) s.start().toString()).orElse("not today"));
-            throw new ApiException(HttpStatus.CONFLICT, "BARBER_BUSY",
-                    barber.name() + " isn't free right now. Pick a barber who is free now.", details);
+            throw new ApiException(HttpStatus.CONFLICT, "BARBER_BUSY", later
+                    ? barber.name() + " isn't free at " + TWELVE_HOUR.format(start) + " any more. Pick another time."
+                    : barber.name() + " isn't free right now. Pick a barber who is free now.", details);
         }
         appointments.insertServices(a.id(), chosen);
-        appointments.event(a.id(), now, c.userId(), "WALK_IN_STARTED", null);
+        appointments.event(a.id(), now, c.userId(), later ? "WALK_IN_KEPT" : "WALK_IN_STARTED", null);
+        if (later && phone.isPresent()) {
+            walkInTexts.sendAfterCommit(c.shopId(), phone.get(), salonCard(c.shopId()).name(), start);
+        }
         return salonView(c, a);
     }
 
@@ -1180,8 +1229,8 @@ public class SalonDayService {
 
     /**
      * For reassign and cancel: the owner and helpers, any appointment; anyone else (a barber with walk-in access), only
-     * a walk-in he added himself and that is still in the chair, so a walk-in put on the wrong barber can be fixed by
-     * whoever added it. Otherwise 403 (his own column) or 404 (another barber's).
+     * a walk-in he added himself, still in the chair or kept for later, so a walk-in put on the wrong barber can be
+     * fixed by whoever added it. Otherwise 403 (his own column) or 404 (another barber's).
      */
     private Appointment lockedForFixing(Caller c, UUID id) {
         if (c.ownerOrHelper()) {
@@ -1194,7 +1243,7 @@ public class SalonDayService {
         return a;
     }
 
-    /** A barber's own appointment, or a walk-in he added that is still in the chair (on any column). */
+    /** A barber's own appointment, or a walk-in he added, in the chair or kept for later (on any column). */
     private Appointment lockedForOwnOrAdded(Caller c, UUID id) {
         Optional<Appointment> seen = appointments.find(id)
                 .filter(a -> a.shopId().equals(c.shopId()) && a.kind() != AppointmentKind.BLOCK);
@@ -1207,9 +1256,10 @@ public class SalonDayService {
         return lockedFor(c, id);   // his own; 404 / REASSIGNED for another barber's
     }
 
-    /** A walk-in he added, still in the chair, while he still has walk-in access. */
+    /** A walk-in he added, in the chair or kept for later, while he still has walk-in access. */
     private static boolean addedInChairBy(Appointment a, Caller c) {
-        return c.walkIns() && a.kind() == AppointmentKind.WALK_IN && a.status() == AppointmentStatus.IN_SERVICE
+        return c.walkIns() && a.kind() == AppointmentKind.WALK_IN
+                && (a.status() == AppointmentStatus.IN_SERVICE || a.status() == AppointmentStatus.CONFIRMED)
                 && c.userId().equals(a.createdBy());
     }
 
@@ -1367,6 +1417,10 @@ public class SalonDayService {
     static List<UUID> ids(List<BookedService> services) {
         return services.stream().map(BookedService::serviceId).toList();
     }
+
+    /** "4:00 PM", as the walk-in screen shows the time it offered. */
+    private static final java.time.format.DateTimeFormatter TWELVE_HOUR = java.time.format.DateTimeFormatter
+            .ofPattern("h:mm a", Locale.ENGLISH).withZone(SalonTime.ZONE);
 
     static String clockTime(Instant t) {
         return SalonTime.format(t.atZone(SalonTime.ZONE).toLocalTime().toSecondOfDay() / 60);

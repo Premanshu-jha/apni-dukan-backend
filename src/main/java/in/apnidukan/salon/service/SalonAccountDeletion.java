@@ -11,6 +11,7 @@ import in.apnidukan.salon.repo.SalonStaffRepository;
 import in.apnidukan.salon.repo.SalonVersionStore;
 import in.apnidukan.salon.repo.StrikeStore;
 import in.apnidukan.salon.repo.SalonOfferStore;
+import in.apnidukan.salon.repo.SalonSummaryStore;
 import in.apnidukan.salon.repo.VisitFollowUpStore;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.domain.SalonTime;
@@ -35,7 +36,8 @@ import java.util.UUID;
  *   <li>as a barber with a sign-in: the sign-in is unlinked (his name, hours and history stay for the salon);</li>
  *   <li>any walk-in access goes;</li>
  *   <li>the comments of their ratings go (the stars and tags stay in the salons' totals), and no rating request or
- *       come-back reminder is sent any more.</li>
+ *       come-back reminder is sent any more;</li>
+ *   <li>their day-summary settings go.</li>
  * </ul>
  * Past bookings and strikes stay as they are.
  *
@@ -59,6 +61,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final RatingStore ratings;
     private final VisitFollowUpStore followUps;
     private final SalonOfferStore offers;
+    private final SalonSummaryStore summaries;
 
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
             .withZone(SalonTime.ZONE);
@@ -66,8 +69,9 @@ class SalonAccountDeletion implements AccountDeletionListener {
     SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff, SalonAccessStore access,
                          ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
-                         SalonOfferStore offers) {
+                         SalonOfferStore offers, SalonSummaryStore summaries) {
         this.offers = offers;
+        this.summaries = summaries;
         this.ratings = ratings;
         this.followUps = followUps;
         this.strikes = strikes;
@@ -103,6 +107,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void accountDeleted(UUID userId, Instant now) {
+        summaries.forget(userId);
         // Waits for a booking or move of theirs in progress; one waiting behind this sees the account deleted
         // (BookingService checks that after taking the same lock) and is refused
         appointments.lockCustomer(userId);

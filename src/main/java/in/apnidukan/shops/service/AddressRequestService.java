@@ -68,7 +68,7 @@ public class AddressRequestService {
         if (shop.getStatus() == ShopStatus.SUSPENDED || shop.getStatus() == ShopStatus.CLOSED) {
             throw new ApiException(HttpStatus.CONFLICT, "WRONG_STATUS", (shop.getStatus() == ShopStatus.SUSPENDED
                     ? "Your shop is suspended" : "Your shop is closed") + ", so it can't ask for a new address. Write "
-                    + "to us from More → Need help.", Map.of("status", shop.getStatus().name()));
+                    + "to us from “You” → Need help.", Map.of("status", shop.getStatus().name()));
         }
         shopService.requireUnlocked(shop, userId);
         ShopDetails old = shop.details();

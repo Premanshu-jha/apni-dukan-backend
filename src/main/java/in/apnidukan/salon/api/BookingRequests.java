@@ -64,15 +64,28 @@ public final class BookingRequests {
     }
 
     /**
-     * Add a walk-in: it starts now with a barber who is free now. Send an Idempotency-Key header.
+     * Add a walk-in: it starts now with a barber who is free now, or (startAt) is kept for a customer who will come
+     * back later today at a time he is free. Send an Idempotency-Key header.
      * @param name    optional, the customer's name
      * @param expectedPricePaise optional, the total the screen showed: when the price now differs (an offer started or
      *                           ended since), nothing is added and the answer is 409 PRICE_CHANGED with the new total
+     * @param startAt optional: keep this later time today (the barber's next free start from the walk-in options);
+     *                null starts it now
+     * @param phone   optional, only with startAt: the customer's mobile number, sent an SMS with the time (never
+     *                kept)
      */
     public record WalkIn(@NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                          @NotNull UUID staffId,
                          @Size(max = 60) String name,
-                         @PositiveOrZero Long expectedPricePaise) {
+                         @PositiveOrZero Long expectedPricePaise,
+                         Instant startAt,
+                         @Size(max = 20) @Pattern(regexp = "[+0-9 ]*", message = "must be a mobile number")
+                         String phone) {
+
+        /** A walk-in starting now, as before (tests and older callers). */
+        public WalkIn(List<UUID> serviceIds, UUID staffId, String name, Long expectedPricePaise) {
+            this(serviceIds, staffId, name, expectedPricePaise, null, null);
+        }
     }
 
     /**
