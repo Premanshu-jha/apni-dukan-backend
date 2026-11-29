@@ -867,9 +867,10 @@ class SalonBookingIntegrationTest {
         assertThat(field(list.get(1), "freeNow")).isEqualTo(false);
         assertThat(field(list.get(1), "time")).isEqualTo("10:45");
 
-        // A walk-in always starts now: a time for later is refused, and so is a barber who isn't free now
+        // Without a time a walk-in starts now (keeping a later time is SalonDayHelpIntegrationTest's): a field it
+        // doesn't know is refused, and so is a barber who isn't free now
         Map<String, Object> later = new HashMap<>(Map.of("serviceIds", List.of(haircut), "staffId", sunil.toString(),
-                "startAt", at("12:00").toString()));
+                "startsAt", at("12:00").toString()));
         assertThat(field(call(HttpMethod.POST, "/salon/walk-ins", later, owner, UUID.randomUUID()).body(), "code"))
                 .isEqualTo("UNKNOWN_FIELD");
         Reply busy = walkIn(owner, List.of(beard), raju, UUID.randomUUID());

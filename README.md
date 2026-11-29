@@ -1438,6 +1438,32 @@ empty `kirana_gs1_lookups` and `kirana_gs1_ai_calls`; V80 validates. Safe while 
 `kirana_list_lines.auto_before`, each under a 3 s lock timeout and in its own migration (one table locked at a time).
 Safe while the old version runs. Next migration: V83.
 
+## Explaining the day (V100–V101)
+
+Helps salons and customers know what to expect, with no new screens to learn:
+
+- **Day summaries** (`SalonDaySummaryJob`, every minute under a lease): at 8 am today's bookings ("Today: 3 bookings,
+  first at 10:30 AM with Raju") and at 8 pm tomorrow's, to the owner and helpers (the salon's) and each barber with a
+  sign-in (his own). In the app only. Sent once a day per salon (`salon_summary_sent`; once nobody is left, the day
+  is marked done in `salon_summary_done` and the rounds stop searching), in batches
+  (`app.jobs.summary-batch`, 200), never late (morning 8–11, evening 8–10). Each person can switch either off:
+  `GET/PUT /api/v1/salon/summaries` (`salon_summary_settings`).
+- **A walk-in kept for later today**: `POST /salon/walk-ins` takes `startAt` (the barber's next free time, from the
+  options) and an optional `phone`; the walk-in is CONFIRMED at that time and, when
+  `SMS_TEMPLATE_SALON_WALK_IN_TIME` is set (a DLT template with `SALON` and `TIME`), the customer gets one SMS with the
+  time, after the save, in the background (`WalkInTexts`; 3 a day per number, 50 a day per salon, and counted toward
+  SMS_BOOKING_DAILY_LIMIT with the booking SMS; the number is never stored). `GET /salon/walk-ins/texts` says whether
+  the SMS can be sent; `GET /salon/walk-ins/prices?at=` prices a kept walk-in at its time. A kept time that has just
+  passed: 409 `WALK_IN_TIME_PASSED`.
+- **Get found on Google Maps too** (`SalonGoogleListingJob`, every 30 minutes, 20 salons a round): asks Google Places
+  (Text Search, New) once per approved salon with `GOOGLE_GEOCODING_KEY` (Places API (New) must be enabled on it). Only
+  when Google clearly has no such salon near its pin is the owner told, once, and once more a week later; unsure (a
+  name in another script included) or found: nothing. Google failing: retried daily 5 times, then weekly.
+  `GET /api/v1/shops/me/google-listing`, `POST …/answer` (`ADDED` or `NOT_NOW`, owner only).
+- **Directions**: every map link (salon page, booking, confirmation and 1-hour reminder messages) is Google Maps
+  directions to the salon's pin.
+- Messages that named the partner app's More tab now say “You”.
+
 ## Leads: salons found on the map (V96–V99, R__India_places)
 
 The admin website's **Leads** page (field agents and super admins; 404 for support and anyone else) finds every salon

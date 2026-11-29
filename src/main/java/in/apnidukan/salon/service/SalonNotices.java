@@ -568,8 +568,12 @@ public class SalonNotices {
                 .in("BOOKING_REMINDER", values);
     }
 
+    /**
+     * Google Maps directions to the salon's pin (the owner's GPS at the shop), from wherever the customer is: one tap
+     * starts the route, with no name to search (a very local salon may not be on Google by name).
+     */
     static String mapLink(ShopCard salon) {
-        return "https://www.google.com/maps/search/?api=1&query=" + salon.latitude().toPlainString() + ","
+        return "https://www.google.com/maps/dir/?api=1&destination=" + salon.latitude().toPlainString() + ","
                 + salon.longitude().toPlainString();
     }
 
