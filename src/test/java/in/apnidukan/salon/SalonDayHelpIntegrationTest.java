@@ -2,7 +2,6 @@ package in.apnidukan.salon;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import in.apnidukan.common.notify.TextMessages;
 import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
@@ -46,7 +45,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -54,8 +52,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * What tells the salon about its day without opening the app, end to end against real Postgres and Redis: the
- * morning and evening day summaries (SalonDaySummaryJob) and their settings; a walk-in kept for later today (and its
- * SMS); and "Get found on Google Maps too" (SalonGoogleListingJob, against a fake Google Places).
+ * morning and evening day summaries (SalonDaySummaryJob) and their settings; a walk-in kept for later today; and "Get
+ * found on Google Maps too" (SalonGoogleListingJob, against a fake Google Places).
  *
  * "Now" starts at Tuesday 10 Nov 2026, 8:30 in India. The live salon "Raju's Salon": Raju (with his own sign-in) and
  * Suresh (none) do Haircut (30 min) and are in 9:00-21:00 every day. An online booking goes to the barber with the
@@ -69,8 +67,6 @@ class SalonDayHelpIntegrationTest {
     static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     static final Instant TUESDAY_8_30 = at("08:30");
     static final TestClock CLOCK = new TestClock(TUESDAY_8_30);
-    /** What the walk-in SMS sender was given: phone, template, variables. */
-    static final List<List<Object>> TEXTS = new CopyOnWriteArrayList<>();
 
     // ---- A fake Google Places --------------------------------------------------------------------------------
 
@@ -108,21 +104,11 @@ class SalonDayHelpIntegrationTest {
         TestClock testClock() {
             return CLOCK;
         }
-
-        @Bean
-        @Primary
-        TextMessages capturingTexts() {
-            return (phone, templateId, variables) -> {
-                TEXTS.add(List.of(phone, templateId, Map.copyOf(variables)));
-                return true;
-            };
-        }
     }
 
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
         TestContainers.register(registry, false);
-        registry.add("app.sms.template.salon-walk-in-time", () -> "walk-in-time-template");
         registry.add("app.geocoding.google-key", () -> "test-google-key");
         registry.add("app.places.google-url",
                 () -> "http://127.0.0.1:" + GOOGLE.getAddress().getPort() + "/v1/places:searchText");
@@ -160,7 +146,6 @@ class SalonDayHelpIntegrationTest {
             return null;
         });
         CLOCK.set(TUESDAY_8_30);
-        TEXTS.clear();
         PLACES.set("{}");
         PLACES_STATUS.set(200);
         phones = 0;
@@ -275,7 +260,7 @@ class SalonDayHelpIntegrationTest {
     // ---------- a walk-in kept for later ----------
 
     @Test
-    void aWalkInIsKeptForLaterTodayItsTimeIsTakenAndTheCustomerGetsAnSmsWithIt() {
+    void aWalkInIsKeptForLaterTodayAndItsTimeIsTaken() {
         CLOCK.set(at("14:00"));
         book(at("15:00"), raju);   // busy from 3:00 to 3:30
         CLOCK.set(at("15:00"));
@@ -284,25 +269,18 @@ class SalonDayHelpIntegrationTest {
         assertThat(rajuOption.get("freeNow")).isEqualTo(false);
         String rajuFree = (String) rajuOption.get("startAt");
         assertThat(Instant.parse(rajuFree)).isEqualTo(at("15:30"));
-        assertThat(get("/salon/walk-ins/texts", owner).body()).isEqualTo(Map.of("sms", true));
         // The prices at that time (an offer may start or end in between), as the walk-in will be priced
         Reply prices = get("/salon/walk-ins/prices?at=" + rajuFree, owner);
         assertThat(prices.status()).as(prices.text()).isEqualTo(200);
         assertThat(field(((List<?>) prices.body()).get(0), "pricePaise")).isEqualTo(15000);
 
         UUID key = UUID.randomUUID();
-        Reply kept = walkIn(raju, rajuFree, "Amit", "+91 98480 12345", key);
+        Reply kept = walkIn(raju, rajuFree, "Amit", key);
         assertThat(kept.status()).as(kept.text()).isEqualTo(201);
         assertThat(field(kept.body(), "status")).isEqualTo("CONFIRMED");
         assertThat(field(kept.body(), "startedAt")).isNull();   // not started: the customer comes back later
         assertThat(Instant.parse((String) field(kept.body(), "startsAt"))).isEqualTo(at("15:30"));
-        // The SMS goes out after the walk-in is saved; the number is kept nowhere
-        waitFor(() -> !TEXTS.isEmpty());
-        assertThat(TEXTS.get(0)).containsExactly("9848012345", "walk-in-time-template",
-                Map.of("SALON", "Raju's Salon", "TIME", "3:30 PM"));
         assertThat(count("appointments WHERE guest_name = 'Amit'")).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE row(appointments.*)::text "
-                + "LIKE '%9848012345%'", Integer.class)).isZero();
 
         // Its time is gone for online bookings (one at 3:30 goes to Suresh), and it is started with no code when the
         // customer comes back
@@ -317,45 +295,34 @@ class SalonDayHelpIntegrationTest {
         assertThat(field(started.body(), "status")).isEqualTo("IN_SERVICE");
         // Its first answer was lost and the screen tries again with the same key: the same walk-in, now started (even
         // though "now" and "later" changed in between), never a second one
-        Reply again = walkIn(raju, null, "Amit", null, key);
+        Reply again = walkIn(raju, null, "Amit", key);
         assertThat(field(again.body(), "id")).isEqualTo(field(kept.body(), "id"));
         assertThat(count("appointments WHERE guest_name = 'Amit'")).isEqualTo(1);
     }
 
     @Test
-    void aLaterWalkInTimeMustBeLaterTodayInHisHoursAndFreeAndTheNumberMustBeAMobile() {
+    void aLaterWalkInTimeMustBeLaterTodayInHisHoursAndFree() {
         CLOCK.set(at("15:00"));
         // A time that has just passed (the screen offered it a minute ago): 409, pick another; tomorrow, after his
         // hours: 400
-        assertThat(field(walkIn(raju, at("14:59").toString(), null, null).body(), "code"))
+        assertThat(field(walkIn(raju, at("14:59").toString(), null).body(), "code"))
                 .isEqualTo("WALK_IN_TIME_PASSED");
-        assertThat(walkIn(raju, at("16:00").plus(Duration.ofDays(1)).toString(), null, null).status())
+        assertThat(walkIn(raju, at("16:00").plus(Duration.ofDays(1)).toString(), null).status())
                 .isEqualTo(400);
-        Reply late = walkIn(raju, at("20:45").toString(), null, null);
+        Reply late = walkIn(raju, at("20:45").toString(), null);
         assertThat(late.status()).isEqualTo(400);
         assertThat(late.text()).contains("outside Raju's hours");
-        // A number without a later time, and one that isn't a mobile
-        assertThat(walkIn(raju, null, null, "9848012345").status()).isEqualTo(400);
-        assertThat(walkIn(raju, at("16:00").toString(), null, "12345").status()).isEqualTo(400);
+        // Nothing is sent to the customer: a phone number isn't something a walk-in takes
+        Reply withPhone = call(HttpMethod.POST, "/salon/walk-ins", Map.of("staffId", raju.toString(),
+                "serviceIds", List.of(haircut.toString()), "startAt", at("16:00").toString(), "phone", "9848012345"),
+                owner, UUID.randomUUID());
+        assertThat(field(withPhone.body(), "code")).isEqualTo("UNKNOWN_FIELD");
+        assertThat(get("/salon/walk-ins/texts", owner).status()).isEqualTo(404);   // no SMS to ask about any more
         // A time someone just took
         book(at("16:00"), raju);
-        Reply taken = walkIn(raju, at("16:00").toString(), null, null);
+        Reply taken = walkIn(raju, at("16:00").toString(), null);
         assertThat(field(taken.body(), "code")).isEqualTo("BARBER_BUSY");
         assertThat(field(taken.body(), "message").toString()).contains("isn't free at 4:00 PM any more");
-        assertThat(TEXTS).isEmpty();
-    }
-
-    @Test
-    void theWalkInSmsHasADailyLimitPerNumberButTheWalkInIsStillKept() {
-        CLOCK.set(at("10:00"));
-        for (int i = 0; i < 4; i++) {
-            Reply r = walkIn(i % 2 == 0 ? raju : suresh, at("1" + (3 + i) + ":00").toString(), null, "9848012345");
-            assertThat(r.status()).as(r.text()).isEqualTo(201);
-        }
-        waitFor(() -> TEXTS.size() >= 3);
-        sleep(300);   // a fourth would have gone out by now
-        assertThat(TEXTS).hasSize(3);
-        assertThat(count("appointments WHERE kind = 'WALK_IN' AND status = 'CONFIRMED'")).isEqualTo(4);
     }
 
     // ---------- Get found on Google Maps too ----------
@@ -477,22 +444,6 @@ class SalonDayHelpIntegrationTest {
                 + ",\"longitude\":" + lng + "}}";
     }
 
-    private static void waitFor(java.util.function.BooleanSupplier done) {
-        long until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (!done.getAsBoolean()) {
-            assertThat(System.nanoTime()).as("waited 5 s").isLessThan(until);
-            sleep(20);
-        }
-    }
-
-    private static void sleep(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
     private Map<String, Object> message(String type, UUID to) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT title, body, url FROM notification_jobs "
                 + "WHERE type = ? AND user_id = ?", type, to);
@@ -500,11 +451,11 @@ class SalonDayHelpIntegrationTest {
         return rows.get(0);
     }
 
-    private Reply walkIn(UUID staff, String startAt, String name, String phone) {
-        return walkIn(staff, startAt, name, phone, UUID.randomUUID());
+    private Reply walkIn(UUID staff, String startAt, String name) {
+        return walkIn(staff, startAt, name, UUID.randomUUID());
     }
 
-    private Reply walkIn(UUID staff, String startAt, String name, String phone, UUID key) {
+    private Reply walkIn(UUID staff, String startAt, String name, UUID key) {
         Map<String, Object> body = new HashMap<>();
         body.put("staffId", staff.toString());
         body.put("serviceIds", List.of(haircut.toString()));
@@ -513,9 +464,6 @@ class SalonDayHelpIntegrationTest {
         }
         if (name != null) {
             body.put("name", name);
-        }
-        if (phone != null) {
-            body.put("phone", phone);
         }
         return call(HttpMethod.POST, "/salon/walk-ins", body, owner, key);
     }

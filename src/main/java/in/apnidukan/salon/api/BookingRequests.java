@@ -70,21 +70,17 @@ public final class BookingRequests {
      * @param expectedPricePaise optional, the total the screen showed: when the price now differs (an offer started or
      *                           ended since), nothing is added and the answer is 409 PRICE_CHANGED with the new total
      * @param startAt optional: keep this later time today (the barber's next free start from the walk-in options);
-     *                null starts it now
-     * @param phone   optional, only with startAt: the customer's mobile number, sent an SMS with the time (never
-     *                kept)
+     *                null starts it now (the salon tells the customer the time; nothing is sent)
      */
     public record WalkIn(@NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                          @NotNull UUID staffId,
                          @Size(max = 60) String name,
                          @PositiveOrZero Long expectedPricePaise,
-                         Instant startAt,
-                         @Size(max = 20) @Pattern(regexp = "[+0-9 ]*", message = "must be a mobile number")
-                         String phone) {
+                         Instant startAt) {
 
         /** A walk-in starting now, as before (tests and older callers). */
         public WalkIn(List<UUID> serviceIds, UUID staffId, String name, Long expectedPricePaise) {
-            this(serviceIds, staffId, name, expectedPricePaise, null, null);
+            this(serviceIds, staffId, name, expectedPricePaise, null);
         }
     }
 

@@ -1449,12 +1449,9 @@ Helps salons and customers know what to expect, with no new screens to learn:
   (`app.jobs.summary-batch`, 200), never late (morning 8–11, evening 8–10). Each person can switch either off:
   `GET/PUT /api/v1/salon/summaries` (`salon_summary_settings`).
 - **A walk-in kept for later today**: `POST /salon/walk-ins` takes `startAt` (the barber's next free time, from the
-  options) and an optional `phone`; the walk-in is CONFIRMED at that time and, when
-  `SMS_TEMPLATE_SALON_WALK_IN_TIME` is set (a DLT template with `SALON` and `TIME`), the customer gets one SMS with the
-  time, after the save, in the background (`WalkInTexts`; 3 a day per number, 50 a day per salon, and counted toward
-  SMS_BOOKING_DAILY_LIMIT with the booking SMS; the number is never stored). `GET /salon/walk-ins/texts` says whether
-  the SMS can be sent; `GET /salon/walk-ins/prices?at=` prices a kept walk-in at its time. A kept time that has just
-  passed: 409 `WALK_IN_TIME_PASSED`.
+  options); the walk-in is CONFIRMED at that time and the salon tells the customer the time (nothing is sent to them).
+  `GET /salon/walk-ins/prices?at=` prices a kept walk-in at its time. A kept time that has just passed: 409
+  `WALK_IN_TIME_PASSED`.
 - **Get found on Google Maps too** (`SalonGoogleListingJob`, every 30 minutes, 20 salons a round): asks Google Places
   (Text Search, New) once per approved salon with `GOOGLE_GEOCODING_KEY` (Places API (New) must be enabled on it). Only
   when Google clearly has no such salon near its pin is the owner told, once, and once more a week later; unsure (a
