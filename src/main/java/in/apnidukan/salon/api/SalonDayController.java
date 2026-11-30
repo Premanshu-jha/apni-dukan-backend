@@ -159,12 +159,6 @@ public class SalonDayController {
         return day.undoNoShow(me(), id);
     }
 
-    /** Whether a walk-in kept for later can send its customer an SMS with the time: {"sms": true}. */
-    @GetMapping("/walk-ins/texts")
-    public java.util.Map<String, Boolean> walkInTexts() {
-        return java.util.Map.of("sms", day.walkInSmsAvailable(me()));
-    }
-
     /** Walk-in suggestions per barber for these services: free now, or his earliest start today. */
     @GetMapping("/walk-ins/options")
     public List<WalkInOption> walkInOptions(@RequestParam List<UUID> services) {
