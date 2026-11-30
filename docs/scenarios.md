@@ -446,8 +446,8 @@ Tests: `LI` = `LeadsIntegrationTest` (real Postgres and Redis, a fake Mapbox), `
 
 ## 13. Explaining the day: summaries, walk-ins kept for later, Get found on Google Maps too, directions (V100–V101)
 
-Tests: `DH` = `SalonDayHelpIntegrationTest` (real Postgres and Redis, a fake Google Places, a capturing SMS sender),
-`GP` = `GooglePlacesTest`, `WT` = `WalkInTextsTest`, `SB` = `SalonBookingIntegrationTest`.
+Tests: `DH` = `SalonDayHelpIntegrationTest` (real Postgres and Redis, a fake Google Places),
+`GP` = `GooglePlacesTest`, `SB` = `SalonBookingIntegrationTest`.
 
 | # | Scenario | API answer | Screen | Test | Verdict |
 | --- | --- | --- | --- | --- | --- |
@@ -461,8 +461,8 @@ Tests: `DH` = `SalonDayHelpIntegrationTest` (real Postgres and Redis, a fake Goo
 | 13.7 | A suspended or closed salon; a cancelled booking | nothing sent; not counted | — | DH `aSalonOffTheApp…` | OK-tested |
 | 13.8 | An account deleted | its summary settings removed | — | (by reading `SalonAccountDeletion`) | OK-untested |
 | 13.9 | A walk-in when the barber is busy: keep his next free time today | `startAt` given: CONFIRMED at that time, the time taken from online booking; event `WALK_IN_KEPT` | "Keep 3:30 PM with Raju" | DH `aWalkInIsKeptForLater…` | OK-tested |
-| 13.10 | With the customer's mobile | after the save, one SMS "{salon}: your time is {time}" (template `SMS_TEMPLATE_SALON_WALK_IN_TIME`); the number stored nowhere (its Redis counter is under a keyed hash); at most 3 a day per number, 50 a day per salon, none once the day's booking-SMS limit is reached (and each counts toward it); counted after the commit, a refusal gives back what was taken | The number field only when SMS is set up (`GET /walk-ins/texts`) | DH same; WT | OK-tested |
-| 13.11 | A later time that just passed; tomorrow or after his hours; just taken; a number without a later time; not a mobile | 409 `WALK_IN_TIME_PASSED`; 400 (startAt); 409 `BARBER_BUSY` "Raju isn't free at 4:00 PM any more. Pick another time."; 400 | The message, the options read again | DH `aLaterWalkInTime…` | OK-tested |
+| 13.10 | The salon tells the walk-in customer the kept time; a request with a phone number | nothing is sent; `phone` is refused (400 `UNKNOWN_FIELD`): the walk-in SMS was removed (2026-11-30) | Today: "Kept 4:30 PM with Imran. Tell the customer to come at 4:30 PM." | DH `aLaterWalkInTime…` | OK-tested |
+| 13.11 | A later time that just passed; tomorrow or after his hours; just taken | 409 `WALK_IN_TIME_PASSED`; 400 (startAt); 409 `BARBER_BUSY` "Raju isn't free at 4:00 PM any more. Pick another time." | The message, the options read again | DH `aLaterWalkInTime…` | OK-tested |
 | 13.12 | A kept walk-in: the customer comes back | started without a code like any walk-in; not started before (`startedAt` empty until then) | Start | DH `aWalkInIsKept…` | OK-tested |
 | 13.12a | An offer starts or ends before the kept time | `GET /walk-ins/prices?at=` prices it at that time, as the walk-in is priced | The screen shows that price | DH (prices at) | OK-tested |
 | 13.12b | A barber with walk-in access kept it on the wrong column | he can cancel or move the walk-in he added, as one in the chair | — | (by reading `addedInChairBy`) | OK-untested |
