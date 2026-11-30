@@ -141,15 +141,12 @@ public class SalonDayService {
     private final SalonVersionStore versions;
     private final VisitFollowUpStore followUps;
     private final Clock clock;
-    private final WalkInTexts walkInTexts;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
                            SalonAccessStore salonAccess, StartCodes codes, SalonNotices notices, ShopDirectory shops,
                            ShopMemberships memberships, UserDirectory users, SalonEtags etags, SalonSetups setups,
-                           SalonVersionStore versions, VisitFollowUpStore followUps, WalkInTexts walkInTexts,
-                           Clock clock) {
-        this.walkInTexts = walkInTexts;
+                           SalonVersionStore versions, VisitFollowUpStore followUps, Clock clock) {
         this.followUps = followUps;
         this.etags = etags;
         this.setups = setups;
@@ -479,13 +476,6 @@ public class SalonDayService {
         return options;
     }
 
-    /** Whether a walk-in kept for later can send its customer an SMS (owner and people with walk-in access). */
-    @Transactional(readOnly = true)
-    public boolean walkInSmsAvailable(UUID userId) {
-        access.walkIns(userId);
-        return walkInTexts.available();
-    }
-
     /**
      * Every active service's price for a walk-in starting now, or at {@code at} later today (owner and people with
      * walk-in access): with the salon's offer where one applies then, as {@link #addWalkIn} prices it. The walk-in
@@ -521,8 +511,8 @@ public class SalonDayService {
      * code), or, with startAt, kept for a customer who comes back later today (CONFIRMED at that time: on the day
      * board like a booking, its time taken for online bookings; Start needs no code; not started by its time plus the
      * usual allowance, it is a no-show like any). A later time must be today, after now, and inside the barber's
-     * hours with nothing of his in it (the walk-in options' "free at"); with a mobile number, the customer gets an SMS
-     * with the time ({@link WalkInTexts}). Priced like a booking starting then: the salon's offer applies when it
+     * hours with nothing of his in it (the walk-in options' "free at"); the salon tells the customer the time. Priced
+     * like a booking starting then: the salon's offer applies when it
      * covers that moment and the service (its price kept on the walk-in whatever happens to the offer later). When
      * the request says the total it showed and the price differs: 409 PRICE_CHANGED, nothing added. If he isn't
      * free then (taken in between): 409 BARBER_BUSY with his next free start. The same Idempotency-Key again returns
@@ -558,15 +548,6 @@ public class SalonDayService {
         SalonSetups.Setup setup = setups.of(c.shopId());
         boolean later = in.startAt() != null;
         Instant start = later ? in.startAt().truncatedTo(ChronoUnit.MINUTES) : now.truncatedTo(ChronoUnit.MINUTES);
-        Optional<String> phone = WalkInTexts.mobile(in.phone());
-        if (in.phone() != null && !in.phone().isBlank()) {
-            if (!later) {
-                throw SalonCalendar.invalid("phone", "is only for a walk-in kept for later (startAt)");
-            }
-            if (phone.isEmpty()) {
-                throw SalonCalendar.invalid("phone", "must be a 10-digit mobile number");
-            }
-        }
         if (later && !today(start).equals(today(now))) {
             throw SalonCalendar.invalid("startAt", "must be later today");
         }
@@ -619,9 +600,6 @@ public class SalonDayService {
         }
         appointments.insertServices(a.id(), chosen);
         appointments.event(a.id(), now, c.userId(), later ? "WALK_IN_KEPT" : "WALK_IN_STARTED", null);
-        if (later && phone.isPresent()) {
-            walkInTexts.sendAfterCommit(c.shopId(), phone.get(), salonCard(c.shopId()).name(), start);
-        }
         return salonView(c, a);
     }
 
