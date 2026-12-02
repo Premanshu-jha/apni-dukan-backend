@@ -1,5 +1,8 @@
 package in.apnidukan.auth.service;
 
+import in.apnidukan.common.privacy.PrivacyVault;
+import in.apnidukan.common.privacy.SecurityLog;
+
 import in.apnidukan.auth.domain.AdminRole;
 import in.apnidukan.auth.domain.RevokeReason;
 import in.apnidukan.auth.domain.User;
@@ -45,6 +48,8 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.UUID;
 
 /**
@@ -107,6 +112,8 @@ public class AuthService {
     private final List<LanguageChangeListener> languageListeners;
     private final AdminSessionStore adminSessions;
     private final Duration adminCodeWindow;
+    private final SecurityLog securityLog;
+    private final PrivacyVault vault;
     private final SecureRandom random = new SecureRandom();
 
     public AuthService(UserRepository users, RefreshTokenRepository refreshTokens, OtpService otp,
@@ -120,6 +127,7 @@ public class AuthService {
                        RefreshTokenStore tokenStore, TestAccountShops testAccountShops, AdminTeamService team,
                        List<PhoneChangeListener> phoneListeners, EditUnlockStore editUnlocks,
                        List<LanguageChangeListener> languageListeners, AdminSessionStore adminSessions,
+                       SecurityLog securityLog, PrivacyVault vault,
                        @Value("${app.auth.refresh-grace-seconds:30}") long refreshGraceSeconds,
                        @Value("${app.auth.admin-code-hours:12}") long adminCodeHours) {
         if (refreshGraceSeconds < 0 || refreshGraceSeconds > RETRY_GRACE.toSeconds()) {
@@ -132,6 +140,8 @@ public class AuthService {
             throw new IllegalStateException("app.auth.admin-code-hours must be 1 to 24");
         }
         this.adminSessions = adminSessions;
+        this.securityLog = securityLog;
+        this.vault = vault;
         this.adminCodeWindow = Duration.ofHours(adminCodeHours);
         this.phoneListeners = phoneListeners;
         this.editUnlocks = editUnlocks;
@@ -191,6 +201,7 @@ public class AuthService {
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
         String code = otp.issue(OtpPurpose.LOGIN, phone, ip);
         sendSms(to, () -> sms.sendOtp(phone, code));
+        securityLog.record(SecurityLog.Kind.CODE_SENT, null, Map.of("phone", SecurityLog.phone(phone), "purpose", "SIGN_IN"));
     }
 
     /** Correct code: signs in, creating the account the first time this phone is used. */
@@ -213,6 +224,7 @@ public class AuthService {
                     // now, and every tester still signed in to it is signed out
                     becomeReal(existing);
                 }
+                signedIn(existing.getId(), phone, device, false, testSignIn);
                 return issueTokens(existing, device, false);
             }
             User created;
@@ -226,8 +238,28 @@ public class AuthService {
                 // The same phone signed up at the same moment from another request: retry once
                 throw new ApiException(HttpStatus.CONFLICT, "TRY_AGAIN", "Please try again.");
             }
+            signedIn(created.getId(), phone, device, true, testSignIn);
             return issueTokens(created, device, true);
         });
+    }
+
+    /** A security log line's details; a value may be null (Map.of refuses nulls). */
+    private static Map<String, Object> details(Object... keysAndValues) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (int i = 0; i < keysAndValues.length; i += 2) {
+            out.put((String) keysAndValues[i], keysAndValues[i + 1]);
+        }
+        return out;
+    }
+
+    /** The security log's line for a sign-in with a phone code (in the sign-in's transaction). */
+    private void signedIn(UUID userId, String phone, String device, boolean newUser, boolean testCode) {
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("phone", SecurityLog.phone(phone));
+        detail.put("device", trimDevice(device));
+        detail.put("newUser", newUser);
+        detail.put("testCode", testCode);
+        securityLog.record(SecurityLog.Kind.SIGNED_IN, userId, detail);
     }
 
     /**
@@ -348,6 +380,7 @@ public class AuthService {
     public void logoutEverywhere(UUID userId) {
         me(userId);
         refreshTokens.revokeAllForUser(userId, Instant.now(clock));
+        securityLog.record(SecurityLog.Kind.SIGNED_OUT_EVERYWHERE, userId, Map.of());
         signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // a lost phone stops getting messages too
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
@@ -478,6 +511,10 @@ public class AuthService {
                 previous[0] = user.getEmail();
                 testAccount[0] = user.isTestAccount();
             }
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("email", SecurityLog.email(address));
+            detail.put("before", SecurityLog.email(user.getEmail()));
+            securityLog.record(SecurityLog.Kind.EMAIL_VERIFIED, userId, detail);
             user.verifyEmail(address, Instant.now(clock));
             try {
                 return users.saveAndFlush(user);
@@ -558,6 +595,9 @@ public class AuthService {
                     });
             oldPhone[0] = user.getPhone();
             Instant now = Instant.now(clock);
+            securityLog.record(SecurityLog.Kind.ACCOUNT_RECOVERED, userId, details(
+                    "phone", SecurityLog.phone(newPhone), "before", SecurityLog.phone(user.getPhone()),
+                    "email", SecurityLog.email(address)));
             user.changePhone(newPhone, now);
             user.becomeRealAccount(now);   // proved with real codes to a real phone and inbox (if a test account)
             try {
@@ -721,6 +761,8 @@ public class AuthService {
             oldPhone[0] = user.getPhone();
             address[0] = user.isEmailVerified() ? user.getEmail() : null;
             Instant now = Instant.now(clock);
+            securityLog.record(SecurityLog.Kind.PHONE_CHANGED, userId, details(
+                    "phone", SecurityLog.phone(newPhone), "before", SecurityLog.phone(user.getPhone())));
             user.changePhone(newPhone, now);
             try {
                 users.saveAndFlush(user);
@@ -842,6 +884,7 @@ public class AuthService {
             throw unauthorized("SIGN_IN_AGAIN", "Sign in again.");
         }
         adminSessions.record(sessionId, userId, adminCodeWindow);
+        securityLog.record(SecurityLog.Kind.ADMIN_ACCESS, userId, Map.of("session", sessionId.toString()));
         JwtService.IssuedToken access = accessToken(user, sessionId, true);
         return new AdminAccess(access.token(), access.expiresAt(), user);
     }
@@ -921,6 +964,9 @@ public class AuthService {
             requireNotOwner(userId);   // again, under the lock: a shop registered meanwhile held this row first
             refreshTokens.revokeAllForUser(userId, now);
             refreshTokens.forgetDevices(userId);
+            // The locked copy (a year, then erased) and the log line, before the details are wiped
+            vault.keep(PrivacyVault.Subject.USER, userId.toString(), "ACCOUNT_DELETED", identity(user), now);
+            securityLog.record(SecurityLog.Kind.ACCOUNT_DELETED, userId, Map.of());
             user.anonymise(now);
             users.saveAndFlush(user);
             team.accountDeleted(userId);   // a field agent's pincodes go, their waiting visits to someone else
@@ -933,6 +979,18 @@ public class AuthService {
             log.warn("Account {} deleted, but Redis didn't take the sign-out ({})", userId,
                     redisDown.getClass().getSimpleName());
         }
+    }
+
+    /** What deleting the account wipes from the person's row, for the locked copy. */
+    private static Map<String, Object> identity(User user) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("phone", user.getPhone());
+        data.put("name", user.getName());
+        data.put("email", user.getEmail());
+        data.put("emailVerifiedAt", user.getEmailVerifiedAt() == null ? null : user.getEmailVerifiedAt().toString());
+        data.put("language", user.getLanguage());
+        data.put("adminRole", user.getAdminRole().name());
+        return data;
     }
 
     private ApiException tooManyEmailCodes(UUID userId) {
@@ -998,6 +1056,8 @@ public class AuthService {
             throw tryAgain();   // renamed by another request in between: start again, so the screens are told
         }
         if (!cleaned.equals(user.getName())) {
+            // Only that it changed, and from no name or from one: names stay out of the log (see SecurityLog.phone)
+            securityLog.record(SecurityLog.Kind.NAME_CHANGED, userId, Map.of("hadName", user.getName() != null));
             user.rename(cleaned, Instant.now(clock));
             users.saveAndFlush(user);
         }

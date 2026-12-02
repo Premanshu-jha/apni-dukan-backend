@@ -1,0 +1,33 @@
+package in.apnidukan.auth.repo;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.UUID;
+
+/** policy_consents (V103): who agreed to which side's privacy policy, which version, when. Kept as proof. */
+@Repository
+public class PolicyConsentStore {
+
+    private final JdbcTemplate jdbc;
+
+    public PolicyConsentStore(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** Whether this person agreed to this version of that side's policy (one primary key lookup). */
+    public boolean has(UUID userId, String side, String version) {
+        return !jdbc.queryForList("SELECT 1 FROM policy_consents WHERE user_id = ? AND side = ? AND version = ?",
+                Integer.class, userId, side, version).isEmpty();
+    }
+
+    /** Records the consent; agreeing to the same version again changes nothing (the first time stays). */
+    public boolean insert(UUID userId, String side, String version, Instant at, String ip) {
+        return jdbc.update("INSERT INTO policy_consents (user_id, side, version, adult, accepted_at, ip) "
+                + "VALUES (?, ?, ?, true, ?, ?) ON CONFLICT DO NOTHING", userId, side, version,
+                OffsetDateTime.ofInstant(at, ZoneOffset.UTC), ip) == 1;
+    }
+}

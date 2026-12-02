@@ -18,6 +18,15 @@ public final class AuthRequests {
                             @Size(max = 200) String device) {
     }
 
+    /**
+     * Agreeing to the privacy policy of the app asking.
+     *
+     * @param version the policy's version the app showed (its date, as policyVersion in the person's answer)
+     * @param adult   true: the person confirmed they are 18 or older
+     */
+    public record Consent(@Size(max = 20) String version, Boolean adult) {
+    }
+
     public record Refresh(@NotBlank @Size(max = 100) String refreshToken, @Size(max = 200) String device) {
     }
 
