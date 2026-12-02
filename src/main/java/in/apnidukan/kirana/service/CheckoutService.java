@@ -463,8 +463,10 @@ public class CheckoutService {
     }
 
     private static RefundView refundView(MoneyStore.Refund r) {
-        return new RefundView(r.amountPaise(), r.reason(), "FAILED".equals(r.status()) ? "FAILED"
-                : "PROCESSED".equals(r.status()) ? "PROCESSED" : "PENDING", r.createdAt());
+        // Settled by hand after Razorpay refused it: the money is back, as for a processed one
+        return new RefundView(r.amountPaise(), r.reason(), r.settledAt() != null ? "PROCESSED"
+                : "FAILED".equals(r.status()) ? "FAILED" : "PROCESSED".equals(r.status()) ? "PROCESSED" : "PENDING",
+                r.createdAt());
     }
 
     private PayView pay(Checkout c) {

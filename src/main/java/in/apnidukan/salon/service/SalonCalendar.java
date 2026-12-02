@@ -213,6 +213,56 @@ public class SalonCalendar {
         return build(barbers, date, kept.byBarber());
     }
 
+    /**
+     * Reads into memory, in one statement, the busy time of these salons on the dates first..last that isn't kept
+     * already under each salon's current counter, so the setupDays(Current, ...) calls that follow (a page of salon
+     * cards, or a salon's day buttons) read nothing. A row is kept under every date it overlaps. An entry dropped
+     * from memory meanwhile is simply read again by setupDays.
+     */
+    public void preload(java.util.Collection<SalonSetups.Current> salons, LocalDate first, LocalDate last) {
+        Map<UUID, SalonSetups.Current> missing = new java.util.LinkedHashMap<>();
+        for (SalonSetups.Current c : salons) {
+            for (LocalDate d = first; !d.isAfter(last); d = d.plusDays(1)) {
+                DayBusy kept = busyByDay.getIfPresent(c.shopId() + "|" + d);
+                if (kept == null || kept.version() != c.version()) {
+                    missing.put(c.shopId(), c);
+                    break;
+                }
+            }
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+        Map<UUID, List<Busy>> rows = appointments.salonsBusy(missing.keySet(), Availability.dayStart(first),
+                        Availability.dayStart(last.plusDays(1))).stream()
+                .collect(Collectors.groupingBy(AppointmentStore.SalonBusy::shopId,
+                        Collectors.mapping(AppointmentStore.SalonBusy::busy, Collectors.toList())));
+        for (SalonSetups.Current c : missing.values()) {
+            List<Busy> theirs = rows.getOrDefault(c.shopId(), List.of());
+            for (LocalDate d = first; !d.isAfter(last); d = d.plusDays(1)) {
+                Interval day = new Interval(Availability.dayStart(d), Availability.dayStart(d.plusDays(1)));
+                List<Busy> onDay = theirs.stream().filter(b -> b.time().overlaps(day)).toList();
+                busyByDay.put(c.shopId() + "|" + d, new DayBusy(c.version(),
+                        onDay.stream().collect(Collectors.groupingBy(Busy::staffId)), onDay.size()));
+            }
+        }
+    }
+
+    /**
+     * Each barber's day on this date from busy rows already read (several days' worth in one read, e.g. a booking
+     * being moved, whose own time doesn't count): only the rows overlapping that date are used.
+     */
+    public static List<BarberDay> daysFrom(List<SalonSetups.Barber> barbers, LocalDate date, List<Busy> rows) {
+        Interval day = new Interval(Availability.dayStart(date), Availability.dayStart(date.plusDays(1)));
+        return build(barbers, date, rows.stream().filter(b -> b.time().overlaps(day))
+                .collect(Collectors.groupingBy(Busy::staffId)));
+    }
+
+    /** Forgets every busy day held (tests: a server just started). */
+    void forgetAll() {
+        busyByDay.invalidateAll();
+    }
+
     private static List<BarberDay> build(List<SalonSetups.Barber> barbers, LocalDate date,
                                          Map<UUID, List<Busy>> busy) {
         return barbers.stream().map(b -> {
@@ -223,7 +273,7 @@ public class SalonCalendar {
                     .sum();
             return new BarberDay(b.id(), Availability.working(b.week(), date),
                     mine.stream().map(Busy::time).sorted(Comparator.comparing(Interval::start)).toList(), booked,
-                    b.addedAt());
+                    b.addedAt(), mine.stream().filter(Busy::block).map(Busy::time).toList());
         }).toList();
     }
 

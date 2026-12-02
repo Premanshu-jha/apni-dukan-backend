@@ -633,7 +633,7 @@ public class SalonDayService {
     /**
      * The owner's history: bookings and walk-ins on the India dates from..to (at most 31 days), latest first, a page
      * of HISTORY_PAGE after the cursor (null: the first page), with how many ended in each status and what the
-     * completed ones were worth at list price (over the whole range, on the first page only). Owner or helper.
+     * completed ones were worth at booked prices (over the whole range, on the first page only). Owner or helper.
      */
     @Transactional(readOnly = true)
     public HistoryView history(UUID userId, LocalDate from, LocalDate to, AppointmentCursor after) {

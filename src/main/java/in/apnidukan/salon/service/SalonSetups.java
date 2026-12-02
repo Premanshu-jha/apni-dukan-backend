@@ -164,6 +164,11 @@ public class SalonSetups {
         return (int) Math.min(Integer.MAX_VALUE, units);
     }
 
+    /** Forgets every setup held (tests: a server just started). */
+    void forgetAll() {
+        cache.invalidateAll();
+    }
+
     /** The salon's setup now: from memory while unchanged, else read again. */
     public Setup of(UUID shopId) {
         return current(shopId).setup();
@@ -175,7 +180,40 @@ public class SalonSetups {
      */
     public Current current(UUID shopId) {
         // First, so a change after it is never kept under it
-        SalonVersionStore.Now now = versions.findWithPause(shopId);
+        return current(shopId, versions.findWithPause(shopId));
+    }
+
+    /**
+     * current() for a page of salons: their counters and pauses in one query, then each setup from memory (read
+     * again only for a salon whose setup changed since this server last read it).
+     */
+    public Map<UUID, Current> currentAll(java.util.Collection<UUID> shopIds) {
+        Map<UUID, SalonVersionStore.Now> all = versions.findAllWithPause(shopIds);
+        // The setups this server doesn't hold (or holds under an older setup_version): read together, six statements
+        // for the whole page however many salons (a cold server, right after a deploy, isn't six per salon)
+        Map<UUID, Long> missing = new java.util.LinkedHashMap<>();
+        for (Map.Entry<UUID, SalonVersionStore.Now> e : all.entrySet()) {
+            Setup kept = cache.getIfPresent(e.getKey());
+            long version = e.getValue().versions().setupVersion();
+            if (kept == null || kept.version() != version) {
+                missing.put(e.getKey(), version);
+            }
+        }
+        if (!missing.isEmpty()) {
+            loadAll(missing).forEach(cache::put);
+        }
+        Map<UUID, Current> out = new java.util.LinkedHashMap<>();
+        for (UUID id : shopIds) {
+            SalonVersionStore.Now now = all.get(id);
+            if (now != null) {
+                out.put(id, current(id, now));
+            }
+        }
+        return out;
+    }
+
+    /** The setup under counters already read (first, so a change after them is never kept under them). */
+    private Current current(UUID shopId, SalonVersionStore.Now now) {
         long version = now.versions().setupVersion();
         Setup kept = cache.getIfPresent(shopId);
         if (kept == null || kept.version() != version) {
@@ -192,31 +230,58 @@ public class SalonSetups {
     }
 
     private Setup load(UUID shopId, long version) {
-        List<SalonStaff> active = staff.findByShopIdAndActiveTrueOrderByCreatedAtAscIdAsc(shopId);
+        return loadAll(Map.of(shopId, version)).get(shopId);
+    }
+
+    /**
+     * The setups of these salons (each under the setup_version read for it): one statement per table for all of them
+     * (barbers, what they do, their weeks, services, settings, offers).
+     */
+    private Map<UUID, Setup> loadAll(Map<UUID, Long> versionsByShop) {
+        java.util.Collection<UUID> shopIds = versionsByShop.keySet();
+        List<SalonStaff> active = staff.findByShopIdInAndActiveTrueOrderByCreatedAtAscIdAsc(shopIds);
         List<UUID> ids = active.stream().map(SalonStaff::getId).toList();
-        Map<UUID, Set<UUID>> does = skills.findByStaffIdIn(ids).stream()
+        Map<UUID, Set<UUID>> does = ids.isEmpty() ? Map.of() : skills.findByStaffIdIn(ids).stream()
                 .collect(Collectors.groupingBy(StaffSkill::getStaffId,
                         Collectors.mapping(StaffSkill::getServiceId, Collectors.toSet())));
-        Map<UUID, List<Shift>> weeks = shifts.findByStaffIdIn(ids).stream()
+        Map<UUID, List<Shift>> weeks = ids.isEmpty() ? Map.of() : shifts.findByStaffIdIn(ids).stream()
                 .collect(Collectors.groupingBy(StaffShift::getStaffId,
                         Collectors.mapping(StaffShift::shift, Collectors.toList())));
-        List<Barber> barbers = active.stream().map(b -> new Barber(b.getId(), b.getName(), b.getCreatedAt(),
-                does.getOrDefault(b.getId(), Set.of()), weeks.getOrDefault(b.getId(), List.of()), b.getUserId()))
-                .toList();
-        List<SalonServiceItem> activeServices = services.findByShopIdAndActiveTrueOrderBySortOrderAscNameAsc(shopId);
-        List<BookedService> offered = activeServices.stream()
-                .map(s -> new BookedService(s.getId(), s.details().name(), s.details().durationMin(),
-                        s.details().pricePaise(), s.details().priceIsFrom()))
-                .toList();
-        Map<UUID, String> icons = new java.util.HashMap<>();
-        activeServices.stream().filter(s -> s.details().icon() != null)
-                .forEach(s -> icons.put(s.getId(), s.details().icon().name()));
-        Optional<SalonSettings> saved = settings.findById(shopId);
+        Map<UUID, List<SalonServiceItem>> servicesByShop = services
+                .findByShopIdInAndActiveTrueOrderBySortOrderAscNameAsc(shopIds).stream()
+                .collect(Collectors.groupingBy(SalonServiceItem::getShopId, java.util.LinkedHashMap::new,
+                        Collectors.toList()));
+        Map<UUID, SalonSettings> settingsByShop = settings.findAllById(shopIds).stream()
+                .collect(Collectors.toMap(SalonSettings::getShopId, x -> x));
         // From yesterday: a server's clock a moment behind the database's day still has today's
         LocalDate yesterday = LocalDate.ofInstant(clock.instant(), SalonTime.ZONE).minusDays(1);
-        return new Setup(version, barbers, offered,
-                saved.map(SalonSettings::getMinLeadMin).orElse(SalonSettings.DEFAULT_MIN_LEAD_MIN),
-                saved.map(SalonSettings::getMaxDaysAhead).orElse(SalonSettings.DEFAULT_MAX_DAYS_AHEAD),
-                stillOn(offers.current(shopId, yesterday), offered), icons);
+        Map<UUID, List<SalonOffer>> offersByShop = offers.currentAll(shopIds, yesterday).stream()
+                .collect(Collectors.groupingBy(SalonOffer::shopId, java.util.LinkedHashMap::new, Collectors.toList()));
+        Map<UUID, List<SalonStaff>> staffByShop = active.stream()
+                .collect(Collectors.groupingBy(SalonStaff::getShopId, java.util.LinkedHashMap::new,
+                        Collectors.toList()));
+        Map<UUID, Setup> out = new java.util.HashMap<>();
+        for (Map.Entry<UUID, Long> e : versionsByShop.entrySet()) {
+            UUID shopId = e.getKey();
+            List<Barber> barbers = staffByShop.getOrDefault(shopId, List.of()).stream()
+                    .map(b -> new Barber(b.getId(), b.getName(), b.getCreatedAt(),
+                            does.getOrDefault(b.getId(), Set.of()), weeks.getOrDefault(b.getId(), List.of()),
+                            b.getUserId()))
+                    .toList();
+            List<SalonServiceItem> activeServices = servicesByShop.getOrDefault(shopId, List.of());
+            List<BookedService> offered = activeServices.stream()
+                    .map(x -> new BookedService(x.getId(), x.details().name(), x.details().durationMin(),
+                            x.details().pricePaise(), x.details().priceIsFrom()))
+                    .toList();
+            Map<UUID, String> icons = new java.util.HashMap<>();
+            activeServices.stream().filter(x -> x.details().icon() != null)
+                    .forEach(x -> icons.put(x.getId(), x.details().icon().name()));
+            Optional<SalonSettings> saved = Optional.ofNullable(settingsByShop.get(shopId));
+            out.put(shopId, new Setup(e.getValue(), barbers, offered,
+                    saved.map(SalonSettings::getMinLeadMin).orElse(SalonSettings.DEFAULT_MIN_LEAD_MIN),
+                    saved.map(SalonSettings::getMaxDaysAhead).orElse(SalonSettings.DEFAULT_MAX_DAYS_AHEAD),
+                    stillOn(offersByShop.getOrDefault(shopId, List.of()), offered), icons));
+        }
+        return out;
     }
 }

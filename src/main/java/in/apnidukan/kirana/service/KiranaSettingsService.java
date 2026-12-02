@@ -106,7 +106,7 @@ public class KiranaSettingsService {
             if (verified) {
                 // Payouts go to it: they wait until the field team checks the new UPI ID with the owner (also the
                 // first one a new owner sets after a hand-over: the money still owed may be the old owner's)
-                online.markUpiRecheck(c.shopId(), now);
+                online.markUpiRecheck(c.shopId(), s.upiId(), now);
             }
             s = new KiranaSettingsStore.Settings(upi, now, s.sellsFood());
         }

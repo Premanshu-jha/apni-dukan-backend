@@ -522,12 +522,15 @@ public class AdminTeamService {
     private List<Member> members(Collection<User> list) {
         List<UUID> ids = list.stream().map(User::getId).toList();
         Map<UUID, List<String>> codes = pincodes.of(ids);
-        Map<UUID, Long> pending = assignments.pendingVisits(ids);
+        Map<UUID, Map<String, Long>> pending = assignments.pendingLists(ids);
         Map<UUID, Long> tickets = supportDesk.openTickets(ids);
-        return list.stream().map(u -> new Member(u.getId(), u.getName(), u.getPhone(), u.getEmail(),
-                u.isEmailVerified(), u.getAdminRole(), u.getAdminDesignation(), codes.getOrDefault(u.getId(),
-                List.of()), pending.getOrDefault(u.getId(), 0L), tickets.getOrDefault(u.getId(), 0L),
-                u.getAdminSince() == null ? u.getCreatedAt() : u.getAdminSince(), u.getAdminVersion())).toList();
+        return list.stream().map(u -> {
+            Map<String, Long> lists = pending.getOrDefault(u.getId(), Map.of());
+            return new Member(u.getId(), u.getName(), u.getPhone(), u.getEmail(), u.isEmailVerified(),
+                    u.getAdminRole(), u.getAdminDesignation(), codes.getOrDefault(u.getId(), List.of()),
+                    lists.values().stream().mapToLong(Long::longValue).sum(), lists, tickets.getOrDefault(u.getId(), 0L),
+                    u.getAdminSince() == null ? u.getCreatedAt() : u.getAdminSince(), u.getAdminVersion());
+        }).toList();
     }
 
     /** The old verified address is told its account's email was changed by the team (after the change is saved). */
@@ -618,6 +621,7 @@ public class AdminTeamService {
     /**
      * @param emailVerified false until they confirm it at sign-in (an email typed on the Team page)
      * @param pendingVisits businesses waiting for their visit
+     * @param pendingLists  the same per list ("SALON:FIRST_VISIT", "KIRANA:RECHECK", ...: only those with any)
      * @param openTickets   support tickets assigned to them and not resolved yet
      * @param since         when they joined the team (for the first super admin, set by hand: when the account was
      *                      made)
@@ -625,9 +629,10 @@ public class AdminTeamService {
      */
     public record Member(UUID userId, String name, String phone, String email, boolean emailVerified,
                          AdminRole adminRole, AdminDesignation designation, List<String> pincodes, long pendingVisits,
-                         long openTickets, Instant since, long version) {
+                         Map<String, Long> pendingLists, long openTickets, Instant since, long version) {
         public Member {
             pincodes = List.copyOf(pincodes);
+            pendingLists = Map.copyOf(pendingLists);
         }
     }
 

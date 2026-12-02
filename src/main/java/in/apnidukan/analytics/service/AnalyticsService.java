@@ -391,7 +391,32 @@ public class AnalyticsService {
         boolean more = rows.size() > PAGE;
         LocalDate today = today();
         return new SalonsView(List.copyOf(more ? rows.subList(0, PAGE) : rows), more,
-                store.quietSalons(today.minusDays(7)));
+                store.quietSalons(today.minusDays(7), pincode));
+    }
+
+    /** One subscription group's salons, 50 a page ({@code more}: another page after it). */
+    public record SubscriptionGroupView(String group, List<AnalyticsStore.SalonLine> salons, boolean more) {
+        public SubscriptionGroupView {
+            salons = List.copyOf(salons);
+        }
+    }
+
+    /**
+     * Super admins: every salon behind a subscription tile, 50 a page from {@code page} 0: TRIALS_ENDING,
+     * PROBLEMS, GRACE or HIDDEN (the tiles' counts can be more than one page; GRACE and HIDDEN had no list).
+     */
+    public SubscriptionGroupView subscriptionGroup(UUID caller, String group, int page) {
+        requireSuperAdmin(caller);
+        if (!java.util.Set.of("TRIALS_ENDING", "PROBLEMS", "GRACE", "HIDDEN").contains(group)) {
+            throw invalid("group");
+        }
+        if (page < 0 || page > 1_000) {
+            throw invalid("page");
+        }
+        List<AnalyticsStore.SalonLine> rows = store.subscriptionGroup(group, now(), Duration.ofDays(7), page * PAGE,
+                PAGE);
+        boolean more = rows.size() > PAGE;
+        return new SubscriptionGroupView(group, more ? rows.subList(0, PAGE) : rows, more);
     }
 
     // ---- App versions --------------------------------------------------------------------------------------------

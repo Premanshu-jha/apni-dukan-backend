@@ -165,12 +165,26 @@ public class InboxService {
      * each slice its own short statement (no surrounding transaction: a slice done stays done), until none is left.
      */
     public void markRead(UUID userId, String app, List<UUID> ids) {
+        markRead(userId, app, ids, null);
+    }
+
+    /**
+     * Marks these read; with no ids, every message of this app's list, or (with {@code upTo}) every one sent up to
+     * that moment: the apps' "Mark all read" sends the newest message shown (its sentAt, the server's own time, so
+     * the phone's clock doesn't matter), so all of the list is marked, older pages not loaded included, and a message
+     * that arrived since stays unread. 400 VALIDATION_FAILED for ids and upTo together.
+     */
+    public void markRead(UUID userId, String app, List<UUID> ids, Instant upTo) {
+        if (upTo != null && ids != null && !ids.isEmpty()) {
+            throw ApiException.badRequest("VALIDATION_FAILED", "Send ids or upTo, not both");
+        }
         Audience audience = audience(app);
         if (ids == null || ids.isEmpty()) {
             Instant now = clock.instant();
+            Instant until = upTo == null ? now : upTo;
             int n;
             do {   // a full slice means there may be more
-                n = store.markAllReadSlice(userId, audience, now, markAllSlice);
+                n = store.markAllReadSlice(userId, audience, until, now, markAllSlice);
             } while (n == markAllSlice);
             versions.bumpAfterCommit(List.of(userId));
             return;

@@ -29,6 +29,8 @@ final class KiranaChecks {
     static final TextField CUSTOMER_NOTE = new TextField("note", 2, 100);
     static final TextField NOTE = new TextField("note", 2, 200);
     static final TextField VOID_REASON = new TextField("reason", 2, 200);
+    /** How a super admin settled a failed refund by hand (paid by UPI, cash, ...). */
+    static final TextField SETTLE_NOTE = new TextField("note", 2, 300);
 
     /** As printed on packs: EAN-13, EAN-8, UPC-A, or a shop's own code (letters, digits, dash). */
     private static final Pattern BARCODE = Pattern.compile("[A-Z0-9-]{4,32}");

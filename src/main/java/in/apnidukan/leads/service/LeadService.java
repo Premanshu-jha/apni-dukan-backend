@@ -221,9 +221,10 @@ public class LeadService {
      * A lead with a follow-up due: its saved details (name, phone and point only once contacted) and what the page needs
      * to change it from the list (the version, the WhatsApp consent).
      */
+    /** @param updatedAt when it was last worked (My leads' order; with mapboxId, the next page's cursor) */
     public record DueView(String mapboxId, String name, String phone, Double latitude, Double longitude,
                           String pincode, String places, String status, LocalDate followUpOn, String note,
-                          PersonView assignedTo, boolean whatsappOk, int version) {
+                          PersonView assignedTo, boolean whatsappOk, int version, Instant updatedAt) {
     }
 
     public record FunnelArea(String pincode, String places, int touched, int contacted, int interested,
@@ -821,8 +822,21 @@ public class LeadService {
     /** A lead's history, newest first (at most 50; none for a lead never saved). */
     @Transactional(readOnly = true)
     public List<EventView> history(UUID caller, String mapboxId) {
+        return history(caller, mapboxId, 0);
+    }
+
+    /** Changes per page of a lead's history. */
+    static final int HISTORY_PAGE = 50;
+
+    /** A lead's history, newest first, 50 a page from {@code page} 0 (a shorter page is the last). */
+    @Transactional(readOnly = true)
+    public List<EventView> history(UUID caller, String mapboxId, int page) {
         requireTeam(caller);
-        List<LeadStore.Event> events = store.events(mapboxId);
+        if (page < 0 || page > 1_000) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("page", "not valid"));
+        }
+        List<LeadStore.Event> events = store.events(mapboxId, page * HISTORY_PAGE, HISTORY_PAGE);
         Set<UUID> ids = new HashSet<>();
         for (LeadStore.Event e : events) {
             ids.add(e.byUser());
@@ -851,12 +865,26 @@ public class LeadService {
      */
     @Transactional(readOnly = true)
     public List<DueView> due(UUID caller, boolean everyone) {
+        return due(caller, everyone, null, null);
+    }
+
+    /** Follow-ups per page (and My leads per page: MINE_PAGE). */
+    static final int DUE_PAGE = 200;
+    static final int MINE_PAGE = 300;
+
+    /** due() one page at a time: after the previous page's last followUpOn and mapboxId (both or neither). */
+    @Transactional(readOnly = true)
+    public List<DueView> due(UUID caller, boolean everyone, LocalDate afterDate, String afterId) {
         TeamRole role = requireTeam(caller);
+        if ((afterDate == null) != (afterId == null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("afterId", "send afterDate and afterId together"));
+        }
         if (everyone && role != TeamRole.SUPER_ADMIN) {
             throw superAdminOnly();
         }
         LocalDate today = clock.instant().atZone(LeadScanner.INDIA).toLocalDate();
-        List<Lead> due = store.due(everyone ? null : caller, today);
+        List<Lead> due = store.due(everyone ? null : caller, today, afterDate, afterId, DUE_PAGE);
         Map<UUID, PersonView> people = people(due);
         return due.stream().map(l -> dueView(l, people)).toList();
     }
@@ -868,11 +896,21 @@ public class LeadService {
      */
     @Transactional(readOnly = true)
     public List<DueView> mine(UUID caller, boolean everyone) {
+        return mine(caller, everyone, null, null);
+    }
+
+    /** mine() one page at a time: after the previous page's last updatedAt and mapboxId (both or neither). */
+    @Transactional(readOnly = true)
+    public List<DueView> mine(UUID caller, boolean everyone, Instant afterUpdatedAt, String afterId) {
         TeamRole role = requireTeam(caller);
+        if ((afterUpdatedAt == null) != (afterId == null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("afterId", "send afterUpdatedAt and afterId together"));
+        }
         if (everyone && role != TeamRole.SUPER_ADMIN) {
             throw superAdminOnly();
         }
-        List<Lead> leads = store.worked(everyone ? null : caller);
+        List<Lead> leads = store.worked(everyone ? null : caller, afterUpdatedAt, afterId, MINE_PAGE);
         Map<UUID, PersonView> people = people(leads);
         return leads.stream().map(l -> dueView(l, people)).toList();
     }
@@ -880,7 +918,7 @@ public class LeadService {
     private DueView dueView(Lead l, Map<UUID, PersonView> people) {
         return new DueView(l.mapboxId(), l.name(), l.phone(), l.latitude(), l.longitude(), l.pincode(),
                 pincodes.pin(l.pincode()).map(Pin::places).orElse(l.pincode()), l.status(), l.followUpOn(), l.note(),
-                person(people, l.assignedTo()), l.whatsappOk(), l.version());
+                person(people, l.assignedTo()), l.whatsappOk(), l.version(), l.updatedAt());
     }
 
     /** A district's funnel per area and per person (super admins only: 403 SUPER_ADMIN_ONLY). */
