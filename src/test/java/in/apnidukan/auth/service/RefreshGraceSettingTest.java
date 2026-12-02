@@ -19,7 +19,7 @@ class RefreshGraceSettingTest {
         return new AuthService(null, null, null, null, null, null,
                 new in.apnidukan.common.security.JwtProperties("test-only-secret-0123456789-abcdefghijkl", 15, 30),
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-                null, graceSeconds, adminCodeHours);
+                null, null, null, graceSeconds, adminCodeHours);
     }
 
     @Test

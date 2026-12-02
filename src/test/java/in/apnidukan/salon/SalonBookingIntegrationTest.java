@@ -1650,6 +1650,17 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void onceABookingIsOverTheSalonNoLongerSeesTheCustomersPhone() {
+        UUID b = id(book(customer, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        assertThat(get("/salon/day", owner).text()).contains("\"customerPhone\":\"9000000101\"");
+        Reply cancelled = post("/salon/appointments/" + b + "/cancel", Map.of("reason", "Power cut today"), owner);
+        assertThat(cancelled.status()).as(cancelled.text()).isEqualTo(200);
+        // DPDP: no more than the purpose needs; the name stays for the salon's history
+        assertThat(cancelled.text()).contains("\"customerName\":\"Test person\"").doesNotContain("9000000101");
+        assertThat(get("/salon/day", owner).text()).doesNotContain("9000000101");
+    }
+
+    @Test
     void theSalonIsToldWhenACustomerBooksMovesOrCancels() {
         UUID rajuUser = linkBarber(raju, "9000000201");
         patch("/auth/me", Map.of("name", "Ravi Kumar"), customer);
