@@ -135,10 +135,16 @@ public class LeadStore {
 
     /** A lead's history, newest first, at most 50. */
     public List<Event> events(String mapboxId) {
+        return events(mapboxId, 0, 50);
+    }
+
+    /** A lead's history, newest first, {@code limit} from {@code offset} (the next page: offset + limit). */
+    public List<Event> events(String mapboxId, int offset, int limit) {
         return jdbc.query("SELECT at, by_user, field, old_value, new_value FROM lead_events WHERE mapbox_id = ? "
-                        + "ORDER BY at DESC, id DESC LIMIT 50",
+                        + "ORDER BY at DESC, id DESC LIMIT ? OFFSET ?",
                 (rs, i) -> new Event(instant(rs.getTimestamp("at")), rs.getObject("by_user", UUID.class),
-                        rs.getString("field"), rs.getString("old_value"), rs.getString("new_value")), mapboxId);
+                        rs.getString("field"), rs.getString("old_value"), rs.getString("new_value")), mapboxId,
+                limit, offset);
     }
 
     /**
@@ -172,24 +178,56 @@ public class LeadStore {
      * first, at most 200.
      */
     public List<Lead> due(UUID assignedTo, LocalDate until) {
-        return assignedTo == null
-                ? jdbc.query("SELECT " + LEAD_COLUMNS + " FROM leads WHERE follow_up_on <= ? AND shop_id IS NULL "
-                + "ORDER BY follow_up_on, mapbox_id LIMIT 200", LEAD, date(until))
-                : jdbc.query("SELECT " + LEAD_COLUMNS + " FROM leads WHERE assigned_to = ? AND follow_up_on <= ? "
-                + "AND shop_id IS NULL ORDER BY follow_up_on, mapbox_id LIMIT 200", LEAD, assignedTo, date(until));
+        return due(assignedTo, until, null, null, 200);
     }
+
+    /**
+     * due() one page at a time: after the previous page's last (followUpOn, mapboxId), both or neither, at most
+     * {@code limit}.
+     */
+    public List<Lead> due(UUID assignedTo, LocalDate until, LocalDate afterDate, String afterId, int limit) {
+        return assignedTo == null
+                ? jdbc.query(DUE_ALL, LEAD, date(until), date(afterDate), date(afterDate), date(afterDate), afterId,
+                limit)
+                : jdbc.query(DUE_MINE, LEAD, assignedTo, date(until), date(afterDate), date(afterDate),
+                date(afterDate), afterId, limit);
+    }
+
+    /** due()'s statements, whole (the cursor: followUpOn three times, then mapboxId; null for the first page). */
+    private static final String DUE_AFTER =
+            " AND (CAST(? AS date) IS NULL OR follow_up_on > ? OR (follow_up_on = ? AND mapbox_id > ?))";
+    private static final String DUE_ALL = "SELECT " + LEAD_COLUMNS + " FROM leads WHERE follow_up_on <= ? "
+            + "AND shop_id IS NULL" + DUE_AFTER + " ORDER BY follow_up_on, mapbox_id LIMIT ?";
+    private static final String DUE_MINE = "SELECT " + LEAD_COLUMNS + " FROM leads WHERE assigned_to = ? "
+            + "AND follow_up_on <= ? AND shop_id IS NULL" + DUE_AFTER + " ORDER BY follow_up_on, mapbox_id LIMIT ?";
 
     /**
      * Leads someone tried to reach, not signed up: one person's (assignedTo), or everyone's when null; most recently
      * worked first, at most 300 (My leads).
      */
     public List<Lead> worked(UUID assignedTo) {
-        return assignedTo == null
-                ? jdbc.query("SELECT " + LEAD_COLUMNS + " FROM leads WHERE status <> 'NEW' AND shop_id IS NULL "
-                + "ORDER BY updated_at DESC LIMIT 300", LEAD)
-                : jdbc.query("SELECT " + LEAD_COLUMNS + " FROM leads WHERE assigned_to = ? AND status <> 'NEW' "
-                + "AND shop_id IS NULL ORDER BY updated_at DESC LIMIT 300", LEAD, assignedTo);
+        return worked(assignedTo, null, null, 300);
     }
+
+    /**
+     * worked() one page at a time: after the previous page's last (updatedAt, mapboxId), both or neither, at most
+     * {@code limit}; the same updated_at is ordered by mapbox_id so no lead is shown twice or missed.
+     */
+    public List<Lead> worked(UUID assignedTo, Instant afterUpdatedAt, String afterId, int limit) {
+        return assignedTo == null
+                ? jdbc.query(WORKED_ALL, LEAD, ts(afterUpdatedAt), ts(afterUpdatedAt), ts(afterUpdatedAt), afterId,
+                limit)
+                : jdbc.query(WORKED_MINE, LEAD, assignedTo, ts(afterUpdatedAt), ts(afterUpdatedAt),
+                ts(afterUpdatedAt), afterId, limit);
+    }
+
+    /** worked()'s statements, whole (the cursor: updatedAt three times, then mapboxId; null for the first page). */
+    private static final String WORKED_AFTER =
+            " AND (CAST(? AS timestamptz) IS NULL OR updated_at < ? OR (updated_at = ? AND mapbox_id > ?))";
+    private static final String WORKED_ALL = "SELECT " + LEAD_COLUMNS + " FROM leads WHERE status <> 'NEW' "
+            + "AND shop_id IS NULL" + WORKED_AFTER + " ORDER BY updated_at DESC, mapbox_id LIMIT ?";
+    private static final String WORKED_MINE = "SELECT " + LEAD_COLUMNS + " FROM leads WHERE assigned_to = ? "
+            + "AND status <> 'NEW' AND shop_id IS NULL" + WORKED_AFTER + " ORDER BY updated_at DESC, mapbox_id LIMIT ?";
 
     // ---- Areas and the funnel -----------------------------------------------------------------------------------
 

@@ -167,6 +167,26 @@ public class ShopAssignmentStore {
         return out;
     }
 
+    // Re-check as the admin website's lists count one (ShopReviewStore.RECHECK_SQL): a reinstated business, or a live
+    // one's re-check; every other waiting business is a first visit
+    private static final String PENDING_LISTS = "SELECT assigned_admin_id, type, CASE WHEN (status = 'PENDING_VISIT' "
+            + "AND ever_approved) OR recheck_since IS NOT NULL THEN 'RECHECK' ELSE 'FIRST_VISIT' END AS list, "
+            + "count(*) AS n FROM shops WHERE " + WAITING + " AND assigned_admin_id = ANY (?) GROUP BY 1, 2, 3";
+
+    /** {@link #pendingCounts} per list (type and first visit or re-check), from the same index. */
+    public Map<UUID, Map<String, Long>> pendingLists(Collection<UUID> adminIds) {
+        Map<UUID, Map<String, Long>> out = new HashMap<>();
+        if (adminIds.isEmpty()) {
+            return out;
+        }
+        jdbc.query(PENDING_LISTS, ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", adminIds.toArray())),
+                rs -> {
+                    out.computeIfAbsent(rs.getObject("assigned_admin_id", UUID.class), k -> new java.util.TreeMap<>())
+                            .put(rs.getString("type") + ":" + rs.getString("list"), rs.getLong("n"));
+                });
+        return out;
+    }
+
     /** Each business's assignee (only the assigned ones). */
     public Map<UUID, UUID> assignees(Collection<UUID> shopIds) {
         Map<UUID, UUID> out = new HashMap<>();

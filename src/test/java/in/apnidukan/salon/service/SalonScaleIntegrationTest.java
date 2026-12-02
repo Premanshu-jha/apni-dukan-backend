@@ -152,6 +152,8 @@ class SalonScaleIntegrationTest {
     @Autowired ShopDirectory shopDirectory;
     @Autowired SalonNotices notices;
     @Autowired LongStatements longStatements;
+    @Autowired SalonSetups setups;
+    @Autowired SalonCalendar calendar;
     @Autowired PlatformTransactionManager transactions;
     @Autowired org.flywaydb.core.Flyway flyway;
     @Autowired List<in.apnidukan.common.context.AccountDeletionListener> deletionListeners;
@@ -874,6 +876,66 @@ class SalonScaleIntegrationTest {
     }
 
     @Test
+    void aPageOfSalonCardsCostsTheSameReadsHoweverManySalonsItHasAndReadsBusyTimeOnlyAfterAChange() {
+        String path = "/salons?lat=17.466&lng=78.365";
+        moreSalons(10, 0);
+        assertThat(get(path, customer).status()).isEqualTo(200);   // setups read once and kept
+        String token = token(customer);
+        STATEMENTS.set(0);
+        assertThat(call(HttpMethod.GET, path, null, token, null).status()).isEqualTo(200);
+        int eleven = STATEMENTS.get();
+        moreSalons(10, 10);
+        assertThat(get(path, customer).status()).isEqualTo(200);
+        STATEMENTS.set(0);
+        List<?> page = (List<?>) call(HttpMethod.GET, path, null, token, null).body();
+        assertThat(page).hasSize(21);
+        assertThat(page).allSatisfy(card -> assertThat(field(card, "load")).isNotNull());
+        // The busy labels add one query for every salon's counters, whatever their number
+        assertThat(STATEMENTS.get()).isEqualTo(eleven);
+        // A booking moves our salon's counter: its busy time (today and tomorrow) is read again, in one query
+        id(book(customer, at("12:00")));
+        STATEMENTS.set(0);
+        assertThat(call(HttpMethod.GET, path, null, token, null).status()).isEqualTo(200);
+        assertThat(STATEMENTS.get()).isEqualTo(eleven + 1);
+    }
+
+    /** Salons around ours, each with a service and a barber working every day (so each has a busy label). */
+    private void moreSalons(int count, int from) {
+        for (int i = from; i < from + count; i++) {
+            UUID other = UUID.randomUUID();
+            UUID theirOwner = person("97000002" + String.format("%02d", i));
+            TestData.salon(jdbc, other, theirOwner);
+            jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", other);
+            UUID service = id(post("/salon/services", Map.of("name", "Haircut", "durationMinutes", 30,
+                    "pricePaise", 15000), theirOwner));
+            UUID staff = id(post("/salon/staff", Map.of("name", "Barber " + i), theirOwner));
+            Reply s = put("/salon/staff/" + staff + "/services", Map.of("version", 0, "serviceIds", List.of(service)),
+                    theirOwner);
+            List<Map<String, Object>> week = new ArrayList<>();
+            for (int day = 1; day <= 7; day++) {
+                week.add(Map.of("weekday", day, "start", "09:00", "end", "21:00"));
+            }
+            put("/salon/staff/" + staff + "/hours", Map.of("version", field(s.body(), "version"), "hours", week),
+                    theirOwner);
+        }
+    }
+
+    @Test
+    void aColdServerReadsAPageOfSetupsAndBusyDaysTogetherNotPerSalon() {
+        moreSalons(10, 30);
+        String path = "/salons?lat=17.466&lng=78.365";
+        // Two servers' worth: forget what this one holds, as after a deploy
+        setups.forgetAll();
+        calendar.forgetAll();
+        String token = token(customer);
+        STATEMENTS.set(0);
+        List<?> page = (List<?>) call(HttpMethod.GET, path, null, token, null).body();
+        assertThat(page).hasSize(11);
+        // The list's 3 reads, the counters, 6 for all the setups together, 1 for all the busy days: never per salon
+        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(3 + 1 + 6 + 1 + 2);
+    }
+
+    @Test
     void aSecondFreeTimeCheckReadsNoBusyTimeUntilTheSalonChanges() {
         String path = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-11-10";
         assertThat(starts(get(path, customer))).contains("12:00");
@@ -1408,6 +1470,35 @@ class SalonScaleIntegrationTest {
         assertThat(((Number) field(get("/me/notifications/unread-count?app=partner", owner).body(), "unread"))
                 .intValue()).isEqualTo(7);
         assertThat(post("/me/notifications/read?app=partner", null, owner).status()).isEqualTo(204);
+        assertThat(count("notification_jobs WHERE user_id = '" + owner + "' AND read_at IS NULL")).isZero();
+    }
+
+    @Test
+    void markAllReadUpToWhenTheListWasReadCoversEveryPageButNotAMessageThatCameAfter() {
+        // 150 messages (five pages of 30, more than the 100 ids a request may name), then one that came after the list
+        for (int i = 0; i < 150; i++) {
+            jdbc.update("INSERT INTO notification_jobs (id, user_id, channel, type, title, body, send_at, status, "
+                    + "attempts, next_try_at, created_at) VALUES (?, ?, 'PUSH', 'SALON_NEW_BOOKING', 't', 'b', ?, "
+                    + "'SENT', 1, ?, ?)", UUID.randomUUID(), owner, Timestamp.from(TUESDAY_10_00.minusSeconds(120 + i)),
+                    Timestamp.from(TUESDAY_10_00), Timestamp.from(TUESDAY_10_00));
+        }
+        Instant listRead = TUESDAY_10_00.minusSeconds(60);
+        UUID later = UUID.randomUUID();
+        jdbc.update("INSERT INTO notification_jobs (id, user_id, channel, type, title, body, send_at, status, "
+                + "attempts, next_try_at, created_at) VALUES (?, ?, 'PUSH', 'SALON_NEW_BOOKING', 't', 'b', ?, "
+                + "'SENT', 1, ?, ?)", later, owner, Timestamp.from(TUESDAY_10_00.minusSeconds(30)),
+                Timestamp.from(TUESDAY_10_00), Timestamp.from(TUESDAY_10_00));
+        assertThat(post("/me/notifications/read?app=partner", Map.of("upTo", listRead.toString()), owner).status())
+                .isEqualTo(204);
+        assertThat(count("notification_jobs WHERE user_id = '" + owner + "' AND read_at IS NULL")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT read_at IS NULL FROM notification_jobs WHERE id = ?", Boolean.class,
+                later)).isTrue();
+        // ids and upTo together: refused, so neither is silently dropped
+        assertThat(post("/me/notifications/read?app=partner", Map.of("ids", List.of(later), "upTo",
+                listRead.toString()), owner).status()).isEqualTo(400);
+        // A moment in the future counts as now
+        assertThat(post("/me/notifications/read?app=partner", Map.of("upTo", TUESDAY_10_00.plusSeconds(3600)
+                .toString()), owner).status()).isEqualTo(204);
         assertThat(count("notification_jobs WHERE user_id = '" + owner + "' AND read_at IS NULL")).isZero();
     }
 

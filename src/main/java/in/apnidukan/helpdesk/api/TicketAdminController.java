@@ -54,12 +54,15 @@ public class TicketAdminController {
 
     /**
      * Finds tickets by a ticket number (CLZ-1042), a mobile number or an email ({@code q}), or one account's
-     * ({@code requester}). 400 VALIDATION_FAILED for anything else.
+     * ({@code requester}), 50 a page: the next page with the last one's lastMessageAt and id as before and beforeId
+     * (both or neither). 400 VALIDATION_FAILED for anything else.
      */
     @GetMapping("/search")
     public List<Summary> search(@RequestParam(required = false) String q,
-                                @RequestParam(required = false) UUID requester) {
-        return tickets.search(me(), q, requester);
+                                @RequestParam(required = false) UUID requester,
+                                @RequestParam(required = false) Instant before,
+                                @RequestParam(required = false) UUID beforeId) {
+        return tickets.search(me(), q, requester, before, beforeId);
     }
 
     /** Super admins: every open ticket of one person to another (toUserId), or (null) shared out by the rule. */

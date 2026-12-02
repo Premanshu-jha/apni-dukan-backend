@@ -640,6 +640,33 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
+    void everyTicketOfOnePersonCanBeReachedPageByPage() {
+        // 55 tickets of one customer, 3 of them at the same moment (the id breaks the tie): two pages, nothing twice
+        java.time.Instant base = java.time.Instant.parse("2026-11-01T10:00:00Z");
+        java.util.Set<String> all = new java.util.HashSet<>();
+        for (int i = 0; i < 55; i++) {
+            UUID t = UUID.randomUUID();
+            java.sql.Timestamp at = java.sql.Timestamp.from(base.plusSeconds(i < 3 ? 0 : i * 60L));
+            jdbc.update("INSERT INTO tickets (id, source, status, subject, requester_id, requester_email, created_at, "
+                    + "updated_at, last_message_at) VALUES (?, 'CUSTOMER', 'OPEN', ?, ?, 'riya@x.in', ?, ?, ?)",
+                    t, "Question " + i, customer, at, at, at);
+            all.add(t.toString());
+        }
+        List<?> first = (List<?>) get("/admin/tickets/search?requester=" + customer, boss).body();
+        assertThat(first).hasSize(50);
+        Object last = first.get(49);
+        List<?> second = (List<?>) get("/admin/tickets/search?requester=" + customer + "&before="
+                + field(last, "lastMessageAt") + "&beforeId=" + field(last, "id"), boss).body();
+        assertThat(second).hasSize(5);
+        java.util.Set<Object> seen = new java.util.HashSet<>();
+        first.forEach(x -> seen.add(field(x, "id")));
+        second.forEach(x -> seen.add(field(x, "id")));
+        assertThat(seen).isEqualTo(new java.util.HashSet<Object>(all));
+        assertThat(get("/admin/tickets/search?requester=" + customer + "&before=" + field(last, "lastMessageAt"),
+                boss).status()).isEqualTo(400);
+    }
+
+    @Test
     void aSuperAdminMovesEveryOpenTicketOfSomeoneAway() {
         UUID neha = support("9800000001", "Neha");
         ask(customer, "Question one about bookings");

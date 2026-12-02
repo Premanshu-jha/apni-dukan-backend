@@ -363,22 +363,34 @@ public class TicketService {
     /**
      * Finds tickets by what someone quotes: a ticket number ("CLZ-1042" or "1042"), a phone number (their account's
      * tickets) or an email address; or {@code requester}, one account's tickets ("N other tickets from them"). A
-     * support person finds only their own. Newest activity first, at most 50. 400 VALIDATION_FAILED for anything else.
+     * support person finds only their own. Newest activity first, 50 a page: the next page after the previous
+     * page's last (lastMessageAt, id), both or neither. 400 VALIDATION_FAILED for anything else.
      */
     @Transactional(readOnly = true)
     public List<Summary> search(UUID adminId, String q, UUID requester) {
+        return search(adminId, q, requester, null, null);
+    }
+
+    /** search() one page at a time (see above). */
+    @Transactional(readOnly = true)
+    public List<Summary> search(UUID adminId, String q, UUID requester, Instant before, UUID beforeId) {
         TeamRole role = requireHandles(adminId);
+        if ((before == null) != (beforeId == null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("beforeId", "send before and beforeId together"));
+        }
         UUID only = role == TeamRole.SUPPORT ? adminId : null;
         List<Ticket> found;
         if (requester != null) {
-            found = store.search(null, requester, null, only, PAGE);
+            found = store.search(null, requester, null, only, before, beforeId, PAGE);
         } else {
             String text = q == null ? "" : q.strip();
             Long number = text.contains("@") ? null : ticketNumber(text);
             if (number != null) {
-                found = store.search(number, null, null, only, PAGE);
+                found = store.search(number, null, null, only, before, beforeId, PAGE);
             } else if (text.contains("@") && text.length() <= 254) {
-                found = store.searchByEmail(text, users.findByVerifiedEmail(text).orElse(null), only, PAGE);
+                found = store.searchByEmail(text, users.findByVerifiedEmail(text).orElse(null), only, before,
+                        beforeId, PAGE);
             } else {
                 UUID account;
                 try {
@@ -387,7 +399,8 @@ public class TicketService {
                     throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                             Map.of("q", "type a ticket number (CLZ-1042), a mobile number or an email"));
                 }
-                found = account == null ? List.of() : store.search(null, account, null, only, PAGE);
+                found = account == null ? List.of() : store.search(null, account, null, only, before, beforeId,
+                        PAGE);
             }
         }
         Map<UUID, String> names = names(found);

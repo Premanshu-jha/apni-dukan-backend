@@ -165,10 +165,30 @@ public class OrderStore {
                 + "'OUT_FOR_DELIVERY') ORDER BY o.created_at LIMIT 50", OrderStore::order, customerId);
     }
 
-    /** Paid orders still open that were placed before this time, oldest first (the admin website's stuck orders). */
-    public List<Order> openBefore(Instant before, int limit) {
-        return jdbc.query(ORDER + " WHERE o.status IN ('PLACED', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY') "
-                + "AND o.placed_at < ? ORDER BY o.placed_at LIMIT ?", OrderStore::order, at(before), limit);
+    private static final String OPEN_BEFORE = ORDER + " WHERE o.status IN ('PLACED', 'ACCEPTED', 'PACKED', "
+            + "'OUT_FOR_DELIVERY') AND o.placed_at < ? ORDER BY o.placed_at LIMIT ?";
+    private static final String OPEN_BEFORE_OF = ORDER + " JOIN shops s ON s.id = o.shop_id "
+            + "WHERE o.status IN ('PLACED', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY') AND o.placed_at < ? "
+            + "AND s.assigned_admin_id = ? ORDER BY o.placed_at LIMIT ?";
+    private static final String OPEN_COUNT = "SELECT count(*) FROM kirana_orders o "
+            + "WHERE o.status IN ('PLACED', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY') AND o.placed_at < ?";
+    private static final String OPEN_COUNT_OF = "SELECT count(*) FROM kirana_orders o JOIN shops s ON s.id = o.shop_id "
+            + "WHERE o.status IN ('PLACED', 'ACCEPTED', 'PACKED', 'OUT_FOR_DELIVERY') AND o.placed_at < ? "
+            + "AND s.assigned_admin_id = ?";
+
+    /**
+     * Paid orders still open that were placed before this time, oldest first (the admin website's stuck orders,
+     * ix_kirana_orders_open): every shop's, or (a field agent) only those of the shops assigned to them.
+     */
+    public List<Order> openBefore(Instant before, UUID assignee, int limit) {
+        return assignee == null ? jdbc.query(OPEN_BEFORE, OrderStore::order, at(before), limit)
+                : jdbc.query(OPEN_BEFORE_OF, OrderStore::order, at(before), assignee, limit);
+    }
+
+    /** How many {@link #openBefore} would list without a limit. */
+    public long openCount(Instant before, UUID assignee) {
+        return assignee == null ? count(jdbc.queryForObject(OPEN_COUNT, Long.class, at(before)))
+                : count(jdbc.queryForObject(OPEN_COUNT_OF, Long.class, at(before), assignee));
     }
 
     /** Which of these shops take orders now (approved, UPI ID, FSSAI valid today, switch on). */
@@ -632,5 +652,10 @@ public class OrderStore {
 
     private static Integer toInt(Object o) {
         return o == null ? null : ((Number) o).intValue();
+    }
+
+    /** A count(*) answer (never null for count, but the driver's type says it may be). */
+    private static long count(Long n) {
+        return n == null ? 0 : n;
     }
 }

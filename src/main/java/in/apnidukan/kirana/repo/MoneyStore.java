@@ -25,7 +25,7 @@ public class MoneyStore {
 
     private static final String REFUND = "SELECT r.id, r.checkout_id, r.order_id, r.amount_paise, r.reason, r.status, "
             + "r.razorpay_refund_id, r.tries, r.failure, r.created_at, r.updated_at, "
-            + "coalesce(r.payment_id, c.razorpay_payment_id) "
+            + "coalesce(r.payment_id, c.razorpay_payment_id), r.settled_at "
             + "FROM kirana_refunds r JOIN kirana_checkouts c ON c.id = r.checkout_id";
 
     private static final String PAYOUT = "SELECT id, shop_id, amount_paise, upi_id, status, razorpay_payout_id, "
@@ -43,7 +43,27 @@ public class MoneyStore {
      */
     public record Refund(UUID id, UUID checkoutId, UUID orderId, long amountPaise, String reason, String status,
                          String razorpayRefundId, int tries, String failure, Instant createdAt, Instant updatedAt,
-                         String paymentId) {
+                         String paymentId, Instant settledAt) {
+    }
+
+    /**
+     * A failed refund as the admin website lists it: whose it is, to settle it by hand.
+     * @param orderNos      its order's number, or (a refund of the whole checkout) every order's, "1042, 1043"
+     * @param shopNames     the shops of those orders
+     * @param customerPhone the customer's phone (null once their account is deleted)
+     */
+    public record FailedRefund(UUID id, UUID checkoutId, long amountPaise, String reason, String failure,
+                               Instant updatedAt, String paymentId, String customerPhone, String orderNos,
+                               String shopNames) {
+    }
+
+    /**
+     * A payout as the admin website lists it.
+     * @param currentUpiId the shop's UPI ID now (a retry goes to it once it's checked)
+     * @param upiRecheck   the shop's new UPI ID waits for the field team (nothing is paid to it before)
+     */
+    public record AdminPayout(UUID id, UUID shopId, String shopName, long amountPaise, String upiId, String status,
+                              String failure, Instant updatedAt, String currentUpiId, boolean upiRecheck) {
     }
 
     /** @param status SENDING, SENT, PROCESSED, FAILED or REVERSED */
@@ -138,10 +158,41 @@ public class MoneyStore {
                 + "AND status <> 'PROCESSED'", failure, at(now), id);
     }
 
-    /** Failed refunds for the admin website, newest first. */
-    public List<Refund> failedRefunds(int limit) {
-        return jdbc.query(REFUND + " WHERE r.status = 'FAILED' ORDER BY r.updated_at DESC LIMIT ?", MoneyStore::refund,
-                limit);
+    private static final String REFUND_ORDERS = "FROM kirana_orders o WHERE o.id = r.order_id "
+            + "OR (r.order_id IS NULL AND o.checkout_id = r.checkout_id)";
+    private static final String FAILED_REFUNDS = "SELECT r.id, r.checkout_id, r.amount_paise, r.reason, r.failure, "
+            + "r.updated_at, coalesce(r.payment_id, c.razorpay_payment_id), u.phone, "
+            + "(SELECT string_agg(o.order_no::text, ', ' ORDER BY o.order_no) " + REFUND_ORDERS + "), "
+            + "(SELECT string_agg(DISTINCT sh.name, ', ') FROM kirana_orders o JOIN shops sh ON sh.id = o.shop_id "
+            + "WHERE o.id = r.order_id OR (r.order_id IS NULL AND o.checkout_id = r.checkout_id)) "
+            + "FROM kirana_refunds r JOIN kirana_checkouts c ON c.id = r.checkout_id "
+            + "LEFT JOIN users u ON u.id = c.customer_id "
+            + "WHERE r.status = 'FAILED' AND r.settled_at IS NULL ORDER BY r.updated_at DESC, r.id DESC LIMIT ?";
+
+    /**
+     * Failed refunds not settled yet, newest first (ix_kirana_refunds_unsettled), with their orders, shops and the
+     * customer's phone (ix_kirana_orders_checkout).
+     */
+    public List<FailedRefund> failedRefunds(int limit) {
+        return jdbc.query(FAILED_REFUNDS, (rs, i) -> new FailedRefund(rs.getObject(1, UUID.class),
+                rs.getObject(2, UUID.class), rs.getLong(3), rs.getString(4), rs.getString(5),
+                rs.getObject(6, OffsetDateTime.class).toInstant(), rs.getString(7), rs.getString(8), rs.getString(9),
+                rs.getString(10)), limit);
+    }
+
+    /** How many failed refunds wait to be settled. */
+    public long failedRefundCount() {
+        return count(jdbc.queryForObject("SELECT count(*) FROM kirana_refunds WHERE status = 'FAILED' AND settled_at IS NULL",
+                Long.class));
+    }
+
+    /**
+     * A super admin paid a failed refund back by hand: it leaves the list, and the customer sees it as done. Whether it
+     * was failed and not settled yet (only one of two admins settling it at once gets true).
+     */
+    public boolean settleRefund(UUID id, UUID by, String note, Instant now) {
+        return jdbc.update("UPDATE kirana_refunds SET settled_at = ?, settled_by = ?, settled_note = ?, updated_at = ? "
+                + "WHERE id = ? AND status = 'FAILED' AND settled_at IS NULL", at(now), by, note, at(now), id) > 0;
     }
 
     // ---------- earnings and payouts ----------
@@ -255,10 +306,30 @@ public class MoneyStore {
                 shopId, limit);
     }
 
-    /** Payouts in this status, newest first (the admin website). */
-    public List<Payout> payoutsIn(String status, int limit) {
-        return jdbc.query(PAYOUT + " WHERE status = ? ORDER BY updated_at DESC, id DESC LIMIT ?", MoneyStore::payout,
-                status, limit);
+    private static final String ADMIN_PAYOUTS = "SELECT p.id, p.shop_id, s.name, p.amount_paise, p.upi_id, p.status, "
+            + "p.failure, p.updated_at, k.upi_id, coalesce(o.upi_recheck, false) FROM kirana_payouts p "
+            + "JOIN shops s ON s.id = p.shop_id LEFT JOIN kirana_settings k ON k.shop_id = p.shop_id "
+            + "LEFT JOIN kirana_online o ON o.shop_id = p.shop_id "
+            + "WHERE p.status = ? ORDER BY p.updated_at DESC, p.id DESC LIMIT ?";
+
+    /** Whether there is such a refund. */
+    public boolean refundExists(UUID id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM kirana_refunds WHERE id = ?)",
+                Boolean.class, id));
+    }
+
+    /** Payouts in this status, newest first (the admin website, ix_kirana_payouts_status), with their shop. */
+    public List<AdminPayout> payoutsIn(String status, int limit) {
+        return jdbc.query(ADMIN_PAYOUTS, (rs, i) -> new AdminPayout(rs.getObject(1, UUID.class),
+                rs.getObject(2, UUID.class), rs.getString(3), rs.getLong(4), rs.getString(5), rs.getString(6),
+                rs.getString(7), rs.getObject(8, OffsetDateTime.class).toInstant(), rs.getString(9),
+                rs.getBoolean(10)), status, limit);
+    }
+
+    /** Failed or reversed payouts not sent again yet (what a super admin may still have to do). */
+    public long failedPayoutCount() {
+        return count(jdbc.queryForObject("SELECT count(*) FROM kirana_payouts WHERE status IN ('FAILED', 'REVERSED') "
+                + "AND (failure IS NULL OR failure NOT LIKE '%sent again')", Long.class));
     }
 
     /**
@@ -320,12 +391,18 @@ public class MoneyStore {
         return new Refund(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getObject(3, UUID.class),
                 rs.getLong(4), rs.getString(5), rs.getString(6), rs.getString(7), rs.getInt(8), rs.getString(9),
                 rs.getObject(10, OffsetDateTime.class).toInstant(), rs.getObject(11, OffsetDateTime.class).toInstant(),
-                rs.getString(12));
+                rs.getString(12), Optional.ofNullable(rs.getObject(13, OffsetDateTime.class))
+                        .map(OffsetDateTime::toInstant).orElse(null));
     }
 
     private static Payout payout(ResultSet rs, int i) throws SQLException {
         return new Payout(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getLong(3), rs.getString(4),
                 rs.getString(5), rs.getString(6), rs.getString(7), rs.getObject(8, OffsetDateTime.class).toInstant(),
                 rs.getObject(9, OffsetDateTime.class).toInstant());
+    }
+
+    /** A count(*) answer (never null for count, but the driver's type says it may be). */
+    private static long count(Long n) {
+        return n == null ? 0 : n;
     }
 }

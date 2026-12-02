@@ -33,7 +33,7 @@ public class SalonOfferController {
         this.currentUser = currentUser;
     }
 
-    /** The salon's offers, newest first (up to 50), each RUNNING, UPCOMING or ENDED with its bookings. */
+    /** The salon's offers, newest first (up to 100: SalonOfferService.LIST_SIZE), each RUNNING, UPCOMING or ENDED with its bookings. */
     @GetMapping("/api/v1/salon/offers")
     public List<OwnerOffer> list() {
         return offers.list(me());

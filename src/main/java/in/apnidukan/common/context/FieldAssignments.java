@@ -30,4 +30,10 @@ public interface FieldAssignments {
 
     /** How many businesses waiting for a visit each of these admins has (0 for none). */
     Map<UUID, Long> pendingVisits(Collection<UUID> adminIds);
+
+    /**
+     * The same, per list the admin website shows them in: "SALON:FIRST_VISIT", "SALON:RECHECK", "KIRANA:FIRST_VISIT",
+     * "KIRANA:RECHECK" (only the lists with any; none for an admin with none).
+     */
+    Map<UUID, Map<String, Long>> pendingLists(Collection<UUID> adminIds);
 }

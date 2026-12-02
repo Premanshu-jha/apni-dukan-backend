@@ -18,6 +18,9 @@ public interface SalonStaffRepository extends JpaRepository<SalonStaff, UUID> {
     /** The salon's active barbers only (switched-off ones are left out in the database), oldest first. */
     List<SalonStaff> findByShopIdAndActiveTrueOrderByCreatedAtAscIdAsc(UUID shopId);
 
+    /** The active barbers of several salons at once (a page of salon cards), oldest first within each. */
+    List<SalonStaff> findByShopIdInAndActiveTrueOrderByCreatedAtAscIdAsc(java.util.Collection<UUID> shopIds);
+
     /** Only finds the barber if he belongs to this salon. */
     Optional<SalonStaff> findByIdAndShopId(UUID id, UUID shopId);
 

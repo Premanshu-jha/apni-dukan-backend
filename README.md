@@ -656,7 +656,7 @@ their own account (409 `SUPER_ADMIN`): another super admin changes their role fi
 | `POST /admin/shops/{id}/notes {note}` | A note only admins see (2–500 characters), 201 |
 | own shops | An admin who works in a shop (owner, helper or barber) can't approve, send back, suspend, reinstate or write notes about it: 403 `OWN_SHOP` "You can't decide on a shop you belong to. Ask another admin." A super admin too. Checked after who may see it (a field agent: 404 for a business not assigned to them) |
 | decisions | approve, reject (send back), suspend, reinstate as in "How shops work". The status is checked before the version: when another admin decided first, the answer is 409 `WRONG_STATUS` with `details.status`, not `SHOP_CHANGED`. Now with an optional `note` (admins only, up to 500 characters) and, for send back and suspend, an optional `checklist`: `NAME_BOARD_NOT_VISIBLE`, `OWNER_PHOTO_UNCLEAR`, `PIN_WRONG`, `ADDRESS_MISMATCH`, `GST_UDYAM_MISMATCH`, `SHOP_SHUT`, `OTHER`. The owner sees only the `reason` |
-| `GET /admin/team` | Super admins only (403 `SUPER_ADMIN_ONLY` for a field agent, as for every Team, assignment, support and test-mode call). Super admins first, then by when they joined: `{userId, name, phone, email, emailVerified, adminRole, designation, pincodes, pendingVisits, since, version}` |
+| `GET /admin/team` | Super admins only (403 `SUPER_ADMIN_ONLY` for a field agent, as for every Team, assignment, support and test-mode call). Super admins first, then by when they joined: `{userId, name, phone, email, emailVerified, adminRole, designation, pincodes, pendingVisits, pendingLists, since, version}` (`pendingLists`: the waiting visits per list, e.g. `{"SALON:RECHECK": 2, "KIRANA:FIRST_VISIT": 1}`) |
 | `POST /admin/team {phone, email, name, role, designation, pincodes}` | Adds a member, 201 with the member. `role` `ADMIN` needs `designation` `FIELD_AGENT` and 1–300 pincodes (6 digits, not starting with 0; trimmed, each once); for `SUPER_ADMIN` both are ignored. A phone with no account gets one with this name and email; an existing account (a customer's) takes this name and email. Nothing is sent: they sign in with the phone's code, and the email is stored unverified, so they confirm it first thing (an old verified address is told it changed). Their open sessions end. 409 `ALREADY_ADMIN`, `TEST_PHONE` (a test number, or an account made in test mode), `TEST_EMAIL`, `EMAIL_IN_USE` (another account's verified email); 400 `VALIDATION_FAILED` with `details` per field (`phone`, `email`, `name`, `role`, `designation`, `pincodes`) |
 | `PUT /admin/team/{userId} {version, phone, email, name, role, designation, pincodes}` | Changes anything about a member (a super admin too), with the `version` the Team page showed: 409 `MEMBER_CHANGED` if someone changed them since. A new phone or email signs them out everywhere (the email unverified again, the old verified address told); 409 `PHONE_IN_USE`, `EMAIL_IN_USE`, `TEST_PHONE`, `TEST_EMAIL`; 404 if they aren't on the team. Pincodes removed, or made a super admin: their waiting businesses go by the rule below. Logged as `ADMIN_EDITED` with what changed |
 | `DELETE /admin/team/{userId}` | Removes a member (a super admin too, never yourself: 409 `CANT_REMOVE_YOURSELF`); their sessions end at once, their pincodes go, their waiting businesses go by the rule below |
@@ -943,7 +943,7 @@ ones say a helper can within 10 minutes).
 | `PUT /kirana/settings/sells-food` | Owner. `{sellsFood: true\|false}` (400 naming `sellsFood` without it): whether the shop sells any food, packed or loose, asked at registration. Yes needs its FSSAI licence before Submit for visit (and, once round 2's food filter is in, before online orders; No then means no food listed online). `GET /kirana/settings` returns it (`sellsFood`, null until answered); the field team sees it on the shop's page (`kirana.sellsFood`). Once verified, a change needs the edit code (403 `EDIT_LOCKED`); after Submit, Yes needs an FSSAI licence being checked or verified and not expired (409 `FSSAI_REQUIRED`); the same answer again changes nothing |
 | `GET /kirana/settings` · `PUT /kirana/settings/upi-id` | The shop's name (the QR's payee) and UPI ID; the helper sees it too (he shows the QR). `PUT {upiId}` (owner): spaces removed, lower case, must look like `name@bank` (400 naming `upiId`). Once the shop is verified, a change needs the edit code like every checked detail (403 `EDIT_LOCKED`). The field team sees it (and when it was set) on the shop's page (`kirana` in `GET /admin/shops/{id}`). **A hand-over forgets it**: it was the old owner's account, so the new owner sets his own |
 | `GET /kirana/products?q=&cursor=` | The catalogue in name order, 50 a page (`next` for the following page; a broken token is the first page). `q`: a name containing it anywhere ("salt" finds "Tata Salt 1 kg"), or a barcode starting with it (digits typed from a pack that won't scan); `%` and `_` are plain letters |
-| `GET /kirana/products/running-out` | Products at or below their alert, or below zero (up to 200) |
+| `GET /kirana/products/running-out` | Products at or below their alert, or below zero (200 a page: `page` from 0) |
 | `GET /kirana/products/barcode/{code}` | A scan: `{product, pack}`: the active product with it and how many one scan means (the app adds that many to the bill), or 404 `PRODUCT_NOT_FOUND` (also for a misread code) |
 | `GET /kirana/products/{id}` | The product and its latest 50 stock changes (who, why, the bill number) |
 | `POST /kirana/products` | `{name, barcode?, pack?, unit, pricePaise, stock?, lowStockAt?}` → 201 (products carry `barcodes: [{code, pack}]`). Pieces whole, kg to the gram (3 decimals), 0 to 9999; price ₹0.01–₹1,00,000; `pack` 1 if left out (400 without a barcode). 409 `NAME_TAKEN`, `BARCODE_TAKEN` (with the product that has it). A first stock is recorded as a count |
@@ -1098,10 +1098,12 @@ sees the customer.
 | `POST /payments/razorpay/webhook` | The same URL as subscriptions: `payment.authorized` (captured), `payment.captured` / `order.paid` (marks the checkout paid), `refund.processed` / `refund.failed`; each event once (`X-Razorpay-Event-Id`) |
 | `POST /payments/razorpayx/webhook` | RazorpayX's own URL and secret: `payout.processed`, `payout.failed`, `payout.reversed` (the owner is told when one fails) |
 | `GET /admin/kirana/catalogue?q=&cursor=` · `PATCH /admin/kirana/catalogue/{id}` | Super admins: the catalogue with its barcodes; corrections `{version, name?, brand?, size?, mrpPaise?, category?}` (409 `CATALOGUE_CHANGED`) |
-| `GET /admin/kirana/fssai?status=` · `POST /admin/kirana/shops/{id}/fssai` | Super admins: certificates waiting for a person (`CHECKING`, default) or refused (`REJECTED`), with the number and file; a decision `{verified, reason?, validUntil, endCurrent?}` (`validUntil` needed to verify, 400 naming it; `endCurrent` ends a licence kept during a renewal), the owner told; refused renewals show `keptUntil` |
-| `GET /admin/kirana/orders/open` · `POST /admin/kirana/orders/{id}/cancel` | The team: paid orders still open 2 hours after they were placed, with the shop's phone; super admins cancel one no one can finish `{reason}` (refunded in full; 409 `WRONG_STATUS`) |
-| `GET /admin/kirana/upi-checks` · `POST /admin/kirana/shops/{id}/upi-check` | The team: shops whose UPI ID changed after approval; checked (404 `NOTHING_TO_CHECK`) |
-| `GET /admin/kirana/refunds/failed` · `GET /admin/kirana/payouts?status=` · `POST /admin/kirana/payouts/{id}/retry` | Super admins: refunds Razorpay refused; payouts by status; a failed or reversed payout sent again |
+| `GET /admin/kirana/fssai?status=` · `POST /admin/kirana/shops/{id}/fssai` | Super admins: certificates waiting for a person (`CHECKING`, default) or refused (`REJECTED`), with the number and file; a decision `{verified, reason?, validUntil, endCurrent?, fileId, status}` (`validUntil` needed to verify, 400 naming it; `endCurrent` ends a licence kept during a renewal; `fileId` and `status` as the list showed them: 409 `FSSAI_CHANGED` when a new certificate came or another admin decided meanwhile), the owner told; refused renewals show `keptUntil` |
+| `GET /admin/kirana/orders/open` · `POST /admin/kirana/orders/{id}/cancel` | The team (a field agent: only the shops assigned to them): paid orders still open 2 hours after they were placed, with the shop's phone; super admins cancel one no one can finish `{reason}` (refunded in full; 409 `WRONG_STATUS`) |
+| `GET /admin/kirana/upi-checks` · `POST /admin/kirana/shops/{id}/upi-check` | The team (a field agent: only their shops): shops whose UPI ID changed after approval, the longest waiting first, with the ID it replaced (`previousId`, the last one checked) and the owner's phone; checked `{upiId}`: the ID they checked (409 `UPI_CHANGED` with the new one when the shop changed it meanwhile; 404 `NOTHING_TO_CHECK`; 404 for a field agent's shop that isn't theirs) |
+| `GET /admin/kirana/refunds/failed` · `GET /admin/kirana/payouts?status=` · `POST /admin/kirana/payouts/{id}/retry` | Super admins: refunds Razorpay refused and not settled, with their orders, shops and the customer's phone; payouts by status with the shop's name, its UPI ID now and whether it waits for a check (`sentAgain` once sent again); a failed or reversed payout sent again (409 `SENT_AGAIN` the second time) |
+| `POST /admin/kirana/refunds/{id}/settled` | Super admins: a failed refund paid back by hand `{note}` (how): it leaves the list and the customer sees it as done (409 `NOT_FAILED` once settled) |
+| `GET /admin/kirana/waiting` | What waits on the kirana screens (the badges): `openOrders`, `upiChecks` (a field agent: their shops), and for super admins `fssaiToCheck`, `failedRefunds`, `failedPayouts` |
 
 **Many at once.** A checkout is unique per customer and `clientRef`, so eight taps make one. Razorpay and RazorpayX
 are always called outside database transactions; a checkout, its orders and parts are locked in that order
@@ -1461,6 +1463,26 @@ Helps salons and customers know what to expect, with no new screens to learn:
   directions to the salon's pin.
 - Messages that named the partner app's More tab now say “You”.
 
+## Kirana admin checks tied to what the team saw (V102)
+
+The admin website's kirana screens act on what the person looked at, not on whatever the row holds by then:
+
+- **UPI re-checks.** The list shows the ID now, the one it replaced (`upi_previous_id`: the last one the team checked,
+  kept through a second change) and the owner's phone, oldest change first (`upi_changed_at`, not `updated_at`, which a
+  switch on or off also moves). "Checked" sends the ID the agent checked; a change meanwhile is a 409 `UPI_CHANGED`
+  with the new one (both run under the `kirana_online` row's lock, as the owner's change does).
+- **FSSAI decisions** carry the certificate (`fileId`) and status the list showed: a new certificate or another admin's
+  decision meanwhile is a 409 `FSSAI_CHANGED`, never overwritten.
+- **Field agents** see open orders and UPI re-checks only for the shops assigned to them (`shops.assigned_admin_id`, as
+  their Businesses list and a shop's page), and can confirm only those.
+- **Failed refunds** list their orders, shops and the customer's phone; a super admin settles one by hand
+  (`settled_at`, `settled_by`, `settled_note`): it leaves the list and the customer sees the refund as done. A payout
+  sent again twice is a 409 `SENT_AGAIN` (nothing left to free), and the list names each payout's shop and its UPI ID
+  now.
+- **Badges:** `GET /admin/kirana/waiting` counts what waits per person (one count statement each, on the partial
+  indexes). The Team page's waiting visits come per list (`pendingLists`: salon or shop, first visit or re-check), so
+  each count links to its list.
+
 ## Leads: salons found on the map (V96–V99, R__India_places)
 
 The admin website's **Leads** page (field agents and super admins; 404 for support and anyone else) finds every salon
@@ -1732,7 +1754,7 @@ The customer picks services and a time; the backend picks the barber. Another pe
 | --- | --- | --- |
 | `GET /day?date=` | owner, helper, and anyone with walk-in access: all barbers; other barbers: their own | A column per barber with his hours and appointments (`notStarted` once its time passed), and `myStaffId` (the caller's own barber profile, null for owner and helpers). Never the start code. Answers carry an `ETag`; send it back as `If-None-Match` and an unchanged board is `304` (see "ETags of the day board and upcoming list"). With `&since=<seq>`: only what changed (see "Day board deltas") |
 | `GET /upcoming?afterStart=&afterId=` | owner, helper, anyone with walk-in access: the salon; other barbers: their own | Online bookings still to come today and the next 31 days, soonest first, 100 a page (see "Pages"), including ones running late. `ETag` and `304` as for the day board |
-| `GET /history?from=&to=&afterStart=&afterId=` | owner, helper | India dates, at most 31 days: bookings and walk-ins latest first, 100 a page with `next` (see "Pages"); how many ended in each status, and what the completed ones were worth at list price (both over the whole range, on the first page only: later pages carry `counts: null, completedPaise: null`, keep the first page's) |
+| `GET /history?from=&to=&afterStart=&afterId=` | owner, helper | India dates, at most 31 days: bookings and walk-ins latest first, 100 a page with `next` (see "Pages"); how many ended in each status, and what the completed ones were worth at their booked prices (offer applied; "from" prices at their starting price) (both over the whole range, on the first page only: later pages carry `counts: null, completedPaise: null`, keep the first page's) |
 | `GET /walk-ins/prices` | owner, and people he gave walk-in access | Every active service's price for a walk-in starting now: `[{serviceId, pricePaise, priceIsFrom, listPricePaise, offerUntil}]`, the salon's offer applied where it covers this minute (`listPricePaise` its own price then, else null; `offerUntil` "14:00" when the offer's hours end today, null when none applies or it runs all day) |
 | `GET /walk-ins/options?services=` · `POST /walk-ins` | owner, and people he gave walk-in access | Per barber: free now, or when he is next free today (exact minutes, for information). A walk-in always starts now with a barber who is free now (IN_SERVICE at once, no code: the customer is in the chair); there is no booking a walk-in for later. 409 `BARBER_BUSY` with his next free time |
 | `GET /members` · `PUT /members/{userId}/walk-in-access {allowed}` | owner | Who may add walk-ins besides the owner (a helper or barber) |
@@ -1974,6 +1996,69 @@ its payments are never reported.
 - **Not covered:** a refund given in Razorpay's dashboard for an in-app payment must be reported to Google by hand
   (the subscription's policy is no refunds); a Google Play refund given in Play Console without revoking the purchase
   leaves the paid time (revoke it, and the time goes back).
+
+### Every item reachable: pages for lists that stopped (no migration; partner, customer and admin apps)
+
+| Endpoint | Was | Now |
+|---|---|---|
+| `POST /me/notifications/read` | ids (at most 100), or none for all | also `{upTo}`: every message sent up to then (the apps send the newest message shown), any number, older pages included; a message that came after stays unread; ids and upTo together: 400 |
+| `GET /admin/tickets/search` | at most 50 | 50 a page: `before` and `beforeId` (the last one's `lastMessageAt` and `id`, both or neither) |
+| `GET /admin/leads/due` | at most 200 | 200 a page: `afterDate` and `afterId` (the last one's `followUpOn` and `mapboxId`) |
+| `GET /admin/leads/mine` | at most 300 | 300 a page: `afterUpdatedAt` and `afterId` (each lead now has `updatedAt`) |
+| `GET /admin/leads/{id}/history` | the latest 50 | 50 a page: `page` from 0 |
+| `GET /admin/analytics/subscriptions/salons?group=&page=` | (new) | every salon behind a tile: `TRIALS_ENDING`, `PROBLEMS`, `GRACE`, `HIDDEN`; 50 a page with `more` (super admins) |
+| `GET /admin/analytics/salons` | `quietSalons` over all of India | in the area typed (`pincode`), like the list |
+| `GET /kirana/products/running-out` | at most 200 | 200 a page: `page` from 0 |
+| `GET /kirana/products/{id}/moves?page=` | (new) | a product's older stock changes, 50 a page from page 1 (page 0 is what `/products/{id}` shows), at most page 1000 |
+
+Pages that count from the newest (lead history, stock changes, Running out, subscription groups) can show one row
+twice, or move one onto the next page, when the list changes while someone reads it; tickets and leads use cursors
+and never skip or repeat. A cursor sent half (only `before`, only `afterDate`) is 400 `VALIDATION_FAILED`, after the
+role check.
+
+### How busy salons are: card labels and day colours (no migration; customer app)
+
+Customers see how busy a salon is before they open it, the way BookMyShow shows showtimes:
+
+- **Each salon card** (`GET /salons`) has `load: {date, level, nextFree, nextFreeTime}`:
+  - `level` `MANY` ("Many free times"): less than half of the day's bookable working time is taken.
+  - `FILLING` ("Filling fast"): half or more is taken, and a start is still free.
+  - `FULL` ("Full today"): no start is free for even the salon's shortest service.
+  - `date` is today while today still has bookable time; after closing (or on a closed day) it is the next day the
+    salon works, so the label is about that day ("Tomorrow: Many free times").
+  - `nextFree`: the first free start from now on (today or later, at most 7 days ahead and inside the salon's
+    booking window), null if none. `load` is null for a salon with no barber doing a service.
+  - Customers are never told how few bookings a salon has: an empty salon reads "Many free times".
+- **The free-times answer** (`GET /salons/{id}/availability`) has `days: [{date, level}]` (`DayBusyView`): every day from today to
+  the end of the booking window, for the chosen services and the barbers who do them (the day buttons' colours).
+  `level` is null on a day that can't be booked at all (closed, nobody works, or its bookable hours are over). With
+  `moving=` the booking's own time counts as free, as for its starts.
+
+Only the bookable part of a day counts: from now plus the salon's notice (`minLeadMin`) to the end of the day or of
+the window. Time held twice (a break over a booking) counts once. Each barber counts with the shortest service he
+does (for `days`: the chosen services' length).
+
+**Classes:**
+
+| Class | What it does | What it uses |
+|---|---|---|
+| `DayLoad` (domain) | Pure arithmetic: the level and first free start of one day for a list of chairs (a barber's day plus his shortest visit), over [from, until). Empty when no chair has working time in it. | `Availability.firstStart` (new: the first start `starts()` would offer, without the whole list). |
+| `SalonLoads` (service) | `forCards(ids, now)`: each card's load; `days(current, barbers, length, now, movingRows)`: the day colours. | `SalonSetups` (the setups kept in memory; new `currentAll` reads a page's counters in one query), `SalonCalendar` (the busy time kept in memory; new `preload` reads every missing day of several salons in one query, and `daysFrom` builds days from rows already read). |
+| `SalonVersionStore.findAllWithPause` | The counters, pause and subscription end of several salons in one statement. | `JdbcTemplate` (the main database). |
+| `AppointmentStore.salonsBusy` | The busy time of several salons in one statement, each row with its salon. | `JdbcTemplate` (the main database, `ix_appointments_shop_range`). |
+| `BookingService.salonsNear` / `availability` | Add `load` to each card and `days` to the free times. A move reads its window's busy time once, without the booking, and both its starts and its days use it. | `SalonLoads`. |
+
+**Never out of date, even with a read copy:** the list of salons comes from the read copy, but the labels never do.
+They are worked out from the main database's change counters (`salon_versions`, moved by triggers at the commit of
+every booking, cancel, move, walk-in, block or setup change, on any server) and from the in-memory copies of
+`SalonSetups` and `SalonCalendar`, which are used only while their counter equals the one just read.
+
+**Cost per page of 30 cards:** one query for all the counters; while the salons are unchanged nothing else (this
+server already holds their setups and busy days). Salons that changed: one more query for their today and tomorrow
+together; a later day is read only for the salons still full or closed until then (at most one query per day, at
+most 7). The first time a server sees a salon, its setup is read once (five queries) and kept, as for free-time
+checks. The day colours read the whole booking window's busy time in one query, which the chosen day's free times
+then use too, so a free-time check costs no more reads than before (`SalonScaleIntegrationTest`).
 
 ### Salon search (V85; customer app 0.27.0)
 
@@ -3455,7 +3540,9 @@ cards' ratings, services, hours and offers) are read from that address, through 
 (`READ_DB_POOL_SIZE`, 10; read-only: a write by mistake fails; the same 5 s limit per statement; the same `DB_USER`
 and `DB_PASSWORD`). Everything else, every booking and change included, stays on `DB_URL`. A copy is usually under a
 second behind, so a salon that just paused or was renamed may show the old way in the list that long, never in a
-booking (a booking reads the main database). The list holds no connection of the main database meanwhile.
+booking (a booking reads the main database). The cards' busy labels (`load`) are never from the copy: they come from
+the main database's change counters (see "How busy salons are"). The list holds no connection of the main database
+meanwhile.
 If the copy can't answer (down, no connection within 2 s, or a query cancelled by the copy's replay), that read is
 done again on the main database, with a WARN at most once a minute: the list keeps working (after a failed
 connection, the next 30 s skip the copy, so lists don't each wait its 2 s). A statement that ran

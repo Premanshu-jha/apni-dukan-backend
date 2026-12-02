@@ -14,6 +14,7 @@ import in.apnidukan.kirana.api.OrderResponses.EarningView;
 import in.apnidukan.kirana.api.OrderResponses.FailedRefundView;
 import in.apnidukan.kirana.api.OrderResponses.FssaiCheckView;
 import in.apnidukan.kirana.api.OrderResponses.FssaiView;
+import in.apnidukan.kirana.api.OrderResponses.KiranaWaitingView;
 import in.apnidukan.kirana.api.OrderResponses.OnlineView;
 import in.apnidukan.kirana.api.OrderResponses.OpenOrderView;
 import in.apnidukan.kirana.api.OrderResponses.PayoutView;
@@ -189,6 +190,14 @@ public class OnlineService {
         if (o.fssaiFileId() == null) {
             throw new ApiException(HttpStatus.CONFLICT, "NO_FSSAI", "This shop hasn't added its FSSAI certificate.");
         }
+        // Decided on what the admin saw: another certificate sent meanwhile, or another admin's decision, is refused
+        // (under the row's lock, so two admins deciding at once can't both pass)
+        if (!o.fssaiFileId().equals(in.fileId()) || !o.fssaiStatus().equals(in.status())
+                || !List.of("CHECKING", "REJECTED").contains(o.fssaiStatus())) {
+            throw new ApiException(HttpStatus.CONFLICT, "FSSAI_CHANGED",
+                    "This certificate changed meanwhile (a new one was sent, or someone decided). Look at it again.",
+                    Map.of("status", o.fssaiStatus()));
+        }
         boolean verified = Boolean.TRUE.equals(in.verified());
         if (verified && (in.validUntil() == null || in.validUntil().isBefore(KiranaChecks.today(now)))) {
             throw KiranaChecks.invalid("validUntil", "Enter the date the licence is valid until, as printed (not past)");
@@ -221,43 +230,91 @@ public class OnlineService {
                         f.reason(), f.tries(), f.checkedAt(), f.keptUntil())).toList();
     }
 
-    /** UPI IDs changed after approval, waiting for the field team (payouts to them wait too). */
+    /**
+     * UPI IDs changed after approval, waiting for the field team (payouts to them wait too), the longest waiting
+     * first: a super admin sees every shop's, a field agent only those of the shops assigned to them (as for a shop's
+     * page).
+     */
     @Transactional(readOnly = true)
     public List<UpiRecheckView> upiRechecks(UUID adminId) {
-        requireTeam(adminId, false);
-        return online.rechecks(LIST_MAX).stream()
-                .map(r -> new UpiRecheckView(r.shopId(), r.shopName(), r.upiId(), r.changedAt())).toList();
+        return online.rechecks(onlyAssignedTo(adminId), LIST_MAX).stream()
+                .map(r -> new UpiRecheckView(r.shopId(), r.shopName(), r.upiId(), r.previousId(), r.ownerPhone(),
+                        r.changedAt())).toList();
     }
 
-    /** The field team checked a shop's new UPI ID with the owner: payouts go to it again. 404 when none was waiting. */
+    /**
+     * The field team checked a shop's new UPI ID with the owner: payouts go to it again. {@code upiId}: the ID they
+     * checked; 409 UPI_CHANGED when the shop has another one now (changed meanwhile: check that one). 404 when none was
+     * waiting, or for a field agent, when the shop isn't theirs.
+     */
     @Transactional
-    public void upiChecked(UUID adminId, UUID shopId) {
-        requireTeam(adminId, false);
-        if (!online.clearUpiRecheck(shopId, adminId, KiranaChecks.now(clock))) {
+    public void upiChecked(UUID adminId, UUID shopId, String upiId) {
+        UUID agent = onlyAssignedTo(adminId);
+        if (agent != null && !online.assignee(shopId).map(agent::equals).orElse(false)) {
+            throw ApiException.notFound("Shop");
+        }
+        // No online row: never asked to re-check (an unknown shop, or a salon): nothing to lock or create
+        if (online.find(shopId).isEmpty()) {
             throw new ApiException(HttpStatus.NOT_FOUND, "NOTHING_TO_CHECK", "This shop's UPI ID isn't waiting for a check.");
         }
-        money.releaseFailedOf(shopId, KiranaChecks.now(clock));   // what failed to the old UPI ID goes to the new one
+        Instant now = KiranaChecks.now(clock);
+        // The row's lock: a UPI change (KiranaSettingsService marks the re-check under it) waits, or went first
+        online.lock(shopId, now);
+        String current = settings.find(shopId).upiId();
+        if (current == null || !current.equals(upiId.strip())) {
+            throw new ApiException(HttpStatus.CONFLICT, "UPI_CHANGED",
+                    "The shop changed its UPI ID meanwhile. Check the new one with the owner.",
+                    current == null ? Map.of() : Map.of("upiId", current));
+        }
+        if (!online.clearUpiRecheck(shopId, adminId, now)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "NOTHING_TO_CHECK", "This shop's UPI ID isn't waiting for a check.");
+        }
+        money.releaseFailedOf(shopId, now);   // what failed to the old UPI ID goes to the new one
     }
 
-    /** Refunds Razorpay refused, newest first (a super admin settles them by hand). */
+    /**
+     * Refunds Razorpay refused and not settled yet, newest first, with the orders, shops and the customer's phone (a
+     * super admin pays them back by hand, then marks them settled).
+     */
     @Transactional(readOnly = true)
     public List<FailedRefundView> failedRefunds(UUID adminId) {
         requireTeam(adminId, true);
         return money.failedRefunds(LIST_MAX).stream().map(r -> new FailedRefundView(r.id(), r.checkoutId(),
-                r.amountPaise(), r.reason(), r.failure(), r.updatedAt())).toList();
+                r.amountPaise(), r.reason(), r.failure(), r.updatedAt(), r.orderNos(), r.shopNames(),
+                r.customerPhone(), r.paymentId())).toList();
     }
 
-    /** Payouts in a status (FAILED, REVERSED, SENDING, ...), newest first. */
+    /**
+     * A super admin paid a failed refund back by hand: it leaves the list and the customer sees it as done. 404 for no
+     * such refund; 409 NOT_FAILED when it isn't a failed one waiting (settled already, by them or another admin).
+     */
+    @Transactional
+    public void settleRefund(UUID adminId, UUID refundId, String note) {
+        requireTeam(adminId, true);
+        String how = TextCleaner.clean(KiranaChecks.SETTLE_NOTE, note);
+        if (!money.settleRefund(refundId, adminId, how, KiranaChecks.now(clock))) {
+            if (!money.refundExists(refundId)) {
+                throw ApiException.notFound("Refund");
+            }
+            throw new ApiException(HttpStatus.CONFLICT, "NOT_FAILED",
+                    "This refund isn't waiting any more: it was settled already, or went through.");
+        }
+    }
+
+    /** Payouts in a status (FAILED, REVERSED, SENDING, ...), newest first, with the shop and its UPI ID now. */
     @Transactional(readOnly = true)
     public List<AdminPayoutView> payouts(UUID adminId, String status) {
         requireTeam(adminId, true);
         return money.payoutsIn(status == null ? "FAILED" : status, LIST_MAX).stream().map(p -> new AdminPayoutView(p.id(),
-                p.shopId(), p.amountPaise(), p.upiId(), p.status(), p.failure(), p.updatedAt())).toList();
+                p.shopId(), p.shopName(), p.amountPaise(), p.upiId(), p.status(), p.failure(), p.updatedAt(),
+                p.failure() != null && p.failure().endsWith("sent again"), p.currentUpiId(), p.upiRecheck()))
+                .toList();
     }
 
     /**
      * A super admin sends a failed or reversed payout again (after the owner fixed his UPI ID, say): its earnings go
-     * into the next run's payout. 409 when it isn't failed or reversed.
+     * into the next run's payout. 409 NOT_FAILED when it isn't failed or reversed; 409 SENT_AGAIN when it was sent
+     * again already (its earnings are in a later payout: nothing to free).
      */
     @Transactional
     public void retryPayout(UUID adminId, UUID payoutId) {
@@ -266,7 +323,9 @@ public class OnlineService {
         if (!"FAILED".equals(p.status()) && !"REVERSED".equals(p.status())) {
             throw new ApiException(HttpStatus.CONFLICT, "NOT_FAILED", "Only a failed or reversed payout is sent again.");
         }
-        money.releaseEarnings(p.id());
+        if (money.releaseEarnings(p.id()) == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "SENT_AGAIN", "This payout was sent again already.");
+        }
         money.payoutNote(p.id(), (p.failure() == null ? "" : p.failure() + " · ") + "sent again",
                 KiranaChecks.now(clock));
     }
@@ -343,8 +402,8 @@ public class OnlineService {
     /** Paid orders still open more than 2 hours after they were placed, oldest first: the team calls the shop. */
     @Transactional(readOnly = true)
     public List<OpenOrderView> openOrders(UUID adminId) {
-        requireTeam(adminId, false);
-        List<OrderStore.Order> list = orders.openBefore(KiranaChecks.now(clock).minus(STUCK_AFTER), LIST_MAX);
+        List<OrderStore.Order> list = orders.openBefore(KiranaChecks.now(clock).minus(STUCK_AFTER),
+                onlyAssignedTo(adminId), LIST_MAX);
         List<UUID> shopIds = list.stream().map(OrderStore.Order::shopId).distinct().toList();
         Map<UUID, ShopDirectory.ShopCard> cards = shops.findAll(shopIds);
         Map<UUID, String> phones = orders.ownerPhones(shopIds);
@@ -370,6 +429,34 @@ public class OnlineService {
         String why = TextCleaner.clean(KiranaChecks.VOID_REASON, reason);
         flow.cancelOrder(c, o, orders.lockPartsOf(o.id()), "Cancelled by Clozest: " + why, "CANCELLED",
                 KiranaChecks.now(clock));
+    }
+
+    /**
+     * What waits on the kirana screens for this person (the badges): a field agent's own shops' open orders and UPI
+     * IDs; for a super admin every shop's, and the certificates, refunds and payouts only they handle.
+     */
+    @Transactional(readOnly = true)
+    public KiranaWaitingView waiting(UUID adminId) {
+        UUID agent = onlyAssignedTo(adminId);
+        long open = orders.openCount(KiranaChecks.now(clock).minus(STUCK_AFTER), agent);
+        long upi = online.recheckCount(agent);
+        if (agent != null) {
+            return new KiranaWaitingView(open, upi, null, null, null);
+        }
+        return new KiranaWaitingView(open, upi, online.fssaiWaiting(FssaiCheckJob.MAX_TRIES),
+                money.failedRefundCount(), money.failedPayoutCount());
+    }
+
+    /**
+     * 403 NOT_ALLOWED unless on the field team; null for a super admin (every shop), the field agent's own id for a
+     * field agent (only the shops assigned to them, as their Businesses list and a shop's page).
+     */
+    private UUID onlyAssignedTo(UUID adminId) {
+        TeamRole role = users.teamRole(adminId);
+        if (!role.onTeam()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "NOT_ALLOWED", "You can't do this.", Map.of());
+        }
+        return role == TeamRole.SUPER_ADMIN ? null : adminId;
     }
 
     private void requireTeam(UUID adminId, boolean superAdminOnly) {

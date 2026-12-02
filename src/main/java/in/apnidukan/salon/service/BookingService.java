@@ -15,6 +15,8 @@ import in.apnidukan.salon.api.BookingResponses.BookingView;
 import in.apnidukan.salon.api.BookingResponses.CancelResult;
 import in.apnidukan.salon.api.BookingResponses.CardFacts;
 import in.apnidukan.salon.api.BookingResponses.DayHours;
+import in.apnidukan.salon.api.BookingResponses.DayBusyView;
+import in.apnidukan.salon.api.BookingResponses.LoadView;
 import in.apnidukan.salon.api.BookingResponses.MyRating;
 import in.apnidukan.salon.api.BookingResponses.OfferBadge;
 import in.apnidukan.salon.api.BookingResponses.OfferMessagesView;
@@ -152,6 +154,7 @@ public class BookingService {
     private final Notifications notifications;
     private final ShopMemberships memberships;
     private final SalonOfferStore offers;
+    private final SalonLoads loads;
     private final int readsPerMinute;
     private final int searchesPerMinute;
 
@@ -164,10 +167,12 @@ public class BookingService {
                           EarlierSlotAlertStore alerts, EarlierSlotAlerts earlierSlots, RatingStore ratings,
                           SalonCardStore cards, SalonOpenDayRepository openDays, VisitFollowUpStore followUps,
                           Notifications notifications, ShopMemberships memberships, SalonOfferStore offers,
+                          SalonLoads loads,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
         this.memberships = memberships;
         this.offers = offers;
+        this.loads = loads;
         this.ratings = ratings;
         this.cards = cards;
         this.openDays = openDays;
@@ -227,9 +232,13 @@ public class BookingService {
                 today.getDayOfWeek().getValue(), Availability.dayStart(today), Availability.dayStart(today.plusDays(1)),
                 today, search);
         int minuteNow = LocalTime.ofInstant(now, SalonTime.ZONE).toSecondOfDay() / 60;
+        // How busy each salon is, from the main database's counters (never the read copy: it decides nothing about
+        // free times), and from memory while the salons are unchanged
+        Map<UUID, SalonLoads.CardLoad> busy = loads.forCards(page.stream().map(ShopCard::id).toList(), now);
         return page.stream()
                 .map(card -> SalonSummary.from(card, card.shopPhotoFileId() == null ? null
-                        : photos.get(card.shopPhotoFileId()), cardFacts(facts.get(card.id()), today, minuteNow)))
+                        : photos.get(card.shopPhotoFileId()), cardFacts(facts.get(card.id()), today, minuteNow),
+                        LoadView.of(busy.get(card.id()))))
                 .toList();
     }
 
@@ -371,16 +380,26 @@ public class BookingService {
         List<SalonSetups.Barber> barbers = calendar.barbersFor(setup, SalonDayService.ids(chosen));
         Interval window = calendar.window(setup, now);
         Interval day = dayInWindow(date, window, now);
-        // The busy time from memory while the salon is unchanged (a booking being moved: read fresh, without it)
+        // The day buttons' colours for the whole window first: one read of its busy time (none while the salon is
+        // unchanged), which the chosen day then uses too. A booking being moved: its window read fresh, without it
+        LocalDate coloured = loads.colouredUntil(current, now);
+        // A move reads the coloured days and the chosen day together, once, without its own booking
+        LocalDate lastRead = date.isAfter(coloured) ? date : coloured;
+        List<AppointmentStore.Busy> movingRows = except == null ? null
+                : appointments.busy(barbers.stream().map(SalonSetups.Barber::id).toList(),
+                        Availability.dayStart(LocalDate.ofInstant(now, SalonTime.ZONE)),
+                        Availability.dayStart(lastRead.plusDays(1)), except);
+        List<DayBusyView> days = loads.days(current, barbers, length, now, movingRows).stream()
+                .map(DayBusyView::of).toList();
         List<Instant> starts = day == null ? List.of()
                 : Availability.starts(except == null ? calendar.setupDays(current, barbers, date)
-                        : calendar.setupDays(barbers, date, except), length, day.start(), day.end());
+                        : SalonCalendar.daysFrom(barbers, date, movingRows), length, day.start(), day.end());
         List<SalonOffer> running = setup.offersFrom(date);   // from memory with the setup: no read
         // A booking being moved is priced as the move will price it: from the prices it was booked at
         List<BookedService> base = booked.isEmpty() ? chosen : listPrices(booked);
         return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(),
                 starts.stream().map(t -> Slot.of(t, t.minus(LATE_CANCEL), SalonOffer.price(base, running, t)))
-                        .toList());
+                        .toList(), days);
     }
 
     /**

@@ -285,7 +285,15 @@ public final class OrderResponses {
 
     // ---------- the admin website ----------
 
-    public record UpiRecheckView(UUID shopId, String shopName, String upiId, Instant changedAt) {
+    /**
+     * A changed UPI ID waiting for the field team.
+     * @param upiId      the ID now (null if the shop has none: nothing to check, payouts stay on hold)
+     * @param previousId the one it replaced, the last the team checked (null if none was kept)
+     * @param ownerPhone the owner's phone, to call
+     * @param changedAt  when it was changed (the last change)
+     */
+    public record UpiRecheckView(UUID shopId, String shopName, String upiId, String previousId, String ownerPhone,
+                                 Instant changedAt) {
     }
 
     /**
@@ -301,11 +309,34 @@ public final class OrderResponses {
                                 Instant placedAt) {
     }
 
+    /**
+     * A refund Razorpay refused, not settled yet: a super admin pays it back by hand, then marks it settled.
+     * @param orderNos      its order's number, or every order of the checkout ("1042, 1043")
+     * @param shopNames     those orders' shops
+     * @param customerPhone the customer's phone, to call (null once their account is deleted)
+     * @param paymentId     the Razorpay payment it was meant to go back to
+     */
     public record FailedRefundView(UUID id, UUID checkoutId, long amountPaise, String reason, String failure,
-                                   Instant updatedAt) {
+                                   Instant updatedAt, String orderNos, String shopNames, String customerPhone,
+                                   String paymentId) {
     }
 
-    public record AdminPayoutView(UUID id, UUID shopId, long amountPaise, String upiId, String status, String failure,
-                                  Instant updatedAt) {
+    /**
+     * A payout for the admin website.
+     * @param sentAgain    a failed or reversed payout already sent again (its earnings go into a later payout)
+     * @param currentUpiId the shop's UPI ID now: a payout sent again goes to it
+     * @param upiRecheck   that UPI ID waits for the field team's check (paid once it's checked)
+     */
+    public record AdminPayoutView(UUID id, UUID shopId, String shopName, long amountPaise, String upiId, String status,
+                                  String failure, Instant updatedAt, boolean sentAgain, String currentUpiId,
+                                  boolean upiRecheck) {
+    }
+
+    /**
+     * What waits for this person on the admin website's kirana screens (a field agent: only their shops' open orders
+     * and UPI IDs; the other counts are null for them).
+     */
+    public record KiranaWaitingView(long openOrders, long upiChecks, Long fssaiToCheck, Long failedRefunds,
+                                    Long failedPayouts) {
     }
 }

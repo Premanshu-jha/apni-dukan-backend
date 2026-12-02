@@ -115,8 +115,45 @@ public class ProductService {
     /** Products at or below their alert (or below zero), for "Running out". */
     @Transactional(readOnly = true)
     public List<ProductView> runningOut(UUID userId) {
+        return runningOut(userId, 0);
+    }
+
+    /**
+     * "Running out", RUNNING_OUT_MAX a page from {@code page} 0 (a shorter page is the last), so a shop with more
+     * low products reaches every one of them.
+     */
+    @Transactional(readOnly = true)
+    public List<ProductView> runningOut(UUID userId, int page) {
         Caller c = access.caller(userId);
-        return views(products.runningOut(c.shopId(), RUNNING_OUT_MAX));
+        if (page < 0 || page > 1_000) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("page", "not valid"));
+        }
+        return views(products.runningOut(c.shopId(), page * RUNNING_OUT_MAX, RUNNING_OUT_MAX));
+    }
+
+    /**
+     * A product's stock changes, newest first, PAGE a page from {@code page} 0: page 0 is what detail() shows, later
+     * pages the older ones. 404 PRODUCT_NOT_FOUND if not this shop's.
+     */
+    @Transactional(readOnly = true)
+    public List<MoveView> moves(UUID userId, UUID productId, int page) {
+        Caller c = access.caller(userId);
+        if (page < 0 || page > 1_000) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("page", "not valid"));
+        }
+        Product p = products.find(c.shopId(), productId).orElseThrow(ProductService::notFound);
+        return moveViews(products.moves(p.id(), page * PAGE, PAGE));
+    }
+
+    private List<MoveView> moveViews(List<MoveRow> moves) {
+        Map<UUID, String> names = KiranaChecks.names(users, moves.stream().map(MoveRow::by).filter(Objects::nonNull)
+                .distinct().toList());
+        return moves.stream()
+                .map(m -> new MoveView(Quantities.json(m.change()), Quantities.json(m.stockAfter()),
+                        m.reason(), m.billId(), m.billNo(), m.note(), names.get(m.by()), m.at()))
+                .toList();
     }
 
     /**

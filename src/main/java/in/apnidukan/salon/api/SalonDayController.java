@@ -91,7 +91,7 @@ public class SalonDayController {
 
     /**
      * The owner's history: bookings and walk-ins on the India dates from..to (at most 31 days), latest first, 100 a
-     * page, with a count per status and the completed amount at list price. The next page: afterStart and afterId
+     * page, with a count per status and the completed amount at booked prices (offer applied). The next page: afterStart and afterId
      * from `next` (both or neither). Owner or helper.
      */
     @GetMapping("/history")

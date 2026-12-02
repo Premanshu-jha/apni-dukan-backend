@@ -58,6 +58,13 @@ public class AppointmentStore {
     /** The same for every barber of the salon (through ix_appointments_shop_range, that day's rows only). */
     private static final String SALON_BUSY_SQL = "SELECT staff_id, starts_at, ends_at, kind = 'BLOCK' FROM appointments "
             + "WHERE shop_id = ? AND " + HOLDING + " AND time_range && tstzrange(?, ?, '[)')";
+    /**
+     * The same for every barber of several salons at once (a page of salon cards), each row with its salon: one
+     * index range per salon, as SALON_BUSY_SQL.
+     */
+    private static final String SALONS_BUSY_SQL = "SELECT a.shop_id, a.staff_id, a.starts_at, a.ends_at, "
+            + "a.kind = 'BLOCK' FROM unnest(?::uuid[]) AS s(id) "
+            + "JOIN appointments a ON a.shop_id = s.id AND a.time_range && tstzrange(?, ?, '[)') WHERE a." + HOLDING;
     /** Upcoming: still open (CONFIRMED or IN_SERVICE) and not over yet. Past: everything else. */
     private static final String UPCOMING_SQL = "SELECT " + COLUMNS + " FROM appointments WHERE customer_id = ? "
             + "AND status IN ('CONFIRMED', 'IN_SERVICE') AND ends_at > ? ORDER BY starts_at, id LIMIT ?";
@@ -454,6 +461,24 @@ public class AppointmentStore {
         }, BUSY_ROW);
     }
 
+    /** A busy stretch with the salon it is in (salonsBusy). */
+    public record SalonBusy(UUID shopId, Busy busy) {
+    }
+
+    /** salonBusy() for several salons in one statement (SalonCalendar.preload). */
+    public List<SalonBusy> salonsBusy(Collection<UUID> shopIds, Instant from, Instant to) {
+        if (shopIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query(SALONS_BUSY_SQL, ps -> {
+            ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray()));
+            ps.setObject(2, at(from));
+            ps.setObject(3, at(to));
+        }, (rs, i) -> new SalonBusy(rs.getObject(1, UUID.class), new Busy(rs.getObject(2, UUID.class),
+                new Interval(rs.getObject(3, OffsetDateTime.class).toInstant(),
+                        rs.getObject(4, OffsetDateTime.class).toInstant()), rs.getBoolean(5))));
+    }
+
     /** busy() for every barber of the salon, [from, to): what SalonCalendar keeps in memory per salon and day. */
     public List<Busy> salonBusy(UUID shopId, Instant from, Instant to) {
         return jdbc.query(SALON_BUSY_SQL, BUSY_ROW, shopId, at(from), at(to));
@@ -480,7 +505,7 @@ public class AppointmentStore {
         return counts;
     }
 
-    /** The list prices of the services of everything COMPLETED that started in [from, to). */
+    /** The booked prices (offer applied) of the services of everything COMPLETED that started in [from, to). */
     public long completedPaise(UUID shopId, Instant from, Instant to) {
         Long sum = jdbc.queryForObject("SELECT COALESCE(SUM(s.price_paise), 0) FROM appointment_services s "
                         + "JOIN appointments a ON a.id = s.appointment_id WHERE a.shop_id = ? AND a.kind <> 'BLOCK' "

@@ -1485,13 +1485,14 @@ class SalonBookingIntegrationTest {
                 .exchange((rq, res) -> java.util.Map.entry(String.valueOf(res.getHeaders().getETag()),
                         new String(res.getBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)));
         assertThat(first.getValue()).contains("test/" + photo);
-        CLOCK.advance(Duration.ofMinutes(20));   // 10:20 in India: the same hour, so the same link
+        // Read again at once: nothing changed (the busy labels move with the quarter hours, so a list read a
+        // quarter hour later is a new answer anyway; the photo link stays the same within the hour)
         var again = http.get().uri(path).headers(h -> {
             h.setBearerAuth(token(customer));
             h.setIfNoneMatch(first.getKey());
         }).exchange((rq, res) -> res.getStatusCode().value());
         assertThat(again).isEqualTo(304);
-        CLOCK.advance(Duration.ofMinutes(20));   // 10:40 in India, 05:10 UTC: the next hour, a new link, the list changed
+        CLOCK.advance(Duration.ofMinutes(40));   // 10:40 in India, 05:10 UTC: the next hour, a new link, the list changed
         var fresh = http.get().uri(path).headers(h -> {
             h.setBearerAuth(token(customer));
             h.setIfNoneMatch(first.getKey());
@@ -2421,6 +2422,146 @@ class SalonBookingIntegrationTest {
     }
 
     /** A token that carries the shop (the files module takes the shop from the token). */
+    // ---------- how busy salons are (cards and day buttons) ----------
+
+    @Test
+    void theSalonCardSaysHowBusyTodayIsAndWhenTheNextFreeTimeIs() {
+        // Empty: many free times, the first start after the 30 minutes' notice
+        Object load = load();
+        assertThat(field(load, "date")).isEqualTo("2026-11-10");
+        assertThat(field(load, "level")).isEqualTo("MANY");
+        assertThat(field(load, "nextFree")).isEqualTo(at("10:30").toString());
+        assertThat(field(load, "nextFreeTime")).isEqualTo("10:30");
+
+        // Raju busy the whole day: half of the bookable time is taken, Sunil is still free at 10:30
+        insertWalkIn(raju, "10:00", 660);
+        assertThat(field(load(), "level")).isEqualTo("FILLING");
+        assertThat(field(load(), "nextFreeTime")).isEqualTo("10:30");
+
+        // Sunil busy until 20:50: no 30-minute haircut or 45-minute facial fits any more today: full, free tomorrow
+        insertWalkIn(sunil, "10:00", 650);
+        load = load();
+        assertThat(field(load, "date")).isEqualTo("2026-11-10");
+        assertThat(field(load, "level")).isEqualTo("FULL");
+        assertThat(field(load, "nextFree")).isEqualTo(at("10:00").plus(Duration.ofDays(1)).toString());
+
+        // After closing, the label is about tomorrow
+        CLOCK.set(at("21:30"));
+        load = load();
+        assertThat(field(load, "date")).isEqualTo("2026-11-11");
+        assertThat(field(load, "level")).isEqualTo("MANY");
+        assertThat(field(load, "nextFreeTime")).isEqualTo("10:00");
+    }
+
+    @Test
+    void aSalonFullForItsWholeShortBookingWindowSaysFullWithNoNextFreeTime() {
+        // Bookings up to tomorrow only; both barbers busy today and tomorrow
+        Map<String, Object> settings = new HashMap<>();
+        settings.put("maxDaysAhead", 1);
+        assertThat(patch("/salon/settings", settings, owner).status()).isEqualTo(200);
+        insertWalkIn(raju, "10:00", 660);
+        insertWalkIn(sunil, "10:00", 660);
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, "
+                + "created_at, updated_at) SELECT gen_random_uuid(), shop_id, staff_id, kind, starts_at + interval '1 day', "
+                + "ends_at + interval '1 day', status, created_by, created_at, updated_at FROM appointments "
+                + "WHERE shop_id = ? AND kind = 'WALK_IN'", salon);
+        Object load = load();
+        assertThat(load).as("a full salon keeps its label").isNotNull();
+        assertThat(field(load, "date")).isEqualTo("2026-11-10");
+        assertThat(field(load, "level")).isEqualTo("FULL");
+        assertThat(field(load, "nextFree")).isNull();
+    }
+
+    @Test
+    void aBookingOrCancelChangesTheLabelAtOnceAndCustomersNeverSeeHowFewBookingsASalonHas() {
+        assertThat(field(load(), "level")).isEqualTo("MANY");
+        // Leave only Raju's 12:00 haircut-and-beard window free today... then book it
+        insertWalkIn(raju, "10:00", 120);
+        insertWalkIn(raju, "12:45", 495);
+        insertWalkIn(sunil, "10:00", 660);
+        assertThat(field(load(), "level")).isEqualTo("FILLING");   // read again: the counter moved
+        Reply booked = book(customer, at("12:00"), List.of(haircut, beard), UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isEqualTo(201);
+        assertThat(field(load(), "level")).isEqualTo("FULL");
+        assertThat(post("/bookings/" + id(booked) + "/cancel", null, customer).status()).isEqualTo(200);
+        assertThat(field(load(), "level")).isEqualTo("FILLING");
+        // Only three levels ever: nothing says "no bookings"
+        assertThat(get("/salons?lat=17.466&lng=78.365", customer).text()).doesNotContain("NONE", "EMPTY", "QUIET");
+    }
+
+    @Test
+    void aSalonWithNobodyWorkingThisWeekHasNoLabelAndAClosedTodayLabelsItsNextWorkingDay() {
+        // A festival closure today: the label is about tomorrow
+        assertThat(post("/salon/closures", Map.of("date", "2026-11-10"), owner).status())
+                .isEqualTo(201);
+        Object load = load();
+        assertThat(field(load, "date")).isEqualTo("2026-11-11");
+        assertThat(field(load, "nextFree")).isEqualTo(at("10:00").plus(Duration.ofDays(1)).toString());
+        // No barbers doing any service: no label at all
+        jdbc.update("UPDATE salon_staff SET active = false WHERE shop_id = ?", salon);
+        assertThat(field(near().get(0), "load")).isNull();
+    }
+
+    @Test
+    void theFreeTimesAnswerColoursEveryDayOfTheBookingWindowForTheChosenServices() {
+        String path = "/salons/" + salon + "/availability?services=" + facial + "&date=2026-11-10";
+        List<?> days = (List<?>) field(get(path, customer).body(), "days");
+        assertThat(days).hasSize(8);   // today and the 7 days ahead (the default window)
+        assertThat(field(days.get(0), "date")).isEqualTo("2026-11-10");
+        assertThat(days.stream().map(d -> field(d, "level")).distinct().toList()).containsExactly("MANY");
+        // Only Sunil does facials: with him busy today, today is full for a facial, but not for a haircut
+        insertWalkIn(sunil, "10:00", 660);
+        days = (List<?>) field(get(path, customer).body(), "days");
+        assertThat(field(days.get(0), "level")).isEqualTo("FULL");
+        assertThat(field(days.get(1), "level")).isEqualTo("MANY");
+        List<?> haircutDays = (List<?>) field(get("/salons/" + salon + "/availability?services=" + haircut
+                + "&date=2026-11-11", customer).body(), "days");
+        assertThat(field(haircutDays.get(0), "level")).isEqualTo("FILLING");
+        // After closing, today can't be booked any more: no colour
+        CLOCK.set(at("21:30"));
+        days = (List<?>) field(get(path, customer).body(), "days");
+        assertThat(field(days.get(0), "level")).isNull();
+    }
+
+    @Test
+    void movingABookingCountsItsOwnTimeAsFreeInTheDayColoursToo() {
+        insertWalkIn(sunil, "10:00", 660);
+        insertWalkIn(raju, "10:00", 120);
+        insertWalkIn(raju, "12:30", 510);
+        Reply booked = book(customer, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isEqualTo(201);
+        String path = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-11-10";
+        assertThat(field(((List<?>) field(get(path, customer).body(), "days")).get(0), "level")).isEqualTo("FULL");
+        List<?> moving = (List<?>) field(get(path + "&moving=" + id(booked), customer).body(), "days");
+        assertThat(field(moving.get(0), "level")).isEqualTo("FILLING");
+    }
+
+    @Test
+    void salonsWithoutBarbersOnTheSamePageHaveNoLabelAndOursKeepsItsOwn() {
+        for (int i = 0; i < 5; i++) {
+            UUID other = UUID.randomUUID();
+            TestData.salon(jdbc, other, person("97000001" + String.format("%02d", i)));
+            jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", other);
+        }
+        List<?> page = near();
+        assertThat(page).hasSize(6);
+        assertThat(page.stream().filter(s -> field(s, "load") != null).map(s -> field(s, "id")).toList())
+                .containsExactly(salon.toString());
+        assertThat(field(load(), "level")).isEqualTo("MANY");
+    }
+
+    private List<?> near() {
+        Reply r = get("/salons?lat=17.466&lng=78.365", customer);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return (List<?>) r.body();
+    }
+
+    /** Our salon's card load. */
+    private Object load() {
+        return field(near().stream().filter(s -> salon.toString().equals(field(s, "id"))).findFirst().orElseThrow(),
+                "load");
+    }
+
     private String shopToken(UUID who, UUID shopId) {
         return jwt.issue(new AuthPrincipal(who, shopId, "OWNER", false), sessions.currentGeneration(who)).token();
     }

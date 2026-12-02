@@ -84,6 +84,16 @@ public class AdminAnalyticsController {
         return analytics.subscriptions(caller());
     }
 
+    /**
+     * Every salon behind a subscription tile ({@code group}: TRIALS_ENDING, PROBLEMS, GRACE or HIDDEN), 50 a page
+     * from {@code page} 0, with {@code more}. Super admins.
+     */
+    @GetMapping("/subscriptions/salons")
+    public AnalyticsService.SubscriptionGroupView subscriptionGroup(@RequestParam String group,
+                                                                    @RequestParam(defaultValue = "0") int page) {
+        return analytics.subscriptionGroup(caller(), group, page);
+    }
+
     @GetMapping("/people")
     public PeopleView people(@RequestParam(required = false) String from, @RequestParam(required = false) String to) {
         return analytics.people(caller(), AnalyticsService.parseDay(from, "from"), AnalyticsService.parseDay(to, "to"));

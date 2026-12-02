@@ -15,6 +15,9 @@ public interface SalonServiceItemRepository extends JpaRepository<SalonServiceIt
     /** The salon's active services only, in the app's order. */
     List<SalonServiceItem> findByShopIdAndActiveTrueOrderBySortOrderAscNameAsc(UUID shopId);
 
+    /** The active services of several salons at once, in each salon's order. */
+    List<SalonServiceItem> findByShopIdInAndActiveTrueOrderBySortOrderAscNameAsc(java.util.Collection<UUID> shopIds);
+
     /** Only finds it if it belongs to this salon, so one salon can never read or edit another's. */
     Optional<SalonServiceItem> findByIdAndShopId(UUID id, UUID shopId);
 

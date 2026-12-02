@@ -68,6 +68,27 @@ public class SalonVersionStore {
                 }, shopId);
     }
 
+    /** findWithPause() for several salons in one statement (a page of salon cards), each by its id. */
+    public java.util.Map<UUID, Now> findAllWithPause(java.util.Collection<UUID> shopIds) {
+        java.util.Map<UUID, Now> out = new java.util.HashMap<>();
+        if (shopIds.isEmpty()) {
+            return out;
+        }
+        jdbc.query("SELECT s.id, v.version, v.setup_version, p.paused_until, ss.bookable_until "
+                        + "FROM unnest(?::uuid[]) AS s(id) "
+                        + "LEFT JOIN salon_versions v ON v.shop_id = s.id LEFT JOIN salon_pauses p ON p.shop_id = s.id "
+                        + "LEFT JOIN salon_subscriptions ss ON ss.shop_id = s.id",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())),
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                    java.sql.Timestamp paused = rs.getTimestamp(4);
+                    java.sql.Timestamp bookable = rs.getTimestamp(5);
+                    out.put(rs.getObject(1, UUID.class), new Now(new Versions(rs.getLong(2), rs.getLong(3)),
+                            paused == null ? null : paused.toInstant(),
+                            bookable == null || !subscriptionsEnforced ? null : bookable.toInstant()));
+                });
+        return out;
+    }
+
     /**
      * The counters as a day board answer needs them, and the oldest transaction still running (its id: the day
      * board's delta cursor, see V21), in one query. Read before the board's rows, so nothing written after it can be

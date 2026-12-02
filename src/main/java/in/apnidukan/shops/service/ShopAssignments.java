@@ -165,6 +165,12 @@ public class ShopAssignments implements FieldAssignments {
         return store.pendingCounts(adminIds);
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Map<String, Long>> pendingLists(Collection<UUID> adminIds) {
+        return store.pendingLists(adminIds);
+    }
+
     /**
      * A super admin gives a waiting business to this field agent (any pincode: a super admin may send someone outside
      * their area). 404 if there's no such business; 409 WRONG_STATUS unless it is waiting for a visit; 400

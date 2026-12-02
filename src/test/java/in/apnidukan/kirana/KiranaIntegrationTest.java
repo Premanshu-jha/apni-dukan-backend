@@ -453,6 +453,34 @@ class KiranaIntegrationTest {
     }
 
     @Test
+    void everyProductRunningOutAndEveryStockChangeCanBeReachedPageByPage() {
+        String owner = kiranaOwner(OWNER_PHONE);
+        UUID shopId = shopId(owner);
+        UUID by = jdbc.queryForObject("SELECT user_id FROM shop_members WHERE shop_id = ? AND role = 'OWNER'",
+                UUID.class, shopId);
+        // 205 products below zero: more than one page of "Running out"
+        for (int i = 1; i <= 205; i++) {
+            jdbc.update("INSERT INTO kirana_products (id, shop_id, name, unit, price_paise, stock, active, version, "
+                    + "created_by, created_at, updated_at) VALUES (?, ?, ?, 'PIECE', 1000, -1, true, 0, ?, now(), now())",
+                    UUID.randomUUID(), shopId, String.format("Low %03d", i), by);
+        }
+        List<?> first = getListBody(get("/kirana/products/running-out", owner));
+        assertThat(first).hasSize(200);
+        List<?> second = getListBody(get("/kirana/products/running-out?page=1", owner));
+        assertThat(second).hasSize(5);
+        assertThat(((Map<?, ?>) second.get(4)).get("name")).isEqualTo("Low 205");
+
+        // 55 stock changes of one product: the page shows the latest 50, the rest a page further
+        String eggs = id(post("/kirana/products", stocked("Farm Eggs 6 pcs", "PIECE", 4800, "100", null), owner));
+        for (int i = 0; i < 54; i++) {
+            assertThat(post("/kirana/bills", bill("CASH", null, line(eggs, "1")), owner).status()).isEqualTo(201);
+        }
+        assertThat((List<?>) get("/kirana/products/" + eggs, owner).body().get("moves")).hasSize(50);
+        assertThat(getListBody(get("/kirana/products/" + eggs + "/moves?page=1", owner))).hasSize(5);
+        assertThat(get("/kirana/products/" + UUID.randomUUID() + "/moves?page=1", owner).status()).isEqualTo(404);
+    }
+
+    @Test
     void aBillWithAWrongQuantityOrARemovedProductIsRefusedAndChangesNothing() {
         String owner = kiranaOwner(OWNER_PHONE);
         String milk = id(post("/kirana/products", stocked("Amul Taaza 500 ml", "PIECE", 2700, "20", null), owner));

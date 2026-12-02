@@ -28,9 +28,17 @@ public final class Availability {
      * @param busy          appointments holding his time (bookings, walk-ins, blocks), from start to planned end
      * @param bookedMinutes minutes of bookings and walk-ins he already has that day (to share work out evenly)
      * @param addedAt       when he was added to the salon (the tie-breaker after bookedMinutes)
+     * @param blocks        the busy stretches that are blocks (break, leave, closed day): time he isn't working,
+     *                      not time taken by customers (how busy a day looks, DayLoad)
      */
     public record BarberDay(UUID staffId, List<Interval> working, List<Interval> busy, long bookedMinutes,
-                            Instant addedAt) {
+                            Instant addedAt, List<Interval> blocks) {
+
+        /** A day without its blocks told apart (they are in busy either way). */
+        public BarberDay(UUID staffId, List<Interval> working, List<Interval> busy, long bookedMinutes,
+                         Instant addedAt) {
+            this(staffId, working, busy, bookedMinutes, addedAt, List.of());
+        }
 
         /** True if the slot lies inside one block of his working hours and touches none of his busy time. */
         public boolean fits(Interval slot) {
@@ -81,6 +89,19 @@ public final class Availability {
             }
         }
         return starts;
+    }
+
+    /**
+     * The first start that starts() would offer, without building the whole list (a salon card's "Next free").
+     */
+    public static Optional<Instant> firstStart(List<BarberDay> barbers, Duration length, Instant from, Instant until) {
+        for (Instant t = roundUpToStep(from); t.isBefore(until); t = t.plus(STEP)) {
+            Interval slot = Interval.of(t, length);
+            if (barbers.stream().anyMatch(b -> b.fits(slot))) {
+                return Optional.of(t);
+            }
+        }
+        return Optional.empty();
     }
 
     /**

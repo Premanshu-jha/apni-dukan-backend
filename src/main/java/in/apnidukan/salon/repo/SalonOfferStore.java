@@ -81,6 +81,20 @@ public class SalonOfferStore {
                 + "ORDER BY o.starts_on, o.percent_off DESC, o.id", SalonOfferStore::offer, shopId, from);
     }
 
+    /** current() for several salons in one statement (their setups read together for a page of salon cards). */
+    public List<SalonOffer> currentAll(java.util.Collection<UUID> shopIds, LocalDate from) {
+        if (shopIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query(CURRENT_ALL, ps -> {
+            ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray()));
+            ps.setObject(2, from);
+        }, SalonOfferStore::offer);
+    }
+
+    private static final String CURRENT_ALL = OFFER + " WHERE o.shop_id = ANY(?) AND o.ended_at IS NULL "
+            + "AND o.ends_on >= ? ORDER BY o.starts_on, o.percent_off DESC, o.id";
+
     /**
      * The salon's offers, each with its bookings (the owner's list): those running or to come on {@code today} first
      * (so each can be ended), then the rest; newest first within each.

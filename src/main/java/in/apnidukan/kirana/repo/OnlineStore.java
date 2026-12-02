@@ -58,7 +58,14 @@ public class OnlineStore {
     }
 
     /** A UPI ID waiting for the field team's re-check, with the shop's name. */
-    public record Recheck(UUID shopId, String shopName, String upiId, Instant changedAt) {
+    /**
+     * A UPI ID waiting for the field team.
+     * @param upiId      the shop's UPI ID now (null if the settings row is gone)
+     * @param previousId the one it replaced (the last one the team checked), null if none was kept
+     * @param ownerPhone the owner's phone, to call
+     */
+    public record Recheck(UUID shopId, String shopName, String upiId, String previousId, String ownerPhone,
+                          Instant changedAt) {
     }
 
     /** A certificate waiting for the AI's read. */
@@ -204,26 +211,63 @@ public class OnlineStore {
                         rs.getInt(4)), maxTries, limit);
     }
 
-    /** The shop's UPI ID changed after approval: its payouts wait for the field team's re-check. */
-    public void markUpiRecheck(UUID shopId, Instant now) {
+    /**
+     * The shop's UPI ID changed after approval: its payouts wait for the field team's re-check. {@code previous}: the
+     * ID it replaced, kept only when the last one was checked (two changes before a check compare with the checked
+     * one, not the one in between).
+     */
+    public void markUpiRecheck(UUID shopId, String previous, Instant now) {
         lock(shopId, now);
-        jdbc.update("UPDATE kirana_online SET upi_recheck = true, upi_checked_by = NULL, upi_checked_at = NULL, "
-                + "updated_at = ? WHERE shop_id = ?", at(now), shopId);
+        jdbc.update("UPDATE kirana_online SET upi_previous_id = CASE WHEN upi_recheck THEN upi_previous_id ELSE ? END, "
+                + "upi_recheck = true, upi_checked_by = NULL, upi_checked_at = NULL, upi_changed_at = ?, "
+                + "updated_at = ? WHERE shop_id = ?", previous, at(now), at(now), shopId);
     }
 
     /** The field team checked the UPI ID: payouts go again. Whether it was waiting. */
     public boolean clearUpiRecheck(UUID shopId, UUID by, Instant now) {
         return jdbc.update("UPDATE kirana_online SET upi_recheck = false, upi_checked_by = ?, upi_checked_at = ?, "
-                + "updated_at = ? WHERE shop_id = ? AND upi_recheck", by, at(now), at(now), shopId) > 0;
+                + "upi_previous_id = NULL, updated_at = ? WHERE shop_id = ? AND upi_recheck", by, at(now), at(now),
+                shopId) > 0;
     }
 
-    /** UPI IDs waiting for the field team's re-check, oldest first. */
-    public List<Recheck> rechecks(int limit) {
-        return jdbc.query("SELECT o.shop_id, s.name, k.upi_id, o.updated_at FROM kirana_online o "
-                        + "JOIN shops s ON s.id = o.shop_id LEFT JOIN kirana_settings k ON k.shop_id = o.shop_id "
-                        + "WHERE o.upi_recheck ORDER BY o.updated_at, o.shop_id LIMIT ?",
-                (rs, i) -> new Recheck(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
-                        rs.getObject(4, OffsetDateTime.class).toInstant()), limit);
+    private static final String RECHECKS = "SELECT o.shop_id, s.name, k.upi_id, o.upi_previous_id, "
+            + "(SELECT u.phone FROM shop_members m JOIN users u ON u.id = m.user_id "
+            + "WHERE m.shop_id = o.shop_id AND m.role = 'OWNER' LIMIT 1), coalesce(o.upi_changed_at, o.updated_at) "
+            + "FROM kirana_online o JOIN shops s ON s.id = o.shop_id LEFT JOIN kirana_settings k ON k.shop_id = o.shop_id "
+            + "WHERE o.upi_recheck ";
+    private static final String RECHECKS_ALL = RECHECKS + "ORDER BY o.upi_changed_at, o.shop_id LIMIT ?";
+    private static final String RECHECKS_OF = RECHECKS + "AND s.assigned_admin_id = ? "
+            + "ORDER BY o.upi_changed_at, o.shop_id LIMIT ?";
+
+    /**
+     * UPI IDs waiting for the field team's re-check, the longest waiting first (ix_kirana_online_upi_changed): every
+     * shop's, or (a field agent) only the shops assigned to them.
+     */
+    public List<Recheck> rechecks(UUID assignee, int limit) {
+        org.springframework.jdbc.core.RowMapper<Recheck> row = (rs, i) -> new Recheck(rs.getObject(1, UUID.class),
+                rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5),
+                rs.getObject(6, OffsetDateTime.class).toInstant());
+        return assignee == null ? jdbc.query(RECHECKS_ALL, row, limit) : jdbc.query(RECHECKS_OF, row, assignee, limit);
+    }
+
+    /** The field agent a shop is assigned to (its visit; it stays after the decision), if any. */
+    public Optional<UUID> assignee(UUID shopId) {
+        return jdbc.query("SELECT assigned_admin_id FROM shops WHERE id = ?", (rs, i) -> rs.getObject(1, UUID.class),
+                shopId).stream().filter(java.util.Objects::nonNull).findFirst();
+    }
+
+    /** How many UPI IDs wait for the field team: every shop's, or only this field agent's shops. */
+    public long recheckCount(UUID assignee) {
+        return assignee == null
+                ? count(jdbc.queryForObject("SELECT count(*) FROM kirana_online WHERE upi_recheck", Long.class))
+                : count(jdbc.queryForObject("SELECT count(*) FROM kirana_online o JOIN shops s ON s.id = o.shop_id "
+                        + "WHERE o.upi_recheck AND s.assigned_admin_id = ?", Long.class, assignee));
+    }
+
+    /** How many certificates wait for a person (as {@link #fssaiChecks} lists CHECKING ones). */
+    public long fssaiWaiting(int minTries) {
+        return count(jdbc.queryForObject("SELECT count(*) FROM kirana_online WHERE fssai_status = 'CHECKING' "
+                + "AND fssai_tries >= ?", Long.class, minTries));
     }
 
     /** A customer's rating of a delivered order (1–5), added to the shop's average. */
@@ -272,5 +316,10 @@ public class OnlineStore {
                 rs.getObject("updated_at", OffsetDateTime.class).toInstant(),
                 rs.getDate("fssai_kept_until") == null ? null : rs.getDate("fssai_kept_until").toLocalDate(),
                 rs.getObject("fssai_kept_file_id", UUID.class));
+    }
+
+    /** A count(*) answer (never null for count, but the driver's type says it may be). */
+    private static long count(Long n) {
+        return n == null ? 0 : n;
     }
 }
