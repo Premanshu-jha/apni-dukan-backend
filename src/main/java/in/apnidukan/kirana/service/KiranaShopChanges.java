@@ -67,4 +67,14 @@ class KiranaShopChanges implements ShopChangeListener {
     public void closed(UUID shopId) {
         // a closed shop's rows stay, like every other closed shop's
     }
+
+    /**
+     * A closed kirana's personal data, taken out of use (DPDP, with the shop's): the FSSAI licence number and the UPI
+     * IDs (often phone@bank), into the locked copy and out of the rows. Done whatever the switch (a kirana closed while
+     * it was on still holds them); a salon has no rows: nothing.
+     */
+    @Override
+    public java.util.Map<String, Object> retiring(UUID shopId, java.time.Instant now) {
+        return online.retire(shopId, now);
+    }
 }

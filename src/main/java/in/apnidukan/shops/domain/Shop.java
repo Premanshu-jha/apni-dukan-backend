@@ -195,6 +195,14 @@ public class Shop {
     @JdbcTypeCode(SqlTypes.ARRAY)
     private String[] statusReasonCodes;
 
+    /**
+     * When a closed shop's personal data went into the locked copy and out of this row (ShopRetirement, V103); null
+     * until then. Not in the history: the history's copies are wiped then too.
+     */
+    @Column(name = "personal_data_retired_at")
+    @NotAudited
+    private Instant personalDataRetiredAt;
+
     @Version
     @Column(nullable = false)
     private long version;
@@ -522,6 +530,36 @@ public class Shop {
         setRegistrationDoc(null, null, now);
         this.updatedAt = now;
     }
+
+    /** What a retired shop's owner name and address line read: the columns can't be empty. */
+    public static final String REMOVED = in.apnidukan.common.privacy.Retention.REMOVED;
+
+    /**
+     * A closed shop's personal data goes (ShopRetirement, which kept it in the locked copy first): the owner's name
+     * and the address line read {@link #REMOVED}, the pin is rounded to about a kilometre (the area stays, for the
+     * customers' past bookings), GSTIN and Udyam numbers go, and so do the photos, the video and the registration
+     * document with what was read from it. The name, area, city and pincode stay.
+     */
+    public void retirePersonalData(Instant now) {
+        if (status != ShopStatus.CLOSED) {
+            throw new IllegalStateException("Only a closed shop's personal data is retired");
+        }
+        this.ownerName = REMOVED;
+        this.addressLine = REMOVED;
+        this.latitude = latitude.setScale(2, java.math.RoundingMode.HALF_UP).setScale(6);
+        this.longitude = longitude.setScale(2, java.math.RoundingMode.HALF_UP).setScale(6);
+        this.gstin = null;
+        this.udyamNumber = null;
+        this.statusReason = null;   // the owner's words on why they closed
+        this.ownerPhotoFileId = null;
+        this.shopPhotoFileId = null;
+        this.shopVideoFileId = null;
+        setRegistrationDoc(null, null, now);
+        this.personalDataRetiredAt = now;
+        this.updatedAt = now;
+    }
+
+    public Instant getPersonalDataRetiredAt() { return personalDataRetiredAt; }
 
     public ShopDetails details() {
         return new ShopDetails(name, ownerName, addressLine, area, city, pincode, latitude, longitude, gstin, udyamNumber);

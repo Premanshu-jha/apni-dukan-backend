@@ -8,6 +8,7 @@ import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonClosingStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
+import in.apnidukan.salon.repo.StaffHistoryStore;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
@@ -50,10 +51,13 @@ class SalonShopChanges implements ShopChangeListener {
     private final SalonAccessStore access;
     private final SalonStaffRepository staff;
     private final SalonClosingStore closings;
+    private final StaffHistoryStore staffHistory;
     private final Clock clock;
 
     SalonShopChanges(AppointmentStore appointments, ShopDirectory shops, SalonNotices notices,
-                     SalonAccessStore access, SalonStaffRepository staff, SalonClosingStore closings, Clock clock) {
+                     SalonAccessStore access, SalonStaffRepository staff, SalonClosingStore closings,
+                     StaffHistoryStore staffHistory, Clock clock) {
+        this.staffHistory = staffHistory;
         this.closings = closings;
         this.appointments = appointments;
         this.shops = shops;
@@ -175,5 +179,31 @@ class SalonShopChanges implements ShopChangeListener {
     public void suspended(UUID shopId) {
         Instant now = clock.instant();
         closings.queue(shopId, SUSPENDED_REASON, SUSPENDED_DETAIL, now.minus(SalonDayService.LATE_ALLOWANCE), now);
+    }
+
+    /** What a retired salon's barbers are called from then on (past bookings still show a barber). */
+    static final String RETIRED_BARBER = "Barber";
+
+    /**
+     * A closed salon's personal data goes (ShopRetirement): every barber, removed ones too, loses his name and photo,
+     * here and in the history. Returns their names (and which photo each had) for the salon's locked copy.
+     */
+    @Override
+    public java.util.Map<String, Object> retiring(UUID shopId, Instant now) {
+        java.util.List<java.util.Map<String, Object>> barbers = new java.util.ArrayList<>();
+        java.util.List<UUID> ids = new java.util.ArrayList<>();
+        for (SalonStaff barber : staff.findByShopIdOrderByCreatedAtAscIdAsc(shopId)) {
+            ids.add(barber.getId());
+            java.util.Map<String, Object> kept = new java.util.LinkedHashMap<>();
+            kept.put("id", barber.getId().toString());
+            kept.put("name", barber.getName());
+            kept.put("photoFileId", barber.getPhotoFileId() == null ? null : barber.getPhotoFileId().toString());
+            barbers.add(kept);
+            barber.apply(RETIRED_BARBER, barber.isActive(), now);
+            barber.setPhoto(null, now);
+        }
+        staff.flush();   // the photos' columns cleared before the shops module retires the files
+        staffHistory.wipe(ids, RETIRED_BARBER);
+        return barbers.isEmpty() ? java.util.Map.of() : java.util.Map.of("barbers", barbers);
     }
 }
