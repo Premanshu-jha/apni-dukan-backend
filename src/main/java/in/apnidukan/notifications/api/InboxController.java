@@ -82,11 +82,14 @@ public class InboxController {
         return ResponseEntity.ok().eTag(answer.etag()).body(answer.body());
     }
 
-    /** Marks these read; with no ids, everything in this app's list. */
+    /**
+     * Marks these read; with no ids, everything in this app's list, or with {@code upTo} everything sent up to then
+     * (the moment the app's list was read: "Mark all read" covers every page, and nothing that came after).
+     */
     @PostMapping("/api/v1/me/notifications/read")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void markRead(@RequestParam(required = false) String app, @RequestBody(required = false) MarkRead body) {
-        inbox.markRead(me(), app, body == null ? null : body.ids());
+        inbox.markRead(me(), app, body == null ? null : body.ids(), body == null ? null : body.upTo());
     }
 
     /** @param unread unread messages in this app's list, counted up to 100: the apps show "99+" from 100 on */
@@ -94,7 +97,11 @@ public class InboxController {
     }
 
     /** At most 100 ids (InboxService.MAX_MARK). */
-    public record MarkRead(List<UUID> ids) {
+    /**
+     * @param ids  the messages to mark read; empty or left out: all of them (up to {@code upTo} when given)
+     * @param upTo with no ids: only messages sent up to this moment (the app's list was read then)
+     */
+    public record MarkRead(List<UUID> ids, java.time.Instant upTo) {
     }
 
     private UUID me() {

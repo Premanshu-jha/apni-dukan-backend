@@ -148,7 +148,20 @@ public final class OrderRequests {
      * @param endCurrent with a refusal during a renewal: also ends the licence verified before (cancelled, not
      *                   genuine), so the shop stops taking orders now instead of on its last day
      */
+    /**
+     * A super admin's decision on the certificate they looked at: {@code fileId} and {@code status} as their list
+     * showed them, so a newer certificate or another admin's decision meanwhile is refused (409 FSSAI_CHANGED), not
+     * overwritten.
+     */
     public record FssaiDecision(@NotNull Boolean verified, @Size(max = 300) String reason, LocalDate validUntil,
-                                Boolean endCurrent) {
+                                Boolean endCurrent, @NotNull UUID fileId, @NotNull String status) {
+    }
+
+    /** The UPI ID the field agent checked with the owner (409 UPI_CHANGED if the shop changed it meanwhile). */
+    public record UpiChecked(@NotBlank @Size(max = 100) String upiId) {
+    }
+
+    /** How a super admin settled a failed refund by hand (paid back by UPI or cash, say). */
+    public record RefundSettled(@NotBlank @Size(max = 300) String note) {
     }
 }

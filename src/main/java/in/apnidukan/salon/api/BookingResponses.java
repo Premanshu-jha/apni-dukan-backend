@@ -55,21 +55,58 @@ public final class BookingResponses {
      *                      the card says "Licensed"; false: no badge (the name is kept for older apps)
      * @param offer         the salon's offer running now or coming next (the card's badge); null if none
      */
+    /**
+     * @param load how busy the salon is (SalonLoads): null when it has no barber doing a service, or no working time
+     *             in its booking window this week
+     */
     public record SalonSummary(UUID id, String name, String addressLine, String area, String city, double distanceKm,
                                String photoUrl, double distanceMetres, RatingSummary rating,
                                List<PriceLine> topServices, int serviceCount, DayHours today, Boolean openNow,
-                               boolean closedToday, boolean registered, OfferBadge offer) {
+                               boolean closedToday, boolean registered, OfferBadge offer, LoadView load) {
 
         public SalonSummary {
             topServices = List.copyOf(topServices);
         }
 
-        public static SalonSummary from(ShopCard card, String photoUrl, CardFacts facts) {
+        public static SalonSummary from(ShopCard card, String photoUrl, CardFacts facts, LoadView load) {
             return new SalonSummary(card.id(), card.name(), card.addressLine(), card.area(), card.city(),
                     card.distanceKm() == null ? 0 : card.distanceKm(), photoUrl,
                     card.distanceMetres() == null ? 0 : card.distanceMetres(), facts.rating(), facts.topServices(),
                     facts.serviceCount(), facts.today(), facts.openNow(), facts.closedToday(), facts.registered(),
-                    facts.offer());
+                    facts.offer(), load);
+        }
+    }
+
+    /**
+     * A salon card's busy label: "Many free times · Next free 11:30 AM", "Filling fast", "Full today".
+     * @param date     the day the level is about: today while it still has bookable time, else the next day the
+     *                 salon works (the app then names that day: "Tomorrow: Many free times")
+     * @param level    MANY (less than half of that day's bookable working time taken), FILLING (half or more),
+     *                 FULL (no start free for even the shortest service)
+     * @param nextFree the first free start from now on, within 7 days and the salon's booking window; null if none
+     * @param nextFreeTime nextFree as "HH:mm" in India time (null with it)
+     */
+    public record LoadView(LocalDate date, String level, Instant nextFree, String nextFreeTime) {
+
+        public static LoadView of(in.apnidukan.salon.service.SalonLoads.CardLoad load) {
+            if (load == null) {
+                return null;
+            }
+            Instant next = load.nextFree();
+            return new LoadView(load.date(), load.level().name(), next, next == null ? null
+                    : SalonTime.format(next.atZone(SalonTime.ZONE).toLocalTime().toSecondOfDay() / 60));
+        }
+    }
+
+    /**
+     * A day button's colour in "Pick a time", for the chosen services.
+     * @param level MANY, FILLING or FULL as on the cards; null when the salon can't be booked that day at all (closed,
+     *              nobody works, or its bookable hours are over)
+     */
+    public record DayBusyView(LocalDate date, String level) {
+
+        public static DayBusyView of(in.apnidukan.salon.service.SalonLoads.DayStatus day) {
+            return new DayBusyView(day.date(), day.level() == null ? null : day.level().name());
         }
     }
 
@@ -156,8 +193,16 @@ public final class BookingResponses {
      * @param freeCancelMinutes a booking can be cancelled without a strike for this long after it is made (10),
      *                          whatever its start
      * @param starts exact moments; each is also given as "HH:mm" in India time
+     * @param days   every day from today to the end of the salon's booking window, each with how busy it is for
+     *               these services (the day buttons' colours)
      */
-    public record Slots(LocalDate date, int durationMinutes, int freeCancelMinutes, List<Slot> starts) {
+    public record Slots(LocalDate date, int durationMinutes, int freeCancelMinutes, List<Slot> starts,
+                        List<DayBusyView> days) {
+
+        public Slots {
+            starts = List.copyOf(starts);
+            days = List.copyOf(days);
+        }
     }
 
     /**
@@ -300,7 +345,7 @@ public final class BookingResponses {
      * The owner's look back over a range of days, one page at a time.
      * @param counts            how many appointments ended in each status (COMPLETED, NO_SHOW, ...), whole range;
      *                          on the first page only (null on later pages: the app keeps the first page's)
-     * @param completedPaise    the list prices of everything COMPLETED ("from" prices count at their base), whole range;
+     * @param completedPaise    the booked prices of everything COMPLETED (what each was booked at, offer applied; "from" prices count at their base), whole range;
      *                          first page only, like counts
      * @param appointments      bookings and walk-ins in the range, latest first, at most 100 on this page
      * @param truncated         true when there is another page (same as next != null; kept for apps that show a

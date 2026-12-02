@@ -95,20 +95,27 @@ public class AdminLeadsController {
     }
 
     @GetMapping("/{mapboxId}/history")
-    public List<EventView> history(@PathVariable String mapboxId) {
-        return leads.history(caller(), mapboxId);
+    public List<EventView> history(@PathVariable String mapboxId, @RequestParam(defaultValue = "0") int page) {
+        return leads.history(caller(), mapboxId, page);
     }
 
     /** Follow-ups due today or earlier: the caller's, or everyone's for a super admin ({@code ?everyone=true}). */
     @GetMapping("/due")
-    public List<DueView> due(@RequestParam(defaultValue = "false") boolean everyone) {
-        return leads.due(caller(), everyone);
+    public List<DueView> due(@RequestParam(defaultValue = "false") boolean everyone,
+                             @RequestParam(required = false)
+                             @org.springframework.format.annotation.DateTimeFormat(
+                                     iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE)
+                             java.time.LocalDate afterDate,
+                             @RequestParam(required = false) String afterId) {
+        return leads.due(caller(), everyone, afterDate, afterId);
     }
 
     /** My leads, from their saved details (no map search): the caller's, or everyone's for a super admin. */
     @GetMapping("/mine")
-    public List<DueView> mine(@RequestParam(defaultValue = "false") boolean everyone) {
-        return leads.mine(caller(), everyone);
+    public List<DueView> mine(@RequestParam(defaultValue = "false") boolean everyone,
+                              @RequestParam(required = false) java.time.Instant afterUpdatedAt,
+                              @RequestParam(required = false) String afterId) {
+        return leads.mine(caller(), everyone, afterUpdatedAt, afterId);
     }
 
     /** A city's or district's funnel (super admins). */

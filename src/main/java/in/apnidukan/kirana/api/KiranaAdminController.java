@@ -8,6 +8,9 @@ import in.apnidukan.kirana.api.OrderResponses.AdminPayoutView;
 import in.apnidukan.kirana.api.OrderResponses.CataloguePage;
 import in.apnidukan.kirana.api.OrderResponses.CatalogueView;
 import in.apnidukan.kirana.api.OrderResponses.FailedRefundView;
+import in.apnidukan.kirana.api.OrderResponses.KiranaWaitingView;
+import in.apnidukan.kirana.api.OrderRequests.RefundSettled;
+import in.apnidukan.kirana.api.OrderRequests.UpiChecked;
 import in.apnidukan.kirana.api.OrderResponses.FssaiCheckView;
 import in.apnidukan.kirana.api.OrderResponses.FssaiView;
 import in.apnidukan.kirana.api.OrderResponses.OpenOrderView;
@@ -140,15 +143,29 @@ public class KiranaAdminController {
         return online.upiRechecks(me());
     }
 
+    /** The field team checked this UPI ID ({upiId}) with the owner: payouts go to it. 409 UPI_CHANGED, 404. */
     @PostMapping("/shops/{shopId}/upi-check")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void upiChecked(@PathVariable UUID shopId) {
-        online.upiChecked(me(), shopId);
+    public void upiChecked(@PathVariable UUID shopId, @Valid @RequestBody UpiChecked body) {
+        online.upiChecked(me(), shopId, body.upiId());
     }
 
     @GetMapping("/refunds/failed")
     public List<FailedRefundView> failedRefunds() {
         return online.failedRefunds(me());
+    }
+
+    /** Super admins: a failed refund was paid back by hand ({note}: how). 409 NOT_FAILED once settled or done. */
+    @PostMapping("/refunds/{id}/settled")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void settleRefund(@PathVariable UUID id, @Valid @RequestBody RefundSettled body) {
+        online.settleRefund(me(), id, body.note());
+    }
+
+    /** What waits on the kirana screens for this person (the badges). */
+    @GetMapping("/waiting")
+    public KiranaWaitingView waiting() {
+        return online.waiting(me());
     }
 
     @GetMapping("/payouts")

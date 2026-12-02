@@ -60,8 +60,19 @@ public class KiranaProductController {
 
     /** Products at or below their "running out" alert (or below zero). */
     @GetMapping("/running-out")
-    public List<ProductView> runningOut() {
-        return products.runningOut(me());
+    public List<ProductView> runningOut(@RequestParam(defaultValue = "0") int page) {
+        return products.runningOut(me(), page);
+    }
+
+    /**
+     * A product's older stock changes, newest first, 50 a page: page 1 (the default) is the 50 after the ones /{id}
+     * shows (page 0), and so on; at most page 1000. Pages are counted from the newest, so a sale made meanwhile moves
+     * one change onto the next page (seen twice, never missed).
+     */
+    @GetMapping("/{id}/moves")
+    public List<in.apnidukan.kirana.api.KiranaResponses.MoveView> moves(@PathVariable UUID id,
+                                                                       @RequestParam(defaultValue = "1") int page) {
+        return products.moves(me(), id, page);
     }
 
     /**
