@@ -316,8 +316,9 @@ public final class BookingResponses {
     /**
      * An appointment on the salon's screens. Never carries the customer's start code.
      * @param customerName the customer's name (or "Customer" if they haven't set one); bookings only
-     * @param customerPhone the customer's phone, to call someone running late; bookings only, and only for the
-     *                      owner and helpers (null for barbers)
+     * @param customerPhone the customer's phone, to call someone running late; bookings only, only for the owner and
+     *                      helpers (null for barbers), and only while the booking is ahead or in progress (null once
+     *                      it is completed, cancelled or missed)
      * @param notStarted   true if it is CONFIRMED and its start has passed: the screen shows "not started" so staff
      *                     press Start or No-show
      * @param noShowFrom   bookings and walk-ins: No-show is allowed from this moment

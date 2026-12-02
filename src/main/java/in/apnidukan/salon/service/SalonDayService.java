@@ -1346,11 +1346,15 @@ public class SalonDayService {
 
     /**
      * As the caller sees it. The customer's phone, so the salon can call someone running late, goes to the owner and
-     * helpers only, never barbers.
+     * helpers only, never barbers, and only while the booking is still ahead or in progress (CONFIRMED, IN_SERVICE):
+     * once it is over (finished, cancelled, missed) the salon no longer needs it (DPDP: no more than the purpose
+     * needs), so its history shows the name only. A status change moves the salon's version, so a kept answer (ETag)
+     * never shows it after that.
      */
     private static AppointmentView view(Appointment a, List<BookedService> services, Map<UUID, Person> customers,
                                         Instant now, Caller c) {
-        boolean showPhone = c.ownerOrHelper();
+        boolean showPhone = c.ownerOrHelper() && (a.status() == AppointmentStatus.CONFIRMED
+                || a.status() == AppointmentStatus.IN_SERVICE);
         String name = null;
         String phone = null;
         if (a.customerId() != null) {
