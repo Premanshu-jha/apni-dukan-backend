@@ -981,7 +981,7 @@ public class BookingService {
             boolean movable = changeable && "APPROVED".equals(s.status()) && !pausedNow.get(s.id())
                     && Duration.between(now, a.startsAt()).compareTo(LATE_CANCEL) >= 0;
             return new BookingView(a.id(), a.bookingNo(), s.id(), s.name(),
-                    s.addressLine() + ", " + s.area() + ", " + s.city() + " " + s.pincode(), SalonNotices.mapLink(s),
+                    s.fullAddress(), SalonNotices.mapLink(s),
                     ServiceLine.from(lines), lines.stream().mapToLong(BookedService::pricePaise).sum(),
                     lines.stream().noneMatch(l -> l.offerId() != null) ? null : lines.stream()
                             .mapToLong(l -> l.listPricePaise() == null ? l.pricePaise() : l.listPricePaise()).sum(),

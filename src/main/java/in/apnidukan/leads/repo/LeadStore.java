@@ -31,7 +31,7 @@ public class LeadStore {
                        Double longitude, String note, UUID assignedTo, LocalDate followUpOn, Instant contactedAt,
                        boolean whatsappOk,
                        Instant whatsappOkAt, UUID whatsappOkBy, UUID shopId, Instant signedUpAt, UUID creditedTo,
-                       int version, Instant updatedAt, UUID updatedBy) {
+                       int version, Instant updatedAt, UUID updatedBy, Instant forgottenAt, String forgottenReason) {
     }
 
     /** A Clozest salon: its name and status, where it is, and its owner's phone (used for matching, never shown). */
@@ -56,7 +56,7 @@ public class LeadStore {
 
     private static final String LEAD_COLUMNS = "mapbox_id, pincode, status, name, phone, latitude, longitude, note, "
             + "assigned_to, follow_up_on, contacted_at, whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by, shop_id, signed_up_at, "
-            + "credited_to, version, updated_at, updated_by";
+            + "credited_to, version, updated_at, updated_by, forgotten_at, forgotten_reason";
 
     private static final RowMapper<Lead> LEAD = (rs, i) -> new Lead(
             rs.getString("mapbox_id"), rs.getString("pincode"), rs.getString("status"), rs.getString("name"),
@@ -65,7 +65,8 @@ public class LeadStore {
             instant(rs.getTimestamp("contacted_at")), rs.getBoolean("whatsapp_ok"), instant(rs.getTimestamp("whatsapp_ok_at")),
             rs.getObject("whatsapp_ok_by", UUID.class), rs.getObject("shop_id", UUID.class),
             instant(rs.getTimestamp("signed_up_at")), rs.getObject("credited_to", UUID.class), rs.getInt("version"),
-            instant(rs.getTimestamp("updated_at")), rs.getObject("updated_by", UUID.class));
+            instant(rs.getTimestamp("updated_at")), rs.getObject("updated_by", UUID.class),
+            instant(rs.getTimestamp("forgotten_at")), rs.getString("forgotten_reason"));
 
     private static final RowMapper<Salon> SALON = (rs, i) -> new Salon(
             rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("status"), rs.getString("pincode"),
@@ -98,7 +99,7 @@ public class LeadStore {
     /** The saved leads in these areas that someone contacted (shown even when Mapbox no longer lists them), at most 2000. */
     public List<Lead> contactedIn(Collection<String> pincodes) {
         return jdbc.query("SELECT " + LEAD_COLUMNS + " FROM leads WHERE pincode = ANY (?) AND status <> 'NEW' "
-                        + "ORDER BY updated_at DESC LIMIT 2000",
+                        + "AND forgotten_at IS NULL ORDER BY updated_at DESC LIMIT 2000",
                 ps -> ps.setArray(1, texts(ps.getConnection(), pincodes)), LEAD);
     }
 
@@ -111,7 +112,7 @@ public class LeadStore {
     /** A new lead with version 0; false if another request created it meanwhile (the caller answers 409). */
     public boolean insert(Lead l, Instant now) {
         return jdbc.update("INSERT INTO leads (" + LEAD_COLUMNS + ", created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?, ?) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, 0, ?, ?, NULL, NULL, ?) "
                         + "ON CONFLICT (mapbox_id) DO NOTHING",
                 l.mapboxId(), l.pincode(), l.status(), l.name(), l.phone(), l.latitude(), l.longitude(), l.note(),
                 l.assignedTo(), date(l.followUpOn()), ts(l.contactedAt()), l.whatsappOk(), ts(l.whatsappOkAt()), l.whatsappOkBy(),
@@ -122,10 +123,54 @@ public class LeadStore {
     public void update(Lead l, Instant now) {
         jdbc.update("UPDATE leads SET pincode = ?, status = ?, name = ?, phone = ?, latitude = ?, longitude = ?, "
                         + "note = ?, assigned_to = ?, follow_up_on = ?, contacted_at = ?, whatsapp_ok = ?, whatsapp_ok_at = ?, "
-                        + "whatsapp_ok_by = ?, version = version + 1, updated_at = ?, updated_by = ? WHERE mapbox_id = ?",
+                        + "whatsapp_ok_by = ?, version = version + 1, updated_at = ?, updated_by = ?, forgotten_at = ?, "
+                        + "forgotten_reason = ? WHERE mapbox_id = ?",
                 l.pincode(), l.status(), l.name(), l.phone(), l.latitude(), l.longitude(), l.note(), l.assignedTo(),
                 date(l.followUpOn()), ts(l.contactedAt()), l.whatsappOk(), ts(l.whatsappOkAt()), l.whatsappOkBy(), ts(now),
-                l.updatedBy(), l.mapboxId());
+                l.updatedBy(), ts(l.forgottenAt()), l.forgottenReason(), l.mapboxId());
+    }
+
+    /**
+     * The lead's details are forgotten (DPDP): the business asked (ASKED), or nobody worked on it for a year
+     * (INACTIVE). Its name, phone, point, note, call-back, assignment and WhatsApp consent go, and so do the notes and
+     * phone numbers in its history; its status, area and signup stay (no personal data). The lead must be locked.
+     */
+    public void forget(String mapboxId, String reason, UUID by, Instant now) {
+        jdbc.update("UPDATE leads SET name = NULL, phone = NULL, latitude = NULL, longitude = NULL, note = '', "
+                + "follow_up_on = NULL, assigned_to = NULL, whatsapp_ok = false, whatsapp_ok_at = NULL, "
+                + "whatsapp_ok_by = NULL, forgotten_at = ?, forgotten_reason = ?, version = version + 1, "
+                + "updated_at = ?, updated_by = ? WHERE mapbox_id = ?", ts(now), reason, ts(now), by, mapboxId);
+        jdbc.update("UPDATE lead_events SET old_value = NULL, new_value = NULL WHERE mapbox_id = ? "
+                + "AND field IN ('NOTE', 'PHONE')", mapboxId);
+    }
+
+    /** The notes and phone numbers in a lead's history (what forget wipes), oldest first, for the locked copy. */
+    public List<Event> personalEvents(String mapboxId) {
+        return jdbc.query("SELECT at, by_user, field, old_value, new_value FROM lead_events WHERE mapbox_id = ? "
+                + "AND field IN ('NOTE', 'PHONE') AND (old_value IS NOT NULL OR new_value IS NOT NULL) ORDER BY at, id",
+                (rs, i) -> new Event(instant(rs.getTimestamp(1)), rs.getObject(2, UUID.class), rs.getString(3),
+                        rs.getString(4), rs.getString(5)), mapboxId);
+    }
+
+    /**
+     * Up to {@code max} leads holding anything about a business (contacted, or a NEW one with a note, a call-back or
+     * someone on it) that nobody worked on since {@code before}, not forgotten yet (ix_leads_inactive), locked; one
+     * another server holds is skipped.
+     */
+    public List<Lead> inactive(Instant before, int max) {
+        return jdbc.query("SELECT " + LEAD_COLUMNS + " FROM leads WHERE forgotten_at IS NULL AND " + HOLDS_DETAILS
+                + " AND updated_at < ? ORDER BY updated_at LIMIT ? FOR UPDATE SKIP LOCKED", LEAD, ts(before), max);
+    }
+
+    /** A lead with something about the business in it (ix_leads_inactive's condition, word for word). */
+    private static final String HOLDS_DETAILS =
+            "(status <> 'NEW' OR note <> '' OR assigned_to IS NOT NULL OR follow_up_on IS NOT NULL)";
+
+    /** A new lead that is only a "forgotten, don't contact" mark (the business asked before anyone saved it). */
+    public boolean insertForgotten(String mapboxId, String pincode, UUID by, Instant now) {
+        return jdbc.update("INSERT INTO leads (mapbox_id, pincode, status, note, version, created_at, updated_at, "
+                + "updated_by, forgotten_at, forgotten_reason) VALUES (?, ?, 'NEW', '', 0, ?, ?, ?, ?, 'ASKED') "
+                + "ON CONFLICT (mapbox_id) DO NOTHING", mapboxId, pincode, ts(now), ts(now), by, ts(now)) == 1;
     }
 
     public void event(String mapboxId, UUID by, String field, String oldValue, String newValue, Instant at) {
@@ -170,7 +215,7 @@ public class LeadStore {
     /** Contacted leads not tied to a salon yet, in pincode order after {@code afterId} (the matching job's work). */
     public List<Lead> unmatched(String afterId, int max) {
         return jdbc.query("SELECT " + LEAD_COLUMNS + " FROM leads WHERE shop_id IS NULL AND status <> 'NEW' "
-                + "AND mapbox_id > ? ORDER BY mapbox_id LIMIT ?", LEAD, afterId, max);
+                + "AND forgotten_at IS NULL AND mapbox_id > ? ORDER BY mapbox_id LIMIT ?", LEAD, afterId, max);
     }
 
     /**
@@ -225,9 +270,10 @@ public class LeadStore {
     private static final String WORKED_AFTER =
             " AND (CAST(? AS timestamptz) IS NULL OR updated_at < ? OR (updated_at = ? AND mapbox_id > ?))";
     private static final String WORKED_ALL = "SELECT " + LEAD_COLUMNS + " FROM leads WHERE status <> 'NEW' "
-            + "AND shop_id IS NULL" + WORKED_AFTER + " ORDER BY updated_at DESC, mapbox_id LIMIT ?";
+            + "AND shop_id IS NULL AND forgotten_at IS NULL" + WORKED_AFTER + " ORDER BY updated_at DESC, mapbox_id LIMIT ?";
     private static final String WORKED_MINE = "SELECT " + LEAD_COLUMNS + " FROM leads WHERE assigned_to = ? "
-            + "AND status <> 'NEW' AND shop_id IS NULL" + WORKED_AFTER + " ORDER BY updated_at DESC, mapbox_id LIMIT ?";
+            + "AND status <> 'NEW' AND shop_id IS NULL AND forgotten_at IS NULL" + WORKED_AFTER
+            + " ORDER BY updated_at DESC, mapbox_id LIMIT ?";
 
     // ---- Areas and the funnel -----------------------------------------------------------------------------------
 
@@ -272,7 +318,9 @@ public class LeadStore {
                         + "count(*) FILTER (WHERE status = 'INTERESTED') AS interested, "
                         + "count(*) FILTER (WHERE status = 'NOT_INTERESTED') AS not_interested, "
                         + "count(*) FILTER (WHERE shop_id IS NOT NULL) AS signed "
-                        + "FROM leads WHERE pincode = ANY (?) GROUP BY pincode ORDER BY pincode",
+                        + "FROM leads WHERE pincode = ANY (?) "
+                        // a bare "don't contact" mark (forgotten before anyone saved it) was never worked on
+                        + "AND NOT (status = 'NEW' AND forgotten_at IS NOT NULL) GROUP BY pincode ORDER BY pincode",
                 ps -> ps.setArray(1, texts(ps.getConnection(), pincodes)),
                 (rs, i) -> new Funnel(rs.getString("pincode"), rs.getInt("touched"), rs.getInt("contacted"),
                         rs.getInt("interested"), rs.getInt("not_interested"), rs.getInt("signed")));

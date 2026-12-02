@@ -480,9 +480,12 @@ class SalonVideoIntegrationTest {
         assertThat(replaced.status()).as(replaced.text()).isEqualTo(200);
         assertThat(replaced.body().get("shopVideoFileId")).isEqualTo(second);
         assertThat(fileKeyOrNull(first)).isNull();
-        assertThat(jdbc.queryForObject("SELECT next_try_at <= now() FROM file_deletions WHERE storage_key = ?",
-                Boolean.class, firstKey)).isTrue();
+        // The old video's bytes are kept a year out of reach (DPDP rule 8(3)), then deleted
+        assertThat(jdbc.queryForObject("SELECT next_try_at > now() + interval '365 days' FROM file_deletions "
+                + "WHERE storage_key = ?", Boolean.class, firstKey)).isTrue();
         assertThat(queued(fileKey(second))).isFalse();
+        jdbc.update("UPDATE file_deletions SET next_try_at = now() - interval '1 second' WHERE storage_key = ?",
+                firstKey);
         deletionJob.runOnce();
         assertGone(firstKey);
         // Its upload, completed again, says it is gone

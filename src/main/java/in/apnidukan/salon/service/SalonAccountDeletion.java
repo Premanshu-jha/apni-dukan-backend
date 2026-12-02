@@ -1,5 +1,7 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.privacy.PrivacyVault;
+
 import in.apnidukan.common.context.AccountDeletionListener;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.salon.domain.Appointment;
@@ -62,6 +64,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final VisitFollowUpStore followUps;
     private final SalonOfferStore offers;
     private final SalonSummaryStore summaries;
+    private final PrivacyVault vault;
 
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
             .withZone(SalonTime.ZONE);
@@ -69,7 +72,8 @@ class SalonAccountDeletion implements AccountDeletionListener {
     SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff, SalonAccessStore access,
                          ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
-                         SalonOfferStore offers, SalonSummaryStore summaries) {
+                         SalonOfferStore offers, SalonSummaryStore summaries, PrivacyVault vault) {
+        this.vault = vault;
         this.offers = offers;
         this.summaries = summaries;
         this.ratings = ratings;
@@ -131,7 +135,12 @@ class SalonAccountDeletion implements AccountDeletionListener {
             staff.saveAndFlush(barber);
         });
         access.revokeAllWalkIns(userId);
-        ratings.forgetComments(userId);
+        java.util.Map<String, String> comments = ratings.forgetComments(userId);
+        if (!comments.isEmpty()) {
+            // The locked copy (a year, then erased: DPDP rule 8(3)), by booking
+            vault.keep(PrivacyVault.Subject.USER, userId.toString(), "ACCOUNT_DELETED_RATINGS",
+                    Map.of("ratingComments", comments), now);
+        }
         followUps.forget(userId);
         offers.forget(userId);   // which salons' offers they stopped
     }

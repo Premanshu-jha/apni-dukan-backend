@@ -123,13 +123,15 @@ public class ShopOwnershipService implements TestAccountShops {
     private final AddressRequestStore addressRequests;
     private final ShopService shopService;
     private final SubscriptionService subscriptions;
+    private final ShopRetirement retirement;
 
     public ShopOwnershipService(ShopRepository shops, ShopMemberRepository members, ShopHandoverStore handovers,
                                 ShopReviewStore review, UserDirectory users, Notifications notifications,
                                 List<ShopChangeListener> listeners, SessionRevocations sessions, RateLimiter limits,
                                 DashboardCounts dashboardCounts, ShopInvitesService invites,
                                 ShopAssignments assignments, AddressRequestStore addressRequests,
-                                ShopService shopService, SubscriptionService subscriptions, Clock clock) {
+                                ShopService shopService, SubscriptionService subscriptions, Clock clock, ShopRetirement retirement) {
+        this.retirement = retirement;
         this.subscriptions = subscriptions;
         this.addressRequests = addressRequests;
         this.shopService = shopService;
@@ -208,7 +210,9 @@ public class ShopOwnershipService implements TestAccountShops {
      */
     private void closeLocked(Shop shop, ShopMember owner, UUID by, String reason, Instant now) {
         UUID shopId = shop.getId();
+        Map<String, Object> before = ShopRetirement.snapshot(shop);   // closing drops the licence: read it first
         shop.close(reason, now);
+        before.put("statusReason", shop.getStatusReason());   // the owner's words on why, kept in the locked copy
         shops.saveAndFlush(shop);   // its row is ours: a booking in progress (FOR SHARE) has finished
         review.addEvent(shopId, now, by, false, ShopEventType.CLOSED, reason, null, List.of());
         handovers.cancelFor(shopId, by, now);
@@ -230,6 +234,8 @@ public class ShopOwnershipService implements TestAccountShops {
             others.forEach(this::endSessionsAfterCommit);
         }
         leave(owner, false);
+        // Its personal data out of use (DPDP): into the locked copy for a year, out of the row and its history
+        retirement.retire(shop, before, now);
         dashboardCounts.clearAfterCommit();
     }
 

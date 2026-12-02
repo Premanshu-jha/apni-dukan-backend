@@ -16,6 +16,7 @@ Design: see the "Apni Dukan – Low-Level Design (Shop App MVP)" doc.
 | `kirana` | The kirana's own counter (on `main` with the salons, switched off on the server until kirana launches: see "Kirana switch"): products and stock with a reason for every change, walk-in bills paid in cash, to the shop's own UPI QR or on its khata, the khata book of regular customers, cancelling a bill, the day's totals, and the shop's UPI ID (needed before Submit for visit); stock from photos of distributors' bills and scans, unknown barcodes linked in one tap, counter suggestions and paper bills (round 3) |
 | `places` | A customer's saved places (Home, Work, others, up to 10) and their address search: where the customer app looks for salons besides the phone's GPS point |
 | `leads` | The admin website's Leads page: India's districts and pincodes (India Post's directory), a live search of an area's salon and beauty businesses on Mapbox, their match to Clozest salons, and the field team's work on each lead (status, notes, follow-ups, WhatsApp consent, who signed up whom) |
+| `privacy` | DPDP: the locked copy of personal data taken out of use (encrypted, a year, then erased), the security log (a year), and the log of every change on the admin website; consent to each app's privacy policy lives in `auth` (see "Privacy (DPDP)") |
 | `notifications` | Messages queued with the change they report, written in each reader's language (`users.language`; English for none), sent by a job with retries as Web Push (browser notifications) and Firebase Cloud Messaging (the Android apps), and as SMS for each message type whose template id is set; an in-app message list per app with unread counts |
 
 ## How file handling works
@@ -85,11 +86,9 @@ flowchart TD
     B -- no --> E1["404 NOT_FOUND"]
     B -- yes --> C{"Attached to a bill, payment<br/>or shop record?"}
     C -- yes --> E2["409 FILE_IN_USE<br/>nothing deleted"]
-    C -- no --> D["In one transaction: delete the row from Neon<br/>and queue its key in file_deletions · commit"]
-    D --> F["Then, with the database connection<br/>already back in the pool: delete the bytes from R2"]
-    F -- ok --> G["Take the key off the queue · 204 No Content"]
-    F -- "R2 fails or times out" --> H["Key stays queued · 204 all the same<br/>(the row is gone, nothing links to the bytes)"]
-    H --> J["FileDeletionJob, every 5 minutes:<br/>deletes it later, waiting longer after each failure"]
+    C -- no --> D["In one transaction: delete the row from Neon<br/>and queue its key in file_deletions, due a year later (DPDP) · commit"]
+    D --> G["204 No Content (the row is gone, nothing links to the bytes)"]
+    G --> J["FileDeletionJob, every 5 minutes:<br/>deletes the bytes once due, waiting longer after each failure"]
 ```
 
 No object is ever left behind for good: its key is queued (`file_deletions`, V19) in the same transaction as its row
@@ -141,7 +140,7 @@ sequenceDiagram
   link ran out, so after the 45-minute window to complete); a completed video not set on the shop within 24 hours is
   deleted together with its files row (then setting it, or completing its upload again, answers 409 `UPLOAD_GONE`
   "This video expired. Upload it again."); a video replaced by a new one loses its row in the same transaction and its bytes
-  are queued for deletion due now (a refused save, e.g. 409 `SHOP_CHANGED`, changes nothing). All by
+  are queued for deletion a year later (DPDP, see "Privacy (DPDP)"; a refused save, e.g. 409 `SHOP_CHANGED`, changes nothing). All by
   `FileDeletionJob`, which also forgets upload rows older than 7 days. It claims due keys with `FOR UPDATE SKIP
   LOCKED` (pushed later while it works on them), and `PUT /shops/me/video` locks the video's queue row before taking
   it off: a save and a purge at the same moment never both win (the save waits, then answers `UPLOAD_GONE`; or the
@@ -1768,7 +1767,8 @@ The customer picks services and a time; the backend picks the barber. Another pe
 | `GET /pause` · `POST /pause {until?}` · `POST /resume` | read: anyone in the salon; change: owner, helper | Stop new online bookings (default: until midnight) |
 
 On the salon's screens a booking shows the customer's name and, for the owner and helpers only (never barbers),
-`customerPhone`, to call someone who is running late.
+`customerPhone`, to call someone who is running late, only while the booking is ahead or in progress (CONFIRMED,
+IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)").
 
 ### App updates: screen updates and the update rules for the Play Store apps (V92; partner and customer apps, admin app)
 
@@ -3157,8 +3157,87 @@ The product is now called Clozest. SMS text is fixed by the approved DLT templat
 every DLT template (OTP, account moved, bookings) should be registered (or re-registered) to say Clozest, not Apni Dukan.
 Repo, package (`in.apnidukan`), env var, database, Redis key and API path names stay as they are.
 
+## Privacy (DPDP)
+
+What the backend does for the Digital Personal Data Protection Act, 2023 and its Rules, 2025 (most duties apply from
+13 May 2027). Migrations V103 (tables and columns), V104 (indexes, built concurrently) and V105 (a check validated).
+The breach checklist is `docs/privacy/breach-plan.md`; the providers that process data for us and their data
+processing terms are in `docs/privacy/processors.md`.
+
+**Consent to the privacy policy** (`auth`: `PolicyConsents`, `PolicyConsentStore`, table `policy_consents`). Each
+app has its own policy, with a version (the date it last changed): `app.policy.customer-version` and
+`app.policy.partner-version`. Which app is asking is what it says in `X-Clozest-Client` (customer-app, customer-web,
+partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
+with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
+the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
+**`POST /auth/me/consent`** `{"version": "2026-12-03", "adult": true}` records it (who, which app, which version,
+when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
+being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
+app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
+Changing a version makes everyone agree again on their next open. **Change the version together with the policy's
+text in the app** (`src/lib/business.ts`, `policiesUpdated`, in both the customer and partner apps).
+
+**The server enforces it** (`ConsentRequiredFilter`): a signed-in request from the customer or partner app by someone
+who hasn't agreed to that app's policy in force is refused with 403 `CONSENT_NEEDED`, except `/api/v1/auth/**` (the
+account, agreeing, signing out, deleting the account) and `/api/v1/me/push-*` (turning notifications off). A request
+with no app from someone not on the Clozest team counts as the partner app's when the token is for a shop, else the
+customer app's, so claiming to be the admin website doesn't skip it. Someone who agreed is remembered an hour per side
+and version (no database read on most requests). The apps then mark the account and open the agree screen.
+`app.privacy.consent-required` turns it off for the tests only.
+
+**The security log** (`privacy`: `SecurityLog` in common, `SecurityLogService`, table `security_events`): one row per
+code sent to a phone (`CODE_SENT`), sign-in (`SIGNED_IN`: device, new account or not), recovery, phone change, email
+verified, name changed, sign out everywhere, the admin
+website's email step (`ADMIN_ACCESS`), consent, account deleted, and every change made on the admin website
+(`ADMIN_REQUEST`: method, path and the answer's status, written by `AdminRequestLogFilter` just after the answer;
+reads aren't logged). The log is plain text for a year, also after an account is deleted, so it **never holds a whole
+phone number, email or name**: numbers as their last 4 digits (`******2345`), emails as `r***@gmail.com`, a name change
+only as having happened (`SecurityLog.phone`, `SecurityLog.email`); the full values are in the locked copy. Each row has the time, the person, the caller's address (as `CLIENT_IP_HEADER` reads it) and the
+app. Written in the change's own transaction (so it exists exactly when the change committed). Nothing in the apps
+reads it; it is there for investigating a breach or a lawful request (Neon's SQL editor).
+
+**The locked copy** (`privacy`: `PrivacyVault` in common, `PrivacyVaultService`, `VaultCipher`, table
+`retained_personal_data`). DPDP rule 8(3) asks to keep personal data, and the logs of its processing, for a year
+after it was processed, even once it is no longer used. So whatever is taken out of use goes into the locked copy
+first, in the same transaction: JSON, encrypted with AES-256-GCM under `PRIVACY_VAULT_KEY` (a fresh nonce each time,
+bound to its subject and reason, so a copy can't be moved to another person's row), with `erase_after` a year later.
+Production refuses the published development key too. Each row says which key encrypted it (`key_id`): to change the
+key, keep the old one with the rows it encrypted until they are erased (a year), since `vault_read.py` takes one key.
+A copy needed for a lawful request after its year must be read out before `RetentionEraseJob` erases it (there is no
+hold: export it first).
+Nothing in the apps or the admin website reads it back; only a lawful request, outside the app, with
+`docs/tools/vault_read.py` and the key. **Without `PRIVACY_VAULT_KEY` the real server refuses to start** (elsewhere a
+development key is used); keep a copy of the key somewhere safe: without it the copies can't be read.
+
+What goes into it, and when:
+
+| When | What leaves use at once (and is kept locked a year) | Reason |
+| --- | --- | --- |
+| An account is deleted (`AuthService.deleteAccount`, its listeners) | phone, name, email, language, role; saved places (`PlacesAccountDeletion`); rating comments (`SalonAccountDeletion`); the names and addresses on support tickets and the emails to them (`HelpdeskAccountDeletion`) | `ACCOUNT_DELETED`, `…_PLACES`, `…_RATINGS`, `…_HELPDESK` |
+| A shop is closed (`ShopOwnershipService` → `ShopRetirement`, same transaction; `ClosedShopRetirementJob` for shops closed before) | owner's name (now "Removed"), address line ("Removed"), exact pin (rounded to 2 decimals, about a kilometre), GSTIN, Udyam, the registration document and what was read from it, the owner's reason, the barbers' names ("Barber") and photos, the photos and video, the addresses and pins asked for in address changes (`address_change_requests`), the phone numbers it was handed over or invited to (`shop_handovers`, `shop_invites`), the owner's closing reason in the timeline (`shop_events`), and for a kirana its FSSAI number and UPI IDs (`KiranaShopChanges`); the same columns in the history (`shops_aud`, `salon_staff_aud`); name, area, city and pincode stay for customers' past bookings, which show the area only (no "Removed") | `SHOP_CLOSED` |
+| A business asks to be forgotten (Leads, `POST /admin/leads/{id}/forget`) or nobody worked on a lead for a year (`LeadInactivityJob`: any lead with something in it, a NEW one with a note, call-back or someone on it too); a forgotten business is never tied to a salon later | name, phone, point, note, call-back, assignment, WhatsApp consent, and the notes and numbers in its history | `LEAD_FORGOTTEN_ASKED`, `LEAD_FORGOTTEN_INACTIVE` |
+
+**Files** taken out of use (a photo replaced, a video replaced, an upload deleted, a support file removed, a closed
+shop's photos and documents) lose their row at once (nobody can show or link them; a link already handed out works until it expires, at most an hour) and their bytes are queued in
+`file_deletions` **due a year later** (`FileRefs.release`/`retire`, `FileService.delete`); `FileDeletionJob` deletes
+them then. Uploads never used (a staging key, a video never set, a ticket file never sent) are cleaned as before.
+
+**Erasing after the year**: `RetentionEraseJob` (03:50 in India, one server, in slices of `app.cleanup.batch`)
+erases locked copies whose `erase_after` came and security log rows older than a year.
+
+**What a salon sees about a customer**: the name, and the phone only while the booking is ahead or in progress
+(CONFIRMED, IN_SERVICE); once it is over (completed, cancelled, missed) the phone is no longer sent (`SalonDayService`).
+
+Not kept a year (a judgement, for the lawyer to confirm): the app's message copies (90 days, SMS rows 7: copies of
+what the bookings, kept, already say; about 10 million rows a day at scale), the analytics' daily activity (35 days)
+and ended sign-in sessions (30 days; the security log keeps every sign-in for a year). The booking messages already in
+a customer's inbox keep the salon's address as it was when sent until their 90 days are up.
+
 ## Before going live (checklist)
 
+- **Privacy:** `PRIVACY_VAULT_KEY` on Railway (`openssl rand -base64 32`; keep a copy somewhere safe). The real
+  server refuses to start without it. Sign or download each provider's data processing terms
+  (`docs/privacy/processors.md`).
 - **Real caller IPs:** set `CLIENT_IP_HEADER` on Railway: `X-Forwarded-For` (the backend takes its last entry,
   the one Railway adds), or `CF-Connecting-IP` if Cloudflare's proxy (orange cloud) sits in front; then also make
   the Railway address reachable only through Cloudflare, or anyone calling it directly can send a made-up
@@ -3596,7 +3675,7 @@ a long migration of the owner isn't reported, which is fine.
 
 ## Database changes
 
-Only through new Flyway files in `src/main/resources/db/migration` (next: `V89__...`; V66–V82 are
+Only through new Flyway files in `src/main/resources/db/migration` (next: `V106__...`; V66–V82 are
 kirana's, merged into `main` with it, so a salon change after them takes the next number too, as V83–V84 did). `users.admin` (replaced
 by `admin_role` in V9) is no longer read and can be dropped in a later migration.
 A table whose entity has `@Audited` also needs its `*_aud` history table in the same migration (Envers doesn't
@@ -3693,3 +3772,10 @@ doesn't know it) and would answer 500 for that shop's pages; and only new copies
 copy moves their salons' counters but doesn't write their appointment rows again, so a day board polling with `since`
 shows the old name until its next whole-day answer (a setup change, a cursor older than an hour, midnight). Acceptable
 for those minutes; once every copy runs this version, renames reach the deltas.
+
+**V103–V105 (privacy, DPDP).** V103 adds three new empty tables (`policy_consents`, `retained_personal_data`,
+`security_events`), two nullable columns on `leads` and one on `shops` (no rewrite; their checks are on new or empty
+columns, `shops`' added `NOT VALID`), and widens `lead_events`' field check (a small table): short locks. V104 builds two
+partial indexes concurrently (V24's rules). V105 validates the `shops` check (no row is retired yet). **Before merging,
+set `PRIVACY_VAULT_KEY` on Railway** if `APP_PRODUCTION=true` there, or the new version won't start. During a rolling
+deploy an old copy closing a shop doesn't retire it; `ClosedShopRetirementJob` does within 10 minutes.

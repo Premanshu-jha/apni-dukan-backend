@@ -139,6 +139,32 @@ public class OnlineStore {
         return files;
     }
 
+    /**
+     * A closed kirana's FSSAI licence and UPI IDs, taken out of use (ShopRetirement, the shop's row locked): returned for
+     * the locked copy, then cleared. Its certificate files are retired with the shop's other documents (REG_DOC).
+     */
+    public java.util.Map<String, Object> retire(UUID shopId, Instant now) {
+        java.util.Map<String, Object> kept = new java.util.LinkedHashMap<>();
+        // Read apart: a counter-only kirana has its UPI ID (kirana_settings) and no online row yet
+        jdbc.query("SELECT fssai_number, fssai_valid_until, upi_previous_id FROM kirana_online WHERE shop_id = ?",
+                rs -> {
+                    kept.put("fssaiNumber", rs.getString(1));
+                    kept.put("fssaiValidUntil", rs.getString(2));
+                    kept.put("upiPreviousId", rs.getString(3));
+                }, shopId);
+        jdbc.query("SELECT upi_id FROM kirana_settings WHERE shop_id = ?", rs -> {
+            kept.put("upiId", rs.getString(1));
+        }, shopId);
+        jdbc.update("UPDATE kirana_online SET fssai_number = NULL, fssai_file_id = NULL, fssai_status = 'NONE', "
+                + "fssai_reason = NULL, fssai_valid_until = NULL, fssai_checked_at = NULL, fssai_tries = 0, "
+                + "fssai_kept_until = NULL, fssai_kept_file_id = NULL, fssai_set_by = NULL, upi_previous_id = NULL, "
+                + "taking_orders = false, updated_at = ? WHERE shop_id = ?", at(now), shopId);
+        jdbc.update("UPDATE kirana_settings SET upi_id = NULL, upi_updated_by = NULL, upi_updated_at = NULL "
+                + "WHERE shop_id = ?", shopId);
+        kept.values().removeIf(java.util.Objects::isNull);
+        return kept.isEmpty() ? java.util.Map.of() : java.util.Map.of("kirana", kept);
+    }
+
     private static Date date(LocalDate d) {
         return d == null ? null : Date.valueOf(d);
     }

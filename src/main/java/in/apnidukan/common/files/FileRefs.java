@@ -43,10 +43,25 @@ public interface FileRefs {
     boolean expiredVideo(UUID fileId);
 
     /**
-     * The shop stopped using this file (an old salon video replaced): its row goes now and its bytes are queued for
-     * deletion due now, in the caller's transaction (nothing happens if that rolls back).
+     * The shop stopped using this file (an old salon video replaced): its row goes now, so nothing can show or link
+     * it any more, and its bytes are queued for deletion a year later ({@link
+     * in.apnidukan.common.privacy.Retention#KEEP}, as the DPDP Rules keep data taken out of use), in the caller's
+     * transaction (nothing happens if that rolls back).
      */
     void release(UUID fileId);
+
+    /**
+     * As {@link #release}, and says where the bytes are kept until then (the storage key), for the locked copy of
+     * whoever the file was about; empty if there was no such file.
+     */
+    Optional<String> retire(UUID fileId);
+
+    /**
+     * A closed shop's photos (shop, owner, barbers), video and registration documents, every one it ever uploaded,
+     * retired as {@link #retire} does; returns their storage keys. Nothing may still point at them (the shop's and
+     * the barbers' columns are cleared first). Other files (a kirana's bills) stay: they are the business's records.
+     */
+    java.util.List<String> retireProfileFiles(UUID shopId);
 
     /**
      * The file's bytes (for reading a registration document), if it exists and is at most {@code maxBytes} long;

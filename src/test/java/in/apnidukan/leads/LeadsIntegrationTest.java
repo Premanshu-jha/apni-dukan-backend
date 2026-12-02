@@ -6,6 +6,8 @@ import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
 import in.apnidukan.leads.service.LeadMatchJob;
+import in.apnidukan.support.LockedCopies;
+import in.apnidukan.support.SecurityLines;
 import in.apnidukan.support.TestContainers;
 import in.apnidukan.support.TestData;
 import org.junit.jupiter.api.AfterAll;
@@ -217,6 +219,8 @@ class LeadsIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired LeadMatchJob matchJob;
     @Autowired in.apnidukan.leads.repo.PincodeDirectory directory;
+    @Autowired in.apnidukan.leads.service.LeadInactivityJob inactivity;
+    @Autowired in.apnidukan.privacy.service.VaultCipher cipher;
 
     RestClient http;
 
@@ -540,6 +544,97 @@ class LeadsIntegrationTest {
                 AGENT).body(), "areas");
         assertThat(areas).filteredOn(a -> PIN.equals(a.get("pincode"))).singleElement()
                 .satisfies(a -> assertThat(a).containsEntry("contacted", 0));
+    }
+
+    // ---- Forgetting a business (DPDP) ----------------------------------------------------------------------------
+
+    @Test
+    void aBusinessThatAsksToBeForgottenLosesItsDetailsKeepsALockedCopyAndIsNeverContactedAgain() {
+        Map<String, Object> called = body("CALLED", null);
+        called.put("whatsappOk", true);
+        called.put("followUpOn", LocalDate.now(INDIA).plusDays(3).toString());
+        assertThat(put("mb-swathi", called, AGENT).status()).isEqualTo(200);
+        Map<String, Object> newNumber = body("INTERESTED", 0);
+        newNumber.put("phone", "9848099999");
+        newNumber.put("note", "Lakshmi's son: 9848099999");
+        assertThat(put("mb-swathi", newNumber, AGENT).status()).isEqualTo(200);
+
+        // Saved on old data: refused, nothing forgotten
+        assertThat(code(forget("mb-swathi", 0, null, AGENT))).isEqualTo("LEAD_CHANGED");
+        // Only the field team: support gets 404 (as every leads page), a customer 403 (not an admin at all)
+        assertThat(forget("mb-swathi", 1, null, SUPPORT).status()).isEqualTo(404);
+        assertThat(forget("mb-swathi", 1, null, CUSTOMER).status()).isEqualTo(403);
+
+        Reply forgotten = forget("mb-swathi", 1, null, AGENT);
+        assertThat(forgotten.status()).as(forgotten.text()).isEqualTo(200);
+        assertThat(map(forgotten.body())).containsEntry("forgottenReason", "ASKED").containsEntry("status", "INTERESTED")
+                .containsEntry("note", "").containsEntry("whatsappOk", false).containsEntry("followUpOn", null)
+                .containsEntry("assignedTo", null).containsEntry("version", 2);
+        assertThat(map(forgotten.body()).get("forgottenAt")).isNotNull();
+        assertThat(jdbc.queryForMap("SELECT name, phone, latitude, note, whatsapp_ok FROM leads "
+                + "WHERE mapbox_id = 'mb-swathi'")).containsEntry("name", null).containsEntry("phone", null)
+                .containsEntry("latitude", null).containsEntry("note", "").containsEntry("whatsapp_ok", false);
+        // Its history keeps what happened, but no note or number any more
+        assertThat(jdbc.queryForList("SELECT field, old_value, new_value FROM lead_events WHERE mapbox_id = 'mb-swathi' "
+                + "AND field IN ('NOTE', 'PHONE')")).isNotEmpty()
+                .allSatisfy(e -> assertThat(e).containsEntry("old_value", null).containsEntry("new_value", null));
+        assertThat(items(get("/admin/leads/mb-swathi/history", AGENT))).extracting(h -> h.get("field"))
+                .first().isEqualTo("FORGOTTEN");
+        // The locked copy has all of it, for a year
+        LockedCopies.Copy copy = LockedCopies.one(jdbc, cipher, "LEAD", "mb-swathi", "LEAD_FORGOTTEN_ASKED");
+        assertThat(copy.data()).containsEntry("name", "Sri Swathi Beauty Parlour").containsEntry("phone", "9848099999")
+                .containsEntry("note", "Lakshmi's son: 9848099999").containsEntry("whatsappOk", false);
+        assertThat(copy.data().toString()).contains("9848012345");   // the old number, from the history
+        assertThat(java.time.Duration.between(copy.keptAt(), copy.eraseAfter()).toDays()).isEqualTo(366);
+        // Never worked again: saving or forgetting again is refused, and it is out of the lists
+        assertThat(code(put("mb-swathi", body("CALLED", 2), AGENT))).isEqualTo("LEAD_FORGOTTEN");
+        assertThat(code(forget("mb-swathi", 2, null, AGENT))).isEqualTo("LEAD_FORGOTTEN");
+        assertThat(items(get("/admin/leads/mine?everyone=true", BOSS))).isEmpty();
+        // The change is in the security log (written just after the answer went out)
+        assertThat(SecurityLines.await(jdbc, "SELECT count(*) FROM security_events WHERE kind = 'ADMIN_REQUEST' "
+                + "AND user_id = '" + AGENT + "' AND detail->>'path' = '/api/v1/admin/leads/mb-swathi/forget' "
+                + "AND (detail->>'status')::int = 200", 1)).isEqualTo(1);
+    }
+
+    @Test
+    void aBusinessNeverSavedIsMarkedNotToContactWithItsArea() {
+        assertThat(field(forget("mb-fresh", null, null, AGENT))).isEqualTo("pincode");
+        assertThat(field(forget("mb-fresh", null, "111111", AGENT))).isEqualTo("pincode");
+        Reply marked = forget("mb-fresh", null, PIN, AGENT);
+        assertThat(marked.status()).as(marked.text()).isEqualTo(200);
+        assertThat(map(marked.body())).containsEntry("status", "NEW").containsEntry("forgottenReason", "ASKED");
+        assertThat(LockedCopies.of(jdbc, cipher, "LEAD", "mb-fresh")).isEmpty();   // nothing personal was kept
+        assertThat(code(put("mb-fresh", body("CALLED", 0), AGENT))).isEqualTo("LEAD_FORGOTTEN");
+    }
+
+    @Test
+    void aLeadNobodyWorkedOnForAYearForgetsItsDetailsAndStartsAfreshWhenWorkedAgain() {
+        assertThat(put("mb-swathi", body("CALLED", null), AGENT).status()).isEqualTo(200);
+        assertThat(put("mb-recent", body("CALLED", null), AGENT).status()).isEqualTo(200);
+        jdbc.update("UPDATE leads SET updated_at = now() - interval '366 days' WHERE mapbox_id = 'mb-swathi'");
+
+        assertThat(inactivity.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT name, phone, forgotten_reason FROM leads WHERE mapbox_id = 'mb-swathi'"))
+                .containsEntry("name", null).containsEntry("phone", null).containsEntry("forgotten_reason", "INACTIVE");
+        assertThat(jdbc.queryForObject("SELECT name FROM leads WHERE mapbox_id = 'mb-recent'", String.class))
+                .isEqualTo("Sri Swathi Beauty Parlour");
+        assertThat(LockedCopies.one(jdbc, cipher, "LEAD", "mb-swathi", "LEAD_FORGOTTEN_INACTIVE").data())
+                .containsEntry("phone", "9848012345");
+        assertThat(inactivity.runOnce()).isZero();   // once only
+
+        // Someone calls it again: it is a normal lead again
+        Reply again = put("mb-swathi", body("CALLED", 1), AGENT);
+        assertThat(again.status()).as(again.text()).isEqualTo(200);
+        assertThat(map(again.body())).containsEntry("forgottenReason", null).containsEntry("forgottenAt", null);
+        assertThat(jdbc.queryForObject("SELECT phone FROM leads WHERE mapbox_id = 'mb-swathi'", String.class))
+                .isEqualTo("9848012345");
+    }
+
+    private Reply forget(String id, Integer version, String pincode, UUID who) {
+        Map<String, Object> b = new HashMap<>();
+        b.put("version", version);
+        b.put("pincode", pincode);
+        return call(HttpMethod.POST, "/admin/leads/" + id + "/forget", b, who);
     }
 
     @Test

@@ -41,11 +41,15 @@ public class FileDeletionStore {
                 + "ON CONFLICT (storage_key) DO NOTHING", storageKey, at(now), at(dueAt));
     }
 
-    /** Queues the key due now, or moves it forward to now if it was queued for later (a file let go of). */
-    public void queueNow(String storageKey, Instant now) {
+    /**
+     * Queues the key of a file taken out of use, to be deleted from {@code dueAt} on (a year later: the DPDP Rules keep
+     * it that long, out of everyone's reach, since its files row is gone). Queued already for earlier (an unused
+     * upload's purge) or later: the later of the two wins, so a file is never deleted before its year.
+     */
+    public void queueRetained(String storageKey, Instant now, Instant dueAt) {
         jdbc.update("INSERT INTO file_deletions (storage_key, queued_at, next_try_at) VALUES (?, ?, ?) "
-                + "ON CONFLICT (storage_key) DO UPDATE SET next_try_at = LEAST(file_deletions.next_try_at, "
-                + "EXCLUDED.next_try_at)", storageKey, at(now), at(now));
+                + "ON CONFLICT (storage_key) DO UPDATE SET next_try_at = GREATEST(file_deletions.next_try_at, "
+                + "EXCLUDED.next_try_at)", storageKey, at(now), at(dueAt));
     }
 
     /** R2 confirmed the object is gone. */

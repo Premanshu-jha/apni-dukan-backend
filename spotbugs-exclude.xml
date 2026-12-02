@@ -45,11 +45,15 @@
     <!-- These constructors refuse to start the app when a required setting is missing or too weak (fail fast, on
          purpose): no SMS/mail settings, production misconfiguration, a JWT_SECRET too short to sign safely, or a job's batch
          size, concurrency, retention or slice below 1, or a refresh grace longer than the 60 s retry time; the support
-         emails' addresses missing, a helpdesk secret under 32 characters, a ticket limit below 1. -->
+         emails' addresses missing, a helpdesk secret under 32 characters, a ticket limit below 1; a privacy policy version
+         that isn't a date, the privacy vault's key missing in production or not 32 bytes, an erase slice below 1. -->
     <Match>
         <Bug pattern="CT_CONSTRUCTOR_THROW"/>
         <Or>
             <Class name="in.apnidukan.auth.notify.Msg91SmsSender"/>
+            <Class name="in.apnidukan.auth.service.PolicyConsents"/>
+            <Class name="in.apnidukan.privacy.service.RetentionEraseJob"/>
+            <Class name="in.apnidukan.privacy.service.VaultCipher"/>
             <Class name="in.apnidukan.auth.notify.SmtpEmailSender"/>
             <Class name="in.apnidukan.config.ProductionSafetyCheck"/>
             <Class name="in.apnidukan.common.security.JwtService"/>

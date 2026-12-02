@@ -83,6 +83,7 @@ class ShopOwnershipIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired SessionRevocations sessions;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
+    @Autowired in.apnidukan.privacy.service.VaultCipher cipher;
 
     RestClient http;
     UUID owner;
@@ -152,6 +153,24 @@ class ShopOwnershipIntegrationTest {
         assertThat(closed.status()).as(closed.text()).isEqualTo(200);
         assertThat(field(closed.body(), "status")).isEqualTo("CLOSED");
 
+        // Its personal data is out of use at once (DPDP), in the row and in its history, and kept locked for a year
+        assertThat(jdbc.queryForMap("SELECT owner_name, address_line, personal_data_retired_at IS NOT NULL AS retired "
+                + "FROM shops WHERE id = ?", salon)).containsEntry("owner_name", "Removed")
+                .containsEntry("address_line", "Removed").containsEntry("retired", true);
+        assertThat(jdbc.queryForObject("SELECT name FROM salon_staff WHERE id = ?", String.class, raju))
+                .isEqualTo("Barber");
+        assertThat(count("salon_staff_aud WHERE name = 'Raju'")).isZero();
+        assertThat(count("salon_staff_aud WHERE shop_id = '" + salon + "'")).isPositive();
+        assertThat(count("shops_aud WHERE owner_name = 'Test Owner' OR address_line = 'Shop 4, Main Road'")).isZero();
+        in.apnidukan.support.LockedCopies.Copy kept = in.apnidukan.support.LockedCopies.one(jdbc, cipher, "SHOP",
+                salon.toString(), "SHOP_CLOSED");
+        // The owner's reason: in the locked copy only (not on the shop, its history or its timeline)
+        assertThat(kept.data()).containsEntry("ownerName", "Test Owner").containsEntry("statusReason", "Moving to Pune");
+        assertThat(count("shops WHERE status_reason = 'Moving to Pune'")).isZero();
+        assertThat(count("shops_aud WHERE status_reason = 'Moving to Pune'")).isZero();
+        assertThat(count("shop_events WHERE reason = 'Moving to Pune'")).isZero();
+        assertThat(kept.data().toString()).contains("Raju");
+
         // At once: no booking can be made any more (the salon is gone from customers' pages), and its bookings are
         // queued for the background job
         assertThat(get("/salons/" + salon, customer).status()).isEqualTo(404);
@@ -175,9 +194,9 @@ class ShopOwnershipIntegrationTest {
         Reply files = call(HttpMethod.GET, fileLink, null, ownerShopToken, null);
         assertThat(files.status()).as(files.text()).isEqualTo(403);
         assertThat(field(files.body(), "code")).isEqualTo("SHOP_REQUIRED");
-        // The timeline says so, with the owner's reason
-        assertThat(jdbc.queryForObject("SELECT event || ':' || reason FROM shop_events WHERE shop_id = ?",
-                String.class, salon)).isEqualTo("CLOSED:Moving to Pune");
+        // The timeline says so; the owner's reason went into the locked copy (DPDP)
+        assertThat(jdbc.queryForObject("SELECT event || ':' || coalesce(reason, '-') FROM shop_events WHERE shop_id = ?",
+                String.class, salon)).isEqualTo("CLOSED:-");
 
         // Asking again (a lost reply) answers the same; nothing changes
         Reply again = post("/shops/me/close", Map.of("version", 0), owner);

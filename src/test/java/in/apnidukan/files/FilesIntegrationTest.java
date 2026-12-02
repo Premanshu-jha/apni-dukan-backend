@@ -153,6 +153,9 @@ class FilesIntegrationTest {
         try (S3Client s3 = TestContainers.s3Client()) {
             s3.headObject(b -> b.bucket(TestContainers.BUCKET).key(key));   // still there
         }
+        // Kept a year out of reach (DPDP), then due
+        assertThat(deletionJob.runOnce()).isZero();
+        jdbc.update("UPDATE file_deletions SET next_try_at = now() - interval '1 second'");
         // Still down: tried, counted, and put off (1 minute after the first failure)
         assertThat(deletionJob.runOnce()).isZero();
         assertThat(jdbc.queryForObject("SELECT attempts FROM file_deletions WHERE storage_key = ?", Integer.class,
@@ -243,9 +246,19 @@ class FilesIntegrationTest {
         assertThat(get(SHOP_B, "/files/" + id + "/link").status()).isEqualTo(404);
         assertThat(delete(SHOP_B, "/files/" + id).status()).isEqualTo(404);
 
-        // Delete: 204, row gone, bytes gone
+        // Delete: 204, the row gone at once (nobody can open it any more); the bytes are kept a year out of reach
+        // (DPDP rule 8(3)), then the deletion job deletes them
         assertThat(delete(SHOP_A, "/files/" + id).status()).isEqualTo(204);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM files", Integer.class)).isZero();
+        assertThat(get(SHOP_A, "/files/" + id + "/link").status()).isEqualTo(404);
+        assertThat(jdbc.queryForObject("SELECT next_try_at > now() + interval '365 days' FROM file_deletions "
+                + "WHERE storage_key = ?", Boolean.class, key)).isTrue();
+        assertThat(deletionJob.runOnce()).isZero();
+        try (S3Client s3 = TestContainers.s3Client()) {
+            s3.headObject(b -> b.bucket(TestContainers.BUCKET).key(key));   // still there
+        }
+        jdbc.update("UPDATE file_deletions SET next_try_at = now() - interval '1 second'");
+        assertThat(deletionJob.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM file_deletions", Integer.class)).isZero();
         try (S3Client s3 = TestContainers.s3Client()) {
             assertThatThrownBy(() -> s3.headObject(b -> b.bucket(TestContainers.BUCKET).key(key)))

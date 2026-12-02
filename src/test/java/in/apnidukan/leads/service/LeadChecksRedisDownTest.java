@@ -43,7 +43,8 @@ class LeadChecksRedisDownTest {
     private final UserDirectory users = mock(UserDirectory.class);
     private final RateLimiter limits = mock(RateLimiter.class);
     private final LeadService service = new LeadService(pincodes, store, scanner, users, limits,
-            new LeadMatchKeys("test-secret"), Clock.fixed(NOW, ZoneOffset.UTC), 60, 30, 6, 60);
+            new LeadMatchKeys("test-secret"), Clock.fixed(NOW, ZoneOffset.UTC), mock(in.apnidukan.common.privacy.PrivacyVault.class), 60, 30, 6,
+            60);
 
     LeadChecksRedisDownTest() {
         when(users.teamRole(AGENT)).thenReturn(TeamRole.FIELD_AGENT);

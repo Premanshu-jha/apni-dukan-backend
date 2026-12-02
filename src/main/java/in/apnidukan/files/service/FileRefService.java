@@ -1,5 +1,7 @@
 package in.apnidukan.files.service;
 
+import in.apnidukan.common.privacy.Retention;
+
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.files.domain.StoredFile;
 import in.apnidukan.files.repo.StoredFileRepository;
@@ -185,15 +187,39 @@ public class FileRefService implements FileRefs {
     @Override
     @Transactional
     public void release(UUID fileId) {
-        repository.findById(fileId).ifPresent(f -> {
+        retire(fileId);
+    }
+
+    /** The kinds a closed shop's profile is made of (photos, video, registration documents). */
+    static final java.util.Set<in.apnidukan.files.domain.FilePurpose> PROFILE = java.util.EnumSet.of(
+            in.apnidukan.files.domain.FilePurpose.SHOP_PHOTO, in.apnidukan.files.domain.FilePurpose.OWNER_PHOTO,
+            in.apnidukan.files.domain.FilePurpose.STAFF_PHOTO, in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
+            in.apnidukan.files.domain.FilePurpose.REG_DOC);
+
+    @Override
+    @Transactional
+    public java.util.List<String> retireProfileFiles(UUID shopId) {
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        for (StoredFile f : repository.findByShopIdAndPurposeIn(shopId, PROFILE)) {
+            retire(f.getId()).ifPresent(keys::add);
+        }
+        return keys;
+    }
+
+    @Override
+    @Transactional
+    public Optional<String> retire(UUID fileId) {
+        return repository.findById(fileId).map(f -> {
             if (f.getShopId() == null) {
                 repository.deleteById(f.getId());   // a ticket file: a person's, no shop
             } else {
                 repository.deleteByIdAndShopId(f.getId(), f.getShopId());
             }
-            deletions.queueNow(f.getStorageKey(), clock.instant());
+            Instant now = clock.instant();
+            deletions.queueRetained(f.getStorageKey(), now, now.plus(Retention.KEEP));
             cache.invalidate(f.getId());
             downloads.invalidate(f.getId());
+            return f.getStorageKey();
         });
     }
 

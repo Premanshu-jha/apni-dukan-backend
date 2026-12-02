@@ -121,6 +121,8 @@ public final class TestContainers {
     public static void register(org.springframework.test.context.DynamicPropertyRegistry registry,
                                 boolean kiranaEnabled) {
         registry.add("app.kirana.enabled", () -> Boolean.toString(kiranaEnabled));
+        // The tests' people haven't agreed to the privacy policy: only PrivacyIntegrationTest checks the server's refusal
+        registry.add("app.privacy.consent-required", () -> "false");
         registry.add("app.sms.provider", () -> "log"); // tests capture SMS and email (CapturingSenders),
         registry.add("app.mail.enabled", () -> "false"); // nothing is really sent
         registry.add("DB_URL", TestContainers::jdbcUrl);

@@ -131,6 +131,16 @@ public interface ShopDirectory {
     record ShopCard(UUID id, String name, String addressLine, String area, String city, String pincode,
                     BigDecimal latitude, BigDecimal longitude, String status, String type, UUID shopPhotoFileId,
                     Double distanceKm, Double distanceMetres) {
+
+        /**
+         * The address as people read it ("Shop 4, Main Road, Kompally, Hyderabad 500014"); a closed shop whose
+         * address line was taken out of use (Retention.REMOVED) gives the area only, never "Removed, …".
+         */
+        public String fullAddress() {
+            String rest = area + ", " + city + " " + pincode;
+            return addressLine == null || addressLine.isBlank()
+                    || in.apnidukan.common.privacy.Retention.REMOVED.equals(addressLine) ? rest : addressLine + ", " + rest;
+        }
     }
 
     /**

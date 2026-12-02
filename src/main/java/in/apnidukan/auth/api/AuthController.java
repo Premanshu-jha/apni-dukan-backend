@@ -19,6 +19,8 @@ import in.apnidukan.auth.api.AuthResponses.AdminAccessResponse;
 import in.apnidukan.auth.api.AuthResponses.TokenResponse;
 import in.apnidukan.auth.api.AuthResponses.UserResponse;
 import in.apnidukan.auth.service.AuthService;
+import in.apnidukan.auth.service.AuthTokens;
+import in.apnidukan.auth.service.PolicyConsents;
 import in.apnidukan.auth.service.EditUnlockStore;
 import in.apnidukan.auth.service.AuthService.PhoneChangeSent;
 import in.apnidukan.auth.domain.User;
@@ -26,6 +28,9 @@ import in.apnidukan.common.context.CurrentUser;
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.common.error.ApiException;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -38,6 +43,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 @RestController
@@ -48,9 +54,11 @@ public class AuthController {
     private final EditUnlockStore editUnlocks;
     private final CurrentUserProvider currentUser;
     private final ClientAddress client;
+    private final PolicyConsents consents;
 
     public AuthController(AuthService auth, EditUnlockStore editUnlocks, CurrentUserProvider currentUser,
-                          ClientAddress client) {
+                          ClientAddress client, PolicyConsents consents) {
+        this.consents = consents;
         this.auth = auth;
         this.editUnlocks = editUnlocks;
         this.currentUser = currentUser;
@@ -70,14 +78,13 @@ public class AuthController {
     /** Step 2: correct OTP → tokens. Creates the account on first use (newUser: true). */
     @PostMapping("/otp/verify")
     public TokenResponse verifyOtp(@Valid @RequestBody VerifyOtp body, HttpServletRequest request) {
-        return TokenResponse.from(auth.verifyLoginOtp(body.phone(), body.code(), body.device(),
-                client.of(request)));
+        return tokens(auth.verifyLoginOtp(body.phone(), body.code(), body.device(), client.of(request)), request);
     }
 
     /** Swap the refresh token for a fresh pair (call when the access token expires, every 15 minutes). */
     @PostMapping("/refresh")
-    public TokenResponse refresh(@Valid @RequestBody Refresh body) {
-        return TokenResponse.from(auth.refresh(body.refreshToken(), body.device()));
+    public TokenResponse refresh(@Valid @RequestBody Refresh body, HttpServletRequest request) {
+        return tokens(auth.refresh(body.refreshToken(), body.device()), request);
     }
 
     @PostMapping("/logout")
@@ -201,8 +208,8 @@ public class AuthController {
      */
     @PostMapping("/me/phone")
     public TokenResponse changePhone(@Valid @RequestBody ChangePhone body, HttpServletRequest request) {
-        return TokenResponse.from(auth.changePhone(currentUser.get().userId(), body.newPhone(), body.phoneCode(),
-                body.secondCode(), body.device(), client.of(request)));
+        return tokens(auth.changePhone(currentUser.get().userId(), body.newPhone(), body.phoneCode(),
+                body.secondCode(), body.device(), client.of(request)), request);
     }
 
     /** Signed in, replacing an already verified email: first a code to your own phone. 202. */
@@ -252,9 +259,48 @@ public class AuthController {
                 client.of(request)));
     }
 
-    /** The person, with whether this device's sign-in still needs the admin email step. */
+    /**
+     * The person, with whether this device's sign-in still needs the admin email step and whether the app asking
+     * still needs their consent to its privacy policy.
+     */
     private UserResponse userResponse(User user) {
-        return UserResponse.from(user, auth.adminCodeNeeded(user, currentUser.get().sessionId()));
+        return UserResponse.from(user, auth.adminCodeNeeded(user, currentUser.get().sessionId()), consent(user));
+    }
+
+    private TokenResponse tokens(AuthTokens t, HttpServletRequest request) {
+        return TokenResponse.from(t, consent(t.user(), request));
+    }
+
+    private AuthResponses.Consent consent(User user) {
+        RequestAttributes a = RequestContextHolder.getRequestAttributes();
+        return a instanceof ServletRequestAttributes servlet
+                ? consent(user, servlet.getRequest()) : AuthResponses.Consent.NONE;
+    }
+
+    private AuthResponses.Consent consent(User user, HttpServletRequest request) {
+        Optional<String> side = PolicyConsents.sideOf(request.getHeader(CLIENT_HEADER),
+                request.getHeader("Origin"));
+        if (side.isEmpty() || user.isDeleted()) {
+            return AuthResponses.Consent.NONE;
+        }
+        return new AuthResponses.Consent(consents.needed(user.getId(), side), consents.version(side));
+    }
+
+    /** The header the apps name themselves with (customer-app, partner-web, …). */
+    static final String CLIENT_HEADER = "X-Clozest-Client";
+
+    /**
+     * Agreeing to the privacy policy of the app asking (customer or partner), with the version it showed and the
+     * confirmation of being 18 or older: {@code {"version": "2026-12-03", "adult": true}}. 200 with the person
+     * (consentNeeded now false). 400 UNKNOWN_APP from the admin website or no app, 400 VALIDATION_FAILED
+     * (details.adult) without the confirmation, 409 POLICY_CHANGED (details.version) if the policy changed since the
+     * app showed it. Agreeing again to the same version is fine.
+     */
+    @PostMapping("/me/consent")
+    public UserResponse agree(@Valid @RequestBody AuthRequests.Consent body, HttpServletRequest request) {
+        User user = consents.accept(currentUser.get().userId(), PolicyConsents.sideOf(request.getHeader(CLIENT_HEADER),
+                request.getHeader("Origin")), body.version(), body.adult(), client.of(request));
+        return userResponse(user);
     }
 
     /** Lost your phone number: codes go to your verified email and to the new phone. Always 202, account or not. */
@@ -267,7 +313,7 @@ public class AuthController {
     /** Both codes correct → your account now uses the new phone; all old sessions are signed out. */
     @PostMapping("/recover/complete")
     public TokenResponse completeRecovery(@Valid @RequestBody CompleteRecovery body, HttpServletRequest request) {
-        return TokenResponse.from(auth.completeRecovery(body.email(), body.emailCode(), body.newPhone(),
-                body.phoneCode(), body.device(), client.of(request)));
+        return tokens(auth.completeRecovery(body.email(), body.emailCode(), body.newPhone(),
+                body.phoneCode(), body.device(), client.of(request)), request);
     }
 }

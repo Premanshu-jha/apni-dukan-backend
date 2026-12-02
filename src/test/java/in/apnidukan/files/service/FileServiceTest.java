@@ -160,7 +160,7 @@ class FileServiceTest {
     }
 
     @Test
-    void deletesAnUnusedFileFromTheDatabaseThenFromR2() {
+    void deletingAnUnusedFileRemovesItsRowAndKeepsItsBytesAYearBeforeTheJobDeletesThem() {
         StoredFile file = billPhoto();
         when(repository.findByIdAndShopId(file.getId(), SHOP)).thenReturn(Optional.of(file));
         when(usageChecker.isInUse(file)).thenReturn(false);
@@ -168,29 +168,13 @@ class FileServiceTest {
 
         service.delete(file.getId());
 
-        InOrder order = inOrder(repository, deletions, storage);
+        InOrder order = inOrder(repository, deletions);
         order.verify(repository).deleteByIdAndShopId(file.getId(), SHOP);
-        order.verify(deletions).queue(file.getStorageKey(), NOW);   // in the same transaction as the row
-        order.verify(storage).delete(file.getStorageKey());
-        order.verify(deletions).done(file.getStorageKey());   // off the queue once R2 confirmed
-        assertThat(steps).containsExactly("begin", "commit");   // R2 was called after the transaction ended
-    }
-
-    @Test
-    void r2RefusingTheDeleteAfterTheRowWentIsLoggedNotAnError() {
-        StoredFile file = billPhoto();
-        when(repository.findByIdAndShopId(file.getId(), SHOP)).thenReturn(Optional.of(file));
-        when(repository.deleteByIdAndShopId(file.getId(), SHOP)).thenReturn(1);
-        org.mockito.Mockito.doAnswer(inv -> {
-            assertThat(steps).containsExactly("begin", "commit");   // never inside the transaction
-            throw new IllegalStateException("R2 timed out");
-        }).when(storage).delete(file.getStorageKey());
-
-        service.delete(file.getId());   // no exception: the file is gone for the shop
-
-        verify(storage).delete(file.getStorageKey());
-        verify(deletions).queue(file.getStorageKey(), NOW);
-        verify(deletions, never()).done(anyString());   // stays queued for FileDeletionJob
+        // In the same transaction as the row, due a year later (DPDP rule 8(3)): FileDeletionJob deletes the bytes then
+        order.verify(deletions).queueRetained(file.getStorageKey(), NOW,
+                NOW.plus(in.apnidukan.common.privacy.Retention.KEEP));
+        verify(storage, never()).delete(anyString());   // nothing is deleted from R2 now
+        assertThat(steps).containsExactly("begin", "commit");
     }
 
     @Test

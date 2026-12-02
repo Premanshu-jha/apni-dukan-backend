@@ -475,3 +475,55 @@ Tests: `DH` = `SalonDayHelpIntegrationTest` (real Postgres and Redis, a fake Goo
 | 13.16 | The owner says "I've added it" / "Not now"; a helper tries | answered, card gone (a check 4 days later after "added"); 403 `OWNER_ONLY` | Card gone | DH | OK-tested |
 | 13.17 | Many approved salons when this is deployed | at most 20 a round every 30 minutes, salons never asked first (a new salon isn't held up by rechecks) | — | (by reading `SalonGoogleListingJob`) | OK-untested |
 | 13.18 | Directions in messages and on screens | `mapLink` = Google Maps directions to the salon's pin (no name to search: a very local salon may not be on Google) | Get directions | customer e2e (mock); backend by reading `SalonNotices.mapLink` | OK-untested |
+
+## 14. Privacy (DPDP): consent, the security log, the locked copy, erasing after a year (V103–V105)
+
+Tests: `PIT` = `PrivacyIntegrationTest`, `VCT` = `VaultCipherTest`, `LIT` = `LeadsIntegrationTest`, `SOI` =
+`ShopOwnershipIntegrationTest`, `SBI` = `SalonBookingIntegrationTest`, `FIT` = `FilesIntegrationTest`, `SVI` =
+`SalonVideoIntegrationTest`, `FST` = `FileServiceTest`. The apps' rows (the consent step, the policy pages) are in each
+app's `docs/scenarios.md`; the Forget button's in the admin app's.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| 14.1 | First sign-in from the customer app | `user.consentNeeded: true`, `policyVersion` the customer version | The consent step | PIT `eachAppAsksForConsent…` | OK-tested |
+| 14.2 | The app sends an older version (policy changed while the screen was open) | 409 `POLICY_CHANGED`, `details.version` the one in force; nothing recorded | The app reloads the policy and asks again | PIT same test | OK-tested |
+| 14.3 | Agree without confirming 18+ (false or missing) | 400 `VALIDATION_FAILED`, `details.adult` | The tick is required | PIT same test | OK-tested |
+| 14.4 | Agree from the admin website or a script (no app) | 400 `UNKNOWN_APP` | — | PIT same test | OK-tested |
+| 14.5 | Agree; double tap | 200, `consentNeeded: false`; one row; one `CONSENT_GIVEN` log line | Into the app | PIT same test | OK-tested |
+| 14.6 | The same person opens the partner app | `consentNeeded: true` there (its own policy); the website of the same app counts as the same side | The partner app asks | PIT same test | OK-tested |
+| 14.7 | The admin website | `consentNeeded: false`, `policyVersion: null` | — | PIT same test | OK-tested |
+| 14.8 | The policy's version changes | `consentNeeded: true` again on the next answer (refresh, `/auth/me`) | Asked again | PIT same test | OK-tested |
+| 14.9 | An account deleted while agreeing | 401 `NOT_SIGNED_IN` (the person's row locked) | — | code reading | OK-untested |
+| 14.10 | Sign-in, code sent, name changed | `security_events`: `CODE_SENT` (last 4 digits), `SIGNED_IN` (last 4 digits, device, new), `NAME_CHANGED` (that it changed, no names), each with address and app | — | PIT `signingInAndChangingTheName…` | OK-tested |
+| 14.11 | A change on the admin website (e.g. forgetting a lead) | `ADMIN_REQUEST` with method, path, status, written just after the answer; reads not logged | — | LIT `aBusinessThatAsksToBeForgotten…` | OK-tested |
+| 14.12 | An account is deleted | identity, places (and rating comments, ticket names/emails when there are some) in the locked copy, `erase_after` + 366 days; the row and places wiped at once; the payload never readable as text; `ACCOUNT_DELETED` logged | "Account deleted" | PIT `aDeletedAccounts…` | OK-tested (identity, places) / OK-untested (rating comments, ticket names: no test makes them) |
+| 14.13 | The owner closes a salon | Same transaction: owner name/address "Removed", pin rounded, barbers "Barber", their history wiped, photos/documents retired (bytes due in a year), locked copy `SHOP_CLOSED` with the owner's details and the barbers | Closed | SOI `closingCancelsUpcomingBookings…` | OK-tested |
+| 14.14 | A salon closed before this version | `ClosedShopRetirementJob` retires it 4 minutes after start, then every 10 minutes, once each | — | PIT `aShopClosedEarlier…` | OK-tested |
+| 14.15 | Two servers run the retirement job together | Each takes different shops (`FOR UPDATE SKIP LOCKED`), one lease | — | code reading | OK-untested (load) |
+| 14.16 | A business asks to be forgotten | 200: lead keeps status, loses name/phone/point/note/call-back/assignment/consent; history's notes and numbers wiped; `FORGOTTEN` event; locked copy | "Don't contact" | LIT same test | OK-tested |
+| 14.17 | Forget with an old version / again / then save it | 409 `LEAD_CHANGED` / 409 `LEAD_FORGOTTEN` / 409 `LEAD_FORGOTTEN` | Reload; "Don't contact" | LIT same test | OK-tested |
+| 14.18 | Forget a business never saved | Needs its pincode (400 `pincode`); a "don't contact" mark, nothing personal kept | "Don't contact" | LIT `aBusinessNeverSaved…` | OK-tested |
+| 14.19 | Support or a customer forgets a lead | 404 | — | LIT `aBusinessThatAsksToBeForgotten…` | OK-tested |
+| 14.20 | A lead nobody touched for a year | `LeadInactivityJob` forgets it (`INACTIVE`), once; saving it again starts afresh | Details gone; can be worked again | LIT `aLeadNobodyWorkedOn…` | OK-tested |
+| 14.21 | A salon cancels or finishes a booking | `customerPhone` no longer in its answers (name stays) | History shows the name only | SBI `onceABookingIsOver…` | OK-tested |
+| 14.22 | A file deleted / a video replaced | Row gone at once (link 404); bytes due in a year, then `FileDeletionJob` deletes them | — | FIT, SVI, FST | OK-tested |
+| 14.23 | A year after | `RetentionEraseJob` erases due copies and log lines older than a year, in slices; nothing before | — | PIT `lockedCopiesAndLogLines…` | OK-tested |
+| 14.24 | Production without `PRIVACY_VAULT_KEY`, or a wrong-size key | The server refuses to start | — | VCT `productionNeedsARealKey…` | OK-tested |
+| 14.25 | A locked copy moved to another person's row | Doesn't decrypt (bound to its subject and reason) | — | VCT `whatIsEncrypted…` | OK-tested |
+| 14.26 | Many at once: lakhs of sign-ins a day | One short insert per line (no lock on anyone's row); erased daily in slices (indexed by time) | — | plan reasoning | OK-untested (load) |
+| 14.27 | An admin request whose log write fails | The answer is unaffected; an ERROR is logged | — | code reading | OK-untested |
+| 14.28 | Old app (before the consent step), a script, or a request claiming to be the admin website | 403 `CONSENT_NEEDED` on everything but `/auth/**` and `/me/push-*` until the person agrees (`ConsentRequiredFilter`); no app and not on the team: the partner side with a shop, else the customer side | The updated apps open the agree screen on it | PIT `eachAppAsksForConsent…` (refused, the admin-web header, no header, open after agreeing) | GAP fixed (OK-tested) |
+| 14.29 | Deleted account: the security log | Rows stay a year with the person's id, never a whole number, email or name (`SecurityLog.phone/email`) | — | PIT `signingInAndChangingTheName…` (doesNotContain the number or the name) | GAP fixed (OK-tested) |
+| 14.30 | A salon closed after an address change, a hand-over or invitations | `address_change_requests` address "Removed" and pin rounded; `shop_handovers`/`shop_invites` numbers all zeros; all in the `SHOP_CLOSED` copy (indexes `ix_shop_handovers_shop`, `ix_shop_invites_shop`, V104) | — | — | GAP fixed (OK-untested) |
+| 14.31 | The owner's closing reason | Cleared on the shop, in `shops_aud` and on the CLOSED timeline event; kept in the locked copy | — | — | GAP fixed (OK-untested) |
+| 14.32 | A closed kirana | FSSAI number and UPI IDs into the copy and out of `kirana_online`/`kirana_settings`; FSSAI status NONE (the FSSAI check job leaves it) | — | — | GAP fixed (OK-untested; kirana is off) |
+| 14.33 | A customer's past booking at a retired salon | The address reads the area only ("Kompally, Hyderabad 500014"), never "Removed, …"; the map link points at the rounded pin | Booking card | — | GAP fixed (OK-untested) |
+| 14.34 | Retiring a salon with many barbers' history | The barbers' history wiped by their ids (the table's key), not by scanning every salon's | — | SOI close (history wiped) | OK-tested |
+| 14.35 | A NEW lead with a note, call-back or someone on it, untouched a year | `LeadInactivityJob` forgets it too (ix_leads_inactive's condition widened) | — | — | GAP fixed (OK-untested) |
+| 14.36 | A forgotten business later matched to a salon (scan or `LeadMatchJob`) | Never tied: no `shop_id`, no SIGNED_UP | — | — | GAP fixed (OK-untested) |
+| 14.37 | `PRIVACY_VAULT_KEY` set to the published development key in production | The server refuses to start | — | VCT `productionNeedsARealKeyOf32Bytes` | GAP fixed (OK-tested) |
+| 14.38 | Key changed | Each copy names its key (`key_id`); keep the old key until its copies are erased | — | — | N/A-v1 (procedure in the README) |
+| 14.39 | A lawful request for a copy near its year | No hold: read it out first (the job erases daily at 03:50) | — | — | N/A-v1 (procedure) |
+| 14.40 | The security log can't be written when a code is sent (no transaction) | The SMS went; the request still answers 202; the gap is logged as an error. In a transaction the change rolls back with it | — | — | OK-untested |
+| 14.41 | Leads and lead events checks on a big table | Added NOT VALID (V103) and validated in V105 (no exclusive lock while reading every row) | — | migrations run in CI | OK-tested |
+
