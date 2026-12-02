@@ -40,4 +40,7 @@ public interface StoredFileRepository extends JpaRepository<StoredFile, UUID> {
     @Modifying
     @Query("DELETE FROM StoredFile f WHERE f.id = :id AND f.shopId = :shopId")
     int deleteByIdAndShopId(UUID id, UUID shopId);
+
+    /** A shop's files of these kinds (a closed shop's photos, video and documents, ShopRetirement). */
+    java.util.List<StoredFile> findByShopIdAndPurposeIn(UUID shopId, java.util.Collection<FilePurpose> purposes);
 }

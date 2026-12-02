@@ -212,21 +212,18 @@ public class FileService {
     }
 
     /**
-     * Deletes a file from both Neon (its row) and R2 (its bytes). Only files not attached to anything can be deleted.
-     * In one transaction the row goes and its storage key is queued in file_deletions; the bytes are deleted only after
-     * that committed and the database connection went back to the pool, so no connection waits on R2 (and a rollback
-     * never leaves a row pointing at bytes already gone). If R2 fails then, the delete still succeeded for the person
-     * (the row is gone, nothing can link to the bytes); the key stays queued and FileDeletionJob deletes the object
-     * later, so no object is ever left behind for good.
+     * Deletes a file: only files not attached to anything can be deleted. In one transaction its row goes (nothing can
+     * show or link it any more) and its storage key is queued in file_deletions, due a year later
+     * ({@link in.apnidukan.common.privacy.Retention#KEEP}: the DPDP Rules keep data taken out of use that long);
+     * FileDeletionJob deletes the bytes then.
      */
     public void delete(UUID fileId) {
         CurrentUser user = shopStaff();
-        String key = transactions.execute(status -> {
+        transactions.executeWithoutResult(status -> {
             String gone = deleteRow(user, fileId);
-            deletions.queue(gone, Instant.now(clock));
-            return gone;
+            Instant now = Instant.now(clock);
+            deletions.queueRetained(gone, now, now.plus(in.apnidukan.common.privacy.Retention.KEEP));
         });
-        deleteQueued(key);
     }
 
     /** Removes the file's row if nothing uses it; returns its storage key. */
