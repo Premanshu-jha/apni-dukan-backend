@@ -523,6 +523,16 @@ public class TicketStore {
      */
     /** @return the tickets that were theirs (by account, or emailed from that address) */
     public List<UUID> forgetRequester(UUID requesterId, String email, Instant now) {
+        return forgetRequester(requesterId, email, now, null);
+    }
+
+    /** What forgetting a requester wipes: the tickets' names and addresses, and the emails to them. */
+    public interface Wiped {
+        void accept(List<java.util.Map<String, Object>> tickets, List<java.util.Map<String, Object>> emails);
+    }
+
+    /** As {@link #forgetRequester(UUID, String, Instant)}, telling {@code kept} what is wiped first (if not null). */
+    public List<UUID> forgetRequester(UUID requesterId, String email, Instant now, Wiped kept) {
         List<UUID> ids = jdbc.queryForList("SELECT id FROM tickets WHERE requester_id = ? OR (requester_id IS NULL "
                         + "AND CAST(? AS VARCHAR) IS NOT NULL AND lower(requester_email) = lower(?)) ORDER BY id FOR UPDATE",
                 UUID.class, requesterId, email, email);
@@ -530,6 +540,17 @@ public class TicketStore {
             return ids;
         }
         String in = "{" + String.join(",", ids.stream().map(UUID::toString).toList()) + "}";
+        if (kept != null) {
+            // What is about to be wiped, for the locked copy (DPDP rule 8(3)): the name and address on each ticket and
+            // every email to them, with its text
+            kept.accept(jdbc.query("SELECT id, requester_name, requester_email FROM tickets WHERE id = ANY "
+                            + "(CAST(? AS uuid[])) AND (requester_name IS NOT NULL OR requester_email IS NOT NULL) ORDER BY id",
+                    (rs, i) -> row("ticketId", rs.getString(1), "name", rs.getString(2), "email", rs.getString(3)), in),
+                    jdbc.query("SELECT ticket_id, to_address, subject, body, created_at FROM ticket_emails WHERE ticket_id = ANY "
+                            + "(CAST(? AS uuid[])) AND to_address <> '' ORDER BY created_at, id",
+                    (rs, i) -> row("ticketId", rs.getString(1), "to", rs.getString(2), "subject", rs.getString(3),
+                            "body", rs.getString(4), "at", rs.getString(5)), in));
+        }
         jdbc.update("UPDATE tickets SET requester_email = NULL, requester_name = NULL, updated_at = ?, "
                 + "version = version + 1 WHERE id = ANY (CAST(? AS uuid[]))", ts(now), in);
         jdbc.update("UPDATE ticket_emails SET status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' ELSE status END, "
@@ -610,5 +631,13 @@ public class TicketStore {
 
     private static String cut(String s, int max) {
         return s.length() <= max ? s : s.substring(0, max);
+    }
+
+    private static java.util.Map<String, Object> row(Object... pairs) {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < pairs.length; i += 2) {
+            m.put((String) pairs[i], pairs[i + 1]);
+        }
+        return m;
     }
 }

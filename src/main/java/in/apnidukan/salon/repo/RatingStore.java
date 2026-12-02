@@ -173,9 +173,19 @@ public class RatingStore {
                 AppointmentStore.at(afterAt), afterId, limit);
     }
 
-    /** A deleted account's comments go (its stars and tags stay in the salon's totals, without anything personal). */
-    public void forgetComments(UUID customerId) {
-        jdbc.update("UPDATE salon_ratings SET comment = NULL WHERE customer_id = ? AND comment IS NOT NULL",
-                customerId);
+    /**
+     * A deleted account's comments go (its stars and tags stay in the salon's totals, without anything personal).
+     * Returns what was wiped, booking by booking (for the locked copy): one person's ratings, a few per visit at most.
+     */
+    public java.util.Map<String, String> forgetComments(UUID customerId) {
+        java.util.Map<String, String> wiped = new java.util.LinkedHashMap<>();
+        jdbc.query("WITH old AS (SELECT appointment_id, comment FROM salon_ratings WHERE customer_id = ? "
+                        + "AND comment IS NOT NULL FOR UPDATE), wiped AS (UPDATE salon_ratings r SET comment = NULL "
+                        + "FROM old WHERE r.appointment_id = old.appointment_id RETURNING old.appointment_id, "
+                        + "old.comment) SELECT appointment_id, comment FROM wiped ORDER BY appointment_id",
+                rs -> {
+                    wiped.put(rs.getString(1), rs.getString(2));
+                }, customerId);
+        return wiped;
     }
 }
