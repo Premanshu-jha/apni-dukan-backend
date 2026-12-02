@@ -263,6 +263,16 @@ class AnalyticsIntegrationTest {
         Reply quiet = get("/admin/analytics/salons?sort=quiet", BOSS);
         assertThat(list(quiet.body(), "salons")).first().satisfies(s -> assertThat(s).containsEntry("name", "Quiet Cuts"));
         assertThat(((Number) ((Map<?, ?>) quiet.body()).get("quietSalons")).longValue()).isEqualTo(2);
+        // The count follows the area typed, like the list under it: none in an area with no salon, and the areas'
+        // counts add up to the whole
+        assertThat(((Number) ((Map<?, ?>) get("/admin/analytics/salons?sort=quiet&pincode=110001", BOSS).body())
+                .get("quietSalons")).longValue()).isZero();
+        long byArea = 0;
+        for (String pin : jdbc.queryForList("SELECT DISTINCT pincode FROM shops", String.class)) {
+            byArea += ((Number) ((Map<?, ?>) get("/admin/analytics/salons?sort=quiet&pincode=" + pin, BOSS).body())
+                    .get("quietSalons")).longValue();
+        }
+        assertThat(byArea).isEqualTo(2);
         Reply busy = get("/admin/analytics/salons?sort=bookings", BOSS);
         assertThat(list(busy.body(), "salons")).first().satisfies(s -> assertThat(s).containsEntry("bookings30d", 3));
         assertThat(code(get("/admin/analytics/salons?sort=name", BOSS))).isEqualTo("VALIDATION_FAILED");
@@ -403,6 +413,23 @@ class AnalyticsIntegrationTest {
         assertThat(s.get("lapsed")).isEqualTo(1);   // 3
         assertThat(s.get("paymentProblems")).isEqualTo(2);   // 4 (late) and 5 (HALTED)
         assertThat(list(s, "trialsEnding")).isEmpty();       // the test salon's trial isn't listed
+
+        // Every salon behind each tile can be listed, including the groups that only had a count
+        assertThat(ids(get("/admin/analytics/subscriptions/salons?group=GRACE", BOSS).body()))
+                .containsExactlyInAnyOrder(salons[2].toString(), salons[4].toString());
+        assertThat(ids(get("/admin/analytics/subscriptions/salons?group=HIDDEN", BOSS).body()))
+                .containsExactly(salons[3].toString());
+        assertThat(ids(get("/admin/analytics/subscriptions/salons?group=PROBLEMS", BOSS).body()))
+                .containsExactlyInAnyOrder(salons[4].toString(), salons[5].toString());
+        assertThat(((Map<?, ?>) get("/admin/analytics/subscriptions/salons?group=PROBLEMS", BOSS).body()).get("more"))
+                .isEqualTo(false);
+        assertThat(get("/admin/analytics/subscriptions/salons?group=EVERYONE", BOSS).status()).isEqualTo(400);
+        assertThat(get("/admin/analytics/subscriptions/salons?group=GRACE", AGENT).status()).isEqualTo(403);
+    }
+
+    private static List<String> ids(Object view) {
+        return list((Map<?, ?>) view, "salons").stream().map(x -> String.valueOf(((Map<?, ?>) x).get("shopId")))
+                .toList();
     }
 
     @Test

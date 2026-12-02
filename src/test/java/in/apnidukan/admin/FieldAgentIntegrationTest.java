@@ -529,6 +529,12 @@ class FieldAgentIntegrationTest {
         List<?> team = (List<?>) get("/admin/team", boss).body();
         assertThat(team.stream().filter(m -> ravi.toString().equals(field(m, "userId"))).findFirst()
                 .map(m -> field(m, "pendingVisits")).orElseThrow()).isEqualTo(1);
+        // ... and in which list, so the count links to it (a first visit of a salon here)
+        Map<?, ?> lists = (Map<?, ?>) team.stream().filter(m -> ravi.toString().equals(field(m, "userId")))
+                .findFirst().map(m -> field(m, "pendingLists")).orElseThrow();
+        assertThat(lists).hasSize(1);
+        assertThat(new java.util.ArrayList<Object>(lists.values())).containsExactly(1);
+        assertThat(lists.keySet().iterator().next().toString()).endsWith(":FIRST_VISIT");
     }
 
     @Test

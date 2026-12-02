@@ -189,12 +189,12 @@ class KiranaOrdersIntegrationTest {
 
         // A super admin decides (the AI reads it when its key is set)
         String admin = superAdmin();
-        assertThat(post("/admin/kirana/shops/" + shop + "/fssai", Map.of("verified", true), owner).status())
+        assertThat(post("/admin/kirana/shops/" + shop + "/fssai", seen(shop, Map.of("verified", true)), owner).status())
                 .isEqualTo(403);
-        assertThat(keys(post("/admin/kirana/shops/" + shop + "/fssai", Map.of("verified", true), admin).body()
+        assertThat(keys(post("/admin/kirana/shops/" + shop + "/fssai", seen(shop, Map.of("verified", true)), admin).body()
                 .get("details"))).containsExactly("validUntil");   // a verified licence always has its last day
-        Reply decided = post("/admin/kirana/shops/" + shop + "/fssai", Map.of("verified", true,
-                "validUntil", LocalDate.now().plusYears(1).toString()), admin);
+        Reply decided = post("/admin/kirana/shops/" + shop + "/fssai", seen(shop, Map.of("verified", true,
+                "validUntil", LocalDate.now().plusYears(1).toString())), admin);
         assertThat(decided.status()).as(decided.body().toString()).isEqualTo(200);
         assertThat(decided.body().get("status")).isEqualTo("VERIFIED");
 
@@ -534,8 +534,8 @@ class KiranaOrdersIntegrationTest {
 
         String admin = superAdmin();
         assertThat(pluck(get("/admin/kirana/upi-checks", admin).list(), "upiId")).containsExactly("sharma.new@ybl");
-        assertThat(post("/admin/kirana/shops/" + shop + "/upi-check", Map.of(), admin).status()).isEqualTo(204);
-        assertThat(post("/admin/kirana/shops/" + shop + "/upi-check", Map.of(), admin).body().get("code"))
+        assertThat(post("/admin/kirana/shops/" + shop + "/upi-check", Map.of("upiId", "sharma.new@ybl"), admin).status()).isEqualTo(204);
+        assertThat(post("/admin/kirana/shops/" + shop + "/upi-check", Map.of("upiId", "sharma.new@ybl"), admin).body().get("code"))
                 .isEqualTo("NOTHING_TO_CHECK");
         jobs.payouts();
         assertThat(CALLS.stream().filter(c -> c.startsWith("POST /v1/payouts")).count()).isEqualTo(2);
@@ -543,6 +543,149 @@ class KiranaOrdersIntegrationTest {
                 .containsExactly("sharma.new@ybl");
         assertThat(jdbc.queryForObject("SELECT sum(amount_paise) FROM kirana_payouts WHERE status = 'SENT'", Long.class))
                 .isEqualTo(2700L);
+    }
+
+    @Test
+    void aUpiCheckIsForTheIdTheAgentCheckedAndAFieldAgentSeesOnlyTheShopsAssignedToThem() {
+        Shops s = network();
+        String firstId = jdbc.queryForObject("SELECT upi_id FROM kirana_settings WHERE shop_id = ?", String.class, s.a);
+        unlockEditing(s.aOwner);
+        put("/kirana/settings/upi-id", Map.of("upiId", "sharma.new@ybl"), s.aOwner);
+        String admin = superAdmin();
+        Map<?, ?> row = first(get("/admin/kirana/upi-checks", admin));
+        assertThat(row.get("upiId")).isEqualTo("sharma.new@ybl");
+        assertThat(row.get("previousId")).isEqualTo(firstId);           // what to compare with
+        assertThat(row.get("ownerPhone")).isEqualTo(A_OWNER);         // whom to call
+        // The time is the change's, not the row's last update (orders switched on or off later)
+        jdbc.update("UPDATE kirana_online SET updated_at = updated_at + interval '1 hour' WHERE shop_id = ?", s.a);
+        assertThat(first(get("/admin/kirana/upi-checks", admin)).get("changedAt")).isEqualTo(row.get("changedAt"));
+        assertThat(get("/admin/kirana/waiting", admin).body().get("upiChecks")).isEqualTo(1);
+
+        // A field agent: only the shops assigned to them, as on their Businesses list
+        String agent = fieldAgent("9848044077");
+        assertThat(get("/admin/kirana/upi-checks", agent).list()).isEmpty();
+        Map<?, ?> agentWaiting = get("/admin/kirana/waiting", agent).body();
+        assertThat(agentWaiting.get("upiChecks")).isEqualTo(0);
+        assertThat(agentWaiting.get("fssaiToCheck")).isNull();
+        assertThat(agentWaiting.get("failedRefunds")).isNull();
+        assertThat(post("/admin/kirana/shops/" + s.a + "/upi-check", Map.of("upiId", "sharma.new@ybl"), agent)
+                .status()).isEqualTo(404);
+        jdbc.update("UPDATE shops SET assigned_admin_id = ? WHERE id = ?", userId("9848044077"), s.a);
+        assertThat(pluck(get("/admin/kirana/upi-checks", agent).list(), "upiId")).containsExactly("sharma.new@ybl");
+
+        // Changed again while the agent was on the phone: their "Checked" is for the ID they checked, so it's refused
+        put("/kirana/settings/upi-id", Map.of("upiId", "sharma.third@ybl"), s.aOwner);
+        Reply stale = post("/admin/kirana/shops/" + s.a + "/upi-check", Map.of("upiId", "sharma.new@ybl"), agent);
+        assertThat(stale.status()).isEqualTo(409);
+        assertThat(stale.body().get("code")).isEqualTo("UPI_CHANGED");
+        assertThat(((Map<?, ?>) stale.body().get("details")).get("upiId")).isEqualTo("sharma.third@ybl");
+        // Still compared with the one the team last checked, not the one in between
+        assertThat(first(get("/admin/kirana/upi-checks", agent)).get("previousId")).isEqualTo(firstId);
+        assertThat(keys(post("/admin/kirana/shops/" + s.a + "/upi-check", Map.of(), agent).body().get("details")))
+                .containsExactly("upiId");
+        assertThat(post("/admin/kirana/shops/" + s.a + "/upi-check", Map.of("upiId", "sharma.third@ybl"), agent)
+                .status()).isEqualTo(204);
+        assertThat(get("/admin/kirana/upi-checks", admin).list()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT upi_previous_id FROM kirana_online WHERE shop_id = ?", String.class,
+                s.a)).isNull();
+        // An unknown shop: 404, not a failed insert of an online row for it
+        Reply unknown = post("/admin/kirana/shops/" + UUID.randomUUID() + "/upi-check", Map.of("upiId", "x@ybl"), admin);
+        assertThat(unknown.status()).isEqualTo(404);
+        assertThat(unknown.body().get("code")).isEqualTo("NOTHING_TO_CHECK");
+    }
+
+    @Test
+    void aCertificateDecisionMadeOnAnOlderLookIsRefusedNotWrittenOverAnother() {
+        Shops s = network();
+        put("/kirana/online/fssai", Map.of("number", "13624013000111", "fileId", file(s.a)), s.aOwner);
+        String admin = superAdmin();
+        Map<String, Object> approve = seen(s.a, Map.of("verified", true,
+                "validUntil", LocalDate.now().plusYears(1).toString()));
+        // Another admin refused it meanwhile: this approval, made on the "To check" list, doesn't overwrite that
+        assertThat(post("/admin/kirana/shops/" + s.a + "/fssai", seen(s.a, Map.of("verified", false, "reason",
+                "Blurred")), admin).status()).isEqualTo(200);
+        Reply late = post("/admin/kirana/shops/" + s.a + "/fssai", approve, admin);
+        assertThat(late.body().get("code")).isEqualTo("FSSAI_CHANGED");
+        assertThat(((Map<?, ?>) late.body().get("details")).get("status")).isEqualTo("REJECTED");
+        assertThat(jdbc.queryForObject("SELECT fssai_status FROM kirana_online WHERE shop_id = ?", String.class, s.a))
+                .isEqualTo("REJECTED");
+        // The owner sends a new certificate while the admin looks at the refused one: not approved blind
+        Map<String, Object> onRefused = seen(s.a, Map.of("verified", true,
+                "validUntil", LocalDate.now().plusYears(1).toString()));
+        put("/kirana/online/fssai", Map.of("number", "13624013000111", "fileId", file(s.a)), s.aOwner);
+        assertThat(post("/admin/kirana/shops/" + s.a + "/fssai", onRefused, admin).body().get("code"))
+                .isEqualTo("FSSAI_CHANGED");
+        assertThat(keys(post("/admin/kirana/shops/" + s.a + "/fssai", Map.of("verified", true), admin).body()
+                .get("details"))).contains("fileId", "status");
+        assertThat(post("/admin/kirana/shops/" + s.a + "/fssai", seen(s.a, Map.of("verified", true,
+                "validUntil", LocalDate.now().plusYears(1).toString())), admin).status()).isEqualTo(200);
+    }
+
+    @Test
+    void aFailedPayoutNamesItsShopAndIsSentAgainOnceAndAFailedRefundIsSettledOnce() {
+        Shops s = network();
+        String me = token(CUSTOMER);
+        String orderId = orderOf(payFor(me, place(s.a, List.of(line(s.aMilk, "1")), "COMBINED", 3700)));
+        deliver(s.aOwner, partOf(orderId, s.a), orderId, me);
+        jdbc.update("UPDATE kirana_earnings SET due_on = current_date");
+        jobs.payouts();
+        String payoutRz = jdbc.queryForObject("SELECT razorpay_payout_id FROM kirana_payouts", String.class);
+        xWebhook("{\"event\":\"payout.failed\",\"payload\":{\"payout\":{\"entity\":{\"id\":\"" + payoutRz
+                + "\",\"status\":\"failed\",\"failure_reason\":\"Invalid VPA\"}}}}", "evt_pf");
+        String admin = superAdmin();
+        assertThat(get("/admin/kirana/waiting", admin).body().get("failedPayouts")).isEqualTo(1);
+        Map<?, ?> payout = first(get("/admin/kirana/payouts?status=FAILED", admin));
+        assertThat(payout.get("shopName")).isEqualTo("Sharma General Store");
+        assertThat(payout.get("sentAgain")).isEqualTo(false);
+        assertThat(payout.get("currentUpiId")).isEqualTo(payout.get("upiId"));   // the owner hasn't changed it yet
+        assertThat(post("/admin/kirana/payouts/" + payout.get("id") + "/retry", Map.of(), admin).status())
+                .isEqualTo(204);
+        // A second tap (or another admin's, on a list read before): nothing left to free, and it says so
+        assertThat(post("/admin/kirana/payouts/" + payout.get("id") + "/retry", Map.of(), admin).body().get("code"))
+                .isEqualTo("SENT_AGAIN");
+        assertThat(first(get("/admin/kirana/payouts?status=FAILED", admin)).get("sentAgain")).isEqualTo(true);
+        assertThat(get("/admin/kirana/waiting", admin).body().get("failedPayouts")).isEqualTo(0);
+
+        // A refund Razorpay refused: whose it is, settled by hand once
+        String other = orderOf(payFor(me, place(s.a, List.of(line(s.aMilk, "1")), "COMBINED", 3700)));
+        post("/admin/kirana/orders/" + other + "/cancel", Map.of("reason", "Shop not answering"), admin);
+        jdbc.update("UPDATE kirana_refunds SET status = 'FAILED', failure = 'Bank refused' WHERE order_id = ?::uuid "
+                + "OR checkout_id = (SELECT checkout_id FROM kirana_orders WHERE id = ?::uuid)", other, other);
+        Map<?, ?> refund = first(get("/admin/kirana/refunds/failed", admin));
+        long otherNo = jdbc.queryForObject("SELECT order_no FROM kirana_orders WHERE id = ?::uuid", Long.class, other);
+        assertThat(refund.get("orderNos")).isEqualTo(String.valueOf(otherNo));
+        assertThat(refund.get("shopNames")).isEqualTo("Sharma General Store");
+        assertThat(refund.get("customerPhone")).isEqualTo(CUSTOMER);
+        assertThat(get("/admin/kirana/waiting", admin).body().get("failedRefunds")).isEqualTo(1);
+        assertThat(keys(post("/admin/kirana/refunds/" + refund.get("id") + "/settled", Map.of(), admin).body()
+                .get("details"))).containsExactly("note");
+        assertThat(post("/admin/kirana/refunds/" + refund.get("id") + "/settled", Map.of("note", "Paid by UPI"),
+                s.aOwner).status()).isEqualTo(403);
+        assertThat(post("/admin/kirana/refunds/" + refund.get("id") + "/settled", Map.of("note", "Paid by UPI"), admin)
+                .status()).isEqualTo(204);
+        assertThat(post("/admin/kirana/refunds/" + refund.get("id") + "/settled", Map.of("note", "Again"), admin)
+                .body().get("code")).isEqualTo("NOT_FAILED");
+        assertThat(post("/admin/kirana/refunds/" + UUID.randomUUID() + "/settled", Map.of("note", "Paid"), admin)
+                .status()).isEqualTo(404);
+        assertThat(get("/admin/kirana/refunds/failed", admin).list()).isEmpty();
+        assertThat(pluck(get("/kirana/orders/" + other, me).body().get("refunds"), "status"))
+                .containsOnly("PROCESSED");   // the customer sees the money as back
+    }
+
+    @Test
+    void aFieldAgentSeesOnlyTheOpenOrdersOfTheShopsAssignedToThem() {
+        Shops s = network();
+        String me = token(CUSTOMER);
+        orderOf(payFor(me, place(s.a, List.of(line(s.aMilk, "1")), "COMBINED", 3700)));
+        jdbc.update("UPDATE kirana_orders SET placed_at = now() - interval '3 hours'");
+        String agent = fieldAgent("9848044078");
+        assertThat(get("/admin/kirana/orders/open", agent).list()).isEmpty();
+        assertThat(get("/admin/kirana/waiting", agent).body().get("openOrders")).isEqualTo(0);
+        jdbc.update("UPDATE shops SET assigned_admin_id = ? WHERE id = ?", userId("9848044078"), s.a);
+        assertThat(pluck(get("/admin/kirana/orders/open", agent).list(), "shopName"))
+                .containsExactly("Sharma General Store");
+        assertThat(get("/admin/kirana/waiting", agent).body().get("openOrders")).isEqualTo(1);
+        assertThat(get("/admin/kirana/waiting", superAdmin()).body().get("openOrders")).isEqualTo(1);
     }
 
     @Test
@@ -688,7 +831,7 @@ class KiranaOrdersIntegrationTest {
 
         String admin = superAdmin();
         assertThat(pluck(get("/admin/kirana/fssai?status=CHECKING", admin).list(), "keptUntil")).isEmpty();   // AI's
-        post("/admin/kirana/shops/" + s.a + "/fssai", Map.of("verified", false, "reason", "Blurred"), admin);
+        post("/admin/kirana/shops/" + s.a + "/fssai", seen(s.a, Map.of("verified", false, "reason", "Blurred")), admin);
         Map<?, ?> refused = get("/kirana/online", s.aOwner).body();
         assertThat(objects(refused.get("missing"))).isEmpty();   // the earlier one holds
         fssai = (Map<?, ?>) refused.get("fssai");
@@ -705,8 +848,8 @@ class KiranaOrdersIntegrationTest {
         assertThat(pluck(get("/kirana/nearby?lat=" + ME_LAT + "&lng=" + LNG, me).body().get("items"), "name"))
                 .doesNotContain("Sharma General Store");
 
-        post("/admin/kirana/shops/" + s.a + "/fssai", Map.of("verified", true,
-                "validUntil", LocalDate.now().plusYears(5).toString()), admin);
+        post("/admin/kirana/shops/" + s.a + "/fssai", seen(s.a, Map.of("verified", true,
+                "validUntil", LocalDate.now().plusYears(5).toString())), admin);
         assertThat(jdbc.queryForList("SELECT fssai_kept_file_id FROM kirana_online WHERE shop_id = ? "
                 + "AND fssai_kept_until IS NULL", UUID.class, s.a)).containsExactly((UUID) null);
         assertThat(objects(get("/kirana/online", s.aOwner).body().get("missing"))).isEmpty();
@@ -722,8 +865,8 @@ class KiranaOrdersIntegrationTest {
         put("/kirana/online/fssai", Map.of("number", "13624013000111", "fileId", file(s.b)), s.bOwner);
         assertThat(objects(get("/kirana/online", s.bOwner).body().get("missing"))).isEmpty();
         String admin = superAdmin();
-        post("/admin/kirana/shops/" + s.b + "/fssai", Map.of("verified", false, "reason", "Licence cancelled",
-                "endCurrent", true), admin);
+        post("/admin/kirana/shops/" + s.b + "/fssai", seen(s.b, Map.of("verified", false, "reason", "Licence cancelled",
+                "endCurrent", true)), admin);
         assertThat(objects(get("/kirana/online", s.bOwner).body().get("missing"))).containsExactly("FSSAI");
     }
 
@@ -859,6 +1002,27 @@ class KiranaOrdersIntegrationTest {
      * A super admin's token, as after the admin website's email step on their device (the phone code alone gives no
      * admin access since V86; AdminCodeIntegrationTest covers the step itself).
      */
+    /** A decision as the admin's list showed the certificate (its file and status now). */
+    private Map<String, Object> seen(Object shop, Map<String, ?> decision) {
+        Map<String, Object> m = new java.util.HashMap<>(decision);
+        m.putAll(jdbc.queryForMap("SELECT fssai_file_id::text AS \"fileId\", fssai_status AS status "
+                + "FROM kirana_online WHERE shop_id = ?::uuid", shop.toString()));
+        return m;
+    }
+
+    /** A field agent (ADMIN, FIELD_AGENT) with this phone. */
+    private String fieldAgent(String phone) {
+        token(phone);
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT' WHERE phone = ?", phone);
+        UUID id = jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, phone);
+        return jwt.issue(new in.apnidukan.common.security.AuthPrincipal(id, null, null, true),
+                sessions.currentGeneration(id)).token();
+    }
+
+    private UUID userId(String phone) {
+        return jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, phone);
+    }
+
     private String superAdmin() {
         token(ADMIN);
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE phone = ?", ADMIN);
@@ -1109,6 +1273,10 @@ class KiranaOrdersIntegrationTest {
             return new Reply(status, Map.of(), l);
         }
         return new Reply(status, body instanceof Map<?, ?> m ? m : Map.of(), List.of());
+    }
+
+    private static Map<?, ?> first(Reply r) {
+        return (Map<?, ?>) r.list().get(0);
     }
 
     private record Reply(int status, Map<?, ?> body, List<?> list) {

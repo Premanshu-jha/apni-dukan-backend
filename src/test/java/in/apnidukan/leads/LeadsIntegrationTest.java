@@ -525,6 +525,9 @@ class LeadsIntegrationTest {
         List<Map<String, Object>> history = items(get("/admin/leads/mb-swathi/history", AGENT));
         assertThat(history).extracting(h -> h.get("field")).containsExactly("STATUS", "NOTE", "STATUS");
         assertThat(map(history.getFirst(), "by")).containsEntry("name", "Ravi");
+        // Older history is a page further (50 a page): nothing more here
+        assertThat(items(get("/admin/leads/mb-swathi/history?page=1", AGENT))).isEmpty();
+        assertThat(code(get("/admin/leads/mb-swathi/history?page=-1", AGENT))).isEqualTo("VALIDATION_FAILED");
 
         // Once tried, it can't go back to "not contacted" (its saved record would be lost)
         assertThat(field(put("mb-swathi", body("NEW", 1), AGENT))).isEqualTo("status");
@@ -594,6 +597,40 @@ class LeadsIntegrationTest {
         note.put("assignedTo", AGENT.toString());
         note.put("note", "Signed up after the demo");
         assertThat(put("mb-s", note, AGENT).status()).isEqualTo(200);
+    }
+
+    @Test
+    void everyFollowUpAndEveryWorkedLeadCanBeReachedPageByPage() {
+        // 205 follow-ups due and 305 worked leads (more than a page each), many on the same day and moment
+        java.sql.Timestamp moment = java.sql.Timestamp.from(java.time.Instant.parse("2026-11-20T06:00:00Z"));
+        for (int i = 0; i < 305; i++) {
+            jdbc.update("INSERT INTO leads (mapbox_id, pincode, status, contacted_at, assigned_to, follow_up_on, "
+                    + "updated_at) VALUES (?, ?, 'CALLED', ?, ?, ?, ?)", String.format("mb-p%03d", i), PIN, moment,
+                    AGENT, i < 205 ? java.sql.Date.valueOf(java.time.LocalDate.of(2026, 11, 1 + i % 3)) : null,
+                    moment);
+        }
+        java.util.Set<Object> due = new java.util.HashSet<>();
+        List<Map<String, Object>> page = items(get("/admin/leads/due", AGENT));
+        assertThat(page).hasSize(200);
+        page.forEach(d -> due.add(d.get("mapboxId")));
+        Map<String, Object> last = page.get(199);
+        page = items(get("/admin/leads/due?afterDate=" + last.get("followUpOn") + "&afterId=" + last.get("mapboxId"),
+                AGENT));
+        assertThat(page).hasSize(5);
+        page.forEach(d -> due.add(d.get("mapboxId")));
+        assertThat(due).hasSize(205);
+
+        java.util.Set<Object> worked = new java.util.HashSet<>();
+        page = items(get("/admin/leads/mine", AGENT));
+        assertThat(page).hasSize(300);
+        page.forEach(d -> worked.add(d.get("mapboxId")));
+        last = page.get(299);
+        page = items(get("/admin/leads/mine?afterUpdatedAt=" + last.get("updatedAt") + "&afterId="
+                + last.get("mapboxId"), AGENT));
+        assertThat(page).hasSize(5);
+        page.forEach(d -> worked.add(d.get("mapboxId")));
+        assertThat(worked).hasSize(305);
+        assertThat(code(get("/admin/leads/mine?afterId=mb-p001", AGENT))).isEqualTo("VALIDATION_FAILED");
     }
 
     @Test
