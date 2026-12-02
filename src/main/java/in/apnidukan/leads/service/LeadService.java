@@ -1,5 +1,7 @@
 package in.apnidukan.leads.service;
 
+import in.apnidukan.common.privacy.PrivacyVault;
+
 import in.apnidukan.common.context.TeamRole;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.error.ApiException;
@@ -92,9 +94,17 @@ public class LeadService {
     public record HoursView(int days, String opens, String closes, boolean late) {
     }
 
+    /**
+     * The team's work on a business.
+     *
+     * @param forgottenAt     when its details were forgotten (DPDP), null if they weren't
+     * @param forgottenReason ASKED (the business asked: don't contact it, it can't be saved again) or INACTIVE (nobody
+     *                        worked on it for a year: saving it again starts afresh); null if not forgotten
+     */
     public record LeadView(String status, String note, PersonView assignedTo, LocalDate followUpOn,
                            boolean whatsappOk, Instant whatsappOkAt, PersonView whatsappOkBy, Instant signedUpAt,
-                           PersonView creditedTo, int version, Instant updatedAt, PersonView updatedBy) {
+                           PersonView creditedTo, int version, Instant updatedAt, PersonView updatedBy,
+                           Instant forgottenAt, String forgottenReason) {
     }
 
     /** A Clozest salon. {@code shopId} only for super admins (see the class comment). */
@@ -260,13 +270,14 @@ public class LeadService {
     private final RateLimiter limits;
     private final LeadMatchKeys keys;
     private final Clock clock;
+    private final PrivacyVault vault;
     private final int scansPerHour;
     private final int lookupsPerHour;
     private final int checksPerMinute;
     private final int refreshesPerMinute;
 
     public LeadService(PincodeDirectory pincodes, LeadStore store, LeadScanner scanner, UserDirectory users,
-                       RateLimiter limits, LeadMatchKeys keys, Clock clock,
+                       RateLimiter limits, LeadMatchKeys keys, Clock clock, PrivacyVault vault,
                        @Value("${app.leads.scans-per-hour:60}") int scansPerHour,
                        @Value("${app.leads.lookups-per-hour:30}") int lookupsPerHour,
                        @Value("${app.leads.checks-per-minute:6}") int checksPerMinute,
@@ -278,6 +289,7 @@ public class LeadService {
         this.limits = limits;
         this.keys = keys;
         this.clock = clock;
+        this.vault = vault;
         this.scansPerHour = scansPerHour;
         this.lookupsPerHour = lookupsPerHour;
         this.checksPerMinute = checksPerMinute;
@@ -614,7 +626,9 @@ public class LeadService {
         Instant now = clock.instant();
         for (Lead l : all) {
             Salon s = matched.get(l.mapboxId());
-            if (s != null && l.shopId() == null && !"NEW".equals(l.status()) && store.link(l.mapboxId(), s.shopId(), now)) {
+            // A business that asked to be forgotten is never tied to a salon (nobody works on it again)
+            if (s != null && l.shopId() == null && !"NEW".equals(l.status()) && l.forgottenAt() == null
+                    && store.link(l.mapboxId(), s.shopId(), now)) {
                 store.event(l.mapboxId(), null, "SIGNED_UP", null, s.name(), now);
             }
         }
@@ -726,6 +740,9 @@ public class LeadService {
         if (before == null ? body.version() != null : !Objects.equals(body.version(), before.version())) {
             throw changed(before);
         }
+        if (before != null && FORGOTTEN_ASKED.equals(before.forgottenReason())) {
+            throw forgottenAsked();
+        }
         LocalDate followUp = body.followUpOn();
         boolean newDate = followUp != null && !followUp.equals(before == null ? null : before.followUpOn());
         if (newDate && (followUp.isBefore(today) || followUp.isAfter(today.plusYears(1)))) {
@@ -766,8 +783,9 @@ public class LeadService {
                 whatsappOk, whatsappOk ? (keepConsent ? before.whatsappOkAt() : now) : null,
                 whatsappOk ? (keepConsent ? before.whatsappOkBy() : caller) : null,
                 before == null ? null : before.shopId(), before == null ? null : before.signedUpAt(),
-                before == null ? null : before.creditedTo(), before == null ? 0 : before.version(), now, caller);
-        if (before != null && sameWork(before, after)) {
+                before == null ? null : before.creditedTo(), before == null ? 0 : before.version(), now, caller,
+                null, null);   // a lead forgotten for inactivity starts afresh when someone works on it again
+        if (before != null && before.forgottenAt() == null && sameWork(before, after)) {
             return leadView(before, people(List.of(before)));
         }
         if (before == null) {
@@ -780,6 +798,105 @@ public class LeadService {
         events(mapboxId, caller, before, after, now);
         Lead saved = store.lock(mapboxId).orElseThrow();
         return leadView(saved, people(List.of(saved)));
+    }
+
+    /** A business that asked us to forget its details. */
+    static final String FORGOTTEN_ASKED = "ASKED";
+    /** A lead nobody worked on for a year (LeadInactivityJob). */
+    static final String FORGOTTEN_INACTIVE = "INACTIVE";
+
+    /** What saving or forgetting again a business that asked to be forgotten answers. */
+    private static ApiException forgottenAsked() {
+        return new ApiException(HttpStatus.CONFLICT, "LEAD_FORGOTTEN",
+                "This business asked us to forget its details. Don't contact it.");
+    }
+
+    /**
+     * The business asked us to forget its details (DPDP: the owner withdrew consent, or asked for erasure): anyone on
+     * the field team records it. Its name, phone, point, note, call-back, assignment and WhatsApp consent, and the
+     * notes and numbers in its history, go into the locked copy (a year, then erased) and out of the lead; the lead
+     * stays as a "don't contact" mark (saving it again answers 409 LEAD_FORGOTTEN), so nobody finds and calls it again
+     * as new. A business never saved is marked too (its pincode from the scan). {@code version}: the lead's version the
+     * page showed (null for one never saved); 409 LEAD_CHANGED when it changed meanwhile, 409 LEAD_FORGOTTEN when it
+     * was forgotten already.
+     */
+    @Transactional
+    public LeadView forget(UUID caller, String mapboxId, Integer version, String pincode) {
+        requireTeam(caller);
+        if (mapboxId == null || mapboxId.isBlank() || mapboxId.length() > 200) {
+            throw ApiException.notFound("Lead");
+        }
+        Instant now = clock.instant();
+        Lead before = store.lock(mapboxId).orElse(null);
+        if (before == null ? version != null : !Objects.equals(version, before.version())) {
+            throw changed(before);
+        }
+        if (before != null && FORGOTTEN_ASKED.equals(before.forgottenReason())) {
+            throw forgottenAsked();
+        }
+        if (before == null) {
+            String pin = text(pincode);
+            if (pin == null || pincodes.pin(pin).isEmpty()) {
+                throw invalid("pincode");
+            }
+            if (!store.insertForgotten(mapboxId, pin, caller, now)) {
+                throw changed(store.lock(mapboxId).orElse(null));
+            }
+        } else {
+            // Cleared after a year already (INACTIVE): its details are in the locked copy made then
+            if (before.forgottenAt() == null) {
+                keepLocked(before, FORGOTTEN_ASKED, now);
+            }
+            store.forget(mapboxId, FORGOTTEN_ASKED, caller, now);
+        }
+        store.event(mapboxId, caller, "FORGOTTEN", null, FORGOTTEN_ASKED, now);
+        Lead saved = store.lock(mapboxId).orElseThrow();
+        return leadView(saved, people(List.of(saved)));
+    }
+
+    /**
+     * Forgets up to {@code max} contacted leads nobody worked on since {@code before} (LeadInactivityJob, in its
+     * transaction): what was kept about each goes into the locked copy first. Returns how many.
+     */
+    @Transactional
+    public int forgetInactive(Instant before, int max) {
+        Instant now = clock.instant();
+        List<Lead> due = store.inactive(before, max);
+        for (Lead l : due) {
+            keepLocked(l, FORGOTTEN_INACTIVE, now);
+            store.forget(l.mapboxId(), FORGOTTEN_INACTIVE, null, now);
+            store.event(l.mapboxId(), null, "FORGOTTEN", null, FORGOTTEN_INACTIVE, now);
+        }
+        return due.size();
+    }
+
+    /** The lead's personal details, and those in its history, into the locked copy (PrivacyVault). */
+    private void keepLocked(Lead l, String reason, Instant now) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("pincode", l.pincode());
+        data.put("status", l.status());
+        data.put("name", l.name());
+        data.put("phone", l.phone());
+        data.put("latitude", l.latitude());
+        data.put("longitude", l.longitude());
+        data.put("note", l.note());
+        data.put("followUpOn", l.followUpOn() == null ? null : l.followUpOn().toString());
+        data.put("assignedTo", str(l.assignedTo()));
+        data.put("whatsappOk", l.whatsappOk());
+        data.put("whatsappOkAt", l.whatsappOkAt() == null ? null : l.whatsappOkAt().toString());
+        data.put("whatsappOkBy", str(l.whatsappOkBy()));
+        List<Map<String, Object>> history = new ArrayList<>();
+        for (LeadStore.Event e : store.personalEvents(l.mapboxId())) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("at", e.at().toString());
+            row.put("by", str(e.byUser()));
+            row.put("field", e.field());
+            row.put("old", e.oldValue());
+            row.put("new", e.newValue());
+            history.add(row);
+        }
+        data.put("history", history);
+        vault.keep(PrivacyVault.Subject.LEAD, l.mapboxId(), "LEAD_FORGOTTEN_" + reason, data, now);
     }
 
     /** Statuses where someone spoke to the owner (WhatsApp consent can be recorded). */
@@ -996,7 +1113,7 @@ public class LeadService {
     private LeadView leadView(Lead l, Map<UUID, PersonView> people) {
         return new LeadView(l.status(), l.note(), person(people, l.assignedTo()), l.followUpOn(), l.whatsappOk(),
                 l.whatsappOkAt(), person(people, l.whatsappOkBy()), l.signedUpAt(), person(people, l.creditedTo()),
-                l.version(), l.updatedAt(), person(people, l.updatedBy()));
+                l.version(), l.updatedAt(), person(people, l.updatedBy()), l.forgottenAt(), l.forgottenReason());
     }
 
     private Map<UUID, PersonView> people(Collection<Lead> leads) {

@@ -94,6 +94,22 @@ public class AdminLeadsController {
         return leads.save(caller(), mapboxId, body);
     }
 
+    /**
+     * The business asked us to forget its details: {@code {"version": 3, "pincode": "500087"}} (version: the lead's,
+     * null if never saved; pincode: needed only then). 200 with the lead, now a "don't contact" mark. 409 LEAD_CHANGED,
+     * 409 LEAD_FORGOTTEN (already), 400 VALIDATION_FAILED (pincode), 404 for an admin not on the field team (403 for
+     * anyone not an admin, as every admin page).
+     */
+    @PostMapping("/{mapboxId}/forget")
+    public LeadView forget(@PathVariable String mapboxId, @RequestBody(required = false) ForgetLead body) {
+        return leads.forget(currentUser.get().userId(), mapboxId, body == null ? null : body.version(),
+                body == null ? null : body.pincode());
+    }
+
+    /** What the page sends to forget a business. */
+    public record ForgetLead(Integer version, String pincode) {
+    }
+
     @GetMapping("/{mapboxId}/history")
     public List<EventView> history(@PathVariable String mapboxId, @RequestParam(defaultValue = "0") int page) {
         return leads.history(caller(), mapboxId, page);
