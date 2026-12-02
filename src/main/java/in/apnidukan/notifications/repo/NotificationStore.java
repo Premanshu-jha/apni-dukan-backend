@@ -180,9 +180,18 @@ public class NotificationStore {
      * slices come back full, so a salon owner with lakhs of unread messages never makes one huge update.
      */
     public int markAllReadSlice(UUID userId, Audience audience, Instant now, int max) {
+        return markAllReadSlice(userId, audience, now, now, max);
+    }
+
+    /**
+     * markAllReadSlice() for the messages sent up to {@code upTo} only (at most now): "Mark all read" on a list read
+     * at that moment leaves a message that came after it unread, however many pages the list has.
+     */
+    public int markAllReadSlice(UUID userId, Audience audience, Instant upTo, Instant now, int max) {
+        Instant until = upTo.isAfter(now) ? now : upTo;
         return jdbc.update("WITH pick AS MATERIALIZED (SELECT id" + INBOX + " AND read_at IS NULL LIMIT ?) "
                 + "UPDATE notification_jobs SET read_at = ? WHERE id IN (SELECT id FROM pick) AND read_at IS NULL",
-                userId, at(now), oldest(now), groups(audience), userId, max, at(now));
+                userId, at(until), oldest(now), groups(audience), userId, max, at(now));
     }
 
     /**

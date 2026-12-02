@@ -184,6 +184,33 @@ public class AnalyticsStore {
                 + ") z WHERE problem ORDER BY access LIMIT ?", SALON_LINE, t, t, t, t, t, limit));
     }
 
+    /**
+     * One group of salons by their subscription, for the tiles' "See all": TRIALS_ENDING (a free trial ending within
+     * {@code ahead}, not renewing), PROBLEMS (AutoPay or Google renewal failing), GRACE (time over, 3 days to pay) or
+     * HIDDEN (lapsed: hidden from customers). Soonest end first (hidden: the longest hidden first), {@code size + 1}
+     * rows from {@code offset} (the extra one says there is more). Fixed statements; the group picks which.
+     */
+    public List<SalonLine> subscriptionGroup(String group, Instant now, Duration ahead, int offset, int size) {
+        Timestamp t = Timestamp.from(now);
+        return switch (group) {
+            case "TRIALS_ENDING" -> reads.read(j -> j.query(GROUP_TRIALS_ENDING, SALON_LINE, t, t, t, t, t,
+                    Timestamp.from(now.plus(ahead)), size + 1, offset));
+            case "PROBLEMS" -> reads.read(j -> j.query(GROUP_PROBLEMS, SALON_LINE, t, t, t, t, t, size + 1, offset));
+            case "GRACE" -> reads.read(j -> j.query(GROUP_GRACE, SALON_LINE, t, t, t, t, t, size + 1, offset));
+            case "HIDDEN" -> reads.read(j -> j.query(GROUP_HIDDEN, SALON_LINE, t, t, t, t, t, size + 1, offset));
+            default -> throw new IllegalArgumentException(group);
+        };
+    }
+
+    /** subscriptionGroup()'s statements, whole. */
+    private static final String GROUP_SELECT = "SELECT shop_id, name, area, pincode, access, state, source FROM ("
+            + STANDING + ") z WHERE ";
+    private static final String GROUP_TRIALS_ENDING = GROUP_SELECT
+            + "state = 'TRIAL' AND NOT renewing AND access < ? ORDER BY access, shop_id LIMIT ? OFFSET ?";
+    private static final String GROUP_PROBLEMS = GROUP_SELECT + "problem ORDER BY access, shop_id LIMIT ? OFFSET ?";
+    private static final String GROUP_GRACE = GROUP_SELECT + "state = 'GRACE' ORDER BY access, shop_id LIMIT ? OFFSET ?";
+    private static final String GROUP_HIDDEN = GROUP_SELECT + "state = 'LAPSED' ORDER BY access, shop_id LIMIT ? OFFSET ?";
+
     /** Per India month from {@code from}: salons paying for the first time, and salons whose last paid month ended. */
     public record MonthFlow(String month, long firstPayments, long stopped) {
     }
@@ -285,10 +312,15 @@ public class AnalyticsStore {
 
     /** Approved salons nobody of theirs has opened the partner app or website for since {@code since} (or ever). */
     public long quietSalons(LocalDate since) {
+        return quietSalons(since, null);
+    }
+
+    /** quietSalons() in one area (null: every area), the same area as the salons list below it. */
+    public long quietSalons(LocalDate since, String pincode) {
         Long n = reads.read(j -> j.queryForObject("SELECT count(*) FROM salon_usage u JOIN shops s ON s.id = u.shop_id "
-                + "WHERE s.status = 'APPROVED' AND (u.last_active_day IS NULL OR u.last_active_day < ?) AND "
-                + NOT_TEST_SALON, Long.class,
-                Date.valueOf(since)));
+                + "WHERE s.status = 'APPROVED' AND (u.last_active_day IS NULL OR u.last_active_day < ?) "
+                + "AND (?::varchar IS NULL OR s.pincode = ?) AND " + NOT_TEST_SALON, Long.class,
+                Date.valueOf(since), pincode, pincode));
         return n == null ? 0 : n;
     }
 

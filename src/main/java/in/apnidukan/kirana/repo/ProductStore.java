@@ -283,8 +283,14 @@ public class ProductStore {
 
     /** The shop's active products at or below their alert, or below zero; fewest days' worth first is the app's job. */
     public List<Product> runningOut(UUID shopId, int limit) {
+        return runningOut(shopId, 0, limit);
+    }
+
+    /** runningOut() a page at a time: {@code limit} from {@code offset}, in the same order (name, then id). */
+    public List<Product> runningOut(UUID shopId, int offset, int limit) {
         return jdbc.query(COLUMNS + " WHERE shop_id = ? AND active AND ((low_stock_at IS NOT NULL AND stock <= "
-                + "low_stock_at) OR stock < 0) ORDER BY lower(name), id LIMIT ?", ProductStore::product, shopId, limit);
+                + "low_stock_at) OR stock < 0) ORDER BY lower(name), id LIMIT ? OFFSET ?", ProductStore::product, shopId,
+                limit, offset);
     }
 
     /**
@@ -698,13 +704,18 @@ public class ProductStore {
 
     /** The product's latest stock changes, newest first. */
     public List<MoveRow> moves(UUID productId, int limit) {
+        return moves(productId, 0, limit);
+    }
+
+    /** moves() a page at a time: {@code limit} from {@code offset}, newest first. */
+    public List<MoveRow> moves(UUID productId, int offset, int limit) {
         return jdbc.query("SELECT m.change, m.stock_after, m.reason, m.bill_id, b.bill_no, m.note, m.created_by, "
                         + "m.created_at FROM kirana_stock_moves m LEFT JOIN kirana_bills b ON b.id = m.bill_id "
-                        + "WHERE m.product_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT ?",
+                        + "WHERE m.product_id = ? ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?",
                 (rs, i) -> new MoveRow(rs.getBigDecimal(1), rs.getBigDecimal(2), rs.getString(3),
                         rs.getObject(4, UUID.class), (Long) rs.getObject(5), rs.getString(6),
                         rs.getObject(7, UUID.class), rs.getObject(8, OffsetDateTime.class).toInstant()),
-                productId, limit);
+                productId, limit, offset);
     }
 
     static Product product(ResultSet rs, int i) throws SQLException {

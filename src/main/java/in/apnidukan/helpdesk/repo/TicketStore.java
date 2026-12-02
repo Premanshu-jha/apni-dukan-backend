@@ -290,13 +290,27 @@ public class TicketStore {
      * @param assigneeId only this person's (a support person searches their own); null: anyone's
      */
     public List<Ticket> search(Long number, UUID requesterId, String email, UUID assigneeId, int limit) {
-        String sql = number != null ? BY_NUMBER : requesterId != null ? BY_REQUESTER : BY_EMAIL;
-        Object key = number != null ? number : requesterId != null ? requesterId : email;
-        return jdbc.query(sql, TICKET, key, assigneeId, assigneeId, limit);
+        return search(number, requesterId, email, assigneeId, null, null, limit);
     }
 
-    /** The searches: each a fixed query (key, then the optional assignee twice, then the limit). */
+    /**
+     * search() one page at a time: after the previous page's last (lastMessageAt, id), exactly as received (both, or
+     * neither for the first page), in the same order as list().
+     */
+    public List<Ticket> search(Long number, UUID requesterId, String email, UUID assigneeId, Instant before,
+                               UUID beforeId, int limit) {
+        String sql = number != null ? BY_NUMBER : requesterId != null ? BY_REQUESTER : BY_EMAIL;
+        Object key = number != null ? number : requesterId != null ? requesterId : email;
+        return jdbc.query(sql, TICKET, key, assigneeId, assigneeId, ts(before), ts(before), ts(before), beforeId,
+                limit);
+    }
+
+    /**
+     * The searches: each a fixed query (key, then the optional assignee twice, the optional cursor (lastMessageAt
+     * three times, then its id), then the limit).
+     */
     private static final String ONLY_THEIRS = " AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)"
+            + " AND (CAST(? AS timestamptz) IS NULL OR last_message_at < ? OR (last_message_at = ? AND id > ?))"
             + " ORDER BY last_message_at DESC, id LIMIT ?";
     private static final String BY_NUMBER = "SELECT " + COLUMNS + " FROM tickets WHERE number = ?" + ONLY_THEIRS;
     private static final String BY_REQUESTER = "SELECT " + COLUMNS + " FROM tickets WHERE requester_id = ?"
@@ -481,10 +495,17 @@ public class TicketStore {
      * changed their email is still found by the new one. Optionally only one support person's; newest first.
      */
     public List<Ticket> searchByEmail(String email, UUID accountId, UUID assigneeId, int limit) {
+        return searchByEmail(email, accountId, assigneeId, null, null, limit);
+    }
+
+    /** searchByEmail() one page at a time (the cursor as for search()). */
+    public List<Ticket> searchByEmail(String email, UUID accountId, UUID assigneeId, Instant before, UUID beforeId,
+                                      int limit) {
         if (accountId == null) {
-            return search(null, null, email, assigneeId, limit);
+            return search(null, null, email, assigneeId, before, beforeId, limit);
         }
-        return jdbc.query(BY_EMAIL_OR_ACCOUNT, TICKET, email, accountId, assigneeId, assigneeId, limit);
+        return jdbc.query(BY_EMAIL_OR_ACCOUNT, TICKET, email, accountId, assigneeId, assigneeId, ts(before),
+                ts(before), ts(before), beforeId, limit);
     }
 
     /** The newest message on this ticket, if any (a send repeated after a lost answer is the same as it). */
