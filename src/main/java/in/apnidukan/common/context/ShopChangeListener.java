@@ -65,4 +65,14 @@ public interface ShopChangeListener {
     /** They joined as this barber (their BARBER membership is saved): the salon module links the profile to them. */
     default void barberJoined(UUID shopId, UUID staffId, UUID userId) {
     }
+
+    /**
+     * A closed shop's personal data is being taken out of use (ShopRetirement, in its transaction, the shop's row
+     * locked; DPDP). Each module wipes what it holds about the shop's people (the salon module: the barbers' names and
+     * photos, also in their history) and returns what it wiped, for the shop's locked copy. Photos only lose their
+     * column here: the shops module retires the files themselves afterwards.
+     */
+    default java.util.Map<String, Object> retiring(UUID shopId, java.time.Instant now) {
+        return java.util.Map.of();
+    }
 }
