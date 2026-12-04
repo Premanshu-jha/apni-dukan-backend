@@ -83,7 +83,8 @@ public class PolicyConsents {
         if (host.startsWith("admin.")) {
             return Optional.empty();
         }
-        return Optional.of(host.startsWith("partner.") ? PARTNER : CUSTOMER);
+        // partner-app.: the partner Play Store app's own address (its capacitor.config.ts hostname)
+        return Optional.of(host.startsWith("partner.") || host.startsWith("partner-app.") ? PARTNER : CUSTOMER);
     }
 
     /** The version of a side's policy in force now; null for no side. */

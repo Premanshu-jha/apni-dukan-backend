@@ -90,6 +90,13 @@ public class ActivityMarks {
         if (host.startsWith("admin.")) {
             return Optional.of(new Side("ADMIN", "WEB"));
         }
+        // The Play Store apps' own addresses (their capacitor.config.ts hostname)
+        if (host.startsWith("partner-app.")) {
+            return Optional.of(new Side("PARTNER", "APP"));
+        }
+        if (host.startsWith("app.")) {
+            return Optional.of(new Side("CUSTOMER", "APP"));
+        }
         if (host.startsWith("partner.")) {
             return Optional.of(new Side("PARTNER", "WEB"));
         }

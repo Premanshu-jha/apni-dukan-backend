@@ -70,6 +70,9 @@ class AnalyticsPartsTest {
         assertThat(ActivityMarks.side(null, "https://partner.clozest.in")).contains(new Side("PARTNER", "WEB"));
         assertThat(ActivityMarks.side("unknown", "https://admin.clozest.in")).contains(new Side("ADMIN", "WEB"));
         assertThat(ActivityMarks.side(null, "https://clozest.in")).contains(new Side("CUSTOMER", "WEB"));
+        // The Play Store apps' own addresses, for a call that came without X-Clozest-Client
+        assertThat(ActivityMarks.side(null, "https://partner-app.clozest.in")).contains(new Side("PARTNER", "APP"));
+        assertThat(ActivityMarks.side(null, "https://app.clozest.in")).contains(new Side("CUSTOMER", "APP"));
         assertThat(ActivityMarks.side(null, null)).isEmpty();
         assertThat(ActivityMarks.side("ci", " ")).isEmpty();
     }
