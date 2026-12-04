@@ -38,6 +38,7 @@ public class ProductionSafetyCheck {
         check(production, sms, email, corsOrigins, accountMovedSms, push);
         noteAddressSearch(production, addresses.enabled());
         checkSignInAbuse(production, client.configured(), humans.enabled());
+        checkEdge(production, client.header());
         checkMigrationUrl(production, migrateOnStart, migrationUrl, appUrl);
         noteMigrationUser(production, migrateOnStart);
     }
@@ -95,13 +96,31 @@ public class ProductionSafetyCheck {
         }
         if (!clientIpHeaderSet) {
             throw new IllegalStateException("APP_PRODUCTION=true but CLIENT_IP_HEADER is not set: every caller would "
-                    + "look like the proxy. On Railway set it to X-Forwarded-For; behind Cloudflare's proxy, "
-                    + "CF-Connecting-IP.");
+                    + "look like the proxy. On Railway set it to X-Forwarded-For (behind Cloudflare too: requests "
+                    + "that carry the edge secret are read from CF-Connecting-IP by themselves).");
         }
         if (!robotCheckOn) {
             throw new IllegalStateException("APP_PRODUCTION=true but TURNSTILE_SECRET_KEY is not set: anyone could "
                     + "script sign-in codes and use up the daily SMS limit. Create a Turnstile widget in Cloudflare "
                     + "and set its secret key.");
+        }
+    }
+
+    /**
+     * Production reads the caller's IP from X-Forwarded-For (Railway's last entry), and nothing else: behind
+     * Cloudflare, ClientAddress takes CF-Connecting-IP only for requests that carried the edge secret. Any other
+     * header would be written by the caller (CF-Connecting-IP, True-Client-IP, X-Real-IP on a direct call) or name a
+     * proxy shared by everyone, letting one person choose their IP or use up everyone's sign-in limit.
+     */
+    static void checkEdge(boolean production, String clientIpHeader) {
+        if (!production) {
+            return;
+        }
+        String header = clientIpHeader == null ? "" : clientIpHeader.strip();
+        if (!header.isEmpty() && !"X-Forwarded-For".equalsIgnoreCase(header)) {
+            throw new IllegalStateException("APP_PRODUCTION=true but CLIENT_IP_HEADER=" + header + ": on Railway it must "
+                    + "be X-Forwarded-For. Behind Cloudflare the backend reads CF-Connecting-IP by itself, only for "
+                    + "requests that carry the edge secret (README, \"Cloudflare in front of the API\").");
         }
     }
 
