@@ -1118,7 +1118,7 @@ Lists are pages read in one query for the page (lines, shops and people fetched 
 
 **Configuration:** `RAZORPAY_*` as for subscriptions (the same webhook URL; add the `payment.*`, `order.paid` and
 `refund.*` events); `RAZORPAYX_KEY_ID`, `RAZORPAYX_KEY_SECRET`, `RAZORPAYX_ACCOUNT_NUMBER`,
-`RAZORPAYX_WEBHOOK_SECRET` (webhook URL `https://<backend>/api/v1/payments/razorpayx/webhook`, the `payout.*`
+`RAZORPAYX_WEBHOOK_SECRET` (webhook URL `https://api.clozest.in/api/v1/payments/razorpayx/webhook`, the `payout.*`
 events); `KIRANA_AI_KEY` (defaults to `ANTHROPIC_API_KEY`), `KIRANA_AI_MODEL`, `KIRANA_AI_CALLS_PER_DAY` (500).
 
 **Deploying V68–V69:** new tables, a new nullable column on `kirana_products` and `kirana_stock_moves`, the stock
@@ -1656,7 +1656,14 @@ V98 adds an index of salons by pincode (built without locking writes).
      `LICENCE_AI_INPUT_USD_PER_MTOK` / `LICENCE_AI_OUTPUT_USD_PER_MTOK` (defaults 2 and 10, Sonnet 5.5's prices)
      for the credit alerts (see "Credit alerts for the licence checks").
    - Optional: `CORS_ALLOWED_ORIGINS`
-     (default `http://localhost:5173`, the shop app's dev server; separate several with commas).
+     (default `http://localhost:5173`, the shop app's dev server; separate several with commas). On the real server:
+     the customer and partner Play Store apps' own addresses (their `capacitor.config.ts` `hostname`) and the admin
+     website: `https://app.clozest.in,https://partner-app.clozest.in,https://admin.clozest.in`, plus the old
+     `https://clozest.in,https://partner.clozest.in` for as long as any phone still has an app from before the
+     change (see "Cloudflare in front of the API", step 2). The static websites themselves never call the API.
+   - Optional: `EDGE_SECRET` (default empty = off) and `EDGE_ENFORCE` (default true): behind Cloudflare's proxy, the
+     value Cloudflare adds to every request as `X-Clozest-Edge`; anything without it gets 503. See "Cloudflare in
+     front of the API".
    - On the real server only: `APP_PRODUCTION=true`. The app then refuses to start unless everything a real
      server needs is set: a real SMS provider (not `SMS_PROVIDER=log`), real email (Resend with a verified
      `EMAIL_FROM`, or SMTP with a WARN), `SMS_ACCOUNT_MOVED_ENABLED=true`, the VAPID keys for Web Push,
@@ -1769,6 +1776,136 @@ The customer picks services and a time; the backend picks the barber. Another pe
 On the salon's screens a booking shows the customer's name and, for the owner and helpers only (never barbers),
 `customerPhone`, to call someone who is running late, only while the booking is ahead or in progress (CONFIRMED,
 IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)").
+
+### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
+
+**The apps' own addresses.** The Play Store apps' screens are files inside the app, shown under an address of their
+own (Capacitor's `hostname`). That address is what CORS, Turnstile, R2 and Razorpay's checkout see; the app never
+loads it from the internet. It used to be clozest.in and partner.clozest.in, the same as the websites, which are now
+static pages on Cloudflare Pages; the apps now have their own:
+- **`app.clozest.in`** (customer): no DNS record, on purpose (nothing needs a page there).
+- **`partner-app.clozest.in`** (partner): a DNS record pointing at the static partner site (a Pages custom domain), only
+  because Razorpay accepts payments only from a website registered with it, and reviews that site's pages. Delete the
+  record together with that Pages domain, never one without the other (a leftover record could be claimed by someone
+  else's Pages project).
+Both are ours (under clozest.in). Links people share and tap (`https://clozest.in/salons/...`,
+`https://partner.clozest.in/...`) are unchanged: Android opens them in the app once the static sites serve
+`/.well-known/assetlinks.json`. Without `X-Clozest-Client`, the new addresses still count as the apps
+(`ActivityMarks.side`, `PolicyConsents.sideOf`).
+
+**The edge secret (`EdgeSecretFilter`).** With Cloudflare's proxy in front of api.clozest.in, Railway's own address
+still answers anyone, skipping Cloudflare. Cloudflare adds a secret header (`X-Clozest-Edge`) to every request it
+passes on, and the backend refuses anything without it, first of all filters (the request-size check comes right
+after), so a refused request costs no database or Redis work.
+- **The refusal is 503 `SERVICE_BUSY` with `Retry-After: 30`,** never 401/403 (the apps end the session on a refused
+  token refresh). It carries the CORS headers for an allowed app address, and browsers' CORS preflights pass the
+  check (no data, no database), so the apps read SERVICE_BUSY, keep the session and wait as asked. It closes the
+  connection afterwards (Tomcat still reads a refused body up to `server.tomcat.max-swallow-size` first, as for any
+  refused upload).
+- **The caller's IP:** `CLIENT_IP_HEADER` stays `X-Forwarded-For` (the only value production accepts). A request that
+  carried the right secret is read from `CF-Connecting-IP` instead, for that request only (`ClientAddress`), so the
+  sign-in limits and the security log name the real caller at every step, and nobody calling Railway directly can
+  choose their IP.
+- **Two values while changing it:** `EDGE_SECRET=new,old`. **Report only:** `EDGE_ENFORCE=false` refuses nothing.
+  In both modes, requests without the header or with a wrong value are logged at most once a minute with counts
+  ("Requests without X-Clozest-Edge so far: …").
+- Railway's health check (`GET /actuator/health`) always passes; its answer is cached 10 s, so a flood of it costs no
+  database work.
+- The support-email Worker sends the header itself (its own `EDGE_SECRET` secret; one value, never `new,old`).
+
+**Before step 1, check every caller uses `https://api.clozest.in`** (never `…up.railway.app`, which answers 503 from
+step 6): the `VITE_API_URL` variable of the customer, partner and admin repos (GitHub → Settings → Secrets and
+variables → Actions → Variables; the admin also on Railway), Razorpay's and RazorpayX's webhook URLs (Dashboard →
+Accounts & Settings → Webhooks), the Google Play Pub/Sub push subscription's endpoint (Google Cloud → Pub/Sub →
+Subscriptions), the Worker's `HELPDESK_URL`, and `CLIENT_IP_HEADER=X-Forwarded-For` on Railway. Set api.clozest.in's
+DNS record TTL to Auto.
+
+**Making the secret (Windows cmd):**
+`powershell -NoProfile -Command "$b=New-Object byte[] 32;[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b);-join($b|ForEach-Object{$_.ToString('x2')})"`
+Keep it only in Cloudflare's rule, Railway and the Worker.
+
+**Switching on, in this order** (each step can be undone; the undo is written under it). After every Railway Deploy,
+wait until the new deployment shows **Active** before the next action.
+1. **Deploy this backend.** Nothing changes while `EDGE_SECRET` is empty.
+   *Undo:* Railway → Deployments → the previous deployment → Redeploy.
+2. **The apps' new addresses** (before installing the new test APKs):
+   - Railway `CORS_ALLOWED_ORIGINS`: add `https://app.clozest.in,https://partner-app.clozest.in` to the existing values
+     (Deploy). The old `https://clozest.in,https://partner.clozest.in` can go once testers have uninstalled the old APKs.
+   - R2: R2 object storage → the bucket → Settings → CORS Policy → JSON: add both new addresses, with `https://`.
+   - Turnstile: the widget → Settings → Hostname Management. If `clozest.in` is listed, its subdomains are already
+     covered; otherwise add `app.clozest.in` and `partner-app.clozest.in`.
+   - **Razorpay, days ahead:** point `partner-app.clozest.in` at the static partner site (Pages → the project →
+     Custom domains), with the About, Contact, Pricing, Terms, Privacy and Refund pages reachable from it. Then
+     Dashboard → Account & Settings → Business website detail → Add additional website/app details: the address, a
+     reason (at least 50 words: "the Clozest Partner Android app's in-app checkout runs under this address; the site
+     shows our pricing and policies…"), the pages' links and a sample invoice; "login needed to pay": No (the site has
+     no sign-in; if Razorpay asks to see the payment, offer a Play testing-track invite). Razorpay allows extra
+     websites only for some business categories (at most 5) and adds a subdomain through its Support Team: if the
+     button isn't there, raise a support ticket asking to add `partner-app.clozest.in` to the account's websites.
+     Wait for approval before releasing the partner app.
+   - The checkout's logo: `SUBSCRIPTIONS_LOGO_URL` (default `https://partner.clozest.in/icon-512.png`) must open; the
+     static site serves it, or set the variable to an address that does.
+   *Undo:* remove the added values.
+3. **Cloudflare, the clozest.in zone:**
+   - SSL/TLS → Overview → Custom → **Full** (Railway's advice: not Full (strict), which fails during Railway's
+     certificate renewals).
+   - Rules → Overview → Create rule → Request Header Transform Rule: when Hostname is in `api.clozest.in`
+     `api-test.clozest.in`, **Set static** `X-Clozest-Edge` = the secret → Deploy.
+   - Rules → Overview → Create rule → Configuration Rule: same hostnames, Browser Integrity Check **Off**. Bot Fight
+     Mode stays **Off** (it can't be skipped and challenges apps, webhooks and CI).
+   - Security rules → Create rule → Skip: those hostnames and paths starting `/api/v1/payments/`,
+     `/api/v1/app-releases/`, `/api/v1/helpdesk/inbound`: skip the remaining custom rules, the managed rules, Browser
+     Integrity Check and Security Level (webhooks can't solve a challenge).
+   - Optional: the free rate-limiting rule on `/api/v1/auth/otp/send` and `/api/v1/auth/recover/start`, by IP, well
+     above what one phone needs.
+   *Undo:* delete the rules.
+4. **Support-email Worker** (it is deployed from the dashboard, not by CI):
+   - Workers & Pages → the worker → Settings → Variables and Secrets → Add → Secret `EDGE_SECRET` = the secret.
+   - Then Edit code: paste this repo's `support-email-worker/worker.js` (the version that sends `X-Clozest-Edge`) →
+     Deploy. Without it, support emails get 503 from step 6. Both are harmless while the backend doesn't check.
+   *Undo:* delete the secret (the new code sends nothing without it).
+5. **Prove the rule on a test name, nothing refused yet:**
+   - Railway → the backend → Settings → + Custom Domain `api-test.clozest.in`; add both records Railway shows (the
+     CNAME and the TXT) in Cloudflare DNS, the CNAME **grey**; once Railway shows the certificate, turn it **orange**.
+   - Railway: add `EDGE_ENFORCE=false` **and** `EDGE_SECRET` = the secret, then one Deploy (never `EDGE_SECRET` alone:
+     enforcing is the default, and the live address is still grey, so everything would get 503).
+   - In cmd, five times: `curl -i -H "X-Clozest-Edge: wrong" https://api-test.clozest.in/api/v1/auth/me` (401 each
+     time). Cloudflare's "Set static" overwrites the wrong value, so the Railway log's line "Requests without
+     X-Clozest-Edge so far: …, with a wrong value: 0" keeps 0 (the grey live traffic writes that line once a minute).
+     Then wait a minute after the last line and send it once to the Railway address (Railway → Settings → Public
+     Networking; replace the whole `<service>` part, angle brackets included):
+     `curl -i -H "X-Clozest-Edge: wrong" https://<service>.up.railway.app/api/v1/auth/me` → a line appears at once with
+     `with a wrong value: 1` (not 6: the five through Cloudflare were fixed by the rule).
+   - Send an email to support@clozest.in: it must become a ticket.
+   - Security → Events: nothing blocked that should pass.
+   *Undo (only before step 6):* `EDGE_SECRET` empty → Deploy.
+6. **Switch the live address** (late at night, salons closed):
+   - Turn **api.clozest.in** orange; wait 5 minutes (phones' cached DNS).
+   - Railway: `EDGE_ENFORCE=true` (or remove it) → Deploy.
+   *Undo:* Railway `EDGE_ENFORCE=false` → Deploy (one variable), then fix the rule at once: until it adds the header
+   again, every caller's IP is Cloudflare's own and they share the sign-in limits. If it can't be fixed within minutes,
+   turn api.clozest.in grey too (after the deploy is Active).
+7. **Check:**
+   - The Railway address answers 503 to `/api/v1/auth/me`; api.clozest.in answers 401.
+   - The apps work; a support email becomes a ticket; the next merge's screen release succeeds in CI.
+   - Razorpay → Webhooks (and RazorpayX → My Account & Settings → Developer Controls → Webhooks) still show the
+     webhook Active; Razorpay emails when a webhook keeps failing (it turns it off after 24 hours of failures). Pub/Sub
+     → the subscription shows pushes acknowledged.
+   - One request's IP in the security log matches your phone's.
+   - Cloudflare → Analytics & Logs → HTTP Traffic, Host api.clozest.in: 503s near 0; the log line's counts stay flat.
+   - An uptime monitor on `https://api.clozest.in/api/v1/auth/me` expecting 401 (not on /actuator/health, which skips
+     the check).
+   - Remove `api-test.clozest.in` (both records and the Railway domain), or leave it grey.
+
+**Changing the secret later:** Railway `EDGE_SECRET=new,old` → Deploy, wait until Active → Cloudflare's rule and the
+Worker to `new` → Railway `EDGE_SECRET=new` → Deploy. Nothing is refused at any step.
+
+**Paying in the app, the live test:** the partner app's checkout opens only after Google Play's choice screen
+(`GOOGLE_PLAY_*`) and from 15 minutes before the trial ends, so a live test needs the app on a Play testing track and a
+test salon near its trial's end. Paying there sets up AutoPay; the money is taken at the plan's start (after the UPI
+pre-debit notice), so keep the subscription until `subscription.charged` arrives, then refund that payment and cancel.
+Until Google Play billing is live, don't set `SUBSCRIPTIONS_ENFORCED=true` (check it isn't set on Railway): nowhere else
+takes payment now.
 
 ### App updates: screen updates and the update rules for the Play Store apps (V92; partner and customer apps, admin app)
 
@@ -1941,8 +2078,9 @@ its payments are never reported.
   the app isn't open yet), `inAppPayFrom` (15 minutes before the free or paid time ends: the app offers paying from
   then, never earlier) and `googlePlay` (AutoPay runs through Google Play). Google Play has no free trial (one there
   would repeat the salon's own, once per Google account) and charges at once, so the app's Razorpay checkout does too:
-  the same first payment whichever the owner picks. Before `inAppPayFrom` the app's checkout is 409 `PAY_IN_APP_LATER`;
-  the website still lets an owner set up AutoPay before the end.
+  the same first payment whichever the owner picks. Before `inAppPayFrom` the app's checkout is 409 `PAY_IN_APP_LATER`.
+  (The partner website no longer takes payments: partner.clozest.in is a static page since December 2026, so the app
+  is the only place to pay.)
 - **Razorpay picked:** the app sends Google's `externalTransactionToken` with the checkout
   (`POST /shops/me/subscription/checkout {externalTransactionToken}`; 503 `IN_APP_PAYMENTS_OFF` while Google Play
   isn't set up, 400 `VALIDATION_FAILED` for something that isn't a token: printable, no spaces, 10 to 1000 characters).
@@ -3170,7 +3308,7 @@ app has its own policy, with a version (the date it last changed): `app.policy.c
 partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
 with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
 the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
-**`POST /auth/me/consent`** `{"version": "2026-12-03", "adult": true}` records it (who, which app, which version,
+**`POST /auth/me/consent`** `{"version": "2026-12-04", "adult": true}` records it (who, which app, which version,
 when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
 being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
 app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
@@ -3238,10 +3376,10 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
 - **Privacy:** `PRIVACY_VAULT_KEY` on Railway (`openssl rand -base64 32`; keep a copy somewhere safe). The real
   server refuses to start without it. Sign or download each provider's data processing terms
   (`docs/privacy/processors.md`).
-- **Real caller IPs:** set `CLIENT_IP_HEADER` on Railway: `X-Forwarded-For` (the backend takes its last entry,
-  the one Railway adds), or `CF-Connecting-IP` if Cloudflare's proxy (orange cloud) sits in front; then also make
-  the Railway address reachable only through Cloudflare, or anyone calling it directly can send a made-up
-  `CF-Connecting-IP`. Then check one request's IP against your phone's. The real server refuses to start without it.
+- **Real caller IPs:** set `CLIENT_IP_HEADER=X-Forwarded-For` on Railway (the backend takes its last entry, the one
+  Railway adds; the real server refuses any other value). Behind Cloudflare, requests that carry the edge secret are
+  read from `CF-Connecting-IP` by themselves (see "Cloudflare in front of the API"). Then check one request's IP
+  against your phone's.
 - **Robot check:** create a Cloudflare Turnstile widget for the app's domain; the app shows it on the sign-in and
   recovery screens and sends its token as `captchaToken`; set `TURNSTILE_SECRET_KEY` on Railway (required by the
   real server). Point an alert at the log line "80% of the daily SMS limit used".
@@ -3263,8 +3401,10 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   them created by the owner first.
 - **Salon subscription (Razorpay):** create the ₹500 monthly plan, then set `RAZORPAY_KEY_ID`,
   `RAZORPAY_KEY_SECRET`, `RAZORPAY_PLAN_ID` and `RAZORPAY_WEBHOOK_SECRET` on Railway, and a webhook in Razorpay to
-  `https://<backend>/api/v1/payments/razorpay/webhook` for the `subscription.*` events. Test keys (`rzp_test_…`) first;
-  live keys once the website is approved. Only then `SUBSCRIPTIONS_ENFORCED=true` (hides unpaid salons).
+  `https://api.clozest.in/api/v1/payments/razorpay/webhook` for the `subscription.*` events (never the Railway
+  address: behind Cloudflare it answers 503). Test keys (`rzp_test_…`) first; live keys once the website is approved.
+  `SUBSCRIPTIONS_ENFORCED=true` (hides unpaid salons) only once owners can pay in the Play Store app (Google Play
+  billing live): the website no longer takes payments.
 - **Kirana stays off:** leave `KIRANA_ENABLED` unset (or `false`) until kirana launches (see "Kirana switch"); salons
   don't need it.
 - **Alerts:** on the log lines "80% of the daily SMS limit used", "SMS for new numbers paused", "Daily SMS limit",
