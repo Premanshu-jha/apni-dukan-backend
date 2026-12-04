@@ -23,7 +23,9 @@ import java.io.IOException;
  * searched area (POST /api/v1/admin/leads/refresh/{pincode}: up to 3,000 businesses of about 250 bytes each).
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
+// Right after EdgeSecretFilter (HIGHEST_PRECEDENCE): a request that skipped Cloudflare is refused before its size
+// is looked at
+@Order(Ordered.HIGHEST_PRECEDENCE + 1)
 public class RequestSizeLimitFilter extends OncePerRequestFilter {
 
     static final long MAX_JSON_BYTES = 64 * 1024;
