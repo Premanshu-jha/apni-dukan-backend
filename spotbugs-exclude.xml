@@ -129,4 +129,12 @@
             </And>
         </Or>
     </Match>
+    <!-- EdgeSecretFilter's 503 for a request that skipped Cloudflare carries Access-Control-Allow-Origin only for an
+         address in CORS_ALLOWED_ORIGINS, and the value written is our own configured entry looked up by the request's
+         Origin, never "*" and never the caller's header: the same answer SecurityConfig's CORS gives that address. -->
+    <Match>
+        <Class name="in.apnidukan.common.web.EdgeSecretFilter"/>
+        <Method name="doFilterInternal"/>
+        <Bug pattern="PERMISSIVE_CORS"/>
+    </Match>
 </FindBugsFilter>

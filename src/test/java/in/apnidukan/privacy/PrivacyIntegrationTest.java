@@ -43,7 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class PrivacyIntegrationTest {
 
     private static final String PHONE = "9848012345";
-    private static final String VERSION = "2026-12-03";
+    private static final String VERSION = "2026-12-04";
 
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {

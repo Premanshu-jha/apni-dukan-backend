@@ -49,4 +49,24 @@ class ClientAddressTest {
         assertThat(new ClientAddress("").of(request("X-Forwarded-For", "1.2.3.4"))).isEqualTo("100.64.0.2");
         assertThat(new ClientAddress("").configured()).isFalse();
     }
+
+    @Test
+    void throughCloudflareTheCallerIsCloudflaresCfConnectingIpForThatRequestOnly() {
+        ClientAddress railway = new ClientAddress("X-Forwarded-For");
+        MockHttpServletRequest viaCloudflare = request("X-Forwarded-For", "1.2.3.4, 172.70.1.1");
+        viaCloudflare.addHeader("CF-Connecting-IP", "203.0.113.50");
+        viaCloudflare.setAttribute(EdgeSecretFilter.VERIFIED, Boolean.TRUE);
+        assertThat(railway.of(viaCloudflare)).isEqualTo("203.0.113.50");
+
+        // A direct caller writing CF-Connecting-IP (no edge secret, so not marked) gets Railway's last entry
+        MockHttpServletRequest direct = request("X-Forwarded-For", "198.51.100.9");
+        direct.addHeader("CF-Connecting-IP", "203.0.113.50");
+        assertThat(railway.of(direct)).isEqualTo("198.51.100.9");
+
+        // Marked but with no usable CF-Connecting-IP: Railway's header as before
+        MockHttpServletRequest junk = request("X-Forwarded-For", "198.51.100.9");
+        junk.addHeader("CF-Connecting-IP", "not-an-ip");
+        junk.setAttribute(EdgeSecretFilter.VERIFIED, Boolean.TRUE);
+        assertThat(railway.of(junk)).isEqualTo("198.51.100.9");
+    }
 }

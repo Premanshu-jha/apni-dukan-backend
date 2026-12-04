@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import worker, { sign, headersOnly, MAX_RAW } from './worker.js';
+import worker, { sign, headersOnly, MAX_RAW, post } from './worker.js';
 
 const env = { HELPDESK_URL: 'https://api.test/api/v1/helpdesk/inbound', GMAIL_COPY: 'copy@gmail.com',
   HELPDESK_SECRET: 'test-helpdesk-secret-0123456789-abcdef' };
@@ -94,4 +94,14 @@ test('parking failing still posts the headers (read it in Gmail)', async () => {
   globalThis.fetch = async (url, init) => { calls.push(init); return new Response('{}', { status: 200 }); };
   await worker.email(message('x', MAX_RAW + 1), { ...env, INBOX: { put: async () => { throw new Error('down'); } } });
   assert.ok(!new TextDecoder().decode(calls[0].body).includes('X-Clozest-Raw'));
+});
+
+test('sends the edge secret only when EDGE_SECRET is set', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => { calls.push({ url, init }); return new Response('{}', { status: 200 }); };
+  const body = new TextEncoder().encode('From: a@b.com\r\n\r\nHello');
+  await post(env, body, false);
+  await post({ ...env, EDGE_SECRET: 'edge-secret-xyz' }, body, false);
+  assert.equal(calls[0].init.headers['X-Clozest-Edge'], undefined);
+  assert.equal(calls[1].init.headers['X-Clozest-Edge'], 'edge-secret-xyz');
 });

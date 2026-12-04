@@ -8,9 +8,11 @@ import org.springframework.stereotype.Component;
  * The caller's real IP, for the per-network limits on sign-in codes. Behind a proxy the connection comes from the
  * proxy, so the IP is taken from the header the proxy sets (CLIENT_IP_HEADER):
  * <ul>
- *   <li>X-Forwarded-For (Railway): the LAST entry, the one Railway's edge added. Entries further left come from
- *       the caller and can be made up.</li>
- *   <li>Any other header (CF-Connecting-IP behind Cloudflare): its value as the proxy wrote it.</li>
+ *   <li>A request that came through Cloudflare (it carried the edge secret, EdgeSecretFilter): CF-Connecting-IP,
+ *       for that request only.</li>
+ *   <li>X-Forwarded-For (Railway, CLIENT_IP_HEADER in production): the LAST entry, the one Railway's edge added.
+ *       Entries further left come from the caller and can be made up.</li>
+ *   <li>Any other header: its value as the proxy wrote it.</li>
  *   <li>Not set (your laptop, tests of other modules): the connection's own address.</li>
  * </ul>
  * A value that isn't an IP address (a misconfigured proxy, or a caller writing the header itself where no proxy
@@ -22,6 +24,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class ClientAddress {
 
+    /** The header Cloudflare's proxy sets to the caller's IP. */
+    static final String CLOUDFLARE = "CF-Connecting-IP";
+
     private final String header;
 
     public ClientAddress(@Value("${app.client-ip.header:}") String header) {
@@ -29,6 +34,14 @@ public class ClientAddress {
     }
 
     public String of(HttpServletRequest request) {
+        // A request that came through Cloudflare (EdgeSecretFilter checked its secret): the caller is the one
+        // Cloudflare names. Only for that request: a direct caller writing CF-Connecting-IP gets no say.
+        if (Boolean.TRUE.equals(request.getAttribute(EdgeSecretFilter.VERIFIED))) {
+            String cloudflare = request.getHeader(CLOUDFLARE);
+            if (cloudflare != null && isIp(cloudflare.strip())) {
+                return cloudflare.strip();
+            }
+        }
         if (header.isEmpty()) {
             return request.getRemoteAddr();
         }
@@ -73,5 +86,10 @@ public class ClientAddress {
 
     public boolean configured() {
         return !header.isEmpty();
+    }
+
+    /** The header the IP is read from (CLIENT_IP_HEADER), or "" when not set. */
+    public String header() {
+        return header;
     }
 }

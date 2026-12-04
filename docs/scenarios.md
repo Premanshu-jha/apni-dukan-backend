@@ -527,3 +527,37 @@ app's `docs/scenarios.md`; the Forget button's in the admin app's.
 | 14.40 | The security log can't be written when a code is sent (no transaction) | The SMS went; the request still answers 202; the gap is logged as an error. In a transaction the change rolls back with it | — | — | OK-untested |
 | 14.41 | Leads and lead events checks on a big table | Added NOT VALID (V103) and validated in V105 (no exclusive lock while reading every row) | — | migrations run in CI | OK-tested |
 
+
+## 15. Cloudflare in front of the API (`EDGE_SECRET`, `EDGE_ENFORCE`, `EdgeSecretFilter`); the apps' own addresses
+
+Checked against `main` `4b772dd` and this round's branch. Tests: `EFT` = `EdgeSecretFilterTest`, `EIT` =
+`EdgeSecretIntegrationTest`, `CAT` = `ClientAddressTest`, `PSC` = `ProductionSafetyCheckTest`, `APT` =
+`AnalyticsPartsTest`, `PCS` = `PolicyConsentsSideTest`, worker = `support-email-worker/worker.test.mjs`. The apps'
+rows are in each app's `docs/scenarios.md`.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 15.1 | `EDGE_SECRET` not set (laptop, tests, Railway before Cloudflare) | Everything as before | — | EFT `offWhenNoSecretIsSet` | OK-tested |
+| 15.2 | A request through Cloudflare (the Transform Rule adds `X-Clozest-Edge`) | As before; marked as having come through Cloudflare | As before | EFT `theRightSecretPasses`, EIT `withTheHeaderTheApiAnswersAsBefore` | OK-tested |
+| 15.3 | Someone calls Railway's own address directly, any path except a preflight, with or without a made-up `CF-Connecting-IP` | 503 `SERVICE_BUSY`, `Retry-After: 30`, `Connection: close`, before CORS, sign-in, Redis or the database | — | EFT `anythingElse…`, `webhooksAndMadeUpIpsNeedItToo`; EIT `withoutTheHeaderEveryApiCallIsRefused` | OK-tested |
+| 15.4 | A wrong, partial, longer or differently-cased secret | 503 (every value compared in constant time) | — | EFT | OK-tested |
+| 15.5 | Spaces or a newline around the value pasted in Railway or Cloudflare | Ignored on both sides | — | EFT `theRightSecretPasses` | OK-tested |
+| 15.6 | Railway's health check (no header) | `GET /actuator/health` passes (cached 10 s); `HEAD`, other methods or paths 503 | — | EFT `railwaysHealthCheckAlwaysPasses`, EIT (the 10 s cache: the property, read in the code) | OK-tested |
+| 15.7 | A browser's CORS preflight (OPTIONS with Origin and Access-Control-Request-Method), with or without the header | Passes the check: Spring answers it (200 with the CORS headers for either app's address, PATCH/PUT/DELETE and every header the apps send allowed; no CORS answer for a page that isn't ours) | The apps' PATCH, PUT and DELETE calls work | EFT `aBrowsersPreflightPasses…`; EIT `bothAppsPreflightsAreAllowedWithTheHeader`, `withoutTheHeader…` | OK-tested |
+| 15.8 | Razorpay / Google Play webhooks, GitHub's release calls | Through Cloudflare: header added, as before; Cloudflare's own checks skip these paths (README step 3). Without the header: 503 (Razorpay and Pub/Sub retry; a release run is run again) | — | EFT (refused without it); the pass through Cloudflare: README steps 5 and 7, by hand | OK-untested (Cloudflare part) |
+| 15.9 | The support-email Worker posts an email | It sends `X-Clozest-Edge` itself once its `EDGE_SECRET` is set, which the README sets before the backend checks it | — | worker `sends the edge secret only when EDGE_SECRET is set` | OK-tested |
+| 15.10 | Production with `CLIENT_IP_HEADER` anything but `X-Forwarded-For` (CF-Connecting-IP, True-Client-IP, X-Real-IP) | Refuses to start (a direct caller could write it, or everyone would share one proxy address) | — | PSC `productionReadsTheCallersIpOnlyFromRailwaysHeader` | OK-tested |
+| 15.11 | The caller's IP through Cloudflare | The request that carried the secret is read from `CF-Connecting-IP`; any other request from Railway's last `X-Forwarded-For` entry, whatever it writes in `CF-Connecting-IP`. Right at every step, report only included: no window where callers share Cloudflare's addresses | — | CAT `throughCloudflareTheCallerIs…` | OK-tested |
+| 15.12 | Many requests at once without the header (a flood at Railway's address) | Each answered 503 from memory and the connection closed afterwards (Tomcat still reads a body up to `max-swallow-size` first); the health check's answer is cached 10 s; each still takes a Tomcat thread briefly | — | — (read in the code: no I/O in the filter) | OK-untested |
+| 15.13 | The secret is changed | `EDGE_SECRET=new,old` accepts both, so nothing is refused at any step (README) | — | EFT `twoValuesWhileTheSecretIsChanged`, EIT (old value) | OK-tested |
+| 15.14 | A mistyped rule or a secret change gone wrong reaches a token refresh from an app | 503 with `Access-Control-Allow-Origin` for the app's address (its preflight passes), so the app reads SERVICE_BUSY and keeps the session (it signs out only on 401/403/400) | "We're having a short problem", then it tries again | EFT `theRefusalIsReadableByTheAppsButNoOtherPage`; EIT `theAppReadsTheRefusalAsBusy` | OK-tested |
+| 15.15 | Report only (`EDGE_ENFORCE=false`) while the rule is proved on api-test.clozest.in | Nothing refused | — | EFT `reportOnlyRefusesNothing` | OK-tested |
+| 15.16 | Requests without the header or with a wrong value, in either mode | Logged at most once a minute with counts (never the value), so a rule deleted later shows in the log | — | — (log line read in the code) | OK-untested |
+| 15.17 | A malformed request straight to Railway that reaches a filter and becomes an error page | The error dispatch is checked too: 503. A request line Tomcat can't parse at all is answered by Tomcat's own 400 before any filter | — | EFT `errorDispatchesAreCheckedToo` (dispatch only) | OK-tested (dispatch) |
+| 15.18 | A big body without the header | The edge check runs first (`RequestSizeLimitFilter` right after it): 503, not 413 | — | — (filter orders in the code) | OK-untested |
+| 15.19 | A call from an app's own address without `X-Clozest-Client` | Counted and judged as that app (partner-app. → partner, app. → customer) | — | APT, PCS | OK-tested |
+| 15.20 | A slow upload through Cloudflare (its limit is 100 s; R2 tries up to 2 × 60 s) | Cloudflare may answer 524 while the server finishes. A retried `POST /files` of the same file is answered as a duplicate; a retried support-ticket file (`POST /files/ticket`) is stored twice | "Try again" | — | OK-untested |
+| 15.21 | Request bodies through Cloudflare (free plan: 100 MB) | API bodies are at most 11 MB; videos go straight to R2 | — | — (limits in application.properties) | OK-untested |
+| 15.22 | Refreshing screens through Cloudflare (ETag/304) | Cloudflare may turn the ETag weak when it compresses; the backend compares weakly, so 304 still comes | Nothing redrawn | — | OK-untested (check on api-test, README step 5) |
+| 15.23 | A caller configured with the Railway address (an app's `VITE_API_URL`, a webhook, Pub/Sub, the Worker) | 503 from step 6: the README's checks before step 1 make every one api.clozest.in | — | — | OK-untested (procedure) |
+| 15.24 | Phones with an old test APK (address clozest.in / partner.clozest.in) | Allowed while the old addresses stay in `CORS_ALLOWED_ORIGINS`; testers uninstall the old APK before the new one | Old app keeps working | — | OK-untested (procedure, README step 2) |

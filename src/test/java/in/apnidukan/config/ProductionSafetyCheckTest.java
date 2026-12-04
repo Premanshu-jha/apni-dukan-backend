@@ -35,6 +35,20 @@ class ProductionSafetyCheckTest {
     }
 
     @Test
+    void productionReadsTheCallersIpOnlyFromRailwaysHeader() {
+        // A header a direct caller can write, or one naming a shared proxy, is refused
+        for (String header : new String[] {"CF-Connecting-IP", " cf-connecting-ip ", "True-Client-IP", "X-Real-IP"}) {
+            assertThatThrownBy(() -> ProductionSafetyCheck.checkEdge(true, header))
+                    .as(header).hasMessageContaining("X-Forwarded-For");
+        }
+        assertThatCode(() -> ProductionSafetyCheck.checkEdge(true, "X-Forwarded-For")).doesNotThrowAnyException();
+        assertThatCode(() -> ProductionSafetyCheck.checkEdge(true, " x-forwarded-for ")).doesNotThrowAnyException();
+        // Unset is checkSignInAbuse's to refuse; development takes anything
+        assertThatCode(() -> ProductionSafetyCheck.checkEdge(true, "")).doesNotThrowAnyException();
+        assertThatCode(() -> ProductionSafetyCheck.checkEdge(false, "CF-Connecting-IP")).doesNotThrowAnyException();
+    }
+
+    @Test
     void developmentAllowsConsoleCodesAndLocalhost() {
         assertThatCode(() -> ProductionSafetyCheck.check(false, new LoggingSmsSender(), new LoggingEmailSender(),
                 "http://localhost:5173", true, new LoggingPushSender())).doesNotThrowAnyException();

@@ -13,8 +13,13 @@
 // "<timestamp>.<body>" under HELPDESK_SECRET (the backend's HELPDESK_INBOUND_SECRET). The backend refuses anything
 // unsigned, wrongly signed or more than 5 minutes old.
 //
+// Behind Cloudflare's proxy the backend also wants X-Clozest-Edge, the secret Cloudflare's Transform Rule adds to
+// every request (the backend's EDGE_SECRET). A Worker's own call to api.clozest.in may not pass through that rule, so
+// the worker sends the header itself when EDGE_SECRET is set.
+//
 // Settings (Workers → this worker → Settings → Variables): HELPDESK_URL (plain text), GMAIL_COPY (plain text),
-// HELPDESK_SECRET (secret). Bindings: INBOX, the R2 bucket (the backend's R2_BUCKET).
+// HELPDESK_SECRET (secret), EDGE_SECRET (secret, the backend's EDGE_SECRET; optional until the backend sets it).
+// Bindings: INBOX, the R2 bucket (the backend's R2_BUCKET).
 
 export const MAX_RAW = 1024 * 1024;
 export const PARKED_HEADER = 'X-Clozest-Raw';
@@ -62,6 +67,9 @@ export async function post(env, body, truncated) {
   };
   if (truncated) {
     headers['X-Helpdesk-Truncated'] = '1';
+  }
+  if (env.EDGE_SECRET) {
+    headers['X-Clozest-Edge'] = env.EDGE_SECRET;
   }
   return fetch(env.HELPDESK_URL, { method: 'POST', headers, body });
 }
