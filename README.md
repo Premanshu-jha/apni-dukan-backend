@@ -3308,12 +3308,20 @@ app has its own policy, with a version (the date it last changed): `app.policy.c
 partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
 with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
 the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
-**`POST /auth/me/consent`** `{"version": "2026-12-04", "adult": true}` records it (who, which app, which version,
+**`POST /auth/me/consent`** `{"version": "2026-12-09", "adult": true}` records it (who, which app, which version,
 when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
 being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
 app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
 Changing a version makes everyone agree again on their next open. **Change the version together with the policy's
 text in the app** (`src/lib/business.ts`, `policiesUpdated`, in both the customer and partner apps).
+**Deploy order for a new policy version** (as for 2026-12-09, when the operator became Clozest Network Private
+Limited):
+
+1. the apps and the static websites first (they show the new text; the version people agree to comes from the
+   backend, so the new screens work with the old backend);
+2. wait until most phones run the new screens (admin, App versions);
+3. the backend last, off-peak: from then on it asks everyone to agree to the new version once, and a phone still on
+   the old screens would show the old text.
 
 **The server enforces it** (`ConsentRequiredFilter`): a signed-in request from the customer or partner app by someone
 who hasn't agreed to that app's policy in force is refused with 403 `CONSENT_NEEDED`, except `/api/v1/auth/**` (the
