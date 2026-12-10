@@ -11,11 +11,13 @@ import java.util.UUID;
  * @param requesterName  an unknown sender's display name from the email (null for an account: its name is current)
  * @param assigneeId     the support person handling it; null = Unassigned
  * @param senderVerified false when the first email's From couldn't be proven (it may be forged)
+ * @param requesterPhone the WhatsApp number (wa_id: country code and number, digits) they wrote from; null for a ticket
+ *                       nobody wrote on from WhatsApp, and once they deleted their account
  */
 public record Ticket(UUID id, long number, TicketSource source, TicketStatus status, String subject,
                      UUID requesterId, String requesterEmail, String requesterName, UUID assigneeId,
                      Instant createdAt, Instant lastMessageAt, Instant resolvedAt, long version,
-                     boolean senderVerified) {
+                     boolean senderVerified, String requesterPhone) {
 
     /** The prefix of every ticket number, in the apps and in email subjects. */
     public static final String PREFIX = "CLZ-";

@@ -1,0 +1,282 @@
+package in.apnidukan.helpdesk.repo;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * The WhatsApp tables (V106): what Meta's webhook delivered and waits to be handled (whatsapp_inbox), and the
+ * WhatsApp messages tickets send (ticket_whatsapp). Never logs or returns more than the caller needs.
+ */
+@Repository
+public class WhatsAppStore {
+
+    /** The advisory lock taken while claiming inbox rows (one claim at a time, over every copy of the backend). */
+    static final int CLAIM_LOCK = 7303;
+
+    private final JdbcTemplate jdbc;
+
+    public WhatsAppStore(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    // ---------- the inbox ----------
+
+    /** One event from the webhook. @param id the wamid (a status: "status:wamid:state") */
+    public record InboxEvent(String id, String kind, String senderKey, Instant sentAt, String payload) {
+    }
+
+    /** Saves what isn't saved yet (a webhook Meta sends again is a no-op); returns how many were new. */
+    public int receive(List<InboxEvent> events, Instant now) {
+        int added = 0;
+        for (InboxEvent e : events) {
+            added += jdbc.update("INSERT INTO whatsapp_inbox (id, kind, sender_key, sent_at, payload, status, "
+                    + "next_try_at, received_at) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?) ON CONFLICT (id) DO NOTHING",
+                    e.id(), e.kind(), e.senderKey(), ts(e.sentAt()), e.payload(), ts(now), ts(now));
+        }
+        return added;
+    }
+
+    /** An inbox row claimed for handling. @param attempts including this one */
+    public record Claimed(String id, String kind, String senderKey, Instant sentAt, String payload, int attempts) {
+    }
+
+    /**
+     * Claims up to {@code limit} due rows until {@code claimUntil}, at most one per sender and only for senders with
+     * nothing else being handled right now (claimed and not run out), each sender's oldest first: one person's
+     * messages are handled one after the other, in the order they wrote them, while different people's are handled
+     * side by side. Claims are taken one at a time over every copy of the backend (an advisory lock for the
+     * transaction), so two copies never claim the same sender together. Must run in a transaction.
+     */
+    public List<Claimed> claim(Instant now, Instant claimUntil, int limit) {
+        jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(?)) l", Long.class, CLAIM_LOCK);
+        return jdbc.query("UPDATE whatsapp_inbox SET claimed_until = ?, attempts = attempts + 1 WHERE id IN ("
+                        + "SELECT DISTINCT ON (i.sender_key) i.id FROM whatsapp_inbox i WHERE i.status = 'PENDING' "
+                        + "AND i.next_try_at <= ? AND (i.claimed_until IS NULL OR i.claimed_until < ?) "
+                        + "AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING' "
+                        + "AND o.sender_key = i.sender_key AND o.claimed_until >= ?) "
+                        + "AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING' "
+                        + "AND o.sender_key = i.sender_key AND o.next_try_at > ? AND o.sent_at < i.sent_at) "
+                        + "ORDER BY i.sender_key, i.sent_at, i.id LIMIT ?) "
+                        + "RETURNING id, kind, sender_key, sent_at, payload, attempts",
+                (rs, i) -> new Claimed(rs.getString("id"), rs.getString("kind"), rs.getString("sender_key"),
+                        rs.getTimestamp("sent_at").toInstant(), rs.getString("payload"), rs.getInt("attempts")),
+                ts(claimUntil), ts(now), ts(now), ts(now), ts(now), limit);
+    }
+
+    /** Handled: its payload (the words, the number) is wiped at once. */
+    public void inboxDone(String id, Instant now) {
+        jdbc.update("UPDATE whatsapp_inbox SET status = 'DONE', payload = NULL, claimed_until = NULL, done_at = ? "
+                + "WHERE id = ?", ts(now), id);
+    }
+
+    /** Given up (it kept failing): its payload is wiped too, the failure stays for the log's count. */
+    public void inboxFailed(String id, Instant now) {
+        jdbc.update("UPDATE whatsapp_inbox SET status = 'FAILED', payload = NULL, claimed_until = NULL, done_at = ? "
+                + "WHERE id = ?", ts(now), id);
+    }
+
+    /** Tried again at {@code next} (a media download that failed, or too many at once). */
+    public void inboxRetryAt(String id, Instant next) {
+        jdbc.update("UPDATE whatsapp_inbox SET next_try_at = ?, claimed_until = NULL WHERE id = ? AND status = "
+                + "'PENDING'", ts(next), id);
+    }
+
+    /** Rows handled before then go (no personal data is left in them; kept so a late retry is still recognised). */
+    public int purgeInbox(Instant before, int max) {
+        return jdbc.update("DELETE FROM whatsapp_inbox WHERE id IN (SELECT id FROM whatsapp_inbox WHERE received_at < ? "
+                + "AND status <> 'PENDING' LIMIT ?)", ts(before), max);
+    }
+
+    /** Waiting to be handled now (for the log and the burst test). */
+    public long inboxPending() {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_inbox WHERE status = 'PENDING'", Long.class);
+        return n == null ? 0 : n;
+    }
+
+    /** An account is deleted: what its number sent that isn't handled yet is dropped, words and all. */
+    public void dropPendingFrom(String senderKey, Instant now) {
+        jdbc.update("UPDATE whatsapp_inbox SET status = 'DONE', payload = NULL, claimed_until = NULL, done_at = ? "
+                + "WHERE sender_key = ? AND status = 'PENDING'", ts(now), senderKey);
+    }
+
+    // ---------- messages to send ----------
+
+    /** Queues a WhatsApp message to send (in the caller's transaction); returns its id. */
+    public UUID queue(UUID ticketId, UUID messageId, String toPhone, String kind, String body, UUID fileId,
+                      String language, String ticketLabel, String status, Instant now) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO ticket_whatsapp (id, ticket_id, message_id, to_phone, kind, body, file_id, language, "
+                + "ticket_label, status, next_try_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", id,
+                ticketId, messageId, toPhone, kind, body, fileId, language, ticketLabel, status, ts(now), ts(now));
+        return id;
+    }
+
+    /** A WhatsApp message to send. @param attempts including this one */
+    public record Outgoing(UUID id, UUID ticketId, String toPhone, String kind, String body, UUID fileId,
+                           String language, String ticketLabel, int attempts, Instant createdAt) {
+    }
+
+    /**
+     * Claims up to {@code limit} due messages until {@code claimUntil}: per number only its first in line (nothing
+     * queued before it still waiting or held), so a reply's text and files arrive in order even when one is retried.
+     */
+    public List<Outgoing> claimDue(Instant now, Instant claimUntil, int limit) {
+        return jdbc.query("UPDATE ticket_whatsapp SET claimed_until = ?, attempts = attempts + 1 WHERE id IN ("
+                        + "SELECT w.id FROM ticket_whatsapp w WHERE w.status = 'PENDING' AND w.next_try_at <= ? "
+                        + "AND w.to_phone <> '' AND (w.claimed_until IS NULL OR w.claimed_until < ?) "
+                        + "AND NOT EXISTS (SELECT 1 FROM ticket_whatsapp e WHERE e.to_phone = w.to_phone "
+                        + "AND e.status IN ('PENDING', 'HELD') AND e.seq < w.seq) "
+                        + "ORDER BY w.next_try_at, w.seq LIMIT ? FOR UPDATE SKIP LOCKED) "
+                        + "RETURNING id, ticket_id, to_phone, kind, body, file_id, language, ticket_label, attempts, "
+                        + "created_at",
+                (rs, i) -> new Outgoing(rs.getObject("id", UUID.class), rs.getObject("ticket_id", UUID.class),
+                        rs.getString("to_phone"), rs.getString("kind"), rs.getString("body"),
+                        rs.getObject("file_id", UUID.class), rs.getString("language"), rs.getString("ticket_label"),
+                        rs.getInt("attempts"), rs.getTimestamp("created_at").toInstant()),
+                ts(claimUntil), ts(now), ts(now), limit);
+    }
+
+    /** Meta took it; its id comes back in the status callbacks. */
+    public void markSent(UUID id, String providerMessageId, Instant now) {
+        jdbc.update("UPDATE ticket_whatsapp SET status = 'SENT', provider_message_id = ?, sent_at = ?, "
+                + "claimed_until = NULL, error = NULL WHERE id = ? AND status = 'PENDING'", providerMessageId, ts(now),
+                id);
+    }
+
+    public void retryAt(UUID id, Instant next, String error) {
+        jdbc.update("UPDATE ticket_whatsapp SET next_try_at = ?, claimed_until = NULL, error = ? WHERE id = ? "
+                + "AND status = 'PENDING'", ts(next), cut(error), id);
+    }
+
+    /** Given up; returns whether it was still waiting (so the failure is noted on the ticket once). */
+    public boolean markFailed(UUID id, String error) {
+        return jdbc.update("UPDATE ticket_whatsapp SET status = 'FAILED', claimed_until = NULL, error = ? "
+                + "WHERE id = ? AND status IN ('PENDING', 'SENT')", cut(error), id) == 1;
+    }
+
+    /** Nothing to send any more (the person's number is gone, an acknowledgement too late to make sense). */
+    public void markCancelled(UUID id, String why) {
+        jdbc.update("UPDATE ticket_whatsapp SET status = 'CANCELLED', claimed_until = NULL, error = ? WHERE id = ? "
+                + "AND status = 'PENDING'", cut(why), id);
+    }
+
+    /**
+     * Outside Meta's 24-hour window: this and everything after it for the number waits (HELD) until they write again.
+     * Returns how many were held.
+     */
+    public int holdFrom(String toPhone, long fromSeq) {
+        return jdbc.update("UPDATE ticket_whatsapp SET status = 'HELD', claimed_until = NULL WHERE to_phone = ? "
+                + "AND status = 'PENDING' AND seq >= ?", toPhone, fromSeq);
+    }
+
+    /** The seq of a queued message. */
+    public long seqOf(UUID id) {
+        Long seq = jdbc.queryForObject("SELECT seq FROM ticket_whatsapp WHERE id = ?", Long.class, id);
+        return seq == null ? 0 : seq;
+    }
+
+    /** They wrote again (the window is open): what was held for their number goes now, in order. */
+    public int release(String toPhone, Instant now) {
+        return jdbc.update("UPDATE ticket_whatsapp SET status = 'PENDING', next_try_at = ?, attempts = 0, "
+                + "error = NULL WHERE to_phone = ? AND status = 'HELD'", ts(now), toPhone);
+    }
+
+    /** Whether anything is held for this number (a template asking them to write was sent). */
+    public boolean hasHeld(String toPhone) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM ticket_whatsapp WHERE to_phone = ? "
+                + "AND status = 'HELD')", Boolean.class, toPhone));
+    }
+
+    /**
+     * Meta's status callback for a message we sent: SENT, DELIVERED or READ only move forward; FAILED (with Meta's
+     * error code) from any of them. Returns the message's ticket and kind when it was ours and changed.
+     */
+    public Optional<StatusChange> status(String providerMessageId, String status, String error) {
+        String sql = switch (status) {
+            case "FAILED" -> FAILED;
+            case "READ" -> READ;
+            case "DELIVERED" -> DELIVERED;
+            default -> null;   // SENT: it is SENT already since Meta answered
+        };
+        if (sql == null) {
+            return Optional.empty();
+        }
+        Object first = "FAILED".equals(status) ? cut(error) : status;
+        return jdbc.query(sql, (rs, i) -> new StatusChange(rs.getObject("id", UUID.class),
+                rs.getObject("ticket_id", UUID.class), rs.getString("kind"), rs.getInt("attempts")), first,
+                providerMessageId).stream().findFirst();
+    }
+
+    private static final String RETURNING = " RETURNING id, ticket_id, kind, attempts";
+    private static final String FAILED = "UPDATE ticket_whatsapp SET status = 'FAILED', error = ? WHERE "
+            + "provider_message_id = ? AND status IN ('SENT', 'DELIVERED', 'READ')" + RETURNING;
+    private static final String READ = "UPDATE ticket_whatsapp SET status = ?, error = NULL WHERE provider_message_id = ? "
+            + "AND status IN ('SENT', 'DELIVERED')" + RETURNING;
+    private static final String DELIVERED = "UPDATE ticket_whatsapp SET status = ?, error = NULL WHERE "
+            + "provider_message_id = ? AND status = 'SENT'" + RETURNING;
+
+    public record StatusChange(UUID id, UUID ticketId, String kind, int attempts) {
+    }
+
+    /** Whether we sent a message with this id through the API (an echo of it isn't the owner typing). */
+    public boolean sentByUs(String providerMessageId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM ticket_whatsapp WHERE "
+                + "provider_message_id = ?)", Boolean.class, providerMessageId));
+    }
+
+    /** Support's "Try again" on a message not delivered: queued again now. False when it isn't this ticket's or failed. */
+    public boolean retryFailed(UUID id, UUID ticketId, Instant now) {
+        return jdbc.update("UPDATE ticket_whatsapp SET status = 'PENDING', attempts = 0, next_try_at = ?, error = NULL, "
+                + "claimed_until = NULL, provider_message_id = NULL WHERE id = ? AND ticket_id = ? AND status = 'FAILED' "
+                + "AND to_phone <> ''", ts(now), id, ticketId) == 1;
+    }
+
+    /** One WhatsApp message of a ticket, as the admin website shows it. */
+    public record Delivery(UUID id, UUID messageId, String kind, UUID fileId, String status, String error,
+                           Instant createdAt, Instant sentAt) {
+    }
+
+    /** A ticket's WhatsApp messages, oldest first (a few per ticket). */
+    public List<Delivery> deliveries(UUID ticketId) {
+        return jdbc.query("SELECT id, message_id, kind, file_id, status, error, created_at, sent_at FROM ticket_whatsapp "
+                        + "WHERE ticket_id = ? ORDER BY seq",
+                (rs, i) -> new Delivery(rs.getObject("id", UUID.class), rs.getObject("message_id", UUID.class),
+                        rs.getString("kind"), rs.getObject("file_id", UUID.class), rs.getString("status"),
+                        rs.getString("error"), rs.getTimestamp("created_at").toInstant(),
+                        rs.getTimestamp("sent_at") == null ? null : rs.getTimestamp("sent_at").toInstant()),
+                ticketId);
+    }
+
+    /** A ticket's WhatsApp messages by status. */
+    public Map<String, Long> counts(UUID ticketId) {
+        Map<String, Long> out = new HashMap<>();
+        jdbc.query("SELECT status, count(*) FROM ticket_whatsapp WHERE ticket_id = ? GROUP BY status",
+                rs -> {
+                    out.put(rs.getString(1), rs.getLong(2));
+                }, ticketId);
+        return out;
+    }
+
+    /** Acknowledgements queued since then, all tickets (a cap against floods). */
+    public long acksSince(Instant since) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_whatsapp WHERE kind = 'ACK' AND created_at >= ?",
+                Long.class, ts(since));
+        return n == null ? 0 : n;
+    }
+
+    private static Timestamp ts(Instant i) {
+        return i == null ? null : Timestamp.from(i);
+    }
+
+    private static String cut(String s) {
+        return s == null || s.length() <= 100 ? s : s.substring(0, 100);
+    }
+}
