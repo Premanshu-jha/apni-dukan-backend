@@ -151,9 +151,12 @@ public final class WhatsAppSettings {
         return sharedSecret;
     }
 
-    /** The hosts media may be downloaded from (besides the provider's own), so a forged URL can't make us fetch others. */
-    public Set<String> mediaHosts() {
-        return mediaHosts;
+    /**
+     * Whether media may be downloaded from this host (lower case; besides the provider's own), so a forged URL can't
+     * make us fetch anything else.
+     */
+    public boolean mediaHostAllowed(String host) {
+        return mediaHosts.contains(host);
     }
 
     /** A BSP that serves Meta's media through its own address (360dialog): the media URL's host is swapped for it. */

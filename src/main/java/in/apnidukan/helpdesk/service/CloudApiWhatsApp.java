@@ -152,7 +152,7 @@ public class CloudApiWhatsApp implements WhatsAppProvider {
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         boolean providers = host.equals(base.getHost().toLowerCase(Locale.ROOT))
                 && uri.getScheme().equalsIgnoreCase(base.getScheme()) && uri.getPort() == base.getPort();
-        if (providers || ("https".equalsIgnoreCase(uri.getScheme()) && settings.mediaHosts().contains(host)
+        if (providers || ("https".equalsIgnoreCase(uri.getScheme()) && settings.mediaHostAllowed(host)
                 && uri.getPort() == -1)) {
             return uri;
         }
