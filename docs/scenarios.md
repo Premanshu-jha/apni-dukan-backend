@@ -562,3 +562,51 @@ rows are in each app's `docs/scenarios.md`.
 | 15.22 | Refreshing screens through Cloudflare (ETag/304) | Cloudflare may turn the ETag weak when it compresses; the backend compares weakly, so 304 still comes | Nothing redrawn | — | OK-untested (check on api-test, README step 5) |
 | 15.23 | A caller configured with the Railway address (an app's `VITE_API_URL`, a webhook, Pub/Sub, the Worker) | 503 from step 6: the README's checks before step 1 make every one api.clozest.in | — | — | OK-untested (procedure) |
 | 15.24 | Phones with an old test APK (address clozest.in / partner.clozest.in) | Allowed while the old addresses stay in `CORS_ALLOWED_ORIGINS`; testers uninstall the old APK before the new one | Old app keeps working | — | OK-untested (procedure, README step 2) |
+
+## 16. Support tickets on WhatsApp (V106–V108; `WHATSAPP_ENABLED`, off by default)
+
+Checked against `main` `5a4fc16` and the branch `feat/whatsapp-tickets`. Tests: `WIT` = `WhatsAppIntegrationTest`
+(real Postgres, Redis and MinIO; a fake provider in Meta's Cloud API format on a local HTTP server), `WWT` =
+`WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `CloudApiWhatsAppTest`, `HIT` = `HelpdeskIntegrationTest`.
+The admin website's rows are in its own `docs/scenarios.md` (Support tickets, WhatsApp).
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 16.1 | Signature missing, wrong, not hex, or for another body | 403 `BAD_SIGNATURE`; nothing saved | — | WIT `aBadOrMissingSignatureIsRefused…`, WWT `onlyMetasSignatureOrTheSharedSecret…` | OK-tested |
+| 16.2 | A BSP that doesn't sign sends the shared secret in its header | 200, saved | — | WIT same, WWT same | OK-tested |
+| 16.3 | Meta's subscription check with our token / another token | 200 with `hub.challenge` as text / 403 `BAD_VERIFY_TOKEN` | — | WIT `metasSubscriptionCheck…`, WWT | OK-tested |
+| 16.4 | `WHATSAPP_ENABLED` off (the default) | 404 on GET and POST, before any check; nothing sent | — | WWT `offAnswersNotFound…` | OK-tested |
+| 16.5 | Switched on without auth value, verify token, or app secret / 32-character shared secret | The server refuses to start (deploy fails, the old one keeps running) | — | WWT `switchedOnWithoutWhatItNeeds…` | OK-tested |
+| 16.6 | The same webhook twice (Meta retries), also after it was handled | 200 `received: 0`; one ticket, one message, one "Got it" | — | WIT `theSameWebhookTwice…` | OK-tested |
+| 16.7 | Another number of the same WhatsApp account; another kind of update; not JSON | Ignored (`received: 0`) / 400 `NOT_JSON` | — | WIT `anotherNumbersChanges…`, WWT `messagesStatusesAndEchoes…` | OK-tested |
+| 16.8 | An unknown number writes (in Hindi) | Guest ticket `source: WHATSAPP`, requester = WhatsApp name, `requesterPhone` "+91 90000 00777", `replyVia: WHATSAPP`; "Got it: ticket CLZ-1001" in Hindi inside the window | List and ticket show the number (tap to call) | WIT `anUnknownNumberIsAGuestTicket…`, WTT `aNumberWithoutAnAccount…` | OK-tested |
+| 16.9 | A known customer writes | Ticket on their account, in My requests with their message; "Got it" in their saved language; a second message joins it (no second "Got it") | My requests in the app | WIT `aKnownCustomerGetsTheirOwnTicket…` | OK-tested |
+| 16.10 | A partner (in a salon's team) writes, support replies | Partner app notified (`PARTNERHELP_REPLIED`) | Partner app's My requests | WIT `aPartnersWhatsAppTicket…` | OK-tested |
+| 16.11 | "CLZ-1001" in the words: their own (resolved) ticket / someone else's | Joins and reopens theirs, replies now go on WhatsApp / a ticket of their own | — | WIT `aTicketNumberInTheWords…` | OK-tested |
+| 16.12 | Two accounts with the same phone | Can't exist (`users.phone` UNIQUE, V2); if a lookup ever found two, a guest ticket and an ERROR log | — | WIT `phonesAreUnique…` (the constraint); the fallback by code reading | OK-tested / OK-untested (fallback) |
+| 16.13 | A number from abroad | Guest ticket, "+447700900123" | — | WIT same | OK-tested |
+| 16.14 | A photo, and a document of a kind we don't show (.exe) | Photo cleaned and shown; the .exe kept download-only | Files on the message | WIT `aPhotoAndADocumentAreKept…` | OK-tested |
+| 16.15 | Media too big (over 25 MB declared or while reading) | Message kept with "[A video not kept: 30 MB is over 25 MB…]" | Note in the message | WIT same; CWT `aDownloadOverTheLimit…` | OK-tested |
+| 16.16 | Media that can't be downloaded (404; provider down 3 times) | Message kept with "[A photo couldn't be downloaded…]"; retried first when worth it | Note | WIT `aMediaDownloadThatKeepsFailing…` | OK-tested (404) / OK-untested (3 retries) |
+| 16.17 | A media URL on a host that isn't allowed, http, another port, credentials in it | Refused before any request | — | CWT `mediaIsDownloadedOnlyFromAllowedHosts…` | OK-tested |
+| 16.18 | Support replies inside the 24 hours | On WhatsApp, signed "— Neha, Clozest Support · CLZ-1001", not by email; delivered then read recorded, never backwards | "WhatsApp: read" under the reply | WIT `supportsReplyGoesOnWhatsApp…`, WTT `aReplyIsSigned…` | OK-tested |
+| 16.19 | A reply with a photo, a video and a PDF (to a guest: no `FILES_NEED_APP`) | Image, video, document (with its name), caption only on the first | One line per file | WIT `aReplyWithAPhotoAVideoAndAPdf…` | OK-tested |
+| 16.20 | A file too big for WhatsApp (MP4 over 16 MB): a guest / an account | A text with a link that works for an hour / "open it in the app" in their language | — | WIT `aFileTooBigForWhatsAppGoesAsALink…`, `…IsOpenedInTheApp…` | OK-tested |
+| 16.21 | Outside the 24 hours, with the template set; reply with a file; a second reply meanwhile | One template "We replied… CLZ-1001"; reply, file and second reply HELD; tapping Show reply (not written on the ticket) sends them in order | "Waiting for them to tap Show reply or write" | WIT `outsideTheWindowTheTemplateGoesFirst…` | OK-tested |
+| 16.22 | Outside the 24 hours, template missing | Held, `WHATSAPP_HELD` in the history, `templateReady: false`; goes when they write again | Says it waits until they write | WIT `withoutATemplateTheReplyIsHeld…` | OK-tested |
+| 16.23 | Meta refuses the template (not approved) | FAILED `TEMPLATE_META_132001`; after they write, Try again sends it as text; a second Try again 409 `NOT_FAILED` | Not delivered, Try again | WIT `aTemplateMetaRefuses…` | OK-tested |
+| 16.24 | Provider down or 429 | Retried after 30 s, 2, 10, 30, 60 min; then FAILED, `WHATSAPP_FAILED` once; the reply stays on the ticket | Not delivered + Try again | WIT `aProviderDownOrRateLimiting…`, CWT `refusalsSayWhetherToTryAgain…` | OK-tested |
+| 16.25 | A failed status from Meta (e.g. 131026) / 131047 (window closed meanwhile) | FAILED with the code, in the history / queued again, sent as the template | Not delivered | WIT `aFailedStatusFromMeta…` / code reading | OK-tested / OK-untested (131047) |
+| 16.26 | The owner types in the Business app (echo) | Recorded on their open ticket as "Support", `whatsapp: true`, ticket WAITING; not sent again | "Typed in the WhatsApp Business app" | WIT `whatTheOwnerTypes…` | OK-tested |
+| 16.27 | An echo of our own API message; a chat with no open ticket | Not recorded | — | WIT same | OK-tested |
+| 16.28 | The account is deleted | Number forgotten on its tickets and that number's earlier guest tickets; waiting messages cancelled, number and text blanked (into the locked copy); unhandled inbox rows dropped; nothing more sent | "Deleted account" | WIT `deletingTheAccountForgetsTheNumber…`, HIT `aDeletedAccountsTickets…` | OK-tested |
+| 16.29 | A burst of 100 messages from 100 numbers, 4 workers at once | 100 inbox rows, 100 tickets with distinct numbers, 100 "Got it", sent once each | — | WIT `aBurstOfAHundredMessages…` | OK-tested |
+| 16.30 | One number sends 35 messages in a row | Handled in the order written; past 30 an hour dropped | — | WIT `oneNumbersMessagesAreHandledInOrder…` | OK-tested |
+| 16.31 | Two backend copies handle the inbox and send | Claims one at a time under an advisory lock, one sender at a time; one sender job (lease) at 20 a second | — | WIT burst (4 workers) | OK-tested (one copy) / OK-untested (two copies) |
+| 16.32 | A support person searches a guest's number ("9000000777", "91 90000 00777") | Their tickets | Search finds it | WIT `anUnknownNumber…` | OK-tested |
+| 16.33 | The account's phone changed after it wrote on WhatsApp | `replyVia: EMAIL`; the reply is emailed (or only in the app without an email), never sent to the old number | Reply box says "emailed to them" | WIT `afterTheAccountsPhoneChanges…` | OK-tested |
+| 16.34 | WhatsApp switched off with WhatsApp guest tickets open | Reply 409 `WHATSAPP_OFF`; `replyVia: null` | "WhatsApp is switched off… call them" | code reading | OK-untested |
+| 16.35 | A grievance or legal question arrives on WhatsApp | A ticket like any other; the "Got it" is the 24-hour acknowledgement; created and resolved times kept | — | WIT 16.8 | OK-tested (ack) / N/A-v1 (no 15-day alert exists for any ticket: decision) |
+| 16.36 | A "Got it" more than 23 hours late (server was off) | Not sent (CANCELLED `TOO_LATE`) | — | code reading | OK-untested |
+| 16.37 | INCONVENIENCE: a WhatsApp customer whose account has no verified email | Their ticket is in My requests, but the apps show My requests only after an email is verified (`HelpButton`) | Can't see it in the app (the reply reaches them on WhatsApp) | — | Decision (the planned in-app "Write to support" round) |
+| 16.38 | INCONVENIENCE: a guest who has never seen the privacy policy | They get "Got it" with no link to how their data is handled | — | — | Decision (legal: a policy link in the "Got it", see the PR) |

@@ -2578,6 +2578,144 @@ Deploy the backend first (an old partner app that sends a Udyam or Shops and Est
 `type`; an old admin site's "Mark as checked" and documents list stop working), then the apps, then set
 `ANTHROPIC_API_KEY` in Railway.
 
+### Support tickets on WhatsApp (V106–V108; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
+
+A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as an email or
+"Need help" does, and support answers it from the same ticket screen. The number stays in the **WhatsApp Business
+app** on the owner's phone (and WhatsApp Web) through Meta's **coexistence**: the app and the Cloud API share the
+number. The code doesn't depend on the email path (`InboundEmail`, `HELPDESK_INBOUND_SECRET`), so that path can be
+removed later without touching this one. Everything is off until the owner sets it up (the webhook answers 404,
+nothing is sent).
+
+**How it works** (module `in.apnidukan.helpdesk`):
+
+- **Provider-neutral.** `WhatsAppProvider` (send a text, a template, a photo/video/document by link; read media) is
+  implemented by `CloudApiWhatsApp` in Meta's Cloud API format, at a configurable address with a configurable auth
+  header: Meta directly, or a BSP that takes Meta's format (360dialog; Interakt and AiSensy offer Cloud API access
+  too, check theirs). The webhook (`POST /api/v1/helpdesk/whatsapp/webhook`) reads Meta's webhook format, which
+  BSPs relay unchanged; `GET` answers Meta's subscription check with `hub.challenge` for `WHATSAPP_VERIFY_TOKEN`.
+- **Webhook checks** (`WhatsAppWebhook`): Meta's `X-Hub-Signature-256` (HMAC-SHA256 of the raw body under the app
+  secret), or, for a BSP that doesn't sign, a shared secret in its own header (`WHATSAPP_WEBHOOK_SECRET_HEADER`);
+  constant-time; 403 `BAD_SIGNATURE` otherwise, nothing read. Up to 1 MB. Changes for another number of the same
+  WhatsApp account are ignored.
+- **Fast 200, handled after** (`WhatsAppInbox`): every message, echo and status is saved in `whatsapp_inbox` (one row
+  per id: Meta's retries are no-ops) in one short transaction, and the webhook answers 200. A few workers per
+  backend copy (4, a bounded pool; the burst waits in the database, not in memory) take one event at a time:
+  **one sender's in the order they wrote**, different senders side by side, over every copy (claims are taken one
+  at a time under an advisory lock). Each is handled in one transaction with the ticket change; then its words and
+  number are wiped from the inbox (the row, with a SHA-256 of the number, is kept 8 days to recognise late retries).
+  Failures are tried again after 10 s, 30 s, 2, 10 and 30 minutes.
+- **Who wrote**: an Indian mobile (`91` + 10 digits) is matched to a live account (customer or partner: one account)
+  by its phone, which WhatsApp proves; the message is the account's own and shows in the app's **My requests**. Phones
+  are unique on accounts (V2), so two accounts can't share one; anything else (no account, a number from abroad) is a
+  **guest ticket**, shown with the number (`requesterPhone`, "+91 90000 00777") and the WhatsApp profile name.
+- **Threading** (as the help desk's rules): "CLZ-1043" in the words joins that ticket when it is theirs (reopened
+  if resolved); else their ticket still open or waiting; else a new ticket (given to someone as usual), past
+  `app.helpdesk.new-per-hour` (5) in an hour into their latest. Past 30 WhatsApp messages an hour from one number,
+  the rest are dropped (still in the Business app). The per-ticket and helpdesk locks are the existing ones.
+- **"Got it: ticket CLZ-1043"** goes back on the first message, in their account's language, or for a guest the
+  script they wrote in (Hindi, Telugu, Tamil, Kannada; else English): `whatsapp.ticket.*` in `notices/*.properties`.
+  At most `WHATSAPP_ACKS_PER_HOUR` (300) an hour over all numbers (each costs money): past it the ticket is kept
+  without one. That reply is the **24-hour acknowledgement** of the grievance promise (Contact page); WhatsApp tickets
+  are tracked (created, resolved) like the others. There is no separate 15-day timer in the code for any ticket.
+- **Files from them**: photos, videos, documents, voice notes and stickers are downloaded from the provider
+  (`GET /<media id>`, then the URL it gives, **only https on `WHATSAPP_MEDIA_HOSTS`** or the provider's own host,
+  read up to 25 MB as it arrives) outside any transaction, at most 3 at a time per copy, and kept by the same code as
+  a support email's files (`EmailedFiles`: type told from the bytes, photos cleaned of hidden details, PDFs and
+  videos shown, anything else download-only, so it never opens or runs in a browser). Too big, not kept, or not
+  downloadable after 3 tries: the message is kept with a note in its place ("[A video not kept: 30 MB is over 25 MB.
+  Ask them to send a smaller one, or a screenshot.]").
+- **Replies** (`POST /admin/tickets/{id}/reply`, unchanged): when their newest message on the ticket came by
+  WhatsApp (and, for an account, that number is still its phone), the reply goes **on WhatsApp**, signed "— Neha,
+  Clozest Support · CLZ-1043", not by email; an account also sees it in My requests with a push, as today. Files
+  go as WhatsApp media by a signed link: photos (JPEG/PNG) up to 5 MB, MP4 videos up to 16 MB, anything else as a
+  document up to 100 MB; the words are the first file's caption when they fit (1,024), otherwise a text first. A
+  file over the limit goes as a text: "open it in the app" (an account) or a link that works for an hour (a guest).
+  `FILES_NEED_APP` no longer applies to WhatsApp guests. The detail now says where a reply goes (`replyVia`:
+  WHATSAPP, EMAIL, APP or null) and has a `whatsapp` block (number, `windowOpenUntil`, `templateReady`, waiting,
+  failed); each message has `whatsapp` and `whatsappDeliveries` (status per message: PENDING, HELD, SENT,
+  DELIVERED, READ, FAILED, CANCELLED).
+- **Meta's 24-hour window** (`WhatsAppSendJob`, every 3 s, one copy at a time, at most
+  `WHATSAPP_MESSAGES_PER_SECOND`, 20: coexistence's fixed throughput): inside it (less 5 minutes), a normal
+  message. Outside it, the approved template `WHATSAPP_TEMPLATE_REPLY` ("We replied to {{1}}", a **Show reply**
+  quick-reply button) goes once, and the reply and its files wait (HELD); when they tap Show reply (not written on
+  the ticket) or write again, everything held goes, in order. Without a template the reply waits (the ticket says
+  so) until they write. Meta's own "window closed" refusal (131047) sends the template instead.
+- **Never losing a reply**: a refusal worth retrying (429, 5xx, no answer, Meta's rate codes) is tried after 30 s,
+  2, 10, 30 and 60 minutes, then FAILED: the ticket shows **not delivered** with **Try again**
+  (`POST /admin/tickets/{id}/whatsapp/{deliveryId}/retry`). The reply itself is always on the ticket (and in the
+  app for an account).
+- **Statuses**: sent, delivered and read are recorded (never backwards); failed marks it not delivered (with Meta's
+  code) and notes it in the history.
+- **Echoes** (`smb_message_echoes`, coexistence: what the owner types in the Business app, when the provider
+  forwards them) are recorded on that number's open ticket as support's reply ("Support", "typed in the WhatsApp
+  Business app"), which then waits on them. Our own API messages coming back, and chats with no open ticket, are
+  not recorded.
+- **Privacy**: phone numbers and messages are personal data. Deleting an account forgets the WhatsApp number on its
+  tickets (and on that number's guest tickets from before), cancels WhatsApp messages still waiting to go to it and
+  blanks the number and text of every one (into the locked copy, as emails), drops anything from its number not
+  handled yet, and deletes its files, as for email tickets. Nothing logs a message, a number, a media URL or a
+  secret. Admin search finds tickets by a number (a guest's too).
+- **Many at once**: the webhook does one insert per event; handling is bounded (4 workers, 3 media downloads per
+  copy) and ordered per sender; sending is one copy at 20 a second. Indexes: the inbox's due and per-sender rows, a
+  number's tickets (`ix_tickets_requester_phone`, built concurrently in V107), WhatsApp ids unique on messages, the
+  outbox's due, per-number and per-ticket rows.
+
+**What the owner sets up** (in this order; the backend can be deployed before, it stays off):
+
+1. **Meta Business verification** for Clozest Network Private Limited in Meta Business Suite (Security Centre):
+   the certificate of incorporation, PAN and the registered address; the business name must match. Without it the
+   number stays on low limits and templates may be refused.
+2. **Choose how to connect.** Coexistence onboarding (keeping the Business app) is done by Embedded Signup run by a
+   **Tech Provider or Solution Partner**: either sign up with a BSP that offers coexistence (360dialog, Interakt or
+   AiSensy; check each one's current coexistence support and its fees on top of Meta's), or register Clozest as a
+   Tech Provider in Meta's developer console. A BSP is the quicker path; direct keeps Meta's prices only.
+3. **Connect +91 63016 47629 from the Business app**: the phone must run WhatsApp Business **2.24.17 or newer** and
+   stay open while it syncs. In the provider's signup: "Connect your existing WhatsApp Business app", enter the
+   number, then in the app tap Connect, confirm, choose whether to share chat history, and enter the code (or scan
+   the QR code). **Linked devices are unlinked** in the process: link WhatsApp Web again afterwards (Meta doesn't
+   support the Windows desktop app or WearOS as companions under coexistence; the browser is fine). Under
+   coexistence the app loses broadcast lists, disappearing and view-once messages, and calls through the API.
+4. **Webhook**: callback URL `https://api.clozest.in/api/v1/helpdesk/whatsapp/webhook`, verify token = the value you
+   put in `WHATSAPP_VERIFY_TOKEN`; subscribe to `messages`, `smb_message_echoes` and `account_update` (with a BSP,
+   set its webhook URL to the same address; if it doesn't sign with Meta's app secret, give it a header and secret
+   for `WHATSAPP_WEBHOOK_SECRET`). In Cloudflare, let this path past Bot Fight / WAF challenges as for the Razorpay
+   webhook (Cloudflare adds the edge secret header itself; the GET check must reach the backend too).
+5. **Railway variables** (Shared → backend; secrets you paste yourself):
+   - `WHATSAPP_ENABLED=true` (last, once the rest is set)
+   - `WHATSAPP_BASE_URL`: `https://graph.facebook.com/v23.0` (Meta) or the BSP's (360dialog:
+     `https://waba-v2.360dialog.io`)
+   - `WHATSAPP_AUTH_HEADER` / `WHATSAPP_AUTH_VALUE`: `Authorization` / `Bearer <system user token>` (Meta), or
+     `D360-API-KEY` / `<key>` (360dialog) — secret
+   - `WHATSAPP_PHONE_NUMBER_ID`: from WhatsApp Manager (empty for 360dialog)
+   - `WHATSAPP_VERIFY_TOKEN`: any random text of 16+ characters, the same as in step 4
+   - `WHATSAPP_APP_SECRET`: Meta app → Settings → Basic → App secret (direct) — secret; or
+     `WHATSAPP_WEBHOOK_SECRET` (32+ characters) and `WHATSAPP_WEBHOOK_SECRET_HEADER` for a BSP that doesn't sign
+   - `WHATSAPP_MEDIA_HOSTS` (default `lookaside.fbsbx.com`); `WHATSAPP_MEDIA_VIA_BASE=true` for 360dialog
+   - `WHATSAPP_TEMPLATE_REPLY` (step 6), `WHATSAPP_TEMPLATE_LANGUAGES` (default `en=en,hi=hi,te=te,mr=mr,ta=ta,kn=kn`:
+     our language = the approved template's language code; missing ones use English's)
+   - optional: `WHATSAPP_ACKS_PER_HOUR` (300), `WHATSAPP_MESSAGES_PER_SECOND` (20),
+     `WHATSAPP_SHOW_REPLY_PAYLOAD` (`SHOW_REPLY`)
+   With `WHATSAPP_ENABLED=true` and anything required missing, the server refuses to start (the deploy fails and
+   the old one keeps running): set everything first.
+6. **Template approval** (WhatsApp Manager → Message templates), category **Utility**, name e.g. `ticket_reply`, one
+   per language you want (English first): body "We replied to your Clozest support request {{1}}. Tap Show reply to
+   read it." with sample `CLZ-1043`, and one **quick reply** button "Show reply" whose payload is `SHOW_REPLY`.
+   Until it is approved, replies outside the 24 hours wait until the person writes.
+7. **Test** from another phone: write to the number → a ticket with "Got it"; reply from the admin website; send a
+   photo; check WhatsApp Web still works.
+
+**Costs** (Meta's pricing page, rates from 1 October 2026; check the current India rate card in INR there, and add
+a BSP's own fee if you use one):
+
+- What the owner types in the **Business app** stays **free** (coexistence).
+- Messages from people to us are free.
+- Messages sent **through the API** (the "Got it", support's replies and files inside the 24 hours) are **service
+  messages**: **1,000 delivered a month free per number**, then charged per delivered message at India's rate.
+- **Templates** (the "We replied" outside the 24 hours) are utility messages: charged per delivered message.
+- India's billing is moving to INR (accounts migrated by 31 December 2026); a payment method must be on the
+  WhatsApp account or Meta stops delivering service messages.
+
 ### Support tickets, round 5: every kind of file, and many people at once (V54; admin app 0.15.0, customer app 0.20.0, partner app 0.21.0)
 
 - **Every kind of file**: besides photos (cleaned JPEG), PDFs and videos, any other file (Word, Excel, zip, an
@@ -3395,6 +3533,8 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   under memory pressure. If Redis stops answering, signed-in calls keep working; sign-in codes and start codes
   answer 503 `SERVICE_BUSY` until it is back (`Retry-After: 5`).
 - `APP_PRODUCTION=true`, own DLT templates, `SMS_ACCOUNT_MOVED_ENABLED=true`.
+- **WhatsApp tickets (optional):** follow "Support tickets on WhatsApp" (Meta Business verification, a BSP or Tech
+  Provider, coexistence onboarding, the webhook, the `WHATSAPP_*` variables, the reply template). Off until then.
 - **Salon video:** the R2 bucket's CORS rule for the partner app's address (see "The salon video"); without it the
   phone's upload is refused by the browser and owners can't submit.
 - **Address search (optional):** `GOOGLE_GEOCODING_KEY` on Railway, a key restricted to the Geocoding API, with
