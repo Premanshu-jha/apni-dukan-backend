@@ -99,7 +99,10 @@ public class TicketAdminController {
         return tickets.get(me(), id);
     }
 
-    /** Emails the answer; resolve=true also resolves the ticket. See TicketService.reply for the refusals. */
+    /**
+     * Answers by email, or on WhatsApp when their newest message came by WhatsApp (files as WhatsApp media);
+     * resolve=true also resolves the ticket. See TicketService.reply for the refusals.
+     */
     @PostMapping("/{id}/reply")
     public Detail reply(@PathVariable UUID id, @Valid @RequestBody Reply body) {
         return tickets.reply(me(), id, body.seenSeq(), body.body(), Boolean.TRUE.equals(body.resolve()),
@@ -122,6 +125,15 @@ public class TicketAdminController {
     @PostMapping("/{id}/assign")
     public Detail assign(@PathVariable UUID id, @Valid @RequestBody Assign body) {
         return tickets.assign(me(), id, body.version(), body.assigneeId());
+    }
+
+    /**
+     * Sends a WhatsApp message that wasn't delivered again ({@code deliveryId}: one of the ticket's
+     * whatsappDeliveries with status FAILED). 409 NOT_FAILED when it isn't one any more.
+     */
+    @PostMapping("/{id}/whatsapp/{deliveryId}/retry")
+    public Detail retryWhatsApp(@PathVariable UUID id, @PathVariable UUID deliveryId) {
+        return tickets.retryWhatsApp(me(), id, deliveryId);
     }
 
     private UUID me() {

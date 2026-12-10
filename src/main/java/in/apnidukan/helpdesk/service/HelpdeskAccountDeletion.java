@@ -8,6 +8,7 @@ import in.apnidukan.common.context.AccountDeletionListener;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.helpdesk.repo.TicketStore;
+import in.apnidukan.helpdesk.repo.WhatsAppStore;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -19,8 +20,10 @@ import java.util.UUID;
 /**
  * Someone deleted their account: their tickets stay (support's history) but forget the address and name they gave
  * (also on tickets they emailed from their verified address), the emails waiting to go to them are cancelled, and
- * no email to them keeps its address or text. The photos, videos and PDFs they sent with tickets are deleted ("removed"
- * shows in their place).
+ * no email to them keeps its address or text. The same for WhatsApp: the number on their tickets (and on the tickets
+ * that number wrote before it was matched to the account) is forgotten, the WhatsApp messages waiting to go to them are
+ * cancelled and none keeps its number or text, and what their number sent that isn't handled yet is dropped. The
+ * photos, videos and PDFs they sent with tickets are deleted ("removed" shows in their place).
  */
 @Component
 public class HelpdeskAccountDeletion implements AccountDeletionListener {
@@ -29,18 +32,26 @@ public class HelpdeskAccountDeletion implements AccountDeletionListener {
     private final UserDirectory users;
     private final FileRefs files;
     private final PrivacyVault vault;
+    private final WhatsAppStore whatsapp;
 
-    public HelpdeskAccountDeletion(TicketStore store, UserDirectory users, FileRefs files, PrivacyVault vault) {
+    public HelpdeskAccountDeletion(TicketStore store, UserDirectory users, FileRefs files, PrivacyVault vault,
+                                   WhatsAppStore whatsapp) {
+        this.whatsapp = whatsapp;
         this.vault = vault;
         this.store = store;
         this.users = users;
         this.files = files;
     }
 
-    /** Called before the account's email is wiped, so the tickets they emailed from it are found too. */
+    /** Called before the account's email and phone are wiped, so the tickets they wrote from them are found too. */
     @Override
     public void accountDeleted(UUID userId, Instant now) {
-        List<UUID> theirs = store.forgetRequester(userId, users.verifiedEmail(userId).orElse(null), now,
+        UserDirectory.Person person = users.find(List.of(userId)).get(userId);
+        String wa = person == null || person.phone() == null ? null : "91" + person.phone();
+        if (wa != null) {
+            whatsapp.dropPendingFrom(WhatsAppWebhook.senderKey(wa), now);
+        }
+        List<UUID> theirs = store.forgetRequester(userId, users.verifiedEmail(userId).orElse(null), wa, now,
                 (tickets, emails) -> {
                     Map<String, Object> data = new LinkedHashMap<>();
                     if (!tickets.isEmpty()) {
