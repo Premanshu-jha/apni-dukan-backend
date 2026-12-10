@@ -1104,10 +1104,22 @@ public class TicketService {
         if (whatsAppReplyTo(t) != null) {
             return "WHATSAPP";
         }
-        if (t.requesterEmail() != null) {
+        if (emailTo(t) != null) {
             return "EMAIL";
         }
         return t.requesterId() != null && users.isActive(t.requesterId()) ? "APP" : null;
+    }
+
+    /**
+     * The address an emailed reply goes to: an account's current verified email (they may have changed it since
+     * asking; a WhatsApp ticket of theirs has none of its own), else the address the ticket came from; null when
+     * there is none (an account deleted: both are gone).
+     */
+    private String emailTo(Ticket t) {
+        if (t.requesterId() != null) {
+            return users.verifiedEmail(t.requesterId()).orElse(t.requesterEmail());
+        }
+        return t.requesterEmail();
     }
 
     /** What the ticket screen shows about WhatsApp; null for a ticket nobody wrote on from WhatsApp. */
@@ -1155,9 +1167,7 @@ public class TicketService {
         Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
         requireMayAnswer(role, adminId, t);
         String wa = whatsAppReplyTo(t);
-        // An account's ticket goes to its current verified email (they may have changed it since asking)
-        String to = wa != null || t.requesterEmail() == null ? null
-                : t.requesterId() == null ? t.requesterEmail() : users.verifiedEmail(t.requesterId()).orElse(t.requesterEmail());
+        String to = wa != null ? null : emailTo(t);
         if (wa == null && to == null && t.requesterId() == null && t.requesterPhone() != null) {
             throw new ApiException(HttpStatus.CONFLICT, "WHATSAPP_OFF",
                     "They wrote on WhatsApp, which is switched off on the server, so this reply can't reach them.");

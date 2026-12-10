@@ -572,6 +572,19 @@ class WhatsAppIntegrationTest {
         assertThat(count("ticket_events WHERE event = 'WHATSAPP_FAILED'")).isEqualTo(1);
     }
 
+    @Test
+    void afterTheAccountsPhoneChangesTheReplyGoesByEmailNotToTheOldNumber() {
+        signed(text("919000000003", "Asha", "wamid.in.1", "Please check my refund"));
+        inbox.drain();
+        sendJob.runOnce();
+        String id = (String) only(get("/admin/tickets", neha)).get("id");
+        jdbc.update("UPDATE users SET phone = '9000000099' WHERE id = ?", customer);
+        assertThat(field(get("/admin/tickets/" + id, neha).body(), "replyVia")).isEqualTo("EMAIL");
+        assertThat(reply(id, "Refunded.", List.of()).status()).isEqualTo(200);
+        assertThat(count("ticket_whatsapp WHERE kind = 'REPLY'")).isZero();
+        assertThat(count("ticket_emails")).isEqualTo(1);
+    }
+
     // ---------------- echoes from the phone app (16.23–16.25) ----------------
 
     @Test
