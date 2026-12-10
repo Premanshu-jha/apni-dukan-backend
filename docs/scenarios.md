@@ -528,6 +528,7 @@ app's `docs/scenarios.md`; the Forget button's in the admin app's.
 | 14.40 | The security log can't be written when a code is sent (no transaction) | The SMS went; the request still answers 202; the gap is logged as an error. In a transaction the change rolls back with it | — | — | OK-untested |
 | 14.41 | Leads and lead events checks on a big table | Added NOT VALID (V103) and validated in V105 (no exclusive lock while reading every row) | — | migrations run in CI | OK-tested |
 | 14.42 | The policy version moves to 2026-12-09 (the operator is now Clozest Network Private Limited, the data fiduciary) | `app.policy.customer-version` and `app.policy.partner-version` are 2026-12-09: everyone who agreed to 2026-12-04 gets `consentNeeded: true` and `policyVersion "2026-12-09"` once; agreeing records the new version | The apps (customer #46, partner #72) show the 9 December policy and ask again once | PIT `VERSION` 2026-12-09 | OK-tested |
+| 14.43 | The policy version moves to 2026-12-10 (OpenStreetMap named as a recipient, for map pictures) | `app.policy.customer-version` and `app.policy.partner-version` are 2026-12-10: everyone who agreed to 2026-12-09 gets `consentNeeded: true` and `policyVersion "2026-12-10"` once; agreeing records the new version | The apps (customer #47, partner #73) show the 10 December policy and ask again once | PIT `VERSION` 2026-12-10 | OK-tested |
 
 
 ## 15. Cloudflare in front of the API (`EDGE_SECRET`, `EDGE_ENFORCE`, `EdgeSecretFilter`); the apps' own addresses
