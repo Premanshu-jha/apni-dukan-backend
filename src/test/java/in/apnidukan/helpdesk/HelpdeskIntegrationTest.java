@@ -1583,8 +1583,9 @@ class HelpdeskIntegrationTest {
         // WHATSAPP_ENABLED is off here (the default): the webhook isn't there, and a reply is emailed as on main
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
-        assertThat(http.post().uri("/helpdesk/whatsapp/webhook").contentType(MediaType.APPLICATION_JSON)
-                .body("{}").exchange((rq, res) -> res.getStatusCode().value())).isEqualTo(404);
+        Integer webhook = http.post().uri("/helpdesk/whatsapp/webhook").contentType(MediaType.APPLICATION_JSON)
+                .body("{}").exchange((rq, res) -> res.getStatusCode().value());
+        assertThat(webhook).isEqualTo(404);
         Reply detail = get("/admin/tickets/" + id, neha);
         assertThat(field(detail.body(), "replyVia")).isEqualTo("EMAIL");
         assertThat(field(detail.body(), "whatsapp")).isNull();
