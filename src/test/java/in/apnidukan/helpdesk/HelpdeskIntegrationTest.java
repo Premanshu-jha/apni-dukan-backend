@@ -1562,6 +1562,8 @@ class HelpdeskIntegrationTest {
         support("9800000001", "Neha");
         String id = ask(customer, "Please delete my data");
         deletion.accountDeleted(customer, NOW);
+        // As AuthService.deleteAccount does after the listeners: the account itself is gone (no app to reply in)
+        jdbc.update("UPDATE users SET deleted_at = now() WHERE id = ?", customer);
         assertThat(emailJob.runOnce()).isZero();
         Reply detail = get("/admin/tickets/" + id, boss);
         assertThat(field(detail.body(), "requesterEmail")).isNull();

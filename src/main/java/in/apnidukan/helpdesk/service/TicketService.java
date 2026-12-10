@@ -1092,7 +1092,22 @@ public class TicketService {
                         : names.getOrDefault(e.actorId(), DELETED), e.detail(), e.at())).toList(),
                 profile, earlier, emails.getOrDefault("PENDING", 0L), emails.getOrDefault("FAILED", 0L),
                 store.lastIncomingSeq(t.id()), t.version(), t.senderVerified(), users.language(t.requesterId()),
-                whatsAppView(t, deliveries));
+                replyVia(t), whatsAppView(t, deliveries));
+    }
+
+    /**
+     * Where a reply would go now, as reply() decides: WHATSAPP, EMAIL, APP (an account with no email and not on
+     * WhatsApp: only My requests and a push), or null (nowhere: their account is deleted, or WhatsApp is off for a
+     * number with no account).
+     */
+    private String replyVia(Ticket t) {
+        if (whatsAppReplyTo(t) != null) {
+            return "WHATSAPP";
+        }
+        if (t.requesterEmail() != null) {
+            return "EMAIL";
+        }
+        return t.requesterId() != null && users.isActive(t.requesterId()) ? "APP" : null;
     }
 
     /** What the ticket screen shows about WhatsApp; null for a ticket nobody wrote on from WhatsApp. */
@@ -1100,13 +1115,12 @@ public class TicketService {
         if (t.requesterPhone() == null && deliveries.isEmpty()) {
             return null;
         }
-        boolean there = whatsAppReplyTo(t) != null;
         Instant last = t.requesterPhone() == null ? null : store.lastWhatsAppIn(t.requesterPhone());
         Instant until = last == null ? null : last.plus(WINDOW);
         long waiting = deliveries.stream().filter(d -> d.status().equals("PENDING") || d.status().equals("HELD"))
                 .count();
         long failed = deliveries.stream().filter(d -> d.status().equals("FAILED")).count();
-        return new WhatsApp(t.requesterPhone() == null ? null : shownPhone(t.requesterPhone()), there,
+        return new WhatsApp(t.requesterPhone() == null ? null : shownPhone(t.requesterPhone()),
                 until != null && until.isAfter(clock.instant()) ? until : null,
                 !whatsappSettings.replyTemplate().isEmpty(), waiting, failed,
                 deliveries.stream().filter(d -> d.messageId() == null).map(Delivery::of).toList());
@@ -1471,13 +1485,15 @@ public class TicketService {
      * @param senderVerified false when the first email's From couldn't be proven: confirm who it is before acting
      * @param requesterLanguage the language their account reads ("hi", "te", ...: users.language); null when they
      *                       chose none (English) or have no account
-     * @param whatsapp       the WhatsApp side (the number, where replies go, the 24-hour window); null when nobody
-     *                       wrote on it from WhatsApp
+     * @param replyVia       where a reply goes now: WHATSAPP (their newest message came by WhatsApp), EMAIL, APP
+     *                       (only in their app), or null (nowhere: close it instead)
+     * @param whatsapp       the WhatsApp side (the number, the 24-hour window, what wasn't delivered); null when
+     *                       nobody wrote on it from WhatsApp
      */
     public record Detail(Summary ticket, UUID requesterId, String requesterEmail, List<Message> messages,
                          List<Event> events, List<ProfileFacts.Section> profile, long earlierTickets,
                          long emailsWaiting, long emailsFailed, long lastIncomingSeq, long version,
-                         boolean senderVerified, String requesterLanguage, WhatsApp whatsapp) {
+                         boolean senderVerified, String requesterLanguage, String replyVia, WhatsApp whatsapp) {
         public Detail {
             messages = List.copyOf(messages);
             events = List.copyOf(events);
@@ -1502,8 +1518,6 @@ public class TicketService {
      * A ticket's WhatsApp side, for the ticket screen.
      * @param phone           the number they wrote from ("+91 98480 12345"), shown for every WhatsApp ticket; null
      *                        once their account was deleted
-     * @param repliesGo       true: a reply now goes on WhatsApp (their newest message came by WhatsApp); false: by
-     *                        email, or only in the app
      * @param windowOpenUntil until when a reply goes as a normal message (Meta's 24 hours from their newest WhatsApp
      *                        message); null: closed, so the template goes first and the reply when they answer it
      * @param templateReady   the template for replies outside the window is set (WHATSAPP_TEMPLATE_REPLY)
@@ -1511,7 +1525,7 @@ public class TicketService {
      * @param failed          not delivered (each has Try again)
      * @param other           the messages not tied to a reply (the "Got it" acknowledgement)
      */
-    public record WhatsApp(String phone, boolean repliesGo, Instant windowOpenUntil, boolean templateReady,
+    public record WhatsApp(String phone, Instant windowOpenUntil, boolean templateReady,
                            long waiting, long failed, List<Delivery> other) {
         public WhatsApp {
             other = List.copyOf(other);

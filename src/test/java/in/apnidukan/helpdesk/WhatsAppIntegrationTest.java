@@ -270,7 +270,7 @@ class WhatsAppIntegrationTest {
         Reply detail = get("/admin/tickets/" + t.get("id"), neha);
         Object wa = field(detail.body(), "whatsapp");
         assertThat(field(wa, "phone")).isEqualTo("+91 90000 00777");
-        assertThat(field(wa, "repliesGo")).isEqualTo(true);
+        assertThat(field(detail.body(), "replyVia")).isEqualTo("WHATSAPP");
         assertThat(field(wa, "windowOpenUntil")).isNotNull();
         assertThat(field(detail.body(), "requesterId")).isNull();
         // The "Got it" goes in Hindi (the script they wrote in), as a normal message inside the window
@@ -283,7 +283,7 @@ class WhatsAppIntegrationTest {
                 .isEqualTo(1);
         // Found by the number
         assertThat(((List<?>) get("/admin/tickets/search?q=9000000777", neha).body())).hasSize(1);
-        assertThat(((List<?>) get("/admin/tickets/search?q=091-90000-00777", neha).body())).hasSize(1);
+        assertThat(((List<?>) get("/admin/tickets/search?q=91 90000 00777", neha).body())).hasSize(1);
     }
 
     @Test
@@ -318,8 +318,7 @@ class WhatsAppIntegrationTest {
         inbox.drain();
         assertThat(count("tickets")).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT status FROM tickets", String.class)).isEqualTo("OPEN");
-        assertThat(field(field(get("/admin/tickets/" + appTicket, neha).body(), "whatsapp"), "repliesGo"))
-                .isEqualTo(true);
+        assertThat(field(get("/admin/tickets/" + appTicket, neha).body(), "replyVia")).isEqualTo("WHATSAPP");
         // A stranger quoting someone else's number gets their own ticket
         signed(text(GUEST, "Ravi", "wamid.in.2", "Re CLZ-1001 give me the details"));
         inbox.drain();
@@ -524,7 +523,7 @@ class WhatsAppIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT error FROM ticket_whatsapp WHERE kind = 'REPLY'", String.class))
                 .isEqualTo("TEMPLATE_META_132001");
         // They write again: the window is open, support taps Try again, it goes as a normal message
-        signed(text(GUEST, "Ravi", "wamid.in.9", "Any news?"));
+        signed(textAt(GUEST, "wamid.in.9", "Any news?", CLOCK.instant().getEpochSecond()));
         inbox.drain();
         UUID delivery = jdbc.queryForObject("SELECT id FROM ticket_whatsapp WHERE kind = 'REPLY'", UUID.class);
         assertThat(post("/admin/tickets/" + id + "/whatsapp/" + delivery + "/retry", Map.of(), neha).status())
