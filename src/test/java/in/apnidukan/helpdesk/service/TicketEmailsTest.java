@@ -17,7 +17,7 @@ class TicketEmailsTest {
 
     private static Ticket ticket(String subject) {
         return new Ticket(UUID.randomUUID(), 1001, null, null, subject, null, null, null, null, null, null, null, 0,
-                true, null);
+                true, null, false);
     }
 
     /** Every fixed English sentence the emails have. */

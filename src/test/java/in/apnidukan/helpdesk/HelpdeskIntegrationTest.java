@@ -595,6 +595,27 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
+    void aTicketWithASourceThisVersionDoesntKnowStillOpensAfterARollback() {
+        // A newer version saved a source this one doesn't know (EMAIL_MANUAL, say), then the server was rolled back
+        // to this one: its tickets still list and open, read as EMAIL, instead of failing with a 500
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Please help me with my booking");
+        jdbc.execute("ALTER TABLE tickets DROP CONSTRAINT tickets_source_check");
+        try {
+            // (a short value: changing the column's type here would break other connections' cached statements)
+            jdbc.update("UPDATE tickets SET source = 'FUTURE' WHERE id = ?::uuid", id);
+            assertThat(only(get("/admin/tickets", neha)).get("source")).isEqualTo("EMAIL");
+            Reply detail = get("/admin/tickets/" + id, neha);
+            assertThat(detail.status()).as(detail.text()).isEqualTo(200);
+            assertThat(field(field(detail.body(), "ticket"), "source")).isEqualTo("EMAIL");
+        } finally {
+            jdbc.update("UPDATE tickets SET source = 'CUSTOMER' WHERE id = ?::uuid", id);
+            jdbc.execute("ALTER TABLE tickets ADD CONSTRAINT tickets_source_check "
+                    + "CHECK (source IN ('EMAIL', 'CUSTOMER', 'PARTNER', 'WHATSAPP'))");
+        }
+    }
+
+    @Test
     void aDeletedAccountShowsAsDeletedAccountNotBlank() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Please help me with my booking");
@@ -1555,6 +1576,23 @@ class HelpdeskIntegrationTest {
         agent.put("version", version);
         assertThat(put("/admin/team/" + ravi, agent, boss).status()).isEqualTo(200);
         assertThat((List<?>) get("/admin/tickets?view=UNASSIGNED", boss).body()).hasSize(2);
+    }
+
+    @Test
+    void withWhatsAppSwitchedOffRepliesGoExactlyAsBefore() {
+        // WHATSAPP_ENABLED is off here (the default): the webhook isn't there, and a reply is emailed as on main
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        assertThat(http.post().uri("/helpdesk/whatsapp/webhook").contentType(MediaType.APPLICATION_JSON)
+                .body("{}").exchange((rq, res) -> res.getStatusCode().value())).isEqualTo(404);
+        Reply detail = get("/admin/tickets/" + id, neha);
+        assertThat(field(detail.body(), "replyVia")).isEqualTo("EMAIL");
+        assertThat(field(detail.body(), "whatsapp")).isNull();
+        assertThat(post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", 999_999, "body", "Fixed."), neha)
+                .status()).isEqualTo(200);
+        assertThat(count("ticket_emails")).isEqualTo(2);   // the acknowledgement and the reply
+        assertThat(count("ticket_whatsapp")).isZero();
+        assertThat(field(get("/admin/tickets/whatsapp", neha).body(), "enabled")).isEqualTo(false);
     }
 
     @Test
