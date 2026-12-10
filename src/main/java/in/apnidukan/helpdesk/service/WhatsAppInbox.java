@@ -62,8 +62,10 @@ public class WhatsAppInbox {
     static final int MEDIA_AT_ONCE = 3;
     /** The biggest media file kept: as a support email's (25 MB); WhatsApp documents can be 100 MB. */
     static final long MEDIA_MAX = 25L * 1024 * 1024;
-    /** An event is claimed for this long (a media download takes at most a minute). */
+    /** An event is claimed for this long: longer than a download may take, so no other worker takes it meanwhile. */
     static final Duration CLAIM = Duration.ofMinutes(3);
+    /** A media file's whole download (the answer and every byte) within this, well inside the claim. */
+    static final Duration DOWNLOAD_DEADLINE = Duration.ofSeconds(90);
     /** Wait before the 2nd to 6th try; after the 6th it is given up. */
     static final List<Duration> BACKOFF = List.of(Duration.ofSeconds(10), Duration.ofSeconds(30),
             Duration.ofMinutes(2), Duration.ofMinutes(10), Duration.ofMinutes(30));
@@ -178,12 +180,12 @@ public class WhatsAppInbox {
                 case "MESSAGE" -> message(c, p);
                 case "ECHO" -> transactions.executeWithoutResult(s -> {
                     tickets.whatsAppEcho(p.path("phone").asString(""), p.path("id").asString(""),
-                            p.path("text").asString(""));
+                            p.path("text").asString(""), p.path("type").asString(""));
                     store.inboxDone(c.id(), clock.instant());
                 });
-                case "STATUS" -> transactions.executeWithoutResult(s -> {
-                    tickets.whatsAppStatus(p.path("id").asString(""), p.path("status").asString(""),
-                            p.hasNonNull("code") ? p.path("code").asString() : null);
+                case "STATUS" -> status(c, p);
+                case "ACCOUNT" -> transactions.executeWithoutResult(s -> {
+                    tickets.whatsAppAccount(p.path("event").asString(""), c.sentAt());
                     store.inboxDone(c.id(), clock.instant());
                 });
                 default -> store.inboxDone(c.id(), clock.instant());
@@ -192,19 +194,40 @@ public class WhatsAppInbox {
             store.inboxFailed(c.id(), clock.instant());
             log.error("A WhatsApp event couldn't be read; given up");
         } catch (Later later) {
-            store.inboxRetryAt(c.id(), clock.instant().plus(later.after));
+            store.inboxRetryAt(c.id(), clock.instant().plus(later.after), later.counted);
         } catch (RuntimeException e) {
             if (c.attempts() > BACKOFF.size()) {
                 store.inboxFailed(c.id(), clock.instant());
                 log.error("A WhatsApp event was given up after {} tries: {}", c.attempts(),
                         e.getClass().getSimpleName());
             } else {
-                store.inboxRetryAt(c.id(), clock.instant().plus(BACKOFF.get(c.attempts() - 1)));
+                store.inboxRetryAt(c.id(), clock.instant().plus(BACKOFF.get(c.attempts() - 1)), true);
                 log.warn("A WhatsApp event failed (try {}), trying again later: {}", c.attempts(),
                         e.getClass().getSimpleName());
             }
         }
     }
+
+    /**
+     * A status of a message we sent. One that came before the send was recorded (the id isn't ours yet) is tried again
+     * a few times, then dropped (most often a message the owner sent from the phone).
+     */
+    private void status(Claimed c, JsonNode p) {
+        Boolean known = transactions.execute(s -> {
+            boolean ours = tickets.whatsAppStatus(p.path("id").asString(""), p.path("status").asString(""),
+                    p.hasNonNull("code") ? p.path("code").asString() : null);
+            if (ours || c.attempts() >= STATUS_TRIES) {
+                store.inboxDone(c.id(), clock.instant());
+            }
+            return ours;
+        });
+        if (!Boolean.TRUE.equals(known) && c.attempts() < STATUS_TRIES) {
+            throw new Later(Duration.ofSeconds(10), true);
+        }
+    }
+
+    /** Tries for a status whose message isn't recorded as ours yet. */
+    static final int STATUS_TRIES = 4;
 
     private void message(Claimed c, JsonNode p) {
         String phone = p.path("phone").asString("");
@@ -212,7 +235,7 @@ public class WhatsAppInbox {
         String button = p.path("button").asString("");
         if (!button.isEmpty() && button.equals(settings.showReplyPayload())) {
             transactions.executeWithoutResult(s -> {
-                tickets.whatsAppTapped(phone, id, c.sentAt());
+                tickets.whatsAppTapped(phone, c.sentAt());
                 store.inboxDone(c.id(), clock.instant());
             });
             return;
@@ -226,11 +249,23 @@ public class WhatsAppInbox {
             store.inboxDone(c.id(), clock.instant());   // saved before (handled, then the inbox row reset)
             return;
         }
+        if (tickets.overLimit(phone)) {
+            store.inboxDone(c.id(), clock.instant());   // a flood: dropped before anything is downloaded
+            return;
+        }
         StringBuilder text = new StringBuilder(MessageText.clean("text", p.path("text").asString(""), 0,
                 Integer.MAX_VALUE));
         List<TicketService.Emailed> kept = new ArrayList<>();
         String mediaId = p.path("mediaId").asString("");
-        if (!mediaId.isEmpty()) {
+        boolean opens = !"sticker".equals(type);
+        if ("sticker".equals(type)) {
+            text.setLength(0);
+            text.append("[A sticker]");   // not downloaded: it says nothing support needs to open
+        } else if ("unsupported".equals(type) || p.hasNonNull("error")) {
+            text.append(text.length() == 0 ? "" : "\n\n").append("[A message WhatsApp couldn't pass on to us "
+                    + "(a poll, a view-once photo, or something new; code " + p.path("error").asString("none")
+                    + "). Ask them to send it another way.]");
+        } else if (!mediaId.isEmpty()) {
             Optional<String> note = keep(c, mediaId, p.path("mime").asString(""),
                     p.hasNonNull("filename") ? p.path("filename").asString() : null, type, kept);
             note.ifPresent(n -> text.append(text.length() == 0 ? "" : "\n\n").append(n));
@@ -238,9 +273,9 @@ public class WhatsAppInbox {
             text.append(placeholder(type));
         }
         TicketService.WhatsAppIn in = new TicketService.WhatsAppIn(phone,
-                p.hasNonNull("name") ? p.path("name").asString() : null, id, c.sentAt(), text.toString());
+                p.hasNonNull("name") ? p.path("name").asString() : null, id, c.sentAt(), text.toString(), opens);
         transactions.executeWithoutResult(s -> {
-            tickets.receiveWhatsApp(in, kept);
+            tickets.receiveWhatsApp(in, kept, c.id());
             store.inboxDone(c.id(), clock.instant());
         });
     }
@@ -254,7 +289,7 @@ public class WhatsAppInbox {
                                   List<TicketService.Emailed> kept) {
         String what = what(type, filename);
         if (!acquire()) {
-            throw new Later(Duration.ofSeconds(15));
+            throw new Later(Duration.ofSeconds(15), false);   // waiting for a slot isn't a failure
         }
         try {
             WhatsAppProvider.Media m = provider.media(mediaId);
@@ -262,7 +297,7 @@ public class WhatsAppInbox {
                 return Optional.of("[" + what + " not kept: " + mb(m.sizeBytes()) + " is over 25 MB. Ask them to "
                         + "send a smaller one, or a screenshot.]");
             }
-            byte[] bytes = provider.download(m.url(), MEDIA_MAX);
+            byte[] bytes = provider.download(m.url(), MEDIA_MAX, DOWNLOAD_DEADLINE);
             String contentType = m.mimeType().isEmpty() ? mime : m.mimeType();
             Optional<UUID> id = files.store(bytes, filename == null ? null : filename,
                     contentType.toLowerCase(Locale.ROOT).split(";")[0].strip());
@@ -277,13 +312,13 @@ public class WhatsAppInbox {
                 return Optional.of("[" + what + " not kept: over 25 MB. Ask them to send a smaller one.]");
             }
             if (e.retryable() && c.attempts() < MEDIA_TRIES) {
-                throw new Later(BACKOFF.get(c.attempts() - 1));
+                throw new Later(BACKOFF.get(c.attempts() - 1), true);
             }
             log.warn("A WhatsApp file couldn't be downloaded ({}); the message is kept without it", e.reason());
             return Optional.of("[" + what + " couldn't be downloaded from WhatsApp. Ask them to send it again.]");
         } catch (RuntimeException e) {   // storage down, a photo that won't clean: the message is never lost
             if (c.attempts() < MEDIA_TRIES) {
-                throw new Later(BACKOFF.get(c.attempts() - 1));
+                throw new Later(BACKOFF.get(c.attempts() - 1), true);
             }
             log.warn("A WhatsApp file couldn't be kept: {}", e.getClass().getSimpleName());
             return Optional.of("[" + what + " couldn't be kept. Ask them to send it again.]");
@@ -317,6 +352,7 @@ public class WhatsAppInbox {
         return switch (type) {
             case "contacts" -> "[They sent a contact card]";
             case "button", "interactive" -> "[They tapped a button]";
+            case "location" -> "[A location]";
             default -> "[A WhatsApp message of a kind we can't show (" + type + "): see the WhatsApp Business app]";
         };
     }
@@ -333,14 +369,19 @@ public class WhatsAppInbox {
         }
     }
 
-    /** Try the whole event again after a while (not counted as a failure in the log). */
+    /**
+     * Try the whole event again after a while (not logged as a failure).
+     * @param counted false: the try doesn't count towards giving up (it only waited for a download slot)
+     */
     private static final class Later extends RuntimeException {
         private static final long serialVersionUID = 1L;
         private final Duration after;
+        private final boolean counted;
 
-        Later(Duration after) {
+        Later(Duration after, boolean counted) {
             super(null, null, false, false);
             this.after = after;
+            this.counted = counted;
         }
     }
 }

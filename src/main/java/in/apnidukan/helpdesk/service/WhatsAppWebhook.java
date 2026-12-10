@@ -18,7 +18,6 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -30,13 +29,15 @@ import java.util.Locale;
  * Meta's webhook for the support number, in Meta's Cloud API format (which 360dialog and most BSPs relay unchanged).
  * <ul>
  *   <li>Subscribing: Meta's GET with hub.verify_token is answered with hub.challenge only for our verify token.</li>
- *   <li>Each POST is checked first: Meta's X-Hub-Signature-256 (HMAC-SHA256 of the raw body under the app secret),
- *       or, for a provider that doesn't sign, the shared secret in its own header. Compared in constant time. Neither
- *       valid: 403 BAD_SIGNATURE, nothing read.</li>
+ *   <li>Each POST is checked first, by the one way configured: Meta's X-Hub-Signature-256 ("sha256=" and the hex
+ *       HMAC-SHA256 of the raw body under the app secret), 360dialog's x-360dialog-signature (the hex HMAC-SHA256 of
+ *       the body under its webhook secret, no prefix), or, for a provider that doesn't sign, the shared secret in its
+ *       own header. Compared in constant time. Not valid: 403 BAD_SIGNATURE, nothing read.</li>
  *   <li>Then every message, echo (a message the owner typed in the WhatsApp Business app on the phone, under
- *       coexistence) and status (sent, delivered, read, failed) is saved in the inbox, once each by its id, in one
- *       short transaction, and the webhook answers 200 at once; {@link WhatsAppInbox} handles them afterwards. Changes
- *       for another number of the same account, and every other kind of update, are ignored.</li>
+ *       coexistence), status (sent, delivered, read, failed) and account update (the number disconnected) is saved in
+ *       the inbox, once each by its id, in one short transaction, and the webhook answers 200 at once;
+ *       {@link WhatsAppInbox} handles them afterwards. Changes for another number of the same account, and every
+ *       other kind of update, are ignored.</li>
  * </ul>
  * Never logs a message, a number or a secret.
  */
@@ -69,20 +70,35 @@ public class WhatsAppWebhook {
         return challenge;
     }
 
-    /** 403 BAD_SIGNATURE unless the body is signed by Meta's app secret or carries the shared secret. */
-    public void checkSignature(String metaSignature, String sharedSecret, byte[] body) {
+    /**
+     * 403 BAD_SIGNATURE unless the body is proved the one way configured (only one may be: WhatsAppSettings):
+     * @param metaSignature   X-Hub-Signature-256, checked when WHATSAPP_APP_SECRET is set
+     * @param dialogSignature x-360dialog-signature, checked when WHATSAPP_DIALOG_SECRET is set
+     * @param sharedSecret    the shared secret's header, checked when WHATSAPP_WEBHOOK_SECRET is set
+     */
+    public void checkSignature(String metaSignature, String dialogSignature, String sharedSecret, byte[] body) {
         requireOn();
-        boolean signed = !settings.appSecret().isEmpty() && metaSignature != null
-                && metaSignature.strip().toLowerCase(Locale.ROOT).startsWith("sha256=")
-                && validHex(metaSignature.strip().substring(7))
-                && MessageDigest.isEqual(hmac(settings.appSecret(), body),
-                HexFormat.of().parseHex(metaSignature.strip().substring(7).toLowerCase(Locale.ROOT)));
-        boolean shared = !signed && !settings.sharedSecret().isEmpty() && sharedSecret != null
-                && MessageDigest.isEqual(sharedSecret.strip().getBytes(StandardCharsets.UTF_8),
-                settings.sharedSecret().getBytes(StandardCharsets.UTF_8));
-        if (!signed && !shared) {
+        boolean ok;
+        if (!settings.appSecret().isEmpty()) {
+            String s = metaSignature == null ? "" : metaSignature.strip();
+            ok = s.toLowerCase(Locale.ROOT).startsWith("sha256=") && sameHmac(settings.appSecret(), body,
+                    s.substring(7));
+        } else if (!settings.dialogSecret().isEmpty()) {
+            ok = dialogSignature != null && sameHmac(settings.dialogSecret(), body, dialogSignature.strip());
+        } else {
+            ok = !settings.sharedSecret().isEmpty() && sharedSecret != null
+                    && MessageDigest.isEqual(sharedSecret.strip().getBytes(StandardCharsets.UTF_8),
+                    settings.sharedSecret().getBytes(StandardCharsets.UTF_8));
+        }
+        if (!ok) {
             throw new ApiException(HttpStatus.FORBIDDEN, "BAD_SIGNATURE", "Not signed by WhatsApp.");
         }
+    }
+
+    /** Whether {@code hex} is the HMAC-SHA256 of the body under the secret (any case; constant time). */
+    private static boolean sameHmac(String secret, byte[] body, String hex) {
+        return validHex(hex) && MessageDigest.isEqual(hmac(secret, body),
+                HexFormat.of().parseHex(hex.toLowerCase(Locale.ROOT)));
     }
 
     /**
@@ -94,7 +110,7 @@ public class WhatsAppWebhook {
         requireOn();
         List<InboxEvent> events;
         try {
-            events = parse(JSON.readTree(body), settings.phoneNumberId());
+            events = parse(JSON.readTree(body), settings.phoneNumberId(), settings::senderKey);
         } catch (JacksonException e) {
             throw ApiException.badRequest("NOT_JSON", "That isn't WhatsApp's webhook format.");
         }
@@ -116,8 +132,10 @@ public class WhatsAppWebhook {
      * Every message, echo and status in a webhook body, as the inbox keeps them: our own small JSON per event, with
      * only what is used later.
      * @param phoneNumberId only changes for this number (empty: any)
+     * @param keyOf         the inbox's key for a number (WhatsAppSettings.senderKey)
      */
-    static List<InboxEvent> parse(JsonNode root, String phoneNumberId) {
+    static List<InboxEvent> parse(JsonNode root, String phoneNumberId,
+                                  java.util.function.Function<String, String> keyOf) {
         List<InboxEvent> out = new ArrayList<>();
         if (!"whatsapp_business_account".equals(root.path("object").asString(""))) {
             return out;
@@ -134,15 +152,17 @@ public class WhatsAppWebhook {
                     for (JsonNode m : value.path("messages")) {
                         String from = digits(m.path("from").asString(""));
                         String name = profileName(value, from);
-                        message(m, from, name, "MESSAGE").ifPresentAdd(out);
+                        message(m, from, name, "MESSAGE", keyOf).ifPresentAdd(out);
                     }
                     for (JsonNode s : value.path("statuses")) {
-                        status(s).ifPresentAdd(out);
+                        status(s, keyOf).ifPresentAdd(out);
                     }
                 } else if ("smb_message_echoes".equals(field)) {
                     for (JsonNode m : value.path("message_echoes")) {
-                        message(m, digits(m.path("to").asString("")), null, "ECHO").ifPresentAdd(out);
+                        message(m, digits(m.path("to").asString("")), null, "ECHO", keyOf).ifPresentAdd(out);
                     }
+                } else if ("account_update".equals(field)) {
+                    account(entry, value, keyOf).ifPresentAdd(out);
                 }
             }
         }
@@ -150,7 +170,8 @@ public class WhatsAppWebhook {
     }
 
     /** One incoming message (or echo), as {from|to, name, id, ts, type, text, mediaId, mime, filename, button}. */
-    private static Maybe message(JsonNode m, String party, String name, String kind) {
+    private static Maybe message(JsonNode m, String party, String name, String kind,
+                                 java.util.function.Function<String, String> keyOf) {
         String id = m.path("id").asString("");
         if (id.isEmpty() || id.length() > 128 || party.length() < 7 || party.length() > 19) {
             return Maybe.NONE;
@@ -188,12 +209,33 @@ public class WhatsAppWebhook {
                     + ", " + m.path("location").path("longitude").asString("") + "]");
             default -> p.put("text", "");
         }
+        JsonNode error = m.path("errors").path(0).path("code");
+        if (!error.isMissingNode() && !error.isNull()) {
+            p.put("error", cut(error.asString(), 20));   // unsupported (131051), or 131060 and the like
+        }
         Instant at = timestamp(m);
-        return new Maybe(new InboxEvent(id, kind, senderKey(party), at, p.toString()));
+        return new Maybe(new InboxEvent(id, kind, keyOf.apply(party), at, p.toString()));
+    }
+
+    /**
+     * Meta's account_update: only what disconnects the number (PARTNER_REMOVED, ACCOUNT_OFFBOARDED, and the
+     * reconnection PARTNER_ADDED) is kept; other account news isn't ours to act on.
+     */
+    private static Maybe account(JsonNode entry, JsonNode value, java.util.function.Function<String, String> keyOf) {
+        String event = value.path("event").asString("");
+        if (!List.of("PARTNER_REMOVED", "ACCOUNT_OFFBOARDED", "PARTNER_ADDED").contains(event)) {
+            return Maybe.NONE;
+        }
+        long time = entry.path("time").asLong(0);
+        ObjectNode p = JSON.createObjectNode();
+        p.put("event", event);
+        Instant at = time > 1_000_000_000L && time < 10_000_000_000L ? Instant.ofEpochSecond(time) : Instant.now();
+        return new Maybe(new InboxEvent("account:" + event + ":" + at.getEpochSecond(), "ACCOUNT",
+                keyOf.apply("account"), at, p.toString()));
     }
 
     /** A status of a message we sent: sent, delivered, read or failed (with Meta's error code). */
-    private static Maybe status(JsonNode s) {
+    private static Maybe status(JsonNode s, java.util.function.Function<String, String> keyOf) {
         String id = s.path("id").asString("");
         String state = s.path("status").asString("").toUpperCase(Locale.ROOT);
         if (id.isEmpty() || id.length() > 128 || !List.of("SENT", "DELIVERED", "READ", "FAILED").contains(state)) {
@@ -207,7 +249,7 @@ public class WhatsAppWebhook {
         }
         String recipient = digits(s.path("recipient_id").asString(""));
         return new Maybe(new InboxEvent("status:" + id + ":" + state, "STATUS",
-                senderKey(recipient.isEmpty() ? id : recipient), timestamp(s), p.toString()));
+                keyOf.apply(recipient.isEmpty() ? id : recipient), timestamp(s), p.toString()));
     }
 
     private static String profileName(JsonNode value, String from) {
@@ -228,16 +270,6 @@ public class WhatsAppWebhook {
     /** A wa_id or number as digits only. */
     static String digits(String s) {
         return s == null ? "" : s.replaceAll("\\D", "");
-    }
-
-    /** The inbox's key for one number: SHA-256 of it, so the inbox keeps no number once a payload is wiped. */
-    public static String senderKey(String phone) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(("whatsapp:" + phone).getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is always available in Java", e);
-        }
     }
 
     static byte[] hmac(String secret, byte[] body) {

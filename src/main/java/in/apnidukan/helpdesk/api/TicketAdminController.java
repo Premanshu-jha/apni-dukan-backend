@@ -136,6 +136,33 @@ public class TicketAdminController {
         return tickets.retryWhatsApp(me(), id, deliveryId);
     }
 
+    /** Whether WhatsApp is on and linked, and (super admins) how many webhook events were given up on. */
+    @GetMapping("/whatsapp")
+    public TicketService.WhatsAppHealth whatsApp() {
+        return tickets.whatsAppHealth(me());
+    }
+
+    /** Super admins: the WhatsApp events given up on are handled again. */
+    @PostMapping("/whatsapp/requeue")
+    public java.util.Map<String, Integer> requeueWhatsApp() {
+        return java.util.Map.of("requeued", tickets.requeueWhatsAppEvents(me()));
+    }
+
+    /** "Don't WhatsApp" on the ticket's number (or allowed again): replies then go only in the app. */
+    @PostMapping("/{id}/whatsapp/opt-out")
+    public Detail whatsAppOptOut(@PathVariable UUID id, @Valid @RequestBody OptOut body) {
+        return tickets.setWhatsAppOptOut(me(), id, body.optOut());
+    }
+
+    /** Forgets a WhatsApp number with no account, on their request (its words and files too). */
+    @PostMapping("/{id}/whatsapp/forget")
+    public Detail forgetWhatsApp(@PathVariable UUID id) {
+        return tickets.forgetWhatsAppNumber(me(), id);
+    }
+
+    public record OptOut(@NotNull Boolean optOut) {
+    }
+
     private UUID me() {
         return currentUser.get().userId();
     }

@@ -1,5 +1,6 @@
 package in.apnidukan.helpdesk.service;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -28,7 +29,9 @@ import java.util.Set;
  *
  * <p>Media are downloaded only from https on the hosts allowed in WHATSAPP_MEDIA_HOSTS or the provider's own host, and
  * only up to the limit asked for, read as they arrive (a URL from a forged answer can't make us fetch anything else).
- * Never logs texts, numbers or the auth value.
+ * A download answered with a redirect (360dialog answers 308) is followed once, by hand, only to https on the same host
+ * and the standard port (see {@link #redirectTarget}); the auth header goes only there, within the same deadline and
+ * size limit. Never logs texts, numbers or the auth value.
  */
 @Component
 public class CloudApiWhatsApp implements WhatsAppProvider {
@@ -38,13 +41,31 @@ public class CloudApiWhatsApp implements WhatsAppProvider {
     private static final Set<String> RETRY_CODES = Set.of("4", "80007", "130429", "131016", "131048", "131056",
             "133004", "1", "2");
 
+    /** The redirects a media download follows (once, by hand: the client itself never follows one). */
+    private static final Set<Integer> REDIRECTS = Set.of(301, 302, 307, 308);
+
     private final WhatsAppSettings settings;
     private final HttpClient http;
+    private final Transport transport;
 
+    @Autowired
     public CloudApiWhatsApp(WhatsAppSettings settings) {
+        this(settings, null);
+    }
+
+    /** With {@code transport} null, media are fetched with this class's own client (tests pass a fake one). */
+    CloudApiWhatsApp(WhatsAppSettings settings, Transport transport) {
         this.settings = settings;
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
                 .proxy(ProxySelector.getDefault()).followRedirects(HttpClient.Redirect.NEVER).build();
+        this.transport = transport != null ? transport
+                : request -> http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+    }
+
+    /** How a media download's requests are sent (one request, its answer with the body still to read). */
+    @FunctionalInterface
+    interface Transport {
+        HttpResponse<InputStream> send(HttpRequest request) throws IOException, InterruptedException;
     }
 
     @Override
@@ -55,13 +76,20 @@ public class CloudApiWhatsApp implements WhatsAppProvider {
     }
 
     @Override
-    public String sendTemplate(String to, String name, String languageCode, List<String> bodyParams) {
+    public String sendTemplate(String to, String name, String languageCode, List<String> bodyParams,
+                               String quickReply) {
         ObjectNode m = message(to, "template");
         ObjectNode template = m.putObject("template").put("name", name);
         template.putObject("language").put("code", languageCode);
+        ArrayNode components = template.putArray("components");
         if (!bodyParams.isEmpty()) {
-            ArrayNode params = template.putArray("components").addObject().put("type", "body").putArray("parameters");
+            ArrayNode params = components.addObject().put("type", "body").putArray("parameters");
             bodyParams.forEach(p -> params.addObject().put("type", "text").put("text", p));
+        }
+        if (quickReply != null) {
+            // The "Show reply" button: its payload comes back on the tap, so the tap is told from a message
+            components.addObject().put("type", "button").put("sub_type", "quick_reply").put("index", "0")
+                    .putArray("parameters").addObject().put("type", "payload").put("payload", quickReply);
         }
         return send(m);
     }
@@ -99,17 +127,28 @@ public class CloudApiWhatsApp implements WhatsAppProvider {
     }
 
     @Override
-    public byte[] download(String url, long maxBytes) {
+    public byte[] download(String url, long maxBytes, Duration deadline) {
         URI uri = allowed(url);
-        HttpRequest request = authorised(uri).timeout(Duration.ofSeconds(60)).GET().build();
-        HttpResponse<InputStream> res;
-        try {
-            res = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        } catch (IOException e) {
-            throw new ProviderException(0, null, true);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new ProviderException(0, null, true);
+        long until = System.nanoTime() + deadline.toNanos();
+        HttpResponse<InputStream> res = fetch(uri, deadline);
+        if (REDIRECTS.contains(res.statusCode())) {
+            // 360dialog answers a media download with a 308 to the file: followed once, by hand, only to https on the
+            // same host (the only place the auth header may go), within what is left of the same deadline
+            int status = res.statusCode();
+            URI next = redirectTarget(uri, res.headers().firstValue("Location").orElse(null));
+            closeQuietly(res.body());
+            if (next == null) {
+                throw new ProviderException(status, null, false);
+            }
+            long left = until - System.nanoTime();
+            if (left <= 0) {
+                throw new ProviderException(0, null, true);
+            }
+            res = fetch(next, Duration.ofNanos(left));
+            if (REDIRECTS.contains(res.statusCode())) {
+                closeQuietly(res.body());
+                throw new ProviderException(res.statusCode(), null, false);   // never a second hop
+            }
         }
         try (InputStream in = res.body()) {
             if (res.statusCode() != 200) {
@@ -119,11 +158,35 @@ public class CloudApiWhatsApp implements WhatsAppProvider {
             if (declared > maxBytes) {
                 throw new ProviderException(413, null, false);
             }
-            byte[] bytes = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxBytes + 1));
-            if (bytes.length > maxBytes) {
-                throw new ProviderException(413, null, false);
+            // The whole body within the deadline: a watchdog closes the stream when it passes, so a trickle that
+            // keeps the read alive can't hold a worker past its claim
+            long left = until - System.nanoTime();
+            if (left <= 0) {
+                throw new ProviderException(0, null, true);
             }
-            return bytes;
+            java.util.concurrent.CompletableFuture<Void> watchdog = java.util.concurrent.CompletableFuture.runAsync(
+                    () -> closeQuietly(in), java.util.concurrent.CompletableFuture.delayedExecutor(left,
+                            java.util.concurrent.TimeUnit.NANOSECONDS));
+            try {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(chunk)) > 0) {
+                    out.write(chunk, 0, n);
+                    if (out.size() > maxBytes) {
+                        throw new ProviderException(413, null, false);
+                    }
+                    if (System.nanoTime() > until) {
+                        throw new ProviderException(0, null, true);
+                    }
+                }
+                if (System.nanoTime() > until) {
+                    throw new ProviderException(0, null, true);   // closed by the watchdog: cut short, not the end
+                }
+                return out.toByteArray();
+            } finally {
+                watchdog.cancel(false);
+            }
         } catch (IOException e) {
             throw new ProviderException(0, null, true);
         }
@@ -157,6 +220,50 @@ public class CloudApiWhatsApp implements WhatsAppProvider {
             return uri;
         }
         throw new ProviderException(400, null, false);
+    }
+
+    /**
+     * Where a media download's redirect may go, or null: {@code location} resolved against the URL that answered it,
+     * only when it is https, has no user info, is on that same host (the provider's own or an allowed media host, as
+     * {@link #allowed} checked) and on the standard port (none, or 443). Anything else is refused, so the auth header
+     * is never sent to another host, over plain http or to another port.
+     */
+    static URI redirectTarget(URI from, String location) {
+        if (location == null || location.isBlank() || from.getHost() == null) {
+            return null;
+        }
+        URI to;
+        try {
+            to = from.resolve(location.strip());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+        boolean ok = "https".equalsIgnoreCase(to.getScheme()) && to.getRawUserInfo() == null && to.getHost() != null
+                && to.getHost().equalsIgnoreCase(from.getHost()) && (to.getPort() == -1 || to.getPort() == 443);
+        return ok ? to : null;
+    }
+
+    /** Sends one GET with the auth header (the caller checked the host), its body still to read. */
+    private HttpResponse<InputStream> fetch(URI uri, Duration timeout) {
+        try {
+            return transport.send(authorised(uri).timeout(timeout).GET().build());
+        } catch (IOException e) {
+            throw new ProviderException(0, null, true);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ProviderException(0, null, true);
+        }
+    }
+
+    private static void closeQuietly(InputStream in) {
+        if (in == null) {
+            return;
+        }
+        try {
+            in.close();
+        } catch (IOException ignored) {
+            // the read fails and is tried again later
+        }
     }
 
     private ObjectNode message(String to, String type) {

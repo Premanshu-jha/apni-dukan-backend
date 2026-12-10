@@ -48,7 +48,8 @@ public class WhatsAppWebhookController {
     @PostMapping("/webhook")
     public Map<String, Integer> receive(@RequestHeader(value = "X-Hub-Signature-256", required = false) String signature,
                                         HttpServletRequest request, @RequestBody byte[] body) {
-        webhook.checkSignature(signature, request.getHeader(settings.secretHeader()), body);
+        webhook.checkSignature(signature, request.getHeader(WhatsAppSettings.DIALOG_SIGNATURE_HEADER),
+                request.getHeader(settings.secretHeader()), body);
         int added = webhook.receive(body);
         if (added > 0) {
             inbox.nudge();   // handled now on a worker (the job also looks every few seconds)

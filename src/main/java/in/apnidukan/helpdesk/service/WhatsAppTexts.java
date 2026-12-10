@@ -15,8 +15,12 @@ import java.util.Map;
 final class WhatsAppTexts {
 
     private static final String KEY = "whatsapp.ticket.";
-    private static final List<String> KEYS = List.of("ack", "signedBy", "signature", "resolved", "fileInApp",
-            "fileLink");
+    private static final List<String> KEYS = List.of("ack", "ackQuote", "ackMore", "signedBy", "signature",
+            "resolved", "fileInApp", "fileLink");
+    /** The public privacy policy the "Got it" links to (people without an account never saw it in an app). */
+    static final String PRIVACY = "https://clozest.in/privacy";
+    /** How much of their first message the "Got it" quotes back (their copy of the complaint). */
+    static final int QUOTE = 200;
     /** A media message's caption is at most 1,024 characters (Meta). */
     static final int CAPTION_MAX = 1024;
     /** A text message is at most 4,096 characters (Meta). */
@@ -25,27 +29,63 @@ final class WhatsAppTexts {
     private WhatsAppTexts() {
     }
 
-    /** "Got it: ticket CLZ-1043 ..." for a new ticket. */
-    static String ack(String ticket, Language language) {
-        return text(usable(language), "ack", Map.of("ticket", ticket));
+    /**
+     * "Clozest Support: we've got your message and opened ticket CLZ-1043. We'll reply here on WhatsApp...", the start
+     * of their message quoted back (their copy of what they asked; left out for a photo without words), how to add
+     * more, and the privacy policy's address.
+     */
+    static String ack(String ticket, String theirWords, Language language) {
+        Language l = usable(language);
+        String words = theirWords == null ? "" : theirWords.replaceAll("\\s+", " ").strip();
+        if (words.startsWith("[")) {
+            words = "";   // only our note about a file: nothing of theirs to quote
+        }
+        String quote = words.length() <= QUOTE ? words : words.substring(0, QUOTE - 1) + "…";
+        return text(l, "ack", Map.of("ticket", ticket))
+                + (quote.isEmpty() ? "" : "\n\n" + text(l, "ackQuote", Map.of("quote", quote)))
+                + "\n\n" + text(l, "ackMore", Map.of("privacy", PRIVACY));
     }
 
     /**
      * Support's reply as it goes on WhatsApp: their words, then (resolved) how to open it again, signed with their
-     * first name and the ticket number. Cut to WhatsApp's 4,096 characters (the whole reply is in the app and on the
-     * admin website).
+     * first name and the ticket number. Longer than WhatsApp's 4,096 characters, it is split into several messages
+     * (at a line break or space where there is one), sent in order; the signature ends the last.
      */
-    static String reply(String ticket, String words, boolean resolved, String agentName, Language language) {
+    static List<String> reply(String ticket, String words, boolean resolved, String agentName, Language language) {
         Language l = usable(language);
         String signed = agentName == null || agentName.isBlank()
                 ? text(l, "signature", Map.of("ticket", ticket))
                 : text(l, "signedBy", Map.of("name", firstName(agentName), "ticket", ticket));
         String tail = (resolved ? "\n\n" + text(l, "resolved", Map.of("ticket", ticket)) : "") + "\n\n— " + signed;
-        String body = words.isBlank() ? tail.strip() : words + tail;
-        if (body.length() <= TEXT_MAX) {
-            return body;
+        if (words.isBlank()) {
+            return List.of(tail.strip());
         }
-        return words.substring(0, Math.max(0, TEXT_MAX - tail.length() - 1)) + "…" + tail;
+        List<String> parts = new java.util.ArrayList<>();
+        String rest = words;
+        while (rest.length() + tail.length() > TEXT_MAX) {
+            int cut = cutAt(rest, TEXT_MAX);
+            parts.add(rest.substring(0, cut).strip());
+            rest = rest.substring(cut).strip();
+        }
+        parts.add(rest.isEmpty() ? tail.strip() : rest + tail);
+        return List.copyOf(parts);
+    }
+
+    /** Where to end a part of at most {@code max} characters: the last line break, else space, in its second half. */
+    private static int cutAt(String text, int max) {
+        int end = Math.min(max, text.length());
+        int at = text.lastIndexOf('\n', end - 1);
+        if (at < end / 2) {
+            at = text.lastIndexOf(' ', end - 1);
+        }
+        if (at < end / 2) {
+            at = end;
+            // never between the two halves of a character written with two (an emoji)
+            if (Character.isHighSurrogate(text.charAt(at - 1))) {
+                at--;
+            }
+        }
+        return at;
     }
 
     /** A file too big for WhatsApp, for someone with the app: "open it in the app". */

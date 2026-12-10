@@ -14,9 +14,10 @@ public interface WhatsAppProvider {
 
     /**
      * An approved template (outside the window).
-     * @param bodyParams the template body's {{1}}, {{2}}... in order
+     * @param bodyParams   the template body's {{1}}, {{2}}... in order
+     * @param quickReply   the payload of its first quick-reply button (button index 0), or null for none
      */
-    String sendTemplate(String to, String name, String languageCode, List<String> bodyParams);
+    String sendTemplate(String to, String name, String languageCode, List<String> bodyParams, String quickReply);
 
     /**
      * A photo, video or document by a link the provider fetches at once (our signed URL).
@@ -29,8 +30,11 @@ public interface WhatsAppProvider {
     /** Where a received media file is (a short-lived URL), its type and size, by its media id. */
     Media media(String mediaId);
 
-    /** Downloads a received media file from {@link Media#url}, at most {@code maxBytes} (more: ProviderException). */
-    byte[] download(String url, long maxBytes);
+    /**
+     * Downloads a received media file from {@link Media#url}, at most {@code maxBytes} (more: ProviderException 413),
+     * all of it within {@code deadline} (a slow trickle is cut off: ProviderException with no answer, retried later).
+     */
+    byte[] download(String url, long maxBytes, java.time.Duration deadline);
 
     /** @param sizeBytes as the provider says; 0 when it didn't say */
     record Media(String url, String mimeType, long sizeBytes) {

@@ -1,5 +1,6 @@
 package in.apnidukan.helpdesk.service;
 
+import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.notify.Language;
@@ -20,6 +21,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Sends the tickets' WhatsApp messages (the "Got it" reply, support's replies and their files), queued with the change
@@ -59,6 +61,8 @@ public class WhatsAppSendJob {
     static final long DOCUMENT_MAX = 100L * 1024 * 1024;
     private static final Set<String> IMAGES = Set.of("image/jpeg", "image/png");
     private static final Set<String> VIDEOS = Set.of("video/mp4", "video/3gpp");
+    /** How long the link to a file too big for WhatsApp works (the text says "for an hour"). */
+    static final Duration LINK_FOR = Duration.ofHours(1);
     /** A file of a kind we don't show (TicketFileService.DOWNLOAD_ONLY): sent only as a document. */
     private static final String DOWNLOAD_ONLY = "application/octet-stream";
 
@@ -68,14 +72,16 @@ public class WhatsAppSendJob {
     private final WhatsAppSettings settings;
     private final FileRefs files;
     private final JobLeases leases;
+    private final UserDirectory users;
     private final TransactionOperations transactions;
     private final Clock clock;
     private final boolean jobs;
 
     public WhatsAppSendJob(WhatsAppStore store, TicketStore tickets, WhatsAppProvider provider,
-                           WhatsAppSettings settings, FileRefs files, JobLeases leases,
+                           WhatsAppSettings settings, FileRefs files, JobLeases leases, UserDirectory users,
                            TransactionOperations transactions, Clock clock,
                            @Value("${app.jobs.enabled:true}") boolean jobs) {
+        this.users = users;
         this.store = store;
         this.tickets = tickets;
         this.provider = provider;
@@ -102,6 +108,7 @@ public class WhatsAppSendJob {
         if (!settings.enabled()) {
             return 0;
         }
+        expireHeld();
         int sent = 0;
         long started = System.nanoTime();
         long gapNanos = 1_000_000_000L / settings.perSecond();
@@ -120,10 +127,34 @@ public class WhatsAppSendJob {
         return sent;
     }
 
+    /** What waited longer than {@link #HELD_FOR} for them to write is EXPIRED (the ticket's history says so). */
+    private void expireHeld() {
+        Instant now = clock.instant();
+        transactions.executeWithoutResult(s -> {
+            for (UUID ticket : new java.util.LinkedHashSet<>(store.expireHeld(now.minus(HELD_FOR)))) {
+                tickets.addEvent(ticket, null, "WHATSAPP_EXPIRED", "A WhatsApp reply waited " + HELD_FOR.toDays()
+                        + " days for them to write and wasn't sent: reach them another way, or use Try again after "
+                        + "they write", now);
+            }
+        });
+    }
+
+    /** How long a reply waits (HELD) for them to answer the template or write. */
+    static final Duration HELD_FOR = Duration.ofDays(7);
+
     private boolean send(Outgoing o) {
         Instant now = clock.instant();
         if (o.kind().equals("ACK") && o.createdAt().isBefore(now.minus(Duration.ofHours(23)))) {
             store.markCancelled(o.id(), "TOO_LATE");
+            transactions.executeWithoutResult(s -> tickets.notAcknowledged(o.ticketId()));
+            return false;
+        }
+        String reason = recipientProblem(o);
+        if (reason != null) {
+            // The number changed hands, the account went, or they opted out: never to whoever has it now
+            store.cancel(o.id(), reason);
+            event(o, "WHATSAPP_CANCELLED", "A WhatsApp message wasn't sent: " + (reason.equals("OPTED_OUT")
+                    ? "they asked not to get WhatsApp messages" : "that number is no longer theirs to reach"), now);
             return false;
         }
         try {
@@ -149,6 +180,25 @@ public class WhatsAppSendJob {
             failed(o, true, e.getClass().getSimpleName(), now);
             return false;
         }
+    }
+
+    /**
+     * Why this message may not go to its number now (null: it may): the ticket's number is gone (forgotten, the
+     * account deleted), an account's phone is no longer that number (changed, or recovered on another), or the
+     * number asked us to stop.
+     */
+    private String recipientProblem(Outgoing o) {
+        Ticket t = tickets.find(o.ticketId()).orElse(null);
+        if (t == null || t.requesterPhone() == null || !o.toPhone().equals(t.requesterPhone())) {
+            return "RECIPIENT_CHANGED";
+        }
+        if (t.requesterId() != null) {
+            UserDirectory.Person p = users.find(List.of(t.requesterId())).get(t.requesterId());
+            if (p == null || p.phone() == null || !o.toPhone().equals("91" + p.phone())) {
+                return "RECIPIENT_CHANGED";
+            }
+        }
+        return store.optedOut(o.toPhone()) ? "OPTED_OUT" : null;
     }
 
     /** Sends one file as media, or the text that takes its place; null when there is nothing to send. */
@@ -188,7 +238,8 @@ public class WhatsAppSendJob {
         if (hasApp) {
             note = WhatsAppTexts.fileInApp(name, language);
         } else {
-            String link = files.downloadLinks(List.of(f.id())).get(f.id());
+            // Signed now for exactly an hour, as the text says (not a shared link from earlier in the hour)
+            String link = files.downloadLinkFor(f.id(), LINK_FOR).orElse(null);
             if (link == null) {
                 store.markCancelled(o.id(), "FILE_GONE");
                 return null;
@@ -205,26 +256,42 @@ public class WhatsAppSendJob {
     private boolean outsideWindow(Outgoing o, Instant now) {
         long seq = store.seqOf(o.id());
         if (store.hasHeld(o.toPhone())) {
-            store.holdFrom(o.toPhone(), seq);   // the template is out already: this waits with the rest
+            hold(o, seq, now);   // the template is out already: this waits with the rest
             return false;
         }
         if (settings.replyTemplate().isEmpty()) {
-            store.holdFrom(o.toPhone(), seq);
+            hold(o, seq, now);
             event(o, "WHATSAPP_HELD", "Outside WhatsApp's 24-hour window and no template is set "
                     + "(WHATSAPP_TEMPLATE_REPLY): it goes when they write again", now);
             return false;
         }
+        String template;
         try {
-            provider.sendTemplate(o.toPhone(), settings.replyTemplate(),
-                    settings.templateLanguage(o.language()), List.of(o.ticketLabel()));
+            template = provider.sendTemplate(o.toPhone(), settings.replyTemplate(),
+                    settings.templateLanguage(o.language()), List.of(o.ticketLabel()), settings.showReplyPayload());
         } catch (WhatsAppProvider.ProviderException e) {
             failed(o, e.retryable(), "TEMPLATE_" + e.reason(), now);
             return false;
         }
-        store.holdFrom(o.toPhone(), seq);
+        store.templateSent(o.id(), template);
+        hold(o, seq, now);
         event(o, "WHATSAPP_TEMPLATE", "Outside WhatsApp's 24-hour window: the template went; the reply goes when "
                 + "they answer it", now);
         return true;
+    }
+
+    /**
+     * Holds this message and everything after it for the number, under the number's lock (a message from them takes
+     * it to release): if they wrote meanwhile, the window is open again and it is released at once.
+     */
+    private void hold(Outgoing o, long seq, Instant now) {
+        transactions.executeWithoutResult(s -> {
+            store.lockPhone(o.toPhone());
+            store.holdFrom(o.toPhone(), seq, now);
+            if (windowOpen(o.toPhone(), clock.instant())) {
+                store.release(o.toPhone(), clock.instant());
+            }
+        });
     }
 
     private boolean windowOpen(String phone, Instant now) {
@@ -239,6 +306,9 @@ public class WhatsAppSendJob {
             return;
         }
         if (store.markFailed(o.id(), reason)) {
+            if (o.kind().equals("ACK")) {
+                transactions.executeWithoutResult(s -> tickets.notAcknowledged(o.ticketId()));
+            }
             event(o, "WHATSAPP_FAILED", "Our WhatsApp " + (o.kind().equals("ACK") ? "\"Got it\" reply"
                     : o.kind().equals("FILE") ? "file" : "reply") + " wasn't delivered (" + reason + ")", now);
         }

@@ -33,10 +33,12 @@ public class HelpdeskAccountDeletion implements AccountDeletionListener {
     private final FileRefs files;
     private final PrivacyVault vault;
     private final WhatsAppStore whatsapp;
+    private final WhatsAppSettings whatsappSettings;
 
     public HelpdeskAccountDeletion(TicketStore store, UserDirectory users, FileRefs files, PrivacyVault vault,
-                                   WhatsAppStore whatsapp) {
+                                   WhatsAppStore whatsapp, WhatsAppSettings whatsappSettings) {
         this.whatsapp = whatsapp;
+        this.whatsappSettings = whatsappSettings;
         this.vault = vault;
         this.store = store;
         this.users = users;
@@ -49,7 +51,8 @@ public class HelpdeskAccountDeletion implements AccountDeletionListener {
         UserDirectory.Person person = users.find(List.of(userId)).get(userId);
         String wa = person == null || person.phone() == null ? null : "91" + person.phone();
         if (wa != null) {
-            whatsapp.dropPendingFrom(WhatsAppWebhook.senderKey(wa), now);
+            whatsapp.dropPendingFrom(whatsappSettings.senderKey(wa), now);
+            whatsapp.clearOptOut(wa);
         }
         List<UUID> theirs = store.forgetRequester(userId, users.verifiedEmail(userId).orElse(null), wa, now,
                 (tickets, emails) -> {
