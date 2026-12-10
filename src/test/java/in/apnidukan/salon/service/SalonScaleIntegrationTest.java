@@ -954,6 +954,9 @@ class SalonScaleIntegrationTest {
 
     @Test
     void aRefreshIsSixRoundTrips() {
+        // A refresh token's 30 days are written from the app's clock and checked on the database's (AuthService):
+        // with the fixed November clock it had expired by 10 December 2026. Today's date keeps them consistent.
+        CLOCK.set(Instant.now());
         call(HttpMethod.POST, "/auth/otp/send", Map.of("phone", "9000000001"), null, null);
         Reply in = call(HttpMethod.POST, "/auth/otp/verify", Map.of("phone", "9000000001", "code",
                 CapturingSenders.codeSentTo(CapturingSenders.LAST_SMS, "9000000001")), null, null);

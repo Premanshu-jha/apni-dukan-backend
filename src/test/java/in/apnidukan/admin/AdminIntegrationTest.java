@@ -171,6 +171,9 @@ class AdminIntegrationTest {
 
     @Test
     void testNumbersSignInWithAnyCodeOnlyWhileTestModeIsOn() {
+        // A refresh token's 30 days are written from the app's clock and checked on the database's (AuthService):
+        // with the fixed November clock it had expired by 10 December 2026. Today's date keeps them consistent.
+        CLOCK.set(Instant.now());
         Reply added = post("/admin/test-mode/phones", Map.of("phone", "9111111111", "label", "Test barber"), boss);
         assertThat(added.status()).as(added.text()).isEqualTo(201);
         assertThat(field(added.body(), "on")).isEqualTo(false);
@@ -545,6 +548,9 @@ class AdminIntegrationTest {
 
     @Test
     void aRealAccountsNumberCantBecomeATestNumberAndATestAccountCantBecomeAnAdmin() {
+        // A refresh token's 30 days are written from the app's clock and checked on the database's (AuthService):
+        // with the fixed November clock it had expired by 10 December 2026. Today's date keeps them consistent.
+        CLOCK.set(Instant.now());
         assertThat(field(post("/admin/test-mode/phones", Map.of("phone", "9000000003", "label", "Oops"), boss)
                 .body(), "code")).isEqualTo("REAL_ACCOUNT");   // the customer's number
         // Even if it got onto the list by hand, a real account never takes any code
