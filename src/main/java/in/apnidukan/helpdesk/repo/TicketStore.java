@@ -5,6 +5,8 @@ import in.apnidukan.helpdesk.domain.TicketEvent;
 import in.apnidukan.helpdesk.domain.TicketMessage;
 import in.apnidukan.helpdesk.domain.TicketSource;
 import in.apnidukan.helpdesk.domain.TicketStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -17,7 +19,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** The support tickets' tables (V46): tickets, their messages and events, and the emails waiting to be sent. */
 @Repository
@@ -25,17 +29,43 @@ public class TicketStore {
 
     private static final String COLUMNS = "id, number, source, status, subject, requester_id, requester_email, "
             + "requester_name, assignee_id, created_at, last_message_at, resolved_at, version, sender_verified, "
-            + "requester_phone";
+            + "requester_phone, not_acknowledged";
     private static final RowMapper<Ticket> TICKET = (rs, i) -> new Ticket(rs.getObject("id", UUID.class),
-            rs.getLong("number"), TicketSource.valueOf(rs.getString("source")),
+            rs.getLong("number"), source(rs.getString("source")),
             TicketStatus.valueOf(rs.getString("status")), rs.getString("subject"),
             rs.getObject("requester_id", UUID.class), rs.getString("requester_email"),
             rs.getString("requester_name"), rs.getObject("assignee_id", UUID.class),
             rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("last_message_at").toInstant(),
             rs.getTimestamp("resolved_at") == null ? null : rs.getTimestamp("resolved_at").toInstant(),
-            rs.getLong("version"), rs.getBoolean("sender_verified"), rs.getString("requester_phone"));
+            rs.getLong("version"), rs.getBoolean("sender_verified"), rs.getString("requester_phone"),
+            rs.getBoolean("not_acknowledged"));
+
+    private static final Logger log = LoggerFactory.getLogger(TicketStore.class);
+    /** The unknown sources already warned about (once each, not on every row read). */
+    private static final Set<String> UNKNOWN_SOURCES = ConcurrentHashMap.newKeySet();
 
     private final JdbcTemplate jdbc;
+
+    /**
+     * A ticket's source as saved. One this version doesn't know (a newer version saved it, e.g. EMAIL_MANUAL, and was
+     * rolled back) reads as EMAIL, with a WARN, so the ticket still opens and lists instead of failing with a 500:
+     * every such source so far is a kind of email, and EMAIL is handled everywhere.
+     */
+    static TicketSource source(String saved) {
+        if (saved != null) {
+            for (TicketSource s : TicketSource.values()) {
+                if (s.name().equals(saved)) {
+                    return s;
+                }
+            }
+        }
+        if (UNKNOWN_SOURCES.add(String.valueOf(saved))) {
+            // The value itself isn't logged (it comes from the database: never written into a log line as it is)
+            log.warn("A ticket has a source this version doesn't know (a newer version saved it, then a rollback?): "
+                    + "read as EMAIL");
+        }
+        return TicketSource.EMAIL;
+    }
 
     public TicketStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -139,26 +169,38 @@ public class TicketStore {
     }
 
     /**
-     * The sender's ticket still waiting (open or waiting on them), newest activity first, its row locked: the
-     * account's (any way it was asked), or for a number with no account only one from that number with no account.
+     * The sender's WhatsApp ticket to add to, its row locked: one that came by WhatsApp from this number (an account's
+     * matched by this number, or the number's guest ticket), still open or waiting, or resolved after
+     * {@code resolvedAfter} (they write again soon after: it opens again); open ones first, newest activity first.
+     * Never an app or email ticket: a number only proves it is this phone, so it never takes over those.
      */
-    public Optional<Ticket> lockActiveOf(UUID requesterId, String phone) {
-        return (requesterId != null
-                ? jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE requester_id = ? AND status <> 'RESOLVED' "
-                + "ORDER BY last_message_at DESC, id LIMIT 1 FOR UPDATE", TICKET, requesterId)
-                : jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE requester_id IS NULL AND requester_phone = ? "
-                + "AND status <> 'RESOLVED' ORDER BY last_message_at DESC, id LIMIT 1 FOR UPDATE", TICKET, phone))
-                .stream().findFirst();
+    public Optional<Ticket> lockActiveOf(UUID requesterId, String phone, Instant resolvedAfter) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source = 'WHATSAPP' AND requester_phone = ? "
+                + "AND requester_id IS NOT DISTINCT FROM ? AND (status <> 'RESOLVED' OR resolved_at > ?) "
+                + "ORDER BY (status = 'RESOLVED'), last_message_at DESC, id LIMIT 1 FOR UPDATE", TICKET, phone,
+                requesterId, ts(resolvedAfter)).stream().findFirst();
     }
 
-    /** As {@link #lockActiveOf}, resolved ones too (the newest activity first, open ones first). */
+    /** As {@link #lockActiveOf}, resolved ones at any time too (the newest activity first, open ones first). */
     public Optional<Ticket> lockLatestOfPhone(UUID requesterId, String phone) {
-        return (requesterId != null
-                ? jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE requester_id = ? "
-                + "ORDER BY (status = 'RESOLVED'), last_message_at DESC, id LIMIT 1 FOR UPDATE", TICKET, requesterId)
-                : jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE requester_id IS NULL AND requester_phone = ? "
-                + "ORDER BY (status = 'RESOLVED'), last_message_at DESC, id LIMIT 1 FOR UPDATE", TICKET, phone))
-                .stream().findFirst();
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source = 'WHATSAPP' AND requester_phone = ? "
+                + "AND requester_id IS NOT DISTINCT FROM ? ORDER BY (status = 'RESOLVED'), last_message_at DESC, id "
+                + "LIMIT 1 FOR UPDATE", TICKET, phone, requesterId).stream().findFirst();
+    }
+
+    /**
+     * Where a message the owner typed in the WhatsApp Business app belongs, its row locked: a ticket that came by
+     * WhatsApp from this number, still open or waiting, or resolved after {@code resolvedAfter}; open ones first.
+     */
+    public Optional<Ticket> lockEchoTarget(String phone, Instant resolvedAfter) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source = 'WHATSAPP' AND requester_phone = ? "
+                + "AND (status <> 'RESOLVED' OR resolved_at > ?) ORDER BY (status = 'RESOLVED'), last_message_at "
+                + "DESC, id LIMIT 1 FOR UPDATE", TICKET, phone, ts(resolvedAfter)).stream().findFirst();
+    }
+
+    /** The "we've got it" didn't happen (skipped in a flood, cancelled, not delivered): shown to support. */
+    public void notAcknowledged(UUID ticketId) {
+        jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = ? AND NOT not_acknowledged", ticketId);
     }
 
     /** Tickets a number with no account opened since then (the hourly limit for WhatsApp). */
@@ -410,14 +452,15 @@ public class TicketStore {
             + "(lower(requester_email) = lower(?) OR requester_id = ?)" + ONLY_THEIRS;
 
     /**
-     * Tickets of a mobile number, newest activity first: the account with that phone (any way it asked) and every
-     * ticket written from that number on WhatsApp (with or without an account). The cursor as for search().
+     * Tickets of a mobile number, newest activity first: the account that has that phone now (any way it asked) and
+     * the tickets written from that number on WhatsApp with no account. The cursor as for search().
      */
     public List<Ticket> searchByPhone(String phone, UUID accountId, UUID assigneeId, Instant before, UUID beforeId,
                                       int limit) {
-        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE (requester_phone = ? OR requester_id = ?)"
-                + ONLY_THEIRS, TICKET, phone, accountId, assigneeId, assigneeId, ts(before), ts(before), ts(before),
-                beforeId, limit);
+        // A number's earlier owner (a recycled number) isn't its owner now: only guest tickets go by the number
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE (requester_id = ? OR (requester_id IS NULL "
+                + "AND requester_phone = ?))" + ONLY_THEIRS, TICKET, accountId, phone, assigneeId, assigneeId,
+                ts(before), ts(before), ts(before), beforeId, limit);
     }
 
     /** One of the person's own tickets with when support last wrote on it (null: never). */
@@ -485,6 +528,16 @@ public class TicketStore {
      */
     public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, Instant before,
                              UUID beforeId, int limit) {
+        return list(assigneeId, statuses, unassigned, null, null, before, beforeId, limit);
+    }
+
+    /**
+     * As above, only tickets that came in the range (the 15-day grievance promise: due soon and overdue).
+     * @param createdBefore only tickets created before this (null: any)
+     * @param createdAfter  only tickets created at or after this (null: any)
+     */
+    public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned,
+                             Instant createdBefore, Instant createdAfter, Instant before, UUID beforeId, int limit) {
         StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM tickets WHERE status IN (");
         List<Object> args = new ArrayList<>();
         String sep = "";
@@ -500,6 +553,14 @@ public class TicketStore {
         }
         if (unassigned) {
             sql.append(" AND assignee_id IS NULL");
+        }
+        if (createdBefore != null) {
+            sql.append(" AND created_at < ?");
+            args.add(ts(createdBefore));
+        }
+        if (createdAfter != null) {
+            sql.append(" AND created_at >= ?");
+            args.add(ts(createdAfter));
         }
         if (before != null && beforeId != null) {
             // The first condition bounds the index scan; the second picks up after the cursor among equal times
@@ -527,6 +588,18 @@ public class TicketStore {
     public long openOf(UUID assigneeId) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE assignee_id = ? AND status = 'OPEN'",
                 Long.class, assigneeId);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Not resolved tickets that came in the range (one person's, or everyone's when null): the grievance counts.
+     * @param createdAfter null: any time before {@code createdBefore}
+     */
+    public long unresolvedCreated(UUID assigneeId, Instant createdBefore, Instant createdAfter) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' AND created_at < ? "
+                + "AND (CAST(? AS timestamptz) IS NULL OR created_at >= ?) "
+                + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, ts(createdBefore), ts(createdAfter),
+                ts(createdAfter), assigneeId, assigneeId);
         return n == null ? 0 : n;
     }
 
@@ -677,6 +750,48 @@ public class TicketStore {
         jdbc.update("UPDATE ticket_emails SET status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' ELSE status END, "
                 + "to_address = '', body = '' WHERE ticket_id = ANY (CAST(? AS uuid[]))", in);
         return ids;
+    }
+
+    /**
+     * A WhatsApp number with no account asked to be forgotten: on every ticket that came from it with no account, the
+     * number, the WhatsApp name, the subject and every message's words go (support's too: they may repeat theirs);
+     * the ticket's number, dates, status and history stay. The WhatsApp messages to it lose number and text (waiting
+     * ones cancelled). {@code kept} is told what is wiped first, for the locked copy. Returns the tickets.
+     */
+    public List<UUID> forgetNumber(String phone, Instant now, Wiped kept) {
+        List<UUID> ids = jdbc.queryForList("SELECT id FROM tickets WHERE requester_id IS NULL AND requester_phone = ? "
+                + "ORDER BY id FOR UPDATE", UUID.class, phone);
+        if (ids.isEmpty()) {
+            return ids;
+        }
+        String in = "{" + String.join(",", ids.stream().map(UUID::toString).toList()) + "}";
+        kept.accept(jdbc.query("SELECT id, requester_name, requester_phone, subject FROM tickets WHERE id = ANY "
+                        + "(CAST(? AS uuid[])) ORDER BY id",
+                (rs, i) -> row("ticketId", rs.getString(1), "name", rs.getString(2), "whatsapp", rs.getString(3),
+                        "subject", rs.getString(4)), in),
+                jdbc.query("SELECT ticket_id, direction, body, created_at FROM ticket_messages WHERE ticket_id = ANY "
+                                + "(CAST(? AS uuid[])) ORDER BY ticket_id, seq",
+                        (rs, i) -> row("ticketId", rs.getString(1), "direction", rs.getString(2), "body",
+                                rs.getString(3), "at", rs.getString(4)), in));
+        jdbc.update("UPDATE tickets SET requester_phone = NULL, requester_name = NULL, subject = ?, updated_at = ?, "
+                + "version = version + 1 WHERE id = ANY (CAST(? AS uuid[]))", FORGOTTEN, ts(now), in);
+        jdbc.update("UPDATE ticket_messages SET body = ? WHERE ticket_id = ANY (CAST(? AS uuid[]))", FORGOTTEN, in);
+        jdbc.update("UPDATE ticket_whatsapp SET status = CASE WHEN status IN ('PENDING', 'HELD', 'FAILED') THEN "
+                + "'CANCELLED' ELSE status END, to_phone = '', body = '' WHERE ticket_id = ANY (CAST(? AS uuid[]))", in);
+        return ids;
+    }
+
+    /** What a forgotten guest's words and subject read as. */
+    public static final String FORGOTTEN = "(removed at their request)";
+
+    /** Files still kept on these tickets, every message's (a forgotten number's tickets). */
+    public List<UUID> keptFiles(List<UUID> ticketIds) {
+        if (ticketIds.isEmpty()) {
+            return List.of();
+        }
+        String in = "{" + String.join(",", ticketIds.stream().map(UUID::toString).toList()) + "}";
+        return jdbc.queryForList("SELECT file_id FROM ticket_message_files WHERE removed_at IS NULL "
+                + "AND ticket_id = ANY (CAST(? AS uuid[]))", UUID.class, in);
     }
 
     /**

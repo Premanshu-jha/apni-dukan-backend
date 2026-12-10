@@ -63,8 +63,9 @@ public class WhatsAppStore {
                         + "AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING' "
                         + "AND o.sender_key = i.sender_key AND o.claimed_until >= ?) "
                         + "AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING' "
-                        + "AND o.sender_key = i.sender_key AND o.next_try_at > ? AND o.sent_at < i.sent_at) "
-                        + "ORDER BY i.sender_key, i.sent_at, i.id LIMIT ?) "
+                        + "AND o.sender_key = i.sender_key AND o.next_try_at > ? "
+                        + "AND (o.sent_at, o.arrival) < (i.sent_at, i.arrival)) "
+                        + "ORDER BY i.sender_key, i.sent_at, i.arrival LIMIT ?) "
                         + "RETURNING id, kind, sender_key, sent_at, payload, attempts",
                 (rs, i) -> new Claimed(rs.getString("id"), rs.getString("kind"), rs.getString("sender_key"),
                         rs.getTimestamp("sent_at").toInstant(), rs.getString("payload"), rs.getInt("attempts")),
@@ -77,16 +78,43 @@ public class WhatsAppStore {
                 + "WHERE id = ?", ts(now), id);
     }
 
-    /** Given up (it kept failing): its payload is wiped too, the failure stays for the log's count. */
+    /**
+     * Given up (it kept failing): kept with its payload until the row goes (8 days), so a super admin can queue it
+     * again; the admin website shows how many there are.
+     */
     public void inboxFailed(String id, Instant now) {
-        jdbc.update("UPDATE whatsapp_inbox SET status = 'FAILED', payload = NULL, claimed_until = NULL, done_at = ? "
-                + "WHERE id = ?", ts(now), id);
+        jdbc.update("UPDATE whatsapp_inbox SET status = 'FAILED', claimed_until = NULL, done_at = ? WHERE id = ?",
+                ts(now), id);
     }
 
-    /** Tried again at {@code next} (a media download that failed, or too many at once). */
-    public void inboxRetryAt(String id, Instant next) {
-        jdbc.update("UPDATE whatsapp_inbox SET next_try_at = ?, claimed_until = NULL WHERE id = ? AND status = "
-                + "'PENDING'", ts(next), id);
+    /**
+     * Tried again at {@code next} (a media download that failed, or too many at once).
+     * @param counted false: the try doesn't count towards giving up (it waited for a free download slot)
+     */
+    public void inboxRetryAt(String id, Instant next, boolean counted) {
+        jdbc.update("UPDATE whatsapp_inbox SET next_try_at = ?, claimed_until = NULL, attempts = attempts - ? "
+                + "WHERE id = ? AND status = 'PENDING'", ts(next), counted ? 0 : 1, id);
+    }
+
+    /**
+     * The event's row, locked until the transaction ends, if it is still waiting to be handled: an account deleted
+     * meanwhile marked it done (its number's events are dropped), and then nothing is made of it.
+     */
+    public boolean lockPending(String id) {
+        return !jdbc.queryForList("SELECT id FROM whatsapp_inbox WHERE id = ? AND status = 'PENDING' FOR UPDATE",
+                String.class, id).isEmpty();
+    }
+
+    /** Events given up on (still kept), for the admin website. */
+    public long inboxFailedCount() {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_inbox WHERE status = 'FAILED'", Long.class);
+        return n == null ? 0 : n;
+    }
+
+    /** A super admin queues the events given up on again (after fixing what made them fail); returns how many. */
+    public int requeueFailed(Instant now) {
+        return jdbc.update("UPDATE whatsapp_inbox SET status = 'PENDING', attempts = 0, next_try_at = ?, done_at = NULL, "
+                + "claimed_until = NULL WHERE status = 'FAILED' AND payload IS NOT NULL", ts(now));
     }
 
     /** Rows handled before then go (no personal data is left in them; kept so a late retry is still recognised). */
@@ -101,10 +129,10 @@ public class WhatsAppStore {
         return n == null ? 0 : n;
     }
 
-    /** An account is deleted: what its number sent that isn't handled yet is dropped, words and all. */
+    /** An account is deleted (or a number forgotten): what its number sent and isn't handled is dropped. */
     public void dropPendingFrom(String senderKey, Instant now) {
         jdbc.update("UPDATE whatsapp_inbox SET status = 'DONE', payload = NULL, claimed_until = NULL, done_at = ? "
-                + "WHERE sender_key = ? AND status = 'PENDING'", ts(now), senderKey);
+                + "WHERE sender_key = ? AND status IN ('PENDING', 'FAILED')", ts(now), senderKey);
     }
 
     // ---------- messages to send ----------
@@ -172,9 +200,107 @@ public class WhatsAppStore {
      * Outside Meta's 24-hour window: this and everything after it for the number waits (HELD) until they write again.
      * Returns how many were held.
      */
-    public int holdFrom(String toPhone, long fromSeq) {
-        return jdbc.update("UPDATE ticket_whatsapp SET status = 'HELD', claimed_until = NULL WHERE to_phone = ? "
-                + "AND status = 'PENDING' AND seq >= ?", toPhone, fromSeq);
+    public int holdFrom(String toPhone, long fromSeq, Instant now) {
+        return jdbc.update("UPDATE ticket_whatsapp SET status = 'HELD', claimed_until = NULL, held_at = ? "
+                + "WHERE to_phone = ? AND status = 'PENDING' AND seq >= ?", ts(now), toPhone, fromSeq);
+    }
+
+    /**
+     * The hold and its release for one number go one at a time (an advisory lock for the transaction): a message
+     * arriving while the job is holding can't release before the hold is written and leave it held.
+     */
+    public void lockPhone(String toPhone) {
+        jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(hashtextextended(?, 7304))) l",
+                Long.class, "whatsapp-phone:" + toPhone);
+    }
+
+    /** What was HELD before then and never released: EXPIRED (they didn't write for days). Returns their tickets. */
+    public List<UUID> expireHeld(Instant before) {
+        return jdbc.queryForList("UPDATE ticket_whatsapp SET status = 'EXPIRED', error = 'HELD_TOO_LONG' "
+                + "WHERE status = 'HELD' AND held_at < ? RETURNING ticket_id", UUID.class, ts(before));
+    }
+
+    /** The template's own id, kept on the message it went for (its statuses are then known, not unknown ids). */
+    public void templateSent(UUID id, String providerMessageId) {
+        jdbc.update("UPDATE ticket_whatsapp SET provider_message_id = ? WHERE id = ?", providerMessageId, id);
+    }
+
+    /** Whether this provider id is one of ours (a status for it can be applied once it is recorded). */
+    public boolean knownProvider(String providerMessageId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM ticket_whatsapp WHERE "
+                + "provider_message_id = ?)", Boolean.class, providerMessageId));
+    }
+
+    /**
+     * The number is no longer where these messages may go (the account's phone changed, they opted out): what waits
+     * for it (queued, held, or failed and waiting for Try again) is CANCELLED. Returns how many.
+     */
+    public int cancelFor(String toPhone, String why) {
+        return jdbc.update("UPDATE ticket_whatsapp SET status = 'CANCELLED', claimed_until = NULL, error = ? "
+                + "WHERE to_phone = ? AND status IN ('PENDING', 'HELD', 'FAILED')", cut(why), toPhone);
+    }
+
+    /** As cancelFor, for one message (the job found its number no longer where replies go). */
+    public void cancel(UUID id, String why) {
+        jdbc.update("UPDATE ticket_whatsapp SET status = 'CANCELLED', claimed_until = NULL, error = ? WHERE id = ? "
+                + "AND status IN ('PENDING', 'HELD', 'FAILED')", cut(why), id);
+    }
+
+    /**
+     * Meta said the 24-hour window had closed (131047) for a message it took: sent again once, as the template (the
+     * job sees the window closed), its tries not reset. False when it was sent back once already.
+     */
+    public boolean requeueWindowClosed(UUID id, Instant now) {
+        return jdbc.update("UPDATE ticket_whatsapp SET status = 'PENDING', window_requeues = window_requeues + 1, "
+                + "next_try_at = ?, claimed_until = NULL, provider_message_id = NULL, error = 'META_131047' "
+                + "WHERE id = ? AND window_requeues = 0 AND status = 'FAILED'", ts(now), id) == 1;
+    }
+
+    /** A queued message's number, when it is this ticket's (Try again checks it is still where replies go). */
+    public Optional<String> phoneOf(UUID id, UUID ticketId) {
+        return jdbc.queryForList("SELECT to_phone FROM ticket_whatsapp WHERE id = ? AND ticket_id = ?", String.class,
+                id, ticketId).stream().findFirst();
+    }
+
+    // ---------- numbers that asked not to get WhatsApp messages ----------
+
+    public boolean optedOut(String phone) {
+        return phone != null && Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM whatsapp_opt_outs WHERE phone = ?)", Boolean.class, phone));
+    }
+
+    /** @param by the support person who set it; null: they wrote STOP */
+    public void optOut(String phone, UUID by, Instant now) {
+        jdbc.update("INSERT INTO whatsapp_opt_outs (phone, since, set_by) VALUES (?, ?, ?) ON CONFLICT (phone) "
+                + "DO NOTHING", phone, ts(now), by);
+    }
+
+    public void clearOptOut(String phone) {
+        jdbc.update("DELETE FROM whatsapp_opt_outs WHERE phone = ?", phone);
+    }
+
+    // ---------- the number's link to the API ----------
+
+    /** Meta reported the number disconnected (PARTNER_REMOVED, ACCOUNT_OFFBOARDED). */
+    public void disconnected(String event, Instant at) {
+        jdbc.update("UPDATE whatsapp_connection SET disconnected_at = ?, disconnect_event = ? WHERE id = 1", ts(at),
+                cut(event));
+    }
+
+    /** Connected again (a message arrived, or PARTNER_ADDED). */
+    public void connected() {
+        jdbc.update("UPDATE whatsapp_connection SET disconnected_at = NULL, disconnect_event = NULL WHERE id = 1 "
+                + "AND disconnected_at IS NOT NULL");
+    }
+
+    /** When Meta reported the number disconnected, and how; empty while connected. */
+    public Optional<Disconnected> disconnection() {
+        return jdbc.query("SELECT disconnected_at, disconnect_event FROM whatsapp_connection WHERE id = 1 "
+                + "AND disconnected_at IS NOT NULL", (rs, i) -> new Disconnected(
+                        rs.getTimestamp(1).toInstant(), rs.getString(2))).stream().findFirst();
+    }
+
+    public record Disconnected(Instant at, String event) {
     }
 
     /** The seq of a queued message. */
@@ -186,7 +312,7 @@ public class WhatsAppStore {
     /** They wrote again (the window is open): what was held for their number goes now, in order. */
     public int release(String toPhone, Instant now) {
         return jdbc.update("UPDATE ticket_whatsapp SET status = 'PENDING', next_try_at = ?, attempts = 0, "
-                + "error = NULL WHERE to_phone = ? AND status = 'HELD'", ts(now), toPhone);
+                + "held_at = NULL, error = NULL WHERE to_phone = ? AND status = 'HELD'", ts(now), toPhone);
     }
 
     /** Whether anything is held for this number (a template asking them to write was sent). */
@@ -232,11 +358,14 @@ public class WhatsAppStore {
                 + "provider_message_id = ?)", Boolean.class, providerMessageId));
     }
 
-    /** Support's "Try again" on a message not delivered: queued again now. False when it isn't this ticket's or failed. */
+    /**
+     * Support's "Try again" on a message not delivered (or expired): queued again now. False when it isn't this
+     * ticket's, or not failed or expired.
+     */
     public boolean retryFailed(UUID id, UUID ticketId, Instant now) {
         return jdbc.update("UPDATE ticket_whatsapp SET status = 'PENDING', attempts = 0, next_try_at = ?, error = NULL, "
-                + "claimed_until = NULL, provider_message_id = NULL WHERE id = ? AND ticket_id = ? AND status = 'FAILED' "
-                + "AND to_phone <> ''", ts(now), id, ticketId) == 1;
+                + "claimed_until = NULL, provider_message_id = NULL WHERE id = ? AND ticket_id = ? "
+                + "AND status IN ('FAILED', 'EXPIRED') AND to_phone <> ''", ts(now), id, ticketId) == 1;
     }
 
     /** One WhatsApp message of a ticket, as the admin website shows it. */
