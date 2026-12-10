@@ -2349,7 +2349,7 @@ owner's language, and the team's own words as an **optional note** (the old `rea
 - **Paying** (owner only, in the partner app): `POST /shops/me/subscription/checkout` creates a Razorpay subscription
   (plan `RAZORPAY_PLAN_ID`, 120 months, `start_at` = the trial's or paid month's end, or at once when it has ended,
   `notes.shop_id`) and returns what the app opens Razorpay's checkout with: Clozest's name, logo
-  (`app.subscriptions.logo-url`), navy `#0B0F26`, the owner's details. The key secret never leaves the backend; the
+  (`app.subscriptions.logo-url`), navy `#0A1F44` (the new brand navy, 10 Dec 2026), the owner's details. The key secret never leaves the backend; the
   app gets only the public key id. Razorpay is called **outside any transaction**: a first transaction locks the
   salon's row and marks "creating" (a second tap within 30 s gets 409 `PAYMENT_STARTING`); one made in the last hour
   and not approved is offered again. **A salon never has two live subscriptions**: any other one still able to

@@ -284,6 +284,7 @@ the app charges at once too. The website is unchanged: an owner can still set up
 | 9.26 | A PIN code's state | Telangana, Delhi, Maharashtra, Goa, Puducherry…; areas crossing a state line by the full PIN (Moradabad/Kashipur, Saharanpur/Roorkee, Pilibhit/Khatima, Chandigarh/Mohali/Manimajra, Valsad/Daman, Diu; Puducherry's Karaikal, Mahe and Yanam); an unused range: none (ERROR, reported by hand) | PS | OK-tested |
 | 9.27 | Many salons at once | Reports in batches of 50 per minute, claimed per row; Google asked outside transactions; one access token shared; each webhook finds the app's subscription by an index | PlayReports, GoogleServiceAccount (by reading); IA `twoServersRunningTheReports…` | OK-tested / OK-untested |
 | 9.28 | A Razorpay refund of an in-app payment | Not reported (no refunds by policy) | — | N/A-v1 |
+| 9.29 | The Razorpay checkout opens (app or website) | Its colour is the brand navy `#0A1F44` (new brand, 10 Dec 2026), with the name "Clozest" | IA `checkoutMakesOneSubscriptionChargedFromTheTrialsEndAndATapAgainGetsTheSameOne` | OK-tested |
 
 ## 10. App updates: screen releases and the update rules (V92)
 
