@@ -650,7 +650,7 @@ public class TicketService {
      * replies go (their account's phone changed, they opted out, WhatsApp is off; the message is cancelled); 409
      * NOT_FAILED when it isn't a failed one (sent meanwhile, or the number is gone); NOT_YOURS as for a reply.
      */
-    @Transactional
+    @Transactional(noRollbackFor = ApiException.class)   // the cancel of a changed number's message is kept
     public Detail retryWhatsApp(UUID adminId, UUID ticketId, UUID deliveryId) {
         TeamRole role = requireHandles(adminId);
         Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));

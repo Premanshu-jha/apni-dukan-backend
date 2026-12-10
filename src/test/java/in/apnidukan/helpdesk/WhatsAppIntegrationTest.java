@@ -37,6 +37,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -855,7 +856,8 @@ class WhatsAppIntegrationTest {
     @Test
     void eventsThatKeepFailingAreCountedForTheAdminsAndCanBeQueuedAgain() {
         jdbc.update("INSERT INTO whatsapp_inbox (id, kind, sender_key, sent_at, payload, status, next_try_at, "
-                + "received_at) VALUES ('wamid.bad', 'MESSAGE', 'k', now(), 'not json', 'PENDING', now(), now())");
+                + "received_at) VALUES ('wamid.bad', 'MESSAGE', 'k', ?, 'not json', 'PENDING', ?, ?)",
+                Timestamp.from(NOW), Timestamp.from(NOW), Timestamp.from(NOW));   // the test clock, not the database's
         inbox.drain();
         assertThat(jdbc.queryForObject("SELECT status FROM whatsapp_inbox WHERE id = 'wamid.bad'", String.class))
                 .isEqualTo("FAILED");
@@ -988,7 +990,7 @@ class WhatsAppIntegrationTest {
         signed(text("919000000003", "Asha", "wamid.in.1", "Old owner's question"));
         inbox.drain();
         // Asha moves to another number; someone else signs up with her old one
-        jdbc.update("UPDATE users SET phone = '9000000099' WHERE id = ?", customer);
+        jdbc.update("UPDATE users SET phone = '9000000099', email = '9000000099@test.in' WHERE id = ?", customer);
         person("9000000003");
         assertThat(((List<?>) get("/admin/tickets/search?q=9000000003", neha).body())).isEmpty();
         assertThat(((List<?>) get("/admin/tickets/search?q=9000000099", neha).body())).hasSize(1);
