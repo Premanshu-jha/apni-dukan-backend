@@ -4,6 +4,9 @@ import in.apnidukan.common.notify.Language;
 import in.apnidukan.common.notify.NoticeTexts;
 import in.apnidukan.helpdesk.domain.Ticket;
 
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Map;
 
@@ -21,9 +24,21 @@ final class TicketEmails {
     private static final String KEY = "email.ticket.";
     /** Every text an email may use: a language that lacks one of them gets the whole email in English. */
     private static final List<String> KEYS = List.of("ackSubject", "hi", "hiName", "ack", "yourMessage", "addMore",
-            "signature", "signedBy", "resolved", "replyMore", "youWrote", "yourRequest", "files.one", "files.other");
+            "signature", "signedBy", "resolved", "replyMore", "youWrote", "yourRequest", "files.one", "files.other",
+            "manualAck");
 
     private TicketEmails() {
+    }
+
+    /**
+     * The acknowledgement support sends by hand to someone no reply reaches from here (BY_HAND): the ticket number and
+     * the day it will be resolved by ({@code dueBy}, in India's time, with the language's month name).
+     */
+    static String manualAck(Ticket t, Instant dueBy, Language language) {
+        Language l = usable(language);
+        String due = DateTimeFormatter.ofPattern("d MMMM yyyy", l.locale()).withZone(ZoneId.of("Asia/Kolkata"))
+                .format(dueBy);
+        return text(l, "manualAck", Map.of("ticket", t.label(), "due", due));
     }
 
     static String ackSubject(Ticket t) {

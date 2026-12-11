@@ -40,10 +40,14 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Support tickets: made from "Need help" in the apps or from an email to the support address; answered on the admin
- * website by the support person who has it (or any super admin). Every new ticket and every reply sends an email
- * (queued in the same transaction, sent by TicketEmailJob), whose subject carries the ticket number, so the person's
- * reply comes back into the same ticket.
+ * Support tickets: made from "Need help" in the apps, from an email to the support address (the Email Worker posts it
+ * to /api/v1/helpdesk/inbound), from a WhatsApp message to the support number, or by support by hand ("New ticket by
+ * hand": a complaint by phone, letter, in person, or an email that didn't arrive as a ticket); answered on the admin
+ * website by the support person who has it (or any super admin). An app question's and an emailed ticket's
+ * acknowledgement and every reply to them are emailed (queued in the same transaction, sent by TicketEmailJob), with
+ * the ticket number in the subject, so the person's reply by email comes back into the same ticket; a WhatsApp
+ * ticket's go on WhatsApp; a ticket made by hand is answered on WhatsApp (a confirmed phone), in the app (an account),
+ * or by support by hand.
  *
  * <p>Who sees what: a support person only the tickets assigned to them (others answer 404); a super admin all of
  * them, Unassigned too, and the counts per person. Field agents and everyone else: 404, as for any page that isn't
@@ -124,7 +128,7 @@ public class TicketService {
      */
     @Transactional
     public Created ask(UUID userId, TicketSource source, String subject, String message, List<UUID> fileIds) {
-        if (source == TicketSource.EMAIL) {
+        if (source != TicketSource.CUSTOMER && source != TicketSource.PARTNER) {
             throw ApiException.badRequest("VALIDATION_FAILED", "app must be CUSTOMER or PARTNER");
         }
         List<UUID> sent = checkFiles(fileIds);
@@ -296,6 +300,7 @@ public class TicketService {
             case CUSTOMER -> "From the customer app";
             case PARTNER -> "From the partner app";
             case WHATSAPP -> "By WhatsApp";
+            case EMAIL_MANUAL -> "From an email";
         }, now);
         store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
                 to == null ? "Nobody is in support yet" : "Given to " + name(to), now);
@@ -346,6 +351,279 @@ public class TicketService {
             store.addEvent(t.id(), null, "REOPENED", "They wrote again", now);
         }
         store.update(t.id(), TicketStatus.OPEN, assignee, now, null, now);
+    }
+
+    // ---------- from an email, by hand ----------
+
+    /** The longest email text support can paste (the request stays under the 64 KB limit in any script). */
+    static final int EMAIL_TEXT_MAX = 10_000;
+    /** The longest email address (RFC 5321). */
+    static final int EMAIL_MAX = 254;
+    static final int NAME_MAX = 100;
+
+    /** How far back "Email arrived at" may be: an older email is answered from the inbox, not made a ticket late. */
+    static final Duration ARRIVED_WITHIN = Duration.ofDays(7);
+    /** How far ahead of the server's clock "Email arrived at" may be (a browser clock a little fast): read as now. */
+    static final Duration ARRIVED_SKEW = Duration.ofMinutes(5);
+    /** The same email added to a ticket again within this long (a double tap, a retry) is added once. */
+    static final Duration ADD_AGAIN_WITHIN = Duration.ofMinutes(10);
+
+    /**
+     * "New ticket from an email" on the admin website: support makes a numbered ticket (EMAIL_MANUAL) from an email
+     * that came to the support inbox. The sender's email, name, the email's text and when it arrived are required; a
+     * phone (an Indian mobile) is optional.
+     * <ul>
+     *   <li>A phone typed from an email may not be the writer's, so by default ({@code phoneConfirmed} false) the
+     *       ticket is never linked to an account by it (no requester, nothing in anyone's app) and nothing goes to it
+     *       on WhatsApp: the reply is BY_HAND, until that number writes in on WhatsApp itself (then it joins this
+     *       ticket, if the number has no account, and replies go there). With "I've confirmed this is the sender's own
+     *       number" ({@code phoneConfirmed} true) a live account's phone links the ticket to it (the ticket screen
+     *       says "matched by the phone number only") and the acknowledgement goes on WhatsApp.</li>
+     *   <li>The address is never used to find an account (anyone can type any From).</li>
+     *   <li>It is given to the support person who makes it; their own account's phone (confirmed): 400 OWN_TICKET.</li>
+     *   <li>{@code arrivedAt} (not in the future, at most {@link #ARRIVED_WITHIN} back) is the ticket's created_at and
+     *       its first message's time: the 24-hour acknowledgement and the 15-day "Due by" count from it.</li>
+     *   <li>The acknowledgement: on WhatsApp only to a confirmed phone that can get one (WhatsApp on, not opted out,
+     *       an account's still its phone), by the template first when the 24-hour window is closed, never quoting the
+     *       email; otherwise none is sent, the ticket shows "Not acknowledged" with a text to copy, until support says
+     *       they sent it ({@link #acknowledged}).</li>
+     *   <li>Files (uploaded by support with POST /files/ticket, at most {@value #MAX_FILES}) go with its message.</li>
+     *   <li>The same form sent twice ({@code requestId}, the same fields) is one ticket: the first one is returned
+     *       (created false). The same request id with edited fields: 409 REQUEST_REUSED.</li>
+     * </ul>
+     * 400 VALIDATION_FAILED naming the field (email, phone, name, subject, message, arrivedAt, fileIds); the files'
+     * refusals as for a reply (FILE_NOT_FOUND, FILE_ALREADY_SENT).
+     */
+    @Transactional
+    public FromEmail fromEmail(UUID adminId, UUID requestId, String email, String phone, boolean phoneConfirmed,
+                               String senderName, String subject, String message, Instant arrivedAt,
+                               List<UUID> fileIds) {
+        requireHandles(adminId);
+        if (requestId == null) {
+            throw invalid("requestId", "required");
+        }
+        List<UUID> sent = checkFiles(fileIds);
+        String address = emailAddress(email);
+        String mobile = mobile(phone);
+        String who = MessageText.line("name", senderName, 1, NAME_MAX);
+        String text = MessageText.clean("message", message, 2, EMAIL_TEXT_MAX);
+        String typed = subject == null ? "" : MessageText.line("subject", subject, 0, SUBJECT_MAX);
+        String title = typed.length() < 2 ? MessageText.subjectFrom(text, SUBJECT_MAX) : typed;
+        Instant now = clock.instant();
+        Instant arrived = arrivedAt(arrivedAt, now);
+        boolean confirmed = mobile != null && phoneConfirmed;
+        String hash = fingerprint(address, mobile, confirmed, who, typed, text, arrivedAt, sent);
+        assigner.lock();   // one at a time with every other new ticket (who gets it), and the same form sent twice
+        Optional<Ticket> made = store.findByRequest(requestId);
+        if (made.isPresent()) {
+            return new FromEmail(false, again(adminId, made.get(), hash));
+        }
+        UUID account = confirmed ? users.findByPhone(mobile).filter(users::isActive).orElse(null) : null;
+        if (adminId.equals(account)) {
+            // Their own question goes to someone else, who then holds it: a support person couldn't open it after
+            throw ApiException.badRequest("OWN_TICKET", "That phone number is your own account's: ask someone else in "
+                    + "support to make this ticket.");
+        }
+        UUID to = assigner.mayHold(adminId) ? adminId : assigner.next(account);
+        Optional<Ticket> inserted = store.insertFromEmail(title, account, address, who,
+                mobile == null ? null : "91" + mobile, confirmed, to, requestId, hash, arrived, now);
+        if (inserted.isEmpty()) {
+            // Made by the same form in another tab at this very moment
+            return new FromEmail(false, again(adminId, store.findByRequest(requestId).orElseThrow(), hash));
+        }
+        Ticket t = inserted.get();
+        // Written as the account's own only when the phone is confirmed theirs (then they see it in My requests)
+        store.addMessage(t.id(), "IN", account, text, 0, null, true, arrived);
+        attach(t, adminId, sent);
+        store.addEvent(t.id(), adminId, "CREATED", "From an email that arrived " + shownTime(arrived)
+                + ", entered by " + name(adminId) + (mobile == null ? "" : confirmed
+                ? " (phone confirmed as the sender's own)" : " (phone not confirmed: not linked, nothing sent to it)"),
+                now);
+        store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
+                to == null ? "Nobody is in support yet" : "Given to " + name(to), now);
+        String wa = confirmed ? whatsAppNumber(t) : null;
+        if (wa != null) {
+            Language language = whatsAppLanguage(account, text);
+            // Never their words nor anything of the email: only the number and how to add more
+            whatsapp.queue(t.id(), null, wa, "ACK", WhatsAppTexts.ack(t.label(), "", language), null,
+                    language.code(), t.label(), "PENDING", now);
+        } else {
+            store.notAcknowledged(t.id());
+            store.addEvent(t.id(), null, "ACK_BY_HAND", account != null
+                    ? "No WhatsApp to acknowledge it on: send them the acknowledgement within 24 hours of the email"
+                    : "Nothing is sent to them from here: send the acknowledgement by email or a call within 24 hours "
+                    + "of the email", now);
+        }
+        return new FromEmail(true, get(adminId, t.id()));
+    }
+
+    /** The ticket this form made already, as the ticket screen shows it; 409 REQUEST_REUSED when fields were edited. */
+    private Detail again(UUID adminId, Ticket t, String hash) {
+        String first = store.requestHash(t.id()).orElse(hash);
+        // (compared in constant time, as for any digest)
+        if (!java.security.MessageDigest.isEqual(first.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                hash.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+            throw new ApiException(HttpStatus.CONFLICT, "REQUEST_REUSED", "This form already made ticket "
+                    + t.label() + " with different details. Open " + t.label() + " to check it, or start a new form "
+                    + "for another email.");
+        }
+        return get(adminId, t.id());
+    }
+
+    /**
+     * "Email arrived at": required, not in the future (a few minutes ahead read as now: a browser clock a little
+     * fast), at most {@link #ARRIVED_WITHIN} back; 400 VALIDATION_FAILED (arrivedAt) otherwise.
+     */
+    static Instant arrivedAt(Instant typed, Instant now) {
+        if (typed == null) {
+            throw invalid("arrivedAt", "type when the email arrived (the date and time in the inbox)");
+        }
+        if (typed.isAfter(now.plus(ARRIVED_SKEW))) {
+            throw invalid("arrivedAt", "that's in the future: type when the email arrived");
+        }
+        if (typed.isBefore(now.minus(ARRIVED_WITHIN))) {
+            throw invalid("arrivedAt", "that's more than 7 days ago: answer it from the inbox instead");
+        }
+        return typed.isAfter(now) ? now : typed;
+    }
+
+    /** What one "Create ticket" sent, as SHA-256 hex (the same request id with edited fields is told apart by it). */
+    static String fingerprint(String address, String mobile, boolean confirmed, String name, String subject,
+                              String text, Instant arrivedAt, List<UUID> fileIds) {
+        StringBuilder b = new StringBuilder();
+        for (Object part : List.of(address, String.valueOf(mobile), confirmed, name, subject, text,
+                arrivedAt.getEpochSecond() / 60, fileIds.stream().map(UUID::toString).sorted().toList())) {
+            String v = String.valueOf(part);
+            b.append(v.length()).append(':').append(v).append('|');
+        }
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(b.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is always there", e);
+        }
+    }
+
+    /** A time as the ticket history shows it, in India's time ("11 Dec 2026, 10:42"). */
+    private static String shownTime(Instant at) {
+        return java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ENGLISH)
+                .withZone(INDIA).format(at);
+    }
+
+    /** India's time zone: dates support and the person read. */
+    static final java.time.ZoneId INDIA = java.time.ZoneId.of("Asia/Kolkata");
+
+    /**
+     * @param created false when this form (its requestId) had made the ticket already
+     * @param ticket  the ticket, as the ticket screen shows it
+     */
+    public record FromEmail(boolean created, Detail ticket) {
+    }
+
+    /**
+     * "Add to CLZ-1042 as their message": an email about an existing ticket (it names the ticket's number) is added to
+     * it instead of making a new ticket. Written as the person's own message (the ticket waits on us again, opened
+     * again if resolved) only when {@code email} is the address on the ticket (any case); otherwise it is kept as
+     * support's internal note (NOTE: never shown in their app nor sent anywhere), saying which address it came from.
+     * The same email added again within {@link #ADD_AGAIN_WITHIN} (a double tap, a retry) is added once. 404 when it
+     * isn't theirs to see; 409 NOT_YOURS as for a reply; 400 VALIDATION_FAILED (email, message, arrivedAt); the files'
+     * refusals as for a reply.
+     */
+    @Transactional
+    public Detail addEmail(UUID adminId, UUID ticketId, String email, String message, Instant arrivedAt,
+                           List<UUID> fileIds) {
+        TeamRole role = requireHandles(adminId);
+        List<UUID> sent = checkFiles(fileIds);
+        String address = emailAddress(email);
+        String text = MessageText.clean("message", message, 2, EMAIL_TEXT_MAX);
+        Instant now = clock.instant();
+        Instant arrived = arrivedAt(arrivedAt, now);
+        Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
+        if (role == TeamRole.SUPPORT && !adminId.equals(t.assigneeId())) {
+            throw ApiException.notFound("Ticket");
+        }
+        boolean theirs = t.requesterEmail() != null && t.requesterEmail().equalsIgnoreCase(address);
+        String body = theirs ? text : "Email from " + address + " (not the address on this ticket), arrived "
+                + shownTime(arrived) + ":\n\n" + text;
+        if (body.length() > NOTE_MAX) {
+            body = body.substring(0, NOTE_MAX - 1) + "…";
+        }
+        String kept = body;
+        boolean already = store.messages(t.id()).stream().anyMatch(m -> m.body().equals(kept)
+                && (m.direction().equals("IN") || m.direction().equals("NOTE"))
+                && m.createdAt().isAfter(now.minus(ADD_AGAIN_WITHIN)));
+        if (already) {
+            return get(adminId, ticketId);
+        }
+        if (theirs) {
+            store.addMessage(t.id(), "IN", t.requesterId(), body, 0, null, true, now);
+            attach(t, adminId, sent);
+            store.addEvent(t.id(), adminId, "EMAIL_ADDED", "Their email (arrived " + shownTime(arrived)
+                    + ") added by " + name(adminId), now);
+            cameBack(t, now);
+        } else {
+            store.addMessage(t.id(), "NOTE", adminId, body, 0, null, true, now);
+            attach(t, adminId, sent);
+            store.addEvent(t.id(), adminId, "NOTE_ADDED", "An email from another address kept as a note by "
+                    + name(adminId), now);
+            store.update(t.id(), t.status(), t.assigneeId(), t.lastMessageAt(), t.resolvedAt(), now);
+        }
+        return get(adminId, ticketId);
+    }
+
+    /** The longest internal note (the email's text and the line saying where it came from). */
+    static final int NOTE_MAX = EMAIL_TEXT_MAX + 400;
+
+    /**
+     * "I've sent the acknowledgement": support sent the 24-hour acknowledgement themselves (by email or a call: the
+     * ticket screen gives the text to copy), so the ticket is no longer "Not acknowledged". A reply kept on the
+     * ticket (BY_HAND) never clears it by itself. Nothing to do when it is acknowledged already. 404 / 409 NOT_YOURS
+     * as for a reply.
+     */
+    @Transactional
+    public Detail acknowledged(UUID adminId, UUID ticketId) {
+        TeamRole role = requireHandles(adminId);
+        Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
+        if (role == TeamRole.SUPPORT && !adminId.equals(t.assigneeId())) {
+            throw ApiException.notFound("Ticket");
+        }
+        if (t.notAcknowledged()) {
+            Instant now = clock.instant();
+            store.acknowledged(t.id());
+            store.addEvent(t.id(), adminId, "ACK_SENT_BY_HAND", "Acknowledgement sent by " + name(adminId), now);
+            store.update(t.id(), t.status(), t.assigneeId(), t.lastMessageAt(), t.resolvedAt(), now);
+        }
+        return get(adminId, ticketId);
+    }
+
+    /** An email address as typed (trimmed, lower case); 400 VALIDATION_FAILED (email) unless it looks like one. */
+    static String emailAddress(String typed) {
+        String e = typed == null ? "" : typed.strip().toLowerCase(Locale.ROOT);
+        int at = e.indexOf('@');
+        boolean ok = !e.isEmpty() && e.length() <= EMAIL_MAX && at > 0 && at == e.lastIndexOf('@')
+                && e.indexOf('.', at + 2) > 0 && !e.endsWith(".") && e.chars().allMatch(c -> c > ' ' && c < 127
+                && c != '<' && c != '>' && c != ',' && c != ';' && c != '"' && c != '(' && c != ')');
+        if (!ok) {
+            throw invalid("email", "type the address the email came from, like name@gmail.com");
+        }
+        return e;
+    }
+
+    /** An Indian mobile as accounts keep it (10 digits), or null when none was typed; 400 VALIDATION_FAILED (phone). */
+    private String mobile(String typed) {
+        if (typed == null || typed.isBlank()) {
+            return null;
+        }
+        try {
+            return users.normalizePhone(typed);
+        } catch (ApiException e) {
+            throw invalid("phone", "type an Indian mobile number (10 digits), or leave it empty");
+        }
+    }
+
+    private static ApiException invalid(String field, String problem) {
+        return new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                Map.of(field, problem));
     }
 
     // ---------- from WhatsApp ----------
@@ -559,7 +837,10 @@ public class TicketService {
         }
         Instant now = clock.instant();
         WhatsAppStore.StatusChange c = changed.get();
-        if ("131047".equals(code) && !"ACK".equals(c.kind()) && whatsapp.requeueWindowClosed(c.id(), now)) {
+        // A "Got it" goes free-form inside the window only; one on a ticket made from an email follows a reply's rules
+        boolean asReply = !"ACK".equals(c.kind()) || store.find(c.ticketId())
+                .map(t -> t.source() == TicketSource.EMAIL_MANUAL).orElse(false);
+        if ("131047".equals(code) && asReply && whatsapp.requeueWindowClosed(c.id(), now)) {
             return true;   // the job sends the template, then this once they answer
         }
         if ("ACK".equals(c.kind())) {
@@ -599,10 +880,13 @@ public class TicketService {
         }
     }
 
-    /** Whether a ticket is this sender's WhatsApp ticket: it came by WhatsApp from this number, for this account. */
+    /**
+     * Whether a ticket is this sender's WhatsApp ticket: it came by WhatsApp from this number (or was made from an
+     * email that gave it, whose replies go to it), for this account.
+     */
     private static boolean theirs(Ticket t, UUID account, String phone) {
-        return t.source() == TicketSource.WHATSAPP && phone.equals(t.requesterPhone())
-                && Objects.equals(account, t.requesterId());
+        return (t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
+                && phone.equals(t.requesterPhone()) && Objects.equals(account, t.requesterId());
     }
 
     /** A new WhatsApp ticket with its first message, given to someone, its "Got it" queued. Holds the assigner's locks. */
@@ -960,9 +1244,11 @@ public class TicketService {
         if (t.requesterId() == null) {
             return;   // an email from someone without an account: the email is all
         }
-        // A WhatsApp ticket: the partner app for someone in a salon's team, else the customer app
+        // A WhatsApp ticket or one made from an email: the partner app for someone in a salon's team, else the customer
+        // app
         boolean partner = t.source() == TicketSource.PARTNER
-                || (t.source() == TicketSource.WHATSAPP && memberships.find(t.requesterId()).isPresent());
+                || ((t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
+                && memberships.find(t.requesterId()).isPresent());
         String type = partner ? PARTNER_REPLIED : CUSTOMER_REPLIED;
         notifications.cancelPending(t.id(), type);
         notifications.queue(new Notifications.Notice(t.requesterId(), type, t.id(), now,
@@ -1062,7 +1348,8 @@ public class TicketService {
         Instant lastReplyAt = messages.stream().filter(m -> m.direction().equals("OUT"))
                 .map(TicketMessage::createdAt).max(Instant::compareTo).orElse(null);
         return new MyDetail(MyTicket.of(t, lastReplyAt), messages.stream()
-                .filter(m -> m.direction().equals("OUT") || userId.equals(m.authorId()))
+                .filter(m -> m.direction().equals("OUT")
+                        || (m.direction().equals("IN") && userId.equals(m.authorId())))
                 .map(m -> new MyMessage(m.seq(), m.direction().equals("OUT"),
                         m.direction().equals("OUT") ? firstName(names.get(m.authorId())) : null, m.body(),
                         m.attachments(), m.createdAt(), files(attached.get(m.id()), links))).toList());
@@ -1288,10 +1575,12 @@ public class TicketService {
         Map<UUID, List<Delivery>> byMessage = new HashMap<>();
         deliveries.stream().filter(d -> d.messageId() != null).forEach(d -> byMessage
                 .computeIfAbsent(d.messageId(), k -> new ArrayList<>()).add(Delivery.of(d)));
+        String via = replyVia(t);
         return new Detail(summary(t, names), t.requesterId(), t.requesterEmail(),
                 messages.stream().map(m -> new Message(m.seq(), m.direction(), m.direction().equals("OUT")
                         ? (m.authorId() == null && m.whatsapp() ? OWNER_ON_PHONE
                         : names.getOrDefault(m.authorId(), "Support"))
+                        : m.direction().equals("NOTE") ? names.getOrDefault(m.authorId(), DELETED)
                         : notThem(t, m) && m.senderVerified() ? SOMEONE_ELSE : displayName(t, names),
                         m.body(), m.attachments(), m.senderVerified() && !notThem(t, m), m.createdAt(),
                         files(attached.get(m.id()), links), m.whatsapp(),
@@ -1300,17 +1589,46 @@ public class TicketService {
                         : names.getOrDefault(e.actorId(), DELETED), e.detail(), e.at())).toList(),
                 profile, earlier, emails.getOrDefault("PENDING", 0L), emails.getOrDefault("FAILED", 0L),
                 store.lastIncomingSeq(t.id()), t.version(), t.senderVerified(), users.language(t.requesterId()),
-                replyVia(t), whatsAppView(t, deliveries),
-                t.source() == TicketSource.WHATSAPP && t.requesterId() != null);
+                via, whatsAppView(t, deliveries),
+                (t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
+                        && t.requesterId() != null,
+                t.source() == TicketSource.EMAIL_MANUAL && t.requesterPhone() != null ? t.phoneConfirmed() : null,
+                "BY_HAND".equals(via) ? manualAck(t, messages) : null);
+    }
+
+    /**
+     * The acknowledgement support copies and sends themselves (BY_HAND): in English, and in their language too when it
+     * is known (their account's, or the Indian script their first message is written in).
+     */
+    private List<AckText> manualAck(Ticket t, List<TicketMessage> messages) {
+        Instant dueBy = t.createdAt().plus(Duration.ofDays(DUE_DAYS));
+        Language theirs = t.requesterId() != null ? Language.orEnglish(users.language(t.requesterId()))
+                : WhatsAppTexts.fromScript(messages.stream().filter(m -> m.direction().equals("IN"))
+                .map(TicketMessage::body).findFirst().orElse(""));
+        List<AckText> texts = new ArrayList<>();
+        texts.add(new AckText(Language.EN.code(), TicketEmails.manualAck(t, dueBy, Language.EN)));
+        Language usable = TicketEmails.usable(theirs);
+        if (usable != Language.EN) {
+            texts.add(new AckText(usable.code(), TicketEmails.manualAck(t, dueBy, usable)));
+        }
+        return texts;
+    }
+
+    /**
+     * The acknowledgement to send by hand, in one language.
+     * @param language "en", "hi", ...
+     */
+    public record AckText(String language, String text) {
     }
 
     /** Who a message typed in the WhatsApp Business app (an echo) shows as. */
     static final String OWNER_ON_PHONE = "Owner, from the WhatsApp Business app";
 
     /**
-     * Where a reply would go now, as reply() decides: WHATSAPP, EMAIL, APP (an account with no email and not on
-     * WhatsApp: only My requests and a push), or null (nowhere: their account is deleted, or WhatsApp is off for a
-     * number with no account).
+     * Where a reply would go now, as reply() decides: WHATSAPP, EMAIL, APP (an account with no email copy and not on
+     * WhatsApp: only My requests and a push), BY_HAND (a ticket made by hand for someone with no account who can't be
+     * reached on WhatsApp: the reply is only kept on the ticket, and support emails or calls them), or null (nowhere:
+     * their account is deleted, or WhatsApp is off for a number that wrote on WhatsApp with no account).
      */
     private String replyVia(Ticket t) {
         if (whatsAppReplyTo(t) != null) {
@@ -1319,19 +1637,34 @@ public class TicketService {
         if (emailTo(t) != null) {
             return "EMAIL";
         }
-        return t.requesterId() != null && users.isActive(t.requesterId()) ? "APP" : null;
+        if (t.requesterId() != null && users.isActive(t.requesterId())) {
+            return "APP";
+        }
+        return byHand(t) ? "BY_HAND" : null;
     }
 
     /**
      * The address an emailed reply goes to: an account's current verified email (they may have changed it since
-     * asking; a WhatsApp ticket of theirs has none of its own), else the address the ticket came from; null when
-     * there is none (an account deleted: both are gone).
+     * asking; a WhatsApp ticket of theirs has none of its own), else the address the ticket came from; null for a
+     * ticket made by hand (EMAIL_MANUAL: answered on WhatsApp, in the app or by hand, never to an address typed in
+     * that nobody proved), and when there is none (an account deleted: both are gone).
      */
     private String emailTo(Ticket t) {
+        if (t.source() == TicketSource.EMAIL_MANUAL) {
+            return null;
+        }
         if (t.requesterId() != null) {
             return users.verifiedEmail(t.requesterId()).orElse(t.requesterEmail());
         }
         return t.requesterEmail();
+    }
+
+    /**
+     * Whether support answers this one by hand: a ticket made by hand (EMAIL_MANUAL) for someone with no account,
+     * whose address is still on the ticket. Asked only when no WhatsApp reply can go to them.
+     */
+    private static boolean byHand(Ticket t) {
+        return t.source() == TicketSource.EMAIL_MANUAL && t.requesterId() == null && t.requesterEmail() != null;
     }
 
     /** What the ticket screen shows about WhatsApp; null for a ticket nobody wrote on from WhatsApp. */
@@ -1365,13 +1698,15 @@ public class TicketService {
     /**
      * Answers the person (and keeps the answer on the ticket): the ticket then waits on them, or is resolved. It goes
      * on WhatsApp when their newest message came by WhatsApp (to that number; an account's only while it is still the
-     * account's phone), with its files as WhatsApp photos, videos and documents; otherwise by email as before. An
-     * account also sees it in the app (My requests, and a push). 409 NEW_MESSAGE when they wrote again after
-     * {@code seenSeq} (read it first); 409 NOT_YOURS when it was given to someone else meanwhile; 409 REQUESTER_GONE
-     * when they deleted their account (nowhere to send to); 409 WHATSAPP_OFF for a WhatsApp number with no account
-     * while WhatsApp is switched off; 409 WHATSAPP_OPTED_OUT for one that asked not to get WhatsApp messages; 400
-     * FILES_NEED_APP for files to an email address with no account; 400
-     * VALIDATION_FAILED (1 to 5,000 characters).
+     * account's phone), or for a ticket made by hand, when they gave a phone WhatsApp can reach; files go as WhatsApp
+     * photos, videos and documents. Otherwise by email as before (an account's verified email, else the address an
+     * emailed ticket came from; never for a ticket made by hand), and an account also sees it in the app (My requests,
+     * and a push). A ticket made by hand for someone with no account who can't be reached on WhatsApp (BY_HAND): the
+     * reply is only kept on the ticket, and support sends it by email or a call themselves. 409 NEW_MESSAGE when they wrote again after {@code seenSeq} (read it first); 409 NOT_YOURS
+     * when it was given to someone else meanwhile; 409 REQUESTER_GONE when they deleted their account (nowhere to send
+     * to); 409 WHATSAPP_OFF for a WhatsApp number with no account while WhatsApp is switched off; 409
+     * WHATSAPP_OPTED_OUT for one that asked not to get WhatsApp messages; 400 FILES_NEED_APP for files to someone with
+     * no account who isn't answered on WhatsApp (an email address, or a ticket made by hand); 400 VALIDATION_FAILED (1 to 5,000 characters).
      */
     @Transactional
     public Detail reply(UUID adminId, UUID ticketId, long seenSeq, String body, boolean resolve, List<UUID> fileIds) {
@@ -1382,22 +1717,25 @@ public class TicketService {
         requireMayAnswer(role, adminId, t);
         String wa = whatsAppReplyTo(t);
         String to = wa != null ? null : emailTo(t);
-        if (wa == null && to == null && t.requesterId() == null && t.requesterPhone() != null
+        boolean byHand = wa == null && to == null && byHand(t);
+        if (!byHand && wa == null && to == null && t.requesterId() == null && t.requesterPhone() != null
                 && whatsapp.optedOut(t.requesterPhone())) {
             throw new ApiException(HttpStatus.CONFLICT, "WHATSAPP_OPTED_OUT",
                     "They asked not to get WhatsApp messages from us and have no Clozest app, so call them instead.");
         }
-        if (wa == null && to == null && t.requesterId() == null && t.requesterPhone() != null) {
+        if (!byHand && wa == null && to == null && t.requesterId() == null && t.requesterPhone() != null) {
             throw new ApiException(HttpStatus.CONFLICT, "WHATSAPP_OFF",
                     "They wrote on WhatsApp, which is switched off on the server, so this reply can't reach them.");
         }
-        if (wa == null && to == null && (t.requesterId() == null || !users.isActive(t.requesterId()))) {
+        if (!byHand && wa == null && to == null && (t.requesterId() == null || !users.isActive(t.requesterId()))) {
             throw new ApiException(HttpStatus.CONFLICT, "REQUESTER_GONE",
                     "They deleted their account, so there is no address to send a reply to. Close the ticket instead.");
         }
         if (!sent.isEmpty() && t.requesterId() == null && wa == null) {
-            throw ApiException.badRequest("FILES_NEED_APP",
-                    "They wrote by email and have no Clozest account, so files can't reach them. Describe it in words.");
+            throw ApiException.badRequest("FILES_NEED_APP", t.source() == TicketSource.EMAIL_MANUAL
+                    ? "They have no Clozest app and this reply doesn't go on WhatsApp, so files can't reach them from "
+                    + "here. Attach them to your own email to them."
+                    : "They wrote by email and have no Clozest account, so files can't reach them. Describe it in words.");
         }
         if (store.lastIncomingSeq(t.id()) > seenSeq) {
             throw new ApiException(HttpStatus.CONFLICT, "NEW_MESSAGE",
@@ -1414,7 +1752,13 @@ public class TicketService {
         if (!Objects.equals(assignee, t.assigneeId())) {
             store.addEvent(t.id(), adminId, "ASSIGNED", "Taken by " + name(adminId), now);
         }
-        store.addEvent(t.id(), adminId, resolve ? "RESOLVED" : "REPLIED", resolve ? "With a reply" : null, now);
+        String detail = resolve ? "With a reply" : null;
+        if (byHand) {
+            detail = resolve ? "With a reply kept here, to send by hand (email or call)"
+                    : "Kept here, to send by hand (email or call)";
+        }
+        store.addEvent(t.id(), adminId, resolve ? "RESOLVED" : "REPLIED", detail, now);
+        // A reply never clears "Not acknowledged" by itself: support says so with "I've sent the acknowledgement"
         UserDirectory.Person me = users.find(List.of(adminId)).get(adminId);
         // Signed with the support person's name only (never their phone)
         // The files themselves stay in the app (an email link would expire): the email says where they are
@@ -1439,18 +1783,23 @@ public class TicketService {
      * the old number now).
      */
     private String whatsAppReplyTo(Ticket t) {
-        if (!store.lastIncomingByWhatsApp(t.id())) {
+        // A ticket made from an email with a phone confirmed as the sender's own: always there (the phone is the only
+        // way back from here). One not confirmed: only once that number wrote in on WhatsApp itself
+        boolean confirmed = t.source() == TicketSource.EMAIL_MANUAL && t.phoneConfirmed();
+        if (!confirmed && !store.lastIncomingByWhatsApp(t.id())) {
             return null;
         }
         return whatsAppNumber(t);
     }
 
     /**
-     * The WhatsApp number messages on this ticket may go to now, or null: WhatsApp is on, the ticket came by WhatsApp,
-     * the number didn't ask us to stop, and for an account it is still the account's phone.
+     * The WhatsApp number messages on this ticket may go to now, or null: WhatsApp is on, the ticket came by WhatsApp
+     * (or was made from an email that gave this phone), the number didn't ask us to stop, and for an account it is
+     * still the account's phone.
      */
     private String whatsAppNumber(Ticket t) {
-        if (!whatsappSettings.enabled() || t.requesterPhone() == null || t.source() != TicketSource.WHATSAPP
+        if (!whatsappSettings.enabled() || t.requesterPhone() == null
+                || (t.source() != TicketSource.WHATSAPP && t.source() != TicketSource.EMAIL_MANUAL)
                 || whatsapp.optedOut(t.requesterPhone())) {
             return null;
         }
@@ -1737,19 +2086,27 @@ public class TicketService {
      * @param senderVerified false when the first email's From couldn't be proven: confirm who it is before acting
      * @param requesterLanguage the language their account reads ("hi", "te", ...: users.language); null when they
      *                       chose none (English) or have no account
-     * @param replyVia       where a reply goes now: WHATSAPP (their newest message came by WhatsApp), EMAIL, APP
-     *                       (only in their app), or null (nowhere: close it instead)
+     * @param replyVia       where a reply goes now: WHATSAPP (their newest message came by WhatsApp, or a ticket made
+     *                       from an email gave a phone WhatsApp can reach), EMAIL, APP (only in their app), BY_HAND
+     *                       (kept on the ticket only: support emails or calls them), or null (nowhere: close it)
      * @param whatsapp       the WhatsApp side (the number, the 24-hour window, what wasn't delivered); null when
      *                       nobody wrote on it from WhatsApp
-     * @param matchedByWhatsApp the profile shown is the account with this WhatsApp number: matched by the number
-     *                       alone (the person never signed in to ask)
+     * @param matchedByWhatsApp the profile shown is the account with this phone number: matched by the number alone
+     *                       (the person never signed in to ask): the WhatsApp number they wrote from, or the phone
+     *                       given in an email support made into a ticket
+     * @param phoneConfirmed for a ticket made from an email with a phone: whether support confirmed it is the sender's
+     *                       own (false: not linked to any account, nothing sent to it until it writes in); null
+     *                       otherwise
+     * @param manualAck      for BY_HAND: the acknowledgement to copy and send (English first, then their language
+     *                       when known); null otherwise
      */
     public record Detail(Summary ticket, UUID requesterId, String requesterEmail, List<Message> messages,
                          List<Event> events, List<ProfileFacts.Section> profile, long earlierTickets,
                          long emailsWaiting, long emailsFailed, long lastIncomingSeq, long version,
                          boolean senderVerified, String requesterLanguage, String replyVia, WhatsApp whatsapp,
-                         boolean matchedByWhatsApp) {
+                         boolean matchedByWhatsApp, Boolean phoneConfirmed, List<AckText> manualAck) {
         public Detail {
+            manualAck = manualAck == null ? null : List.copyOf(manualAck);
             messages = List.copyOf(messages);
             events = List.copyOf(events);
             profile = List.copyOf(profile);
@@ -1757,7 +2114,8 @@ public class TicketService {
     }
 
     /**
-     * @param direction IN (from the person) or OUT (our reply)
+     * @param direction IN (from the person), OUT (our reply) or NOTE (support's internal note: an email from another
+     *                  address about this ticket; never shown to them nor sent)
      * @param senderVerified false for an email whose From couldn't be proven (it may not be from them)
      */
     public record Message(long seq, String direction, String author, String body, int attachments,
