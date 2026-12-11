@@ -45,6 +45,7 @@ class FromEmailRulesTest {
                 TicketService.fingerprint("w@gmail.com", "9876543210", false, "Vikram", "Refund", "Text", NOW,
                         List.of(a, b)),
                 TicketService.fingerprint("v@gmail.com", null, false, "Vikram", "Refund", "Text", NOW, List.of(a, b)),
+                TicketService.fingerprint(null, "9876543210", false, "Vikram", "Refund", "Text", NOW, List.of(a, b)),
                 TicketService.fingerprint("v@gmail.com", "9876543210", true, "Vikram", "Refund", "Text", NOW,
                         List.of(a, b)),
                 TicketService.fingerprint("v@gmail.com", "9876543210", false, "Vikram S", "Refund", "Text", NOW,

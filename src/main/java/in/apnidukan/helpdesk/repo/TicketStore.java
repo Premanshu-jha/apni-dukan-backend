@@ -91,7 +91,7 @@ public class TicketStore {
     }
 
     /**
-     * Saves a ticket support made from an email ("New ticket from an email": EMAIL_MANUAL) under the admin website's
+     * Saves a ticket support made by hand ("New ticket by hand": EMAIL_MANUAL) under the admin website's
      * request id; empty when a ticket with that request id is saved already (the same form sent twice).
      * @param requesterPhone the phone number they gave, as a wa_id (91 and the 10 digits), or null
      * @param phoneConfirmed support confirmed that phone is the sender's own
@@ -117,7 +117,7 @@ public class TicketStore {
                 .stream().filter(java.util.Objects::nonNull).findFirst();
     }
 
-    /** The ticket made by this "New ticket from an email" form (its request id), if any. */
+    /** The ticket made by this "New ticket by hand" form (its request id), if any. */
     public Optional<Ticket> findByRequest(UUID requestId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE request_id = ?", TICKET, requestId).stream()
                 .findFirst();
@@ -205,12 +205,14 @@ public class TicketStore {
      * The sender's WhatsApp ticket to add to, its row locked: one that came by WhatsApp from this number (an account's
      * matched by this number, or the number's guest ticket), still open or waiting, or resolved after
      * {@code resolvedAfter} (they write again soon after: it opens again); open ones first, newest activity first.
-     * Also a ticket support made from an email that gave this number (EMAIL_MANUAL: its replies go to this number on
-     * WhatsApp, so the person's answer belongs on it). Never an app ticket or one that came by the old email intake: a
-     * number only proves it is this phone, so it never takes over those.
+     * Also a ticket support made by hand with this number confirmed as the person's own (EMAIL_MANUAL with
+     * phone_confirmed: its replies go to this number on WhatsApp, so the person's answer belongs on it). Never an app
+     * or emailed ticket, nor one made by hand with a number nobody confirmed (that one is joined only by its CLZ number
+     * in the message): a number only proves it is this phone, so it never takes over those.
      */
     public Optional<Ticket> lockActiveOf(UUID requesterId, String phone, Instant resolvedAfter) {
-        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source IN ('WHATSAPP', 'EMAIL_MANUAL') AND requester_phone = ? "
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source IN ('WHATSAPP', 'EMAIL_MANUAL') "
+                + "AND (source = 'WHATSAPP' OR phone_confirmed) AND requester_phone = ? "
                 + "AND requester_id IS NOT DISTINCT FROM ? AND (status <> 'RESOLVED' OR resolved_at > ?) "
                 + "ORDER BY (status = 'RESOLVED'), last_message_at DESC, id LIMIT 1 FOR UPDATE", TICKET, phone,
                 requesterId, ts(resolvedAfter)).stream().findFirst();
@@ -218,18 +220,20 @@ public class TicketStore {
 
     /** As {@link #lockActiveOf}, resolved ones at any time too (the newest activity first, open ones first). */
     public Optional<Ticket> lockLatestOfPhone(UUID requesterId, String phone) {
-        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source IN ('WHATSAPP', 'EMAIL_MANUAL') AND requester_phone = ? "
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source IN ('WHATSAPP', 'EMAIL_MANUAL') "
+                + "AND (source = 'WHATSAPP' OR phone_confirmed) AND requester_phone = ? "
                 + "AND requester_id IS NOT DISTINCT FROM ? ORDER BY (status = 'RESOLVED'), last_message_at DESC, id "
                 + "LIMIT 1 FOR UPDATE", TICKET, phone, requesterId).stream().findFirst();
     }
 
     /**
      * Where a message the owner typed in the WhatsApp Business app belongs, its row locked: a ticket that came by
-     * WhatsApp from this number (or was made from an email that gave it), still open or waiting, or resolved after
+     * WhatsApp from this number (or was made by hand with it confirmed as theirs), still open or waiting, or resolved after
      * {@code resolvedAfter}; open ones first.
      */
     public Optional<Ticket> lockEchoTarget(String phone, Instant resolvedAfter) {
-        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source IN ('WHATSAPP', 'EMAIL_MANUAL') AND requester_phone = ? "
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source IN ('WHATSAPP', 'EMAIL_MANUAL') "
+                + "AND (source = 'WHATSAPP' OR phone_confirmed) AND requester_phone = ? "
                 + "AND (status <> 'RESOLVED' OR resolved_at > ?) ORDER BY (status = 'RESOLVED'), last_message_at "
                 + "DESC, id LIMIT 1 FOR UPDATE", TICKET, phone, ts(resolvedAfter)).stream().findFirst();
     }
@@ -239,14 +243,14 @@ public class TicketStore {
         jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = ? AND NOT not_acknowledged", ticketId);
     }
 
-    /** Support answered them (a ticket made from an email, which got no automatic "we've got it"): no longer shown. */
+    /** Support answered them (a ticket made by hand, which got no automatic "we've got it"): no longer shown. */
     public void acknowledged(UUID ticketId) {
         jdbc.update("UPDATE tickets SET not_acknowledged = false WHERE id = ? AND not_acknowledged", ticketId);
     }
 
     /**
-     * Tickets a number with no account opened since then (the hourly limit for WhatsApp); those support made from an
-     * email don't count (the person didn't open them).
+     * Tickets a number with no account opened since then (the hourly limit for WhatsApp); those support made by
+     * hand don't count (the person didn't open them).
      */
     public long openedByPhoneSince(String phone, Instant since) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE requester_id IS NULL AND requester_phone = ? "
@@ -759,12 +763,14 @@ public class TicketStore {
 
     /**
      * As above, also forgetting the tickets written from {@code phone} on WhatsApp before it was matched to the
-     * account (a wa_id; null for none), the WhatsApp number on all of them, and the WhatsApp messages to them.
+     * account (a wa_id; null for none), the WhatsApp number on all of them, and the WhatsApp messages to them. A ticket
+     * support made by hand with that number typed in but never confirmed as theirs isn't theirs: it is left alone.
      */
     public List<UUID> forgetRequester(UUID requesterId, String email, String phone, Instant now, Wiped kept) {
         List<UUID> ids = jdbc.queryForList("SELECT id FROM tickets WHERE requester_id = ? OR (requester_id IS NULL "
                         + "AND CAST(? AS VARCHAR) IS NOT NULL AND lower(requester_email) = lower(?)) OR (requester_id "
-                        + "IS NULL AND CAST(? AS VARCHAR) IS NOT NULL AND requester_phone = ?) ORDER BY id FOR UPDATE",
+                        + "IS NULL AND CAST(? AS VARCHAR) IS NOT NULL AND requester_phone = ? AND (source <> 'EMAIL_MANUAL' "
+                        + "OR phone_confirmed)) ORDER BY id FOR UPDATE",
                 UUID.class, requesterId, email, email, phone, phone);
         if (ids.isEmpty()) {
             return ids;
@@ -801,14 +807,15 @@ public class TicketStore {
 
     /**
      * A WhatsApp number with no account asked to be forgotten: on every ticket that came from it with no account (or
-     * was made from an email that gave it), the number, the name, the email address, the subject and every message's
+     * was made by hand with it confirmed as theirs: a number typed in and never confirmed may be someone else's, and
+     * that ticket is left alone), the number, the name, the email address, the subject and every message's
      * words go (support's too: they may repeat theirs);
      * the ticket's number, dates, status and history stay. The WhatsApp messages to it lose number and text (waiting
      * ones cancelled). {@code kept} is told what is wiped first, for the locked copy. Returns the tickets.
      */
     public List<UUID> forgetNumber(String phone, Instant now, Wiped kept) {
         List<UUID> ids = jdbc.queryForList("SELECT id FROM tickets WHERE requester_id IS NULL AND requester_phone = ? "
-                + "ORDER BY id FOR UPDATE", UUID.class, phone);
+                + "AND (source <> 'EMAIL_MANUAL' OR phone_confirmed) ORDER BY id FOR UPDATE", UUID.class, phone);
         if (ids.isEmpty()) {
             return ids;
         }

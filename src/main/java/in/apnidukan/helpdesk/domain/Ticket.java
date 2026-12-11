@@ -14,7 +14,7 @@ import java.util.UUID;
  * @param requesterPhone the WhatsApp number (wa_id: country code and number, digits) they wrote from; null for a ticket
  *                       nobody wrote on from WhatsApp, and once they deleted their account
  * @param notAcknowledged the "we've got it" was skipped, cancelled or not delivered
- * @param phoneConfirmed  a ticket made from an email (EMAIL_MANUAL): support confirmed the phone typed from it is the
+ * @param phoneConfirmed  a ticket made by hand (EMAIL_MANUAL): support confirmed the phone typed in is the
  *                        sender's own (then linked to its account and answered on WhatsApp); false for every other
  */
 public record Ticket(UUID id, long number, TicketSource source, TicketStatus status, String subject,

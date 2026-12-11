@@ -146,7 +146,7 @@ public class WhatsAppSendJob {
     private boolean send(Outgoing o) {
         Instant now = clock.instant();
         Ticket ticket = tickets.find(o.ticketId()).orElse(null);
-        // A ticket support made from an email: the person never wrote on WhatsApp, so its "Got it" follows the window's
+        // A ticket support made by hand: the person never wrote on WhatsApp, so its "Got it" follows the window's
         // rules like a reply (the template first), and may go later than 23 hours (held until they tap Show reply)
         boolean fromEmail = ticket != null && ticket.source() == TicketSource.EMAIL_MANUAL;
         boolean freeForm = o.kind().equals("ACK") && !fromEmail;
@@ -268,7 +268,7 @@ public class WhatsAppSendJob {
             hold(o, seq, now);
             event(o, "WHATSAPP_HELD", "Outside WhatsApp's 24-hour window and no template is set "
                     + "(WHATSAPP_TEMPLATE_REPLY): it goes when they write again", now);
-            if (o.kind().equals("ACK")) {   // a ticket made from an email: nothing reaches them for now
+            if (o.kind().equals("ACK")) {   // a ticket made by hand: nothing reaches them for now
                 transactions.executeWithoutResult(s -> tickets.notAcknowledged(o.ticketId()));
             }
             return false;

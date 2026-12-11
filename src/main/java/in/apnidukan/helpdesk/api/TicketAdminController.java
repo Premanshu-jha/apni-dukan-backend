@@ -97,7 +97,8 @@ public class TicketAdminController {
     }
 
     /**
-     * "New ticket from an email": support makes a numbered ticket from an email that came to the support inbox. 201
+     * "New ticket by hand" (extra to the automatic email tickets): support makes a numbered ticket for a complaint by
+     * phone, letter, in person, or an email that didn't arrive as a ticket. 201
      * with the ticket as the ticket screen shows it; 200 with the same ticket when this form ({@code requestId}) was
      * sent already. See TicketService.fromEmail for the rules and refusals.
      */
@@ -195,17 +196,17 @@ public class TicketAdminController {
 
     /**
      * @param requestId made by the admin website when the form opens: the same form sent twice is one ticket
-     * @param email     the address the email came from
-     * @param phone     an Indian mobile they gave in the email (optional)
-     * @param phoneConfirmed "I've confirmed this is the sender's own number" (default off): only then is the ticket
+     * @param email     their email address (optional when a phone is given; one of the two is required)
+     * @param phone     an Indian mobile they gave (optional when an address is given)
+     * @param phoneConfirmed "I've confirmed this is their own number" (default off): only then is the ticket
      *                  linked to that phone's account and answered on WhatsApp
-     * @param name      their name as the email gives it
-     * @param subject   the email's subject (optional: its first words)
-     * @param message   the email's text, pasted
-     * @param arrivedAt "Email arrived at" (required: not in the future, at most 7 days back): the ticket's created_at
-     * @param fileIds   its attachments, uploaded first (POST /files/ticket), at most 5; may be null
+     * @param name      their name
+     * @param subject   what it is about (optional: the first words)
+     * @param message   what they said, typed or pasted
+     * @param arrivedAt "When it came in" (required: not in the future, at most 7 days back): the ticket's created_at
+     * @param fileIds   its files, uploaded first (POST /files/ticket), at most 5; may be null
      */
-    public record FromEmail(@NotNull UUID requestId, @NotNull @Size(max = 300) String email,
+    public record FromEmail(@NotNull UUID requestId, @Size(max = 300) String email,
                             @Size(max = 30) String phone, Boolean phoneConfirmed, @NotNull @Size(max = 200) String name,
                             @Size(max = 300) String subject, @NotNull @Size(max = 12000) String message,
                             Instant arrivedAt, @Size(max = 5) List<UUID> fileIds) {
@@ -215,7 +216,7 @@ public class TicketAdminController {
      * @param email     the address the email came from
      * @param message   the email's text, pasted
      * @param arrivedAt when it arrived (as for a new ticket)
-     * @param fileIds   its attachments, uploaded first, at most 5; may be null
+     * @param fileIds   its files, uploaded first, at most 5; may be null
      */
     public record AddEmail(@NotNull @Size(max = 300) String email, @NotNull @Size(max = 12000) String message,
                            Instant arrivedAt, @Size(max = 5) List<UUID> fileIds) {

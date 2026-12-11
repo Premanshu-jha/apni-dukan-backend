@@ -1124,18 +1124,55 @@ class WhatsAppIntegrationTest {
         assertThat(count("tickets")).isEqualTo(2);
         assertThat(field(get("/admin/tickets/" + id, neha).body(), "requesterId")).isNull();
         assertThat(count("ticket_messages WHERE ticket_id = '" + id + "' AND body = 'Hello support'")).isZero();
-        // A number with no account, not confirmed: nothing until it writes in; then it joins and replies go there
+        // A number with no account, not confirmed: its WhatsApp never joins the ticket by the number alone (it may
+        // be someone else's), and nothing goes to it; only a message naming the ticket's CLZ number joins, and then
+        // replies go there
         Map<String, Object> guest = emailForm("ravi@gmail.com", "90000 00777", "Ravi", "", "Another complaint");
         guest.put("phoneConfirmed", false);
         Reply second = post("/admin/tickets/from-email", guest, neha);
         String gid = (String) field(field(second.body(), "ticket"), "id");
+        String number = (String) field(field(second.body(), "ticket"), "number");
         assertThat(field(second.body(), "replyVia")).isEqualTo("BY_HAND");
         assertThat(count("ticket_whatsapp WHERE ticket_id = '" + gid + "'")).isZero();
         signed(textAt(GUEST, "wamid.in.ravi", "It's Ravi about my email", CLOCK.instant().getEpochSecond()));
         inbox.drain();
         assertThat(count("ticket_messages WHERE ticket_id = '" + gid + "' AND body = 'It''s Ravi about my email'"))
+                .isZero();
+        assertThat(count("tickets")).isEqualTo(4);   // its own WhatsApp guest ticket
+        assertThat(field(get("/admin/tickets/" + gid, neha).body(), "replyVia")).isEqualTo("BY_HAND");
+        signed(textAt(GUEST, "wamid.in.ravi2", "About " + number + ": it's Ravi", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        assertThat(count("ticket_messages WHERE ticket_id = '" + gid + "' AND body LIKE 'About %: it''s Ravi'"))
                 .isEqualTo(1);
         assertThat(field(get("/admin/tickets/" + gid, neha).body(), "replyVia")).isEqualTo("WHATSAPP");
+    }
+
+    @Test
+    void forgettingANumberLeavesATicketWhereThatNumberWasOnlyTypedInAndNeverConfirmed() {
+        Map<String, Object> typed = emailForm("ravi@gmail.com", "90000 00777", "Ravi", "Typed only", "A complaint");
+        typed.put("phoneConfirmed", false);
+        String manual = (String) field(field(post("/admin/tickets/from-email", typed, neha).body(), "ticket"), "id");
+        signed(textAt(GUEST, "wamid.in.g1", "Please forget me", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        String wa = jdbc.queryForObject("SELECT id FROM tickets WHERE source = 'WHATSAPP'", String.class);
+        assertThat(post("/admin/tickets/" + wa + "/whatsapp/forget", Map.of(), neha).status()).isEqualTo(200);
+        assertThat(count("tickets WHERE id = '" + wa + "' AND requester_phone IS NULL")).isEqualTo(1);
+        // The ticket made by hand keeps its typed number, subject and words (the number may be someone else's)
+        assertThat(count("tickets WHERE id = '" + manual + "' AND requester_phone = '" + GUEST
+                + "' AND subject = 'Typed only'")).isEqualTo(1);
+        assertThat(count("ticket_messages WHERE ticket_id = '" + manual + "' AND body = 'A complaint'")).isEqualTo(1);
+    }
+
+    @Test
+    void deletingAnAccountLeavesATicketWhereItsNumberWasOnlyTypedInAndNeverConfirmed() {
+        UUID late = UUID.randomUUID();
+        Map<String, Object> typed = emailForm("someone@yahoo.com", "9000000005", "Someone", "", "Not Meera's words");
+        typed.put("phoneConfirmed", false);
+        String manual = (String) field(field(post("/admin/tickets/from-email", typed, neha).body(), "ticket"), "id");
+        TestData.user(jdbc, late, "9000000005");
+        transactions(() -> deletion.accountDeleted(late, CLOCK.instant()));
+        assertThat(count("tickets WHERE id = '" + manual + "' AND requester_phone = '919000000005' "
+                + "AND requester_email = 'someone@yahoo.com'")).isEqualTo(1);
     }
 
     @Test

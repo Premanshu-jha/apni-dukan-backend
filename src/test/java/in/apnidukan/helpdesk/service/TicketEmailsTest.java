@@ -24,7 +24,7 @@ class TicketEmailsTest {
     void theManualAcknowledgementNamesTheTicketAndTheDueDayInTheirLanguage() {
         Ticket t = ticket("Refund");
         java.time.Instant due = java.time.Instant.parse("2026-11-26T20:00:00Z");   // 27 Nov in India
-        assertThat(TicketEmails.manualAck(t, due, Language.EN)).isEqualTo("Clozest Support: we've got your email "
+        assertThat(TicketEmails.manualAck(t, due, Language.EN)).isEqualTo("Clozest Support: we've got your request "
                 + "and opened ticket CLZ-1001. We'll resolve it by 27 November 2026. To add anything, reply to this "
                 + "email and keep CLZ-1001 in the subject.");
         for (Language l : Language.values()) {
@@ -34,6 +34,20 @@ class TicketEmailsTest {
         }
         assertThat(TicketEmails.manualAck(t, due, Language.TE)).contains("నవంబర్");
         assertThat(TicketEmails.manualAck(t, due, Language.HI)).contains("नवंबर");
+    }
+
+    @Test
+    void theAcknowledgementForACallOrALetterNeverSaysToReplyToAnEmail() {
+        Ticket t = ticket("Refund");
+        java.time.Instant due = java.time.Instant.parse("2026-11-26T20:00:00Z");
+        assertThat(TicketEmails.manualAckCall(t, due, Language.EN)).isEqualTo("Clozest Support: we've got your "
+                + "request and opened ticket CLZ-1001. We'll resolve it by 27 November 2026.");
+        for (Language l : Language.values()) {
+            String call = TicketEmails.manualAckCall(t, due, l);
+            assertThat(call).as(l.code()).contains("CLZ-1001").contains("2026").doesNotContain("{");
+            // Shorter than the email's: the "reply to this email" sentence is left out
+            assertThat(TicketEmails.manualAck(t, due, l)).as(l.code()).startsWith(call).isNotEqualTo(call);
+        }
     }
 
     /** Every fixed English sentence the emails have. */

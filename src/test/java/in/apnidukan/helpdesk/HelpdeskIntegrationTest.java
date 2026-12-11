@@ -1614,6 +1614,9 @@ class HelpdeskIntegrationTest {
         assertThat(field(ack.get(0), "language")).isEqualTo("en");
         assertThat((String) field(ack.get(0), "text")).contains("CLZ-1001")
                 .contains("We'll resolve it by 27 November 2026");
+        // For a call or a letter: the same without "reply to this email"
+        assertThat((String) field(ack.get(0), "callText")).endsWith("We'll resolve it by 27 November 2026.")
+                .doesNotContain("reply");
         assertThat(field(made.body(), "replyVia")).isEqualTo("BY_HAND");
         assertThat(field(made.body(), "requesterId")).isNull();
         assertThat(field(made.body(), "matchedByWhatsApp")).isEqualTo(false);
@@ -1800,12 +1803,44 @@ class HelpdeskIntegrationTest {
         assertThat(count("tickets")).isEqualTo(1);
     }
 
+    @Test
+    void aPhoneAloneIsEnoughForACallOrALetterButOneOfTheTwoIsNeeded() {
+        UUID neha = support("9800000001", "Neha");
+        // Neither an address nor a phone: refused on the email field
+        Reply neither = post("/admin/tickets/from-email", emailForm("", "", "Ravi", "", "He called about a refund"),
+                neha);
+        assertThat(neither.status()).isEqualTo(400);
+        assertThat(((Map<?, ?>) field(neither.body(), "details")).keySet().stream().map(String::valueOf).toList())
+                .contains("email");
+        // A phone alone, not confirmed: no address, not linked, answered by hand (call them)
+        Reply call = post("/admin/tickets/from-email", emailForm(null, "9123456789", "Ravi", "",
+                "He called: the salon charged him twice."), neha);
+        assertThat(call.status()).as(call.text()).isEqualTo(201);
+        String id = (String) field(field(call.body(), "ticket"), "id");
+        assertThat(field(call.body(), "requesterEmail")).isNull();
+        assertThat(field(call.body(), "requesterId")).isNull();
+        assertThat(field(call.body(), "replyVia")).isEqualTo("BY_HAND");
+        assertThat((List<?>) field(call.body(), "manualAck")).isNotEmpty();
+        Reply kept = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", 999_999, "body", "Refunded."), neha);
+        assertThat(kept.status()).as(kept.text()).isEqualTo(200);
+        assertThat(count("ticket_emails")).isZero();
+        // A phone alone, confirmed as an account's: linked, as with an address
+        Map<String, Object> confirmed = emailForm("  ", "9000000003", "Asha", "", "She called about her booking.");
+        confirmed.put("phoneConfirmed", true);
+        Reply linked = post("/admin/tickets/from-email", confirmed, neha);
+        assertThat(linked.status()).as(linked.text()).isEqualTo(201);
+        assertThat(field(linked.body(), "requesterId")).isEqualTo(customer.toString());
+        assertThat(field(linked.body(), "replyVia")).isEqualTo("APP");
+    }
+
     /** The "New ticket from an email" form as the admin website sends it (a new request id). */
     private static Map<String, Object> emailForm(String email, String phone, String name, String subject,
                                                  String message) {
         Map<String, Object> m = new HashMap<>();
         m.put("requestId", UUID.randomUUID().toString());
-        m.put("email", email);
+        if (email != null) {
+            m.put("email", email);
+        }
         if (phone != null) {
             m.put("phone", phone);
         }
@@ -1865,7 +1900,7 @@ class HelpdeskIntegrationTest {
         assertThat(sixDays.status()).as(sixDays.text()).isEqualTo(201);
         assertThat(Instant.parse((String) field(field(sixDays.body(), "ticket"), "dueBy")))
                 .isEqualTo(NOW.plus(Duration.ofDays(9)));
-        assertThat(field(sixDays.body(), "events").toString()).contains("arrived 6 Nov 2026, 12:00");
+        assertThat(field(sixDays.body(), "events").toString()).contains("Made by hand (it came in 6 Nov 2026, 12:00)");
         // A browser clock 3 minutes fast: read as now, never a ticket from the future
         Map<String, Object> fast = emailForm("b@gmail.com", null, "B", "", "Arrived just now");
         fast.put("arrivedAt", NOW.plus(Duration.ofMinutes(3)).toString());
@@ -1885,14 +1920,21 @@ class HelpdeskIntegrationTest {
         String id = ask(customer, "Please help me with my booking");
         long version = ((Number) field(get("/admin/tickets/" + id, neha).body(), "version")).longValue();
         post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999, "version", version), neha);
-        // From the address on the ticket (any case): their own message, in their app; the ticket opens again
+        // From the address on the ticket (any case): their incoming message, but pasted by support, so not proven: not
+        // in their app, no author; the ticket opens again
         Reply theirs = post("/admin/tickets/" + id + "/from-email", Map.of("email", "9000000003@TEST.in",
                 "message", "Re: [CLZ-1001] It's still not fixed.", "arrivedAt", ARRIVED.toString()), neha);
         assertThat(theirs.status()).as(theirs.text()).isEqualTo(200);
         assertThat(field(field(theirs.body(), "ticket"), "status")).isEqualTo("OPEN");
         List<?> messages = (List<?>) field(theirs.body(), "messages");
-        assertThat(field(messages.get(messages.size() - 1), "direction")).isEqualTo("IN");
-        assertThat(get("/helpdesk/tickets/" + id, customer).text()).contains("It's still not fixed.");
+        Object pasted = messages.get(messages.size() - 1);
+        assertThat(field(pasted, "direction")).isEqualTo("IN");
+        assertThat(field(pasted, "senderVerified")).isEqualTo(false);
+        assertThat((String) field(pasted, "body")).startsWith("(Pasted by support from an email: sender not proven)")
+                .contains("It's still not fixed.");
+        assertThat(jdbc.queryForObject("SELECT author_id IS NULL FROM ticket_messages WHERE body LIKE "
+                + "'%still not fixed%'", Boolean.class)).isTrue();
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("It's still not fixed.");
         assertThat(count("ticket_events WHERE event = 'EMAIL_ADDED'")).isEqualTo(1);
         // The same again (a double tap): added once
         post("/admin/tickets/" + id + "/from-email", Map.of("email", "9000000003@test.in",

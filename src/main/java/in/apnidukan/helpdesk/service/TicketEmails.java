@@ -25,7 +25,7 @@ final class TicketEmails {
     /** Every text an email may use: a language that lacks one of them gets the whole email in English. */
     private static final List<String> KEYS = List.of("ackSubject", "hi", "hiName", "ack", "yourMessage", "addMore",
             "signature", "signedBy", "resolved", "replyMore", "youWrote", "yourRequest", "files.one", "files.other",
-            "manualAck");
+            "manualAck", "manualAckCall");
 
     private TicketEmails() {
     }
@@ -39,6 +39,16 @@ final class TicketEmails {
         String due = DateTimeFormatter.ofPattern("d MMMM yyyy", l.locale()).withZone(ZoneId.of("Asia/Kolkata"))
                 .format(dueBy);
         return text(l, "manualAck", Map.of("ticket", t.label(), "due", due));
+    }
+
+    /**
+     * The same acknowledgement for a call or a letter: the ticket number and the day, without "reply to this email".
+     */
+    static String manualAckCall(Ticket t, Instant dueBy, Language language) {
+        Language l = usable(language);
+        String due = DateTimeFormatter.ofPattern("d MMMM yyyy", l.locale()).withZone(ZoneId.of("Asia/Kolkata"))
+                .format(dueBy);
+        return text(l, "manualAckCall", Map.of("ticket", t.label(), "due", due));
     }
 
     static String ackSubject(Ticket t) {

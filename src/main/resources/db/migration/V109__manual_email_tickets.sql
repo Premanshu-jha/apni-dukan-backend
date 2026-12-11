@@ -21,7 +21,8 @@ ALTER TABLE tickets ADD COLUMN request_id UUID;
 
 -- 3. Whether support confirmed that the phone typed from the email is the sender's own ("I've confirmed this is the
 --    sender's own number"). Off (false, the default), the ticket is never linked to an account by that phone and
---    nothing goes to it on WhatsApp until that number writes in itself. A constant default: no rewrite (PostgreSQL 11+).
+--    nothing goes to it on WhatsApp, until a WhatsApp message from that number names the ticket's CLZ number (only then
+--    does it join the ticket). A constant default: no rewrite (PostgreSQL 11+).
 ALTER TABLE tickets ADD COLUMN phone_confirmed BOOLEAN NOT NULL DEFAULT false;
 
 -- 4. A fingerprint (SHA-256, hex) of what that form sent: the same request id sent again with edited fields is
