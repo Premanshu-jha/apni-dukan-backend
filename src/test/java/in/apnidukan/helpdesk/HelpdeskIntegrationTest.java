@@ -596,8 +596,8 @@ class HelpdeskIntegrationTest {
 
     @Test
     void aTicketWithASourceThisVersionDoesntKnowStillOpensAfterARollback() {
-        // A newer version saved a source this one doesn't know (EMAIL_MANUAL, say), then the server was rolled back
-        // to this one: its tickets still list and open, read as EMAIL, instead of failing with a 500
+        // A newer version saved a source this one doesn't know (as EMAIL_MANUAL is to #97), then the server was
+        // rolled back to this one: its tickets still list and open, read as EMAIL, instead of failing with a 500
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Please help me with my booking");
         jdbc.execute("ALTER TABLE tickets DROP CONSTRAINT tickets_source_check");
@@ -611,7 +611,7 @@ class HelpdeskIntegrationTest {
         } finally {
             jdbc.update("UPDATE tickets SET source = 'CUSTOMER' WHERE id = ?::uuid", id);
             jdbc.execute("ALTER TABLE tickets ADD CONSTRAINT tickets_source_check "
-                    + "CHECK (source IN ('EMAIL', 'CUSTOMER', 'PARTNER', 'WHATSAPP'))");
+                    + "CHECK (source IN ('EMAIL', 'CUSTOMER', 'PARTNER', 'WHATSAPP', 'EMAIL_MANUAL'))");
         }
     }
 
@@ -1538,6 +1538,385 @@ class HelpdeskIntegrationTest {
 
     private static byte[] pdf() {
         return "%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n".getBytes(StandardCharsets.UTF_8);
+    }
+
+    // ---------------- "New ticket from an email" (scenarios section 17) ----------------
+
+    @Test
+    void aTicketFromAnEmailIsCheckedFieldByField() {
+        UUID neha = support("9800000001", "Neha");
+        Map<String, Object> good = emailForm("vikram@gmail.com", "", "Vikram S", "Refund", "Where is my refund?");
+        for (Object[] bad : new Object[][] {
+                {"email", ""}, {"email", "vikram"}, {"email", "a@b"}, {"email", "two@@gmail.com"},
+                {"email", "Vikram <vikram@gmail.com>"}, {"phone", "12345"}, {"phone", "+1 415 555 0100"},
+                {"name", " "}, {"message", "x"}, {"arrivedAt", NOW.plus(Duration.ofMinutes(10)).toString()},
+                {"arrivedAt", NOW.minus(Duration.ofDays(7)).minus(Duration.ofMinutes(1)).toString()}}) {
+            Map<String, Object> form = new HashMap<>(good);
+            form.put("requestId", UUID.randomUUID().toString());
+            form.put((String) bad[0], bad[1]);
+            Reply r = post("/admin/tickets/from-email", form, neha);
+            assertThat(r.status()).as(bad[0] + "=" + bad[1]).isEqualTo(400);
+            assertThat(field(r.body(), "code")).isEqualTo("VALIDATION_FAILED");
+            assertThat(((Map<?, ?>) field(r.body(), "details")).keySet().stream().map(String::valueOf).toList())
+                    .as(r.text()).contains((String) bad[0]);
+        }
+        Map<String, Object> noId = new HashMap<>(good);
+        noId.remove("requestId");
+        assertThat(post("/admin/tickets/from-email", noId, neha).status()).isEqualTo(400);
+        // "Email arrived at" is required
+        Map<String, Object> noTime = new HashMap<>(good);
+        noTime.put("requestId", UUID.randomUUID().toString());
+        noTime.remove("arrivedAt");
+        Reply untimed = post("/admin/tickets/from-email", noTime, neha);
+        assertThat(untimed.status()).isEqualTo(400);
+        assertThat(untimed.text()).contains("arrivedAt");
+        // Their own account's phone, confirmed: someone else makes it (it would go to someone else, out of reach)
+        Map<String, Object> own = new HashMap<>(good);
+        own.put("requestId", UUID.randomUUID().toString());
+        own.put("phone", "9800000001");
+        own.put("phoneConfirmed", true);
+        assertThat(field(post("/admin/tickets/from-email", own, neha).body(), "code")).isEqualTo("OWN_TICKET");
+        assertThat(count("tickets")).isZero();
+        // Only people who handle tickets: a field agent or a customer gets 404 (as every ticket page)
+        assertThat(post("/admin/tickets/from-email", good, customer).status()).isIn(403, 404);
+        // The address in any case, spaces around it: kept as typed, lower case; a +91 mobile with spaces is fine
+        good.put("email", "  Vikram@Gmail.com ");
+        good.put("phone", "+91 98765 43210");
+        Reply ok = post("/admin/tickets/from-email", good, neha);
+        assertThat(ok.status()).as(ok.text()).isEqualTo(201);
+        assertThat(field(ok.body(), "requesterEmail")).isEqualTo("vikram@gmail.com");
+        assertThat(field(field(ok.body(), "ticket"), "requesterPhone")).isEqualTo("+91 98765 43210");
+    }
+
+    @Test
+    void anEmailWithNoPhoneIsAnsweredByHandAndTracksTheAcknowledgementAndDueBy() {
+        UUID neha = support("9800000001", "Neha");
+        support("9800000002", "Ravi");
+        Reply made = post("/admin/tickets/from-email", emailForm("vikram@gmail.com", null, "Vikram S", "",
+                "The barber cut my hair too short.\nI want a refund."), neha);
+        assertThat(made.status()).as(made.text()).isEqualTo(201);
+        Object ticket = field(made.body(), "ticket");
+        String id = (String) field(ticket, "id");
+        assertThat(field(ticket, "number")).isEqualTo("CLZ-1001");
+        assertThat(field(ticket, "source")).isEqualTo("EMAIL_MANUAL");
+        assertThat(field(ticket, "subject")).isEqualTo("The barber cut my hair too short. I want a refund.");
+        assertThat(field(ticket, "requester")).isEqualTo("Vikram S");
+        assertThat(field(ticket, "assigneeName")).isEqualTo("Neha");   // whoever made it, not the usual rule
+        // Its 24 hours and 15 days count from when the email arrived (an hour before it was typed in)
+        assertThat(Instant.parse((String) field(ticket, "createdAt"))).isEqualTo(ARRIVED);
+        assertThat(Instant.parse((String) field(((List<?>) field(made.body(), "messages")).get(0), "at")))
+                .isEqualTo(ARRIVED);
+        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(ARRIVED.plus(Duration.ofDays(15)));
+        assertThat(field(ticket, "notAcknowledged")).isEqualTo(true);   // nothing is sent to them from here
+        // The acknowledgement to copy: the number and the Due by day (27 Nov in India), in English (no language known)
+        List<?> ack = (List<?>) field(made.body(), "manualAck");
+        assertThat(ack).hasSize(1);
+        assertThat(field(ack.get(0), "language")).isEqualTo("en");
+        assertThat((String) field(ack.get(0), "text")).contains("CLZ-1001")
+                .contains("We'll resolve it by 27 November 2026");
+        assertThat(field(made.body(), "replyVia")).isEqualTo("BY_HAND");
+        assertThat(field(made.body(), "requesterId")).isNull();
+        assertThat(field(made.body(), "matchedByWhatsApp")).isEqualTo(false);
+        assertThat(field(made.body(), "senderVerified")).isEqualTo(true);   // no "not proven" banner
+        assertThat(strings(((List<?>) field(made.body(), "events")).stream().map(e -> field(e, "event")).toList()))
+                .contains("CREATED", "ASSIGNED", "ACK_BY_HAND");
+        assertThat(count("ticket_emails")).isZero();
+        assertThat(count("ticket_whatsapp")).isZero();
+        // In the due-soon view after 12 days, overdue after 15
+        CLOCK.set(NOW.plus(Duration.ofDays(13)));
+        assertThat((List<?>) get("/admin/tickets?view=DUE_SOON", neha).body()).hasSize(1);
+        CLOCK.set(NOW.plus(Duration.ofDays(16)));
+        assertThat((List<?>) get("/admin/tickets?view=OVERDUE", neha).body()).hasSize(1);
+        // Support's reply is kept on the ticket (they send it themselves); it doesn't clear "Not acknowledged"
+        Reply replied = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", 999_999,
+                "body", "We have refunded it."), neha);
+        assertThat(replied.status()).as(replied.text()).isEqualTo(200);
+        assertThat(field(field(replied.body(), "ticket"), "status")).isEqualTo("WAITING");
+        assertThat(field(field(replied.body(), "ticket"), "notAcknowledged")).isEqualTo(true);
+        // "I've sent the acknowledgement" does (once; again changes nothing); someone it isn't given to: 404
+        UUID ravi = userIdOf("9800000002");
+        assertThat(post("/admin/tickets/" + id + "/acknowledged", Map.of(), ravi).status()).isEqualTo(404);
+        Reply acked = post("/admin/tickets/" + id + "/acknowledged", Map.of(), neha);
+        assertThat(acked.status()).as(acked.text()).isEqualTo(200);
+        assertThat(field(field(acked.body(), "ticket"), "notAcknowledged")).isEqualTo(false);
+        assertThat(post("/admin/tickets/" + id + "/acknowledged", Map.of(), neha).status()).isEqualTo(200);
+        assertThat(count("ticket_events WHERE event = 'ACK_SENT_BY_HAND'")).isEqualTo(1);
+        assertThat(replied.text()).contains("Kept here, to send by hand (email or call)");
+        assertThat(count("ticket_emails")).isZero();
+        assertThat(emailJob.runOnce()).isZero();
+        // Files can't reach them from here
+        String file = (String) field(upload(pdf(), "refund.pdf", neha).body(), "id");
+        Map<String, Object> withFile = new HashMap<>();
+        withFile.put("seenSeq", 999_999);
+        withFile.put("body", "The receipt.");
+        withFile.put("fileIds", List.of(file));
+        Reply refused = post("/admin/tickets/" + id + "/reply", withFile, neha);
+        assertThat(refused.status()).isEqualTo(400);
+        assertThat(field(refused.body(), "code")).isEqualTo("FILES_NEED_APP");
+        // Found by their address
+        assertThat((List<?>) get("/admin/tickets/search?q=VIKRAM@gmail.com", neha).body()).hasSize(1);
+    }
+
+    @Test
+    void aPhoneThatIsAnAccountsLinksTheTicketAndTheReplyIsInTheirAppNotEmailed() {
+        UUID neha = support("9800000001", "Neha");
+        Map<String, Object> confirmed = emailForm("someone@yahoo.com", "090000 00003", "Asha", "Booking",
+                "My booking at Glow was cancelled.");
+        confirmed.put("phoneConfirmed", true);
+        Reply made = post("/admin/tickets/from-email", confirmed, neha);
+        assertThat(made.status()).as(made.text()).isEqualTo(201);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        assertThat(field(made.body(), "requesterId")).isEqualTo(customer.toString());
+        assertThat(field(made.body(), "matchedByWhatsApp")).isEqualTo(true);   // by the number only
+        assertThat(field(field(made.body(), "ticket"), "requester")).isEqualTo("Asha Rao");   // the account's name
+        assertThat(field(made.body(), "replyVia")).isEqualTo("APP");   // WhatsApp is off here
+        // Her own ticket in My requests, with her words; it doesn't use up her own new-ticket limit
+        Reply mine = get("/helpdesk/tickets/" + id, customer);
+        assertThat(mine.status()).isEqualTo(200);
+        assertThat(mine.text()).contains("My booking at Glow was cancelled.");
+        for (int i = 0; i < 3; i++) {
+            ask(customer, "My own question number " + i);
+        }
+        // The reply: in her app and a push, never emailed (not even to her verified email)
+        Reply replied = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", 999_999,
+                "body", "We have rebooked you."), neha);
+        assertThat(replied.status()).as(replied.text()).isEqualTo(200);
+        assertThat(field(field(replied.body(), "ticket"), "notAcknowledged")).isEqualTo(true);   // until "I've sent…"
+        assertThat(count("ticket_emails WHERE ticket_id = '" + id + "'")).isZero();
+        assertThat(count("notification_jobs WHERE type = 'CUSTOMERHELP_REPLIED' AND channel = 'PUSH' "
+                + "AND status <> 'CANCELLED' AND user_id = '" + customer + "'")).isEqualTo(1);
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).contains("We have rebooked you.");
+        // A phone that is nobody's: a ticket with no account, answered by hand while WhatsApp is off
+        Reply guest = post("/admin/tickets/from-email", emailForm("ravi@gmail.com", "9123456789", "Ravi", "",
+                "Please call me back"), neha);
+        assertThat(field(guest.body(), "requesterId")).isNull();
+        assertThat(field(guest.body(), "replyVia")).isEqualTo("BY_HAND");
+        assertThat(field(field(guest.body(), "ticket"), "requesterPhone")).isEqualTo("+91 91234 56789");
+        assertThat((List<?>) get("/admin/tickets/search?q=91234 56789", neha).body()).hasSize(1);
+    }
+
+    @Test
+    void theEmailsAttachmentsGoWithItsMessageAndAreSeenInTheirApp() throws Exception {
+        UUID neha = support("9800000001", "Neha");
+        String photo = (String) field(upload(jpeg(), "IMG_2041.jpg", neha).body(), "id");
+        String bill = (String) field(upload(pdf(), "bill.pdf", neha).body(), "id");
+        Map<String, Object> form = emailForm("asha@gmail.com", "9000000003", "Asha", "Photos", "Photos attached.");
+        form.put("phoneConfirmed", true);
+        form.put("fileIds", List.of(photo, bill));
+        Reply made = post("/admin/tickets/from-email", form, neha);
+        assertThat(made.status()).as(made.text()).isEqualTo(201);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        List<?> files = (List<?>) field(((List<?>) field(made.body(), "messages")).get(0), "files");
+        assertThat(files).hasSize(2);
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).contains("IMG_2041.jpg").contains("bill.pdf");
+        // A file sent already can't go on a second ticket; someone else's upload isn't found
+        Map<String, Object> again = emailForm("asha@gmail.com", null, "Asha", "", "Again with the photo");
+        again.put("fileIds", List.of(photo));
+        Reply twice = post("/admin/tickets/from-email", again, neha);
+        assertThat(twice.status()).isEqualTo(409);
+        assertThat(field(twice.body(), "code")).isEqualTo("FILE_ALREADY_SENT");
+        String hers = (String) field(upload(pdf(), "hers.pdf", customer).body(), "id");
+        again.put("requestId", UUID.randomUUID().toString());
+        again.put("fileIds", List.of(hers));
+        assertThat(field(post("/admin/tickets/from-email", again, neha).body(), "code")).isEqualTo("FILE_NOT_FOUND");
+        assertThat(count("tickets")).isEqualTo(1);   // nothing half-made
+    }
+
+    @Test
+    void theSameFormSentTwiceIsOneTicketAndManyAtOnceEachGetTheirOwnNumber() throws Exception {
+        UUID neha = support("9800000001", "Neha");
+        UUID ravi = support("9800000002", "Ravi");
+        Map<String, Object> form = emailForm("vikram@gmail.com", null, "Vikram", "Hi", "A question by email");
+        Reply first = post("/admin/tickets/from-email", form, neha);
+        Reply second = post("/admin/tickets/from-email", form, neha);
+        assertThat(first.status()).isEqualTo(201);
+        assertThat(second.status()).isEqualTo(200);
+        assertThat(field(field(second.body(), "ticket"), "id")).isEqualTo(field(field(first.body(), "ticket"), "id"));
+        // The same form id with an edited field: refused, naming the ticket it made, never a silent old ticket
+        for (String[] edit : new String[][] {{"message", "A different question"}, {"subject", "Other"},
+                {"phone", "9123456789"}, {"arrivedAt", NOW.minus(Duration.ofHours(3)).toString()}}) {
+            Map<String, Object> edited = new HashMap<>(form);
+            edited.put(edit[0], edit[1]);
+            Reply reused = post("/admin/tickets/from-email", edited, neha);
+            assertThat(reused.status()).as(edit[0]).isEqualTo(409);
+            assertThat(field(reused.body(), "code")).isEqualTo("REQUEST_REUSED");
+            assertThat(reused.text()).contains("CLZ-1001");
+        }
+        assertThat(count("tickets")).isEqualTo(1);
+        // Someone else's form id: not shown to a support person it isn't given to
+        assertThat(post("/admin/tickets/from-email", form, ravi).status()).isEqualTo(404);
+        // A double tap at once, and two support people making 20 tickets together: one each, numbers never shared
+        Map<String, Object> tapped = emailForm("tap@gmail.com", null, "Tap", "", "Double tapped send");
+        List<CompletableFuture<Reply>> all = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            all.add(CompletableFuture.supplyAsync(() -> post("/admin/tickets/from-email", tapped, neha)));
+        }
+        for (int i = 0; i < 20; i++) {
+            UUID who = i % 2 == 0 ? neha : ravi;
+            Map<String, Object> f = emailForm("p" + i + "@gmail.com", null, "Person " + i, "", "Email number " + i);
+            all.add(CompletableFuture.supplyAsync(() -> post("/admin/tickets/from-email", f, who)));
+        }
+        List<Integer> statuses = new ArrayList<>();
+        for (CompletableFuture<Reply> f : all) {
+            statuses.add(f.get(60, TimeUnit.SECONDS).status());
+        }
+        assertThat(statuses.subList(0, 4)).containsOnly(200, 201).contains(201);
+        assertThat(statuses.subList(0, 4).stream().filter(x -> x == 201).count()).isEqualTo(1);
+        assertThat(statuses.subList(4, 24)).containsOnly(201);
+        assertThat(count("tickets")).isEqualTo(22);
+        assertThat(count("(SELECT DISTINCT number FROM tickets) n")).isEqualTo(22);
+        assertThat(count("tickets WHERE assignee_id = '" + ravi + "'")).isEqualTo(10);
+    }
+
+    @Test
+    void theAppsCantMakeATicketOfAnotherSource() {
+        support("9800000001", "Neha");
+        for (String app : List.of("EMAIL", "EMAIL_MANUAL", "WHATSAPP")) {
+            Reply r = post("/helpdesk/tickets", Map.of("app", app, "message", "Pretending to be another source"),
+                    customer);
+            assertThat(r.status()).as(app).isEqualTo(400);
+        }
+        assertThat(count("tickets")).isZero();
+    }
+
+    @Test
+    void anEmailNamingATicketMadeByHandJoinsItAndNothingIsEmailedBack() {
+        UUID neha = support("9800000001", "Neha");
+        Reply made = post("/admin/tickets/from-email", emailForm("vikram@gmail.com", null, "Vikram S", "",
+                "He called about a wrong charge on his booking."), neha);
+        assertThat(made.status()).as(made.text()).isEqualTo(201);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        // Support sent the acknowledgement by hand with the number in the subject; his answer comes in by the worker
+        assertThat(inbound(email("Vikram@Gmail.com", "Vikram", "Re: [CLZ-1001] Your complaint",
+                "Here is the receipt number: 4471", "<v1@mail.test>")).body()).isEqualTo(Map.of("result", "ADDED"));
+        Reply detail = get("/admin/tickets/" + id, neha);
+        List<?> messages = (List<?>) field(detail.body(), "messages");
+        assertThat(messages).hasSize(2);
+        assertThat(field(messages.get(1), "body")).isEqualTo("Here is the receipt number: 4471");
+        assertThat(field(field(detail.body(), "ticket"), "source")).isEqualTo("EMAIL_MANUAL");
+        // Still answered by hand: an address typed in is never emailed by itself
+        assertThat(field(detail.body(), "replyVia")).isEqualTo("BY_HAND");
+        assertThat(count("ticket_emails")).isZero();
+        assertThat(count("tickets")).isEqualTo(1);
+    }
+
+    /** The "New ticket from an email" form as the admin website sends it (a new request id). */
+    private static Map<String, Object> emailForm(String email, String phone, String name, String subject,
+                                                 String message) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("requestId", UUID.randomUUID().toString());
+        m.put("email", email);
+        if (phone != null) {
+            m.put("phone", phone);
+        }
+        m.put("name", name);
+        m.put("subject", subject);
+        m.put("message", message);
+        m.put("arrivedAt", ARRIVED.toString());
+        return m;
+    }
+
+    /** When the emails in these tests arrived: an hour before support typed them in. */
+    static final Instant ARRIVED = NOW.minus(Duration.ofHours(1));
+
+    private UUID userIdOf(String phone) {
+        return jdbc.queryForObject("SELECT id FROM users WHERE phone = ?", UUID.class, phone);
+    }
+
+    @Test
+    void aTypedPhoneThatIsntConfirmedNeverLinksTheTicketNorShowsTheEmailToThatAccount() {
+        UUID neha = support("9800000001", "Neha");
+        // Asha's phone typed from someone else's email, not confirmed: not hers, nothing in her app
+        Reply made = post("/admin/tickets/from-email", emailForm("someone@yahoo.com", "9000000003", "Someone",
+                "Private", "My private complaint about a salon."), neha);
+        assertThat(made.status()).as(made.text()).isEqualTo(201);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        assertThat(field(made.body(), "requesterId")).isNull();
+        assertThat(field(made.body(), "matchedByWhatsApp")).isEqualTo(false);
+        assertThat(field(made.body(), "phoneConfirmed")).isEqualTo(false);
+        assertThat(field(made.body(), "replyVia")).isEqualTo("BY_HAND");
+        assertThat((List<?>) field(made.body(), "profile")).isEmpty();
+        assertThat(field(field(made.body(), "ticket"), "requester")).isEqualTo("Someone");
+        assertThat(field(field(made.body(), "ticket"), "requesterPhone")).isEqualTo("+91 90000 00003");
+        assertThat(get("/helpdesk/tickets/" + id, customer).status()).isEqualTo(404);
+        assertThat(get("/helpdesk/tickets", customer).text()).doesNotContain("Private");
+        // The reply stays here, never in her app nor emailed
+        assertThat(post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", 999_999, "body", "We'll call you."),
+                neha).status()).isEqualTo(200);
+        assertThat(count("ticket_emails")).isZero();
+        assertThat(count("notification_jobs WHERE type = 'CUSTOMERHELP_REPLIED' AND user_id = '" + customer + "'"))
+                .isZero();
+        // Confirmed: linked to her account, in her app
+        Map<String, Object> sure = emailForm("asha@gmail.com", "9000000003", "Asha", "", "My own complaint.");
+        sure.put("phoneConfirmed", true);
+        Reply linked = post("/admin/tickets/from-email", sure, neha);
+        assertThat(field(linked.body(), "requesterId")).isEqualTo(customer.toString());
+        assertThat(field(linked.body(), "phoneConfirmed")).isEqualTo(true);
+        assertThat(get("/helpdesk/tickets/" + field(field(linked.body(), "ticket"), "id"), customer).status())
+                .isEqualTo(200);
+    }
+
+    @Test
+    void emailArrivedAtIsTheTicketsStartAndAFewMinutesAheadIsReadAsNow() {
+        UUID neha = support("9800000001", "Neha");
+        Map<String, Object> old = emailForm("a@gmail.com", null, "A", "", "Arrived six days ago");
+        old.put("arrivedAt", NOW.minus(Duration.ofDays(6)).toString());
+        Reply sixDays = post("/admin/tickets/from-email", old, neha);
+        assertThat(sixDays.status()).as(sixDays.text()).isEqualTo(201);
+        assertThat(Instant.parse((String) field(field(sixDays.body(), "ticket"), "dueBy")))
+                .isEqualTo(NOW.plus(Duration.ofDays(9)));
+        assertThat(field(sixDays.body(), "events").toString()).contains("arrived 6 Nov 2026, 12:00");
+        // A browser clock 3 minutes fast: read as now, never a ticket from the future
+        Map<String, Object> fast = emailForm("b@gmail.com", null, "B", "", "Arrived just now");
+        fast.put("arrivedAt", NOW.plus(Duration.ofMinutes(3)).toString());
+        Reply now = post("/admin/tickets/from-email", fast, neha);
+        assertThat(now.status()).as(now.text()).isEqualTo(201);
+        // (the test clock ticks a little on each read)
+        assertThat(Instant.parse((String) field(field(now.body(), "ticket"), "createdAt")))
+                .isBetween(NOW, NOW.plusSeconds(5));
+        // Six days old: in the list in order of arrival, after the newer one
+        List<?> list = (List<?>) get("/admin/tickets", neha).body();
+        assertThat(list.stream().map(t -> field(t, "requester")).toList()).containsExactly("B", "A");
+    }
+
+    @Test
+    void anEmailAboutATicketIsAddedAsTheirMessageOnlyFromTheTicketsOwnAddress() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Please help me with my booking");
+        long version = ((Number) field(get("/admin/tickets/" + id, neha).body(), "version")).longValue();
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999, "version", version), neha);
+        // From the address on the ticket (any case): their own message, in their app; the ticket opens again
+        Reply theirs = post("/admin/tickets/" + id + "/from-email", Map.of("email", "9000000003@TEST.in",
+                "message", "Re: [CLZ-1001] It's still not fixed.", "arrivedAt", ARRIVED.toString()), neha);
+        assertThat(theirs.status()).as(theirs.text()).isEqualTo(200);
+        assertThat(field(field(theirs.body(), "ticket"), "status")).isEqualTo("OPEN");
+        List<?> messages = (List<?>) field(theirs.body(), "messages");
+        assertThat(field(messages.get(messages.size() - 1), "direction")).isEqualTo("IN");
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).contains("It's still not fixed.");
+        assertThat(count("ticket_events WHERE event = 'EMAIL_ADDED'")).isEqualTo(1);
+        // The same again (a double tap): added once
+        post("/admin/tickets/" + id + "/from-email", Map.of("email", "9000000003@test.in",
+                "message", "Re: [CLZ-1001] It's still not fixed.", "arrivedAt", ARRIVED.toString()), neha);
+        assertThat(count("ticket_messages WHERE ticket_id = '" + id + "' AND body LIKE '%still not fixed%'"))
+                .isEqualTo(1);
+        // From another address: support's internal note, never in their app, not waiting on us because of it
+        Reply other = post("/admin/tickets/" + id + "/from-email", Map.of("email", "stranger@gmail.com",
+                "message", "I am writing about CLZ-1001 too.", "arrivedAt", ARRIVED.toString()), neha);
+        assertThat(other.status()).as(other.text()).isEqualTo(200);
+        List<?> after = (List<?>) field(other.body(), "messages");
+        Object note = after.get(after.size() - 1);
+        assertThat(field(note, "direction")).isEqualTo("NOTE");
+        assertThat(field(note, "author")).isEqualTo("Neha");
+        assertThat((String) field(note, "body")).startsWith("Email from stranger@gmail.com (not the address on this "
+                + "ticket), arrived 12 Nov 2026, 11:00:").contains("I am writing about CLZ-1001 too.");
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("writing about");
+        assertThat(field(other.body(), "lastIncomingSeq")).isEqualTo(field(theirs.body(), "lastIncomingSeq"));
+        // Checked as the form is; someone it isn't given to: 404
+        assertThat(post("/admin/tickets/" + id + "/from-email", Map.of("email", "x", "message", "Hello there",
+                "arrivedAt", ARRIVED.toString()), neha).status()).isEqualTo(400);
+        UUID ravi = support("9800000002", "Ravi");
+        assertThat(post("/admin/tickets/" + id + "/from-email", Map.of("email", "a@b.co", "message", "Hello there",
+                "arrivedAt", ARRIVED.toString()), ravi).status()).isEqualTo(404);
     }
 
     // ---------------- super admins ----------------

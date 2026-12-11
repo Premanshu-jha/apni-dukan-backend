@@ -1038,6 +1038,148 @@ class WhatsAppIntegrationTest {
 
     // ---------------- helpers ----------------
 
+    // ---------------- a ticket support makes from an email (section 17 of docs/scenarios.md) ----------------
+
+    @Test
+    void aTicketFromAnEmailWithAPhoneGetsTheGotItAndRepliesOnWhatsAppTemplateFirst() {
+        Reply made = post("/admin/tickets/from-email", emailForm("ravi@gmail.com", "90000 00777", "Ravi K",
+                "Refund", "Secret words from the email"), neha);
+        assertThat(made.status()).as(made.text()).isEqualTo(201);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        assertThat(field(made.body(), "replyVia")).isEqualTo("WHATSAPP");
+        assertThat(field(field(made.body(), "whatsapp"), "phone")).isEqualTo("+91 90000 00777");
+        assertThat(field(field(made.body(), "whatsapp"), "windowOpenUntil")).isNull();   // they never wrote there
+        assertThat(field(field(made.body(), "ticket"), "notAcknowledged")).isEqualTo(false);
+        assertThat(jdbc.queryForObject("SELECT body FROM ticket_whatsapp WHERE kind = 'ACK'", String.class))
+                .contains("CLZ-1001").doesNotContain("Secret words");   // never quoted to a typed number
+        // The window is closed: the template goes first and the "Got it" waits, even past 23 hours
+        sendJob.runOnce();
+        assertThat(SENT).hasSize(1);
+        assertThat(SENT.get(0).type()).isEqualTo("template");
+        assertThat(SENT.get(0).to()).isEqualTo(GUEST);
+        assertThat(jdbc.queryForObject("SELECT status FROM ticket_whatsapp WHERE kind = 'ACK'", String.class))
+                .isEqualTo("HELD");
+        assertThat(reply(id, "We have refunded it.", List.of()).status()).isEqualTo(200);
+        CLOCK.set(NOW.plus(Duration.ofHours(30)));
+        sendJob.runOnce();
+        assertThat(SENT).hasSize(1);   // no second template
+        // They tap Show reply: the "Got it" and the reply go, in order, and the window is on this ticket
+        signed(button(GUEST, "wamid.in.tap", "SHOW_REPLY", "Show reply"));
+        inbox.drain();
+        sendJob.runOnce();
+        assertThat(SENT.stream().map(Sent::type).toList()).containsExactly("template", "text", "text");
+        assertThat(SENT.get(1).body().path("text").path("body").asString()).contains("CLZ-1001");
+        assertThat(SENT.get(2).body().path("text").path("body").asString()).contains("We have refunded it.");
+        assertThat(count("ticket_whatsapp WHERE status = 'CANCELLED'")).isZero();
+        assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                .isEqualTo(false);
+        // Their answer on WhatsApp joins this ticket (no second ticket), and support's next reply goes there too
+        signed(textAt(GUEST, "wamid.in.thanks", "Thanks, got the refund", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        assertThat(count("tickets")).isEqualTo(1);
+        assertThat(count("ticket_messages WHERE body = 'Thanks, got the refund' AND ticket_id = '" + id + "'"))
+                .isEqualTo(1);
+        assertThat(field(get("/admin/tickets/" + id, neha).body(), "replyVia")).isEqualTo("WHATSAPP");
+    }
+
+    @Test
+    void anAccountsPhoneGetsTheGotItInItsLanguageAndAnOptedOutNumberGetsNothing() {
+        Reply made = post("/admin/tickets/from-email", emailForm("asha.other@gmail.com", "9000000003", "Asha",
+                "", "My booking was cancelled"), neha);
+        assertThat(made.status()).as(made.text()).isEqualTo(201);
+        assertThat(field(made.body(), "requesterId")).isEqualTo(customer.toString());
+        assertThat(field(made.body(), "matchedByWhatsApp")).isEqualTo(true);
+        assertThat(field(made.body(), "replyVia")).isEqualTo("WHATSAPP");
+        assertThat(jdbc.queryForObject("SELECT language FROM ticket_whatsapp WHERE kind = 'ACK'", String.class))
+                .isEqualTo("te");
+        // A number that wrote STOP: no "Got it", not acknowledged, and support answers by hand (no account)
+        signed(textAt("919000000555", "wamid.in.stop", "STOP", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        Reply stopped = post("/admin/tickets/from-email", emailForm("someone@gmail.com", "9000000555", "Someone",
+                "", "Please call me"), neha);
+        assertThat(field(stopped.body(), "replyVia")).isEqualTo("BY_HAND");
+        assertThat(field(field(stopped.body(), "ticket"), "notAcknowledged")).isEqualTo(true);
+        assertThat(field(field(stopped.body(), "whatsapp"), "optedOut")).isEqualTo(true);
+        assertThat(count("ticket_whatsapp")).isEqualTo(1);   // only Asha's
+    }
+
+    @Test
+    void aPhoneNotConfirmedGetsNothingOnWhatsAppUntilThatNumberWritesInItself() {
+        // An account's phone, not confirmed: not linked, no "Got it", answered by hand
+        Map<String, Object> hers = emailForm("someone@yahoo.com", "9000000003", "Someone", "", "Secret complaint");
+        hers.put("phoneConfirmed", false);
+        Reply made = post("/admin/tickets/from-email", hers, neha);
+        assertThat(made.status()).as(made.text()).isEqualTo(201);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        assertThat(field(made.body(), "requesterId")).isNull();
+        assertThat(field(made.body(), "replyVia")).isEqualTo("BY_HAND");
+        assertThat(field(field(made.body(), "ticket"), "notAcknowledged")).isEqualTo(true);
+        assertThat(count("ticket_whatsapp")).isZero();
+        assertThat(reply(id, "We'll call you.", List.of()).status()).isEqualTo(200);
+        sendJob.runOnce();
+        assertThat(SENT).isEmpty();
+        // She writes on WhatsApp herself: her own ticket on her account; the email's ticket stays unlinked
+        signed(textAt("919000000003", "wamid.in.asha", "Hello support", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        assertThat(count("tickets")).isEqualTo(2);
+        assertThat(field(get("/admin/tickets/" + id, neha).body(), "requesterId")).isNull();
+        assertThat(count("ticket_messages WHERE ticket_id = '" + id + "' AND body = 'Hello support'")).isZero();
+        // A number with no account, not confirmed: nothing until it writes in; then it joins and replies go there
+        Map<String, Object> guest = emailForm("ravi@gmail.com", "90000 00777", "Ravi", "", "Another complaint");
+        guest.put("phoneConfirmed", false);
+        Reply second = post("/admin/tickets/from-email", guest, neha);
+        String gid = (String) field(field(second.body(), "ticket"), "id");
+        assertThat(field(second.body(), "replyVia")).isEqualTo("BY_HAND");
+        assertThat(count("ticket_whatsapp WHERE ticket_id = '" + gid + "'")).isZero();
+        signed(textAt(GUEST, "wamid.in.ravi", "It's Ravi about my email", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        assertThat(count("ticket_messages WHERE ticket_id = '" + gid + "' AND body = 'It''s Ravi about my email'"))
+                .isEqualTo(1);
+        assertThat(field(get("/admin/tickets/" + gid, neha).body(), "replyVia")).isEqualTo("WHATSAPP");
+    }
+
+    @Test
+    void aConfirmedAccountsGotItNeverQuotesTheEmail() {
+        Reply made = post("/admin/tickets/from-email", emailForm("asha.other@gmail.com", "9000000003", "Asha",
+                "Subject words", "Body words from the email"), neha);
+        assertThat(field(made.body(), "requesterId")).isEqualTo(customer.toString());
+        String ack = jdbc.queryForObject("SELECT body FROM ticket_whatsapp WHERE kind = 'ACK'", String.class);
+        assertThat(ack).contains("CLZ-1001").doesNotContain("Body words").doesNotContain("Subject words")
+                .doesNotContain("asha.other@gmail.com");
+    }
+
+    @Test
+    void withoutATemplateTheGotItWaitsAndTheTicketShowsNotAcknowledged() {
+        org.springframework.test.util.ReflectionTestUtils.setField(settings, "replyTemplate", "");
+        try {
+            Reply made = post("/admin/tickets/from-email", emailForm("x@gmail.com", "90000 00777", "X", "",
+                    "Help please"), neha);
+            String id = (String) field(field(made.body(), "ticket"), "id");
+            sendJob.runOnce();
+            assertThat(SENT).isEmpty();
+            assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                    .isEqualTo(true);
+            assertThat(count("ticket_events WHERE event = 'WHATSAPP_HELD'")).isEqualTo(1);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(settings, "replyTemplate", "ticket_reply");
+        }
+    }
+
+    private static Map<String, Object> emailForm(String email, String phone, String name, String subject,
+                                                 String message) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("requestId", UUID.randomUUID().toString());
+        m.put("email", email);
+        m.put("phone", phone);
+        m.put("name", name);
+        m.put("subject", subject);
+        m.put("message", message);
+        m.put("arrivedAt", NOW.minus(Duration.ofHours(1)).toString());
+        // These tests are about WhatsApp to the phone: support confirmed it is the sender's own
+        m.put("phoneConfirmed", true);
+        return m;
+    }
+
     /** A guest's ticket (its "Got it" sent); returns its id. */
     private String guestTicket() {
         signed(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
