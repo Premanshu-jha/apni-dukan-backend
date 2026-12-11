@@ -2591,8 +2591,8 @@ tested).
 
 - **Provider-neutral.** `WhatsAppProvider` (send a text, a template with its Show reply button, a photo/video/document
   by link; read media) is implemented by `CloudApiWhatsApp` in Meta's Cloud API format, at a configurable address
-  over https with a configurable auth header: Meta directly, or 360dialog (which takes Meta's format and relays Meta's
-  webhook unchanged).
+  over https with a configurable auth header. **The chosen provider is 360dialog** (which takes Meta's format and
+  relays Meta's webhook unchanged, signed); Meta directly works with the same code.
 - **Webhook** `POST /api/v1/helpdesk/whatsapp/webhook` (`GET` answers Meta's subscription check with `hub.challenge`
   for `WHATSAPP_VERIFY_TOKEN`), proved **exactly one** way, set by which secret is configured (two set: the server
   refuses to start): Meta's `X-Hub-Signature-256` (`WHATSAPP_APP_SECRET`), 360dialog's `x-360dialog-signature` (hex
@@ -2689,42 +2689,69 @@ tested).
    admin website can't show WhatsApp tickets' delivery and Try again).
 2. **Meta Business verification** for Clozest Network Private Limited in Meta Business Suite (Security Centre): the
    certificate of incorporation, PAN and the registered address; the name must match.
-3. **Choose how to connect.** Coexistence onboarding is run by a **Tech Provider or Solution Partner** (Embedded
-   Signup):
-   - **360dialog (recommended)**: takes Meta's message format and relays Meta's webhook unchanged, signs it
-     (`x-360dialog-signature`), offers coexistence. Base URL `https://waba-v2.360dialog.io`, header `D360-API-KEY`,
-     no phone-number id, `WHATSAPP_MEDIA_VIA_BASE=true`.
-   - **Gupshup**: offers coexistence, but its own webhook and API format: it needs an adapter (not built).
-   - **Meta direct**: register Clozest as a Tech Provider in Meta's developer console (longer; Meta's prices only).
-   (Interakt and AiSensy don't relay Meta's webhook format, so they would need an adapter too.)
-4. **Connect +91 63016 47629 from the Business app**: the number must have been active on the WhatsApp Business app
-   for at least 7 days (30 is safer; Meta and BSPs refuse younger numbers for coexistence), and the app must be
-   **2.24.17 or newer** and stay open while it syncs. In the provider's signup: "Connect your existing WhatsApp
-   Business app", enter the number, tap Connect in the app, confirm, choose whether to share chat history, enter the
-   code (or scan the QR). **Linked devices are unlinked**: link WhatsApp Web again afterwards (Meta doesn't support the
-   Windows desktop app or WearOS as companions under coexistence; the browser is fine). The app loses broadcast lists,
-   disappearing and view-once messages. **Open the Business app at least every 13 days** (see Disconnected above).
-5. **Webhook**: `https://api.clozest.in/api/v1/helpdesk/whatsapp/webhook`, verify token = `WHATSAPP_VERIFY_TOKEN`;
-   subscribe to `messages`, `smb_message_echoes` and `account_update` (with 360dialog, set its webhook URL to the same
-   address). In Cloudflare, **add `/api/v1/helpdesk/whatsapp/` to the existing Skip rule** (the one for the Razorpay
-   webhook), so its managed checks don't challenge Meta's or 360dialog's servers; the Transform Rule adds the edge
-   secret header as for every request.
+3. **The provider is 360dialog (decided).** It runs coexistence onboarding (Embedded Signup), takes Meta's Cloud API
+   message format at its own address and relays Meta's webhook unchanged, signed. Alternatives, not chosen: Gupshup
+   (coexistence, but its own API and webhook format: needs an adapter, not built) or Meta direct (Clozest registers as
+   a Tech Provider; longer). What the code expects from 360dialog (360dialog's docs, checked 11 Dec 2026):
+   - **Base URL** `https://waba-v2.360dialog.io`: messages go to `POST /messages` (no phone-number id in the path),
+     media to `GET /<media id>`.
+   - **Auth header** `D360-API-KEY: <the number's API key>` (360dialog Hub → the number → API key). Generating a new
+     key removes the number's webhook at 360dialog: set it again (step 5) and update `WHATSAPP_AUTH_VALUE`.
+   - **Signed webhooks**: 360dialog signs every messaging webhook with `x-360dialog-signature`, the lowercase hex
+     HMAC-SHA256 of the raw body under the account's **platform secret** (360dialog Hub → Integration → Generate
+     platform secret). That secret is `WHATSAPP_DIALOG_SECRET`; `WHATSAPP_APP_SECRET` and `WHATSAPP_WEBHOOK_SECRET`
+     stay empty (exactly one may be set). Generating a new secret signs every later webhook with it: paste the new one
+     in Railway at the same time.
+   - **Media via the base** (`WHATSAPP_MEDIA_VIA_BASE=true`): the media URL Meta gives (`https://lookaside.fbsbx.com/…`)
+     is fetched with the host swapped for `waba-v2.360dialog.io`, with the same `D360-API-KEY` header, as 360dialog
+     requires; such a link works for 5 minutes, so it is read straight after asking for it. 360dialog answers that
+     request with a **308** redirect to the file: the backend follows exactly one 301/302/307/308 itself (the HTTP
+     client follows none), and only to `https`, no user info, the **same host** it asked and port 443; the
+     `D360-API-KEY` goes only there, inside the same 90-second deadline and 25 MB limit. A redirect anywhere else, to
+     plain http, or a second redirect is refused (the message keeps the "couldn't be downloaded" note).
+4. **Coexistence onboarding of +91 63016 47629** (360dialog Hub → Add channel; the number stays in the WhatsApp
+   Business app):
+   - Before: the number must have been **active on the WhatsApp Business app for at least 7 days (30 days is
+     360dialog's recommendation: use 30)**; the latest Business app on a phone with a camera (Meta's minimum is
+     2.24.17); the Meta business portfolio of Clozest Network Private Limited with its legal name, address, website and
+     this number in Business Info (verified, step 2); not banned or restricted; no marketing messages enabled on it;
+     not connected to the Meta Business Suite inbox or Business AI (a linked Instagram account or Facebook Page can
+     block it: unlink first if it fails).
+   - Steps: choose the plan, enter the number and pick **"Yes, Business App"**; answer the Facebook-account question
+     (an Indian number may go with or without one) and click Open Meta Signup (allow pop-ups); confirm the Business
+     app's profile (picture, name, number, website); choose the Clozest portfolio (it can't be changed afterwards); in
+     the Business app tap the prompt and **scan the QR code** (or enter the code); choose whether to share chat history
+     and contacts (Meta allows one sync per onboarding); confirm the WhatsApp account's name and time zone (Asia/Kolkata).
+   - After: **linked devices are unlinked**: link WhatsApp Web again (WhatsApp for Windows and WearOS can't be
+     companions under coexistence; the browser is fine). Broadcast lists, disappearing, view-once and live-location
+     messages stop. At most 20 messages a second. **Open the Business app at least every 13 days** (see Disconnected
+     above).
+5. **Webhook, straight after onboarding** (within 24 hours, or the history sync doesn't start; after 7 days Meta's
+   history and app-state events are lost): set the number's webhook at 360dialog to
+   `https://api.clozest.in/api/v1/helpdesk/whatsapp/webhook` with `POST https://waba-v2.360dialog.io/v1/configs/webhook`,
+   header `D360-API-KEY`, body `{"url": "https://api.clozest.in/api/v1/helpdesk/whatsapp/webhook"}`. 360dialog then
+   delivers messages, statuses and `smb_message_echoes` there (no Meta subscription step; `WHATSAPP_VERIFY_TOKEN` is
+   still set, as the server asks for it, but only Meta direct uses it). In Cloudflare, **add
+   `/api/v1/helpdesk/whatsapp/` to the existing Skip rule** (the one for the Razorpay webhook), so its managed checks
+   don't challenge 360dialog's servers; the Transform Rule adds the edge secret header as for every request.
 6. **Railway variables** (backend; secrets he pastes himself, or Railway's generator where it says so):
-   - `WHATSAPP_BASE_URL` (https): `https://graph.facebook.com/v23.0` (Meta) or `https://waba-v2.360dialog.io`
-   - `WHATSAPP_AUTH_HEADER` / `WHATSAPP_AUTH_VALUE` (secret): `Authorization` / `Bearer <system user token>` (Meta),
-     `D360-API-KEY` / `<key>` (360dialog)
-   - `WHATSAPP_PHONE_NUMBER_ID`: WhatsApp Manager (required for Meta; empty for 360dialog)
-   - `WHATSAPP_VERIFY_TOKEN`: 16+ random characters, the same as in step 5
-   - exactly one of `WHATSAPP_APP_SECRET` (Meta app → Settings → Basic), `WHATSAPP_DIALOG_SECRET` (360dialog's webhook
-     secret), or `WHATSAPP_WEBHOOK_SECRET` (32+) with `WHATSAPP_WEBHOOK_SECRET_HEADER`
+   - `WHATSAPP_BASE_URL` = `https://waba-v2.360dialog.io`
+   - `WHATSAPP_AUTH_HEADER` = `D360-API-KEY`; `WHATSAPP_AUTH_VALUE` (secret) = the number's API key
+   - `WHATSAPP_PHONE_NUMBER_ID`: leave empty
+   - `WHATSAPP_DIALOG_SECRET` (secret) = 360dialog's platform secret (step 3); leave `WHATSAPP_APP_SECRET`,
+     `WHATSAPP_WEBHOOK_SECRET` and `WHATSAPP_WEBHOOK_SECRET_HEADER` empty
+   - `WHATSAPP_MEDIA_VIA_BASE` = `true` (`WHATSAPP_MEDIA_HOSTS` is then not used)
+   - `WHATSAPP_VERIFY_TOKEN`: 16+ random characters (Railway's generator)
    - `WHATSAPP_SENDER_KEY_SECRET`: 32+ random characters, **Railway's generator** (backend only)
-   - `WHATSAPP_MEDIA_HOSTS` (default `lookaside.fbsbx.com`); `WHATSAPP_MEDIA_VIA_BASE=true` for 360dialog
    - `WHATSAPP_TEMPLATE_REPLY` (step 7) and `WHATSAPP_TEMPLATE_LANGUAGES`: only approved ones, e.g. `en=en` (the
      default), later `en=en,hi=hi`
    - optional: `WHATSAPP_ACKS_PER_HOUR` (300), `WHATSAPP_MESSAGES_PER_SECOND` (20)
    - last: `WHATSAPP_ENABLED=true`. Anything required missing or wrong: the server refuses to start (the deploy fails,
      the old one keeps running).
-7. **Template approval** (WhatsApp Manager → Message templates): category **Utility**, name e.g. `ticket_reply`,
+   - (Meta direct instead: `https://graph.facebook.com/v23.0`, `Authorization` / `Bearer <system user token>`, the
+     phone-number id, `WHATSAPP_APP_SECRET`, `WHATSAPP_MEDIA_VIA_BASE=false`, and subscribe the app to `messages`,
+     `smb_message_echoes` and `account_update` with the verify token.)
+7. **Template approval** (360dialog Hub → Templates, or WhatsApp Manager → Message templates): category **Utility**, name e.g. `ticket_reply`,
    English first; body **"Clozest Support replied to your ticket {{1}}. Tap Show reply to read it."** (sample
    `CLZ-1043`) and one **quick reply** button "Show reply". The code sends the button component (index 0, payload
    `SHOW_REPLY`) and matches the tap on that payload. Add a language to `WHATSAPP_TEMPLATE_LANGUAGES` only once its
