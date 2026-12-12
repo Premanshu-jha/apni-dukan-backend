@@ -152,6 +152,16 @@ public class TicketAdminController {
         return tickets.reopen(me(), id, body.version());
     }
 
+    /**
+     * "Move to a new ticket" on one of their messages: a new ticket for the same person with that message (and its
+     * files), dated at it; they are told the new number. Answers the new ticket. 400 NOT_THEIRS / FIRST_MESSAGE;
+     * 404; 409 NOT_YOURS / TICKET_CHANGED.
+     */
+    @PostMapping("/{id}/messages/{seq}/move")
+    public Detail moveMessage(@PathVariable UUID id, @PathVariable long seq, @Valid @RequestBody Reopen body) {
+        return tickets.moveMessage(me(), id, seq, body.version());
+    }
+
     /** Super admins: gives it to someone else (assigneeId null = Unassigned). */
     @PostMapping("/{id}/assign")
     public Detail assign(@PathVariable UUID id, @Valid @RequestBody Assign body) {

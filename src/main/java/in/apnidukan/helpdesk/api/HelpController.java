@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -40,13 +41,16 @@ public class HelpController {
     public ResponseEntity<Created> ask(@Valid @RequestBody Ask body) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(tickets.ask(currentUser.get().userId(), body.app(), body.subject(), body.message(),
-                        body.fileIds()));
+                        body.fileIds(), body.about()));
     }
 
-    /** "My requests": this person's tickets, newest activity first (at most 30). */
+    /**
+     * "My requests": this person's tickets, newest activity first (at most 30). With {@code open=true}: every one
+     * not resolved, newest first (at most 100), for "Write to us"'s "add to your open request".
+     */
     @GetMapping("/tickets")
-    public List<TicketService.MyTicket> mine() {
-        return tickets.mine(currentUser.get().userId());
+    public List<TicketService.MyTicket> mine(@RequestParam(defaultValue = "false") boolean open) {
+        return open ? tickets.mineOpen(currentUser.get().userId()) : tickets.mine(currentUser.get().userId());
     }
 
     /** One of their own tickets with the conversation. 404 when it isn't theirs. */
@@ -55,22 +59,31 @@ public class HelpController {
         return tickets.myTicket(currentUser.get().userId(), id);
     }
 
-    /** Adds to one of their own tickets (reopens a resolved one). 400 VALIDATION_FAILED; 429 TOO_MANY_MESSAGES. */
+    /**
+     * Adds to one of their own tickets (reopens a resolved one). 400 VALIDATION_FAILED; 404; 409 TICKET_CLOSED
+     * (resolved over 7 days ago); 429 TOO_MANY_MESSAGES, TOO_MANY_REOPENS.
+     */
     @PostMapping("/tickets/{id}/messages")
     public TicketService.MyDetail add(@PathVariable UUID id, @Valid @RequestBody Add body) {
-        return tickets.addToMine(currentUser.get().userId(), id, body.message(), body.fileIds());
+        return tickets.addToMine(currentUser.get().userId(), id, body.message(), body.fileIds(), body.about());
     }
 
-    /** @param fileIds photos, videos or PDFs to send with it (POST /files/ticket), at most 5; may be null */
-    public record Add(@NotNull @Size(max = 6000) String message, @Size(max = 5) List<UUID> fileIds) {
+    /**
+     * @param fileIds photos, videos or PDFs to send with it (POST /files/ticket), at most 5; may be null
+     * @param about   the app screen it was written from (a key such as "bookings"); may be null
+     */
+    public record Add(@NotNull @Size(max = 6000) String message, @Size(max = 5) List<UUID> fileIds,
+                      @Size(max = 60) String about) {
     }
 
     /**
      * @param app     CUSTOMER or PARTNER: which app it was sent from
      * @param subject optional, at most 100 characters
      * @param message 10 to 5,000 characters
+     * @param about   the app screen it was written from (a key such as "bookings"); may be null
      */
     public record Ask(@NotNull TicketSource app, @Size(max = 200) String subject,
-                      @NotNull @Size(max = 6000) String message, @Size(max = 5) List<UUID> fileIds) {
+                      @NotNull @Size(max = 6000) String message, @Size(max = 5) List<UUID> fileIds,
+                      @Size(max = 60) String about) {
     }
 }
