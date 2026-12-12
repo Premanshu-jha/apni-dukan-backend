@@ -30,7 +30,7 @@ public class TicketStore {
 
     private static final String COLUMNS = "id, number, source, status, subject, requester_id, requester_email, "
             + "requester_name, assignee_id, created_at, last_message_at, resolved_at, version, sender_verified, "
-            + "requester_phone, not_acknowledged, phone_confirmed";
+            + "requester_phone, not_acknowledged, phone_confirmed, reopened_at";
     private static final RowMapper<Ticket> TICKET = (rs, i) -> new Ticket(rs.getObject("id", UUID.class),
             rs.getLong("number"), source(rs.getString("source")),
             TicketStatus.valueOf(rs.getString("status")), rs.getString("subject"),
@@ -39,7 +39,8 @@ public class TicketStore {
             rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("last_message_at").toInstant(),
             rs.getTimestamp("resolved_at") == null ? null : rs.getTimestamp("resolved_at").toInstant(),
             rs.getLong("version"), rs.getBoolean("sender_verified"), rs.getString("requester_phone"),
-            rs.getBoolean("not_acknowledged"), rs.getBoolean("phone_confirmed"));
+            rs.getBoolean("not_acknowledged"), rs.getBoolean("phone_confirmed"),
+            rs.getTimestamp("reopened_at") == null ? null : rs.getTimestamp("reopened_at").toInstant());
 
     private static final Logger log = LoggerFactory.getLogger(TicketStore.class);
     /** The unknown sources already warned about (once each, not on every row read). */
@@ -154,11 +155,100 @@ public class TicketStore {
      */
     public Optional<Long> addMessage(UUID ticketId, String direction, UUID authorId, String body, int attachments,
                                      String emailMessageId, boolean senderVerified, Instant now) {
+        return addMessage(ticketId, direction, authorId, body, attachments, emailMessageId, senderVerified, null, now);
+    }
+
+    /** As above, with the app screen it was written from ({@code about}: a key, or null). */
+    public Optional<Long> addMessage(UUID ticketId, String direction, UUID authorId, String body, int attachments,
+                                     String emailMessageId, boolean senderVerified, String about, Instant now) {
         return jdbc.query("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, attachments, "
-                        + "email_message_id, sender_verified, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "email_message_id, sender_verified, about, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT (email_message_id) DO NOTHING RETURNING seq", (rs, i) -> rs.getLong(1),
                 UUID.randomUUID(), ticketId, direction, authorId, body, attachments, emailMessageId, senderVerified,
-                ts(now)).stream().findFirst();
+                about, ts(now)).stream().findFirst();
+    }
+
+    /** A ticket made from another (a message moved): replies reach them the same way (a phone support confirmed). */
+    public void copyRouting(UUID toTicketId, UUID fromTicketId) {
+        jdbc.update("UPDATE tickets n SET phone_confirmed = o.phone_confirmed FROM tickets o WHERE n.id = ? "
+                + "AND o.id = ?", toTicketId, fromTicketId);
+    }
+
+    /** Opened again after a resolve (by the person writing, or by support): its "Due by" counts from now. */
+    public void reopened(UUID id, Instant now) {
+        jdbc.update("UPDATE tickets SET reopened_at = ? WHERE id = ?", ts(now), id);
+    }
+
+    /** How many times this ticket was opened again since then (ticket_events REOPENED, via ix_ticket_events_ticket). */
+    public long reopensSince(UUID ticketId, Instant since) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_events WHERE ticket_id = ? AND event = 'REOPENED' "
+                + "AND at >= ?", Long.class, ticketId, ts(since));
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * What the admin list shows under a ticket: its newest message's words and whether the person wrote after support
+     * last opened it. One statement for the whole page, each row read backwards through ix_ticket_messages_ticket.
+     * @param body   the newest message (from either side; a NOTE too), cut to {@code max} characters; null for none
+     * @param unread the person's newest message is newer than what support last opened (never opened: any message)
+     */
+    public record Preview(String body, String direction, boolean unread) {
+    }
+
+    public Map<UUID, Preview> previews(Collection<UUID> ticketIds, int max) {
+        if (ticketIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Preview> out = new java.util.HashMap<>();
+        jdbc.query("SELECT t.id, (SELECT left(m.body, ?) FROM ticket_messages m WHERE m.ticket_id = t.id "
+                        + "ORDER BY m.seq DESC LIMIT 1) AS body, (SELECT m.direction FROM ticket_messages m "
+                        + "WHERE m.ticket_id = t.id ORDER BY m.seq DESC LIMIT 1) AS direction, (SELECT max(m.seq) "
+                        + "FROM ticket_messages m WHERE m.ticket_id = t.id AND m.direction = 'IN') AS last_in, "
+                        + "t.support_seen_seq FROM tickets t WHERE t.id = ANY (CAST(? AS uuid[]))", rs -> {
+                    long lastIn = rs.getLong("last_in");
+                    boolean anyIn = !rs.wasNull();
+                    long seen = rs.getLong("support_seen_seq");
+                    boolean neverSeen = rs.wasNull();
+                    out.put(rs.getObject("id", UUID.class), new Preview(rs.getString("body"),
+                            rs.getString("direction"), anyIn && (neverSeen || lastIn > seen)));
+                }, max, ticketIds.stream().map(UUID::toString)
+                        .collect(java.util.stream.Collectors.joining(",", "{", "}")));   // a Postgres array literal
+        return out;
+    }
+
+    /** A support person opened the ticket with everything up to {@code seq} on screen (never moves backwards). */
+    public void seenBySupport(UUID ticketId, long seq) {
+        jdbc.update("UPDATE tickets SET support_seen_seq = ? WHERE id = ? AND (support_seen_seq IS NULL "
+                + "OR support_seen_seq < ?)", seq, ticketId, seq);
+    }
+
+    /** The person's open (not resolved) tickets, newest first: all of them up to {@code limit} (the apps' picker). */
+    public List<Mine> openOfRequester(UUID requesterId, int limit) {
+        return jdbc.query("SELECT " + COLUMNS + ", (SELECT m.created_at FROM ticket_messages m WHERE m.ticket_id = "
+                + "tickets.id AND m.direction = 'OUT' ORDER BY m.seq DESC LIMIT 1) AS last_reply_at FROM tickets "
+                + "WHERE requester_id = ? AND status <> 'RESOLVED' ORDER BY created_at DESC, id LIMIT ?",
+                (rs, i) -> new Mine(TICKET.mapRow(rs, i), rs.getTimestamp("last_reply_at") == null ? null
+                        : rs.getTimestamp("last_reply_at").toInstant()), requesterId, limit);
+    }
+
+    /**
+     * Moves one message (and its files) to another ticket. Its seq stays, so both conversations keep their order.
+     * @return whether it was on {@code fromTicketId} (false: moved or gone meanwhile)
+     */
+    public boolean moveMessage(UUID messageId, UUID fromTicketId, UUID toTicketId) {
+        int moved = jdbc.update("UPDATE ticket_messages SET ticket_id = ? WHERE id = ? AND ticket_id = ?",
+                toTicketId, messageId, fromTicketId);
+        if (moved == 1) {
+            jdbc.update("UPDATE ticket_message_files SET ticket_id = ? WHERE message_id = ?", toTicketId, messageId);
+        }
+        return moved == 1;
+    }
+
+    /** A ticket's dates set from its messages: created at {@code createdAt}, last activity its newest message. */
+    public void datesFromMessages(UUID ticketId, Instant createdAt, Instant now) {
+        jdbc.update("UPDATE tickets SET created_at = coalesce(?, created_at), last_message_at = coalesce((SELECT "
+                + "max(created_at) FROM ticket_messages WHERE ticket_id = ?), last_message_at), updated_at = ?, "
+                + "version = version + 1 WHERE id = ?", ts(createdAt), ticketId, ts(now), ticketId);
     }
 
     /**
@@ -367,14 +457,15 @@ public class TicketStore {
 
     public List<TicketMessage> messages(UUID ticketId) {
         return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
-                        + "whatsapp_id IS NOT NULL AS whatsapp "
+                        + "whatsapp_id IS NOT NULL AS whatsapp, about "
                         + "FROM ticket_messages WHERE ticket_id = ? ORDER BY seq", MESSAGE, ticketId);
     }
 
     private static final RowMapper<TicketMessage> MESSAGE = (rs, i) -> new TicketMessage(
             rs.getObject("id", UUID.class), rs.getLong("seq"), rs.getString("direction"),
             rs.getObject("author_id", UUID.class), rs.getString("body"), rs.getInt("attachments"),
-            rs.getBoolean("sender_verified"), rs.getTimestamp("created_at").toInstant(), rs.getBoolean("whatsapp"));
+            rs.getBoolean("sender_verified"), rs.getTimestamp("created_at").toInstant(), rs.getBoolean("whatsapp"),
+            rs.getString("about"));
 
     /** The seq of the person's latest message (0 when none). */
     public long lastIncomingSeq(UUID ticketId) {
@@ -603,12 +694,13 @@ public class TicketStore {
         if (unassigned) {
             sql.append(" AND assignee_id IS NULL");
         }
+        // The grievance promise counts from the last reopen (a new complaint then), else from when it came in
         if (createdBefore != null) {
-            sql.append(" AND created_at < ?");
+            sql.append(" AND coalesce(reopened_at, created_at) < ?");
             args.add(ts(createdBefore));
         }
         if (createdAfter != null) {
-            sql.append(" AND created_at >= ?");
+            sql.append(" AND coalesce(reopened_at, created_at) >= ?");
             args.add(ts(createdAfter));
         }
         if (before != null && beforeId != null) {
@@ -645,8 +737,9 @@ public class TicketStore {
      * @param createdAfter null: any time before {@code createdBefore}
      */
     public long unresolvedCreated(UUID assigneeId, Instant createdBefore, Instant createdAfter) {
-        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' AND created_at < ? "
-                + "AND (CAST(? AS timestamptz) IS NULL OR created_at >= ?) "
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "
+                + "AND coalesce(reopened_at, created_at) < ? "
+                + "AND (CAST(? AS timestamptz) IS NULL OR coalesce(reopened_at, created_at) >= ?) "
                 + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, ts(createdBefore), ts(createdAfter),
                 ts(createdAfter), assigneeId, assigneeId);
         return n == null ? 0 : n;
@@ -736,8 +829,8 @@ public class TicketStore {
     /** The newest message on this ticket, if any (a send repeated after a lost answer is the same as it). */
     public Optional<TicketMessage> lastMessage(UUID ticketId) {
         return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
-                + "whatsapp_id IS NOT NULL AS whatsapp FROM ticket_messages WHERE ticket_id = ? ORDER BY seq DESC "
-                + "LIMIT 1", MESSAGE, ticketId)
+                + "whatsapp_id IS NOT NULL AS whatsapp, about FROM ticket_messages WHERE ticket_id = ? "
+                + "ORDER BY seq DESC LIMIT 1", MESSAGE, ticketId)
                 .stream().findFirst();
     }
 

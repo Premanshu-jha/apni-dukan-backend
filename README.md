@@ -2739,6 +2739,22 @@ Then, the same day: delete the **original emails** (and any replies sent to them
 and empty them from Trash; note the date and the ticket numbers in the grievance log. (Whether a locked copy must be
 kept for a year first, as "Forget this number" keeps one, is a legal call: ask before running this.)
 
+### Support tickets: adding to an open request, and moving a message (V114; customer #48, partner #75, admin "Unreleased — adding to open requests")
+
+"Write to us" in the apps now adds to the person's open request by default. What the backend gives them, and support:
+
+| | API | Rule |
+|---|---|---|
+| The picker | `GET /api/v1/helpdesk/tickets?open=true` | Every request of theirs not RESOLVED, newest first, up to 100 (never cut by My requests' 30). Each `MyTicket` now also has `source` (CUSTOMER, PARTNER, WHATSAPP, EMAIL, EMAIL_MANUAL: the apps preselect only their own app's) and `dueBy`. Additive: older apps ignore them. |
+| Adding | `POST /api/v1/helpdesk/tickets/{id}/messages {message, fileIds?, about?}` | In this order: 400 VALIDATION_FAILED (the words, a bad `about`), 404 (not theirs), **409 TICKET_CLOSED** (resolved more than 7 days ago: send a new request), the same send repeated after a lost answer kept once (same words and files, within 2 minutes, still the newest, not resolved since), 429 TOO_MANY_MESSAGES (20 an hour), **429 TOO_MANY_REOPENS** (this resolved ticket opened again 3 times in the last day, counted from ticket_events REOPENED). |
+| The copy | (queued with the message) | An app add now sends the same kind of copy as a new request: `email.ticket.added` ("We've added your message to ticket CLZ-1001…", their words quoted) to their address; with no address and a WhatsApp number the ticket is answered on, `whatsapp.ticket.added` (never their words). A repeated send sends none. |
+| The screen | `about` on new questions and adds | A screen key (`bookings`, `salon/day`, `bookings/:id`: lowercase, digits, `/ : _ . -`, at most 60), never translated text; kept on the message (`ticket_messages.about`) and shown to support as "Opened from: …". |
+| Due by | `dueBy` (admin and apps), the DUE_SOON / OVERDUE views and counts | Counts 15 days from the **last reopen** (`tickets.reopened_at`, set when the person writes on a resolved ticket or support reopens it), else from when it came in. Reasoning: a message after a resolve is a new complaint received then, and the original one was already resolved inside its 15 days (Contact page: "We acknowledge a complaint within 24 hours and resolve it within 15 days"). To be confirmed by a lawyer. |
+| Admin list | `GET /admin/tickets`, `/admin/tickets/search` | Each row has `preview` (the newest message's first 140 characters), `previewFrom` (IN, OUT, NOTE) and `unread` (they wrote after support last opened it: `tickets.support_seen_seq`, set when the ticket page is opened). One extra query per page, no per-row queries. |
+| Move | `POST /admin/tickets/{id}/messages/{seq}/move {version}` | A new ticket for the same person and source, dated at that message, given to the same support person; the message and its files move (seq kept, so both conversations keep their order); MOVED_OUT on the old ticket, "Moved from CLZ-…" on the new. The person is told where our replies reach them (WhatsApp `whatsapp.ticket.moved`, else email `email.ticket.moved`) and, with an account, in their app's list (HELP_MOVED). 400 NOT_THEIRS (support's own message), FIRST_MESSAGE (the one the ticket began with stays); 404; 409 TICKET_CHANGED. |
+
+Tests: `HelpdeskIntegrationTest` "the open requests list…", "adding to a request resolved more than a week ago…", "…at most three times a day", "after a reopen dueBy counts from the reopen…", "the screen a message was written from…", "adding to a request sends the same copy…", "the admin list shows the newest message and unread…", "support moves a message…". Not tested: the WhatsApp copy of an add (needs a WhatsApp-only account), moving a message that carries files (the SQL moves `ticket_message_files` with it).
+
 ### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
 
 A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as "Need help" or an

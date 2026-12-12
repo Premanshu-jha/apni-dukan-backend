@@ -16,7 +16,7 @@ final class WhatsAppTexts {
 
     private static final String KEY = "whatsapp.ticket.";
     private static final List<String> KEYS = List.of("ack", "ackQuote", "ackMore", "signedBy", "signature",
-            "resolved", "fileInApp", "fileLink");
+            "resolved", "fileInApp", "fileLink", "added", "moved");
     /** The public privacy policy the "Got it" links to (people without an account never saw it in an app). */
     static final String PRIVACY = "https://clozest.in/privacy";
     /** How much of their first message the "Got it" quotes back (their copy of the complaint). */
@@ -128,6 +128,16 @@ final class WhatsAppTexts {
             return Language.EN;
         }
         return max == hi ? Language.HI : max == te ? Language.TE : max == ta ? Language.TA : Language.KN;
+    }
+
+    /** "Clozest Support: we've added your message to ticket CLZ-1043..." (a message added from the app). */
+    static String added(String ticket, Language language) {
+        return text(usable(language), "added", Map.of("ticket", ticket));
+    }
+
+    /** "...we've moved your message from ticket CLZ-1043 to a new ticket, CLZ-1050..." */
+    static String moved(String from, String ticket, Language language) {
+        return text(usable(language), "moved", Map.of("from", from, "ticket", ticket));
     }
 
     /** The language, if it has every WhatsApp text; English otherwise (never half one, half the other). */

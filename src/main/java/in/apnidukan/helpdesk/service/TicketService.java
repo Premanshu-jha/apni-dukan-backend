@@ -79,6 +79,16 @@ public class TicketService {
     static final int SUBJECT_MAX = 100;
     /** Opening a ticket again within this long isn't logged again as a profile view. */
     static final Duration VIEW_LOGGED_FOR = Duration.ofMinutes(30);
+    /** The apps' "add to my open request" picker: every open request of theirs, up to this many (newest first). */
+    static final int OPEN_MAX = 100;
+    /** A request resolved longer ago than this can't be added to from the app: a new one instead (409 TICKET_CLOSED). */
+    static final Duration CLOSED_AFTER = Duration.ofDays(7);
+    /** How often one ticket may be opened again from the app in a day (429 TOO_MANY_REOPENS). */
+    static final int REOPENS_PER_DAY = 3;
+    /** How much of the newest message the admin list shows under a ticket. */
+    static final int PREVIEW = 140;
+    /** The app screen a message was written from: a key ("bookings", "salon/day", "bookings/:id"), never words. */
+    private static final java.util.regex.Pattern ABOUT = java.util.regex.Pattern.compile("[a-z0-9][a-z0-9/:_.-]{0,59}");
 
     private final Notifications notifications;
     private final FileRefs files;
@@ -126,12 +136,19 @@ public class TicketService {
      * app.helpdesk.new-per-hour new tickets in an hour.
      * @param subject optional; the message's first words when blank
      */
-    @Transactional
     public Created ask(UUID userId, TicketSource source, String subject, String message, List<UUID> fileIds) {
+        return ask(userId, source, subject, message, fileIds, null);
+    }
+
+    /** As above, with the app screen it was written from ({@code about}: a key such as "bookings", or null). */
+    @Transactional
+    public Created ask(UUID userId, TicketSource source, String subject, String message, List<UUID> fileIds,
+                       String about) {
         if (source != TicketSource.CUSTOMER && source != TicketSource.PARTNER) {
             throw ApiException.badRequest("VALIDATION_FAILED", "app must be CUSTOMER or PARTNER");
         }
         List<UUID> sent = checkFiles(fileIds);
+        String screen = about(about);
         String text = MessageText.clean("message", message, MESSAGE_MIN, MESSAGE_MAX);
         String typed = subject == null ? "" : MessageText.line("subject", subject, 0, SUBJECT_MAX);
         // A subject of one letter (or none) says nothing: the message's first words instead
@@ -151,7 +168,7 @@ public class TicketService {
                     "You've sent several requests in the last hour. We'll answer those first; add anything more by "
                             + "replying to our email.");
         }
-        Ticket t = open(source, title, userId, email, null, text, 0, null, true, now);
+        Ticket t = open(source, title, userId, email, null, text, 0, null, true, screen, now);
         attach(t, userId, sent);
         return new Created(t.id(), t.label(), email);
     }
@@ -217,7 +234,7 @@ public class TicketService {
         }
         Ticket t = open(TicketSource.EMAIL, e.subject().isBlank() ? "(no subject)" : e.subject(), requesterId,
                 e.fromAddress(), requesterId == null && !e.fromName().isBlank() ? e.fromName() : null,
-                e.text(), e.attachments(), e.messageId(), e.senderVerified(), now);
+                e.text(), e.attachments(), e.messageId(), e.senderVerified(), null, now);
         attachEmailed(t, fileIds);
         return Received.CREATED;
     }
@@ -291,10 +308,10 @@ public class TicketService {
 
     /** A new ticket with its first message, given to someone, its acknowledgement queued. Holds the assigner's locks. */
     private Ticket open(TicketSource source, String subject, UUID requesterId, String email, String name, String text,
-                        int attachments, String messageId, boolean verified, Instant now) {
+                        int attachments, String messageId, boolean verified, String about, Instant now) {
         UUID to = assigner.next(requesterId);
         Ticket t = store.insert(source, subject, requesterId, email, name, to, verified, now);
-        store.addMessage(t.id(), "IN", requesterId, text, attachments, messageId, verified, now);
+        store.addMessage(t.id(), "IN", requesterId, text, attachments, messageId, verified, about, now);
         store.addEvent(t.id(), null, "CREATED", switch (source) {
             case EMAIL -> "By email";
             case CUSTOMER -> "From the customer app";
@@ -324,7 +341,13 @@ public class TicketService {
      */
     private boolean incoming(Ticket t, UUID authorId, String text, int attachments, String messageId, boolean verified,
                              Instant now) {
-        if (store.addMessage(t.id(), "IN", authorId, text, attachments, messageId, verified, now).isEmpty()) {
+        return incoming(t, authorId, text, attachments, messageId, verified, null, now);
+    }
+
+    /** As above, with the app screen it was written from ({@code about}, or null). */
+    private boolean incoming(Ticket t, UUID authorId, String text, int attachments, String messageId, boolean verified,
+                             String about, Instant now) {
+        if (store.addMessage(t.id(), "IN", authorId, text, attachments, messageId, verified, about, now).isEmpty()) {
             return false;
         }
         cameBack(t, now);
@@ -349,6 +372,7 @@ public class TicketService {
         }
         if (t.status() == TicketStatus.RESOLVED) {
             store.addEvent(t.id(), null, "REOPENED", "They wrote again", now);
+            store.reopened(t.id(), now);   // a new complaint now: its 15 days count from here
         }
         store.update(t.id(), TicketStatus.OPEN, assignee, now, null, now);
     }
@@ -1103,7 +1127,7 @@ public class TicketService {
                 v.equals("OVERDUE") ? overdue : v.equals("DUE_SOON") ? dueSoon : null,
                 v.equals("DUE_SOON") ? overdue : null, before, beforeId, PAGE);
         Map<UUID, String> names = names(tickets);
-        return tickets.stream().map(t -> summary(t, names)).toList();
+        return summaries(tickets, names);
     }
 
     /**
@@ -1159,7 +1183,7 @@ public class TicketService {
             }
         }
         Map<UUID, String> names = names(found);
-        return found.stream().map(t -> summary(t, names)).toList();
+        return summaries(found, names);
     }
 
     /**
@@ -1245,6 +1269,7 @@ public class TicketService {
             }
             // Its activity is now: it comes to the top of the lists, not below two months of others
             store.update(t.id(), TicketStatus.OPEN, assignee, now, null, now);
+            store.reopened(t.id(), now);
             store.addEvent(t.id(), adminId, "REOPENED", "Opened again by " + name(adminId) + " (nobody was emailed)",
                     now);
         }
@@ -1261,12 +1286,7 @@ public class TicketService {
         if (t.requesterId() == null) {
             return;   // an email from someone without an account: the email is all
         }
-        // A WhatsApp ticket or one made by hand: the partner app for someone in a salon's team, else the customer
-        // app
-        boolean partner = t.source() == TicketSource.PARTNER
-                || ((t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
-                && memberships.find(t.requesterId()).isPresent());
-        String type = partner ? PARTNER_REPLIED : CUSTOMER_REPLIED;
+        String type = noticeType(t);
         notifications.cancelPending(t.id(), type);
         notifications.queue(new Notifications.Notice(t.requesterId(), type, t.id(), now,
                 resolved ? "Support resolved " + t.label() : "Support replied on " + t.label(),
@@ -1275,6 +1295,96 @@ public class TicketService {
                 .in(resolved ? "HELP_RESOLVED" : "HELP_REPLIED", Map.of("ticket", t.label())));
     }
 
+
+    /**
+     * Which app's list a notice about this ticket goes to: a WhatsApp ticket or one made by hand to the partner app
+     * for someone in a salon's team, else the customer app; an app's own ticket to that app.
+     */
+    private String noticeType(Ticket t) {
+        boolean partner = t.source() == TicketSource.PARTNER
+                || ((t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
+                && memberships.find(t.requesterId()).isPresent());
+        return partner ? PARTNER_REPLIED : CUSTOMER_REPLIED;
+    }
+
+    // ---------- moving a message to a new ticket ----------
+
+    /**
+     * "Move to a new ticket" on one of the person's messages (they raised something else on an open request): a new
+     * ticket for the same person and the same source, dated at that message, given to the same support person, with
+     * the message and its files moved there (the conversations keep their order). History on both tickets. The person
+     * is told "We moved your message to CLZ-…" where our replies reach them (WhatsApp, else email) and, with an
+     * account, in their app's list. 404 (not theirs to see, or no such message); 409 NOT_YOURS / TICKET_CHANGED
+     * ({@code version}); 400 NOT_THEIRS (only a message from the person moves), FIRST_MESSAGE (the message the
+     * ticket began with stays).
+     */
+    @Transactional
+    public Detail moveMessage(UUID adminId, UUID ticketId, long seq, long version) {
+        TeamRole role = requireHandles(adminId);
+        assigner.lock();   // a new ticket and its holder, as every change of holder
+        Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
+        if (role == TeamRole.SUPPORT && !adminId.equals(t.assigneeId())) {
+            throw ApiException.notFound("Ticket");
+        }
+        if (t.version() != version) {
+            throw new ApiException(HttpStatus.CONFLICT, "TICKET_CHANGED",
+                    "This ticket changed meanwhile. Check it again, then choose.");
+        }
+        List<TicketMessage> messages = store.messages(t.id());
+        TicketMessage m = messages.stream().filter(x -> x.seq() == seq).findFirst()
+                .orElseThrow(() -> ApiException.notFound("Message"));
+        if (!m.direction().equals("IN")) {
+            throw ApiException.badRequest("NOT_THEIRS", "Only a message from them can be moved to a new ticket.");
+        }
+        TicketMessage first = messages.stream().filter(x -> x.direction().equals("IN")).findFirst().orElseThrow();
+        if (first.id().equals(m.id())) {
+            throw ApiException.badRequest("FIRST_MESSAGE",
+                    "This is the message the ticket began with, so it stays. Move a later one.");
+        }
+        Instant now = clock.instant();
+        String subject = m.body().isBlank() ? "(a file they sent)" : MessageText.subjectFrom(m.body(), SUBJECT_MAX);
+        Ticket made = store.insert(t.source(), subject, t.requesterId(), t.requesterEmail(), t.requesterName(),
+                t.requesterPhone(), t.assigneeId(), t.senderVerified(), now);
+        store.copyRouting(made.id(), t.id());
+        if (!store.moveMessage(m.id(), t.id(), made.id())) {
+            throw new ApiException(HttpStatus.CONFLICT, "TICKET_CHANGED",
+                    "This ticket changed meanwhile. Check it again, then choose.");
+        }
+        store.datesFromMessages(made.id(), m.createdAt(), now);
+        store.datesFromMessages(t.id(), null, now);
+        String who = name(adminId);
+        store.addEvent(t.id(), adminId, "MOVED_OUT", "Their message of " + shownTime(m.createdAt()) + " moved to "
+                + made.label() + " by " + who, now);
+        store.addEvent(made.id(), adminId, "CREATED", "Moved from " + t.label() + " by " + who, now);
+        store.addEvent(made.id(), null, made.assigneeId() == null ? "UNASSIGNED" : "ASSIGNED",
+                made.assigneeId() == null ? "Nobody is in support yet" : "Given to " + name(made.assigneeId()), now);
+        tellMoved(t, store.find(made.id()).orElseThrow(), now);
+        return get(adminId, made.id());
+    }
+
+    /** "We moved your message to CLZ-…": where our replies reach them, and in their app's list (an account). */
+    private void tellMoved(Ticket from, Ticket made, Instant now) {
+        String wa = whatsAppReplyTo(made);
+        String to = wa != null ? null : emailTo(made);
+        if (wa != null) {
+            Language language = whatsAppLanguage(made.requesterId(), latestIncomingText(made));
+            whatsapp.queue(made.id(), null, wa, "REPLY", WhatsAppTexts.moved(from.label(), made.label(), language),
+                    null, language.code(), made.label(), "PENDING", now);
+        } else if (to != null) {
+            Language language = emailLanguage(made);
+            store.queueEmail(made.id(), to, TicketEmails.movedSubject(made, language),
+                    TicketEmails.movedBody(from, made, requesterName(made), language), now);
+        }
+        if (made.requesterId() != null && users.isActive(made.requesterId())) {
+            notifications.queue(new Notifications.Notice(made.requesterId(), noticeType(made), made.id(), now,
+                    "Your message is now " + made.label(),
+                    "We moved it to a new request so each problem gets its own answer. Tap to see it.",
+                    "/help/requests/" + made.id(), Map.of()).in("HELP_MOVED", Map.of("ticket", made.label())));
+        } else if (wa == null && to == null) {
+            store.addEvent(made.id(), null, "TELL_BY_HAND", "Nothing reaches them from here: tell them by email or a "
+                    + "call that their message is now " + made.label(), now);
+        }
+    }
 
     /** The notification types (their first word puts them in the right app's list). */
     static final String CUSTOMER_REPLIED = "CUSTOMERHELP_REPLIED";
@@ -1345,6 +1455,16 @@ public class TicketService {
         return store.ofRequester(userId, MINE).stream().map(m -> MyTicket.of(m.ticket(), m.lastReplyAt())).toList();
     }
 
+    /**
+     * The apps' "add to my open request" picker: every one of this person's requests not resolved (with our team, or
+     * we replied), newest first, up to {@value #OPEN_MAX}: never cut off by My requests' 30 latest.
+     */
+    @Transactional(readOnly = true)
+    public List<MyTicket> mineOpen(UUID userId) {
+        return store.openOfRequester(userId, OPEN_MAX).stream().map(m -> MyTicket.of(m.ticket(), m.lastReplyAt()))
+                .toList();
+    }
+
     /** One of this person's own tickets with its messages (no internal history). 404 when it isn't theirs. */
     @Transactional(readOnly = true)
     public MyDetail myTicket(UUID userId, UUID ticketId) {
@@ -1372,15 +1492,26 @@ public class TicketService {
                         m.attachments(), m.createdAt(), files(attached.get(m.id()), links))).toList());
     }
 
+    public MyDetail addToMine(UUID userId, UUID ticketId, String message, List<UUID> fileIds) {
+        return addToMine(userId, ticketId, message, fileIds, null);
+    }
+
     /**
-     * Adds to one of this person's own tickets from the app; it waits on us again (reopened if resolved). 404 when
-     * it isn't theirs; 400 VALIDATION_FAILED (2 to 5,000 characters); 429 TOO_MANY_MESSAGES past 20 an hour.
+     * Adds to one of this person's own tickets from the app; it waits on us again (reopened if resolved), and the
+     * same copy as for a new request goes to them (email, or WhatsApp for a ticket that is answered there). In this
+     * order: 400 VALIDATION_FAILED (2 to 5,000 characters, a bad {@code about}); 404 when it isn't theirs; 409
+     * TICKET_CLOSED when it was resolved more than 7 days ago (a new request instead); the same send repeated after a
+     * lost answer (same words and files, within 2 minutes, still the newest, not resolved since) is kept once; 429
+     * TOO_MANY_MESSAGES past 20 an hour; 429 TOO_MANY_REOPENS when this resolved ticket was opened again 3 times in
+     * the last day.
+     * @param about the app screen it was written from (a key such as "bookings"), or null
      */
     @Transactional
-    public MyDetail addToMine(UUID userId, UUID ticketId, String message, List<UUID> fileIds) {
+    public MyDetail addToMine(UUID userId, UUID ticketId, String message, List<UUID> fileIds, String about) {
         List<UUID> sent = checkFiles(fileIds);
         // With files the words may be left out ("here is the photo" is optional)
         String text = MessageText.clean("message", message, sent.isEmpty() ? 2 : 0, MESSAGE_MAX);
+        String screen = about(about);
         // Whose it is, before any lock (who asked never changes): someone else's id never waits on the helpdesk lock
         Ticket seen = store.find(ticketId).filter(x -> userId.equals(x.requesterId()))
                 .orElseThrow(() -> ApiException.notFound("Ticket"));
@@ -1394,6 +1525,11 @@ public class TicketService {
         store.lockPerson(userId);   // their sends to several tickets at once are counted one after the other
         Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
         Instant now = clock.instant();   // after the locks: never earlier than a reply saved while we waited
+        if (t.status() == TicketStatus.RESOLVED && t.resolvedAt() != null
+                && t.resolvedAt().isBefore(now.minus(CLOSED_AFTER))) {
+            throw new ApiException(HttpStatus.CONFLICT, "TICKET_CLOSED",
+                    "This request was closed a while ago. Send it as a new request.");
+        }
         // The answer to their send was lost and they sent it again: the same words, still the newest message (nobody
         // answered since), within two minutes, and not resolved since. A "yes" after support's question is new.
         // With files: the same files too (each can be sent once, so sending them again means the same send).
@@ -1409,9 +1545,49 @@ public class TicketService {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_MESSAGES",
                     "You've written a lot in the last hour. We'll read those first.");
         }
-        incoming(t, userId, text, 0, null, true, now);
+        if (t.status() == TicketStatus.RESOLVED
+                && store.reopensSince(t.id(), now.minus(Duration.ofDays(1))) >= REOPENS_PER_DAY) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REOPENS",
+                    "This request was opened again several times today. Send it as a new request.");
+        }
+        incoming(t, userId, text, 0, null, true, screen, now);
         attach(t, userId, sent);
+        acknowledgeAdded(store.find(t.id()).orElse(t), text, now);
         return myTicket(userId, ticketId);
+    }
+
+    /**
+     * The copy of a message added from the app, as a new request gets one: by email to their address (their words
+     * quoted), or for a ticket answered on WhatsApp with no address, on WhatsApp (never their words there). Nothing
+     * when neither can reach them (the app shows it anyway).
+     */
+    private void acknowledgeAdded(Ticket t, String text, Instant now) {
+        String to = emailTo(t);
+        if (to != null) {
+            Language language = emailLanguage(t);
+            store.queueEmail(t.id(), to, TicketEmails.addedSubject(t, language),
+                    TicketEmails.addedBody(t, requesterName(t), text, language), now);
+            return;
+        }
+        String wa = whatsAppNumber(t);
+        if (wa != null && whatsapp.acksSince(now.minus(Duration.ofHours(1))) < whatsappSettings.acksPerHour()) {
+            Language language = whatsAppLanguage(t.requesterId(), text);
+            whatsapp.queue(t.id(), null, wa, "ACK", WhatsAppTexts.added(t.label(), language), null, language.code(),
+                    t.label(), "PENDING", now);
+        }
+    }
+
+    /** The app screen a message came from: null when not sent; 400 VALIDATION_FAILED when it isn't a screen key. */
+    private static String about(String about) {
+        if (about == null || about.isBlank()) {
+            return null;
+        }
+        String key = about.strip();
+        if (!ABOUT.matcher(key).matches()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("about", "a screen key: lowercase letters, digits and / : _ . - (at most 60)"));
+        }
+        return key;
     }
 
     /** Whether a message carries exactly these files (none when there are none). */
@@ -1575,6 +1751,10 @@ public class TicketService {
             }
         }
         List<TicketMessage> messages = store.messages(t.id());
+        if (!messages.isEmpty()) {
+            // On a support person's screen now: no longer "unread" in the lists (until they write again)
+            store.seenBySupport(t.id(), messages.get(messages.size() - 1).seq());
+        }
         List<TicketEvent> events = store.events(t.id());
         Set<UUID> people = new HashSet<>();
         messages.forEach(m -> addIfSet(people, m.authorId()));
@@ -1601,7 +1781,7 @@ public class TicketService {
                         : notThem(t, m) && m.senderVerified() ? SOMEONE_ELSE : displayName(t, names),
                         m.body(), m.attachments(), m.senderVerified() && !notThem(t, m), m.createdAt(),
                         files(attached.get(m.id()), links), m.whatsapp(),
-                        byMessage.getOrDefault(m.id(), List.of()))).toList(),
+                        byMessage.getOrDefault(m.id(), List.of()), m.about())).toList(),
                 events.stream().map(e -> new Event(e.event(), e.actorId() == null ? null
                         : names.getOrDefault(e.actorId(), DELETED), e.detail(), e.at())).toList(),
                 profile, earlier, emails.getOrDefault("PENDING", 0L), emails.getOrDefault("FAILED", 0L),
@@ -1618,7 +1798,7 @@ public class TicketService {
      * is known (their account's, or the Indian script their first message is written in).
      */
     private List<AckText> manualAck(Ticket t, List<TicketMessage> messages) {
-        Instant dueBy = t.createdAt().plus(Duration.ofDays(DUE_DAYS));
+        Instant dueBy = t.dueFrom().plus(Duration.ofDays(DUE_DAYS));
         Language theirs = t.requesterId() != null ? Language.orEnglish(users.language(t.requesterId()))
                 : WhatsAppTexts.fromScript(messages.stream().filter(m -> m.direction().equals("IN"))
                 .map(TicketMessage::body).findFirst().orElse(""));
@@ -1984,11 +2164,23 @@ public class TicketService {
     }
 
     private Summary summary(Ticket t, Map<UUID, String> names) {
+        return summary(t, names, null);
+    }
+
+    private Summary summary(Ticket t, Map<UUID, String> names, TicketStore.Preview preview) {
         return new Summary(t.id(), t.label(), t.subject(), t.status(), t.source(), displayName(t, names),
                 t.assigneeId(), t.assigneeId() == null ? null : names.getOrDefault(t.assigneeId(), DELETED),
                 t.createdAt(), t.lastMessageAt(), t.requesterPhone() == null ? null : shownPhone(t.requesterPhone()),
-                t.status() == TicketStatus.RESOLVED ? null : t.createdAt().plus(Duration.ofDays(DUE_DAYS)),
-                t.notAcknowledged());
+                t.status() == TicketStatus.RESOLVED ? null : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
+                t.notAcknowledged(), t.reopenedAt(), preview == null ? null : preview.body(),
+                preview == null || preview.body() == null ? null : preview.direction(),
+                preview != null && preview.unread());
+    }
+
+    /** Summaries for a list page, each with its newest message and unread mark (one query for the page). */
+    private List<Summary> summaries(List<Ticket> tickets, Map<UUID, String> names) {
+        Map<UUID, TicketStore.Preview> previews = store.previews(tickets.stream().map(Ticket::id).toList(), PREVIEW);
+        return tickets.stream().map(t -> summary(t, names, previews.get(t.id()))).toList();
     }
 
     /**
@@ -2091,10 +2283,16 @@ public class TicketService {
      * @param dueBy        when the grievance promise says it is resolved by ({@value #DUE_DAYS} days after it came);
      *                     null once resolved
      * @param notAcknowledged the "we've got it" (email or WhatsApp) was skipped, cancelled or not delivered
+     * @param reopenedAt   when it was last opened again after a resolve (its dueBy counts from here); null: never
+     * @param preview      the newest message's first {@value #PREVIEW} characters (lists and search; null on a
+     *                     ticket's own page and when it has none)
+     * @param previewFrom  who wrote that message: IN (them), OUT (support) or NOTE; null with no preview
+     * @param unread       they wrote after a support person last opened it (or nobody has opened it yet)
      */
     public record Summary(UUID id, String number, String subject, TicketStatus status, TicketSource source,
                           String requester, UUID assigneeId, String assigneeName, Instant createdAt,
-                          Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged) {
+                          Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged,
+                          Instant reopenedAt, String preview, String previewFrom, boolean unread) {
     }
 
     /**
@@ -2140,10 +2338,12 @@ public class TicketService {
      * @param direction IN (from the person), OUT (our reply) or NOTE (support's internal note: an email from another
      *                  address about this ticket; never shown to them nor sent)
      * @param senderVerified false for an email whose From couldn't be proven (it may not be from them)
+     * @param about     the app screen it was written from (a key such as "bookings"; the admin shows "Opened from:
+     *                  bookings"); null otherwise
      */
     public record Message(long seq, String direction, String author, String body, int attachments,
                           boolean senderVerified, Instant at, List<MessageFile> files, boolean whatsapp,
-                          List<Delivery> whatsappDeliveries) {
+                          List<Delivery> whatsappDeliveries, String about) {
         public Message {
             files = List.copyOf(files);
             whatsappDeliveries = List.copyOf(whatsappDeliveries);
@@ -2220,11 +2420,18 @@ public class TicketService {
      *                    the apps mark a request answered when this is newer than what the person has read, as the
      *                    status alone (WAITING) misses a reply-and-resolve. The person's own messages never change it.
      */
+    /**
+     * @param source where it came from: CUSTOMER or PARTNER (that app), WHATSAPP, EMAIL or EMAIL_MANUAL (by hand);
+     *               the apps preselect only their own app's (added after lastReplyAt: older apps ignore it)
+     * @param dueBy  when the grievance promise says it is resolved by (15 days after it came in, or after it was last
+     *               opened again); null once resolved
+     */
     public record MyTicket(UUID id, String number, String subject, TicketStatus status, Instant createdAt,
-                           Instant lastMessageAt, Instant lastReplyAt) {
+                           Instant lastMessageAt, Instant lastReplyAt, TicketSource source, Instant dueBy) {
         static MyTicket of(Ticket t, Instant lastReplyAt) {
             return new MyTicket(t.id(), t.label(), t.subject(), t.status(), t.createdAt(), t.lastMessageAt(),
-                    lastReplyAt);
+                    lastReplyAt, t.source(), t.status() == TicketStatus.RESOLVED ? null
+                    : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)));
         }
     }
 
