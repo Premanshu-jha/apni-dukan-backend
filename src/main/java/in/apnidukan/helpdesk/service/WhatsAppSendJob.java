@@ -5,6 +5,7 @@ import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.notify.Language;
 import in.apnidukan.helpdesk.domain.Ticket;
+import in.apnidukan.helpdesk.domain.TicketSource;
 import in.apnidukan.helpdesk.repo.TicketStore;
 import in.apnidukan.helpdesk.repo.WhatsAppStore;
 import in.apnidukan.helpdesk.repo.WhatsAppStore.Outgoing;
@@ -182,12 +183,17 @@ public class WhatsAppSendJob {
 
     private boolean send(Outgoing o) {
         Instant now = clock.instant();
-        if (o.kind().equals("ACK") && o.createdAt().isBefore(now.minus(Duration.ofHours(23)))) {
+        Ticket ticket = tickets.find(o.ticketId()).orElse(null);
+        // A ticket support made by hand: the person never wrote on WhatsApp, so its "Got it" follows the window's
+        // rules like a reply (the template first), and may go later than 23 hours (held until they tap Show reply)
+        boolean fromEmail = ticket != null && ticket.source() == TicketSource.EMAIL_MANUAL;
+        boolean freeForm = o.kind().equals("ACK") && !fromEmail;
+        if (freeForm && o.createdAt().isBefore(now.minus(Duration.ofHours(23)))) {
             store.markCancelled(o.id(), "TOO_LATE");
             transactions.executeWithoutResult(s -> tickets.notAcknowledged(o.ticketId()));
             return false;
         }
-        String reason = recipientProblem(o);
+        String reason = recipientProblem(o, ticket);
         if (reason != null) {
             // The number changed hands, the account went, or they opted out: never to whoever has it now
             store.cancel(o.id(), reason);
@@ -196,7 +202,7 @@ public class WhatsAppSendJob {
             return false;
         }
         try {
-            if (!o.kind().equals("ACK") && !windowOpen(o.toPhone(), now)) {
+            if (!freeForm && !windowOpen(o.toPhone(), now)) {
                 return outsideWindow(o, now);
             }
             String id = switch (o.kind()) {
@@ -209,7 +215,7 @@ public class WhatsAppSendJob {
             store.markSent(o.id(), id, clock.instant());
             return true;
         } catch (WhatsAppProvider.ProviderException e) {
-            if (e.windowClosed() && !o.kind().equals("ACK")) {
+            if (e.windowClosed() && !freeForm) {
                 return outsideWindow(o, now);   // Meta's clock says the window closed: the template instead
             }
             failed(o, e.retryable(), e.reason(), now);
@@ -225,8 +231,7 @@ public class WhatsAppSendJob {
      * account deleted), an account's phone is no longer that number (changed, or recovered on another), or the
      * number asked us to stop.
      */
-    private String recipientProblem(Outgoing o) {
-        Ticket t = tickets.find(o.ticketId()).orElse(null);
+    private String recipientProblem(Outgoing o, Ticket t) {
         if (t == null || t.requesterPhone() == null || !o.toPhone().equals(t.requesterPhone())) {
             return "RECIPIENT_CHANGED";
         }
@@ -301,6 +306,9 @@ public class WhatsAppSendJob {
             hold(o, seq, now);
             event(o, "WHATSAPP_HELD", "Outside WhatsApp's 24-hour window and no template is set "
                     + "(WHATSAPP_TEMPLATE_REPLY): it goes when they write again", now);
+            if (o.kind().equals("ACK")) {   // a ticket made by hand: nothing reaches them for now
+                transactions.executeWithoutResult(s -> tickets.notAcknowledged(o.ticketId()));
+            }
             return false;
         }
         String template;

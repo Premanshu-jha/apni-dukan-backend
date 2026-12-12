@@ -2578,6 +2578,167 @@ Deploy the backend first (an old partner app that sends a Udyam or Shops and Est
 `type`; an old admin site's "Mark as checked" and documents list stop working), then the apps, then set
 `ANTHROPIC_API_KEY` in Railway.
 
+### New ticket by hand (V111–V113; admin website "Unreleased — New ticket by hand")
+
+Extra to the automatic email tickets, which stay exactly as they are (support@clozest.in → Cloudflare Email Routing →
+the Email Worker `clozest-support-email` → `POST /api/v1/helpdesk/inbound` → a ticket, with a copy of every email to
+the company inbox; see "By email" under "Support tickets"). **New ticket by hand** on the admin website is for a
+complaint that didn't arrive as a ticket: **by phone, by letter, in person, or an email that didn't arrive as a
+ticket** (sent straight to the company inbox, forwarded by someone, or one the backend didn't take: it was down, or
+the sender was over the limits). From then on it is a ticket like any other, with its number and its 24-hour and
+15-day tracking (the Consumer Protection (E-Commerce) Rules' complaint tracking).
+
+**How it works** (module `in.apnidukan.helpdesk`, `TicketService.fromEmail`, `addEmail`, `acknowledged`):
+
+- `POST /api/v1/admin/tickets/from-email {requestId, email, phone?, phoneConfirmed?, name, subject?, message,
+  arrivedAt, fileIds?}` (support people and super admins; anyone else 404) → **201** with the ticket as `GET /{id}`
+  shows it; **200** with the same ticket when this `requestId` made it already with the same fields (a double tap, a
+  retry after a lost answer, two tabs: the admin website makes one id when the form opens); **409 `REQUEST_REUSED`**
+  when that `requestId` comes again with edited fields (a fingerprint of what was sent, `tickets.request_hash`, is
+  compared), naming the ticket it made. 400 `VALIDATION_FAILED` naming the field: `email` (their address, one,
+  kept in lower case; optional when a phone is given, and `email` is named when neither is), `phone` (an Indian mobile, "+91" or a leading 0 allowed, or empty), `name` (1–100),
+  `subject` (at most 100; empty: the text's first words), `message` (what they said, 2–10,000 characters: the request
+  stays under the 64 KB limit in any script), `arrivedAt` ("When it came in": required; not in the future, up to 5
+  minutes ahead read as now for a browser clock a little fast; at most 7 days back), `requestId`. Its files (a photo of
+  the letter, an email's attachments) are uploaded first by support with `POST /files/ticket` (at most 5; 400
+  `FILE_NOT_FOUND`, 409 `FILE_ALREADY_SENT`, nothing half-made). A support person's own account's phone (confirmed):
+  400 `OWN_TICKET` (someone else makes it). The path and the source value keep their first names (`from-email`,
+  `EMAIL_MANUAL`).
+- A numbered ticket (`CLZ-1043`, source **`EMAIL_MANUAL`**), given to the support person who makes it. **"When it came
+  in"** is its `created_at` and its first message's time, so the 24-hour acknowledgement and the 15-day **Due by**
+  count from when the complaint came in, not from when support typed it; due soon and overdue as every ticket. The
+  ticket screen shows "Came in …"; its history "Made by hand (it came in …), entered by …".
+- **A typed phone never exposes the complaint.** The phone may not be the person's own (copied from an email, said on
+  a call by someone else):
+  - **"I've confirmed this is their own number" off** (the default; `phoneConfirmed` false,
+    `tickets.phone_confirmed`): the ticket is **not linked** to any account (`requester_id` stays null: nothing in
+    anyone's My requests), no acknowledgement or reply goes to that number, and the reply is `BY_HAND`. The phone is
+    shown (to call them) and searchable. A WhatsApp from that number never joins it by the number alone (it may be
+    someone else's): it starts its own ticket, and only a message **naming this ticket's CLZ number** joins it; from
+    then on replies go there. "Forget this number" and deleting the account with that phone leave this ticket alone.
+  - **On**: a phone that is a live account's links the ticket to that account, **matched by the number only** (the
+    ticket screen says so, `matchedByWhatsApp: true`), and the ticket with its message is in their My requests; the
+    acknowledgement and replies go on WhatsApp (below).
+  - The address is never used to find an account (anyone can type any address). Neither counts against the person's
+    own hourly limits.
+- **The 24-hour acknowledgement**:
+  - On WhatsApp only to a **confirmed** phone that can get one (WhatsApp on, the number didn't opt out, an account's
+    phone still that number): the "Got it" with the ticket number, **never quoting what they said** (nor the subject or
+    address), even when linked. The person never wrote on WhatsApp, so the 24-hour window is closed: the reply template
+    goes first ("Clozest Support replied to your ticket CLZ-1043. Tap Show reply…"), and the "Got it" follows when they
+    tap it or write (it isn't cancelled after 23 hours; with no template it waits and the ticket shows not
+    acknowledged).
+  - Otherwise nothing is sent from here: the ticket shows **Not acknowledged** (history `ACK_BY_HAND`). On a `BY_HAND`
+    ticket the screen gives the acknowledgement to copy (`manualAck`: "we've got your request", the ticket number and
+    "we'll resolve it by {the Due by date}", in English, and in their language too when it is known: their account's,
+    or the Indian script their message is written in), as `text` for an email (reply keeping the number in the
+    subject) and `callText` for a call or a letter (without "reply to this email"); support sends one, then taps
+    **"I've sent the acknowledgement"** (`POST /api/v1/admin/tickets/{id}/acknowledged`: clears it, history
+    `ACK_SENT_BY_HAND`; nothing to do when it is acknowledged already). A reply never clears "Not acknowledged" by
+    itself.
+- **Replies** (`replyVia`):
+  - `WHATSAPP` for a confirmed phone that can get them (or an unconfirmed one once a WhatsApp message from it named the ticket's CLZ number), with the same
+    rules as a WhatsApp ticket (opt-out, the window and the template, files as media, Try again). Their WhatsApp
+    answer, a tap on Show reply and what the owner types to that number in the Business app join this ticket.
+  - `APP` for a linked account otherwise: My requests and a push. Nothing on these tickets is emailed by itself (the
+    address was typed in, nobody proved it).
+  - `BY_HAND` for someone with no linked account who can't get WhatsApp: the reply is kept on the ticket (history "to
+    send by hand"), and support emails it or calls them (a phone alone, not confirmed: the screen says to call them); files are refused (400 `FILES_NEED_APP`: attach them to the
+    email).
+- **When they answer by email**: the acknowledgement to copy asks them to reply keeping the ticket number in the
+  subject. Such a reply to support@clozest.in comes in through the worker like any email and **joins this ticket by
+  itself** (`[CLZ-1043]` in the subject, from the address on the ticket, any case), as for an emailed ticket; it is
+  never emailed back. For an email about a ticket that didn't come in that way (pasted from the company inbox), the
+  form warns "This looks like a reply to CLZ-1042" when its subject or text names a `CLZ-####` that exists, with a link,
+  and offers **"Add to CLZ-1042 as their message"** instead of a new ticket: `POST /api/v1/admin/tickets/{id}/from-email
+  {email, message, arrivedAt, fileIds?}` (404 when it isn't theirs to see; 409 `NOT_YOURS`; the same validation). It
+  is their incoming message (`IN`, the ticket waits on us again, opened again if resolved; history `EMAIL_ADDED`)
+  **only when `email` is the ticket's requester email** (any case), marked "(Pasted by support from an email: sender
+  not proven)" with no author and `senderVerified: false` (never in their app), as the email intake treats an unproven
+  sender; otherwise it is support's **internal note**
+  (`NOTE`, "Email from … (not the address on this ticket)": never in their app nor sent anywhere; history
+  `NOTE_ADDED`). The same email added again within 10 minutes is added once.
+- **Emailed tickets are unchanged**: an email to support@ still becomes a ticket by itself, its acknowledgement and
+  every reply are emailed with "reply to this email", and its warnings stay on the admin website ("We couldn't prove
+  this email came from …", "sender not proven", files "only in the support Gmail", "They wrote by email and have no
+  Clozest account"). "Need help" accepts only `CUSTOMER` and `PARTNER` (400 for `EMAIL`, `EMAIL_MANUAL`, `WHATSAPP`).
+- **Privacy**: the address and phone are kept like a WhatsApp guest's. "Forget this number" (a ticket with a phone and
+  no account) now clears the address too (into the locked copy); deleting an account forgets its tickets, also those
+  made with its phone and no account. A ticket with only an address (made by hand, or emailed) has no erasure button
+  yet: see the runbook below.
+- **Many at once**: made under the helpdesk lock (as every new ticket, so numbers and who gets it never clash), the
+  form's `requestId` looked up first and unique (V112), one insert, the files attached in the same transaction;
+  nothing slow inside. Adding to a ticket locks that ticket's row.
+- **Rollback**: the WhatsApp round's backend (#97) reads a source it doesn't know (`EMAIL_MANUAL`) as `EMAIL` with a
+  WARN, so rolling back to it after tickets made by hand exist doesn't 500 (it would then email their replies to the
+  typed address, as for an emailed ticket); a `NOTE` shows there as an incoming message on the admin website only
+  (never in the person's app). Flyway ignores the newer V111–V113 already applied.
+- **Migrations**: V111 (the check dropped, `tickets.source` widened to 20 characters, which rewrites nothing, the check
+  with `EMAIL_MANUAL` added NOT VALID; `tickets.request_id`, `phone_confirmed` (a constant default: no rewrite),
+  `request_hash`; `ticket_messages.direction` widened to 4 characters and its check with `NOTE` added NOT VALID), V112
+  (the request id's unique index, CONCURRENTLY), V113 (validates both checks).
+
+**Rollout, in this order** (each step only after the one before is deployed): backend **#97** (WhatsApp tickets) →
+admin **#47** → backend **#98** (this round) → admin **#48**. Nothing changes in Cloudflare: the worker, its routing
+rule and `HELPDESK_INBOUND_SECRET` stay. The worker's copy of every email goes to the company inbox
+**clozestnetwork@gmail.com** through its `GMAIL_COPY` setting (Workers & Pages → `clozest-support-email` → Settings →
+Variables and Secrets; the address must be a verified destination in Email Routing → Destination addresses).
+
+**The company inbox (owner and support)**:
+
+- Every email to support@ arrives there as a copy **and** becomes a ticket by itself: nothing to do for those (no
+  label: they are tickets already).
+- **"To ticket" label, only for what didn't become a ticket**: a complaint written straight to the company inbox (not to
+  support@), or forwarded there by someone, gets the label "To ticket" by hand. Once a day, also check the day's
+  support@ copies against the admin website (search the sender's address): one with no ticket (the backend was down
+  when it came, or the sender was over the limits) gets the label too. Each labelled email is made a ticket with **New
+  ticket by hand** (or added to its ticket with "Add to CLZ-…"), and the label comes off only once its ticket exists
+  **and** the acknowledgement is sent. Name a **backup person** for when the owner is away, with access to that inbox;
+  write who it is here: ______.
+- **Prefer Google Workspace to a personal Gmail** for that inbox: Workspace has Google's Cloud Data Processing
+  Addendum (a processor contract, as the DPDP Act expects for complaints that hold personal data), admin control and
+  shared access for the backup person; a personal Gmail has none of these. The provider is listed in
+  `docs/privacy/processors.md` (marked "to confirm"); keep its data processing terms.
+
+**Runbook: erasing someone who wrote only by email** (until a "forget" action exists for a ticket with only an
+address; emailed tickets and those made by hand alike). When they ask for their data to be deleted, a super admin, in
+Neon's SQL editor (the production branch), with the ticket numbers found by searching their address on the admin
+website:
+
+```sql
+BEGIN;
+CREATE TEMP TABLE gone ON COMMIT DROP AS
+    SELECT id, number FROM tickets
+    WHERE lower(requester_email) = lower('name@example.com') AND requester_id IS NULL;
+SELECT number FROM gone;   -- must be exactly the numbers the admin website found; otherwise ROLLBACK
+-- Their files: unlinked now and queued for deletion from storage after the same 366 days the app's own removal
+-- keeps them (Retention.KEEP), then marked removed
+INSERT INTO file_deletions (storage_key, queued_at, next_try_at)
+    SELECT f.storage_key, now(), now() + interval '366 days' FROM files f
+    JOIN ticket_message_files m ON m.file_id = f.id
+    WHERE m.ticket_id IN (SELECT id FROM gone) AND m.removed_at IS NULL
+    ON CONFLICT (storage_key) DO NOTHING;
+DELETE FROM files WHERE id IN (SELECT file_id FROM ticket_message_files
+    WHERE ticket_id IN (SELECT id FROM gone) AND removed_at IS NULL);
+UPDATE ticket_message_files SET removed_at = now()
+    WHERE ticket_id IN (SELECT id FROM gone) AND removed_at IS NULL;
+-- Their words and details; the numbers, dates and history stay (as "Forget this number" does)
+UPDATE ticket_messages SET body = '(removed at their request)' WHERE ticket_id IN (SELECT id FROM gone);
+UPDATE ticket_emails SET to_address = '', body = '' WHERE ticket_id IN (SELECT id FROM gone);
+UPDATE ticket_whatsapp SET to_phone = '', body = '' WHERE ticket_id IN (SELECT id FROM gone);
+UPDATE tickets SET requester_email = NULL, requester_name = NULL, requester_phone = NULL,
+                   subject = '(removed at their request)', updated_at = now(), version = version + 1
+    WHERE id IN (SELECT id FROM gone);
+INSERT INTO ticket_events (ticket_id, actor_id, event, detail, at)
+    SELECT id, NULL, 'FORGOTTEN', 'Their email address and words removed at their request', now()
+    FROM gone;
+COMMIT;
+```
+
+Then, the same day: delete the **original emails** (and any replies sent to them from the inbox) in the company inbox,
+and empty them from Trash; note the date and the ticket numbers in the grievance log. (Whether a locked copy must be
+kept for a year first, as "Forget this number" keeps one, is a legal call: ask before running this.)
+
 ### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
 
 A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as "Need help" or an
@@ -2608,7 +2769,8 @@ tested).
   queue it again (the admin website shows the count). Waiting for a free download slot doesn't count as a try.
 - **Who wrote**: an Indian mobile (`91` + 10 digits) is matched to a live account (customer or partner: one account)
   by its phone. **The match is by the number only**, so it only ever joins tickets that **came by WhatsApp from that
-  number**: an app or email ticket is never taken over, and its replies never move to WhatsApp. The ticket screen says
+  number** (or that support made by hand with that number, whose replies go to it): an app or email ticket is never
+  taken over, and its replies never move to WhatsApp. The ticket screen says
   "Matched by WhatsApp number only" next to the profile (`matchedByWhatsApp`). No account, or a number from abroad: a
   **guest ticket**, shown with the number and the WhatsApp profile name. Phones are unique on accounts (V2).
 - **Threading**: "CLZ-1043" in the words joins that ticket when it came by WhatsApp from this number (reopened if

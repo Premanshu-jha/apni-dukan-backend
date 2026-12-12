@@ -13,7 +13,8 @@ class TicketStoreSourceTest {
         for (TicketSource s : TicketSource.values()) {
             assertThat(TicketStore.source(s.name())).isEqualTo(s);
         }
-        assertThat(TicketStore.source("EMAIL_MANUAL")).isEqualTo(TicketSource.EMAIL);
+        assertThat(TicketStore.source("EMAIL_MANUAL")).isEqualTo(TicketSource.EMAIL_MANUAL);
+        assertThat(TicketStore.source("SOMETHING_NEW")).isEqualTo(TicketSource.EMAIL);
         assertThat(TicketStore.source("whatsapp")).isEqualTo(TicketSource.EMAIL);
         assertThat(TicketStore.source(null)).isEqualTo(TicketSource.EMAIL);
     }
