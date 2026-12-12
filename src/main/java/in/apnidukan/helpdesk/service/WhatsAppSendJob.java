@@ -57,6 +57,14 @@ public class WhatsAppSendJob {
     static final Duration MARGIN = Duration.ofMinutes(5);
     static final List<Duration> BACKOFF = List.of(Duration.ofSeconds(30), Duration.ofMinutes(2),
             Duration.ofMinutes(10), Duration.ofMinutes(30), Duration.ofMinutes(60));
+    /**
+     * Claims at most this many times: the 6 tries above, one more after Meta's 131047 (sent again once as the
+     * template, its tries kept), and 2 more for a send cut off without an outcome (the copy stopped mid-send). Past it,
+     * a message that kept stopping the sender is FAILED (NO_OUTCOME), shown not delivered with Try again, as one Meta
+     * kept refusing, not claimed again every 2 minutes for ever. Try again, and a held message going once they write,
+     * start its count again.
+     */
+    public static final int MAX_ATTEMPTS = BACKOFF.size() + 4;
     /** Meta's limits per type, for media sent by link. */
     static final long IMAGE_MAX = 5L * 1024 * 1024;
     static final long VIDEO_MAX = 16L * 1024 * 1024;
@@ -111,12 +119,13 @@ public class WhatsAppSendJob {
             return 0;
         }
         expireHeld();
+        giveUpStuck();
         int sent = 0;
         long started = System.nanoTime();
         long gapNanos = 1_000_000_000L / settings.perSecond();
         while (System.nanoTime() - started < ROUND.toNanos()) {
             Instant now = clock.instant();
-            List<Outgoing> due = transactions.execute(s -> store.claimDue(now, CLAIM, PER_CLAIM));
+            List<Outgoing> due = transactions.execute(s -> store.claimDue(now, CLAIM, PER_CLAIM, MAX_ATTEMPTS));
             if (due == null || due.isEmpty()) {
                 break;
             }
@@ -150,7 +159,7 @@ public class WhatsAppSendJob {
             }
         } finally {
             if (next < due.size()) {
-                store.release(due.subList(next, due.size()).stream().map(Outgoing::id).toList());
+                store.releaseClaims(due.subList(next, due.size()).stream().map(Outgoing::id).toList());
             }
         }
         return sent;
@@ -335,13 +344,28 @@ public class WhatsAppSendJob {
             return;
         }
         if (store.markFailed(o.id(), reason)) {
-            if (o.kind().equals("ACK")) {
-                transactions.executeWithoutResult(s -> tickets.notAcknowledged(o.ticketId()));
-            }
-            event(o, "WHATSAPP_FAILED", "Our WhatsApp " + (o.kind().equals("ACK") ? "\"Got it\" reply"
-                    : o.kind().equals("FILE") ? "file" : "reply") + " wasn't delivered (" + reason + ")", now);
+            noteFailed(o.ticketId(), o.kind(), reason, now);
         }
         log.error("WhatsApp message given up after {} tries: {}", o.attempts(), reason);
+    }
+
+    /** Not delivered: a "Got it" leaves the ticket not acknowledged, and the ticket's history says so. */
+    private void noteFailed(UUID ticketId, String kind, String reason, Instant now) {
+        if (kind.equals("ACK")) {
+            transactions.executeWithoutResult(s -> tickets.notAcknowledged(ticketId));
+        }
+        transactions.executeWithoutResult(s -> tickets.addEvent(ticketId, null, "WHATSAPP_FAILED", "Our WhatsApp "
+                + (kind.equals("ACK") ? "\"Got it\" reply" : kind.equals("FILE") ? "file" : "reply")
+                + " wasn't delivered (" + reason + ")", now));
+    }
+
+    /** Messages claimed MAX_ATTEMPTS times without an outcome: FAILED, shown not delivered, with Try again. */
+    private void giveUpStuck() {
+        Instant now = clock.instant();
+        for (WhatsAppStore.GivenUp g : store.giveUpSends(MAX_ATTEMPTS)) {
+            noteFailed(g.ticketId(), g.kind(), "NO_OUTCOME", now);
+            log.error("WhatsApp message given up after {} claims without an outcome", MAX_ATTEMPTS);
+        }
     }
 
     private void event(Outgoing o, String event, String detail, Instant now) {

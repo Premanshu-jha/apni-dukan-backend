@@ -109,7 +109,7 @@ class ClaimedRowsTest {
         verify(store).cancel(one, "RECIPIENT_CHANGED");
         verify(store).cancel(three, "RECIPIENT_CHANGED");
         verify(store, never()).cancel(eq(two), anyString());
-        verify(store, never()).release(any());
+        verify(store, never()).releaseClaims(any());
     }
 
     @Test
@@ -126,7 +126,7 @@ class ClaimedRowsTest {
                 .isInstanceOf(AssertionError.class);
         verify(store).cancel(one, "RECIPIENT_CHANGED");
         verify(store, never()).cancel(eq(three), anyString());
-        verify(store).release(List.of(three));
+        verify(store).releaseClaims(List.of(three));
     }
 
     // ---------------- WhatsApp inbox ----------------

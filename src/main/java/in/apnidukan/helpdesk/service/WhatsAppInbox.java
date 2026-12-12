@@ -71,6 +71,12 @@ public class WhatsAppInbox {
     /** Wait before the 2nd to 6th try; after the 6th it is given up. */
     static final List<Duration> BACKOFF = List.of(Duration.ofSeconds(10), Duration.ofSeconds(30),
             Duration.ofMinutes(2), Duration.ofMinutes(10), Duration.ofMinutes(30));
+    /**
+     * Claims at most this many times: the 6 counted tries above, and 2 more for handling cut off without an outcome
+     * (the copy stopped mid-way; a wait for a free download slot doesn't count). Past it, an event that kept stopping
+     * the worker is FAILED, logged, and kept with its payload for a super admin to look at and queue again.
+     */
+    public static final int MAX_ATTEMPTS = BACKOFF.size() + 3;
     /** After this many tries a file that won't download is left out (with a note) and the message saved. */
     static final int MEDIA_TRIES = 3;
     /** Handled events are kept this long (no personal data), so Meta's late retries are recognised. */
@@ -166,7 +172,15 @@ public class WhatsAppInbox {
         int handled = 0;
         while (true) {
             Instant now = clock.instant();
-            List<Claimed> claimed = transactions.execute(status -> store.claim(now, CLAIM, PER_CLAIM));
+            List<Claimed> claimed = transactions.execute(status -> {
+                // First, in the same transaction: so a sender's later event never goes before one being given up
+                int gaveUp = store.inboxGiveUp(MAX_ATTEMPTS, now);
+                if (gaveUp > 0) {
+                    log.error("{} WhatsApp events given up after {} claims without an outcome (kept for a super "
+                            + "admin to queue again)", gaveUp, MAX_ATTEMPTS);
+                }
+                return store.claim(now, CLAIM, PER_CLAIM, MAX_ATTEMPTS);
+            });
             if (claimed == null || claimed.isEmpty()) {
                 return handled;
             }

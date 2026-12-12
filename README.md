@@ -2702,6 +2702,12 @@ tested).
   - **An email that keeps stopping the sender is given up**: claimed at most 6 times (the 4 tries, and 2 more for a
     send cut off without an outcome), then FAILED like one the provider kept refusing: the ticket shows it under
     failed emails and its history says "Our email ... could not be sent".
+  - **The same for WhatsApp**: a message is claimed at most 9 times (6 tries, one more after Meta's 131047, 2 cut
+    off), then FAILED with the error `NO_OUTCOME`: shown not delivered on the ticket, with Try again (which starts the
+    count again), and a "Got it" given up leaves the ticket not acknowledged; until then it holds back the next ones
+    for its number. An inbox event is claimed at most 8 times (6 counted tries, 2 cut off), then given up before the
+    next claim in the same transaction (a later event of that sender never goes first): FAILED, logged and kept with
+    its payload for a super admin to look at and queue again. No migration: both tables already allow FAILED.
   Found when `HelpdeskIntegrationTest` lost a reply email in some CI runs (the reply was queued, never sent): the old
   code failed 26 of 300 repeats and the fix none, in the same window; which of the changes cured it is not proven.
 

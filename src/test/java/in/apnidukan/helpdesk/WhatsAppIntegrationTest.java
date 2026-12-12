@@ -606,6 +606,46 @@ class WhatsAppIntegrationTest {
     }
 
     @Test
+    void aReplyThatKeptStoppingTheSenderIsGivenUpShownNotDeliveredAndTryAgainSendsIt() {
+        String id = guestTicket();
+        assertThat(reply(id, "Checking now.", List.of()).status()).isEqualTo(200);
+        // Claimed as often as allowed, each claim cut off without an outcome, the last one run out by real time
+        jdbc.update("UPDATE ticket_whatsapp SET attempts = ?, claimed_until = clock_timestamp() - interval '1 second' "
+                + "WHERE kind = 'REPLY'", WhatsAppSendJob.MAX_ATTEMPTS);
+        int sentBefore = SENT.size();
+        sendJob.runOnce();
+        assertThat(SENT.subList(sentBefore, SENT.size())).noneMatch(s -> String.valueOf(s).contains("Checking now."));
+        assertThat(jdbc.queryForObject("SELECT status || ' ' || error FROM ticket_whatsapp WHERE kind = 'REPLY'",
+                String.class)).isEqualTo("FAILED NO_OUTCOME");
+        Reply detail = get("/admin/tickets/" + id, neha);
+        assertThat(field(field(detail.body(), "whatsapp"), "failed")).isEqualTo(1);
+        assertThat(count("ticket_events WHERE event = 'WHATSAPP_FAILED' AND detail LIKE '%NO_OUTCOME%'")).isEqualTo(1);
+        sendJob.runOnce();
+        assertThat(count("ticket_events WHERE event = 'WHATSAPP_FAILED'")).isEqualTo(1);   // noted once
+        // Try again starts its count again, and it goes
+        UUID delivery = jdbc.queryForObject("SELECT id FROM ticket_whatsapp WHERE kind = 'REPLY'", UUID.class);
+        assertThat(post("/admin/tickets/" + id + "/whatsapp/" + delivery + "/retry", Map.of(), neha).status())
+                .isEqualTo(200);
+        sendJob.runOnce();
+        assertThat(jdbc.queryForObject("SELECT status FROM ticket_whatsapp WHERE kind = 'REPLY'", String.class))
+                .isEqualTo("SENT");
+    }
+
+    @Test
+    void anInboxEventThatKeptStoppingTheWorkerIsGivenUpAndKept() {
+        jdbc.update("INSERT INTO whatsapp_inbox (id, kind, sender_key, sent_at, payload, status, next_try_at, "
+                + "received_at, attempts, claimed_until) VALUES ('wamid.stuck', 'MESSAGE', 'sender-stuck', ?, "
+                + "'{\"phone\":\"919848099999\"}', 'PENDING', ?, ?, ?, clock_timestamp() - interval '1 second')",
+                java.sql.Timestamp.from(CLOCK.instant()), java.sql.Timestamp.from(CLOCK.instant()),
+                java.sql.Timestamp.from(CLOCK.instant()), WhatsAppInbox.MAX_ATTEMPTS);
+        assertThat(inbox.drain()).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM whatsapp_inbox WHERE id = 'wamid.stuck'", String.class))
+                .isEqualTo("FAILED");
+        assertThat(jdbc.queryForObject("SELECT payload IS NOT NULL FROM whatsapp_inbox WHERE id = 'wamid.stuck'",
+                Boolean.class)).isTrue();   // kept for a super admin to look at and queue again
+    }
+
+    @Test
     void aFailedStatusFromMetaIsShownAndAClosedWindowSendsTheTemplateInstead() {
         String id = guestTicket();
         reply(id, "Please check now.", List.of());
