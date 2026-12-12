@@ -536,7 +536,7 @@ class HelpdeskIntegrationTest {
             System.out.println("DIAG533 FAIL user=" + jdbc.queryForList("SELECT id, email, email_verified_at, deleted_at, phone, admin_role, admin_designation FROM users"));
             System.out.println("DIAG533 FAIL ticket=" + jdbc.queryForList("SELECT source, status, requester_id, requester_email, requester_phone, assignee_id FROM tickets"));
             System.out.println("DIAG533 FAIL msgs=" + jdbc.queryForList("SELECT seq, direction, author_id, whatsapp_id, email_message_id, sender_verified, created_at FROM ticket_messages ORDER BY seq"));
-            System.out.println("DIAG533 FAIL events=" + jdbc.queryForList("SELECT event, actor_id, detail FROM ticket_events ORDER BY created_at"));
+            System.out.println("DIAG533 FAIL events=" + jdbc.queryForList("SELECT event, actor_id, detail FROM ticket_events"));
             System.out.println("DIAG533 FAIL emails before=" + before + " sent=" + diagSent + " after=" + jdbc.queryForList("SELECT to_address, status, attempts FROM ticket_emails") + " captured=" + LAST_EMAIL.keySet() + " clock=" + CLOCK.instant() + " dbnow=" + jdbc.queryForObject("SELECT now()::text", String.class));
         }
         assertThat(LAST_EMAIL.get("asha.new@test.in")).contains("Got it.").contains("> From my new address");
