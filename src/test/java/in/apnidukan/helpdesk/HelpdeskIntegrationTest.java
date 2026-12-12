@@ -550,7 +550,7 @@ class HelpdeskIntegrationTest {
     @Test
     void diagClaimPlan() {
         UUID neha = support("9800000001", "Neha");
-        String id = ask(customer, "Question");
+        String id = ask(customer, "Question about my booking");
         long seen = ((Number) field(get("/admin/tickets/" + id, neha).body(), "lastIncomingSeq")).longValue();
         post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Got it."), neha);
         String sql = "UPDATE ticket_emails SET claimed_until = ?, attempts = attempts + 1 WHERE id IN ("
