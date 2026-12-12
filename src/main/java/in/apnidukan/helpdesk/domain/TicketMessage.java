@@ -11,7 +11,9 @@ import java.util.UUID;
  * @param attachments the email's attachments, kept only in the Gmail copy
  * @param senderVerified false for an email whose From couldn't be proven
  * @param whatsapp       it came by WhatsApp (IN), or was typed in the WhatsApp Business app on the phone (OUT)
+ * @param about          the app screen it was written from (a key such as "bookings"); null otherwise
  */
 public record TicketMessage(UUID id, long seq, String direction, UUID authorId, String body, int attachments,
-                            boolean senderVerified, Instant createdAt, boolean whatsapp) {
+                            boolean senderVerified, Instant createdAt, boolean whatsapp,
+                            String about) {
 }
