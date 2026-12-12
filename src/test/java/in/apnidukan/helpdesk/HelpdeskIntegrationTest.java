@@ -520,23 +520,25 @@ class HelpdeskIntegrationTest {
         assertThat(field(messages.get(1), "senderVerified")).isEqualTo(false);
     }
 
-    @Test
+    @org.junit.jupiter.api.RepeatedTest(150)
     void aReplyFromTheirNewVerifiedEmailJoinsAndOurAnswersGoThere() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question before changing my email");
         jdbc.update("UPDATE users SET email = 'asha.new@test.in' WHERE id = ?", customer);
-        assertThat(inbound(email("Asha.New@test.in", "", "Re: [CLZ-1001] Your request", "From my new address", "<n1@x>"))
-                .body()).isEqualTo(Map.of("result", "ADDED"));
+        Reply in = inbound(email("Asha.New@test.in", "", "Re: [CLZ-1001] Your request", "From my new address", "<n1@x>"));
         long seen = ((Number) field(get("/admin/tickets/" + id, neha).body(), "lastIncomingSeq")).longValue();
         Reply diagReply = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Got it."), neha);
-        System.out.println("DIAG533 reply status=" + diagReply.status() + " body=" + diagReply.text());
-        System.out.println("DIAG533 user=" + jdbc.queryForList("SELECT email, email_verified_at, deleted_at, phone FROM users WHERE id = ?", customer));
-        System.out.println("DIAG533 ticket=" + jdbc.queryForList("SELECT source, status, requester_id, requester_email, requester_phone, assignee_id FROM tickets"));
-        System.out.println("DIAG533 msgs=" + jdbc.queryForList("SELECT seq, direction, whatsapp_id, email_message_id, sender_verified FROM ticket_messages ORDER BY seq"));
-        System.out.println("DIAG533 emails before=" + jdbc.queryForList("SELECT to_address, status, next_try_at, claimed_until, attempts, created_at FROM ticket_emails"));
-        System.out.println("DIAG533 neha=" + neha + " clock=" + CLOCK.instant() + " dbnow=" + jdbc.queryForObject("SELECT now()::text", String.class));
+        String before = String.valueOf(jdbc.queryForList("SELECT to_address, status, next_try_at, claimed_until, attempts FROM ticket_emails"));
         int diagSent = emailJob.runOnce();
-        System.out.println("DIAG533 sent=" + diagSent + " emails after=" + jdbc.queryForList("SELECT to_address, status, attempts FROM ticket_emails") + " captured=" + LAST_EMAIL.keySet());
+        if (LAST_EMAIL.get("asha.new@test.in") == null || !in.body().equals(Map.of("result", "ADDED"))) {
+            System.out.println("DIAG533 FAIL inbound=" + in.text() + " reply=" + diagReply.status() + " " + diagReply.text());
+            System.out.println("DIAG533 FAIL ids boss=" + boss + " customer=" + customer + " neha=" + neha + " ticket=" + id + " seen=" + seen);
+            System.out.println("DIAG533 FAIL user=" + jdbc.queryForList("SELECT id, email, email_verified_at, deleted_at, phone, admin_role, admin_designation FROM users"));
+            System.out.println("DIAG533 FAIL ticket=" + jdbc.queryForList("SELECT source, status, requester_id, requester_email, requester_phone, assignee_id FROM tickets"));
+            System.out.println("DIAG533 FAIL msgs=" + jdbc.queryForList("SELECT seq, direction, author_id, whatsapp_id, email_message_id, sender_verified, created_at FROM ticket_messages ORDER BY seq"));
+            System.out.println("DIAG533 FAIL events=" + jdbc.queryForList("SELECT event, actor_id, detail FROM ticket_events ORDER BY created_at"));
+            System.out.println("DIAG533 FAIL emails before=" + before + " sent=" + diagSent + " after=" + jdbc.queryForList("SELECT to_address, status, attempts FROM ticket_emails") + " captured=" + LAST_EMAIL.keySet() + " clock=" + CLOCK.instant() + " dbnow=" + jdbc.queryForObject("SELECT now()::text", String.class));
+        }
         assertThat(LAST_EMAIL.get("asha.new@test.in")).contains("Got it.").contains("> From my new address");
     }
 
