@@ -528,8 +528,15 @@ class HelpdeskIntegrationTest {
         assertThat(inbound(email("Asha.New@test.in", "", "Re: [CLZ-1001] Your request", "From my new address", "<n1@x>"))
                 .body()).isEqualTo(Map.of("result", "ADDED"));
         long seen = ((Number) field(get("/admin/tickets/" + id, neha).body(), "lastIncomingSeq")).longValue();
-        post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Got it."), neha);
-        emailJob.runOnce();
+        Reply diagReply = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Got it."), neha);
+        System.out.println("DIAG533 reply status=" + diagReply.status() + " body=" + diagReply.text());
+        System.out.println("DIAG533 user=" + jdbc.queryForList("SELECT email, email_verified_at, deleted_at, phone FROM users WHERE id = ?", customer));
+        System.out.println("DIAG533 ticket=" + jdbc.queryForList("SELECT source, status, requester_id, requester_email, requester_phone, assignee_id FROM tickets"));
+        System.out.println("DIAG533 msgs=" + jdbc.queryForList("SELECT seq, direction, whatsapp_id, email_message_id, sender_verified FROM ticket_messages ORDER BY seq"));
+        System.out.println("DIAG533 emails before=" + jdbc.queryForList("SELECT to_address, status, next_try_at, claimed_until, attempts, created_at FROM ticket_emails"));
+        System.out.println("DIAG533 neha=" + neha + " clock=" + CLOCK.instant() + " dbnow=" + jdbc.queryForObject("SELECT now()::text", String.class));
+        int diagSent = emailJob.runOnce();
+        System.out.println("DIAG533 sent=" + diagSent + " emails after=" + jdbc.queryForList("SELECT to_address, status, attempts FROM ticket_emails") + " captured=" + LAST_EMAIL.keySet());
         assertThat(LAST_EMAIL.get("asha.new@test.in")).contains("Got it.").contains("> From my new address");
     }
 
