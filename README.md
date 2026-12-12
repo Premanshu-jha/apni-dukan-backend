@@ -2349,7 +2349,7 @@ owner's language, and the team's own words as an **optional note** (the old `rea
 - **Paying** (owner only, in the partner app): `POST /shops/me/subscription/checkout` creates a Razorpay subscription
   (plan `RAZORPAY_PLAN_ID`, 120 months, `start_at` = the trial's or paid month's end, or at once when it has ended,
   `notes.shop_id`) and returns what the app opens Razorpay's checkout with: Clozest's name, logo
-  (`app.subscriptions.logo-url`), navy `#0B0F26`, the owner's details. The key secret never leaves the backend; the
+  (`app.subscriptions.logo-url`), navy `#0A1F44` (the new brand navy, 10 Dec 2026), the owner's details. The key secret never leaves the backend; the
   app gets only the public key id. Razorpay is called **outside any transaction**: a first transaction locks the
   salon's row and marks "creating" (a second tap within 30 s gets 409 `PAYMENT_STARTING`); one made in the last hour
   and not approved is offered again. **A salon never has two live subscriptions**: any other one still able to
@@ -3499,7 +3499,7 @@ app has its own policy, with a version (the date it last changed): `app.policy.c
 partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
 with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
 the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
-**`POST /auth/me/consent`** `{"version": "2026-12-09", "adult": true}` records it (who, which app, which version,
+**`POST /auth/me/consent`** `{"version": "2026-12-11", "adult": true}` records it (who, which app, which version,
 when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
 being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
 app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
