@@ -520,10 +520,9 @@ class HelpdeskIntegrationTest {
         assertThat(field(messages.get(1), "senderVerified")).isEqualTo(false);
     }
 
-    @org.junit.jupiter.api.RepeatedTest(60)
+    @org.junit.jupiter.api.RepeatedTest(300)
     void aReplyFromTheirNewVerifiedEmailJoinsAndOurAnswersGoThere(org.junit.jupiter.api.RepetitionInfo rep) {
-        boolean ahead = rep.getCurrentRepetition() % 2 == 1;
-        CLOCK.set(Instant.now().minus(Duration.ofDays(30)).plus(Duration.ofMinutes(ahead ? 5 : -5)));
+        boolean ahead = false;
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question before changing my email");
         jdbc.update("UPDATE users SET email = 'asha.new@test.in' WHERE id = ?", customer);
@@ -534,7 +533,9 @@ class HelpdeskIntegrationTest {
         int diagSent = emailJob.runOnce();
         System.out.println("DIAG533 RESULT ahead=" + ahead + " ok=" + (LAST_EMAIL.get("asha.new@test.in") != null) + " before=" + before);
         if (LAST_EMAIL.get("asha.new@test.in") == null || !in.body().equals(Map.of("result", "ADDED"))) {
-            System.out.println("DIAG533 FAIL ahead=" + ahead + " clock=" + CLOCK.instant());
+            System.out.println("DIAG533 FAIL emailsFirst before=" + before + " sent=" + diagSent + " after=" + jdbc.queryForList("SELECT to_address, status, attempts, claimed_until, sent_at FROM ticket_emails") + " captured=" + LAST_EMAIL.keySet() + " clock=" + CLOCK.instant());
+            System.out.println("DIAG533 FAIL pg=" + jdbc.queryForList("SELECT pid, state, xact_start::text, left(query, 160) AS q FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'"));
+            System.out.println("DIAG533 FAIL threads=" + Thread.getAllStackTraces().keySet().stream().filter(t -> t.getState() == Thread.State.RUNNABLE).map(Thread::getName).toList());
             System.out.println("DIAG533 FAIL inbound=" + in.text() + " reply=" + diagReply.status() + " " + diagReply.text());
             System.out.println("DIAG533 FAIL ids boss=" + boss + " customer=" + customer + " neha=" + neha + " ticket=" + id + " seen=" + seen);
             System.out.println("DIAG533 FAIL user=" + jdbc.queryForList("SELECT id, email, email_verified_at, deleted_at, phone, admin_role, admin_designation FROM users"));
