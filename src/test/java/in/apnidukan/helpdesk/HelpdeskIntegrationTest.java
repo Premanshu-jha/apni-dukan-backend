@@ -520,8 +520,10 @@ class HelpdeskIntegrationTest {
         assertThat(field(messages.get(1), "senderVerified")).isEqualTo(false);
     }
 
-    @org.junit.jupiter.api.RepeatedTest(150)
-    void aReplyFromTheirNewVerifiedEmailJoinsAndOurAnswersGoThere() {
+    @org.junit.jupiter.api.RepeatedTest(60)
+    void aReplyFromTheirNewVerifiedEmailJoinsAndOurAnswersGoThere(org.junit.jupiter.api.RepetitionInfo rep) {
+        boolean ahead = rep.getCurrentRepetition() % 2 == 1;
+        CLOCK.set(Instant.now().minus(Duration.ofDays(30)).plus(Duration.ofMinutes(ahead ? 5 : -5)));
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question before changing my email");
         jdbc.update("UPDATE users SET email = 'asha.new@test.in' WHERE id = ?", customer);
@@ -530,7 +532,9 @@ class HelpdeskIntegrationTest {
         Reply diagReply = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Got it."), neha);
         String before = String.valueOf(jdbc.queryForList("SELECT to_address, status, next_try_at, claimed_until, attempts FROM ticket_emails"));
         int diagSent = emailJob.runOnce();
+        System.out.println("DIAG533 RESULT ahead=" + ahead + " ok=" + (LAST_EMAIL.get("asha.new@test.in") != null) + " before=" + before);
         if (LAST_EMAIL.get("asha.new@test.in") == null || !in.body().equals(Map.of("result", "ADDED"))) {
+            System.out.println("DIAG533 FAIL ahead=" + ahead + " clock=" + CLOCK.instant());
             System.out.println("DIAG533 FAIL inbound=" + in.text() + " reply=" + diagReply.status() + " " + diagReply.text());
             System.out.println("DIAG533 FAIL ids boss=" + boss + " customer=" + customer + " neha=" + neha + " ticket=" + id + " seen=" + seen);
             System.out.println("DIAG533 FAIL user=" + jdbc.queryForList("SELECT id, email, email_verified_at, deleted_at, phone, admin_role, admin_designation FROM users"));
