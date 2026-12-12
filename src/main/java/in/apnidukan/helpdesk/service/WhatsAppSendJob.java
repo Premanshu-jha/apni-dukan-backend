@@ -50,6 +50,8 @@ public class WhatsAppSendJob {
 
     private static final Logger log = LoggerFactory.getLogger(WhatsAppSendJob.class);
     static final Duration CLAIM = Duration.ofMinutes(2);
+    /** Messages claimed at a time: one, right before it is sent (paced to the per-second limit). */
+    static final int PER_CLAIM = 1;
     static final Duration ROUND = Duration.ofMinutes(3);
     /** Messages sent only this long before the window closes (a send takes seconds; Meta's clock may differ). */
     static final Duration MARGIN = Duration.ofMinutes(5);
@@ -114,17 +116,41 @@ public class WhatsAppSendJob {
         long gapNanos = 1_000_000_000L / settings.perSecond();
         while (System.nanoTime() - started < ROUND.toNanos()) {
             Instant now = clock.instant();
-            List<Outgoing> due = transactions.execute(s -> store.claimDue(now, CLAIM, 1));
+            List<Outgoing> due = transactions.execute(s -> store.claimDue(now, CLAIM, PER_CLAIM));
             if (due == null || due.isEmpty()) {
                 break;
             }
-            // Every message claimed is sent now: one left unsent would wait out its claim before anyone tried it again
-            for (Outgoing o : due) {
+            sent += sendAll(due, gapNanos);
+        }
+        return sent;
+    }
+
+    /**
+     * Sends every message claimed (paced): one left unsent would wait out its claim before anyone tried it again. A
+     * database error on one (checking its recipient, recording its outcome) is logged and the rest still go; that one
+     * keeps its claim and is tried again when the claim runs out. If the round stops anyway (an Error), the ones not
+     * reached are given back at once.
+     */
+    int sendAll(List<Outgoing> due, long gapNanos) {
+        int sent = 0;
+        int next = 0;
+        try {
+            while (next < due.size()) {
+                Outgoing o = due.get(next++);
                 long before = System.nanoTime();
-                if (send(o)) {
-                    sent++;
+                try {
+                    if (send(o)) {
+                        sent++;
+                    }
+                } catch (RuntimeException e) {
+                    log.error("WhatsApp message couldn't be handled (tried again when its claim runs out): {}",
+                            e.getClass().getSimpleName());
                 }
                 pause(gapNanos - (System.nanoTime() - before));
+            }
+        } finally {
+            if (next < due.size()) {
+                store.release(due.subList(next, due.size()).stream().map(Outgoing::id).toList());
             }
         }
         return sent;

@@ -64,6 +64,8 @@ public class WhatsAppInbox {
     static final long MEDIA_MAX = 25L * 1024 * 1024;
     /** An event is claimed for this long: longer than a download may take, so no other worker takes it meanwhile. */
     static final Duration CLAIM = Duration.ofMinutes(3);
+    /** Events claimed at a time per worker: one (each sender's are handled one after the other anyway). */
+    static final int PER_CLAIM = 1;
     /** A media file's whole download (the answer and every byte) within this, well inside the claim. */
     static final Duration DOWNLOAD_DEADLINE = Duration.ofSeconds(90);
     /** Wait before the 2nd to 6th try; after the 6th it is given up. */
@@ -164,16 +166,40 @@ public class WhatsAppInbox {
         int handled = 0;
         while (true) {
             Instant now = clock.instant();
-            List<Claimed> claimed = transactions.execute(status -> store.claim(now, CLAIM, 1));
+            List<Claimed> claimed = transactions.execute(status -> store.claim(now, CLAIM, PER_CLAIM));
             if (claimed == null || claimed.isEmpty()) {
                 return handled;
             }
-            // Every event claimed is handled now: one left would hold up its sender until its claim ran out
-            for (Claimed c : claimed) {
-                handle(c);
-                handled++;
+            handled += handleAll(claimed);
+        }
+    }
+
+    /**
+     * Handles every event claimed: one left would hold up its sender until its claim ran out. A database error on one
+     * (recording that it failed or is tried later) is logged and the rest are still handled; that one keeps its claim
+     * and is taken again when the claim runs out. If the worker stops anyway (an Error), the ones not reached are
+     * given back at once.
+     */
+    int handleAll(List<Claimed> claimed) {
+        int handled = 0;
+        int next = 0;
+        try {
+            while (next < claimed.size()) {
+                Claimed c = claimed.get(next++);
+                try {
+                    handle(c);
+                    handled++;
+                } catch (RuntimeException e) {
+                    log.error("A WhatsApp event couldn't be recorded (taken again when its claim runs out): {}",
+                            e.getClass().getSimpleName());
+                }
+            }
+        } finally {
+            if (next < claimed.size()) {
+                store.releaseInbox(claimed.subList(next, claimed.size()).stream().map(Claimed::id).toList());
             }
         }
+        return handled;
     }
 
     private void handle(Claimed c) {

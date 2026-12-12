@@ -2578,7 +2578,7 @@ Deploy the backend first (an old partner app that sends a Udyam or Shops and Est
 `type`; an old admin site's "Mark as checked" and documents list stop working), then the apps, then set
 `ANTHROPIC_API_KEY` in Railway.
 
-### Support tickets on WhatsApp (V106–V108; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
+### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
 
 A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as "Need help" or an
 email does, and support answers it from the same ticket screen. The number stays in the **WhatsApp Business app** on
@@ -2685,11 +2685,25 @@ tested).
 - **Claims picked once; everything claimed is sent** (12 Dec 2026): the email job (`TicketEmailJob`), the WhatsApp
   send job and the inbox workers claim with a `MATERIALIZED` CTE (`WITH due AS MATERIALIZED (... LIMIT n FOR UPDATE
   SKIP LOCKED) UPDATE ... FROM due`), as `NotificationStore.claimDue` already did: as a plain `IN (sub-select)`,
-  Postgres may run the sub-select again and claim more rows than asked. Each job now sends (or handles) every row a
-  claim returns, not only the first, so nothing is left claimed and unsent. A claim's end (`claimed_until`) is written
-  and compared on the database's clock: a copy that dies mid-send leaves a claim that runs out by real time (2 minutes
-  for an email, as before), whatever clock the copy reads. Found when `HelpdeskIntegrationTest` lost a reply email in
-  some CI runs (the reply was queued, never sent); that the double claim is what happened there is not proven.
+  Postgres may run the sub-select again and claim more rows than asked. Each job claims one row at a time (right
+  before sending it, so no claim runs out while it waits behind others) and handles every row a claim returns:
+  - **One row's database error doesn't stop the rest**: it is logged, the others still go, and that row keeps its
+    claim (tried again when it runs out). If a round stops anyway (an Error), the rows it didn't reach are given back
+    at once (`claimed_until = NULL`).
+  - **Claims on the database's clock**: `claimed_until` is written and compared with `clock_timestamp()` (as
+    `JobLeases`), so a claim left by a copy that died runs out by real time whatever clock the copy reads, and the
+    inbox claim's length isn't shortened by its wait for the advisory lock.
+  - **The inbox claim checks again on the row itself** that it is still waiting and not claimed: an event a worker
+    was marking handled (its payload wiped) while the claim waited for the row is never handled again.
+  - **Emails first in, first out**: `ticket_emails.seq` (V109; numbered from a sequence for every new email) orders
+    emails due at the same moment (an acknowledgement and a reply queued together); the index for it (next try, then
+    seq, the waiting ones only) replaces `ix_ticket_emails_due` (V110, built CONCURRENTLY). Emails queued before V109
+    have no seq and go after a new one at the same moment.
+  - **An email that keeps stopping the sender is given up**: claimed at most 6 times (the 4 tries, and 2 more for a
+    send cut off without an outcome), then FAILED like one the provider kept refusing: the ticket shows it under
+    failed emails and its history says "Our email ... could not be sent".
+  Found when `HelpdeskIntegrationTest` lost a reply email in some CI runs (the reply was queued, never sent): the old
+  code failed 26 of 300 repeats and the fix none, in the same window; which of the changes cured it is not proven.
 
 **What the owner sets up** (in this order; the backend can be deployed before, it stays off):
 
