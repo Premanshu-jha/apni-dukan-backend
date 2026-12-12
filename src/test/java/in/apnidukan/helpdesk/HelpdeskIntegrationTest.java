@@ -559,10 +559,19 @@ class HelpdeskIntegrationTest {
                 + "LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING id, to_address";
         java.sql.Timestamp now = java.sql.Timestamp.from(CLOCK.instant());
         java.sql.Timestamp until = java.sql.Timestamp.from(CLOCK.instant().plusSeconds(120));
-        for (String mode : new String[] {"default", "nestloop"}) {
+        for (String mode : new String[] {"default", "nestloop", "inner"}) {
             jdbc.update("UPDATE ticket_emails SET claimed_until = NULL, attempts = 0");
             jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) c -> {
                 try (java.sql.Statement st = c.createStatement()) {
+                    if (mode.equals("inner")) {
+                        st.execute("SET enable_hashagg = off");
+                        st.execute("SET enable_sort = off");
+                        st.execute("SET enable_hashjoin = off");
+                        st.execute("SET enable_mergejoin = off");
+                        st.execute("SET enable_material = off");
+                        st.execute("SET enable_indexscan = off");
+                        st.execute("SET enable_bitmapscan = off");
+                    }
                     if (mode.equals("nestloop")) {
                         st.execute("SET enable_hashjoin = off");
                         st.execute("SET enable_mergejoin = off");
