@@ -4,6 +4,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -53,23 +54,31 @@ public class WhatsAppStore {
      * nothing else being handled right now (claimed and not run out), each sender's oldest first: one person's
      * messages are handled one after the other, in the order they wrote them, while different people's are handled
      * side by side. Claims are taken one at a time over every copy of the backend (an advisory lock for the
-     * transaction), so two copies never claim the same sender together. Must run in a transaction.
+     * transaction), so two copies never claim the same sender together. Must run in a transaction. The caller handles
+     * every row returned. As TicketStore.claimDue: the ids are a MATERIALIZED CTE (picked once, never more than
+     * {@code limit}), and the claim's end is on the database's clock (runs out by real time).
      */
-    public List<Claimed> claim(Instant now, Instant claimUntil, int limit) {
+    public List<Claimed> claim(Instant now, Duration claimFor, int limit) {
         jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(?)) l", Long.class, CLAIM_LOCK);
-        return jdbc.query("UPDATE whatsapp_inbox SET claimed_until = ?, attempts = attempts + 1 WHERE id IN ("
-                        + "SELECT DISTINCT ON (i.sender_key) i.id FROM whatsapp_inbox i WHERE i.status = 'PENDING' "
-                        + "AND i.next_try_at <= ? AND (i.claimed_until IS NULL OR i.claimed_until < ?) "
-                        + "AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING' "
-                        + "AND o.sender_key = i.sender_key AND o.claimed_until >= ?) "
-                        + "AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING' "
-                        + "AND o.sender_key = i.sender_key AND o.next_try_at > ? "
-                        + "AND (o.sent_at, o.arrival) < (i.sent_at, i.arrival)) "
-                        + "ORDER BY i.sender_key, i.sent_at, i.arrival LIMIT ?) "
-                        + "RETURNING id, kind, sender_key, sent_at, payload, attempts",
+        return jdbc.query("""
+                        WITH due AS MATERIALIZED (
+                            SELECT DISTINCT ON (i.sender_key) i.id FROM whatsapp_inbox i
+                            WHERE i.status = 'PENDING' AND i.next_try_at <= ?
+                                AND (i.claimed_until IS NULL OR i.claimed_until < now())
+                                AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING'
+                                    AND o.sender_key = i.sender_key AND o.claimed_until >= now())
+                                AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING'
+                                    AND o.sender_key = i.sender_key AND o.next_try_at > ?
+                                    AND (o.sent_at, o.arrival) < (i.sent_at, i.arrival))
+                            ORDER BY i.sender_key, i.sent_at, i.arrival LIMIT ?)
+                        UPDATE whatsapp_inbox w
+                        SET claimed_until = now() + make_interval(secs => CAST(? AS double precision)),
+                            attempts = w.attempts + 1
+                        FROM due WHERE w.id = due.id
+                        RETURNING w.id, w.kind, w.sender_key, w.sent_at, w.payload, w.attempts""",
                 (rs, i) -> new Claimed(rs.getString("id"), rs.getString("kind"), rs.getString("sender_key"),
                         rs.getTimestamp("sent_at").toInstant(), rs.getString("payload"), rs.getInt("attempts")),
-                ts(claimUntil), ts(now), ts(now), ts(now), ts(now), limit);
+                ts(now), ts(now), limit, claimFor.toMillis() / 1000.0);
     }
 
     /** Handled: its payload (the words, the number) is wiped at once. */
@@ -153,23 +162,31 @@ public class WhatsAppStore {
     }
 
     /**
-     * Claims up to {@code limit} due messages until {@code claimUntil}: per number only its first in line (nothing
+     * Claims up to {@code limit} due messages for {@code claimFor}: per number only its first in line (nothing
      * queued before it still waiting or held), so a reply's text and files arrive in order even when one is retried.
+     * The caller sends every message returned. As TicketStore.claimDue: the ids are a MATERIALIZED CTE (picked once,
+     * never more than {@code limit}), and the claim's end is on the database's clock (runs out by real time).
      */
-    public List<Outgoing> claimDue(Instant now, Instant claimUntil, int limit) {
-        return jdbc.query("UPDATE ticket_whatsapp SET claimed_until = ?, attempts = attempts + 1 WHERE id IN ("
-                        + "SELECT w.id FROM ticket_whatsapp w WHERE w.status = 'PENDING' AND w.next_try_at <= ? "
-                        + "AND w.to_phone <> '' AND (w.claimed_until IS NULL OR w.claimed_until < ?) "
-                        + "AND NOT EXISTS (SELECT 1 FROM ticket_whatsapp e WHERE e.to_phone = w.to_phone "
-                        + "AND e.status IN ('PENDING', 'HELD') AND e.seq < w.seq) "
-                        + "ORDER BY w.next_try_at, w.seq LIMIT ? FOR UPDATE SKIP LOCKED) "
-                        + "RETURNING id, ticket_id, to_phone, kind, body, file_id, language, ticket_label, attempts, "
-                        + "created_at",
+    public List<Outgoing> claimDue(Instant now, Duration claimFor, int limit) {
+        return jdbc.query("""
+                        WITH due AS MATERIALIZED (
+                            SELECT w.id FROM ticket_whatsapp w
+                            WHERE w.status = 'PENDING' AND w.next_try_at <= ? AND w.to_phone <> ''
+                                AND (w.claimed_until IS NULL OR w.claimed_until < now())
+                                AND NOT EXISTS (SELECT 1 FROM ticket_whatsapp e WHERE e.to_phone = w.to_phone
+                                    AND e.status IN ('PENDING', 'HELD') AND e.seq < w.seq)
+                            ORDER BY w.next_try_at, w.seq LIMIT ? FOR UPDATE SKIP LOCKED)
+                        UPDATE ticket_whatsapp t
+                        SET claimed_until = now() + make_interval(secs => CAST(? AS double precision)),
+                            attempts = t.attempts + 1
+                        FROM due WHERE t.id = due.id
+                        RETURNING t.id, t.ticket_id, t.to_phone, t.kind, t.body, t.file_id, t.language,
+                            t.ticket_label, t.attempts, t.created_at""",
                 (rs, i) -> new Outgoing(rs.getObject("id", UUID.class), rs.getObject("ticket_id", UUID.class),
                         rs.getString("to_phone"), rs.getString("kind"), rs.getString("body"),
                         rs.getObject("file_id", UUID.class), rs.getString("language"), rs.getString("ticket_label"),
                         rs.getInt("attempts"), rs.getTimestamp("created_at").toInstant()),
-                ts(claimUntil), ts(now), ts(now), limit);
+                ts(now), limit, claimFor.toMillis() / 1000.0);
     }
 
     /** Meta took it; its id comes back in the status callbacks. */

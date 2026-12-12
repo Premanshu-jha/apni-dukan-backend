@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -817,18 +818,30 @@ public class TicketStore {
     }
 
     /**
-     * Claims up to {@code limit} due emails for this round (nobody else's claim still running), until
-     * {@code claimUntil}; each claim counts as an attempt. An email whose address was forgotten meanwhile (an account
-     * deleted) is never claimed.
+     * Claims up to {@code limit} due emails for this round (nobody else's claim still running), for {@code claimFor};
+     * each claim counts as an attempt. An email whose address was forgotten meanwhile (an account deleted) is never
+     * claimed. The caller sends every email returned.
+     *
+     * The chosen ids are a MATERIALIZED CTE, so they are picked exactly once: as a plain IN (sub-select), Postgres may
+     * run the sub-select again and change more than {@code limit} rows (see NotificationStore.claimDue). The claim's
+     * end is on the database's clock, written and compared there, so a claim whose sender died runs out by real time
+     * on every copy of the backend, whatever clock each copy reads.
      */
-    public List<Outgoing> claimDue(Instant now, Instant claimUntil, int limit) {
-        return jdbc.query("UPDATE ticket_emails SET claimed_until = ?, attempts = attempts + 1 WHERE id IN ("
-                        + "SELECT id FROM ticket_emails WHERE status = 'PENDING' AND next_try_at <= ? AND to_address <> '' "
-                        + "AND (claimed_until IS NULL OR claimed_until < ?) ORDER BY next_try_at "
-                        + "LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING id, ticket_id, to_address, subject, body, attempts",
+    public List<Outgoing> claimDue(Instant now, Duration claimFor, int limit) {
+        return jdbc.query("""
+                        WITH due AS MATERIALIZED (
+                            SELECT id FROM ticket_emails
+                            WHERE status = 'PENDING' AND next_try_at <= ? AND to_address <> ''
+                                AND (claimed_until IS NULL OR claimed_until < now())
+                            ORDER BY next_try_at, created_at, id LIMIT ? FOR UPDATE SKIP LOCKED)
+                        UPDATE ticket_emails e
+                        SET claimed_until = now() + make_interval(secs => CAST(? AS double precision)),
+                            attempts = e.attempts + 1
+                        FROM due WHERE e.id = due.id
+                        RETURNING e.id, e.ticket_id, e.to_address, e.subject, e.body, e.attempts""",
                 (rs, i) -> new Outgoing(rs.getObject("id", UUID.class), rs.getObject("ticket_id", UUID.class),
                         rs.getString("to_address"), rs.getString("subject"), rs.getString("body"),
-                        rs.getInt("attempts")), ts(claimUntil), ts(now), ts(now), limit);
+                        rs.getInt("attempts")), ts(now), limit, claimFor.toMillis() / 1000.0);
     }
 
     public void markSent(UUID emailId, Instant now) {

@@ -2682,6 +2682,14 @@ tested).
   sender; sending one copy at 20 a second. Indexes: the inbox's due, per-sender and failed rows; a number's tickets
   and unresolved tickets by date (built `CONCURRENTLY` in V107); unique WhatsApp ids; the outbox's due, per-number,
   held, per-ticket rows. New checks added `NOT VALID` in V106 and validated in V108.
+- **Claims picked once; everything claimed is sent** (12 Dec 2026): the email job (`TicketEmailJob`), the WhatsApp
+  send job and the inbox workers claim with a `MATERIALIZED` CTE (`WITH due AS MATERIALIZED (... LIMIT n FOR UPDATE
+  SKIP LOCKED) UPDATE ... FROM due`), as `NotificationStore.claimDue` already did: as a plain `IN (sub-select)`,
+  Postgres may run the sub-select again and claim more rows than asked. Each job now sends (or handles) every row a
+  claim returns, not only the first, so nothing is left claimed and unsent. A claim's end (`claimed_until`) is written
+  and compared on the database's clock: a copy that dies mid-send leaves a claim that runs out by real time (2 minutes
+  for an email, as before), whatever clock the copy reads. Found when `HelpdeskIntegrationTest` lost a reply email in
+  some CI runs (the reply was queued, never sent); that the double claim is what happened there is not proven.
 
 **What the owner sets up** (in this order; the backend can be deployed before, it stays off):
 
