@@ -3,7 +3,7 @@
 -- again).
 SET lock_timeout = 0;
 
--- The same "New ticket by hand" form sent twice is one ticket (V109's request_id; nulls, every other ticket, are all
+-- The same "New ticket by hand" form sent twice is one ticket (V111's request_id; nulls, every other ticket, are all
 -- distinct and left out).
 DROP INDEX CONCURRENTLY IF EXISTS ux_tickets_request;
 CREATE UNIQUE INDEX CONCURRENTLY ux_tickets_request ON tickets (request_id) WHERE request_id IS NOT NULL;

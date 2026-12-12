@@ -880,24 +880,53 @@ public class TicketStore {
      *
      * The chosen ids are a MATERIALIZED CTE, so they are picked exactly once: as a plain IN (sub-select), Postgres may
      * run the sub-select again and change more than {@code limit} rows (see NotificationStore.claimDue). The claim's
-     * end is on the database's clock, written and compared there, so a claim whose sender died runs out by real time
-     * on every copy of the backend, whatever clock each copy reads.
+     * end is on the database's clock (clock_timestamp(), as JobLeases), written and compared there, so a claim whose
+     * sender died runs out by real time on every copy of the backend, whatever clock each copy reads.
+     *
+     * First in, first out: by next try, then the order queued (seq, V109; rows from before it have none and sort after
+     * a new one at the same moment). An email claimed {@code maxAttempts} times is no longer claimed (one that kept
+     * crashing the sender mid-send): {@link #giveUpEmails} marks it FAILED.
      */
-    public List<Outgoing> claimDue(Instant now, Duration claimFor, int limit) {
+    public List<Outgoing> claimDue(Instant now, Duration claimFor, int limit, int maxAttempts) {
         return jdbc.query("""
                         WITH due AS MATERIALIZED (
                             SELECT id FROM ticket_emails
-                            WHERE status = 'PENDING' AND next_try_at <= ? AND to_address <> ''
-                                AND (claimed_until IS NULL OR claimed_until < now())
-                            ORDER BY next_try_at, created_at, id LIMIT ? FOR UPDATE SKIP LOCKED)
+                            WHERE status = 'PENDING' AND next_try_at <= ? AND to_address <> '' AND attempts < ?
+                                AND (claimed_until IS NULL OR claimed_until < clock_timestamp())
+                            ORDER BY next_try_at, seq, id LIMIT ? FOR UPDATE SKIP LOCKED)
                         UPDATE ticket_emails e
-                        SET claimed_until = now() + make_interval(secs => CAST(? AS double precision)),
+                        SET claimed_until = clock_timestamp() + make_interval(secs => CAST(? AS double precision)),
                             attempts = e.attempts + 1
-                        FROM due WHERE e.id = due.id
+                        FROM due WHERE e.id = due.id AND e.status = 'PENDING'
                         RETURNING e.id, e.ticket_id, e.to_address, e.subject, e.body, e.attempts""",
                 (rs, i) -> new Outgoing(rs.getObject("id", UUID.class), rs.getObject("ticket_id", UUID.class),
                         rs.getString("to_address"), rs.getString("subject"), rs.getString("body"),
-                        rs.getInt("attempts")), ts(now), limit, claimFor.toMillis() / 1000.0);
+                        rs.getInt("attempts")), ts(now), maxAttempts, limit, claimFor.toMillis() / 1000.0);
+    }
+
+    /** Gives back claims not used (a round that stopped before sending them): due again at once. */
+    public void releaseEmails(List<UUID> emailIds) {
+        if (emailIds.isEmpty()) {
+            return;
+        }
+        jdbc.update("UPDATE ticket_emails SET claimed_until = NULL WHERE id = ANY (?) AND status = 'PENDING'",
+                (java.sql.PreparedStatement ps) -> ps.setArray(1, ps.getConnection().createArrayOf("uuid",
+                        emailIds.toArray())));
+    }
+
+    /** An email given up: which ticket, and its subject (for the ticket's history). */
+    public record GivenUp(UUID ticketId, String subject) {
+    }
+
+    /**
+     * Emails claimed {@code maxAttempts} times whose last claim ran out without an outcome (the sender kept stopping
+     * mid-send) become FAILED, as one the provider kept refusing; returns them, so each ticket's history says so.
+     */
+    public List<GivenUp> giveUpEmails(int maxAttempts) {
+        return jdbc.query("UPDATE ticket_emails SET status = 'FAILED', claimed_until = NULL WHERE status = 'PENDING' "
+                        + "AND attempts >= ? AND (claimed_until IS NULL OR claimed_until < clock_timestamp()) "
+                        + "RETURNING ticket_id, subject",
+                (rs, i) -> new GivenUp(rs.getObject("ticket_id", UUID.class), rs.getString("subject")), maxAttempts);
     }
 
     public void markSent(UUID emailId, Instant now) {

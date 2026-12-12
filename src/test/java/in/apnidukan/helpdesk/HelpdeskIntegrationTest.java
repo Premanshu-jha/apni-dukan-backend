@@ -437,7 +437,8 @@ class HelpdeskIntegrationTest {
         for (int i = 0; i < 5; i++) {
             ticketStore.queueEmail(ticket, "limit" + i + "@test.in", "Subject", "Body", CLOCK.instant());
         }
-        assertThat(ticketStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 2)).hasSize(2);
+        assertThat(ticketStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 2, TicketEmailJob.MAX_ATTEMPTS))
+                .hasSize(2);
         assertThat(count("ticket_emails WHERE claimed_until IS NOT NULL")).as(this::queuedEmails).isEqualTo(2);
         assertThat(count("ticket_emails WHERE attempts > 0")).isEqualTo(2);
     }
@@ -455,10 +456,204 @@ class HelpdeskIntegrationTest {
         assertThat(field(get("/admin/tickets/" + id, boss).body(), "emailsWaiting")).isEqualTo(0);
     }
 
+    @Test
+    void aDatabaseErrorOnOneEmailStillSendsTheOthers() {
+        support("9800000001", "Neha");
+        UUID ticket = UUID.fromString(ask(customer, "Question with three emails behind it"));
+        jdbc.update("DELETE FROM ticket_emails");
+        for (String to : List.of("one@test.in", "two@test.in", "three@test.in")) {
+            ticketStore.queueEmail(ticket, to, "Subject", "Body to " + to, CLOCK.instant());
+        }
+        // Recording the second one as sent fails in the database (it was sent; its claim stays, so it isn't resent now)
+        jdbc.execute("CREATE FUNCTION test_fail_second_email() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                + "IF NEW.status = 'SENT' AND NEW.to_address = 'two@test.in' THEN RAISE EXCEPTION 'injected'; END IF; "
+                + "RETURN NEW; END $$");
+        jdbc.execute("CREATE TRIGGER test_fail_second_email BEFORE UPDATE ON ticket_emails FOR EACH ROW "
+                + "EXECUTE FUNCTION test_fail_second_email()");
+        try {
+            assertThat(emailJob.runOnce()).as(this::queuedEmails).isEqualTo(2);
+        } finally {
+            jdbc.execute("DROP TRIGGER test_fail_second_email ON ticket_emails");
+            jdbc.execute("DROP FUNCTION test_fail_second_email()");
+        }
+        assertThat(LAST_EMAIL).as(this::queuedEmails).containsKeys("one@test.in", "two@test.in", "three@test.in");
+        assertThat(jdbc.queryForList("SELECT to_address, status, claimed_until IS NOT NULL AS claimed FROM ticket_emails "
+                + "ORDER BY seq")).as(this::queuedEmails).containsExactly(
+                        Map.of("to_address", "one@test.in", "status", "SENT", "claimed", false),
+                        Map.of("to_address", "two@test.in", "status", "PENDING", "claimed", true),
+                        Map.of("to_address", "three@test.in", "status", "SENT", "claimed", false));
+    }
+
+    @Test
+    void emailsDueTogetherAreClaimedInTheOrderQueued() {
+        support("9800000001", "Neha");
+        UUID ticket = UUID.fromString(ask(customer, "Question with many emails behind it"));
+        for (int i = 0; i < 5; i++) {   // the same moment as the acknowledgement: only the order queued tells them apart
+            ticketStore.queueEmail(ticket, "order" + i + "@test.in", "Subject", "Body", CLOCK.instant());
+        }
+        List<String> order = new java.util.ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            List<TicketStore.Outgoing> one = ticketStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 1,
+                    TicketEmailJob.MAX_ATTEMPTS);
+            assertThat(one).as(this::queuedEmails).hasSize(1);
+            order.add(one.get(0).to());
+        }
+        assertThat(order).containsExactly("9000000003@test.in", "order0@test.in", "order1@test.in", "order2@test.in",
+                "order3@test.in", "order4@test.in");
+    }
+
+    @Test
+    void twoClaimersAtOnceGetDifferentEmails() throws Exception {
+        support("9800000001", "Neha");
+        UUID ticket = UUID.fromString(ask(customer, "Question with ten emails behind it"));
+        jdbc.update("DELETE FROM ticket_emails");
+        for (int i = 0; i < 10; i++) {
+            ticketStore.queueEmail(ticket, "both" + i + "@test.in", "Subject", "Body", CLOCK.instant());
+        }
+        java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(2);
+        java.util.concurrent.ExecutorService two = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<List<UUID>> claimer = () -> {
+                together.await();
+                return ticketStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 3, TicketEmailJob.MAX_ATTEMPTS)
+                        .stream().map(TicketStore.Outgoing::id).toList();
+            };
+            java.util.concurrent.Future<List<UUID>> a = two.submit(claimer);
+            java.util.concurrent.Future<List<UUID>> b = two.submit(claimer);
+            List<UUID> first = a.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            List<UUID> second = b.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(first).as(this::queuedEmails).hasSizeLessThanOrEqualTo(3).doesNotContainAnyElementsOf(second);
+            assertThat(second).as(this::queuedEmails).hasSizeLessThanOrEqualTo(3);
+            long claimed = first.size() + second.size();
+            assertThat(claimed).as(this::queuedEmails).isEqualTo(6);   // SKIP LOCKED: neither waits, each gets 3 of 10
+            assertThat(count("ticket_emails WHERE claimed_until IS NOT NULL")).as(this::queuedEmails).isEqualTo(claimed);
+            assertThat(count("ticket_emails WHERE attempts = 1")).as(this::queuedEmails).isEqualTo(claimed);
+            assertThat(count("ticket_emails WHERE attempts > 1")).isZero();
+        } finally {
+            two.shutdownNow();
+        }
+    }
+
+    @Test
+    void anEmailThatKeptStoppingTheSenderIsGivenUpAndShownAsFailed() {
+        support("9800000001", "Neha");
+        String id = ask(customer, "Question whose email kept stopping the sender");
+        // Claimed as often as allowed, each claim cut off without an outcome, the last one run out by real time
+        jdbc.update("UPDATE ticket_emails SET attempts = ?, claimed_until = clock_timestamp() - interval '1 second'",
+                TicketEmailJob.MAX_ATTEMPTS);
+        assertThat(emailJob.runOnce()).as(this::queuedEmails).isZero();
+        assertThat(LAST_EMAIL).doesNotContainKey("9000000003@test.in");
+        assertThat(count("ticket_emails WHERE status = 'FAILED' AND claimed_until IS NULL")).isEqualTo(1);
+        assertThat(count("ticket_events WHERE event = 'EMAIL_FAILED'")).isEqualTo(1);
+        Reply detail = get("/admin/tickets/" + id, boss);
+        assertThat(field(detail.body(), "emailsFailed")).isEqualTo(1);
+        assertThat(field(detail.body(), "emailsWaiting")).isEqualTo(0);
+        assertThat(emailJob.runOnce()).isZero();
+        assertThat(count("ticket_events WHERE event = 'EMAIL_FAILED'")).isEqualTo(1);   // noted once
+    }
+
+    @Test
+    void anEmailOneClaimShortOfTheCapIsStillSent() {
+        support("9800000001", "Neha");
+        ask(customer, "Question whose email was cut off before");
+        jdbc.update("UPDATE ticket_emails SET attempts = ?, claimed_until = clock_timestamp() - interval '1 second'",
+                TicketEmailJob.MAX_ATTEMPTS - 1);
+        assertThat(emailJob.runOnce()).as(this::queuedEmails).isEqualTo(1);
+        assertThat(count("ticket_emails WHERE status = 'SENT'")).isEqualTo(1);
+    }
+
+    // ---------------- WhatsApp claims (the store itself; WhatsApp being on doesn't matter here) ----------------
+
+    @Autowired in.apnidukan.helpdesk.repo.WhatsAppStore whatsAppStore;
+    @Autowired javax.sql.DataSource dataSource;
+
+    @Test
+    void aWhatsAppSendClaimTakesNoMoreThanItsLimitAndRunsOutByDatabaseTime() {
+        support("9800000001", "Neha");
+        UUID ticket = UUID.fromString(ask(customer, "Question with WhatsApp replies behind it"));
+        for (int i = 0; i < 5; i++) {   // different numbers: each is first in line for its number
+            whatsAppStore.queue(ticket, null, "9198480123" + (10 + i), "REPLY", "Hello " + i, null, "en", "CLZ-1001",
+                    "PENDING", CLOCK.instant());
+        }
+        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 2)).hasSize(2);
+        assertThat(count("ticket_whatsapp WHERE claimed_until IS NOT NULL")).isEqualTo(2);
+        assertThat(count("ticket_whatsapp WHERE attempts = 1")).isEqualTo(2);
+        // A claim still running by the database's clock is left alone, whatever this test's (November) clock says
+        jdbc.update("UPDATE ticket_whatsapp SET claimed_until = clock_timestamp() + interval '1 minute'");
+        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5)).isEmpty();
+        jdbc.update("UPDATE ticket_whatsapp SET claimed_until = clock_timestamp() - interval '1 second'");
+        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5)).hasSize(5);
+    }
+
+    private void inboxEvent(String id, String sender, int second) {
+        whatsAppStore.receive(List.of(new in.apnidukan.helpdesk.repo.WhatsAppStore.InboxEvent(id, "MESSAGE", sender,
+                NOW.plusSeconds(second), "{}")), CLOCK.instant());
+    }
+
+    private List<String> claimInbox(int limit) {
+        List<in.apnidukan.helpdesk.repo.WhatsAppStore.Claimed> claimed = transactions.execute(
+                s -> whatsAppStore.claim(CLOCK.instant(), Duration.ofMinutes(3), limit));
+        return claimed == null ? List.of() : claimed.stream().map(in.apnidukan.helpdesk.repo.WhatsAppStore.Claimed::id)
+                .toList();
+    }
+
+    @Test
+    void anInboxClaimTakesOnePerSenderUpToItsLimit() {
+        inboxEvent("wamid.a1", "sender-a", 0);
+        inboxEvent("wamid.a2", "sender-a", 1);
+        inboxEvent("wamid.b1", "sender-b", 0);
+        inboxEvent("wamid.c1", "sender-c", 0);
+        List<String> first = claimInbox(2);
+        assertThat(first).hasSize(2).doesNotHaveDuplicates();
+        assertThat(count("whatsapp_inbox WHERE claimed_until IS NOT NULL")).isEqualTo(2);
+        List<String> second = claimInbox(10);   // the third sender only: the other two are being handled
+        assertThat(second).hasSize(1).doesNotContainAnyElementsOf(first);
+        assertThat(first).doesNotContain("wamid.a2");
+        assertThat(second).doesNotContain("wamid.a2");
+    }
+
+    @Test
+    void anInboxSendersBlockLiftsByDatabaseTime() {
+        inboxEvent("wamid.a1", "sender-a", 0);
+        inboxEvent("wamid.a2", "sender-a", 1);
+        assertThat(claimInbox(5)).containsExactly("wamid.a1");
+        assertThat(claimInbox(5)).isEmpty();   // a1 is being handled: the sender's next waits
+        jdbc.update("UPDATE whatsapp_inbox SET claimed_until = clock_timestamp() - interval '1 second' "
+                + "WHERE id = 'wamid.a1'");
+        assertThat(claimInbox(5)).containsExactly("wamid.a1");   // its claim ran out by real time: taken again first
+        whatsAppStore.inboxDone("wamid.a1", CLOCK.instant());
+        assertThat(claimInbox(5)).containsExactly("wamid.a2");
+    }
+
+    @Test
+    void anInboxEventMarkedDoneWhileTheClaimWaitedForItIsNotTakenAgain() throws Exception {
+        inboxEvent("wamid.x1", "sender-x", 0);
+        java.util.concurrent.ExecutorService one = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (java.sql.Connection worker = dataSource.getConnection()) {
+            worker.setAutoCommit(false);
+            try (java.sql.Statement st = worker.createStatement()) {   // a worker marking it handled, not committed yet
+                st.executeUpdate("UPDATE whatsapp_inbox SET status = 'DONE', payload = NULL WHERE id = 'wamid.x1'");
+            }
+            java.util.concurrent.Future<List<String>> claim = one.submit(() -> claimInbox(5));
+            long until = System.nanoTime() + 10_000_000_000L;   // wait until the claim waits for the worker's row
+            while (count("pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%whatsapp_inbox%'") == 0) {
+                assertThat(System.nanoTime()).as("the claim never waited for the row").isLessThan(until);
+                Thread.sleep(20);
+            }
+            worker.commit();
+            assertThat(claim.get(20, java.util.concurrent.TimeUnit.SECONDS)).isEmpty();
+        } finally {
+            one.shutdownNow();
+        }
+        assertThat(count("whatsapp_inbox WHERE id = 'wamid.x1' AND claimed_until IS NULL AND attempts = 0"))
+                .isEqualTo(1);
+    }
+
     /** What is queued, for a failing assertion's message. */
     private String queuedEmails() {
-        return "queued emails: " + jdbc.queryForList("SELECT to_address, status, next_try_at, claimed_until, attempts, "
-                + "now() AS db_now FROM ticket_emails ORDER BY created_at, id") + "; app clock " + CLOCK.instant();
+        return "queued emails: " + jdbc.queryForList("SELECT seq, to_address, status, next_try_at, claimed_until, "
+                + "attempts, clock_timestamp() AS db_now FROM ticket_emails ORDER BY next_try_at, seq, id")
+                + "; app clock " + CLOCK.instant();
     }
 
     // ---------------- emails to the support address ----------------
