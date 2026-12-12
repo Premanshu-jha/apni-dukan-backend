@@ -26,7 +26,8 @@ import java.util.List;
 /**
  * Who may call what:
  * - sign-in endpoints (OTP, refresh, logout, recovery) are open, and so is the support inbox (POST
- *   /api/v1/helpdesk/inbound), which checks the Email Worker's signature itself;
+ *   /api/v1/helpdesk/inbound), which checks the Email Worker's signature itself, and the support number's WhatsApp
+ *   webhook (GET and POST /api/v1/helpdesk/whatsapp/webhook), which checks Meta's verify token and signature;
  * - everything else needs a valid access token;
  * - /api/v1/admin/** additionally needs an admin (field team) account;
  * - while kirana is switched off, the kirana API answers 404 KIRANA_OFF to everyone, before the token is looked at
@@ -58,6 +59,9 @@ public class SecurityConfig {
                                 "/api/v1/auth/recover/complete",
                                 // Signed by the Email Worker (HMAC), checked by InboundEmailController
                                 "/api/v1/helpdesk/inbound",
+                                // Signed by Meta (X-Hub-Signature-256) or the BSP's shared secret, checked by
+                                // WhatsAppWebhook
+                                "/api/v1/helpdesk/whatsapp/webhook",
                                 // Signed by Razorpay (HMAC), checked by SubscriptionService.webhook
                                 "/api/v1/payments/razorpay/webhook",
                                 // Signed by RazorpayX (HMAC), checked by KiranaPaymentEvents.payoutEvent
@@ -68,6 +72,8 @@ public class SecurityConfig {
                                 // CI after a merge: the app's release token, checked by AppReleases
                                 "/api/v1/app-releases/*",
                                 "/api/v1/app-releases/*/*/publish").permitAll()
+                        // Meta's subscription check (the verify token, checked by WhatsAppWebhook)
+                        .requestMatchers(HttpMethod.GET, "/api/v1/helpdesk/whatsapp/webhook").permitAll()
                         .requestMatchers("/error").permitAll()
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         // The Play Store apps ask on every start, before anyone signs in (AppUpdatesController)

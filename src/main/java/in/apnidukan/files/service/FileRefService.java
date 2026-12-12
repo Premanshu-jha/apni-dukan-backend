@@ -146,6 +146,13 @@ public class FileRefService implements FileRefs {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public Optional<String> downloadLinkFor(UUID fileId, Duration validFor) {
+        return repository.findById(fileId).map(f -> storage.signedLinkAt(f.getStorageKey(), clock.instant(),
+                validFor, safeDownloadName(f.getOriginalName())));
+    }
+
+    @Override
     @Transactional
     public void keep(UUID fileId) {
         StoredFile f = repository.findById(fileId).orElseThrow(FileRefService::gone);

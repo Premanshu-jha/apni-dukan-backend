@@ -10,15 +10,15 @@ import java.util.Map;
  */
 public interface PrivacyVault {
 
-    /** Whose data it is. */
-    enum Subject { USER, SHOP, LEAD }
+    /** Whose data it is (WHATSAPP: a WhatsApp number with no account, by its sender key). */
+    enum Subject { USER, SHOP, LEAD, WHATSAPP }
 
     /**
      * Keeps {@code data} (turned into JSON; values may be strings, numbers, booleans, lists and maps) in the caller's
      * transaction, so it is kept exactly when the wipe it comes with commits. An empty map keeps nothing.
      *
      * @param reason why it was taken out of use, e.g. ACCOUNT_DELETED (and ACCOUNT_DELETED_PLACES, _RATINGS, _HELPDESK),
-     *               SHOP_CLOSED, LEAD_FORGOTTEN_ASKED, LEAD_FORGOTTEN_INACTIVE
+     *               SHOP_CLOSED, LEAD_FORGOTTEN_ASKED, LEAD_FORGOTTEN_INACTIVE, WHATSAPP_FORGOTTEN_ASKED
      */
     void keep(Subject subject, String subjectId, String reason, Map<String, ?> data, Instant now);
 }

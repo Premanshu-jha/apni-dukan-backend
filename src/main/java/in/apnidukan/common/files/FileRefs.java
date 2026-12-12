@@ -24,6 +24,13 @@ public interface FileRefs {
     java.util.Map<UUID, String> downloadLinks(java.util.Collection<UUID> fileIds);
 
     /**
+     * A link that downloads the file under its name, signed now for exactly {@code validFor} (never shared or reused:
+     * for a link sent to someone outside the apps, whose text says how long it works). Empty when there is no such
+     * file.
+     */
+    Optional<String> downloadLinkFor(UUID fileId, java.time.Duration validFor);
+
+    /**
      * The shop now uses this file (the salon video it was set to): it is no longer deleted as unused. Joins the
      * caller's transaction and locks the file's deletion entry first; 409 UPLOAD_GONE if the deletion job already
      * purged it (then nothing must be attached).

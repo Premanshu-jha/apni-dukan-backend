@@ -5,11 +5,14 @@ import in.apnidukan.helpdesk.domain.TicketEvent;
 import in.apnidukan.helpdesk.domain.TicketMessage;
 import in.apnidukan.helpdesk.domain.TicketSource;
 import in.apnidukan.helpdesk.domain.TicketStatus;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -17,24 +20,53 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** The support tickets' tables (V46): tickets, their messages and events, and the emails waiting to be sent. */
 @Repository
 public class TicketStore {
 
     private static final String COLUMNS = "id, number, source, status, subject, requester_id, requester_email, "
-            + "requester_name, assignee_id, created_at, last_message_at, resolved_at, version, sender_verified";
+            + "requester_name, assignee_id, created_at, last_message_at, resolved_at, version, sender_verified, "
+            + "requester_phone, not_acknowledged";
     private static final RowMapper<Ticket> TICKET = (rs, i) -> new Ticket(rs.getObject("id", UUID.class),
-            rs.getLong("number"), TicketSource.valueOf(rs.getString("source")),
+            rs.getLong("number"), source(rs.getString("source")),
             TicketStatus.valueOf(rs.getString("status")), rs.getString("subject"),
             rs.getObject("requester_id", UUID.class), rs.getString("requester_email"),
             rs.getString("requester_name"), rs.getObject("assignee_id", UUID.class),
             rs.getTimestamp("created_at").toInstant(), rs.getTimestamp("last_message_at").toInstant(),
             rs.getTimestamp("resolved_at") == null ? null : rs.getTimestamp("resolved_at").toInstant(),
-            rs.getLong("version"), rs.getBoolean("sender_verified"));
+            rs.getLong("version"), rs.getBoolean("sender_verified"), rs.getString("requester_phone"),
+            rs.getBoolean("not_acknowledged"));
+
+    private static final Logger log = LoggerFactory.getLogger(TicketStore.class);
+    /** The unknown sources already warned about (once each, not on every row read). */
+    private static final Set<String> UNKNOWN_SOURCES = ConcurrentHashMap.newKeySet();
 
     private final JdbcTemplate jdbc;
+
+    /**
+     * A ticket's source as saved. One this version doesn't know (a newer version saved it, e.g. EMAIL_MANUAL, and was
+     * rolled back) reads as EMAIL, with a WARN, so the ticket still opens and lists instead of failing with a 500:
+     * every such source so far is a kind of email, and EMAIL is handled everywhere.
+     */
+    static TicketSource source(String saved) {
+        if (saved != null) {
+            for (TicketSource s : TicketSource.values()) {
+                if (s.name().equals(saved)) {
+                    return s;
+                }
+            }
+        }
+        if (UNKNOWN_SOURCES.add(String.valueOf(saved))) {
+            // The value itself isn't logged (it comes from the database: never written into a log line as it is)
+            log.warn("A ticket has a source this version doesn't know (a newer version saved it, then a rollback?): "
+                    + "read as EMAIL");
+        }
+        return TicketSource.EMAIL;
+    }
 
     public TicketStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -43,12 +75,20 @@ public class TicketStore {
     /** Saves a new OPEN ticket and returns it with its number. */
     public Ticket insert(TicketSource source, String subject, UUID requesterId, String requesterEmail,
                          String requesterName, UUID assigneeId, boolean senderVerified, Instant now) {
+        return insert(source, subject, requesterId, requesterEmail, requesterName, null, assigneeId, senderVerified,
+                now);
+    }
+
+    /** As above, with the WhatsApp number it came from (null for none). */
+    public Ticket insert(TicketSource source, String subject, UUID requesterId, String requesterEmail,
+                         String requesterName, String requesterPhone, UUID assigneeId, boolean senderVerified,
+                         Instant now) {
         UUID id = UUID.randomUUID();
         return jdbc.queryForObject("INSERT INTO tickets (id, source, status, subject, requester_id, requester_email, "
-                        + "requester_name, assignee_id, sender_verified, created_at, updated_at, last_message_at) "
-                        + "VALUES (?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING " + COLUMNS, TICKET,
-                id, source.name(), subject, requesterId, requesterEmail, requesterName, assigneeId, senderVerified,
-                ts(now), ts(now), ts(now));
+                        + "requester_name, requester_phone, assignee_id, sender_verified, created_at, updated_at, "
+                        + "last_message_at) VALUES (?, ?, 'OPEN', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING " + COLUMNS,
+                TICKET, id, source.name(), subject, requesterId, requesterEmail, requesterName, requesterPhone,
+                assigneeId, senderVerified, ts(now), ts(now), ts(now));
     }
 
     public Optional<Ticket> find(UUID id) {
@@ -86,6 +126,97 @@ public class TicketStore {
                         + "ON CONFLICT (email_message_id) DO NOTHING RETURNING seq", (rs, i) -> rs.getLong(1),
                 UUID.randomUUID(), ticketId, direction, authorId, body, attachments, emailMessageId, senderVerified,
                 ts(now)).stream().findFirst();
+    }
+
+    /**
+     * Adds a message that came by WhatsApp (IN) or was typed in the WhatsApp Business app (OUT, an echo); returns its
+     * seq, or empty when a message with this WhatsApp id was saved already (Meta delivered it twice).
+     */
+    public Optional<Long> addWhatsAppMessage(UUID ticketId, String direction, UUID authorId, String body,
+                                             String whatsappId, Instant now) {
+        return jdbc.query("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, attachments, "
+                        + "whatsapp_id, sender_verified, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, true, ?) "
+                        + "ON CONFLICT (whatsapp_id) DO NOTHING RETURNING seq", (rs, i) -> rs.getLong(1),
+                UUID.randomUUID(), ticketId, direction, authorId, body, whatsappId, ts(now)).stream().findFirst();
+    }
+
+    /** Whether a message with this WhatsApp id (IN or an echo) is on a ticket already. */
+    public boolean hasWhatsApp(String whatsappId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM ticket_messages WHERE whatsapp_id = ?)", Boolean.class, whatsappId));
+    }
+
+    /**
+     * They wrote on this ticket from WhatsApp: replies go to that number from now on, and Meta's 24-hour window runs
+     * from {@code at} (never moved back by an older message handled late).
+     */
+    public void whatsAppIn(UUID ticketId, String phone, Instant at) {
+        jdbc.update("UPDATE tickets SET requester_phone = ?, whatsapp_last_in_at = GREATEST(whatsapp_last_in_at, ?) "
+                + "WHERE id = ?", phone, ts(at), ticketId);
+    }
+
+    /** The newest WhatsApp message from this number on any ticket (Meta's window is per number); null when none. */
+    public Instant lastWhatsAppIn(String phone) {
+        Timestamp at = jdbc.queryForObject("SELECT max(whatsapp_last_in_at) FROM tickets WHERE requester_phone = ?",
+                Timestamp.class, phone);
+        return at == null ? null : at.toInstant();
+    }
+
+    /** Whether the person's newest message on this ticket came by WhatsApp (then our replies go there too). */
+    public boolean lastIncomingByWhatsApp(UUID ticketId) {
+        return jdbc.query("SELECT whatsapp_id IS NOT NULL FROM ticket_messages WHERE ticket_id = ? AND direction = 'IN' "
+                + "ORDER BY seq DESC LIMIT 1", (rs, i) -> rs.getBoolean(1), ticketId).stream().findFirst()
+                .orElse(false);
+    }
+
+    /**
+     * The sender's WhatsApp ticket to add to, its row locked: one that came by WhatsApp from this number (an account's
+     * matched by this number, or the number's guest ticket), still open or waiting, or resolved after
+     * {@code resolvedAfter} (they write again soon after: it opens again); open ones first, newest activity first.
+     * Never an app or email ticket: a number only proves it is this phone, so it never takes over those.
+     */
+    public Optional<Ticket> lockActiveOf(UUID requesterId, String phone, Instant resolvedAfter) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source = 'WHATSAPP' AND requester_phone = ? "
+                + "AND requester_id IS NOT DISTINCT FROM ? AND (status <> 'RESOLVED' OR resolved_at > ?) "
+                + "ORDER BY (status = 'RESOLVED'), last_message_at DESC, id LIMIT 1 FOR UPDATE", TICKET, phone,
+                requesterId, ts(resolvedAfter)).stream().findFirst();
+    }
+
+    /** As {@link #lockActiveOf}, resolved ones at any time too (the newest activity first, open ones first). */
+    public Optional<Ticket> lockLatestOfPhone(UUID requesterId, String phone) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source = 'WHATSAPP' AND requester_phone = ? "
+                + "AND requester_id IS NOT DISTINCT FROM ? ORDER BY (status = 'RESOLVED'), last_message_at DESC, id "
+                + "LIMIT 1 FOR UPDATE", TICKET, phone, requesterId).stream().findFirst();
+    }
+
+    /**
+     * Where a message the owner typed in the WhatsApp Business app belongs, its row locked: a ticket that came by
+     * WhatsApp from this number, still open or waiting, or resolved after {@code resolvedAfter}; open ones first.
+     */
+    public Optional<Ticket> lockEchoTarget(String phone, Instant resolvedAfter) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE source = 'WHATSAPP' AND requester_phone = ? "
+                + "AND (status <> 'RESOLVED' OR resolved_at > ?) ORDER BY (status = 'RESOLVED'), last_message_at "
+                + "DESC, id LIMIT 1 FOR UPDATE", TICKET, phone, ts(resolvedAfter)).stream().findFirst();
+    }
+
+    /** The "we've got it" didn't happen (skipped in a flood, cancelled, not delivered): shown to support. */
+    public void notAcknowledged(UUID ticketId) {
+        jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = ? AND NOT not_acknowledged", ticketId);
+    }
+
+    /** Tickets a number with no account opened since then (the hourly limit for WhatsApp). */
+    public long openedByPhoneSince(String phone, Instant since) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE requester_id IS NULL AND requester_phone = ? "
+                + "AND created_at >= ?", Long.class, phone, ts(since));
+        return n == null ? 0 : n;
+    }
+
+    /** WhatsApp messages from this number saved since then, all its tickets (a limit against a flood from one). */
+    public long whatsAppFromSince(String phone, Instant since) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_messages m JOIN tickets t ON t.id = m.ticket_id "
+                + "WHERE t.requester_phone = ? AND m.direction = 'IN' AND m.whatsapp_id IS NOT NULL "
+                + "AND m.created_at >= ?", Long.class, phone, ts(since));
+        return n == null ? 0 : n;
     }
 
     /** A file a message carries (as the files module described it when it was sent). */
@@ -187,14 +318,15 @@ public class TicketStore {
     }
 
     public List<TicketMessage> messages(UUID ticketId) {
-        return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at "
+        return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
+                        + "whatsapp_id IS NOT NULL AS whatsapp "
                         + "FROM ticket_messages WHERE ticket_id = ? ORDER BY seq", MESSAGE, ticketId);
     }
 
     private static final RowMapper<TicketMessage> MESSAGE = (rs, i) -> new TicketMessage(
             rs.getObject("id", UUID.class), rs.getLong("seq"), rs.getString("direction"),
             rs.getObject("author_id", UUID.class), rs.getString("body"), rs.getInt("attachments"),
-            rs.getBoolean("sender_verified"), rs.getTimestamp("created_at").toInstant());
+            rs.getBoolean("sender_verified"), rs.getTimestamp("created_at").toInstant(), rs.getBoolean("whatsapp"));
 
     /** The seq of the person's latest message (0 when none). */
     public long lastIncomingSeq(UUID ticketId) {
@@ -320,6 +452,18 @@ public class TicketStore {
     private static final String BY_EMAIL_OR_ACCOUNT = "SELECT " + COLUMNS + " FROM tickets WHERE "
             + "(lower(requester_email) = lower(?) OR requester_id = ?)" + ONLY_THEIRS;
 
+    /**
+     * Tickets of a mobile number, newest activity first: the account that has that phone now (any way it asked) and
+     * the tickets written from that number on WhatsApp with no account. The cursor as for search().
+     */
+    public List<Ticket> searchByPhone(String phone, UUID accountId, UUID assigneeId, Instant before, UUID beforeId,
+                                      int limit) {
+        // A number's earlier owner (a recycled number) isn't its owner now: only guest tickets go by the number
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE (requester_id = ? OR (requester_id IS NULL "
+                + "AND requester_phone = ?))" + ONLY_THEIRS, TICKET, accountId, phone, assigneeId, assigneeId,
+                ts(before), ts(before), ts(before), beforeId, limit);
+    }
+
     /** One of the person's own tickets with when support last wrote on it (null: never). */
     public record Mine(Ticket ticket, Instant lastReplyAt) {
     }
@@ -385,6 +529,16 @@ public class TicketStore {
      */
     public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, Instant before,
                              UUID beforeId, int limit) {
+        return list(assigneeId, statuses, unassigned, null, null, before, beforeId, limit);
+    }
+
+    /**
+     * As above, only tickets that came in the range (the 15-day grievance promise: due soon and overdue).
+     * @param createdBefore only tickets created before this (null: any)
+     * @param createdAfter  only tickets created at or after this (null: any)
+     */
+    public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned,
+                             Instant createdBefore, Instant createdAfter, Instant before, UUID beforeId, int limit) {
         StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM tickets WHERE status IN (");
         List<Object> args = new ArrayList<>();
         String sep = "";
@@ -400,6 +554,14 @@ public class TicketStore {
         }
         if (unassigned) {
             sql.append(" AND assignee_id IS NULL");
+        }
+        if (createdBefore != null) {
+            sql.append(" AND created_at < ?");
+            args.add(ts(createdBefore));
+        }
+        if (createdAfter != null) {
+            sql.append(" AND created_at >= ?");
+            args.add(ts(createdAfter));
         }
         if (before != null && beforeId != null) {
             // The first condition bounds the index scan; the second picks up after the cursor among equal times
@@ -427,6 +589,18 @@ public class TicketStore {
     public long openOf(UUID assigneeId) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE assignee_id = ? AND status = 'OPEN'",
                 Long.class, assigneeId);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Not resolved tickets that came in the range (one person's, or everyone's when null): the grievance counts.
+     * @param createdAfter null: any time before {@code createdBefore}
+     */
+    public long unresolvedCreated(UUID assigneeId, Instant createdBefore, Instant createdAfter) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' AND created_at < ? "
+                + "AND (CAST(? AS timestamptz) IS NULL OR created_at >= ?) "
+                + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, ts(createdBefore), ts(createdAfter),
+                ts(createdAfter), assigneeId, assigneeId);
         return n == null ? 0 : n;
     }
 
@@ -510,8 +684,9 @@ public class TicketStore {
 
     /** The newest message on this ticket, if any (a send repeated after a lost answer is the same as it). */
     public Optional<TicketMessage> lastMessage(UUID ticketId) {
-        return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at "
-                + "FROM ticket_messages WHERE ticket_id = ? ORDER BY seq DESC LIMIT 1", MESSAGE, ticketId)
+        return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
+                + "whatsapp_id IS NOT NULL AS whatsapp FROM ticket_messages WHERE ticket_id = ? ORDER BY seq DESC "
+                + "LIMIT 1", MESSAGE, ticketId)
                 .stream().findFirst();
     }
 
@@ -533,9 +708,18 @@ public class TicketStore {
 
     /** As {@link #forgetRequester(UUID, String, Instant)}, telling {@code kept} what is wiped first (if not null). */
     public List<UUID> forgetRequester(UUID requesterId, String email, Instant now, Wiped kept) {
+        return forgetRequester(requesterId, email, null, now, kept);
+    }
+
+    /**
+     * As above, also forgetting the tickets written from {@code phone} on WhatsApp before it was matched to the
+     * account (a wa_id; null for none), the WhatsApp number on all of them, and the WhatsApp messages to them.
+     */
+    public List<UUID> forgetRequester(UUID requesterId, String email, String phone, Instant now, Wiped kept) {
         List<UUID> ids = jdbc.queryForList("SELECT id FROM tickets WHERE requester_id = ? OR (requester_id IS NULL "
-                        + "AND CAST(? AS VARCHAR) IS NOT NULL AND lower(requester_email) = lower(?)) ORDER BY id FOR UPDATE",
-                UUID.class, requesterId, email, email);
+                        + "AND CAST(? AS VARCHAR) IS NOT NULL AND lower(requester_email) = lower(?)) OR (requester_id "
+                        + "IS NULL AND CAST(? AS VARCHAR) IS NOT NULL AND requester_phone = ?) ORDER BY id FOR UPDATE",
+                UUID.class, requesterId, email, email, phone, phone);
         if (ids.isEmpty()) {
             return ids;
         }
@@ -543,19 +727,72 @@ public class TicketStore {
         if (kept != null) {
             // What is about to be wiped, for the locked copy (DPDP rule 8(3)): the name and address on each ticket and
             // every email to them, with its text
-            kept.accept(jdbc.query("SELECT id, requester_name, requester_email FROM tickets WHERE id = ANY "
-                            + "(CAST(? AS uuid[])) AND (requester_name IS NOT NULL OR requester_email IS NOT NULL) ORDER BY id",
-                    (rs, i) -> row("ticketId", rs.getString(1), "name", rs.getString(2), "email", rs.getString(3)), in),
-                    jdbc.query("SELECT ticket_id, to_address, subject, body, created_at FROM ticket_emails WHERE ticket_id = ANY "
-                            + "(CAST(? AS uuid[])) AND to_address <> '' ORDER BY created_at, id",
+            List<java.util.Map<String, Object>> tickets = jdbc.query("SELECT id, requester_name, requester_email, "
+                            + "requester_phone FROM tickets WHERE id = ANY (CAST(? AS uuid[])) AND (requester_name IS NOT "
+                            + "NULL OR requester_email IS NOT NULL OR requester_phone IS NOT NULL) ORDER BY id",
+                    (rs, i) -> row("ticketId", rs.getString(1), "name", rs.getString(2), "email", rs.getString(3),
+                            "whatsapp", rs.getString(4)), in);
+            // Every email and WhatsApp message to them, with its text
+            List<java.util.Map<String, Object>> sent = new ArrayList<>(jdbc.query("SELECT ticket_id, to_address, "
+                            + "subject, body, created_at FROM ticket_emails WHERE ticket_id = ANY (CAST(? AS uuid[])) "
+                            + "AND to_address <> '' ORDER BY created_at, id",
                     (rs, i) -> row("ticketId", rs.getString(1), "to", rs.getString(2), "subject", rs.getString(3),
                             "body", rs.getString(4), "at", rs.getString(5)), in));
+            sent.addAll(jdbc.query("SELECT ticket_id, to_phone, kind, body, created_at FROM ticket_whatsapp "
+                            + "WHERE ticket_id = ANY (CAST(? AS uuid[])) AND to_phone <> '' ORDER BY created_at, seq",
+                    (rs, i) -> row("ticketId", rs.getString(1), "whatsappTo", rs.getString(2), "kind", rs.getString(3),
+                            "body", rs.getString(4), "at", rs.getString(5)), in));
+            kept.accept(tickets, sent);
         }
-        jdbc.update("UPDATE tickets SET requester_email = NULL, requester_name = NULL, updated_at = ?, "
-                + "version = version + 1 WHERE id = ANY (CAST(? AS uuid[]))", ts(now), in);
+        jdbc.update("UPDATE tickets SET requester_email = NULL, requester_name = NULL, requester_phone = NULL, "
+                + "updated_at = ?, version = version + 1 WHERE id = ANY (CAST(? AS uuid[]))", ts(now), in);
+        jdbc.update("UPDATE ticket_whatsapp SET status = CASE WHEN status IN ('PENDING', 'HELD') THEN 'CANCELLED' "
+                + "ELSE status END, to_phone = '', body = '' WHERE ticket_id = ANY (CAST(? AS uuid[]))", in);
         jdbc.update("UPDATE ticket_emails SET status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' ELSE status END, "
                 + "to_address = '', body = '' WHERE ticket_id = ANY (CAST(? AS uuid[]))", in);
         return ids;
+    }
+
+    /**
+     * A WhatsApp number with no account asked to be forgotten: on every ticket that came from it with no account, the
+     * number, the WhatsApp name, the subject and every message's words go (support's too: they may repeat theirs);
+     * the ticket's number, dates, status and history stay. The WhatsApp messages to it lose number and text (waiting
+     * ones cancelled). {@code kept} is told what is wiped first, for the locked copy. Returns the tickets.
+     */
+    public List<UUID> forgetNumber(String phone, Instant now, Wiped kept) {
+        List<UUID> ids = jdbc.queryForList("SELECT id FROM tickets WHERE requester_id IS NULL AND requester_phone = ? "
+                + "ORDER BY id FOR UPDATE", UUID.class, phone);
+        if (ids.isEmpty()) {
+            return ids;
+        }
+        String in = "{" + String.join(",", ids.stream().map(UUID::toString).toList()) + "}";
+        kept.accept(jdbc.query("SELECT id, requester_name, requester_phone, subject FROM tickets WHERE id = ANY "
+                        + "(CAST(? AS uuid[])) ORDER BY id",
+                (rs, i) -> row("ticketId", rs.getString(1), "name", rs.getString(2), "whatsapp", rs.getString(3),
+                        "subject", rs.getString(4)), in),
+                jdbc.query("SELECT ticket_id, direction, body, created_at FROM ticket_messages WHERE ticket_id = ANY "
+                                + "(CAST(? AS uuid[])) ORDER BY ticket_id, seq",
+                        (rs, i) -> row("ticketId", rs.getString(1), "direction", rs.getString(2), "body",
+                                rs.getString(3), "at", rs.getString(4)), in));
+        jdbc.update("UPDATE tickets SET requester_phone = NULL, requester_name = NULL, subject = ?, updated_at = ?, "
+                + "version = version + 1 WHERE id = ANY (CAST(? AS uuid[]))", FORGOTTEN, ts(now), in);
+        jdbc.update("UPDATE ticket_messages SET body = ? WHERE ticket_id = ANY (CAST(? AS uuid[]))", FORGOTTEN, in);
+        jdbc.update("UPDATE ticket_whatsapp SET status = CASE WHEN status IN ('PENDING', 'HELD', 'FAILED') THEN "
+                + "'CANCELLED' ELSE status END, to_phone = '', body = '' WHERE ticket_id = ANY (CAST(? AS uuid[]))", in);
+        return ids;
+    }
+
+    /** What a forgotten guest's words and subject read as. */
+    public static final String FORGOTTEN = "(removed at their request)";
+
+    /** Files still kept on these tickets, every message's (a forgotten number's tickets). */
+    public List<UUID> keptFiles(List<UUID> ticketIds) {
+        if (ticketIds.isEmpty()) {
+            return List.of();
+        }
+        String in = "{" + String.join(",", ticketIds.stream().map(UUID::toString).toList()) + "}";
+        return jdbc.queryForList("SELECT file_id FROM ticket_message_files WHERE removed_at IS NULL "
+                + "AND ticket_id = ANY (CAST(? AS uuid[]))", UUID.class, in);
     }
 
     /**
@@ -581,18 +818,59 @@ public class TicketStore {
     }
 
     /**
-     * Claims up to {@code limit} due emails for this round (nobody else's claim still running), until
-     * {@code claimUntil}; each claim counts as an attempt. An email whose address was forgotten meanwhile (an account
-     * deleted) is never claimed.
+     * Claims up to {@code limit} due emails for this round (nobody else's claim still running), for {@code claimFor};
+     * each claim counts as an attempt. An email whose address was forgotten meanwhile (an account deleted) is never
+     * claimed. The caller sends every email returned.
+     *
+     * The chosen ids are a MATERIALIZED CTE, so they are picked exactly once: as a plain IN (sub-select), Postgres may
+     * run the sub-select again and change more than {@code limit} rows (see NotificationStore.claimDue). The claim's
+     * end is on the database's clock (clock_timestamp(), as JobLeases), written and compared there, so a claim whose
+     * sender died runs out by real time on every copy of the backend, whatever clock each copy reads.
+     *
+     * First in, first out: by next try, then the order queued (seq, V109; rows from before it have none and sort after
+     * a new one at the same moment). An email claimed {@code maxAttempts} times is no longer claimed (one that kept
+     * crashing the sender mid-send): {@link #giveUpEmails} marks it FAILED.
      */
-    public List<Outgoing> claimDue(Instant now, Instant claimUntil, int limit) {
-        return jdbc.query("UPDATE ticket_emails SET claimed_until = ?, attempts = attempts + 1 WHERE id IN ("
-                        + "SELECT id FROM ticket_emails WHERE status = 'PENDING' AND next_try_at <= ? AND to_address <> '' "
-                        + "AND (claimed_until IS NULL OR claimed_until < ?) ORDER BY next_try_at "
-                        + "LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING id, ticket_id, to_address, subject, body, attempts",
+    public List<Outgoing> claimDue(Instant now, Duration claimFor, int limit, int maxAttempts) {
+        return jdbc.query("""
+                        WITH due AS MATERIALIZED (
+                            SELECT id FROM ticket_emails
+                            WHERE status = 'PENDING' AND next_try_at <= ? AND to_address <> '' AND attempts < ?
+                                AND (claimed_until IS NULL OR claimed_until < clock_timestamp())
+                            ORDER BY next_try_at, seq, id LIMIT ? FOR UPDATE SKIP LOCKED)
+                        UPDATE ticket_emails e
+                        SET claimed_until = clock_timestamp() + make_interval(secs => CAST(? AS double precision)),
+                            attempts = e.attempts + 1
+                        FROM due WHERE e.id = due.id AND e.status = 'PENDING'
+                        RETURNING e.id, e.ticket_id, e.to_address, e.subject, e.body, e.attempts""",
                 (rs, i) -> new Outgoing(rs.getObject("id", UUID.class), rs.getObject("ticket_id", UUID.class),
                         rs.getString("to_address"), rs.getString("subject"), rs.getString("body"),
-                        rs.getInt("attempts")), ts(claimUntil), ts(now), ts(now), limit);
+                        rs.getInt("attempts")), ts(now), maxAttempts, limit, claimFor.toMillis() / 1000.0);
+    }
+
+    /** Gives back claims not used (a round that stopped before sending them): due again at once. */
+    public void releaseEmails(List<UUID> emailIds) {
+        if (emailIds.isEmpty()) {
+            return;
+        }
+        jdbc.update("UPDATE ticket_emails SET claimed_until = NULL WHERE id = ANY (?) AND status = 'PENDING'",
+                (java.sql.PreparedStatement ps) -> ps.setArray(1, ps.getConnection().createArrayOf("uuid",
+                        emailIds.toArray())));
+    }
+
+    /** An email given up: which ticket, and its subject (for the ticket's history). */
+    public record GivenUp(UUID ticketId, String subject) {
+    }
+
+    /**
+     * Emails claimed {@code maxAttempts} times whose last claim ran out without an outcome (the sender kept stopping
+     * mid-send) become FAILED, as one the provider kept refusing; returns them, so each ticket's history says so.
+     */
+    public List<GivenUp> giveUpEmails(int maxAttempts) {
+        return jdbc.query("UPDATE ticket_emails SET status = 'FAILED', claimed_until = NULL WHERE status = 'PENDING' "
+                        + "AND attempts >= ? AND (claimed_until IS NULL OR claimed_until < clock_timestamp()) "
+                        + "RETURNING ticket_id, subject",
+                (rs, i) -> new GivenUp(rs.getObject("ticket_id", UUID.class), rs.getString("subject")), maxAttempts);
     }
 
     public void markSent(UUID emailId, Instant now) {

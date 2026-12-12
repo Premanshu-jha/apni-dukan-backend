@@ -26,13 +26,27 @@ import java.util.List;
 public class TicketEmailJob {
 
     private static final Logger log = LoggerFactory.getLogger(TicketEmailJob.class);
-    /** One email is claimed right before it is sent, for this long (one send takes at most about 20 s). */
+    /**
+     * One email is claimed right before it is sent, for this long (one send takes at most about 20 s), counted on the
+     * database's clock: if this copy dies mid-send, another takes it over this long after, by real time.
+     */
     static final Duration CLAIM = Duration.ofMinutes(2);
     /** A round stops starting new sends after this, well inside its 5-minute lease. */
     static final Duration ROUND = Duration.ofMinutes(3);
     /** Wait before the 2nd, 3rd and 4th try; after the 4th it is FAILED. */
     static final List<Duration> BACKOFF = List.of(Duration.ofMinutes(1), Duration.ofMinutes(5),
             Duration.ofMinutes(15));
+    /**
+     * Claims at most this many times: the 4 tries above, and 2 more for a send cut off without an outcome (the copy
+     * stopped mid-send). Past it, an email that kept stopping the sender is FAILED, as one the provider kept refusing,
+     * not claimed again every 2 minutes for ever.
+     */
+    public static final int MAX_ATTEMPTS = BACKOFF.size() + 3;
+    /**
+     * Emails claimed at a time: one, claimed right before it is sent, so no claim runs out while it waits behind
+     * others (a send can take about 20 s; the claim is 2 minutes).
+     */
+    static final int PER_CLAIM = 1;
 
     private final TicketStore store;
     private final SupportEmails emails;
@@ -62,19 +76,55 @@ public class TicketEmailJob {
      * many were sent.
      */
     public int runOnce() {
+        giveUpStuck();
         int sent = 0;
         long started = System.nanoTime();
         while (System.nanoTime() - started < ROUND.toNanos()) {
-            Instant now = clock.instant();
-            List<Outgoing> due = store.claimDue(now, now.plus(CLAIM), 1);
+            List<Outgoing> due = store.claimDue(clock.instant(), CLAIM, PER_CLAIM, MAX_ATTEMPTS);
             if (due.isEmpty()) {
                 break;
             }
-            if (send(due.get(0))) {
-                sent++;
+            sent += sendAll(due);
+        }
+        return sent;
+    }
+
+    /**
+     * Sends every email claimed: one left unsent would wait out its claim before anyone tried it again. A database
+     * error on one (recording its outcome) is logged and the rest still go; that one keeps its claim and is tried again
+     * when the claim runs out. If the round stops anyway (an Error), the ones not reached are given back at once.
+     */
+    int sendAll(List<Outgoing> due) {
+        int sent = 0;
+        int next = 0;
+        try {
+            while (next < due.size()) {
+                Outgoing e = due.get(next++);
+                try {
+                    if (send(e)) {
+                        sent++;
+                    }
+                } catch (RuntimeException ex) {
+                    log.error("Ticket email couldn't be recorded (tried again when its claim runs out): {}",
+                            ex.getClass().getSimpleName());
+                }
+            }
+        } finally {
+            if (next < due.size()) {
+                store.releaseEmails(due.subList(next, due.size()).stream().map(Outgoing::id).toList());
             }
         }
         return sent;
+    }
+
+    /** Emails claimed MAX_ATTEMPTS times without an outcome: FAILED, and the ticket's history says so. */
+    private void giveUpStuck() {
+        Instant now = clock.instant();
+        for (TicketStore.GivenUp g : store.giveUpEmails(MAX_ATTEMPTS)) {
+            store.addEvent(g.ticketId(), null, "EMAIL_FAILED", "Our email \"" + g.subject() + "\" could not be sent",
+                    now);
+            log.error("Ticket email given up after {} claims without an outcome", MAX_ATTEMPTS);
+        }
     }
 
     private boolean send(Outgoing e) {

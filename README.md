@@ -2578,6 +2578,225 @@ Deploy the backend first (an old partner app that sends a Udyam or Shops and Est
 `type`; an old admin site's "Mark as checked" and documents list stop working), then the apps, then set
 `ANTHROPIC_API_KEY` in Railway.
 
+### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
+
+A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as "Need help" or an
+email does, and support answers it from the same ticket screen. The number stays in the **WhatsApp Business app** on
+the owner's phone (and WhatsApp Web) through Meta's **coexistence**: the app and the Cloud API share the number. The
+code doesn't depend on the email path, so that path can be removed later without touching this one. Everything is
+off until the owner sets it up (the webhook answers 404, nothing is sent, and reply routing is exactly as before:
+tested).
+
+**How it works** (module `in.apnidukan.helpdesk`):
+
+- **Provider-neutral.** `WhatsAppProvider` (send a text, a template with its Show reply button, a photo/video/document
+  by link; read media) is implemented by `CloudApiWhatsApp` in Meta's Cloud API format, at a configurable address
+  over https with a configurable auth header. **The chosen provider is 360dialog** (which takes Meta's format and
+  relays Meta's webhook unchanged, signed); Meta directly works with the same code.
+- **Webhook** `POST /api/v1/helpdesk/whatsapp/webhook` (`GET` answers Meta's subscription check with `hub.challenge`
+  for `WHATSAPP_VERIFY_TOKEN`), proved **exactly one** way, set by which secret is configured (two set: the server
+  refuses to start): Meta's `X-Hub-Signature-256` (`WHATSAPP_APP_SECRET`), 360dialog's `x-360dialog-signature` (hex
+  HMAC-SHA256 of the body, `WHATSAPP_DIALOG_SECRET`), or a shared secret in a header for a provider that doesn't sign
+  (`WHATSAPP_WEBHOOK_SECRET`). Constant-time; 403 `BAD_SIGNATURE` otherwise. Up to 1 MB. Changes for another number of
+  the same WhatsApp account are ignored.
+- **Fast 200, handled after** (`WhatsAppInbox`): every message, echo, status and account update is saved in
+  `whatsapp_inbox` once by its id (Meta's retries are no-ops) and the webhook answers 200. Up to 4 workers per backend
+  copy (a bounded pool; a burst waits in the database) take one event at a time: **one sender's in the order they
+  wrote** (Meta's timestamp, then arrival), different senders side by side, over every copy. The sender's key is an
+  **HMAC of the number** under `WHATSAPP_SENDER_KEY_SECRET` (not reversible by trying India's mobile numbers). Words
+  and number are wiped from the inbox once handled; an event given up on keeps them (8 days) so a super admin can
+  queue it again (the admin website shows the count). Waiting for a free download slot doesn't count as a try.
+- **Who wrote**: an Indian mobile (`91` + 10 digits) is matched to a live account (customer or partner: one account)
+  by its phone. **The match is by the number only**, so it only ever joins tickets that **came by WhatsApp from that
+  number**: an app or email ticket is never taken over, and its replies never move to WhatsApp. The ticket screen says
+  "Matched by WhatsApp number only" next to the profile (`matchedByWhatsApp`). No account, or a number from abroad: a
+  **guest ticket**, shown with the number and the WhatsApp profile name. Phones are unique on accounts (V2).
+- **Threading**: "CLZ-1043" in the words joins that ticket when it came by WhatsApp from this number (reopened if
+  resolved); else their WhatsApp ticket still open or waiting, or **resolved within 7 days** (it opens again, as the
+  "resolved" message promises); else a new ticket (up to 5 a person an hour, then into their latest). Past 30 messages
+  an hour from one number the rest are dropped **before any media is downloaded**.
+- **Kinds of message**: text, photo, video, document and voice note open or join a ticket; a **reaction** never does;
+  a **sticker** only joins an open ticket ("[A sticker]", not downloaded); a **location** and a **contact card** do,
+  as a line of text; an **unsupported** message (a poll, view-once media; Meta's 131051/131060) opens one with a note
+  asking for it another way. A message they delete after sending: WhatsApp doesn't tell us, so it stays.
+- **"Got it"** on a new ticket: "Clozest Support: we've got your message and opened ticket CLZ-1043. We'll reply here
+  on WhatsApp, usually within a working day.", the first 200 characters of their message quoted back (their copy of
+  the complaint), how to add more, and **https://clozest.in/privacy**. In the account's language, or for a guest the
+  script they wrote in (Devanagari: Hindi, also for Marathi; Telugu, Tamil, Kannada; romanised Hindi gets English).
+  At most `WHATSAPP_ACKS_PER_HOUR` (300) an hour; skipped, cancelled (over 23 hours late) or not delivered, the ticket
+  is marked **not acknowledged**.
+- **The 15-day grievance promise** (Contact page), for every ticket: the list and ticket show **Due by** (came in +
+  15 days) until resolved; views `DUE_SOON` (12 to 15 days) and `OVERDUE` (past 15) and their counts on
+  `/admin/tickets/counts` (a support person's own, a super admin's everyone's).
+- **"STOP"** (or रोकें, ఆపు, थांबवा, நிறுத்து, ನಿಲ್ಲಿಸಿ…, the whole message) records that the number doesn't want
+  WhatsApp messages from us (`whatsapp_opt_outs`): nothing waiting is sent, replies go only in the app (an account) or
+  support calls them (409 `WHATSAPP_OPTED_OUT` for a guest). Support can set or clear it on the ticket
+  (`POST /admin/tickets/{id}/whatsapp/opt-out {optOut}`).
+- **Files from them** are downloaded (`GET /<media id>`, then its URL: **only https on `WHATSAPP_MEDIA_HOSTS`** or the
+  provider's own host, up to 25 MB, **the whole download within 90 s**, well inside the event's 3-minute claim)
+  outside any transaction, 3 at a time per copy, and kept by the same code as a support email's files (`EmailedFiles`:
+  type from the bytes, photos cleaned, PDFs and videos shown, anything else download-only). Too big, not kept or not
+  downloadable after 3 tries: a note in its place; the message is never lost.
+- **Replies** (`POST /admin/tickets/{id}/reply`) go **on WhatsApp** when their newest message on the ticket came by
+  WhatsApp, the number didn't opt out, and for an account it is still the account's phone; otherwise by email (the
+  account's verified email) or only in the app, as before. Signed "— Neha, Clozest Support · CLZ-1043"; **longer than
+  4,096 characters, it goes as several messages in order**. Files go as WhatsApp media by a signed link: photos up to
+  5 MB, MP4 up to 16 MB, other files as documents up to 100 MB (the reply picker takes up to 10 MB, videos 100 MB);
+  over the limit as a text: "open it in the app" (an account) or a link **signed when sent for exactly one hour**, as
+  the text says (a guest). An account also sees the reply in My requests, with a push.
+- **Meta's 24-hour window** (`WhatsAppSendJob`, every 3 s, one copy at a time, at most 20 a second: coexistence's
+  fixed throughput): inside it, a normal message. Outside it, the template `WHATSAPP_TEMPLATE_REPLY` goes once, in the
+  person's language **only if that language's template is approved** (`WHATSAPP_TEMPLATE_LANGUAGES`, English alone by
+  default), with the quick-reply button component (index 0, payload `SHOW_REPLY`); the reply and its files wait
+  (HELD) until they tap Show reply (not written on the ticket) or write. Hold and release take one lock per number, so
+  a message arriving mid-hold can't leave it held. Without a template the reply waits until they write. **HELD
+  expires after 7 days** (EXPIRED, in the history; Try again after they write). Meta's own "window closed" (131047)
+  sends it once more as the template, then it stays not delivered.
+- **Never sent to the wrong person**: before every send the job checks the number is still the ticket's and, for an
+  account, still its phone (a phone change, an account recovered onto another phone), and not opted out; else the
+  message is cancelled. A phone change (`HelpdeskPhoneChange`) cancels at once what waits for the old number; Try
+  again refuses a number that is no longer theirs (409 `RECIPIENT_CHANGED`). A recycled number's search shows only its
+  current owner's tickets (and guest tickets of that number).
+- **Not delivered**: 429, 5xx, no answer and Meta's rate codes are tried again after 30 s, 2, 10, 30 and 60 minutes,
+  then FAILED: the ticket shows **not delivered** with **Try again** (`POST .../whatsapp/{deliveryId}/retry`). The
+  reply itself is always on the ticket (and in the app for an account).
+- **Statuses**: sent, delivered and read are recorded (never backwards); one that arrives before the send is recorded
+  is tried again 4 times. **Echoes** (`smb_message_echoes`: what the owner types in the Business app) are recorded only
+  on the number's WhatsApp ticket, open or resolved within 7 days, as "Owner, from the WhatsApp Business app"; on an
+  open ticket it then waits on them; a sticker, voice note or photo without words is recorded as such and changes
+  nothing; other chats on the support phone aren't tickets and are not recorded.
+- **Disconnected** (`account_update` PARTNER_REMOVED / ACCOUNT_OFFBOARDED): a WARN in the log and a banner on the
+  admin website ("WhatsApp disconnected: open the WhatsApp Business app on the support phone and reconnect"), until a
+  message comes through again or PARTNER_ADDED. Under coexistence **the Business app must be opened on the phone at
+  least every 13 days**, or Meta disconnects the number (a new onboarding then).
+- **Privacy**: phone numbers and messages are personal data; nothing logs a message, a number, a media URL or a
+  secret. Deleting an account forgets the WhatsApp number on its tickets and that number's earlier guest tickets,
+  cancels and blanks what waits for it (into the locked copy), drops its unhandled events (an event already being
+  handled then makes nothing: it is locked and checked after the helpdesk locks), and removes its opt-out. A guest can
+  ask to be **forgotten** (`POST /admin/tickets/{id}/whatsapp/forget`): the number, name, subject, every message's
+  words and the files of that number's guest tickets go (into the locked copy for a year, under the number's key);
+  the ticket numbers, dates and history stay.
+- **Admin**: `GET /admin/tickets/whatsapp` (on, disconnected, failed events for super admins),
+  `POST /admin/tickets/whatsapp/requeue` (super admins).
+- **Many at once**: one insert per webhook event; handling bounded (4 workers, 3 downloads per copy) and ordered per
+  sender; sending one copy at 20 a second. Indexes: the inbox's due, per-sender and failed rows; a number's tickets
+  and unresolved tickets by date (built `CONCURRENTLY` in V107); unique WhatsApp ids; the outbox's due, per-number,
+  held, per-ticket rows. New checks added `NOT VALID` in V106 and validated in V108.
+- **Claims picked once; everything claimed is sent** (12 Dec 2026): the email job (`TicketEmailJob`), the WhatsApp
+  send job and the inbox workers claim with a `MATERIALIZED` CTE (`WITH due AS MATERIALIZED (... LIMIT n FOR UPDATE
+  SKIP LOCKED) UPDATE ... FROM due`), as `NotificationStore.claimDue` already did: as a plain `IN (sub-select)`,
+  Postgres may run the sub-select again and claim more rows than asked. Each job claims one row at a time (right
+  before sending it, so no claim runs out while it waits behind others) and handles every row a claim returns:
+  - **One row's database error doesn't stop the rest**: it is logged, the others still go, and that row keeps its
+    claim (tried again when it runs out). If a round stops anyway (an Error), the rows it didn't reach are given back
+    at once (`claimed_until = NULL`).
+  - **Claims on the database's clock**: `claimed_until` is written and compared with `clock_timestamp()` (as
+    `JobLeases`), so a claim left by a copy that died runs out by real time whatever clock the copy reads, and the
+    inbox claim's length isn't shortened by its wait for the advisory lock.
+  - **The inbox claim checks again on the row itself** that it is still waiting and not claimed: an event a worker
+    was marking handled (its payload wiped) while the claim waited for the row is never handled again.
+  - **Emails first in, first out**: `ticket_emails.seq` (V109; numbered from a sequence for every new email) orders
+    emails due at the same moment (an acknowledgement and a reply queued together); the index for it (next try, then
+    seq, the waiting ones only) replaces `ix_ticket_emails_due` (V110, built CONCURRENTLY). Emails queued before V109
+    have no seq and go after a new one at the same moment.
+  - **An email that keeps stopping the sender is given up**: claimed at most 6 times (the 4 tries, and 2 more for a
+    send cut off without an outcome), then FAILED like one the provider kept refusing: the ticket shows it under
+    failed emails and its history says "Our email ... could not be sent".
+  - **The same for WhatsApp**: a message is claimed at most 9 times (6 tries, one more after Meta's 131047, 2 cut
+    off), then FAILED with the error `NO_OUTCOME`: shown not delivered on the ticket, with Try again (which starts the
+    count again), and a "Got it" given up leaves the ticket not acknowledged; until then it holds back the next ones
+    for its number. An inbox event is claimed at most 8 times (6 counted tries, 2 cut off), then given up before the
+    next claim in the same transaction (a later event of that sender never goes first): FAILED, logged and kept with
+    its payload for a super admin to look at and queue again. No migration: both tables already allow FAILED.
+  Found when `HelpdeskIntegrationTest` lost a reply email in some CI runs (the reply was queued, never sent): the old
+  code failed 26 of 300 repeats and the fix none, in the same window; which of the changes cured it is not proven.
+
+**What the owner sets up** (in this order; the backend can be deployed before, it stays off):
+
+1. **Deploy the admin website (#47) first**, then the backend, and only then set `WHATSAPP_ENABLED=true` (an older
+   admin website can't show WhatsApp tickets' delivery and Try again).
+2. **Meta Business verification** for Clozest Network Private Limited in Meta Business Suite (Security Centre): the
+   certificate of incorporation, PAN and the registered address; the name must match.
+3. **The provider is 360dialog (decided).** It runs coexistence onboarding (Embedded Signup), takes Meta's Cloud API
+   message format at its own address and relays Meta's webhook unchanged, signed. Alternatives, not chosen: Gupshup
+   (coexistence, but its own API and webhook format: needs an adapter, not built) or Meta direct (Clozest registers as
+   a Tech Provider; longer). What the code expects from 360dialog (360dialog's docs, checked 11 Dec 2026):
+   - **Base URL** `https://waba-v2.360dialog.io`: messages go to `POST /messages` (no phone-number id in the path),
+     media to `GET /<media id>`.
+   - **Auth header** `D360-API-KEY: <the number's API key>` (360dialog Hub → the number → API key). Generating a new
+     key removes the number's webhook at 360dialog: set it again (step 5) and update `WHATSAPP_AUTH_VALUE`.
+   - **Signed webhooks**: 360dialog signs every messaging webhook with `x-360dialog-signature`, the lowercase hex
+     HMAC-SHA256 of the raw body under the account's **platform secret** (360dialog Hub → Integration → Generate
+     platform secret). That secret is `WHATSAPP_DIALOG_SECRET`; `WHATSAPP_APP_SECRET` and `WHATSAPP_WEBHOOK_SECRET`
+     stay empty (exactly one may be set). Generating a new secret signs every later webhook with it: paste the new one
+     in Railway at the same time.
+   - **Media via the base** (`WHATSAPP_MEDIA_VIA_BASE=true`): the media URL Meta gives (`https://lookaside.fbsbx.com/…`)
+     is fetched with the host swapped for `waba-v2.360dialog.io`, with the same `D360-API-KEY` header, as 360dialog
+     requires; such a link works for 5 minutes, so it is read straight after asking for it. 360dialog answers that
+     request with a **308** redirect to the file: the backend follows exactly one 301/302/307/308 itself (the HTTP
+     client follows none), and only to `https`, no user info, the **same host** it asked and port 443; the
+     `D360-API-KEY` goes only there, inside the same 90-second deadline and 25 MB limit. A redirect anywhere else, to
+     plain http, or a second redirect is refused (the message keeps the "couldn't be downloaded" note).
+4. **Coexistence onboarding of +91 63016 47629** (360dialog Hub → Add channel; the number stays in the WhatsApp
+   Business app):
+   - Before: the number must have been **active on the WhatsApp Business app for at least 7 days (30 days is
+     360dialog's recommendation: use 30)**; the latest Business app on a phone with a camera (Meta's minimum is
+     2.24.17); the Meta business portfolio of Clozest Network Private Limited with its legal name, address, website and
+     this number in Business Info (verified, step 2); not banned or restricted; no marketing messages enabled on it;
+     not connected to the Meta Business Suite inbox or Business AI (a linked Instagram account or Facebook Page can
+     block it: unlink first if it fails).
+   - Steps: choose the plan, enter the number and pick **"Yes, Business App"**; answer the Facebook-account question
+     (an Indian number may go with or without one) and click Open Meta Signup (allow pop-ups); confirm the Business
+     app's profile (picture, name, number, website); choose the Clozest portfolio (it can't be changed afterwards); in
+     the Business app tap the prompt and **scan the QR code** (or enter the code); choose whether to share chat history
+     and contacts (Meta allows one sync per onboarding); confirm the WhatsApp account's name and time zone (Asia/Kolkata).
+   - After: **linked devices are unlinked**: link WhatsApp Web again (WhatsApp for Windows and WearOS can't be
+     companions under coexistence; the browser is fine). Broadcast lists, disappearing, view-once and live-location
+     messages stop. At most 20 messages a second. **Open the Business app at least every 13 days** (see Disconnected
+     above).
+5. **Webhook, straight after onboarding** (within 24 hours, or the history sync doesn't start; after 7 days Meta's
+   history and app-state events are lost): set the number's webhook at 360dialog to
+   `https://api.clozest.in/api/v1/helpdesk/whatsapp/webhook` with `POST https://waba-v2.360dialog.io/v1/configs/webhook`,
+   header `D360-API-KEY`, body `{"url": "https://api.clozest.in/api/v1/helpdesk/whatsapp/webhook"}`. 360dialog then
+   delivers messages, statuses and `smb_message_echoes` there (no Meta subscription step; `WHATSAPP_VERIFY_TOKEN` is
+   still set, as the server asks for it, but only Meta direct uses it). In Cloudflare, **add
+   `/api/v1/helpdesk/whatsapp/` to the existing Skip rule** (the one for the Razorpay webhook), so its managed checks
+   don't challenge 360dialog's servers; the Transform Rule adds the edge secret header as for every request.
+6. **Railway variables** (backend; secrets he pastes himself, or Railway's generator where it says so):
+   - `WHATSAPP_BASE_URL` = `https://waba-v2.360dialog.io`
+   - `WHATSAPP_AUTH_HEADER` = `D360-API-KEY`; `WHATSAPP_AUTH_VALUE` (secret) = the number's API key
+   - `WHATSAPP_PHONE_NUMBER_ID`: leave empty
+   - `WHATSAPP_DIALOG_SECRET` (secret) = 360dialog's platform secret (step 3); leave `WHATSAPP_APP_SECRET`,
+     `WHATSAPP_WEBHOOK_SECRET` and `WHATSAPP_WEBHOOK_SECRET_HEADER` empty
+   - `WHATSAPP_MEDIA_VIA_BASE` = `true` (`WHATSAPP_MEDIA_HOSTS` is then not used)
+   - `WHATSAPP_VERIFY_TOKEN`: 16+ random characters (Railway's generator)
+   - `WHATSAPP_SENDER_KEY_SECRET`: 32+ random characters, **Railway's generator** (backend only)
+   - `WHATSAPP_TEMPLATE_REPLY` (step 7) and `WHATSAPP_TEMPLATE_LANGUAGES`: only approved ones, e.g. `en=en` (the
+     default), later `en=en,hi=hi`
+   - optional: `WHATSAPP_ACKS_PER_HOUR` (300), `WHATSAPP_MESSAGES_PER_SECOND` (20)
+   - last: `WHATSAPP_ENABLED=true`. Anything required missing or wrong: the server refuses to start (the deploy fails,
+     the old one keeps running).
+   - (Meta direct instead: `https://graph.facebook.com/v23.0`, `Authorization` / `Bearer <system user token>`, the
+     phone-number id, `WHATSAPP_APP_SECRET`, `WHATSAPP_MEDIA_VIA_BASE=false`, and subscribe the app to `messages`,
+     `smb_message_echoes` and `account_update` with the verify token.)
+7. **Template approval** (360dialog Hub → Templates, or WhatsApp Manager → Message templates): category **Utility**, name e.g. `ticket_reply`,
+   English first; body **"Clozest Support replied to your ticket {{1}}. Tap Show reply to read it."** (sample
+   `CLZ-1043`) and one **quick reply** button "Show reply". The code sends the button component (index 0, payload
+   `SHOW_REPLY`) and matches the tap on that payload. Add a language to `WHATSAPP_TEMPLATE_LANGUAGES` only once its
+   template is approved. Until then replies outside 24 hours wait for the person to write.
+8. **Test** from another phone: write → a ticket with "Got it"; reply from the admin website; send a photo; write
+   STOP; check WhatsApp Web still works.
+
+**Costs** (Meta's pricing page, rates from 1 October 2026; check the India rate card in INR there, plus 360dialog's
+own fee):
+
+- What the owner types in the **Business app** stays **free** (coexistence); messages from people to us are free.
+- Messages sent **through the API** inside the 24 hours (the "Got it", support's replies and files) are **service
+  messages**: **1,000 delivered a month free per number**, then charged per delivered message.
+- **Templates** (the "replied to your ticket" outside 24 hours) are utility messages: charged per delivered message.
+- India's billing moves to INR: an account **not moved to INR stops being delivered from 1 January 2027**; a payment
+  method must be on the WhatsApp account.
+
 ### Support tickets, round 5: every kind of file, and many people at once (V54; admin app 0.15.0, customer app 0.20.0, partner app 0.21.0)
 
 - **Every kind of file**: besides photos (cleaned JPEG), PDFs and videos, any other file (Word, Excel, zip, an
@@ -3395,6 +3614,8 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   under memory pressure. If Redis stops answering, signed-in calls keep working; sign-in codes and start codes
   answer 503 `SERVICE_BUSY` until it is back (`Retry-After: 5`).
 - `APP_PRODUCTION=true`, own DLT templates, `SMS_ACCOUNT_MOVED_ENABLED=true`.
+- **WhatsApp tickets (optional):** follow "Support tickets on WhatsApp" (Meta Business verification, a BSP or Tech
+  Provider, coexistence onboarding, the webhook, the `WHATSAPP_*` variables, the reply template). Off until then.
 - **Salon video:** the R2 bucket's CORS rule for the partner app's address (see "The salon video"); without it the
   phone's upload is refused by the browser and owners can't submit.
 - **Address search (optional):** `GOOGLE_GEOCODING_KEY` on Railway, a key restricted to the Geocoding API, with

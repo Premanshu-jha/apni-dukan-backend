@@ -1,11 +1,13 @@
 package in.apnidukan.helpdesk.service;
 
 import in.apnidukan.common.context.ProfileFacts;
+import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.TeamRole;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.notify.Language;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.files.FileRefs;
+import in.apnidukan.common.privacy.PrivacyVault;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.helpdesk.domain.Ticket;
 import in.apnidukan.helpdesk.domain.TicketEvent;
@@ -13,6 +15,7 @@ import in.apnidukan.helpdesk.domain.TicketMessage;
 import in.apnidukan.helpdesk.domain.TicketSource;
 import in.apnidukan.helpdesk.domain.TicketStatus;
 import in.apnidukan.helpdesk.repo.TicketStore;
+import in.apnidukan.helpdesk.repo.WhatsAppStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -82,11 +85,20 @@ public class TicketService {
     private final Clock clock;
     private final int newPerHour;
     private final int emailsPerHour;
+    private final WhatsAppStore whatsapp;
+    private final WhatsAppSettings whatsappSettings;
+    private final ShopMemberships memberships;
+    private final PrivacyVault vault;
 
     public TicketService(TicketStore store, TicketAssigner assigner, UserDirectory users, List<ProfileFacts> facts,
                          Notifications notifications, FileRefs files,
                          Clock clock, @Value("${app.helpdesk.new-per-hour}") int newPerHour,
-                         @Value("${app.helpdesk.emails-per-hour}") int emailsPerHour) {
+                         @Value("${app.helpdesk.emails-per-hour}") int emailsPerHour, WhatsAppStore whatsapp,
+                         WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault) {
+        this.vault = vault;
+        this.whatsapp = whatsapp;
+        this.whatsappSettings = whatsappSettings;
+        this.memberships = memberships;
         if (newPerHour < 1 || emailsPerHour < 1) {
             throw new IllegalStateException("app.helpdesk.new-per-hour and emails-per-hour must be at least 1");
         }
@@ -283,12 +295,14 @@ public class TicketService {
             case EMAIL -> "By email";
             case CUSTOMER -> "From the customer app";
             case PARTNER -> "From the partner app";
+            case WHATSAPP -> "By WhatsApp";
         }, now);
         store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
                 to == null ? "Nobody is in support yet" : "Given to " + name(to), now);
         if (source == TicketSource.EMAIL && store.emailsQueuedSince(now.minus(Duration.ofHours(1))) >= emailsPerHour) {
             // A flood (many senders at once): the ticket is kept, but we don't answer every one by email
             store.addEvent(t.id(), null, "EMAIL_SKIPPED", "Too many emails this hour: no acknowledgement sent", now);
+            store.notAcknowledged(t.id());
             log.warn("Support acknowledgement skipped: over app.helpdesk.emails-per-hour");
         } else {
             // A From we couldn't prove may be someone else's address: their own words are never quoted back to it
@@ -308,6 +322,15 @@ public class TicketService {
         if (store.addMessage(t.id(), "IN", authorId, text, attachments, messageId, verified, now).isEmpty()) {
             return false;
         }
+        cameBack(t, now);
+        return true;
+    }
+
+    /**
+     * After the person's new message is saved: the ticket waits on us again (reopened if resolved) and goes to
+     * someone if nobody who may hold it has it.
+     */
+    private void cameBack(Ticket t, Instant now) {
         UUID assignee = t.assigneeId();
         // Coming back to someone no longer in support, or away: it goes to whoever is here with fewest. Assigning
         // needs the helpdesk lock (held by every caller but addToMine, which takes it when it saw this coming; if the
@@ -323,7 +346,422 @@ public class TicketService {
             store.addEvent(t.id(), null, "REOPENED", "They wrote again", now);
         }
         store.update(t.id(), TicketStatus.OPEN, assignee, now, null, now);
+    }
+
+    // ---------- from WhatsApp ----------
+
+    /**
+     * A WhatsApp message to the support number (handled by WhatsAppInbox after the webhook answered). Ignored: the
+     * same message a second time (DUPLICATE); past {@value #WHATSAPP_PER_SENDER_HOUR} an hour from one number, an
+     * event dropped meanwhile (its account deleted), a sticker with no ticket to join, and "STOP" (IGNORED; STOP
+     * records that the number doesn't want WhatsApp messages from us). Otherwise:
+     * <ul>
+     *   <li>The sender is matched to a live Clozest account by their number (an Indian mobile: the 10 digits the
+     *       accounts store; customer and partner are the same account). The match is by the number alone, so it only
+     *       ever joins tickets that came by WhatsApp from this number, never an app or email ticket. No account (or a
+     *       number from abroad): a guest ticket, shown with the number and the WhatsApp profile name.</li>
+     *   <li>A "CLZ-1043" in the words joins that ticket when it came by WhatsApp from this number, reopening it if
+     *       resolved. Otherwise their WhatsApp ticket still open or waiting, or resolved within
+     *       {@link #REOPEN_WITHIN} (it opens again). Otherwise a new ticket, given to someone as usual, and a "Got it"
+     *       queued in their language. Past app.helpdesk.new-per-hour new tickets in an hour it joins their latest.</li>
+     *   <li>Its files ({@code fileIds}, stored by WhatsAppInbox beforehand, outside this transaction) go with it.</li>
+     *   <li>Replies held for this number (a template went outside the 24-hour window) are sent now.</li>
+     * </ul>
+     * @param inboxId the inbox event it came as: only made into a ticket while that event is still waiting (null in
+     *                tests that call this directly)
+     */
+    @Transactional
+    public Received receiveWhatsApp(WhatsAppIn m, List<Emailed> fileIds, String inboxId) {
+        if (store.hasWhatsApp(m.id())) {
+            return Received.DUPLICATE;
+        }
+        Instant now = clock.instant();
+        Instant at = m.at().isAfter(now) ? now : m.at();
+        assigner.lock();
+        // Locked after the helpdesk locks (an account's deletion takes them in the same order): an account deleted
+        // meanwhile dropped this event, and nothing is made of it
+        if (inboxId != null && !whatsapp.lockPending(inboxId)) {
+            return Received.IGNORED;
+        }
+        if (store.hasWhatsApp(m.id())) {
+            return Received.DUPLICATE;   // the same message handled twice at once: the other one saved it first
+        }
+        whatsapp.connected();   // a message came through: the number is linked
+        if (overLimit(m.phone(), now)) {
+            log.warn("WhatsApp message dropped: over {} an hour from one number", WHATSAPP_PER_SENDER_HOUR);
+            return Received.IGNORED;
+        }
+        UUID account = accountOf(m.phone());
+        if (isStop(m.text())) {
+            whatsapp.optOut(m.phone(), null, now);
+            int cancelled = whatsapp.cancelFor(m.phone(), "OPTED_OUT");
+            store.lockLatestOfPhone(account, m.phone()).ifPresent(t -> store.addEvent(t.id(), null,
+                    "WHATSAPP_OPTED_OUT", "They wrote STOP: no more WhatsApp messages to them"
+                            + (cancelled > 0 ? " (" + cancelled + " waiting cancelled)" : ""), now));
+            return Received.IGNORED;
+        }
+        String text = m.text().length() <= MESSAGE_MAX ? m.text() : m.text().substring(0, MESSAGE_MAX - 1) + "…";
+        Ticket t = null;
+        Long number = text.toLowerCase(Locale.ROOT).contains("clz") ? ticketNumber(text) : null;
+        if (number != null) {
+            t = store.lockByNumber(number).filter(x -> theirs(x, account, m.phone())).orElse(null);
+        }
+        if (t == null) {
+            t = store.lockActiveOf(account, m.phone(), now.minus(REOPEN_WITHIN)).orElse(null);
+        }
+        if (t == null && !m.opensTicket()) {
+            return Received.IGNORED;   // a sticker on its own isn't a question
+        }
+        Received result = Received.ADDED;
+        if (t == null) {
+            long opened = account != null ? store.openedSince(account, null, now.minus(Duration.ofHours(1)))
+                    : store.openedByPhoneSince(m.phone(), now.minus(Duration.ofHours(1)));
+            if (opened >= newPerHour) {
+                t = store.lockLatestOfPhone(account, m.phone()).orElse(null);
+                if (t == null) {
+                    log.warn("WhatsApp message dropped: over the hourly limit");
+                    return Received.IGNORED;
+                }
+            } else {
+                t = openWhatsApp(account, m, text, now);
+                result = Received.CREATED;
+            }
+        }
+        if (result == Received.ADDED) {
+            if (store.addWhatsAppMessage(t.id(), "IN", account, text, m.id(), now).isEmpty()) {
+                return Received.DUPLICATE;
+            }
+            cameBack(t, now);
+        }
+        store.whatsAppIn(t.id(), m.phone(), at);
+        attachEmailed(t, fileIds);
+        whatsapp.lockPhone(m.phone());   // after the job's hold, never in the middle of it
+        int released = whatsapp.release(m.phone(), now);
+        if (released > 0) {
+            store.addEvent(t.id(), null, "WHATSAPP_RELEASED", released + " held WhatsApp message"
+                    + (released == 1 ? "" : "s") + " sent now (they wrote again)", now);
+        }
+        return result;
+    }
+
+    /** A resolved WhatsApp ticket they write on again within this long opens again (later: a new ticket). */
+    static final Duration REOPEN_WITHIN = Duration.ofDays(7);
+
+    /** WhatsApp messages one number may add in an hour (new tickets have their own limit too). */
+    static final int WHATSAPP_PER_SENDER_HOUR = 30;
+
+    /** What people write to stop WhatsApp messages from us, in the apps' languages (the whole message). */
+    static final Set<String> STOP_WORDS = Set.of("stop", "रोकें", "रोको", "बंद करो", "ఆపు", "ఆపండి", "थांबवा",
+            "थांबा", "நிறுத்து", "நிறுத்துங்கள்", "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "unsubscribe");
+
+    static boolean isStop(String text) {
+        String t = text == null ? "" : text.strip().replaceAll("[.!।]+$", "").strip().toLowerCase(Locale.ROOT);
+        return STOP_WORDS.contains(t);
+    }
+
+    /** Whether this number is past {@value #WHATSAPP_PER_SENDER_HOUR} messages in the last hour (checked before media). */
+    @Transactional(readOnly = true)
+    public boolean overLimit(String phone) {
+        return overLimit(phone, clock.instant());
+    }
+
+    private boolean overLimit(String phone, Instant now) {
+        return store.whatsAppFromSince(phone, now.minus(Duration.ofHours(1))) >= WHATSAPP_PER_SENDER_HOUR;
+    }
+
+    /** Whether this WhatsApp message (by Meta's id) is on a ticket already: its files needn't even be downloaded. */
+    @Transactional(readOnly = true)
+    public boolean hasWhatsApp(String messageId) {
+        return store.hasWhatsApp(messageId);
+    }
+
+    /**
+     * A WhatsApp message.
+     * @param phone      the sender's wa_id (country code and number, digits)
+     * @param name       their WhatsApp profile name (they chose it; not proven), or null
+     * @param id         Meta's message id (wamid)
+     * @param at         when they sent it (Meta's timestamp)
+     * @param text       their words (a file's caption, notes about files not kept); may be empty
+     * @param opensTicket false for what joins a ticket but never starts one (a sticker)
+     */
+    public record WhatsAppIn(String phone, String name, String id, Instant at, String text, boolean opensTicket) {
+    }
+
+    /**
+     * They tapped "Show reply" on the template we sent outside the 24-hour window: what was held for them goes now.
+     * The tap opens the window (it is a message from them) but isn't written on any ticket.
+     */
+    @Transactional
+    public int whatsAppTapped(String phone, Instant at) {
+        Instant now = clock.instant();
+        Instant when = at.isAfter(now) ? now : at;
+        // The window counts from their newest message: written on their latest WhatsApp ticket from that number
+        store.lockLatestOfPhone(accountOf(phone), phone).ifPresent(t -> store.whatsAppIn(t.id(), phone, when));
+        whatsapp.lockPhone(phone);
+        return whatsapp.release(phone, now);
+    }
+
+    /**
+     * A message the owner typed in the WhatsApp Business app on the phone (an echo, under coexistence, when the
+     * provider forwards them): recorded as the owner's reply ("Owner, from the WhatsApp Business app") on the ticket
+     * that came by WhatsApp from that number, still open or waiting (which then waits on them), or resolved within
+     * {@link #REOPEN_WITHIN} (it stays resolved). A sticker, voice note or photo without words is recorded as such and
+     * changes nothing. Not recorded: our own API message coming back, one seen already, and a chat with no such
+     * ticket (most chats on the support phone aren't tickets). Returns whether it was recorded.
+     */
+    @Transactional
+    public boolean whatsAppEcho(String toPhone, String messageId, String text, String type) {
+        if (store.hasWhatsApp(messageId) || whatsapp.sentByUs(messageId)) {
+            return false;
+        }
+        Instant now = clock.instant();
+        Ticket t = store.lockEchoTarget(toPhone, now.minus(REOPEN_WITHIN)).orElse(null);
+        if (t == null) {
+            return false;
+        }
+        boolean words = text != null && !text.isBlank();
+        String what = switch (type == null ? "" : type) {
+            case "image" -> "A photo";
+            case "video" -> "A video";
+            case "audio" -> "A voice message";
+            case "sticker" -> "A sticker";
+            case "document" -> "A document";
+            default -> "A message";
+        };
+        String body = words ? (text.length() <= REPLY_MAX ? text : text.substring(0, REPLY_MAX - 1) + "…")
+                : "[" + what + " sent from the WhatsApp Business app]";
+        if (store.addWhatsAppMessage(t.id(), "OUT", null, body, messageId, now).isEmpty()) {
+            return false;
+        }
+        if (words && t.status() != TicketStatus.RESOLVED) {
+            store.update(t.id(), TicketStatus.WAITING, t.assigneeId(), now, null, now);
+            store.addEvent(t.id(), null, "REPLIED", "By the owner, from the WhatsApp Business app", now);
+            notifyReplied(t, false, now);
+        }
         return true;
+    }
+
+    /**
+     * Meta's status callback for a message we sent: delivered and read are recorded; failed marks it not delivered
+     * (the ticket shows it, with Try again). A reply refused because the 24-hour window had closed meanwhile (131047)
+     * is sent again once, as the template; a second time it stays not delivered. Returns false when the id isn't one
+     * of ours yet (the status came before the send was recorded: the inbox tries it again a few times).
+     */
+    @Transactional
+    public boolean whatsAppStatus(String providerMessageId, String status, String code) {
+        Optional<WhatsAppStore.StatusChange> changed = whatsapp.status(providerMessageId, status,
+                code == null ? null : "META_" + code);
+        if (changed.isEmpty()) {
+            return whatsapp.knownProvider(providerMessageId);
+        }
+        if (!"FAILED".equals(status)) {
+            return true;
+        }
+        Instant now = clock.instant();
+        WhatsAppStore.StatusChange c = changed.get();
+        if ("131047".equals(code) && !"ACK".equals(c.kind()) && whatsapp.requeueWindowClosed(c.id(), now)) {
+            return true;   // the job sends the template, then this once they answer
+        }
+        if ("ACK".equals(c.kind())) {
+            store.notAcknowledged(c.ticketId());
+        }
+        store.addEvent(c.ticketId(), null, "WHATSAPP_FAILED", "A WhatsApp message wasn't delivered"
+                + (code == null ? "" : " (Meta's code " + code + ")"), now);
+        return true;
+    }
+
+    /** Meta reported the number disconnected from the API, or connected again (account_update). */
+    @Transactional
+    public void whatsAppAccount(String event, Instant at) {
+        if ("PARTNER_ADDED".equals(event)) {
+            whatsapp.connected();
+            log.info("WhatsApp: the support number is connected to the API again");
+        } else {
+            whatsapp.disconnected(event, at);
+            log.warn("WhatsApp: the support number was disconnected from the API ({}): open the WhatsApp Business "
+                    + "app on the support phone and reconnect", event);
+        }
+    }
+
+    /** The live account with this WhatsApp number (an Indian mobile), if any. */
+    private UUID accountOf(String phone) {
+        if (phone.length() != 12 || !phone.startsWith("91")) {
+            return null;   // a number from abroad: no Clozest account has one
+        }
+        try {
+            return users.findByPhone(phone.substring(2)).filter(users::isActive).orElse(null);
+        } catch (ApiException notAMobile) {
+            return null;   // +91 but not a mobile number
+        } catch (org.springframework.dao.IncorrectResultSizeDataAccessException several) {
+            // The phone is unique on accounts, so this can't happen; if it ever did, no account is guessed
+            log.error("Two accounts share one phone number: a WhatsApp message kept as a guest ticket");
+            return null;
+        }
+    }
+
+    /** Whether a ticket is this sender's WhatsApp ticket: it came by WhatsApp from this number, for this account. */
+    private static boolean theirs(Ticket t, UUID account, String phone) {
+        return t.source() == TicketSource.WHATSAPP && phone.equals(t.requesterPhone())
+                && Objects.equals(account, t.requesterId());
+    }
+
+    /** A new WhatsApp ticket with its first message, given to someone, its "Got it" queued. Holds the assigner's locks. */
+    private Ticket openWhatsApp(UUID account, WhatsAppIn m, String text, Instant now) {
+        UUID to = assigner.next(account);
+        String subject = text.isBlank() ? "WhatsApp message" : MessageText.subjectFrom(text, SUBJECT_MAX);
+        String name = account == null && m.name() != null && !m.name().isBlank()
+                ? MessageText.line("name", m.name(), 0, Integer.MAX_VALUE) : null;
+        Ticket t = store.insert(TicketSource.WHATSAPP, subject, account, null,
+                name == null || name.isBlank() ? null : (name.length() <= 100 ? name : name.substring(0, 100)),
+                m.phone(), to, true, now);
+        store.addWhatsAppMessage(t.id(), "IN", account, text, m.id(), now);
+        store.addEvent(t.id(), null, "CREATED", "By WhatsApp", now);
+        store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
+                to == null ? "Nobody is in support yet" : "Given to " + name(to), now);
+        if (whatsapp.optedOut(m.phone())) {
+            store.notAcknowledged(t.id());
+            store.addEvent(t.id(), null, "WHATSAPP_SKIPPED", "They asked not to get WhatsApp messages: no \"Got it\" "
+                    + "sent", now);
+        } else if (whatsapp.acksSince(now.minus(Duration.ofHours(1))) >= whatsappSettings.acksPerHour()) {
+            // A flood (many numbers at once): the ticket is kept, but not every one is answered (each costs money)
+            store.notAcknowledged(t.id());
+            store.addEvent(t.id(), null, "WHATSAPP_SKIPPED", "Too many new WhatsApp tickets this hour: no \"Got it\" "
+                    + "reply sent", now);
+            log.warn("WhatsApp acknowledgement skipped: over app.whatsapp.acks-per-hour");
+        } else {
+            Language language = whatsAppLanguage(account, text);
+            whatsapp.queue(t.id(), null, m.phone(), "ACK", WhatsAppTexts.ack(t.label(), text, language), null,
+                    language.code(), t.label(), "PENDING", now);
+        }
+        return t;
+    }
+
+    /** The language of our WhatsApp messages: their account's; else the script they wrote in; else English. */
+    private Language whatsAppLanguage(UUID account, String theirWords) {
+        if (account != null) {
+            return Language.orEnglish(users.language(account));
+        }
+        return WhatsAppTexts.fromScript(theirWords);
+    }
+
+    /**
+     * Support's "Try again" on a WhatsApp message that wasn't delivered or expired (the ticket's {@code deliveryId}):
+     * queued again now. 404 when it isn't this ticket's; 409 RECIPIENT_CHANGED when that number is no longer where
+     * replies go (their account's phone changed, they opted out, WhatsApp is off; the message is cancelled); 409
+     * NOT_FAILED when it isn't a failed one (sent meanwhile, or the number is gone); NOT_YOURS as for a reply.
+     */
+    @Transactional(noRollbackFor = ApiException.class)   // the cancel of a changed number's message is kept
+    public Detail retryWhatsApp(UUID adminId, UUID ticketId, UUID deliveryId) {
+        TeamRole role = requireHandles(adminId);
+        Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
+        requireMayAnswer(role, adminId, t);
+        String to = whatsapp.phoneOf(deliveryId, ticketId).orElseThrow(() -> ApiException.notFound("Message"));
+        Instant now = clock.instant();
+        if (!to.isEmpty() && !to.equals(whatsAppNumber(t))) {
+            whatsapp.cancel(deliveryId, "RECIPIENT_CHANGED");
+            throw new ApiException(HttpStatus.CONFLICT, "RECIPIENT_CHANGED",
+                    "That WhatsApp number is no longer where replies to them go, so the message was cancelled. "
+                            + "Check the ticket again.");
+        }
+        if (!whatsapp.retryFailed(deliveryId, ticketId, now)) {
+            throw new ApiException(HttpStatus.CONFLICT, "NOT_FAILED",
+                    "That WhatsApp message isn't waiting to be sent again. Check the ticket again.");
+        }
+        store.addEvent(t.id(), adminId, "WHATSAPP_RETRIED", "Sent again by " + name(adminId), now);
+        return get(adminId, ticketId);
+    }
+
+    /**
+     * Support marks the ticket's WhatsApp number as not wanting WhatsApp messages from us (or wanting them again):
+     * replies then go only in the app (an account) or support calls them; what waits for the number is cancelled.
+     * 400 NO_WHATSAPP for a ticket without a number; NOT_YOURS as for a reply.
+     */
+    @Transactional
+    public Detail setWhatsAppOptOut(UUID adminId, UUID ticketId, boolean optOut) {
+        TeamRole role = requireHandles(adminId);
+        Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
+        requireMayAnswer(role, adminId, t);
+        if (t.requesterPhone() == null) {
+            throw ApiException.badRequest("NO_WHATSAPP", "This ticket has no WhatsApp number.");
+        }
+        Instant now = clock.instant();
+        if (optOut) {
+            whatsapp.optOut(t.requesterPhone(), adminId, now);
+            whatsapp.cancelFor(t.requesterPhone(), "OPTED_OUT");
+        } else {
+            whatsapp.clearOptOut(t.requesterPhone());
+        }
+        store.addEvent(t.id(), adminId, optOut ? "WHATSAPP_OPTED_OUT" : "WHATSAPP_OPTED_IN",
+                (optOut ? "Marked \"Don't WhatsApp\" by " : "WhatsApp allowed again by ") + name(adminId), now);
+        return get(adminId, ticketId);
+    }
+
+    /**
+     * Forgets a WhatsApp number with no account, on their request (DPDP erasure): on every ticket from it, the number,
+     * the WhatsApp name, the subject and the words go (support's replies too), and the files are deleted; the tickets'
+     * numbers, dates and history stay. What is wiped goes into the locked copy (a year). Nothing more is sent to it and
+     * its events not handled yet are dropped. 400 NOT_A_GUEST for a ticket of an account (they delete their account
+     * in the app) or without a number; NOT_YOURS as for a reply.
+     */
+    @Transactional
+    public Detail forgetWhatsAppNumber(UUID adminId, UUID ticketId) {
+        TeamRole role = requireHandles(adminId);
+        assigner.lock();
+        Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
+        requireMayAnswer(role, adminId, t);
+        if (t.requesterId() != null || t.requesterPhone() == null) {
+            throw ApiException.badRequest("NOT_A_GUEST",
+                    "Only a WhatsApp number with no Clozest account is forgotten here. Someone with an account deletes "
+                            + "it in the app.");
+        }
+        Instant now = clock.instant();
+        String phone = t.requesterPhone();
+        String key = whatsappSettings.senderKey(phone);
+        whatsapp.dropPendingFrom(key, now);
+        List<UUID> tickets = store.forgetNumber(phone, now, (rows, messages) -> {
+            Map<String, Object> data = new java.util.LinkedHashMap<>();
+            data.put("tickets", rows);
+            data.put("messages", messages);
+            vault.keep(PrivacyVault.Subject.WHATSAPP, key, "WHATSAPP_FORGOTTEN_ASKED", data, now);
+        });
+        for (UUID fileId : store.keptFiles(tickets)) {
+            files.release(fileId);
+            store.fileRemoved(fileId, now);
+        }
+        whatsapp.clearOptOut(phone);
+        for (UUID id : tickets) {
+            store.addEvent(id, adminId, "FORGOTTEN", "Their WhatsApp number and words removed at their request by "
+                    + name(adminId), now);
+        }
+        return get(adminId, ticketId);
+    }
+
+    /**
+     * The WhatsApp link's health for the admin website: whether it is on, whether Meta reported the number
+     * disconnected (and how), and (super admins) how many webhook events were given up on.
+     */
+    @Transactional(readOnly = true)
+    public WhatsAppHealth whatsAppHealth(UUID adminId) {
+        TeamRole role = requireHandles(adminId);
+        Optional<WhatsAppStore.Disconnected> off = whatsapp.disconnection();
+        return new WhatsAppHealth(whatsappSettings.enabled(), off.map(WhatsAppStore.Disconnected::at).orElse(null),
+                off.map(WhatsAppStore.Disconnected::event).orElse(null),
+                role == TeamRole.SUPER_ADMIN ? whatsapp.inboxFailedCount() : 0);
+    }
+
+    /**
+     * @param disconnectedAt  when Meta reported the support number disconnected from the API; null while connected
+     * @param disconnectEvent PARTNER_REMOVED or ACCOUNT_OFFBOARDED
+     * @param failedEvents    webhook events given up on, still kept (super admins; 0 for others)
+     */
+    public record WhatsAppHealth(boolean enabled, Instant disconnectedAt, String disconnectEvent, long failedEvents) {
+    }
+
+    /** Super admins: the webhook events given up on are handled again (after what made them fail is fixed). */
+    @Transactional
+    public int requeueWhatsAppEvents(UUID superAdminId) {
+        requireSuperAdmin(superAdminId);
+        return whatsapp.requeueFailed(clock.instant());
     }
 
     // ---------- the admin website ----------
@@ -331,8 +769,10 @@ public class TicketService {
     /**
      * A page of tickets, newest activity first. A support person sees only their own; a super admin everyone's
      * ({@code assignee} narrows it to one person) and the Unassigned view.
-     * @param view   ACTIVE (open or waiting; the default), OPEN (waiting on us), WAITING (on them), RESOLVED, or
-     *               UNASSIGNED (super admins; open or waiting with nobody)
+     * @param view   ACTIVE (open or waiting; the default), OPEN (waiting on us), WAITING (on them), RESOLVED,
+     *               UNASSIGNED (super admins; open or waiting with nobody), DUE_SOON (not resolved, came
+     *               {@value #DUE_SOON_DAYS} to {@value #DUE_DAYS} days ago) or OVERDUE (not resolved, past the
+     *               {@value #DUE_DAYS} days the grievance promise gives)
      * @param before   the previous page's last lastMessageAt, for the next page
      * @param beforeId the previous page's last id (tickets with the same lastMessageAt come after it by id)
      */
@@ -341,12 +781,12 @@ public class TicketService {
         TeamRole role = requireHandles(adminId);
         String v = view == null || view.isBlank() ? "ACTIVE" : view.toUpperCase(Locale.ROOT);
         Set<TicketStatus> statuses = switch (v) {
-            case "ACTIVE", "UNASSIGNED" -> EnumSet.of(TicketStatus.OPEN, TicketStatus.WAITING);
+            case "ACTIVE", "UNASSIGNED", "DUE_SOON", "OVERDUE" -> EnumSet.of(TicketStatus.OPEN, TicketStatus.WAITING);
             case "OPEN" -> EnumSet.of(TicketStatus.OPEN);
             case "WAITING" -> EnumSet.of(TicketStatus.WAITING);
             case "RESOLVED" -> EnumSet.of(TicketStatus.RESOLVED);
             default -> throw ApiException.badRequest("VALIDATION_FAILED",
-                    "view must be ACTIVE, OPEN, WAITING, RESOLVED or UNASSIGNED");
+                    "view must be ACTIVE, OPEN, WAITING, RESOLVED, UNASSIGNED, DUE_SOON or OVERDUE");
         };
         boolean unassigned = v.equals("UNASSIGNED");
         if (role == TeamRole.SUPPORT) {
@@ -355,7 +795,12 @@ public class TicketService {
             }
             assignee = adminId;
         }
-        List<Ticket> tickets = store.list(unassigned ? null : assignee, statuses, unassigned, before, beforeId, PAGE);
+        Instant now = clock.instant();
+        Instant overdue = now.minus(Duration.ofDays(DUE_DAYS));
+        Instant dueSoon = now.minus(Duration.ofDays(DUE_SOON_DAYS));
+        List<Ticket> tickets = store.list(unassigned ? null : assignee, statuses, unassigned,
+                v.equals("OVERDUE") ? overdue : v.equals("DUE_SOON") ? dueSoon : null,
+                v.equals("DUE_SOON") ? overdue : null, before, beforeId, PAGE);
         Map<UUID, String> names = names(tickets);
         return tickets.stream().map(t -> summary(t, names)).toList();
     }
@@ -392,15 +837,24 @@ public class TicketService {
                 found = store.searchByEmail(text, users.findByVerifiedEmail(text).orElse(null), only, before,
                         beforeId, PAGE);
             } else {
+                String digits = text.replaceAll("[\\s+()-]", "");
                 UUID account;
+                String wa;
                 try {
-                    account = users.findByPhone(text).orElse(null);
+                    String mobile = users.normalizePhone(text);
+                    account = users.findByPhone(mobile).orElse(null);
+                    wa = "91" + mobile;
                 } catch (ApiException e) {
-                    throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
-                            Map.of("q", "type a ticket number (CLZ-1042), a mobile number or an email"));
+                    // A number from abroad (WhatsApp guests): its digits as WhatsApp gives them
+                    if (!digits.matches("[1-9][0-9]{6,18}") || digits.length() <= 10) {
+                        throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED",
+                                "Some fields are not valid",
+                                Map.of("q", "type a ticket number (CLZ-1042), a mobile number or an email"));
+                    }
+                    account = null;
+                    wa = digits;
                 }
-                found = account == null ? List.of() : store.search(null, account, null, only, before, beforeId,
-                        PAGE);
+                found = store.searchByPhone(wa, account, only, before, beforeId, PAGE);
             }
         }
         Map<UUID, String> names = names(found);
@@ -506,7 +960,10 @@ public class TicketService {
         if (t.requesterId() == null) {
             return;   // an email from someone without an account: the email is all
         }
-        String type = t.source() == TicketSource.PARTNER ? PARTNER_REPLIED : CUSTOMER_REPLIED;
+        // A WhatsApp ticket: the partner app for someone in a salon's team, else the customer app
+        boolean partner = t.source() == TicketSource.PARTNER
+                || (t.source() == TicketSource.WHATSAPP && memberships.find(t.requesterId()).isPresent());
+        String type = partner ? PARTNER_REPLIED : CUSTOMER_REPLIED;
         notifications.cancelPending(t.id(), type);
         notifications.queue(new Notifications.Notice(t.requesterId(), type, t.id(), now,
                 resolved ? "Support resolved " + t.label() : "Support replied on " + t.label(),
@@ -771,13 +1228,27 @@ public class TicketService {
         return space > 0 ? name.strip().substring(0, space) : name.strip();
     }
 
-    /** The counts the admin website shows on its menu: my tickets waiting on us, and (super admins) Unassigned. */
+    /**
+     * The counts the admin website shows on its menu: my tickets waiting on us, (super admins) Unassigned, and the
+     * grievance promise's: not resolved and due within {@value #DUE_DAYS} days of coming in (due soon after
+     * {@value #DUE_SOON_DAYS}, overdue after {@value #DUE_DAYS}): a support person's own, a super admin's everyone's.
+     */
     @Transactional(readOnly = true)
     public Counts counts(UUID adminId) {
         TeamRole role = requireHandles(adminId);
-        // Two small index lookups (asked every 30 seconds by every open admin page), not a count over every ticket
-        return new Counts(store.openOf(adminId), role == TeamRole.SUPER_ADMIN ? store.unassignedCount() : 0);
+        Instant now = clock.instant();
+        UUID whose = role == TeamRole.SUPER_ADMIN ? null : adminId;
+        Instant overdue = now.minus(Duration.ofDays(DUE_DAYS));
+        // Small index lookups (asked every 30 seconds by every open admin page), not a count over every ticket
+        return new Counts(store.openOf(adminId), role == TeamRole.SUPER_ADMIN ? store.unassignedCount() : 0,
+                store.unresolvedCreated(whose, now.minus(Duration.ofDays(DUE_SOON_DAYS)), overdue),
+                store.unresolvedCreated(whose, overdue, null));
     }
+
+    /** The grievance promise (Contact page): resolved within this many days of coming in. */
+    public static final int DUE_DAYS = 15;
+    /** Past this many days a ticket not resolved shows as due soon. */
+    public static final int DUE_SOON_DAYS = 12;
 
     /**
      * One ticket with its conversation, history and the person's profile (each module's facts about them). Opening
@@ -813,23 +1284,94 @@ public class TicketService {
                 ? store.countByRequester(t.requesterId(), adminId) : store.countByRequester(t.requesterId())) - 1);
         Map<UUID, List<TicketStore.MessageFile>> attached = store.files(t.id());
         FileLinks links = links(attached);
+        List<WhatsAppStore.Delivery> deliveries = whatsapp.deliveries(t.id());
+        Map<UUID, List<Delivery>> byMessage = new HashMap<>();
+        deliveries.stream().filter(d -> d.messageId() != null).forEach(d -> byMessage
+                .computeIfAbsent(d.messageId(), k -> new ArrayList<>()).add(Delivery.of(d)));
         return new Detail(summary(t, names), t.requesterId(), t.requesterEmail(),
                 messages.stream().map(m -> new Message(m.seq(), m.direction(), m.direction().equals("OUT")
-                        ? names.getOrDefault(m.authorId(), "Support")
+                        ? (m.authorId() == null && m.whatsapp() ? OWNER_ON_PHONE
+                        : names.getOrDefault(m.authorId(), "Support"))
                         : notThem(t, m) && m.senderVerified() ? SOMEONE_ELSE : displayName(t, names),
                         m.body(), m.attachments(), m.senderVerified() && !notThem(t, m), m.createdAt(),
-                        files(attached.get(m.id()), links))).toList(),
+                        files(attached.get(m.id()), links), m.whatsapp(),
+                        byMessage.getOrDefault(m.id(), List.of()))).toList(),
                 events.stream().map(e -> new Event(e.event(), e.actorId() == null ? null
                         : names.getOrDefault(e.actorId(), DELETED), e.detail(), e.at())).toList(),
                 profile, earlier, emails.getOrDefault("PENDING", 0L), emails.getOrDefault("FAILED", 0L),
-                store.lastIncomingSeq(t.id()), t.version(), t.senderVerified(), users.language(t.requesterId()));
+                store.lastIncomingSeq(t.id()), t.version(), t.senderVerified(), users.language(t.requesterId()),
+                replyVia(t), whatsAppView(t, deliveries),
+                t.source() == TicketSource.WHATSAPP && t.requesterId() != null);
+    }
+
+    /** Who a message typed in the WhatsApp Business app (an echo) shows as. */
+    static final String OWNER_ON_PHONE = "Owner, from the WhatsApp Business app";
+
+    /**
+     * Where a reply would go now, as reply() decides: WHATSAPP, EMAIL, APP (an account with no email and not on
+     * WhatsApp: only My requests and a push), or null (nowhere: their account is deleted, or WhatsApp is off for a
+     * number with no account).
+     */
+    private String replyVia(Ticket t) {
+        if (whatsAppReplyTo(t) != null) {
+            return "WHATSAPP";
+        }
+        if (emailTo(t) != null) {
+            return "EMAIL";
+        }
+        return t.requesterId() != null && users.isActive(t.requesterId()) ? "APP" : null;
     }
 
     /**
-     * Answers the person by email (and keeps the answer on the ticket): the ticket then waits on them, or is
-     * resolved. 409 NEW_MESSAGE when they wrote again after {@code seenSeq} (read it first); 409 NOT_YOURS when it
-     * was given to someone else meanwhile; 409 REQUESTER_GONE when they deleted their account (no address to send
-     * to); 400 VALIDATION_FAILED (1 to 5,000 characters).
+     * The address an emailed reply goes to: an account's current verified email (they may have changed it since
+     * asking; a WhatsApp ticket of theirs has none of its own), else the address the ticket came from; null when
+     * there is none (an account deleted: both are gone).
+     */
+    private String emailTo(Ticket t) {
+        if (t.requesterId() != null) {
+            return users.verifiedEmail(t.requesterId()).orElse(t.requesterEmail());
+        }
+        return t.requesterEmail();
+    }
+
+    /** What the ticket screen shows about WhatsApp; null for a ticket nobody wrote on from WhatsApp. */
+    private WhatsApp whatsAppView(Ticket t, List<WhatsAppStore.Delivery> deliveries) {
+        if (t.requesterPhone() == null && deliveries.isEmpty()) {
+            return null;
+        }
+        Instant last = t.requesterPhone() == null ? null : store.lastWhatsAppIn(t.requesterPhone());
+        Instant until = last == null ? null : last.plus(WINDOW);
+        long waiting = deliveries.stream().filter(d -> d.status().equals("PENDING") || d.status().equals("HELD"))
+                .count();
+        long failed = deliveries.stream().filter(d -> d.status().equals("FAILED")).count();
+        return new WhatsApp(t.requesterPhone() == null ? null : shownPhone(t.requesterPhone()),
+                t.requesterPhone() != null && whatsapp.optedOut(t.requesterPhone()),
+                until != null && until.isAfter(clock.instant()) ? until : null,
+                !whatsappSettings.replyTemplate().isEmpty(), waiting, failed,
+                deliveries.stream().filter(d -> d.messageId() == null).map(Delivery::of).toList());
+    }
+
+    /** Meta's customer-service window: free-form messages for 24 hours after the person's newest message. */
+    public static final Duration WINDOW = Duration.ofHours(24);
+
+    /** A wa_id as people read it: "+91 98480 12345" for an Indian mobile, else "+" and the digits. */
+    static String shownPhone(String wa) {
+        if (wa.length() == 12 && wa.startsWith("91")) {
+            return "+91 " + wa.substring(2, 7) + " " + wa.substring(7);
+        }
+        return "+" + wa;
+    }
+
+    /**
+     * Answers the person (and keeps the answer on the ticket): the ticket then waits on them, or is resolved. It goes
+     * on WhatsApp when their newest message came by WhatsApp (to that number; an account's only while it is still the
+     * account's phone), with its files as WhatsApp photos, videos and documents; otherwise by email as before. An
+     * account also sees it in the app (My requests, and a push). 409 NEW_MESSAGE when they wrote again after
+     * {@code seenSeq} (read it first); 409 NOT_YOURS when it was given to someone else meanwhile; 409 REQUESTER_GONE
+     * when they deleted their account (nowhere to send to); 409 WHATSAPP_OFF for a WhatsApp number with no account
+     * while WhatsApp is switched off; 409 WHATSAPP_OPTED_OUT for one that asked not to get WhatsApp messages; 400
+     * FILES_NEED_APP for files to an email address with no account; 400
+     * VALIDATION_FAILED (1 to 5,000 characters).
      */
     @Transactional
     public Detail reply(UUID adminId, UUID ticketId, long seenSeq, String body, boolean resolve, List<UUID> fileIds) {
@@ -838,14 +1380,22 @@ public class TicketService {
         String text = MessageText.clean("body", body, sent.isEmpty() ? 1 : 0, REPLY_MAX);
         Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
         requireMayAnswer(role, adminId, t);
-        // An account's ticket goes to its current verified email (they may have changed it since asking)
-        String to = t.requesterEmail() == null ? null
-                : t.requesterId() == null ? t.requesterEmail() : users.verifiedEmail(t.requesterId()).orElse(t.requesterEmail());
-        if (to == null) {
+        String wa = whatsAppReplyTo(t);
+        String to = wa != null ? null : emailTo(t);
+        if (wa == null && to == null && t.requesterId() == null && t.requesterPhone() != null
+                && whatsapp.optedOut(t.requesterPhone())) {
+            throw new ApiException(HttpStatus.CONFLICT, "WHATSAPP_OPTED_OUT",
+                    "They asked not to get WhatsApp messages from us and have no Clozest app, so call them instead.");
+        }
+        if (wa == null && to == null && t.requesterId() == null && t.requesterPhone() != null) {
+            throw new ApiException(HttpStatus.CONFLICT, "WHATSAPP_OFF",
+                    "They wrote on WhatsApp, which is switched off on the server, so this reply can't reach them.");
+        }
+        if (wa == null && to == null && (t.requesterId() == null || !users.isActive(t.requesterId()))) {
             throw new ApiException(HttpStatus.CONFLICT, "REQUESTER_GONE",
                     "They deleted their account, so there is no address to send a reply to. Close the ticket instead.");
         }
-        if (!sent.isEmpty() && t.requesterId() == null) {
+        if (!sent.isEmpty() && t.requesterId() == null && wa == null) {
             throw ApiException.badRequest("FILES_NEED_APP",
                     "They wrote by email and have no Clozest account, so files can't reach them. Describe it in words.");
         }
@@ -857,6 +1407,7 @@ public class TicketService {
         // A super admin answering Unassigned takes it (never their own question)
         UUID assignee = t.assigneeId() == null && !adminId.equals(t.requesterId()) ? adminId : t.assigneeId();
         store.addMessage(t.id(), "OUT", adminId, text, 0, null, true, now);
+        TicketMessage ours = store.lastMessage(t.id()).orElseThrow();
         attach(t, adminId, sent);
         store.update(t.id(), resolve ? TicketStatus.RESOLVED : TicketStatus.WAITING, assignee, now,
                 resolve ? now : null, now);
@@ -868,13 +1419,85 @@ public class TicketService {
         // Signed with the support person's name only (never their phone)
         // The files themselves stay in the app (an email link would expire): the email says where they are
         // In the language their account reads (the support person's own words as typed)
-        Language language = emailLanguage(t);
-        String emailed = sent.isEmpty() ? text : (text.isBlank() ? "" : text + "\n\n")
-                + TicketEmails.filesNote(sent.size(), language);
-        store.queueEmail(t.id(), to, TicketEmails.replySubject(t, language), TicketEmails.replyBody(t,
-                requesterName(t), emailed, resolve, me == null ? null : me.name(), lastIncoming(t), language), now);
+        if (wa != null) {
+            queueWhatsAppReply(t, wa, ours.id(), text, sent, resolve, me == null ? null : me.name(), now);
+        } else if (to != null) {
+            Language language = emailLanguage(t);
+            String emailed = sent.isEmpty() ? text : (text.isBlank() ? "" : text + "\n\n")
+                    + TicketEmails.filesNote(sent.size(), language);
+            store.queueEmail(t.id(), to, TicketEmails.replySubject(t, language), TicketEmails.replyBody(t,
+                    requesterName(t), emailed, resolve, me == null ? null : me.name(), lastIncoming(t), language),
+                    now);
+        }
         notifyReplied(t, resolve, now);
         return get(adminId, ticketId);
+    }
+
+    /**
+     * The WhatsApp number support's reply goes to, or null (then email or the app): their newest message came by
+     * WhatsApp, and {@link #whatsAppNumber} allows it (for an account, still its phone: never to someone who may have
+     * the old number now).
+     */
+    private String whatsAppReplyTo(Ticket t) {
+        if (!store.lastIncomingByWhatsApp(t.id())) {
+            return null;
+        }
+        return whatsAppNumber(t);
+    }
+
+    /**
+     * The WhatsApp number messages on this ticket may go to now, or null: WhatsApp is on, the ticket came by WhatsApp,
+     * the number didn't ask us to stop, and for an account it is still the account's phone.
+     */
+    private String whatsAppNumber(Ticket t) {
+        if (!whatsappSettings.enabled() || t.requesterPhone() == null || t.source() != TicketSource.WHATSAPP
+                || whatsapp.optedOut(t.requesterPhone())) {
+            return null;
+        }
+        if (t.requesterId() != null) {
+            UserDirectory.Person p = users.find(List.of(t.requesterId())).get(t.requesterId());
+            if (p == null || p.phone() == null || !t.requesterPhone().equals("91" + p.phone())
+                    || !users.isActive(t.requesterId())) {
+                return null;
+            }
+        }
+        return t.requesterPhone();
+    }
+
+    /**
+     * Queues support's reply on WhatsApp: the words (signed, with the ticket number), then each file as a photo,
+     * video or document in the order attached. When the whole text fits a caption (1,024 characters) it is the first
+     * file's caption; otherwise it goes first as a text and the files follow without captions. WhatsAppSendJob sends
+     * them in this order, as a template first when the 24-hour window has closed. Words over WhatsApp's 4,096
+     * characters go as several messages.
+     */
+    private void queueWhatsAppReply(Ticket t, String wa, UUID messageId, String text, List<UUID> fileIds,
+                                    boolean resolve, String agentName, Instant now) {
+        Language language = whatsAppLanguage(t.requesterId(), latestIncomingText(t));
+        List<String> parts = WhatsAppTexts.reply(t.label(), text, resolve, agentName, language);
+        String body = parts.get(0);
+        boolean asCaption = !fileIds.isEmpty() && parts.size() == 1 && body.length() <= WhatsAppTexts.CAPTION_MAX;
+        if (!asCaption) {
+            for (String part : parts) {   // a long reply goes as several messages, in order
+                whatsapp.queue(t.id(), messageId, wa, "REPLY", part, null, language.code(), t.label(), "PENDING",
+                        now);
+            }
+        }
+        for (int i = 0; i < fileIds.size(); i++) {
+            whatsapp.queue(t.id(), messageId, wa, "FILE", asCaption && i == 0 ? body : "", fileIds.get(i),
+                    language.code(), t.label(), "PENDING", now);
+        }
+    }
+
+    /** The person's newest words on the ticket (the script they write in), or "". */
+    private String latestIncomingText(Ticket t) {
+        List<TicketMessage> all = store.messages(t.id());
+        for (int i = all.size() - 1; i >= 0; i--) {
+            if (all.get(i).direction().equals("IN")) {
+                return all.get(i).body();
+            }
+        }
+        return "";
     }
 
     /**
@@ -991,10 +1614,15 @@ public class TicketService {
     private Summary summary(Ticket t, Map<UUID, String> names) {
         return new Summary(t.id(), t.label(), t.subject(), t.status(), t.source(), displayName(t, names),
                 t.assigneeId(), t.assigneeId() == null ? null : names.getOrDefault(t.assigneeId(), DELETED),
-                t.createdAt(), t.lastMessageAt());
+                t.createdAt(), t.lastMessageAt(), t.requesterPhone() == null ? null : shownPhone(t.requesterPhone()),
+                t.status() == TicketStatus.RESOLVED ? null : t.createdAt().plus(Duration.ofDays(DUE_DAYS)),
+                t.notAcknowledged());
     }
 
-    /** The account's name; an unknown sender's display name or address; "Deleted account" once forgotten. */
+    /**
+     * The account's name; an unknown sender's display name (email, or WhatsApp profile name), address or WhatsApp
+     * number; "Deleted account" once forgotten.
+     */
     private static String displayName(Ticket t, Map<UUID, String> names) {
         if (t.requesterId() != null) {
             return names.getOrDefault(t.requesterId(), DELETED);
@@ -1002,7 +1630,10 @@ public class TicketService {
         if (t.requesterName() != null) {
             return t.requesterName();
         }
-        return t.requesterEmail() == null ? DELETED : t.requesterEmail();
+        if (t.requesterEmail() != null) {
+            return t.requesterEmail();
+        }
+        return t.requesterPhone() == null ? DELETED : shownPhone(t.requesterPhone());
     }
 
     /**
@@ -1084,10 +1715,14 @@ public class TicketService {
     /**
      * @param requester who asked: the account's name, an unknown sender's name or address, or "Deleted account"
      * @param assigneeName null when Unassigned
+     * @param requesterPhone the WhatsApp number it came from ("+91 98480 12345"), or null
+     * @param dueBy        when the grievance promise says it is resolved by ({@value #DUE_DAYS} days after it came);
+     *                     null once resolved
+     * @param notAcknowledged the "we've got it" (email or WhatsApp) was skipped, cancelled or not delivered
      */
     public record Summary(UUID id, String number, String subject, TicketStatus status, TicketSource source,
                           String requester, UUID assigneeId, String assigneeName, Instant createdAt,
-                          Instant lastMessageAt) {
+                          Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged) {
     }
 
     /**
@@ -1102,11 +1737,18 @@ public class TicketService {
      * @param senderVerified false when the first email's From couldn't be proven: confirm who it is before acting
      * @param requesterLanguage the language their account reads ("hi", "te", ...: users.language); null when they
      *                       chose none (English) or have no account
+     * @param replyVia       where a reply goes now: WHATSAPP (their newest message came by WhatsApp), EMAIL, APP
+     *                       (only in their app), or null (nowhere: close it instead)
+     * @param whatsapp       the WhatsApp side (the number, the 24-hour window, what wasn't delivered); null when
+     *                       nobody wrote on it from WhatsApp
+     * @param matchedByWhatsApp the profile shown is the account with this WhatsApp number: matched by the number
+     *                       alone (the person never signed in to ask)
      */
     public record Detail(Summary ticket, UUID requesterId, String requesterEmail, List<Message> messages,
                          List<Event> events, List<ProfileFacts.Section> profile, long earlierTickets,
                          long emailsWaiting, long emailsFailed, long lastIncomingSeq, long version,
-                         boolean senderVerified, String requesterLanguage) {
+                         boolean senderVerified, String requesterLanguage, String replyVia, WhatsApp whatsapp,
+                         boolean matchedByWhatsApp) {
         public Detail {
             messages = List.copyOf(messages);
             events = List.copyOf(events);
@@ -1119,9 +1761,43 @@ public class TicketService {
      * @param senderVerified false for an email whose From couldn't be proven (it may not be from them)
      */
     public record Message(long seq, String direction, String author, String body, int attachments,
-                          boolean senderVerified, Instant at, List<MessageFile> files) {
+                          boolean senderVerified, Instant at, List<MessageFile> files, boolean whatsapp,
+                          List<Delivery> whatsappDeliveries) {
         public Message {
             files = List.copyOf(files);
+            whatsappDeliveries = List.copyOf(whatsappDeliveries);
+        }
+    }
+
+    /**
+     * A ticket's WhatsApp side, for the ticket screen.
+     * @param phone           the number they wrote from ("+91 98480 12345"), shown for every WhatsApp ticket; null
+     *                        once their account was deleted
+     * @param optedOut        the number asked not to get WhatsApp messages from us (STOP, or support set it)
+     * @param windowOpenUntil until when a reply goes as a normal message (Meta's 24 hours from their newest WhatsApp
+     *                        message); null: closed, so the template goes first and the reply when they answer it
+     * @param templateReady   the template for replies outside the window is set (WHATSAPP_TEMPLATE_REPLY)
+     * @param waiting         WhatsApp messages not sent yet (queued, or held until they write again)
+     * @param failed          not delivered (each has Try again)
+     * @param other           the messages not tied to a reply (the "Got it" acknowledgement)
+     */
+    public record WhatsApp(String phone, boolean optedOut, Instant windowOpenUntil, boolean templateReady,
+                           long waiting, long failed, List<Delivery> other) {
+        public WhatsApp {
+            other = List.copyOf(other);
+        }
+    }
+
+    /**
+     * One WhatsApp message we sent or will send.
+     * @param kind   ACK ("Got it"), REPLY (the words) or FILE
+     * @param status PENDING, HELD (waiting for them to answer the template), SENT, DELIVERED, READ, FAILED (Try
+     *               again: POST .../whatsapp/{id}/retry) or CANCELLED
+     * @param error  why it failed: META_ and Meta's code, HTTP_ and a status, NO_ANSWER, TEMPLATE_MISSING...
+     */
+    public record Delivery(UUID id, String kind, UUID fileId, String status, String error, Instant sentAt) {
+        static Delivery of(WhatsAppStore.Delivery d) {
+            return new Delivery(d.id(), d.kind(), d.fileId(), d.status(), d.error(), d.sentAt());
         }
     }
 
@@ -1141,7 +1817,11 @@ public class TicketService {
     public record Event(String event, String actor, String detail, Instant at) {
     }
 
-    public record Counts(long mineOpen, long unassigned) {
+    /**
+     * @param dueSoon not resolved, in {@value #DUE_SOON_DAYS} to {@value #DUE_DAYS} days of coming in
+     * @param overdue not resolved after {@value #DUE_DAYS} days
+     */
+    public record Counts(long mineOpen, long unassigned, long dueSoon, long overdue) {
     }
 
     /**
