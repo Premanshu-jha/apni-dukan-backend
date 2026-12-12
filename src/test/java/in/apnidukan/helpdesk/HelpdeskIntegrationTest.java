@@ -548,6 +548,47 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
+    void diagClaimPlan() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question");
+        long seen = ((Number) field(get("/admin/tickets/" + id, neha).body(), "lastIncomingSeq")).longValue();
+        post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Got it."), neha);
+        String sql = "UPDATE ticket_emails SET claimed_until = ?, attempts = attempts + 1 WHERE id IN ("
+                + "SELECT id FROM ticket_emails WHERE status = 'PENDING' AND next_try_at <= ? AND to_address <> '' "
+                + "AND (claimed_until IS NULL OR claimed_until < ?) ORDER BY next_try_at "
+                + "LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING id, to_address";
+        java.sql.Timestamp now = java.sql.Timestamp.from(CLOCK.instant());
+        java.sql.Timestamp until = java.sql.Timestamp.from(CLOCK.instant().plusSeconds(120));
+        for (String mode : new String[] {"default", "nestloop"}) {
+            jdbc.update("UPDATE ticket_emails SET claimed_until = NULL, attempts = 0");
+            jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) c -> {
+                try (java.sql.Statement st = c.createStatement()) {
+                    if (mode.equals("nestloop")) {
+                        st.execute("SET enable_hashjoin = off");
+                        st.execute("SET enable_mergejoin = off");
+                        st.execute("SET enable_hashagg = off");
+                    }
+                }
+                try (java.sql.PreparedStatement ps = c.prepareStatement("EXPLAIN " + sql)) {
+                    ps.setTimestamp(1, until); ps.setTimestamp(2, now); ps.setTimestamp(3, now); ps.setInt(4, 1);
+                    StringBuilder plan = new StringBuilder();
+                    try (java.sql.ResultSet rs = ps.executeQuery()) { while (rs.next()) { plan.append(rs.getString(1)).append(" | "); } }
+                    System.out.println("DIAGPLAN " + mode + " plan=" + plan);
+                }
+                try (java.sql.PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setTimestamp(1, until); ps.setTimestamp(2, now); ps.setTimestamp(3, now); ps.setInt(4, 1);
+                    int rows = 0;
+                    StringBuilder to = new StringBuilder();
+                    try (java.sql.ResultSet rs = ps.executeQuery()) { while (rs.next()) { rows++; to.append(rs.getString(2)).append(' '); } }
+                    System.out.println("DIAGPLAN " + mode + " claimedRowsWithLimit1=" + rows + " to=" + to);
+                }
+                try (java.sql.Statement st = c.createStatement()) { st.execute("RESET ALL"); }
+                return null;
+            });
+        }
+    }
+
+    @Test
     void closingWithoutReadingTheirNewMessageIsRefused() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
