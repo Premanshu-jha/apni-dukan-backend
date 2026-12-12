@@ -568,7 +568,7 @@ class HelpdeskIntegrationTest {
         assertThat(field(messages.get(1), "senderVerified")).isEqualTo(false);
     }
 
-    @Test
+    @org.junit.jupiter.api.RepeatedTest(300)
     void aReplyFromTheirNewVerifiedEmailJoinsAndOurAnswersGoThere() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question before changing my email");
