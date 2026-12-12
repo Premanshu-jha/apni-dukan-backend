@@ -60,14 +60,16 @@ public class WhatsAppStore {
      * the wait for the advisory lock, and it runs out by real time). The CTE takes no row locks (DISTINCT ON), so the
      * UPDATE checks again that the row is still waiting and not claimed: if a worker was marking it DONE (its payload
      * wiped) while this statement waited for the row, Postgres re-checks that condition on the row as committed and
-     * leaves it alone, so a handled event is never handled again.
+     * leaves it alone, so a handled event is never handled again. An event claimed {@code maxAttempts} times is no
+     * longer claimed; call {@link #inboxGiveUp} first, in the same transaction, so a later event of the same sender
+     * never goes before an earlier one that is about to be given up.
      */
-    public List<Claimed> claim(Instant now, Duration claimFor, int limit) {
+    public List<Claimed> claim(Instant now, Duration claimFor, int limit, int maxAttempts) {
         jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(?)) l", Long.class, CLAIM_LOCK);
         return jdbc.query("""
                         WITH due AS MATERIALIZED (
                             SELECT DISTINCT ON (i.sender_key) i.id FROM whatsapp_inbox i
-                            WHERE i.status = 'PENDING' AND i.next_try_at <= ?
+                            WHERE i.status = 'PENDING' AND i.next_try_at <= ? AND i.attempts < ?
                                 AND (i.claimed_until IS NULL OR i.claimed_until < clock_timestamp())
                                 AND NOT EXISTS (SELECT 1 FROM whatsapp_inbox o WHERE o.status = 'PENDING'
                                     AND o.sender_key = i.sender_key AND o.claimed_until >= clock_timestamp())
@@ -83,7 +85,7 @@ public class WhatsAppStore {
                         RETURNING w.id, w.kind, w.sender_key, w.sent_at, w.payload, w.attempts""",
                 (rs, i) -> new Claimed(rs.getString("id"), rs.getString("kind"), rs.getString("sender_key"),
                         rs.getTimestamp("sent_at").toInstant(), rs.getString("payload"), rs.getInt("attempts")),
-                ts(now), ts(now), limit, claimFor.toMillis() / 1000.0);
+                ts(now), maxAttempts, ts(now), limit, claimFor.toMillis() / 1000.0);
     }
 
     /** Gives back claims not used (a worker that stopped before handling them): due again at once. */
@@ -127,6 +129,17 @@ public class WhatsAppStore {
     public boolean lockPending(String id) {
         return !jdbc.queryForList("SELECT id FROM whatsapp_inbox WHERE id = ? AND status = 'PENDING' FOR UPDATE",
                 String.class, id).isEmpty();
+    }
+
+    /**
+     * Events claimed {@code maxAttempts} times whose last claim ran out without an outcome (the worker kept stopping
+     * while handling them) are given up as FAILED, kept with their payload as {@link #inboxFailed} (counted for the
+     * admin website, queued again by a super admin). Returns how many.
+     */
+    public int inboxGiveUp(int maxAttempts, Instant now) {
+        return jdbc.update("UPDATE whatsapp_inbox SET status = 'FAILED', claimed_until = NULL, done_at = ? "
+                + "WHERE status = 'PENDING' AND attempts >= ? "
+                + "AND (claimed_until IS NULL OR claimed_until < clock_timestamp())", ts(now), maxAttempts);
     }
 
     /** Events given up on (still kept), for the admin website. */
@@ -180,13 +193,17 @@ public class WhatsAppStore {
      * Claims up to {@code limit} due messages for {@code claimFor}: per number only its first in line (nothing
      * queued before it still waiting or held), so a reply's text and files arrive in order even when one is retried.
      * The caller sends every message returned. As TicketStore.claimDue: the ids are a MATERIALIZED CTE (picked once,
-     * never more than {@code limit}), and the claim's end is on the database's clock (clock_timestamp(), as JobLeases: runs out by real time).
+     * never more than {@code limit}), and the claim's end is on the database's clock (clock_timestamp(), as JobLeases:
+     * runs out by real time). A message claimed {@code maxAttempts} times is no longer claimed: {@link #giveUpSends} marks it FAILED (one
+     * that kept stopping the sender mid-send). Such a message still holds back the ones after it for its number until
+     * then, so they keep their order.
      */
-    public List<Outgoing> claimDue(Instant now, Duration claimFor, int limit) {
+    public List<Outgoing> claimDue(Instant now, Duration claimFor, int limit, int maxAttempts) {
         return jdbc.query("""
                         WITH due AS MATERIALIZED (
                             SELECT w.id FROM ticket_whatsapp w
                             WHERE w.status = 'PENDING' AND w.next_try_at <= ? AND w.to_phone <> ''
+                                AND w.attempts < ?
                                 AND (w.claimed_until IS NULL OR w.claimed_until < clock_timestamp())
                                 AND NOT EXISTS (SELECT 1 FROM ticket_whatsapp e WHERE e.to_phone = w.to_phone
                                     AND e.status IN ('PENDING', 'HELD') AND e.seq < w.seq)
@@ -201,17 +218,34 @@ public class WhatsAppStore {
                         rs.getString("to_phone"), rs.getString("kind"), rs.getString("body"),
                         rs.getObject("file_id", UUID.class), rs.getString("language"), rs.getString("ticket_label"),
                         rs.getInt("attempts"), rs.getTimestamp("created_at").toInstant()),
-                ts(now), limit, claimFor.toMillis() / 1000.0);
+                ts(now), maxAttempts, limit, claimFor.toMillis() / 1000.0);
     }
 
     /** Gives back claims not used (a round that stopped before sending them): due again at once. */
-    public void release(List<UUID> messageIds) {
+    public void releaseClaims(List<UUID> messageIds) {
         if (messageIds.isEmpty()) {
             return;
         }
         jdbc.update("UPDATE ticket_whatsapp SET claimed_until = NULL WHERE id = ANY (?) AND status = 'PENDING'",
                 (java.sql.PreparedStatement ps) -> ps.setArray(1, ps.getConnection().createArrayOf("uuid",
                         messageIds.toArray())));
+    }
+
+    /** A message given up: which one, its ticket, and its kind (for the ticket's history). */
+    public record GivenUp(UUID id, UUID ticketId, String kind) {
+    }
+
+    /**
+     * Messages claimed {@code maxAttempts} times whose last claim ran out without an outcome (the sender kept stopping
+     * mid-send) become FAILED with the error NO_OUTCOME, as one Meta kept refusing: the ticket shows it not delivered,
+     * with Try again. Returns them.
+     */
+    public List<GivenUp> giveUpSends(int maxAttempts) {
+        return jdbc.query("UPDATE ticket_whatsapp SET status = 'FAILED', claimed_until = NULL, error = 'NO_OUTCOME' "
+                        + "WHERE status = 'PENDING' AND attempts >= ? "
+                        + "AND (claimed_until IS NULL OR claimed_until < clock_timestamp()) RETURNING id, ticket_id, kind",
+                (rs, i) -> new GivenUp(rs.getObject("id", UUID.class), rs.getObject("ticket_id", UUID.class),
+                        rs.getString("kind")), maxAttempts);
     }
 
     /** Meta took it; its id comes back in the status callbacks. */

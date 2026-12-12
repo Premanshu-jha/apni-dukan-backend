@@ -6,6 +6,8 @@ import in.apnidukan.common.security.SessionRevocations;
 import in.apnidukan.helpdesk.repo.TicketStore;
 import in.apnidukan.helpdesk.service.HelpdeskAccountDeletion;
 import in.apnidukan.helpdesk.service.TicketEmailJob;
+import in.apnidukan.helpdesk.service.WhatsAppInbox;
+import in.apnidukan.helpdesk.service.WhatsAppSendJob;
 import in.apnidukan.support.CapturingSenders;
 import in.apnidukan.support.TestClock;
 import in.apnidukan.support.TestContainers;
@@ -575,14 +577,80 @@ class HelpdeskIntegrationTest {
             whatsAppStore.queue(ticket, null, "9198480123" + (10 + i), "REPLY", "Hello " + i, null, "en", "CLZ-1001",
                     "PENDING", CLOCK.instant());
         }
-        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 2)).hasSize(2);
+        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 2, WhatsAppSendJob.MAX_ATTEMPTS)).hasSize(2);
         assertThat(count("ticket_whatsapp WHERE claimed_until IS NOT NULL")).isEqualTo(2);
         assertThat(count("ticket_whatsapp WHERE attempts = 1")).isEqualTo(2);
         // A claim still running by the database's clock is left alone, whatever this test's (November) clock says
         jdbc.update("UPDATE ticket_whatsapp SET claimed_until = clock_timestamp() + interval '1 minute'");
-        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5)).isEmpty();
+        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5, WhatsAppSendJob.MAX_ATTEMPTS)).isEmpty();
         jdbc.update("UPDATE ticket_whatsapp SET claimed_until = clock_timestamp() - interval '1 second'");
-        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5)).hasSize(5);
+        assertThat(whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5, WhatsAppSendJob.MAX_ATTEMPTS)).hasSize(5);
+    }
+
+    @Test
+    void twoWhatsAppSendClaimersAtOnceGetDifferentMessages() throws Exception {
+        support("9800000001", "Neha");
+        UUID ticket = UUID.fromString(ask(customer, "Question with ten WhatsApp replies behind it"));
+        for (int i = 0; i < 10; i++) {   // different numbers: each is first in line for its number
+            whatsAppStore.queue(ticket, null, "9198480123" + (10 + i), "REPLY", "Hello " + i, null, "en", "CLZ-1001",
+                    "PENDING", CLOCK.instant());
+        }
+        java.util.concurrent.CyclicBarrier together = new java.util.concurrent.CyclicBarrier(2);
+        java.util.concurrent.ExecutorService two = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<List<UUID>> claimer = () -> {
+                together.await();
+                List<in.apnidukan.helpdesk.repo.WhatsAppStore.Outgoing> got = transactions.execute(s -> whatsAppStore
+                        .claimDue(CLOCK.instant(), Duration.ofMinutes(2), 3, WhatsAppSendJob.MAX_ATTEMPTS));
+                return got == null ? List.of() : got.stream()
+                        .map(in.apnidukan.helpdesk.repo.WhatsAppStore.Outgoing::id).toList();
+            };
+            java.util.concurrent.Future<List<UUID>> a = two.submit(claimer);
+            java.util.concurrent.Future<List<UUID>> b = two.submit(claimer);
+            List<UUID> first = a.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            List<UUID> second = b.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(first).hasSizeLessThanOrEqualTo(3).doesNotContainAnyElementsOf(second);
+            assertThat(second).hasSizeLessThanOrEqualTo(3);
+            long claimed = first.size() + second.size();
+            assertThat(claimed).isEqualTo(6);   // SKIP LOCKED: neither waits, each gets 3 of 10
+            assertThat(count("ticket_whatsapp WHERE claimed_until IS NOT NULL")).isEqualTo(claimed);
+            assertThat(count("ticket_whatsapp WHERE attempts = 1")).isEqualTo(claimed);
+            assertThat(count("ticket_whatsapp WHERE attempts > 1")).isZero();
+        } finally {
+            two.shutdownNow();
+        }
+    }
+
+    @Test
+    void aWhatsAppSendAtTheCapIsNotClaimedAndHoldsBackItsNumbersNext() {
+        support("9800000001", "Neha");
+        UUID ticket = UUID.fromString(ask(customer, "Question with two WhatsApp replies behind it"));
+        UUID first = whatsAppStore.queue(ticket, null, "919848012310", "REPLY", "First", null, "en", "CLZ-1001",
+                "PENDING", CLOCK.instant());
+        whatsAppStore.queue(ticket, null, "919848012310", "REPLY", "Second", null, "en", "CLZ-1001", "PENDING",
+                CLOCK.instant());
+        jdbc.update("UPDATE ticket_whatsapp SET attempts = ? WHERE id = ?", WhatsAppSendJob.MAX_ATTEMPTS, first);
+        // Neither goes: the first is at the cap, and the second waits behind it (the number's order is kept)
+        assertThat(transactions.execute(s -> whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5,
+                WhatsAppSendJob.MAX_ATTEMPTS))).isEmpty();
+        assertThat(whatsAppStore.giveUpSends(WhatsAppSendJob.MAX_ATTEMPTS)).extracting(g -> g.id()).containsExactly(first);
+        assertThat(transactions.execute(s -> whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5,
+                WhatsAppSendJob.MAX_ATTEMPTS))).extracting(o -> o.body()).containsExactly("Second");
+    }
+
+    @Test
+    void anInboxEventAtTheCapIsGivenUpAndKeptForASuperAdmin() {
+        inboxEvent("wamid.s1", "sender-s", 0);
+        jdbc.update("UPDATE whatsapp_inbox SET attempts = ?, claimed_until = clock_timestamp() - interval '1 second', "
+                + "payload = '{\"x\":1}'", WhatsAppInbox.MAX_ATTEMPTS);
+        assertThat(claimInbox(5)).isEmpty();   // at the cap: never claimed again
+        assertThat(transactions.execute(s -> whatsAppStore.inboxGiveUp(WhatsAppInbox.MAX_ATTEMPTS, CLOCK.instant())))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT status || ' ' || payload FROM whatsapp_inbox", String.class))
+                .isEqualTo("FAILED {\"x\":1}");   // kept with its payload
+        assertThat(whatsAppStore.inboxFailedCount()).isEqualTo(1);
+        assertThat(whatsAppStore.requeueFailed(CLOCK.instant())).isEqualTo(1);   // a super admin queues it again
+        assertThat(claimInbox(5)).containsExactly("wamid.s1");   // its count started again
     }
 
     private void inboxEvent(String id, String sender, int second) {
@@ -592,7 +660,7 @@ class HelpdeskIntegrationTest {
 
     private List<String> claimInbox(int limit) {
         List<in.apnidukan.helpdesk.repo.WhatsAppStore.Claimed> claimed = transactions.execute(
-                s -> whatsAppStore.claim(CLOCK.instant(), Duration.ofMinutes(3), limit));
+                s -> whatsAppStore.claim(CLOCK.instant(), Duration.ofMinutes(3), limit, WhatsAppInbox.MAX_ATTEMPTS));
         return claimed == null ? List.of() : claimed.stream().map(in.apnidukan.helpdesk.repo.WhatsAppStore.Claimed::id)
                 .toList();
     }
