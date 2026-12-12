@@ -631,11 +631,20 @@ class HelpdeskIntegrationTest {
                 CLOCK.instant());
         jdbc.update("UPDATE ticket_whatsapp SET attempts = ? WHERE id = ?", WhatsAppSendJob.MAX_ATTEMPTS, first);
         // Neither goes: the first is at the cap, and the second waits behind it (the number's order is kept)
-        assertThat(transactions.execute(s -> whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5,
-                WhatsAppSendJob.MAX_ATTEMPTS))).isEmpty();
-        assertThat(whatsAppStore.giveUpSends(WhatsAppSendJob.MAX_ATTEMPTS)).extracting(g -> g.id()).containsExactly(first);
-        assertThat(transactions.execute(s -> whatsAppStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 5,
-                WhatsAppSendJob.MAX_ATTEMPTS))).extracting(o -> o.body()).containsExactly("Second");
+        assertThat(claimSends(5)).isEmpty();
+        List<UUID> gaveUp = whatsAppStore.giveUpSends(WhatsAppSendJob.MAX_ATTEMPTS).stream()
+                .map(in.apnidukan.helpdesk.repo.WhatsAppStore.GivenUp::id).toList();
+        assertThat(gaveUp).containsExactly(first);
+        List<String> next = claimSends(5).stream().map(in.apnidukan.helpdesk.repo.WhatsAppStore.Outgoing::body)
+                .toList();
+        assertThat(next).containsExactly("Second");
+    }
+
+    /** WhatsApp sends claimed as the job does (in a transaction). */
+    private List<in.apnidukan.helpdesk.repo.WhatsAppStore.Outgoing> claimSends(int limit) {
+        List<in.apnidukan.helpdesk.repo.WhatsAppStore.Outgoing> got = transactions.execute(s -> whatsAppStore
+                .claimDue(CLOCK.instant(), Duration.ofMinutes(2), limit, WhatsAppSendJob.MAX_ATTEMPTS));
+        return got == null ? List.of() : got;
     }
 
     @Test
@@ -644,8 +653,9 @@ class HelpdeskIntegrationTest {
         jdbc.update("UPDATE whatsapp_inbox SET attempts = ?, claimed_until = clock_timestamp() - interval '1 second', "
                 + "payload = '{\"x\":1}'", WhatsAppInbox.MAX_ATTEMPTS);
         assertThat(claimInbox(5)).isEmpty();   // at the cap: never claimed again
-        assertThat(transactions.execute(s -> whatsAppStore.inboxGiveUp(WhatsAppInbox.MAX_ATTEMPTS, CLOCK.instant())))
-                .isEqualTo(1);
+        Integer gaveUp = transactions.execute(s -> whatsAppStore.inboxGiveUp(WhatsAppInbox.MAX_ATTEMPTS,
+                CLOCK.instant()));
+        assertThat(gaveUp).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT status || ' ' || payload FROM whatsapp_inbox", String.class))
                 .isEqualTo("FAILED {\"x\":1}");   // kept with its payload
         assertThat(whatsAppStore.inboxFailedCount()).isEqualTo(1);
