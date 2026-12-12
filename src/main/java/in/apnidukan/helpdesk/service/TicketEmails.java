@@ -25,7 +25,7 @@ final class TicketEmails {
     /** Every text an email may use: a language that lacks one of them gets the whole email in English. */
     private static final List<String> KEYS = List.of("ackSubject", "hi", "hiName", "ack", "yourMessage", "addMore",
             "signature", "signedBy", "resolved", "replyMore", "youWrote", "yourRequest", "files.one", "files.other",
-            "manualAck", "manualAckCall");
+            "manualAck", "manualAckCall", "addedSubject", "added", "movedSubject", "moved");
 
     private TicketEmails() {
     }
@@ -82,6 +82,39 @@ final class TicketEmails {
     private static String quoted(String message) {
         String cut = message.length() <= QUOTE ? message : message.substring(0, QUOTE) + "…";
         return cut.replaceAll("(?m)^", "> ");
+    }
+
+    static String addedSubject(Ticket t, Language language) {
+        return "[" + t.label() + "] " + text(usable(language), "addedSubject", Map.of());
+    }
+
+    /**
+     * "We've added your message to ticket CLZ-1001": the copy of a message added from the app to a request already
+     * open, as the acknowledgement is for a new one (their words quoted back, how to add more).
+     */
+    static String addedBody(Ticket t, String name, String message, Language language) {
+        Language l = usable(language);
+        String quote = message == null || message.isBlank() ? ""
+                : text(l, "yourMessage", Map.of()) + "\n" + quoted(message) + "\n\n";
+        return greeting(l, name)
+                + text(l, "added", Map.of("ticket", t.label())) + "\n\n"
+                + quote
+                + text(l, "addMore", Map.of("ticket", t.label())) + "\n\n"
+                + text(l, "signature", Map.of());
+    }
+
+    static String movedSubject(Ticket moved, Language language) {
+        Language l = usable(language);
+        return "[" + moved.label() + "] " + text(l, "movedSubject", Map.of("ticket", moved.label()));
+    }
+
+    /** Support moved one of their messages to a new ticket: which, and how to add to the new one. */
+    static String movedBody(Ticket from, Ticket moved, String name, Language language) {
+        Language l = usable(language);
+        return greeting(l, name)
+                + text(l, "moved", Map.of("from", from.label(), "ticket", moved.label())) + "\n\n"
+                + text(l, "addMore", Map.of("ticket", moved.label())) + "\n\n"
+                + text(l, "signature", Map.of());
     }
 
     static String replySubject(Ticket t) {
