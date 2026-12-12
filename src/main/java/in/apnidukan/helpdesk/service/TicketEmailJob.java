@@ -26,7 +26,10 @@ import java.util.List;
 public class TicketEmailJob {
 
     private static final Logger log = LoggerFactory.getLogger(TicketEmailJob.class);
-    /** One email is claimed right before it is sent, for this long (one send takes at most about 20 s). */
+    /**
+     * One email is claimed right before it is sent, for this long (one send takes at most about 20 s), counted on the
+     * database's clock: if this copy dies mid-send, another takes it over this long after, by real time.
+     */
     static final Duration CLAIM = Duration.ofMinutes(2);
     /** A round stops starting new sends after this, well inside its 5-minute lease. */
     static final Duration ROUND = Duration.ofMinutes(3);
@@ -65,13 +68,15 @@ public class TicketEmailJob {
         int sent = 0;
         long started = System.nanoTime();
         while (System.nanoTime() - started < ROUND.toNanos()) {
-            Instant now = clock.instant();
-            List<Outgoing> due = store.claimDue(now, now.plus(CLAIM), 1);
+            List<Outgoing> due = store.claimDue(clock.instant(), CLAIM, 1);
             if (due.isEmpty()) {
                 break;
             }
-            if (send(due.get(0))) {
-                sent++;
+            // Every email claimed is sent now: one left unsent would wait out its claim before anyone tried it again
+            for (Outgoing e : due) {
+                if (send(e)) {
+                    sent++;
+                }
             }
         }
         return sent;

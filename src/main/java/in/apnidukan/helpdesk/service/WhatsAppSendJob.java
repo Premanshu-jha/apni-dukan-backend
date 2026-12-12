@@ -115,15 +115,18 @@ public class WhatsAppSendJob {
         long gapNanos = 1_000_000_000L / settings.perSecond();
         while (System.nanoTime() - started < ROUND.toNanos()) {
             Instant now = clock.instant();
-            List<Outgoing> due = transactions.execute(s -> store.claimDue(now, now.plus(CLAIM), 1));
+            List<Outgoing> due = transactions.execute(s -> store.claimDue(now, CLAIM, 1));
             if (due == null || due.isEmpty()) {
                 break;
             }
-            long before = System.nanoTime();
-            if (send(due.get(0))) {
-                sent++;
+            // Every message claimed is sent now: one left unsent would wait out its claim before anyone tried it again
+            for (Outgoing o : due) {
+                long before = System.nanoTime();
+                if (send(o)) {
+                    sent++;
+                }
+                pause(gapNanos - (System.nanoTime() - before));
             }
-            pause(gapNanos - (System.nanoTime() - before));
         }
         return sent;
     }

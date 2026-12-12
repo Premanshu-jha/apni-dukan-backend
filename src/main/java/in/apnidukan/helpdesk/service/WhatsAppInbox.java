@@ -164,12 +164,15 @@ public class WhatsAppInbox {
         int handled = 0;
         while (true) {
             Instant now = clock.instant();
-            List<Claimed> claimed = transactions.execute(status -> store.claim(now, now.plus(CLAIM), 1));
+            List<Claimed> claimed = transactions.execute(status -> store.claim(now, CLAIM, 1));
             if (claimed == null || claimed.isEmpty()) {
                 return handled;
             }
-            handle(claimed.get(0));
-            handled++;
+            // Every event claimed is handled now: one left would hold up its sender until its claim ran out
+            for (Claimed c : claimed) {
+                handle(c);
+                handled++;
+            }
         }
     }
 

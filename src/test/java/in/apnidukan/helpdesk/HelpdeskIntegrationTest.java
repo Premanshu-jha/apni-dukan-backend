@@ -3,6 +3,7 @@ package in.apnidukan.helpdesk;
 import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
+import in.apnidukan.helpdesk.repo.TicketStore;
 import in.apnidukan.helpdesk.service.HelpdeskAccountDeletion;
 import in.apnidukan.helpdesk.service.TicketEmailJob;
 import in.apnidukan.support.CapturingSenders;
@@ -84,6 +85,7 @@ class HelpdeskIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired SessionRevocations sessions;
     @Autowired TicketEmailJob emailJob;
+    @Autowired TicketStore ticketStore;
     @Autowired HelpdeskAccountDeletion deletion;
     @Autowired org.springframework.transaction.support.TransactionOperations transactions;
 
@@ -413,6 +415,52 @@ class HelpdeskIntegrationTest {
         assertThat(count("ticket_events WHERE event = 'EMAIL_FAILED'")).isEqualTo(1);
     }
 
+    @Test
+    void oneRoundSendsEveryEmailDueAndLeavesNoneClaimed() {
+        support("9800000001", "Neha");
+        UUID ticket = UUID.fromString(ask(customer, "Question with many emails behind it"));
+        for (int i = 0; i < 7; i++) {   // queued at the same moment: equal next tries, as an acknowledgement and a reply
+            ticketStore.queueEmail(ticket, "many" + i + "@test.in", "Subject " + i, "Body " + i, CLOCK.instant());
+        }
+        assertThat(emailJob.runOnce()).as(this::queuedEmails).isEqualTo(8);
+        for (int i = 0; i < 7; i++) {
+            assertThat(LAST_EMAIL.get("many" + i + "@test.in")).as(this::queuedEmails).isEqualTo("Body " + i);
+        }
+        assertThat(count("ticket_emails WHERE status <> 'SENT' OR claimed_until IS NOT NULL")).as(this::queuedEmails)
+                .isZero();
+    }
+
+    @Test
+    void aClaimTakesNoMoreThanItsLimit() {
+        support("9800000001", "Neha");
+        UUID ticket = UUID.fromString(ask(customer, "Question with many emails behind it"));
+        for (int i = 0; i < 5; i++) {
+            ticketStore.queueEmail(ticket, "limit" + i + "@test.in", "Subject", "Body", CLOCK.instant());
+        }
+        assertThat(ticketStore.claimDue(CLOCK.instant(), Duration.ofMinutes(2), 2)).hasSize(2);
+        assertThat(count("ticket_emails WHERE claimed_until IS NOT NULL")).as(this::queuedEmails).isEqualTo(2);
+        assertThat(count("ticket_emails WHERE attempts > 0")).isEqualTo(2);
+    }
+
+    @Test
+    void aClaimRunsOutByRealTimeWhateverTheAppsClockSays() {
+        support("9800000001", "Neha");
+        String id = ask(customer, "Question whose email was claimed");
+        // This test's clock is in November; the database's is today. A copy that died mid-send left its claim:
+        jdbc.update("UPDATE ticket_emails SET claimed_until = now() + interval '1 minute', attempts = 1");
+        assertThat(emailJob.runOnce()).as(this::queuedEmails).isZero();   // still running by real time: left alone
+        jdbc.update("UPDATE ticket_emails SET claimed_until = now() - interval '1 second'");
+        assertThat(emailJob.runOnce()).as(this::queuedEmails).isEqualTo(1);   // ran out by real time: sent
+        assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("CLZ-1001");
+        assertThat(field(get("/admin/tickets/" + id, boss).body(), "emailsWaiting")).isEqualTo(0);
+    }
+
+    /** What is queued, for a failing assertion's message. */
+    private String queuedEmails() {
+        return "queued emails: " + jdbc.queryForList("SELECT to_address, status, next_try_at, claimed_until, attempts, "
+                + "now() AS db_now FROM ticket_emails ORDER BY created_at, id") + "; app clock " + CLOCK.instant();
+    }
+
     // ---------------- emails to the support address ----------------
 
     @Test
@@ -528,9 +576,13 @@ class HelpdeskIntegrationTest {
         assertThat(inbound(email("Asha.New@test.in", "", "Re: [CLZ-1001] Your request", "From my new address", "<n1@x>"))
                 .body()).isEqualTo(Map.of("result", "ADDED"));
         long seen = ((Number) field(get("/admin/tickets/" + id, neha).body(), "lastIncomingSeq")).longValue();
-        post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Got it."), neha);
+        Reply replied = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Got it."), neha);
+        assertThat(replied.status()).as(replied.text()).isEqualTo(200);
+        assertThat(field(replied.body(), "replyVia")).isEqualTo("EMAIL");
         emailJob.runOnce();
-        assertThat(LAST_EMAIL.get("asha.new@test.in")).contains("Got it.").contains("> From my new address");
+        assertThat(LAST_EMAIL.get("asha.new@test.in")).as(this::queuedEmails).contains("Got it.")
+                .contains("> From my new address");
+        assertThat(count("ticket_emails WHERE status <> 'SENT'")).as(this::queuedEmails).isZero();
     }
 
     @Test
