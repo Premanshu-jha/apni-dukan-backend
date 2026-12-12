@@ -237,7 +237,7 @@ class SubscriptionIntegrationTest {
         Reply first = post("/shops/me/subscription/checkout", null, owner);
         assertThat(first.status()).as(first.text()).isEqualTo(200);
         assertThat(first.body()).containsEntry("keyId", "rzp_test_abc").containsEntry("subscriptionId", "sub_TEST"
-                + NEXT_SUB.get()).containsEntry("name", "Clozest").containsEntry("themeColor", "#0B0F26")
+                + NEXT_SUB.get()).containsEntry("name", "Clozest").containsEntry("themeColor", "#0A1F44")
                 .containsEntry("testMode", true);
         assertThat((String) first.body().get("description")).contains("₹500 a month").contains("10 Dec 2026");
         assertThat(((Map<?, ?>) first.body().get("prefill")).get("contact")).isEqualTo("9000000001");

@@ -77,7 +77,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     /** A first charge closer than this is made at once instead (Razorpay wants start_at well in the future). */
     static final Duration MIN_START_AHEAD = Duration.ofMinutes(15);
     /** The app's theme for Razorpay's checkout (the partner app's navy). */
-    public static final String THEME_COLOR = "#0B0F26";
+    public static final String THEME_COLOR = "#0A1F44";
     static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final String DAY_PATTERN = "d MMM yyyy";
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern(DAY_PATTERN, Locale.ENGLISH);

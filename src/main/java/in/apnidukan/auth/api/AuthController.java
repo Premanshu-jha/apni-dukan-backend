@@ -291,7 +291,7 @@ public class AuthController {
 
     /**
      * Agreeing to the privacy policy of the app asking (customer or partner), with the version it showed and the
-     * confirmation of being 18 or older: {@code {"version": "2026-12-09", "adult": true}}. 200 with the person
+     * confirmation of being 18 or older: {@code {"version": "2026-12-11", "adult": true}}. 200 with the person
      * (consentNeeded now false). 400 UNKNOWN_APP from the admin website or no app, 400 VALIDATION_FAILED
      * (details.adult) without the confirmation, 409 POLICY_CHANGED (details.version) if the policy changed since the
      * app showed it. Agreeing again to the same version is fine.

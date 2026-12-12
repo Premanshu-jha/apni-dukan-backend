@@ -952,12 +952,22 @@ class SalonScaleIntegrationTest {
         assertThat(STATEMENTS.get()).isEqualTo(3);
     }
 
+    /**
+     * This class fixes the app's clock in November 2026, so a refresh token issued here ends 30 days after that; a
+     * refresh checks the end on the database's own clock (the real date). Moved to 30 days from the database's now,
+     * so the refresh tests don't expire with the calendar.
+     */
+    private void refreshTokensEndFromTheDatabaseNow() {
+        jdbc.update("UPDATE refresh_tokens SET expires_at = now() + interval '30 days' WHERE revoked_at IS NULL");
+    }
+
     @Test
     void aRefreshIsSixRoundTrips() {
         call(HttpMethod.POST, "/auth/otp/send", Map.of("phone", "9000000001"), null, null);
         Reply in = call(HttpMethod.POST, "/auth/otp/verify", Map.of("phone", "9000000001", "code",
                 CapturingSenders.codeSentTo(CapturingSenders.LAST_SMS, "9000000001")), null, null);
         String refresh = (String) field(in.body(), "refreshToken");
+        refreshTokensEndFromTheDatabaseNow();
         STATEMENTS.set(0);
         Reply renewed = call(HttpMethod.POST, "/auth/refresh", Map.of("refreshToken", refresh), null, null);
         assertThat(renewed.status()).as(renewed.text()).isEqualTo(200);

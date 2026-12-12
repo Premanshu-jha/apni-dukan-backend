@@ -110,6 +110,15 @@ class AdminIntegrationTest {
         customer = person("9000000003");
     }
 
+    /**
+     * This class fixes the app's clock in November 2026, so a refresh token issued here ends 30 days after that; a
+     * refresh checks the end on the database's own clock (the real date). Moved to 30 days from the database's now,
+     * so the refresh tests don't expire with the calendar.
+     */
+    private void refreshTokensEndFromTheDatabaseNow() {
+        jdbc.update("UPDATE refresh_tokens SET expires_at = now() + interval '30 days' WHERE revoked_at IS NULL");
+    }
+
     // ---------------- roles ----------------
 
     @Test
@@ -222,6 +231,7 @@ class AdminIntegrationTest {
         String refresh = (String) field(in.body(), "refreshToken");
         CLOCK.advance(Duration.ofHours(2).plusMinutes(1));
         assertThat(field(get("/admin/test-mode", boss).body(), "on")).isEqualTo(false);
+        refreshTokensEndFromTheDatabaseNow();
         Reply renewed = post("/auth/refresh", Map.of("refreshToken", refresh), (String) null);
         assertThat(field(renewed.body(), "code")).as(renewed.text()).isEqualTo("TEST_MODE_OFF");
         post("/auth/otp/send", Map.of("phone", "9111111111"), (String) null);
@@ -574,6 +584,7 @@ class AdminIntegrationTest {
         assertThat(real.status()).as(real.text()).isEqualTo(200);
         assertThat(jdbc.queryForObject("SELECT test_account FROM users WHERE phone = '9111111111'", Boolean.class))
                 .isFalse();
+        refreshTokensEndFromTheDatabaseNow();
         Reply renewed = post("/auth/refresh", Map.of("refreshToken", field(real.body(), "refreshToken")),
                 (String) null);
         assertThat(renewed.status()).as(renewed.text()).isEqualTo(200);
