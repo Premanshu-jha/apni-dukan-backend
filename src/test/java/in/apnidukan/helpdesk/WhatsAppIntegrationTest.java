@@ -1331,6 +1331,76 @@ class WhatsAppIntegrationTest {
         }
     }
 
+    @Test
+    void twoAppReopensAtOnceAtTheLastAckOfTheBudgetMakeExactlyThatOneAck() throws Exception {
+        UUID ravi = person("9000000004");
+        for (UUID who : List.of(customer, ravi)) {
+            jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", who);
+        }
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        signed(textAt("919000000004", "Ravi", "wamid.in.2", "My payment did not go through", NOW.getEpochSecond()));
+        inbox.drain();
+        String asha = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        String his = (String) only(get("/helpdesk/tickets", ravi)).get("id");
+        for (String id : List.of(asha, his)) {
+            assertThat(post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha).status()).isEqualTo(200);
+        }
+        // A day later (past each ticket's own 24 hours): one ack already this hour, from a new WhatsApp ticket
+        CLOCK.set(NOW.plus(Duration.ofHours(25)));
+        signed(textAt(GUEST, "Ravi", "wamid.in.3", "My booking is wrong, please help", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        long before = count("ticket_whatsapp WHERE kind = 'ACK'");
+        Object budget = org.springframework.test.util.ReflectionTestUtils.getField(settings, "acksPerHour");
+        org.springframework.test.util.ReflectionTestUtils.setField(settings, "acksPerHour", 2);   // N = 2, N-1 used
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var a = pool.submit(() -> {
+                start.await();
+                return post("/helpdesk/tickets/" + asha + "/messages", Map.of("message", "It happened again today"),
+                        customer).status();
+            });
+            var b = pool.submit(() -> {
+                start.await();
+                return post("/helpdesk/tickets/" + his + "/messages", Map.of("message", "Still not through, again"),
+                        ravi).status();
+            });
+            start.countDown();
+            assertThat(a.get(30, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
+            assertThat(b.get(30, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
+        } finally {
+            pool.shutdownNow();
+            org.springframework.test.util.ReflectionTestUtils.setField(settings, "acksPerHour", budget);
+        }
+        // Exactly N in the hour (the guest's and one more): one got its ack, the other shows "Not acknowledged"
+        assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(before + 1);
+        assertThat(count("tickets WHERE not_acknowledged AND id IN ('" + asha + "', '" + his + "')")).isEqualTo(1);
+        assertThat(count("ticket_events WHERE event = 'WHATSAPP_SKIPPED' AND ticket_id IN ('" + asha + "', '" + his
+                + "')")).isEqualTo(1);
+    }
+
+    @Test
+    void aReopenFromTheAppIsAcknowledgedOnWhatsAppAtMostOnceIn24Hours() {
+        jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        inbox.drain();
+        String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        String acks = "ticket_whatsapp WHERE kind = 'ACK' AND ticket_id = '" + id + "'";
+        assertThat(count(acks)).isEqualTo(1);   // the "Got it"
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        // An hour later, opened again from the app: the "Got it" was inside 24 hours, so no second one
+        CLOCK.advance(Duration.ofHours(1));
+        assertThat(add(id, "It happened again today").status()).isEqualTo(200);
+        assertThat(count(acks)).isEqualTo(1);
+        assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                .isEqualTo(false);
+        // Resolved again, and opened again a day later: acknowledged
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        CLOCK.advance(Duration.ofHours(24));
+        assertThat(add(id, "And once more, the next day").status()).isEqualTo(200);
+        assertThat(count(acks)).isEqualTo(2);
+    }
+
     private Reply add(String ticketId, String words) {
         return post("/helpdesk/tickets/" + ticketId + "/messages", Map.of("message", words), customer);
     }
