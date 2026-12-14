@@ -2667,6 +2667,7 @@ class HelpdeskIntegrationTest {
     void supportsOwnReopenNeitherRestartsDueByNorCountsTowardTheirLimit() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
+        Object due = field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "dueBy");   // day 15
         for (int i = 0; i < 3; i++) {
             post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
             CLOCK.advance(Duration.ofDays(i == 0 ? 10 : 0).plusMinutes(1));
@@ -2675,7 +2676,7 @@ class HelpdeskIntegrationTest {
         }
         Object t = field(get("/admin/tickets/" + id, neha).body(), "ticket");
         assertThat(field(t, "reopenedAt")).isNull();
-        assertThat(Instant.parse((String) field(t, "dueBy"))).isEqualTo(NOW.plus(Duration.ofDays(15)));
+        assertThat(field(t, "dueBy")).isEqualTo(due);   // support reopened on day 10: still due on day 15
         post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
         assertThat(post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "It happened again"), customer)
                 .status()).isEqualTo(200);   // support's three don't count: this is their first
