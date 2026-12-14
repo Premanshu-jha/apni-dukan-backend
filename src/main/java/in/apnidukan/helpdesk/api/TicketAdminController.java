@@ -153,13 +153,18 @@ public class TicketAdminController {
     }
 
     /**
-     * "Move to a new ticket" on one of their messages: a new ticket for the same person with that message (and its
-     * files), dated at it; they are told the new number. Answers the new ticket. 400 NOT_THEIRS / FIRST_MESSAGE;
-     * 404; 409 NOT_YOURS / TICKET_CHANGED.
+     * "Move to a new ticket" on one of their own messages (with {@code andLater}: and their later ones): a new ticket
+     * for the same person with them (and their files), dated at the first; they are told the new number. Answers the
+     * new ticket. 400 NOT_THEIRS (not theirs, or not proven) / FIRST_MESSAGE; 404 (not this support person's, or no
+     * such message); 409 TICKET_CHANGED (the version is old).
      */
     @PostMapping("/{id}/messages/{seq}/move")
-    public Detail moveMessage(@PathVariable UUID id, @PathVariable long seq, @Valid @RequestBody Reopen body) {
-        return tickets.moveMessage(me(), id, seq, body.version());
+    public Detail moveMessage(@PathVariable UUID id, @PathVariable long seq, @Valid @RequestBody MoveMessage body) {
+        return tickets.moveMessage(me(), id, seq, body.version(), Boolean.TRUE.equals(body.andLater()));
+    }
+
+    /** @param andLater this message and every later one of theirs, together, to the one new ticket */
+    public record MoveMessage(@NotNull Long version, Boolean andLater) {
     }
 
     /** Super admins: gives it to someone else (assigneeId null = Unassigned). */

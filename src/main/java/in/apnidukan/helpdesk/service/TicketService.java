@@ -216,6 +216,9 @@ public class TicketService {
                     return Received.DUPLICATE;
                 }
                 attachEmailed(t, fileIds);
+                if (t.status() == TicketStatus.RESOLVED) {
+                    acknowledgeReturn(store.find(t.id()).orElse(t), "EMAIL", e.text(), true, now);
+                }
                 return Received.ADDED;
             }
         }
@@ -230,6 +233,9 @@ public class TicketService {
                 return Received.DUPLICATE;
             }
             attachEmailed(latest, fileIds);
+            if (latest.status() == TicketStatus.RESOLVED) {
+                acknowledgeReturn(store.find(latest.id()).orElse(latest), "EMAIL", e.text(), true, now);
+            }
             return Received.ADDED;
         }
         Ticket t = open(TicketSource.EMAIL, e.subject().isBlank() ? "(no subject)" : e.subject(), requesterId,
@@ -371,8 +377,15 @@ public class TicketService {
             }
         }
         if (t.status() == TicketStatus.RESOLVED) {
-            store.addEvent(t.id(), null, "REOPENED", "They wrote again", now);
-            store.reopened(t.id(), now);   // a new complaint now: its 15 days count from here
+            // A new complaint now: its 15 days count from here (the event keeps each round's due day: provable later)
+            store.addEvent(t.id(), null, "REOPENED", "They wrote again (due by "
+                    + shownTime(now.plus(Duration.ofDays(DUE_DAYS))) + ")", now);
+            store.reopened(t.id(), now);
+            if (t.resolvedAt() != null && t.resolvedAt().isBefore(now.minus(CLOSED_AFTER))) {
+                store.addEvent(t.id(), null, "LATE_RETURN", "Came back after "
+                        + Duration.between(t.resolvedAt(), now).toDays()
+                        + " days: check whether it's a new problem (move it to a new ticket if so)", now);
+            }
         }
         store.update(t.id(), TicketStatus.OPEN, assignee, now, null, now);
     }
@@ -751,6 +764,9 @@ public class TicketService {
                 return Received.DUPLICATE;
             }
             cameBack(t, now);
+            if (t.status() == TicketStatus.RESOLVED) {
+                acknowledgeReturn(store.find(t.id()).orElse(t), "WHATSAPP", text, true, now);
+            }
         }
         store.whatsAppIn(t.id(), m.phone(), at);
         attachEmailed(t, fileIds);
@@ -1106,12 +1122,13 @@ public class TicketService {
         TeamRole role = requireHandles(adminId);
         String v = view == null || view.isBlank() ? "ACTIVE" : view.toUpperCase(Locale.ROOT);
         Set<TicketStatus> statuses = switch (v) {
-            case "ACTIVE", "UNASSIGNED", "DUE_SOON", "OVERDUE" -> EnumSet.of(TicketStatus.OPEN, TicketStatus.WAITING);
+            case "ACTIVE", "UNASSIGNED", "DUE_SOON", "OVERDUE", "TO_TELL" ->
+                    EnumSet.of(TicketStatus.OPEN, TicketStatus.WAITING);
             case "OPEN" -> EnumSet.of(TicketStatus.OPEN);
             case "WAITING" -> EnumSet.of(TicketStatus.WAITING);
             case "RESOLVED" -> EnumSet.of(TicketStatus.RESOLVED);
             default -> throw ApiException.badRequest("VALIDATION_FAILED",
-                    "view must be ACTIVE, OPEN, WAITING, RESOLVED, UNASSIGNED, DUE_SOON or OVERDUE");
+                    "view must be ACTIVE, OPEN, WAITING, RESOLVED, UNASSIGNED, DUE_SOON, OVERDUE or TO_TELL");
         };
         boolean unassigned = v.equals("UNASSIGNED");
         if (role == TeamRole.SUPPORT) {
@@ -1123,7 +1140,8 @@ public class TicketService {
         Instant now = clock.instant();
         Instant overdue = now.minus(Duration.ofDays(DUE_DAYS));
         Instant dueSoon = now.minus(Duration.ofDays(DUE_SOON_DAYS));
-        List<Ticket> tickets = store.list(unassigned ? null : assignee, statuses, unassigned,
+        // TO_TELL: "Tell them yourself": the acknowledgement or "we moved your message" still to send by hand
+        List<Ticket> tickets = store.list(unassigned ? null : assignee, statuses, unassigned, v.equals("TO_TELL"),
                 v.equals("OVERDUE") ? overdue : v.equals("DUE_SOON") ? dueSoon : null,
                 v.equals("DUE_SOON") ? overdue : null, before, beforeId, PAGE);
         Map<UUID, String> names = names(tickets);
@@ -1268,8 +1286,8 @@ public class TicketService {
                 }
             }
             // Its activity is now: it comes to the top of the lists, not below two months of others
+            // Support's own "Open again" is no new complaint: Due by keeps counting from the person's (R1)
             store.update(t.id(), TicketStatus.OPEN, assignee, now, null, now);
-            store.reopened(t.id(), now);
             store.addEvent(t.id(), adminId, "REOPENED", "Opened again by " + name(adminId) + " (nobody was emailed)",
                     now);
         }
@@ -1320,6 +1338,18 @@ public class TicketService {
      */
     @Transactional
     public Detail moveMessage(UUID adminId, UUID ticketId, long seq, long version) {
+        return moveMessage(adminId, ticketId, seq, version, false);
+    }
+
+    /**
+     * As above; {@code andLater}: this message and every later one of theirs go together to the one new ticket
+     * ("Move this and their later messages"). Support's replies in between stay on the old ticket. Only the person's
+     * own messages move (an account's, or on a ticket with no account one whose sender was proven); 400 NOT_THEIRS
+     * otherwise. The old ticket is put back as it was: waiting on them when support's reply is now its newest, or
+     * resolved again (with its earlier due day) when the moved message was the one that opened it again.
+     */
+    @Transactional
+    public Detail moveMessage(UUID adminId, UUID ticketId, long seq, long version, boolean andLater) {
         TeamRole role = requireHandles(adminId);
         assigner.lock();   // a new ticket and its holder, as every change of holder
         Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
@@ -1333,56 +1363,108 @@ public class TicketService {
         List<TicketMessage> messages = store.messages(t.id());
         TicketMessage m = messages.stream().filter(x -> x.seq() == seq).findFirst()
                 .orElseThrow(() -> ApiException.notFound("Message"));
-        if (!m.direction().equals("IN")) {
-            throw ApiException.badRequest("NOT_THEIRS", "Only a message from them can be moved to a new ticket.");
+        if (!theirs(t, m)) {
+            throw ApiException.badRequest("NOT_THEIRS", "Only a message from them (proven to be theirs) can be moved "
+                    + "to a new ticket.");
         }
         TicketMessage first = messages.stream().filter(x -> x.direction().equals("IN")).findFirst().orElseThrow();
         if (first.id().equals(m.id())) {
             throw ApiException.badRequest("FIRST_MESSAGE",
                     "This is the message the ticket began with, so it stays. Move a later one.");
         }
+        List<TicketMessage> moving = andLater
+                ? messages.stream().filter(x -> x.seq() >= seq && theirs(t, x)).toList() : List.of(m);
         Instant now = clock.instant();
         String subject = m.body().isBlank() ? "(a file they sent)" : MessageText.subjectFrom(m.body(), SUBJECT_MAX);
         Ticket made = store.insert(t.source(), subject, t.requesterId(), t.requesterEmail(), t.requesterName(),
                 t.requesterPhone(), t.assigneeId(), t.senderVerified(), now);
         store.copyRouting(made.id(), t.id());
-        if (!store.moveMessage(m.id(), t.id(), made.id())) {
-            throw new ApiException(HttpStatus.CONFLICT, "TICKET_CHANGED",
-                    "This ticket changed meanwhile. Check it again, then choose.");
+        for (TicketMessage x : moving) {
+            if (!store.moveMessage(x.id(), t.id(), made.id())) {
+                throw new ApiException(HttpStatus.CONFLICT, "TICKET_CHANGED",
+                        "This ticket changed meanwhile. Check it again, then choose.");
+            }
         }
         store.datesFromMessages(made.id(), m.createdAt(), now);
-        store.datesFromMessages(t.id(), null, now);
+        putBack(t, messages, moving, now);
         String who = name(adminId);
-        store.addEvent(t.id(), adminId, "MOVED_OUT", "Their message of " + shownTime(m.createdAt()) + " moved to "
-                + made.label() + " by " + who, now);
+        store.addEvent(t.id(), adminId, "MOVED_OUT", (moving.size() == 1 ? "Their message of "
+                + shownTime(m.createdAt()) : "Their " + moving.size() + " messages from " + shownTime(m.createdAt()))
+                + " moved to " + made.label() + " by " + who, now);
         store.addEvent(made.id(), adminId, "CREATED", "Moved from " + t.label() + " by " + who, now);
         store.addEvent(made.id(), null, made.assigneeId() == null ? "UNASSIGNED" : "ASSIGNED",
                 made.assigneeId() == null ? "Nobody is in support yet" : "Given to " + name(made.assigneeId()), now);
-        tellMoved(t, store.find(made.id()).orElseThrow(), now);
+        tellMoved(t, store.find(made.id()).orElseThrow(), m, now);
         return get(adminId, made.id());
     }
 
-    /** "We moved your message to CLZ-…": where our replies reach them, and in their app's list (an account). */
-    private void tellMoved(Ticket from, Ticket made, Instant now) {
+    /**
+     * Whether a message is the person's own: from their account, or (a ticket with no account) one whose sender was
+     * proven. An email we couldn't prove, or one from an address their account gave up, is never moved as theirs.
+     */
+    private static boolean theirs(Ticket t, TicketMessage m) {
+        if (!m.direction().equals("IN")) {
+            return false;
+        }
+        return t.requesterId() != null ? t.requesterId().equals(m.authorId()) : m.senderVerified();
+    }
+
+    /** The old ticket after messages left it: as it was before them (see moveMessage). */
+    private void putBack(Ticket t, List<TicketMessage> before, List<TicketMessage> moved, Instant now) {
+        Set<UUID> gone = new HashSet<>();
+        moved.forEach(x -> gone.add(x.id()));
+        List<TicketMessage> left = before.stream().filter(x -> !gone.contains(x.id())).toList();
+        TicketMessage newest = left.get(left.size() - 1);
+        boolean reopener = t.reopenedAt() != null && moved.stream().anyMatch(x -> x.createdAt().equals(t.reopenedAt()));
+        boolean theirsSince = reopener && left.stream()
+                .anyMatch(x -> x.direction().equals("IN") && x.createdAt().isAfter(t.reopenedAt()));
+        if (reopener && !theirsSince) {
+            // Resolved again, as before the moved message opened it: its resolve time and its earlier due day back
+            Instant resolvedAt = store.lastEventBefore(t.id(), "RESOLVED", false, t.reopenedAt());
+            Instant earlier = store.lastEventBefore(t.id(), "REOPENED", true, t.reopenedAt());
+            store.backToResolved(t.id(), resolvedAt != null ? resolvedAt : t.reopenedAt(), earlier,
+                    newest.createdAt(), now);
+            store.addEvent(t.id(), null, "RESOLVED", "Resolved again: the message that opened it moved away", now);
+            return;
+        }
+        TicketStatus status = t.status() == TicketStatus.RESOLVED ? TicketStatus.RESOLVED
+                : newest.direction().equals("OUT") ? TicketStatus.WAITING : TicketStatus.OPEN;
+        store.update(t.id(), status, t.assigneeId(), newest.createdAt(), t.resolvedAt(), now);
+    }
+
+    /**
+     * "We moved your message of {day} ("its first words") to CLZ-…, resolved by {day}": where our replies reach them,
+     * and in their app's list (an account). With neither, the new ticket shows "Not acknowledged" and is in "Tell them
+     * yourself" until support says they told them.
+     */
+    private void tellMoved(Ticket from, Ticket made, TicketMessage m, Instant now) {
+        Instant dueBy = made.dueFrom().plus(Duration.ofDays(DUE_DAYS));
         String wa = whatsAppReplyTo(made);
         String to = wa != null ? null : emailTo(made);
         if (wa != null) {
             Language language = whatsAppLanguage(made.requesterId(), latestIncomingText(made));
-            whatsapp.queue(made.id(), null, wa, "REPLY", WhatsAppTexts.moved(from.label(), made.label(), language),
-                    null, language.code(), made.label(), "PENDING", now);
+            whatsapp.queue(made.id(), null, wa, "REPLY", WhatsAppTexts.moved(from.label(), made.label(), m.body(),
+                    m.createdAt(), dueBy, language), null, language.code(), made.label(), "PENDING", now);
         } else if (to != null) {
             Language language = emailLanguage(made);
+            boolean theirOwn = made.requesterId() != null
+                    && users.verifiedEmail(made.requesterId()).filter(to::equalsIgnoreCase).isPresent();
             store.queueEmail(made.id(), to, TicketEmails.movedSubject(made, language),
-                    TicketEmails.movedBody(from, made, requesterName(made), language), now);
+                    TicketEmails.movedBody(from, made, requesterName(made), theirOwn ? m.body() : null,
+                            m.createdAt(), dueBy, language), now);
         }
-        if (made.requesterId() != null && users.isActive(made.requesterId())) {
+        boolean inApp = made.requesterId() != null && users.isActive(made.requesterId());
+        if (inApp) {
             notifications.queue(new Notifications.Notice(made.requesterId(), noticeType(made), made.id(), now,
                     "Your message is now " + made.label(),
                     "We moved it to a new request so each problem gets its own answer. Tap to see it.",
                     "/help/requests/" + made.id(), Map.of()).in("HELP_MOVED", Map.of("ticket", made.label())));
-        } else if (wa == null && to == null) {
+        }
+        if (wa == null && to == null && !inApp) {
+            store.notAcknowledged(made.id());
             store.addEvent(made.id(), null, "TELL_BY_HAND", "Nothing reaches them from here: tell them by email or a "
-                    + "call that their message is now " + made.label(), now);
+                    + "call that their message is now " + made.label() + ", resolved by "
+                    + shownTime(dueBy), now);
         }
     }
 
@@ -1452,7 +1534,9 @@ public class TicketService {
     /** "My requests" in the apps: this person's tickets, newest activity first (at most 30). */
     @Transactional(readOnly = true)
     public List<MyTicket> mine(UUID userId) {
-        return store.ofRequester(userId, MINE).stream().map(m -> MyTicket.of(m.ticket(), m.lastReplyAt())).toList();
+        Instant now = clock.instant();
+        return store.ofRequester(userId, MINE).stream().map(m -> MyTicket.of(m.ticket(), m.lastReplyAt(), now))
+                .toList();
     }
 
     /**
@@ -1461,7 +1545,8 @@ public class TicketService {
      */
     @Transactional(readOnly = true)
     public List<MyTicket> mineOpen(UUID userId) {
-        return store.openOfRequester(userId, OPEN_MAX).stream().map(m -> MyTicket.of(m.ticket(), m.lastReplyAt()))
+        Instant now = clock.instant();
+        return store.openOfRequester(userId, OPEN_MAX).stream().map(m -> MyTicket.of(m.ticket(), m.lastReplyAt(), now))
                 .toList();
     }
 
@@ -1484,12 +1569,13 @@ public class TicketService {
         // Support's newest message (the list's lastReplyAt), from the messages already read
         Instant lastReplyAt = messages.stream().filter(m -> m.direction().equals("OUT"))
                 .map(TicketMessage::createdAt).max(Instant::compareTo).orElse(null);
-        return new MyDetail(MyTicket.of(t, lastReplyAt), messages.stream()
+        return new MyDetail(MyTicket.of(t, lastReplyAt, clock.instant()), messages.stream()
                 .filter(m -> m.direction().equals("OUT")
                         || (m.direction().equals("IN") && userId.equals(m.authorId())))
                 .map(m -> new MyMessage(m.seq(), m.direction().equals("OUT"),
                         m.direction().equals("OUT") ? firstName(names.get(m.authorId())) : null, m.body(),
-                        m.attachments(), m.createdAt(), files(attached.get(m.id()), links))).toList());
+                        m.attachments(), m.createdAt(), files(attached.get(m.id()), links))).toList(),
+                store.movedOut(t.id(), userId));
     }
 
     public MyDetail addToMine(UUID userId, UUID ticketId, String message, List<UUID> fileIds) {
@@ -1552,29 +1638,93 @@ public class TicketService {
         }
         incoming(t, userId, text, 0, null, true, screen, now);
         attach(t, userId, sent);
-        acknowledgeAdded(store.find(t.id()).orElse(t), text, now);
+        acknowledgeReturn(store.find(t.id()).orElse(t), "APP", text, t.status() == TicketStatus.RESOLVED, now);
         return myTicket(userId, ticketId);
     }
 
     /**
-     * The copy of a message added from the app, as a new request gets one: by email to their address (their words
-     * quoted), or for a ticket answered on WhatsApp with no address, on WhatsApp (never their words there). Nothing
-     * when neither can reach them (the app shows it anyway).
+     * The copy of their message that came back to a ticket, by its channel:
+     * <ul>
+     *   <li>{@code reopened} (a resolved ticket opened again by their message, by email, WhatsApp or the app): always
+     *       acknowledged with the new resolve-by day, as a new complaint is. By email where our replies go; a WhatsApp
+     *       reopen on WhatsApp (never twice inside one 24-hour window, within the hourly WhatsApp acknowledgement
+     *       budget: past it the ticket shows "Not acknowledged").</li>
+     *   <li>otherwise (added from the app to an open ticket): the first add after support's latest reply, at most one
+     *       an hour, by email, or on WhatsApp for someone with no email (not counted in the new-ticket budget).</li>
+     * </ul>
+     * Their words are quoted only to their account's current verified email (never to an address someone else may
+     * have now), and never on WhatsApp.
      */
-    private void acknowledgeAdded(Ticket t, String text, Instant now) {
+    private void acknowledgeReturn(Ticket t, String channel, String text, boolean reopened, Instant now) {
+        Instant dueBy = t.dueFrom().plus(Duration.ofDays(DUE_DAYS));
+        String app = appOf(t);
+        if (channel.equals("WHATSAPP")) {
+            String wa = whatsAppReplyTo(t);
+            if (wa != null && !whatsapp.ackSentSince(t.id(), now.minus(Duration.ofHours(24)))) {
+                queueWhatsAppAck(t, wa, WhatsAppTexts.reopened(t.label(), dueBy,
+                        whatsAppLanguage(t.requesterId(), text)), now);
+            }
+            return;
+        }
+        if (!reopened && !copyAllowed(t, now)) {
+            return;   // one copy per round of replies, at most one an hour: a run of messages isn't a run of emails
+        }
         String to = emailTo(t);
         if (to != null) {
             Language language = emailLanguage(t);
-            store.queueEmail(t.id(), to, TicketEmails.addedSubject(t, language),
-                    TicketEmails.addedBody(t, requesterName(t), text, language), now);
+            boolean theirOwn = t.requesterId() != null
+                    && users.verifiedEmail(t.requesterId()).filter(to::equalsIgnoreCase).isPresent();
+            if (reopened) {
+                store.queueEmail(t.id(), to, TicketEmails.reopenedSubject(t, language),
+                        TicketEmails.reopenedBody(t, requesterName(t), dueBy, app, language), now);
+            } else {
+                store.queueEmail(t.id(), to, TicketEmails.addedSubject(t, language),
+                        TicketEmails.addedBody(t, requesterName(t), theirOwn ? text : null, dueBy, app, language), now);
+            }
+            store.addEvent(t.id(), null, "COPY_SENT", reopened ? "Told them by email it opened again"
+                    : "A copy of their message emailed to them", now);
             return;
         }
         String wa = whatsAppNumber(t);
-        if (wa != null && whatsapp.acksSince(now.minus(Duration.ofHours(1))) < whatsappSettings.acksPerHour()) {
-            Language language = whatsAppLanguage(t.requesterId(), text);
-            whatsapp.queue(t.id(), null, wa, "ACK", WhatsAppTexts.added(t.label(), language), null, language.code(),
-                    t.label(), "PENDING", now);
+        if (wa == null) {
+            return;
         }
+        Language language = whatsAppLanguage(t.requesterId(), text);
+        String words = WhatsAppTexts.added(t.label(), dueBy, app, language);
+        if (reopened) {
+            queueWhatsAppAck(t, wa, words, now);
+        } else {
+            whatsapp.queue(t.id(), null, wa, "REPLY", words, null, language.code(), t.label(), "PENDING", now);
+            store.addEvent(t.id(), null, "COPY_SENT", "A copy of their message sent to them on WhatsApp", now);
+        }
+    }
+
+    /** A WhatsApp acknowledgement within the hourly budget; past it, the ticket shows "Not acknowledged". */
+    private void queueWhatsAppAck(Ticket t, String wa, String words, Instant now) {
+        if (whatsapp.acksSince(now.minus(Duration.ofHours(1))) >= whatsappSettings.acksPerHour()) {
+            store.notAcknowledged(t.id());
+            store.addEvent(t.id(), null, "WHATSAPP_SKIPPED", "Too many WhatsApp acknowledgements this hour: none sent "
+                    + "that it opened again (tell them yourself)", now);
+            return;
+        }
+        Language language = whatsAppLanguage(t.requesterId(), latestIncomingText(t));
+        whatsapp.queue(t.id(), null, wa, "ACK", words, null, language.code(), t.label(), "PENDING", now);
+    }
+
+    /** No copy yet since support's latest reply (or ever), and none in the last hour. */
+    private boolean copyAllowed(Ticket t, Instant now) {
+        Instant lastReply = store.messages(t.id()).stream().filter(m -> m.direction().equals("OUT"))
+                .map(TicketMessage::createdAt).max(Instant::compareTo).orElse(Instant.EPOCH);
+        return !store.eventSince(t.id(), "COPY_SENT", lastReply)
+                && !store.eventSince(t.id(), "COPY_SENT", now.minus(Duration.ofHours(1)));
+    }
+
+    /** The app our reply also shows in: "PARTNER", "CUSTOMER", or null for someone without an account. */
+    private String appOf(Ticket t) {
+        if (t.requesterId() == null) {
+            return null;
+        }
+        return noticeType(t).equals(PARTNER_REPLIED) ? "PARTNER" : "CUSTOMER";
     }
 
     /** The app screen a message came from: null when not sent; 400 VALIDATION_FAILED when it isn't a screen key. */
@@ -1722,7 +1872,7 @@ public class TicketService {
         // Small index lookups (asked every 30 seconds by every open admin page), not a count over every ticket
         return new Counts(store.openOf(adminId), role == TeamRole.SUPER_ADMIN ? store.unassignedCount() : 0,
                 store.unresolvedCreated(whose, now.minus(Duration.ofDays(DUE_SOON_DAYS)), overdue),
-                store.unresolvedCreated(whose, overdue, null));
+                store.unresolvedCreated(whose, overdue, null), store.toTellOf(whose));
     }
 
     /** The grievance promise (Contact page): resolved within this many days of coming in. */
@@ -1751,10 +1901,14 @@ public class TicketService {
             }
         }
         List<TicketMessage> messages = store.messages(t.id());
-        if (!messages.isEmpty()) {
-            // On a support person's screen now: no longer "unread" in the lists (until they write again)
+        if (!messages.isEmpty() && (adminId.equals(t.assigneeId())
+                || (t.assigneeId() == null && role == TeamRole.SUPER_ADMIN))) {
+            // Read by whoever holds it (or a super admin opening an Unassigned one): no longer "New message" in the
+            // lists until they write again. Someone else looking in leaves it for the holder.
             store.seenBySupport(t.id(), messages.get(messages.size() - 1).seq());
         }
+        Long firstIn = messages.stream().filter(x -> x.direction().equals("IN")).map(TicketMessage::seq).findFirst()
+                .orElse(null);
         List<TicketEvent> events = store.events(t.id());
         Set<UUID> people = new HashSet<>();
         messages.forEach(m -> addIfSet(people, m.authorId()));
@@ -1781,7 +1935,9 @@ public class TicketService {
                         : notThem(t, m) && m.senderVerified() ? SOMEONE_ELSE : displayName(t, names),
                         m.body(), m.attachments(), m.senderVerified() && !notThem(t, m), m.createdAt(),
                         files(attached.get(m.id()), links), m.whatsapp(),
-                        byMessage.getOrDefault(m.id(), List.of()), m.about())).toList(),
+                        byMessage.getOrDefault(m.id(), List.of()), m.about(),
+                        theirs(t, m) && !Objects.equals(firstIn, m.seq()),
+                        theirs(t, m) ? movedVia(t, m) : null)).toList(),
                 events.stream().map(e -> new Event(e.event(), e.actorId() == null ? null
                         : names.getOrDefault(e.actorId(), DELETED), e.detail(), e.at())).toList(),
                 profile, earlier, emails.getOrDefault("PENDING", 0L), emails.getOrDefault("FAILED", 0L),
@@ -1831,6 +1987,19 @@ public class TicketService {
      * reached on WhatsApp: the reply is only kept on the ticket, and support emails or calls them), or null (nowhere:
      * their account is deleted, or WhatsApp is off for a number that wrote on WhatsApp with no account).
      */
+    private String movedVia(Ticket t, TicketMessage m) {
+        if (m.whatsapp() && whatsAppNumber(t) != null) {
+            return "WHATSAPP";
+        }
+        if (emailTo(t) != null) {
+            return "EMAIL";
+        }
+        if (t.requesterId() != null && users.isActive(t.requesterId())) {
+            return "APP";
+        }
+        return "BY_HAND";
+    }
+
     private String replyVia(Ticket t) {
         if (whatsAppReplyTo(t) != null) {
             return "WHATSAPP";
@@ -2174,13 +2343,23 @@ public class TicketService {
                 t.status() == TicketStatus.RESOLVED ? null : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
                 t.notAcknowledged(), t.reopenedAt(), preview == null ? null : preview.body(),
                 preview == null || preview.body() == null ? null : preview.direction(),
-                preview != null && preview.unread());
+                preview != null && preview.unread(),
+                preview == null || preview.authorId() == null || !"OUT".equals(preview.direction()) ? null
+                        : names.getOrDefault(preview.authorId(), "Support"),
+                preview == null || !"OUT".equals(preview.direction()) ? null : preview.authorId());
     }
 
     /** Summaries for a list page, each with its newest message and unread mark (one query for the page). */
     private List<Summary> summaries(List<Ticket> tickets, Map<UUID, String> names) {
         Map<UUID, TicketStore.Preview> previews = store.previews(tickets.stream().map(Ticket::id).toList(), PREVIEW);
-        return tickets.stream().map(t -> summary(t, names, previews.get(t.id()))).toList();
+        Set<UUID> authors = new HashSet<>();
+        previews.values().forEach(p -> addIfSet(authors, p.authorId()));
+        authors.removeAll(names.keySet());
+        Map<UUID, String> all = new HashMap<>(names);
+        if (!authors.isEmpty()) {
+            all.putAll(names(authors));
+        }
+        return tickets.stream().map(t -> summary(t, all, previews.get(t.id()))).toList();
     }
 
     /**
@@ -2287,12 +2466,16 @@ public class TicketService {
      * @param preview      the newest message's first {@value #PREVIEW} characters (lists and search; null on a
      *                     ticket's own page and when it has none)
      * @param previewFrom  who wrote that message: IN (them), OUT (support) or NOTE; null with no preview
-     * @param unread       they wrote after a support person last opened it (or nobody has opened it yet)
+     * @param unread       they wrote after the person holding it last opened it (or a super admin opened an
+     *                     Unassigned one); nobody has yet
+     * @param previewBy    who wrote support's newest message (their name); null when the newest isn't ours
+     * @param previewById  that support person's id (the admin shows "You:" for one's own)
      */
     public record Summary(UUID id, String number, String subject, TicketStatus status, TicketSource source,
                           String requester, UUID assigneeId, String assigneeName, Instant createdAt,
                           Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged,
-                          Instant reopenedAt, String preview, String previewFrom, boolean unread) {
+                          Instant reopenedAt, String preview, String previewFrom, boolean unread, String previewBy,
+                          UUID previewById) {
     }
 
     /**
@@ -2340,10 +2523,13 @@ public class TicketService {
      * @param senderVerified false for an email whose From couldn't be proven (it may not be from them)
      * @param about     the app screen it was written from (a key such as "bookings"; the admin shows "Opened from:
      *                  bookings"); null otherwise
+     * @param movable   "Move to a new ticket" may be offered: their own message (an account's, or proven), not the
+     *                  first one
+     * @param moveVia   how they'd be told it moved: WHATSAPP, EMAIL (and their app), APP or BY_HAND; null when not theirs
      */
     public record Message(long seq, String direction, String author, String body, int attachments,
                           boolean senderVerified, Instant at, List<MessageFile> files, boolean whatsapp,
-                          List<Delivery> whatsappDeliveries, String about) {
+                          List<Delivery> whatsappDeliveries, String about, boolean movable, String moveVia) {
         public Message {
             files = List.copyOf(files);
             whatsappDeliveries = List.copyOf(whatsappDeliveries);
@@ -2401,8 +2587,10 @@ public class TicketService {
     /**
      * @param dueSoon not resolved, in {@value #DUE_SOON_DAYS} to {@value #DUE_DAYS} days of coming in
      * @param overdue not resolved after {@value #DUE_DAYS} days
+     * @param toTell  not resolved, with something support must still tell them by hand (not acknowledged, or nothing
+     *                reaches them to say their message moved): the "Tell them yourself" view
      */
-    public record Counts(long mineOpen, long unassigned, long dueSoon, long overdue) {
+    public record Counts(long mineOpen, long unassigned, long dueSoon, long overdue, long toTell) {
     }
 
     /**
@@ -2419,25 +2607,36 @@ public class TicketService {
      * @param lastReplyAt when support last wrote on it (null: not yet). A reply that also resolved the ticket counts:
      *                    the apps mark a request answered when this is newer than what the person has read, as the
      *                    status alone (WAITING) misses a reply-and-resolve. The person's own messages never change it.
-     */
-    /**
      * @param source where it came from: CUSTOMER or PARTNER (that app), WHATSAPP, EMAIL or EMAIL_MANUAL (by hand);
      *               the apps preselect only their own app's (added after lastReplyAt: older apps ignore it)
      * @param dueBy  when the grievance promise says it is resolved by (15 days after it came in, or after it was last
      *               opened again); null once resolved
      */
     public record MyTicket(UUID id, String number, String subject, TicketStatus status, Instant createdAt,
-                           Instant lastMessageAt, Instant lastReplyAt, TicketSource source, Instant dueBy) {
-        static MyTicket of(Ticket t, Instant lastReplyAt) {
+                           Instant lastMessageAt, Instant lastReplyAt, TicketSource source, Instant dueBy,
+                           Instant resolvedAt, boolean canAdd) {
+        /**
+         * @param now for {@code canAdd}: open, or resolved within {@link #CLOSED_AFTER} (writing opens it again);
+         *            later a new request instead (409 TICKET_CLOSED). The 3-a-day reopen limit is only known on the
+         *            add itself (429 TOO_MANY_REOPENS).
+         */
+        static MyTicket of(Ticket t, Instant lastReplyAt, Instant now) {
+            boolean resolved = t.status() == TicketStatus.RESOLVED;
             return new MyTicket(t.id(), t.label(), t.subject(), t.status(), t.createdAt(), t.lastMessageAt(),
-                    lastReplyAt, t.source(), t.status() == TicketStatus.RESOLVED ? null
-                    : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)));
+                    lastReplyAt, t.source(), resolved ? null : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
+                    resolved ? t.resolvedAt() : null,
+                    !resolved || (t.resolvedAt() != null && !t.resolvedAt().isBefore(now.minus(CLOSED_AFTER))));
         }
     }
 
-    public record MyDetail(MyTicket ticket, List<MyMessage> messages) {
+    /**
+     * @param movedTo where some of their messages on it were moved (new tickets of theirs), oldest first: the app
+     *                shows "Moved to CLZ-…" in the conversation at that time
+     */
+    public record MyDetail(MyTicket ticket, List<MyMessage> messages, List<TicketStore.MovedOut> movedTo) {
         public MyDetail {
             messages = List.copyOf(messages);
+            movedTo = List.copyOf(movedTo);
         }
     }
 
