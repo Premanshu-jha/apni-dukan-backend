@@ -470,14 +470,21 @@ public class WhatsAppStore {
         return out;
     }
 
-    /** Acknowledgements queued since then, all tickets (a cap against floods). */
     /** Whether a "Got it" (or a reopen's) went to this ticket since then: never two inside one 24-hour window. */
     public boolean ackSentSince(UUID ticketId, Instant since) {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM ticket_whatsapp WHERE ticket_id = ? "
                 + "AND kind = 'ACK' AND created_at >= ?)", Boolean.class, ticketId, ts(since)));
     }
 
+    /**
+     * Acknowledgements queued since then, all tickets (a cap against floods). Takes the budget's advisory lock for the
+     * transaction first, so two at once can't both read N-1 and queue the Nth and the N+1th: call it inside the
+     * transaction that queues the acknowledgement, after the ticket's lock. On the inbound WhatsApp path the number's
+     * hold lock (lockPhone) comes after it; that lock's other holder (the send job's hold) takes nothing else.
+     */
     public long acksSince(Instant since) {
+        jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(hashtextextended('wa-ack-budget', 0))) l",
+                Long.class);
         Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_whatsapp WHERE kind = 'ACK' AND created_at >= ?",
                 Long.class, ts(since));
         return n == null ? 0 : n;

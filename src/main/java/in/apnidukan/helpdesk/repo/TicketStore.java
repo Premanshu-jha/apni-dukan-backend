@@ -498,6 +498,13 @@ public class TicketStore {
                 emailMessageId));
     }
 
+    /** When support last replied on the ticket (its newest OUT message); null when never. */
+    public Instant lastReplyAt(UUID ticketId) {
+        Timestamp at = jdbc.queryForObject("SELECT max(created_at) FROM ticket_messages WHERE ticket_id = ? "
+                + "AND direction = 'OUT'", Timestamp.class, ticketId);
+        return at == null ? null : at.toInstant();
+    }
+
     public List<TicketMessage> messages(UUID ticketId) {
         return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
                         + "whatsapp_id IS NOT NULL AS whatsapp, about "

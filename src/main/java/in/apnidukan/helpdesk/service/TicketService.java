@@ -1650,7 +1650,8 @@ public class TicketService {
      *       reopen on WhatsApp (never twice inside one 24-hour window, within the hourly WhatsApp acknowledgement
      *       budget: past it the ticket shows "Not acknowledged").</li>
      *   <li>otherwise (added from the app to an open ticket): the first add after support's latest reply, at most one
-     *       an hour, by email, or on WhatsApp for someone with no email (not counted in the new-ticket budget): on
+     *       an hour, by email, or on WhatsApp for someone with no email (not counted in the new-ticket budget; a
+     *       reopen from the app acknowledged there at most once in 24 hours, as on WhatsApp itself): on
      *       WhatsApp only inside the 24-hour window and while the hour's acknowledgements are within the budget, else
      *       skipped (WHATSAPP_SKIPPED, never "Not acknowledged").</li>
      * </ul>
@@ -1694,7 +1695,10 @@ public class TicketService {
         Language language = whatsAppLanguage(t.requesterId(), text);
         String words = WhatsAppTexts.added(t.label(), dueBy, app, language);
         if (reopened) {
-            queueWhatsAppAck(t, wa, words, now);
+            // As a reopen on WhatsApp itself: never two acknowledgements to one ticket inside 24 hours
+            if (!whatsapp.ackSentSince(t.id(), now.minus(Duration.ofHours(24)))) {
+                queueWhatsAppAck(t, wa, words, now);
+            }
         } else {
             // A courtesy, not an acknowledgement (the ticket was acknowledged already, and they see the message in
             // the app): only free-form inside Meta's 24-hour window (no template spent on it), and not in a flood
@@ -1732,8 +1736,8 @@ public class TicketService {
      * closed, or a flood) counts as that round's copy, so a run of messages isn't a run of skips either.
      */
     private boolean copyAllowed(Ticket t, Instant now) {
-        Instant lastReply = store.messages(t.id()).stream().filter(m -> m.direction().equals("OUT"))
-                .map(TicketMessage::createdAt).max(Instant::compareTo).orElse(Instant.EPOCH);
+        Instant replied = store.lastReplyAt(t.id());
+        Instant lastReply = replied == null ? Instant.EPOCH : replied;
         Instant hourAgo = now.minus(Duration.ofHours(1));
         return !store.eventSince(t.id(), "COPY_SENT", lastReply) && !store.eventSince(t.id(), "COPY_SENT", hourAgo)
                 && !store.eventSince(t.id(), "WHATSAPP_SKIPPED", lastReply.isAfter(hourAgo) ? lastReply : hourAgo);
