@@ -2755,6 +2755,31 @@ kept for a year first, as "Forget this number" keeps one, is a legal call: ask b
 
 Tests: `HelpdeskIntegrationTest` "the open requests list…", "adding to a request resolved more than a week ago…", "…at most three times a day", "after a reopen dueBy counts from the reopen…", "the screen a message was written from…", "adding to a request sends the same copy…", "the admin list shows the newest message and unread…", "support moves a message…". Not tested: the WhatsApp copy of an add (needs a WhatsApp-only account), moving a message that carries files (the SQL moves `ticket_message_files` with it).
 
+#### Round 3 (V115; the review panel's rechecks)
+
+- **Only their own messages move:** an account's, or (no account) one whose sender was proven; an unproven email is
+  never moved as theirs (400 NOT_THEIRS). Each admin message says `movable` and `moveVia` (how they'd be told).
+  "Move this and their later messages" (`andLater`) takes them together, files included. The old ticket goes back
+  as it was: waiting on them when support's reply is now newest; resolved again, with its earlier due day, when the
+  moved message was the one that opened it again. The person's app shows "Moved to CLZ-…" on the old request
+  (`movedTo`). The move notice quotes the message (only to their own verified email; its first words on WhatsApp),
+  its day and the new resolve-by day; with nothing to reach them it lands in **Tell them yourself** (`view=TO_TELL`,
+  `counts.toTell`) until support says they told them.
+- **Due by:** only the person's own reopens (by email, WhatsApp or the app) restart it; support's "Open again" keeps
+  it (R1). Each person reopen's event says its due day, so every round is provable from the history. A return more
+  than 7 days after the resolve adds "Came back after N days: check whether it's a new problem".
+- **Acknowledgements:** every reopen by the person is acknowledged ("Your message has opened ticket CLZ-… again …
+  we'll resolve it by {day}") by email, or on WhatsApp for a WhatsApp reopen (never twice inside 24 hours; past the
+  hourly budget the ticket shows Not acknowledged). A plain add from the app gets one copy per round of support's
+  replies, at most one an hour, not counted in the new-ticket WhatsApp budget. Their words are quoted only to their
+  account's current verified email. Copies say where we reply (by email and in the Clozest app / Clozest Partner app,
+  or by email). WhatsApp's "resolved" text now says it opens again only within 7 days.
+- **Apps:** `MyTicket.resolvedAt` and `canAdd` (open, or resolved within 7 days).
+- **Admin:** `unread` clears only when the holder opens the ticket (or a super admin opens an Unassigned one);
+  previews say who wrote support's newest (`previewBy`, `previewById`).
+- **V115:** `ix_tickets_unresolved_due` on `coalesce(reopened_at, created_at)` for the due views and counts, and
+  `ix_tickets_to_tell`, both built concurrently.
+
 ### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
 
 A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as "Need help" or an
