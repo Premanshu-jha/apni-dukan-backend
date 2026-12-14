@@ -179,11 +179,51 @@ public class TicketStore {
         jdbc.update("UPDATE tickets SET reopened_at = ? WHERE id = ?", ts(now), id);
     }
 
-    /** How many times this ticket was opened again since then (ticket_events REOPENED, via ix_ticket_events_ticket). */
+    /**
+     * How many times the person opened this ticket again since then (ticket_events REOPENED with no actor: their own
+     * message; support's "Open again" has the support person as actor and doesn't count), via ix_ticket_events_ticket.
+     */
     public long reopensSince(UUID ticketId, Instant since) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_events WHERE ticket_id = ? AND event = 'REOPENED' "
-                + "AND at >= ?", Long.class, ticketId, ts(since));
+                + "AND actor_id IS NULL AND at >= ?", Long.class, ticketId, ts(since));
         return n == null ? 0 : n;
+    }
+
+    /** When this event last happened on the ticket before then (null: never); {@code personOnly}: with no actor. */
+    public Instant lastEventBefore(UUID ticketId, String event, boolean personOnly, Instant before) {
+        return jdbc.query("SELECT max(at) FROM ticket_events WHERE ticket_id = ? AND event = ? AND at < ? "
+                        + "AND (NOT ? OR actor_id IS NULL)",
+                (rs, i) -> rs.getTimestamp(1) == null ? null : rs.getTimestamp(1).toInstant(), ticketId, event,
+                ts(before), personOnly).stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
+    }
+
+    /** Whether this event happened on the ticket since then. */
+    public boolean eventSince(UUID ticketId, String event, Instant since) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM ticket_events WHERE ticket_id = ? "
+                + "AND event = ? AND at >= ?)", Boolean.class, ticketId, event, ts(since)));
+    }
+
+    /** A ticket some of this one's messages were moved to (MOVED_OUT): its id, number and when. */
+    public record MovedOut(UUID ticketId, String number, Instant at) {
+    }
+
+    /** Where this ticket's messages were moved (MOVED_OUT events), oldest first: only tickets of the same person. */
+    public List<MovedOut> movedOut(UUID ticketId, UUID requesterId) {
+        return jdbc.query("SELECT t.id, t.number, e.at FROM ticket_events e JOIN tickets t ON t.number = "
+                        + "CAST(substring(e.detail FROM 'CLZ-([0-9]+)') AS bigint) AND t.requester_id = ? "
+                        + "WHERE e.ticket_id = ? AND e.event = 'MOVED_OUT' ORDER BY e.id",
+                (rs, i) -> new MovedOut(rs.getObject(1, UUID.class), Ticket.label(rs.getLong(2)),
+                        rs.getTimestamp(3).toInstant()), requesterId, ticketId);
+    }
+
+    /**
+     * A ticket put back as it was before the message that opened it again was moved away: resolved again (with when
+     * it was resolved), its "Due by" from the reopen before that (null: from when it came in); bumps the version.
+     */
+    public void backToResolved(UUID id, Instant resolvedAt, Instant reopenedAt, Instant lastMessageAt, Instant now) {
+        jdbc.update("UPDATE tickets SET status = 'RESOLVED', resolved_at = ?, reopened_at = ?, last_message_at = ?, "
+                        + "updated_at = ?, version = version + 1 WHERE id = ?", ts(resolvedAt), ts(reopenedAt),
+                ts(lastMessageAt), ts(now), id);
     }
 
     /**
@@ -192,7 +232,7 @@ public class TicketStore {
      * @param body   the newest message (from either side; a NOTE too), cut to {@code max} characters; null for none
      * @param unread the person's newest message is newer than what support last opened (never opened: any message)
      */
-    public record Preview(String body, String direction, boolean unread) {
+    public record Preview(String body, String direction, boolean unread, UUID authorId) {
     }
 
     public Map<UUID, Preview> previews(Collection<UUID> ticketIds, int max) {
@@ -202,7 +242,9 @@ public class TicketStore {
         Map<UUID, Preview> out = new java.util.HashMap<>();
         jdbc.query("SELECT t.id, (SELECT left(m.body, ?) FROM ticket_messages m WHERE m.ticket_id = t.id "
                         + "ORDER BY m.seq DESC LIMIT 1) AS body, (SELECT m.direction FROM ticket_messages m "
-                        + "WHERE m.ticket_id = t.id ORDER BY m.seq DESC LIMIT 1) AS direction, (SELECT max(m.seq) "
+                        + "WHERE m.ticket_id = t.id ORDER BY m.seq DESC LIMIT 1) AS direction, (SELECT m.author_id "
+                        + "FROM ticket_messages m WHERE m.ticket_id = t.id ORDER BY m.seq DESC LIMIT 1) AS author_id, "
+                        + "(SELECT max(m.seq) "
                         + "FROM ticket_messages m WHERE m.ticket_id = t.id AND m.direction = 'IN') AS last_in, "
                         + "t.support_seen_seq FROM tickets t WHERE t.id = ANY (CAST(? AS uuid[]))", rs -> {
                     long lastIn = rs.getLong("last_in");
@@ -210,7 +252,8 @@ public class TicketStore {
                     long seen = rs.getLong("support_seen_seq");
                     boolean neverSeen = rs.wasNull();
                     out.put(rs.getObject("id", UUID.class), new Preview(rs.getString("body"),
-                            rs.getString("direction"), anyIn && (neverSeen || lastIn > seen)));
+                            rs.getString("direction"), anyIn && (neverSeen || lastIn > seen),
+                            rs.getObject("author_id", UUID.class)));
                 }, max, ticketIds.stream().map(UUID::toString)
                         .collect(java.util.stream.Collectors.joining(",", "{", "}")));   // a Postgres array literal
         return out;
@@ -678,6 +721,12 @@ public class TicketStore {
      */
     public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned,
                              Instant createdBefore, Instant createdAfter, Instant before, UUID beforeId, int limit) {
+        return list(assigneeId, statuses, unassigned, false, createdBefore, createdAfter, before, beforeId, limit);
+    }
+
+    /** As above; {@code toTell}: only tickets support must still tell something by hand (not_acknowledged). */
+    public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
+                             Instant createdBefore, Instant createdAfter, Instant before, UUID beforeId, int limit) {
         StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM tickets WHERE status IN (");
         List<Object> args = new ArrayList<>();
         String sep = "";
@@ -693,6 +742,9 @@ public class TicketStore {
         }
         if (unassigned) {
             sql.append(" AND assignee_id IS NULL");
+        }
+        if (toTell) {
+            sql.append(" AND not_acknowledged");
         }
         // The grievance promise counts from the last reopen (a new complaint then), else from when it came in
         if (createdBefore != null) {
@@ -742,6 +794,16 @@ public class TicketStore {
                 + "AND (CAST(? AS timestamptz) IS NULL OR coalesce(reopened_at, created_at) >= ?) "
                 + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, ts(createdBefore), ts(createdAfter),
                 ts(createdAfter), assigneeId, assigneeId);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Tickets not resolved that support must still tell something by hand (the "we've got it" didn't go, or nothing
+     * reaches them to say their message moved): the "Tell them yourself" count, a person's own or (null) everyone's.
+     */
+    public long toTellOf(UUID assigneeId) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE not_acknowledged AND status <> 'RESOLVED' "
+                + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, assigneeId, assigneeId);
         return n == null ? 0 : n;
     }
 

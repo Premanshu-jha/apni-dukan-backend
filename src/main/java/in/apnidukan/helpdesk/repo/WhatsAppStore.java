@@ -471,6 +471,12 @@ public class WhatsAppStore {
     }
 
     /** Acknowledgements queued since then, all tickets (a cap against floods). */
+    /** Whether a "Got it" (or a reopen's) went to this ticket since then: never two inside one 24-hour window. */
+    public boolean ackSentSince(UUID ticketId, Instant since) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM ticket_whatsapp WHERE ticket_id = ? "
+                + "AND kind = 'ACK' AND created_at >= ?)", Boolean.class, ticketId, ts(since)));
+    }
+
     public long acksSince(Instant since) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_whatsapp WHERE kind = 'ACK' AND created_at >= ?",
                 Long.class, ts(since));
