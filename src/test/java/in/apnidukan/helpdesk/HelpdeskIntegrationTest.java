@@ -2564,7 +2564,9 @@ class HelpdeskIntegrationTest {
         assertThat((List<?>) get("/helpdesk/tickets", customer).body()).hasSize(2);
         assertThat(emailJob.runOnce()).as(queuedEmails()).isEqualTo(1);
         assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("CLZ-1002")
-                .contains("moved your message from ticket CLZ-1001 to a new ticket, CLZ-1002");
+                .contains("moved your message of 12 November 2026 from ticket CLZ-1001 to a new ticket, CLZ-1002")
+                .contains("resolve it by 27 November 2026")
+                .contains("Different problem: my payout did not come");   // their words: their own verified address
 
         // Support's own reply is not theirs to move
         long seen = ((Number) field(old, "lastIncomingSeq")).longValue();
@@ -2574,6 +2576,186 @@ class HelpdeskIntegrationTest {
         long ours = ((Number) field(now.get(now.size() - 1), "seq")).longValue();
         assertThat(field(post("/admin/tickets/" + id + "/messages/" + ours + "/move", Map.of("version",
                 ((Number) field(replied, "version")).longValue()), neha).body(), "code")).isEqualTo("NOT_THEIRS");
+    }
+
+    // ---------------- round 3: the review panel's rechecks ----------------
+
+    @Test
+    void onlyTheirOwnProvenMessagesMoveAndAnUnprovenEmailNeverDoes() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-1001] Question", "Someone pretending to be her",
+                "<u1@x>", false));
+        Object d = get("/admin/tickets/" + id, neha).body();
+        List<?> messages = (List<?>) field(d, "messages");
+        Object unproven = messages.get(messages.size() - 1);
+        assertThat(field(unproven, "body")).isEqualTo("Someone pretending to be her");
+        assertThat(field(unproven, "movable")).isEqualTo(false);
+        assertThat(field(messages.get(0), "movable")).isEqualTo(false);   // the first one stays
+        Reply r = post("/admin/tickets/" + id + "/messages/" + field(unproven, "seq") + "/move",
+                Map.of("version", field(d, "version")), neha);
+        assertThat(r.status()).isEqualTo(400);
+        assertThat(field(r.body(), "code")).isEqualTo("NOT_THEIRS");
+    }
+
+    @Test
+    void movingTheMessageThatReopenedItPutsTheOldTicketBackResolvedWithItsDueDay() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        long seen = ((Number) field(get("/admin/tickets/" + id, neha).body(), "lastIncomingSeq")).longValue();
+        post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Done.", "resolve", true), neha);
+        CLOCK.advance(Duration.ofDays(2));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "Something else: my payout"), customer);
+        Object d = get("/admin/tickets/" + id, neha).body();
+        assertThat(field(field(d, "ticket"), "reopenedAt")).isNotNull();
+        List<?> messages = (List<?>) field(d, "messages");
+        Object reopener = messages.get(messages.size() - 1);
+        assertThat(field(reopener, "moveVia")).isEqualTo("EMAIL");
+        post("/admin/tickets/" + id + "/messages/" + field(reopener, "seq") + "/move",
+                Map.of("version", field(d, "version")), neha);
+        Object old = field(get("/admin/tickets/" + id, neha).body(), "ticket");
+        assertThat(field(old, "status")).isEqualTo("RESOLVED");
+        assertThat(field(old, "reopenedAt")).isNull();
+        assertThat(field(old, "dueBy")).isNull();
+    }
+
+    @Test
+    void movingALaterMessageAfterSupportsReplyLeavesTheOldTicketWaitingOnThem() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        long seen = ((Number) field(get("/admin/tickets/" + id, neha).body(), "lastIncomingSeq")).longValue();
+        post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Which booking?", "resolve", false),
+                neha);
+        CLOCK.advance(Duration.ofMinutes(5));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "Another thing: the offer"), customer);
+        Object d = get("/admin/tickets/" + id, neha).body();
+        List<?> messages = (List<?>) field(d, "messages");
+        post("/admin/tickets/" + id + "/messages/" + field(messages.get(messages.size() - 1), "seq") + "/move",
+                Map.of("version", field(d, "version")), neha);
+        assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "status")).isEqualTo("WAITING");
+    }
+
+    @Test
+    void thisAndTheirLaterMessagesMoveTogetherWithTheirFiles() throws Exception {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        CLOCK.advance(Duration.ofMinutes(5));
+        String photo = (String) field(upload(jpeg(), "payout.jpg", customer).body(), "id");
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "My payout did not come",
+                "fileIds", List.of(photo)), customer);
+        CLOCK.advance(Duration.ofMinutes(1));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "It was due on Monday"), customer);
+        Object d = get("/admin/tickets/" + id, neha).body();
+        List<?> messages = (List<?>) field(d, "messages");
+        Reply moved = post("/admin/tickets/" + id + "/messages/" + field(messages.get(1), "seq") + "/move",
+                Map.of("version", field(d, "version"), "andLater", true), neha);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        List<?> made = (List<?>) field(moved.body(), "messages");
+        assertThat(made.stream().map(m -> field(m, "body")).toList())
+                .containsExactly("My payout did not come", "It was due on Monday");
+        assertThat((List<?>) field(made.get(0), "files")).hasSize(1);
+        assertThat(count("ticket_message_files WHERE ticket_id = '" + field(field(moved.body(), "ticket"), "id")
+                + "'")).isEqualTo(1);
+        assertThat((List<?>) field(get("/admin/tickets/" + id, neha).body(), "messages")).hasSize(1);
+        // In their app, the old request says where the rest went
+        List<?> movedTo = (List<?>) field(get("/helpdesk/tickets/" + id, customer).body(), "movedTo");
+        assertThat(movedTo).hasSize(1);
+        assertThat(field(movedTo.get(0), "number")).isEqualTo("CLZ-1002");
+    }
+
+    @Test
+    void supportsOwnReopenNeitherRestartsDueByNorCountsTowardTheirLimit() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        for (int i = 0; i < 3; i++) {
+            post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+            CLOCK.advance(Duration.ofDays(i == 0 ? 10 : 0).plusMinutes(1));
+            long version = ((Number) field(get("/admin/tickets/" + id, neha).body(), "version")).longValue();
+            post("/admin/tickets/" + id + "/reopen", Map.of("version", version), neha);
+        }
+        Object t = field(get("/admin/tickets/" + id, neha).body(), "ticket");
+        assertThat(field(t, "reopenedAt")).isNull();
+        assertThat(Instant.parse((String) field(t, "dueBy"))).isEqualTo(NOW.plus(Duration.ofDays(15)));
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        assertThat(post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "It happened again"), customer)
+                .status()).isEqualTo(200);   // support's three don't count: this is their first
+    }
+
+    @Test
+    void aReopenByEmailOrFromTheAppIsAcknowledgedWithTheNewResolveByDay() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        emailJob.runOnce();
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        CLOCK.advance(Duration.ofDays(9));
+        inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-1001] Question", "It broke again", "<r1@x>"));
+        assertThat(emailJob.runOnce()).as(queuedEmails()).isEqualTo(1);
+        assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("Your message has opened ticket CLZ-1001 again")
+                .contains("resolve it by 6 December 2026").contains("We'll reply by email and in the Clozest app.");
+        // Back after more than a week: support is told to check whether it's a new problem
+        assertThat(strings(((List<?>) field(get("/admin/tickets/" + id, neha).body(), "events")).stream()
+                .map(e -> field(e, "event")).toList())).contains("LATE_RETURN");
+
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        CLOCK.advance(Duration.ofHours(1));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "And again from the app"), customer);
+        assertThat(emailJob.runOnce()).isEqualTo(1);
+        assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("opened ticket CLZ-1001 again");
+    }
+
+    @Test
+    void aRunOfAddsSendsOneCopyUntilSupportRepliesAndNeverQuotesThemToAnotherAddress() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        emailJob.runOnce();
+        CLOCK.advance(Duration.ofMinutes(1));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "One more detail"), customer);
+        CLOCK.advance(Duration.ofMinutes(1));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "And another detail"), customer);
+        assertThat(emailJob.runOnce()).as(queuedEmails()).isEqualTo(1);   // one copy for the two
+        assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("One more detail").contains("resolve it by");
+        long seen = ((Number) field(get("/admin/tickets/" + id, neha).body(), "lastIncomingSeq")).longValue();
+        post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", seen, "body", "Noted.", "resolve", false), neha);
+        emailJob.runOnce();
+        CLOCK.advance(Duration.ofHours(2));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "Thanks, one question"), customer);
+        assertThat(emailJob.runOnce()).isEqualTo(1);   // the first add after their reply gets one
+    }
+
+    @Test
+    void newMessageClearsOnlyForWhoeverHoldsTheTicket() {
+        UUID neha = support("9800000001", "Neha");
+        ask(customer, "Question about my booking");
+        String id = (String) only(get("/admin/tickets", neha)).get("id");
+        get("/admin/tickets/" + id, boss);   // a super admin looking in
+        assertThat(only(get("/admin/tickets", neha)).get("unread")).isEqualTo(true);
+        get("/admin/tickets/" + id, neha);
+        assertThat(only(get("/admin/tickets", neha)).get("unread")).isEqualTo(false);
+    }
+
+    @Test
+    void aClosedRequestSaysItCantTakeMoreInTheirApp() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        Object mine = ((List<?>) get("/helpdesk/tickets", customer).body()).get(0);
+        assertThat(field(mine, "canAdd")).isEqualTo(true);
+        assertThat(field(mine, "resolvedAt")).isNotNull();
+        CLOCK.advance(Duration.ofDays(8));
+        assertThat(field(((List<?>) get("/helpdesk/tickets", customer).body()).get(0), "canAdd")).isEqualTo(false);
+    }
+
+    @Test
+    void aTicketByHandIsListedUnderTellThemYourselfUntilSupportSaysTheyDid() {
+        UUID neha = support("9800000001", "Neha");
+        Reply made = post("/admin/tickets/from-email", emailForm("vikram@gmail.com", null, "Vikram S", "Refund",
+                "Where is my refund for the cancelled booking?"), neha);
+        assertThat(made.status()).as(made.text()).isIn(200, 201);
+        assertThat((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).hasSize(1);
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(1);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        post("/admin/tickets/" + id + "/acknowledged", Map.of(), neha);
+        assertThat((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).isEmpty();
     }
 
     // ---------------- helpers ----------------
