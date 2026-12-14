@@ -1650,7 +1650,9 @@ public class TicketService {
      *       reopen on WhatsApp (never twice inside one 24-hour window, within the hourly WhatsApp acknowledgement
      *       budget: past it the ticket shows "Not acknowledged").</li>
      *   <li>otherwise (added from the app to an open ticket): the first add after support's latest reply, at most one
-     *       an hour, by email, or on WhatsApp for someone with no email (not counted in the new-ticket budget).</li>
+     *       an hour, by email, or on WhatsApp for someone with no email (not counted in the new-ticket budget): on
+     *       WhatsApp only inside the 24-hour window and while the hour's acknowledgements are within the budget, else
+     *       skipped (WHATSAPP_SKIPPED, never "Not acknowledged").</li>
      * </ul>
      * Their words are quoted only to their account's current verified email (never to an address someone else may
      * have now), and never on WhatsApp.
@@ -1694,6 +1696,20 @@ public class TicketService {
         if (reopened) {
             queueWhatsAppAck(t, wa, words, now);
         } else {
+            // A courtesy, not an acknowledgement (the ticket was acknowledged already, and they see the message in
+            // the app): only free-form inside Meta's 24-hour window (no template spent on it), and not in a flood
+            // (past the hourly acknowledgement budget, which a copy itself never counts toward). Skipped, the ticket
+            // isn't marked "Not acknowledged"; the skip counts as this round's copy (see copyAllowed).
+            Instant lastIn = store.lastWhatsAppIn(wa);
+            String skipped = lastIn == null || !lastIn.plus(WINDOW).isAfter(now)
+                    ? "Their WhatsApp window is closed (nothing from them in 24 hours)"
+                    : whatsapp.acksSince(now.minus(Duration.ofHours(1))) >= whatsappSettings.acksPerHour()
+                    ? "Too many WhatsApp acknowledgements this hour" : null;
+            if (skipped != null) {
+                store.addEvent(t.id(), null, "WHATSAPP_SKIPPED", skipped + ": no copy of their message sent on "
+                        + "WhatsApp (they see it in the app)", now);
+                return;
+            }
             whatsapp.queue(t.id(), null, wa, "REPLY", words, null, language.code(), t.label(), "PENDING", now);
             store.addEvent(t.id(), null, "COPY_SENT", "A copy of their message sent to them on WhatsApp", now);
         }
@@ -1711,12 +1727,16 @@ public class TicketService {
         whatsapp.queue(t.id(), null, wa, "ACK", words, null, language.code(), t.label(), "PENDING", now);
     }
 
-    /** No copy yet since support's latest reply (or ever), and none in the last hour. */
+    /**
+     * No copy yet since support's latest reply (or ever), and none in the last hour. A WhatsApp copy skipped (window
+     * closed, or a flood) counts as that round's copy, so a run of messages isn't a run of skips either.
+     */
     private boolean copyAllowed(Ticket t, Instant now) {
         Instant lastReply = store.messages(t.id()).stream().filter(m -> m.direction().equals("OUT"))
                 .map(TicketMessage::createdAt).max(Instant::compareTo).orElse(Instant.EPOCH);
-        return !store.eventSince(t.id(), "COPY_SENT", lastReply)
-                && !store.eventSince(t.id(), "COPY_SENT", now.minus(Duration.ofHours(1)));
+        Instant hourAgo = now.minus(Duration.ofHours(1));
+        return !store.eventSince(t.id(), "COPY_SENT", lastReply) && !store.eventSince(t.id(), "COPY_SENT", hourAgo)
+                && !store.eventSince(t.id(), "WHATSAPP_SKIPPED", lastReply.isAfter(hourAgo) ? lastReply : hourAgo);
     }
 
     /** The app our reply also shows in: "PARTNER", "CUSTOMER", or null for someone without an account. */

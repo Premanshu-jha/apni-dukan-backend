@@ -2779,6 +2779,7 @@ Tests: `HelpdeskIntegrationTest` "the open requests list…", "adding to a reque
   previews say who wrote support's newest (`previewBy`, `previewById`).
 - **V115:** `ix_tickets_unresolved_due` on `coalesce(reopened_at, created_at)` for the due views and counts, and
   `ix_tickets_to_tell`, both built concurrently.
+- A plain add's WhatsApp copy (someone with no email) goes only inside Meta's 24-hour window and while the hour's acknowledgements are within `app.whatsapp.acks-per-hour` (it never counts toward it). Otherwise it's skipped: WHATSAPP_SKIPPED is logged, the ticket is not marked "Not acknowledged" (it was acknowledged already, and the message is in their app), and the skip counts as that round's copy. Test: WhatsAppIntegrationTest.aPlainAddsCopyGoesOnWhatsAppOnlyInsideTheWindowAndTheBudgetOncePerRoundAndHour.
 
 ### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
 
