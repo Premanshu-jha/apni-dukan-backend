@@ -1258,6 +1258,83 @@ class WhatsAppIntegrationTest {
     }
 
     /** A guest's ticket (its "Got it" sent); returns its id. */
+    @Test
+    void aPlainAddsCopyGoesOnWhatsAppOnlyInsideTheWindowAndTheBudgetOncePerRoundAndHour() {
+        // Asha has no email: a copy of what she adds in the app goes on WhatsApp, where her ticket came from
+        jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        inbox.drain();
+        String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        long replies = count("ticket_whatsapp WHERE kind = 'REPLY'");
+
+        // Inside the window and the budget: sent (a REPLY, never counted as an acknowledgement) and logged
+        assertThat(add(id, "Also the salon was closed when I went").status()).isEqualTo(200);
+        assertThat(count("ticket_whatsapp WHERE kind = 'REPLY'")).isEqualTo(replies + 1);
+        assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(1);
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(1);
+
+        // One per round: a second add before support replies sends nothing
+        CLOCK.advance(Duration.ofMinutes(10));
+        add(id, "And the staff did not pick up the phone");
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(1);
+
+        // A new round (support replied) but within the hour of the last copy: still nothing
+        assertThat(reply(id, "We're checking with the salon.", List.of()).status()).isEqualTo(200);
+        CLOCK.advance(Duration.ofMinutes(5));
+        add(id, "Thanks, waiting for your answer");
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(1);
+        // An hour after the last copy: the next one goes
+        CLOCK.advance(Duration.ofMinutes(50));
+        add(id, "Any update on this please?");
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(2);
+
+        // Outside the 24-hour window (nothing from her on WhatsApp since): skipped, never "Not acknowledged"
+        CLOCK.set(NOW.plus(Duration.ofHours(25)));
+        reply(id, "The salon says it was a mistake.", List.of());
+        CLOCK.advance(Duration.ofMinutes(1));
+        long before = count("ticket_whatsapp");
+        add(id, "So will I get my money back?");
+        assertThat(count("ticket_whatsapp")).isEqualTo(before);
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(2);
+        assertThat(count("ticket_events WHERE event = 'WHATSAPP_SKIPPED' AND detail LIKE '%window is closed%'"))
+                .isEqualTo(1);
+        assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                .isEqualTo(false);
+        // The skip counts as the round's copy: a run of adds isn't a run of skips
+        CLOCK.advance(Duration.ofMinutes(10));
+        add(id, "Please tell me soon");
+        assertThat(count("ticket_events WHERE event = 'WHATSAPP_SKIPPED'")).isEqualTo(1);
+
+        // Over the hour's acknowledgement budget (a flood of new WhatsApp tickets): skipped the same way
+        Object budget = org.springframework.test.util.ReflectionTestUtils.getField(settings, "acksPerHour");
+        org.springframework.test.util.ReflectionTestUtils.setField(settings, "acksPerHour", 1);
+        try {
+            signed(textAt("919000000003", "Asha", "wamid.in.2", "I'm here", CLOCK.instant().getEpochSecond()));
+            inbox.drain();   // her window is open again
+            reply(id, "Yes, the refund is on its way.", List.of());
+            signed(textAt(GUEST, "Ravi", "wamid.in.3", "My booking is wrong, please help",
+                    CLOCK.instant().getEpochSecond()));
+            inbox.drain();
+            assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(2);   // the budget of 1 is used
+            CLOCK.advance(Duration.ofMinutes(1));
+            before = count("ticket_whatsapp WHERE ticket_id = '" + id + "'");
+            add(id, "Thank you, when will it reach me?");
+            assertThat(count("ticket_whatsapp WHERE ticket_id = '" + id + "'"))
+                    .isEqualTo(before);
+            assertThat(count("ticket_events WHERE event = 'WHATSAPP_SKIPPED' AND detail LIKE 'Too many%copy%'"))
+                    .isEqualTo(1);
+            assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(2);
+            assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                    .isEqualTo(false);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(settings, "acksPerHour", budget);
+        }
+    }
+
+    private Reply add(String ticketId, String words) {
+        return post("/helpdesk/tickets/" + ticketId + "/messages", Map.of("message", words), customer);
+    }
+
     private String guestTicket() {
         signed(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
         inbox.drain();
