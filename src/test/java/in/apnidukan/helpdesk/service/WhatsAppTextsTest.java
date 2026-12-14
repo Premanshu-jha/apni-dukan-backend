@@ -46,7 +46,8 @@ class WhatsAppTextsTest {
                 .containsExactly("Refunded.\n\n— Neha, Clozest Support · CLZ-1043");
         assertThat(WhatsAppTexts.reply("CLZ-1043", "Refunded.", true, null, Language.EN))
                 .containsExactly("Refunded.\n\nWe've marked ticket CLZ-1043 as resolved. If you still need help, just "
-                        + "write here and it will open again.\n\n— Clozest Support · CLZ-1043");
+                        + "write here: within 7 days it opens again, later it starts a new request.\n\n— Clozest "
+                        + "Support · CLZ-1043");
         assertThat(WhatsAppTexts.reply("CLZ-1043", "", false, "Neha", Language.EN))
                 .containsExactly("— Neha, Clozest Support · CLZ-1043");
     }

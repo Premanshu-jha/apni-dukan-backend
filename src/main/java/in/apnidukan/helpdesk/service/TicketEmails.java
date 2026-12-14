@@ -25,7 +25,8 @@ final class TicketEmails {
     /** Every text an email may use: a language that lacks one of them gets the whole email in English. */
     private static final List<String> KEYS = List.of("ackSubject", "hi", "hiName", "ack", "yourMessage", "addMore",
             "signature", "signedBy", "resolved", "replyMore", "youWrote", "yourRequest", "files.one", "files.other",
-            "manualAck", "manualAckCall", "addedSubject", "added", "movedSubject", "moved");
+            "manualAck", "manualAckCall", "addedSubject", "added", "movedSubject", "moved", "reopenedSubject",
+            "reopened", "repliesApp", "repliesEmail", "appCustomer", "appPartner");
 
     private TicketEmails() {
     }
@@ -88,17 +89,53 @@ final class TicketEmails {
         return "[" + t.label() + "] " + text(usable(language), "addedSubject", Map.of());
     }
 
+    /** A day as their language writes it ("15 December 2026"), in India's time: the "resolve it by" day. */
+    static String day(Instant at, Language language) {
+        Language l = usable(language);
+        return DateTimeFormatter.ofPattern("d MMMM yyyy", l.locale()).withZone(ZoneId.of("Asia/Kolkata")).format(at);
+    }
+
     /**
-     * "We've added your message to ticket CLZ-1001": the copy of a message added from the app to a request already
-     * open, as the acknowledgement is for a new one (their words quoted back, how to add more).
+     * Where our reply will be: "We'll reply by email and in the Clozest app" (the Partner app for a partner's ticket),
+     * or "We'll reply by email" for someone without the app.
+     * @param app null: no app (an email ticket from an address with no account); else "CUSTOMER" or "PARTNER"
      */
-    static String addedBody(Ticket t, String name, String message, Language language) {
+    private static String replies(Language l, String app) {
+        if (app == null) {
+            return text(l, "repliesEmail", Map.of());
+        }
+        String name = text(l, "PARTNER".equals(app) ? "appPartner" : "appCustomer", Map.of());
+        return text(l, "repliesApp", Map.of("app", name));
+    }
+
+    /**
+     * "We've added your message to ticket CLZ-1001 ... we'll resolve it by {due}": the copy of a message added from the
+     * app to a request already open, as the acknowledgement is for a new one.
+     * @param message their words, quoted back only to their account's own verified address; null: not quoted
+     * @param app     where our reply also shows (see {@link #replies}); null for none
+     */
+    static String addedBody(Ticket t, String name, String message, Instant dueBy, String app, Language language) {
         Language l = usable(language);
         String quote = message == null || message.isBlank() ? ""
                 : text(l, "yourMessage", Map.of()) + "\n" + quoted(message) + "\n\n";
         return greeting(l, name)
-                + text(l, "added", Map.of("ticket", t.label())) + "\n\n"
+                + text(l, "added", Map.of("ticket", t.label(), "due", day(dueBy, l))) + " "
+                + replies(l, app) + "\n\n"
                 + quote
+                + text(l, "addMore", Map.of("ticket", t.label())) + "\n\n"
+                + text(l, "signature", Map.of());
+    }
+
+    static String reopenedSubject(Ticket t, Language language) {
+        return "[" + t.label() + "] " + text(usable(language), "reopenedSubject", Map.of());
+    }
+
+    /** Their message opened a resolved request again (by email or from the app): the new resolve-by day. */
+    static String reopenedBody(Ticket t, String name, Instant dueBy, String app, Language language) {
+        Language l = usable(language);
+        return greeting(l, name)
+                + text(l, "reopened", Map.of("ticket", t.label(), "due", day(dueBy, l))) + " "
+                + replies(l, app) + "\n\n"
                 + text(l, "addMore", Map.of("ticket", t.label())) + "\n\n"
                 + text(l, "signature", Map.of());
     }
@@ -108,11 +145,19 @@ final class TicketEmails {
         return "[" + moved.label() + "] " + text(l, "movedSubject", Map.of("ticket", moved.label()));
     }
 
-    /** Support moved one of their messages to a new ticket: which, and how to add to the new one. */
-    static String movedBody(Ticket from, Ticket moved, String name, Language language) {
+    /**
+     * Support moved one of their messages to a new ticket: which (its day and its words), the new number, the new
+     * resolve-by day, and how to add to it.
+     */
+    static String movedBody(Ticket from, Ticket moved, String name, String message, Instant sentAt, Instant dueBy,
+                            Language language) {
         Language l = usable(language);
+        String quote = message == null || message.isBlank() ? ""
+                : text(l, "yourMessage", Map.of()) + "\n" + quoted(message) + "\n\n";
         return greeting(l, name)
-                + text(l, "moved", Map.of("from", from.label(), "ticket", moved.label())) + "\n\n"
+                + text(l, "moved", Map.of("from", from.label(), "ticket", moved.label(), "date", day(sentAt, l),
+                "due", day(dueBy, l))) + "\n\n"
+                + quote
                 + text(l, "addMore", Map.of("ticket", moved.label())) + "\n\n"
                 + text(l, "signature", Map.of());
     }
