@@ -1,3 +1,6 @@
+-- On a live database: wait at most 3 s for each table's lock (see V17 and "Database changes" in the README).
+SET LOCAL lock_timeout = '3s';
+
 -- Two nullable columns (no default, no rewrite: instant on a big table).
 --
 -- 1. The app a message was written in, beside the screen it came from (about): a customer can add to a partner

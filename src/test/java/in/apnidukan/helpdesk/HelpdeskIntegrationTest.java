@@ -2821,12 +2821,14 @@ class HelpdeskIntegrationTest {
         // A day later he writes again by email: it opens again, and nothing can tell him so from here (a ticket
         // made by hand gets no emails), so it is back on the list with its own 24 hours
         CLOCK.advance(Duration.ofDays(1));
+        String byHand = "ticket_events WHERE event = 'ACK_BY_HAND' AND ticket_id = '" + id + "'";
+        long before = count(byHand);   // the one from when it was made by hand
         assertThat(inbound(email("vikram@gmail.com", "Vikram S", "Re: [" + number + "] Refund",
                 "Still no refund, please check", "<v2@gmail.com>")).status()).isEqualTo(200);
         Object t = field(get("/admin/tickets/" + id, neha).body(), "ticket");
         assertThat(field(t, "status")).isEqualTo("OPEN");
         assertThat(field(t, "notAcknowledged")).isEqualTo(true);
-        assertThat(count("ticket_events WHERE event = 'ACK_BY_HAND' AND ticket_id = '" + id + "'")).isEqualTo(1);
+        assertThat(count(byHand)).isEqualTo(before + 1);   // this reopen's own
         toTell = (List<?>) get("/admin/tickets?view=TO_TELL", neha).body();
         assertThat(toTell).hasSize(1);
         assertThat(Instant.parse((String) field(toTell.get(0), "tellBy")))
