@@ -67,4 +67,13 @@ class WhatsAppTextsTest {
         List<String> solid = WhatsAppTexts.reply("CLZ-1043", "😀".repeat(3000), false, "Neha", Language.EN);
         solid.forEach(p -> assertThat(Character.isHighSurrogate(p.charAt(p.length() - 1))).isFalse());
     }
+
+    @Test
+    void aLongQuoteIsCutAtEightyCharactersWithoutSplittingAnEmoji() {
+        String words = "a".repeat(78) + "😀😀😀";   // 81 code points, 84 chars
+        String text = WhatsAppTexts.moved("CLZ-1001", "CLZ-1002", words, java.time.Instant.parse("2026-12-10T06:30:00Z"),
+                java.time.Instant.parse("2026-12-25T06:30:00Z"), Language.EN);
+        assertThat(text).contains("a".repeat(78) + "😀…").doesNotContain("😀😀");
+        assertThat(text.chars().filter(Character::isSurrogate).count() % 2).isZero();   // no half emoji
+    }
 }

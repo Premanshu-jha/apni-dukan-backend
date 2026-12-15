@@ -2759,6 +2759,80 @@ class HelpdeskIntegrationTest {
         assertThat((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).isEmpty();
     }
 
+    @Test
+    void openedFromKeepsTheAppEachMessageWasSentFrom() {
+        UUID neha = support("9800000001", "Neha");
+        Reply r = post("/helpdesk/tickets", Map.of("app", "CUSTOMER", "message", "Question about my booking",
+                "about", "bookings"), customer);
+        assertThat(r.status()).as(r.text()).isEqualTo(201);
+        String id = (String) field(r.body(), "id");
+        CLOCK.advance(Duration.ofMinutes(1));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "Also from my salon's day",
+                "about", "salon/day", "app", "PARTNER"), customer);
+        CLOCK.advance(Duration.ofMinutes(1));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "And from an older app",
+                "about", "bookings"), customer);
+        List<?> messages = (List<?>) field(get("/admin/tickets/" + id, neha).body(), "messages");
+        assertThat(messages.stream().map(m -> field(m, "aboutApp")).toList())
+                .containsExactly("CUSTOMER", "PARTNER", null);   // null: the admin names it from the ticket
+    }
+
+    @Test
+    void movedToFindsTheNewTicketByItsIdAndOlderEventsByTheirWords() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        CLOCK.advance(Duration.ofMinutes(5));
+        post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "My payout did not come"), customer);
+        Object d = get("/admin/tickets/" + id, neha).body();
+        Reply moved = post("/admin/tickets/" + id + "/messages/" + field(((List<?>) field(d, "messages")).get(1), "seq")
+                + "/move", Map.of("version", field(d, "version")), neha);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        // The history's words don't matter any more: the event names the ticket by its id
+        jdbc.update("UPDATE ticket_events SET detail = 'Their message moved' WHERE event = 'MOVED_OUT'");
+        List<?> movedTo = (List<?>) field(get("/helpdesk/tickets/" + id, customer).body(), "movedTo");
+        assertThat(movedTo).hasSize(1);
+        assertThat(field(movedTo.get(0), "number")).isEqualTo("CLZ-1002");
+        // An event from before V116 (no id): found by the number in its words
+        jdbc.update("UPDATE ticket_events SET ref_ticket_id = NULL, detail = 'Their message of 10 Dec moved to "
+                + "CLZ-1002 by Neha' WHERE event = 'MOVED_OUT'");
+        movedTo = (List<?>) field(get("/helpdesk/tickets/" + id, customer).body(), "movedTo");
+        assertThat(movedTo).hasSize(1);
+        assertThat(field(movedTo.get(0), "number")).isEqualTo("CLZ-1002");
+    }
+
+    @Test
+    void aResolvedTicketStaysUnderTellThemYourselfAndAReopenNothingReachesLandsThere() {
+        UUID neha = support("9800000001", "Neha");
+        Reply made = post("/admin/tickets/from-email", emailForm("vikram@gmail.com", null, "Vikram S", "Refund",
+                "Where is my refund for the cancelled booking?"), neha);
+        assertThat(made.status()).as(made.text()).isIn(200, 201);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        String number = (String) field(field(made.body(), "ticket"), "number");
+        // Resolved without telling them: still on the list, with when the 24 hours run out
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        List<?> toTell = (List<?>) get("/admin/tickets?view=TO_TELL", neha).body();
+        assertThat(toTell).hasSize(1);
+        assertThat(field(toTell.get(0), "status")).isEqualTo("RESOLVED");
+        assertThat(field(toTell.get(0), "tellBy")).isNotNull();
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(1);
+        post("/admin/tickets/" + id + "/acknowledged", Map.of(), neha);
+        assertThat((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).isEmpty();
+
+        // A day later he writes again by email: it opens again, and nothing can tell him so from here (a ticket
+        // made by hand gets no emails), so it is back on the list with its own 24 hours
+        CLOCK.advance(Duration.ofDays(1));
+        assertThat(inbound(email("vikram@gmail.com", "Vikram S", "Re: [" + number + "] Refund",
+                "Still no refund, please check", "<v2@gmail.com>")).status()).isEqualTo(200);
+        Object t = field(get("/admin/tickets/" + id, neha).body(), "ticket");
+        assertThat(field(t, "status")).isEqualTo("OPEN");
+        assertThat(field(t, "notAcknowledged")).isEqualTo(true);
+        assertThat(count("ticket_events WHERE event = 'ACK_BY_HAND' AND ticket_id = '" + id + "'")).isEqualTo(1);
+        toTell = (List<?>) get("/admin/tickets?view=TO_TELL", neha).body();
+        assertThat(toTell).hasSize(1);
+        assertThat(Instant.parse((String) field(toTell.get(0), "tellBy")))
+                .isEqualTo(Instant.parse((String) field(t, "reopenedAt")).plus(Duration.ofHours(24)));
+    }
+
     // ---------------- helpers ----------------
 
     private UUID person(String phone) {

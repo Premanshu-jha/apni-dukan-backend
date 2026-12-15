@@ -1397,8 +1397,44 @@ class WhatsAppIntegrationTest {
         // Resolved again, and opened again a day later: acknowledged
         post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
         CLOCK.advance(Duration.ofHours(24));
+        // The skip is in the history: the earlier acknowledgement covered it
+        assertThat(count("ticket_events WHERE event = 'ACK_COVERED' AND ticket_id = '" + id + "'")).isEqualTo(1);
         assertThat(add(id, "And once more, the next day").status()).isEqualTo(200);
         assertThat(count(acks)).isEqualTo(2);
+    }
+
+    @Test
+    void afterTheyStoppedWhatsAppAMoveSaysTheAppAndAReopenThereLandsInTellThemYourself() {
+        jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        CLOCK.advance(Duration.ofMinutes(5));
+        signed(textAt("919000000003", "Asha", "wamid.in.2", "Different problem: my payout did not come",
+                CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        jdbc.update("INSERT INTO whatsapp_opt_outs (phone, since, set_by) VALUES ('919000000003', now(), NULL)");
+        // The sheet says what the notice will do: not WhatsApp (they stopped it), but their app
+        Object d = get("/admin/tickets/" + id, neha).body();
+        Object second = ((List<?>) field(d, "messages")).get(1);
+        assertThat(field(second, "moveVia")).isEqualTo("APP");
+        long before = count("ticket_whatsapp");
+        Reply moved = post("/admin/tickets/" + id + "/messages/" + field(second, "seq") + "/move",
+                Map.of("version", field(d, "version")), neha);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        String made = (String) field(field(moved.body(), "ticket"), "id");
+        assertThat(count("ticket_whatsapp")).isEqualTo(before);   // no WhatsApp notice went
+        assertThat(field(field(moved.body(), "ticket"), "notAcknowledged")).isEqualTo(false);   // the app tells them
+
+        // Both resolved; then a WhatsApp message opens one again: nothing can tell them on WhatsApp now
+        for (String t : List.of(id, made)) {
+            post("/admin/tickets/" + t + "/close", Map.of("seenSeq", 999_999), neha);
+        }
+        CLOCK.advance(Duration.ofHours(1));
+        signed(textAt("919000000003", "Asha", "wamid.in.3", "It happened again", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        assertThat(count("ticket_events WHERE event = 'ACK_BY_HAND'")).isEqualTo(1);
+        assertThat(count("tickets WHERE not_acknowledged AND status = 'OPEN'")).isEqualTo(1);
+        assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(1);   // only the first "Got it"
     }
 
     private Reply add(String ticketId, String words) {
