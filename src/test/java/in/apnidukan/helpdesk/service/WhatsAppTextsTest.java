@@ -74,6 +74,6 @@ class WhatsAppTextsTest {
         String text = WhatsAppTexts.moved("CLZ-1001", "CLZ-1002", words, java.time.Instant.parse("2026-12-10T06:30:00Z"),
                 java.time.Instant.parse("2026-12-25T06:30:00Z"), Language.EN);
         assertThat(text).contains("a".repeat(78) + "😀…").doesNotContain("😀😀");
-        assertThat(text.chars().filter(Character::isSurrogate).count() % 2).isZero();   // no half emoji
+        assertThat(text.chars().filter(c -> Character.isSurrogate((char) c)).count() % 2).isZero();   // no half emoji
     }
 }
