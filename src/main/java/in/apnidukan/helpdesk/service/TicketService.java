@@ -1949,7 +1949,8 @@ public class TicketService {
         // Small index lookups (asked every 30 seconds by every open admin page), not a count over every ticket
         return new Counts(store.openOf(adminId), role == TeamRole.SUPER_ADMIN ? store.unassignedCount() : 0,
                 store.unresolvedCreated(whose, now.minus(Duration.ofDays(DUE_SOON_DAYS)), overdue),
-                store.unresolvedCreated(whose, overdue, null), store.toTellOf(whose));
+                store.unresolvedCreated(whose, overdue, null), store.toTellOf(whose),
+                store.toTellLateOf(whose, now.minus(ACK_WITHIN)));
     }
 
     /** The grievance promise (Contact page): resolved within this many days of coming in. */
@@ -2677,10 +2678,13 @@ public class TicketService {
     /**
      * @param dueSoon not resolved, in {@value #DUE_SOON_DAYS} to {@value #DUE_DAYS} days of coming in
      * @param overdue not resolved after {@value #DUE_DAYS} days
-     * @param toTell  not resolved, with something support must still tell them by hand (not acknowledged, or nothing
-     *                reaches them to say their message moved): the "Tell them yourself" view
+     * @param toTell  with something support must still tell them by hand (not acknowledged, or nothing reaches them
+     *                to say their message moved), resolved ones too until support says they did, or the person is
+     *                forgotten: the "Tell them yourself" view
+     * @param toTellLate of toTell, those past their 24 hours from coming in or being opened again by the person,
+     *                   resolved ones included (the admin's count turns red)
      */
-    public record Counts(long mineOpen, long unassigned, long dueSoon, long overdue, long toTell) {
+    public record Counts(long mineOpen, long unassigned, long dueSoon, long overdue, long toTell, long toTellLate) {
     }
 
     /**

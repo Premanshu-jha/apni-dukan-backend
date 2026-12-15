@@ -2815,8 +2815,12 @@ class HelpdeskIntegrationTest {
         assertThat(field(toTell.get(0), "status")).isEqualTo("RESOLVED");
         assertThat(field(toTell.get(0), "tellBy")).isNotNull();
         assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(1);
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTellLate")).isEqualTo(0);
+        CLOCK.advance(Duration.ofHours(25));   // its 24 hours ran out: late (the admin's count turns red)
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTellLate")).isEqualTo(1);
         post("/admin/tickets/" + id + "/acknowledged", Map.of(), neha);
         assertThat((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).isEmpty();
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTellLate")).isEqualTo(0);
 
         // A day later he writes again by email: it opens again, and nothing can tell him so from here (a ticket
         // made by hand gets no emails), so it is back on the list with its own 24 hours

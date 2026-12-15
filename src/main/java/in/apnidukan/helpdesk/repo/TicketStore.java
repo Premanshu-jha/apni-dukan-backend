@@ -841,6 +841,14 @@ public class TicketStore {
         return n == null ? 0 : n;
     }
 
+    /** Of those, the ones whose 24 hours ran out before {@code before} (came in or opened again by them then). */
+    public long toTellLateOf(UUID assigneeId, Instant before) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE not_acknowledged "
+                + "AND coalesce(reopened_at, created_at) < ? AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)",
+                Long.class, ts(before), assigneeId, assigneeId);
+        return n == null ? 0 : n;
+    }
+
     /** Tickets nobody has, not resolved. */
     public long unassignedCount() {
         Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE assignee_id IS NULL AND status <> 'RESOLVED'",
