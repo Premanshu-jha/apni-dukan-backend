@@ -1735,7 +1735,7 @@ public class TicketService {
             Instant lastIn = store.lastWhatsAppIn(wa);
             String skipped = lastIn == null || !lastIn.plus(WINDOW).isAfter(now)
                     ? "Their WhatsApp window is closed (nothing from them in 24 hours)"
-                    : whatsapp.acksSince(now.minus(Duration.ofHours(1))) >= whatsappSettings.acksPerHour()
+                    : whatsapp.acksSinceUnlocked(now.minus(Duration.ofHours(1))) >= whatsappSettings.acksPerHour()
                     ? "Too many WhatsApp acknowledgements this hour" : null;
             if (skipped != null) {
                 store.addEvent(t.id(), null, "WHATSAPP_SKIPPED", skipped + ": no copy of their message sent on "

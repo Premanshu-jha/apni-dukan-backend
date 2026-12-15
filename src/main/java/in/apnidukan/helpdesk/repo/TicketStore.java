@@ -986,8 +986,10 @@ public class TicketStore {
                             "body", rs.getString(4), "at", rs.getString(5)), in));
             kept.accept(tickets, sent);
         }
+        // Nobody left to tell: off "Tell them yourself" too (not_acknowledged)
         jdbc.update("UPDATE tickets SET requester_email = NULL, requester_name = NULL, requester_phone = NULL, "
-                + "updated_at = ?, version = version + 1 WHERE id = ANY (CAST(? AS uuid[]))", ts(now), in);
+                + "not_acknowledged = false, updated_at = ?, version = version + 1 WHERE id = ANY (CAST(? AS uuid[]))",
+                ts(now), in);
         jdbc.update("UPDATE ticket_whatsapp SET status = CASE WHEN status IN ('PENDING', 'HELD') THEN 'CANCELLED' "
                 + "ELSE status END, to_phone = '', body = '' WHERE ticket_id = ANY (CAST(? AS uuid[]))", in);
         jdbc.update("UPDATE ticket_emails SET status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' ELSE status END, "
@@ -1018,8 +1020,10 @@ public class TicketStore {
                                 + "(CAST(? AS uuid[])) ORDER BY ticket_id, seq",
                         (rs, i) -> row("ticketId", rs.getString(1), "direction", rs.getString(2), "body",
                                 rs.getString(3), "at", rs.getString(4)), in));
+        // Nobody left to tell: off "Tell them yourself" too (not_acknowledged)
         jdbc.update("UPDATE tickets SET requester_phone = NULL, requester_name = NULL, requester_email = NULL, "
-                + "subject = ?, updated_at = ?, version = version + 1 WHERE id = ANY (CAST(? AS uuid[]))", FORGOTTEN,
+                + "not_acknowledged = false, subject = ?, updated_at = ?, version = version + 1 "
+                + "WHERE id = ANY (CAST(? AS uuid[]))", FORGOTTEN,
                 ts(now), in);
         jdbc.update("UPDATE ticket_messages SET body = ? WHERE ticket_id = ANY (CAST(? AS uuid[]))", FORGOTTEN, in);
         jdbc.update("UPDATE ticket_whatsapp SET status = CASE WHEN status IN ('PENDING', 'HELD', 'FAILED') THEN "

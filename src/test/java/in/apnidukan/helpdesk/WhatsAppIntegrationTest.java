@@ -1437,6 +1437,29 @@ class WhatsAppIntegrationTest {
         assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(1);   // only the first "Got it"
     }
 
+    @Test
+    void forgettingThePersonTakesTheirTicketsOffTellThemYourself() {
+        // A number with no account, forgotten on request: nobody to tell any more
+        signed(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
+        inbox.drain();
+        String guest = (String) only(get("/admin/tickets", neha)).get("id");
+        jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = CAST(? AS uuid)", guest);
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(1);
+        assertThat(post("/admin/tickets/" + guest + "/whatsapp/forget", Map.of(), neha).status()).isEqualTo(200);
+        assertThat(count("tickets WHERE not_acknowledged")).isZero();
+        assertThat((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).isEmpty();
+
+        // An account deleted: the same for its tickets
+        signed(text("919000000003", "Asha", "wamid.in.2", "My booking SB12 shows cancelled"));
+        inbox.drain();
+        String theirs = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = CAST(? AS uuid)", theirs);
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(1);
+        transactions(() -> deletion.accountDeleted(customer, CLOCK.instant()));
+        assertThat(count("tickets WHERE not_acknowledged")).isZero();
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(0);
+    }
+
     private Reply add(String ticketId, String words) {
         return post("/helpdesk/tickets/" + ticketId + "/messages", Map.of("message", words), customer);
     }

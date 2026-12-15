@@ -2788,6 +2788,7 @@ Tests: `HelpdeskIntegrationTest` "the open requests list…", "adding to a reque
   - "Tell them yourself" keeps resolved tickets until "I've sent the acknowledgement", one page sorted by when the 24 hours run out (`tellBy` on each row); V117 replaces V115's index concurrently (V115 untouched).
   - Every reopen by the person is acknowledged or flagged: with nothing to reach them (an EMAIL_MANUAL ticket, no email and no WhatsApp, or WhatsApp off, stopped or no longer their number) the ticket is "Not acknowledged" with an ACK_BY_HAND event (tell-by and resolve-by times); inside 24 hours of the last acknowledgement an ACK_COVERED event records that it covered this one, with the new resolve-by date.
   - The WhatsApp move notice's quote is cut by code points (an emoji is never split).
+  - Forgetting the person (account deleted, or a number forgotten on request) also clears `not_acknowledged`: nobody is left to tell, so those tickets leave "Tell them yourself". A plain add's copy checks the hourly acknowledgement count without the budget's lock (it queues no acknowledgement, so it never waits behind them).
 
 ### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
 

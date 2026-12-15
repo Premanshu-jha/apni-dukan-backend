@@ -490,6 +490,16 @@ public class WhatsAppStore {
         return n == null ? 0 : n;
     }
 
+    /**
+     * The same count without the budget's lock: for a check that queues no acknowledgement (a plain add's copy), so
+     * it never waits behind acknowledgements being counted and queued.
+     */
+    public long acksSinceUnlocked(Instant since) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_whatsapp WHERE kind = 'ACK' AND created_at >= ?",
+                Long.class, ts(since));
+        return n == null ? 0 : n;
+    }
+
     private static Timestamp ts(Instant i) {
         return i == null ? null : Timestamp.from(i);
     }
