@@ -1688,7 +1688,7 @@ public class TicketService {
                 coveredByEarlierAck(t, dueBy, now);
             } else {
                 queueWhatsAppAck(t, wa, WhatsAppTexts.reopened(t.label(), dueBy,
-                        whatsAppLanguage(t.requesterId(), text)), now);
+                        whatsAppLanguage(t.requesterId(), text)), dueBy, now);
             }
             return;
         }
@@ -1711,7 +1711,9 @@ public class TicketService {
                     : "A copy of their message emailed to them", now);
             return;
         }
-        String wa = whatsAppNumber(t);
+        // A ticket made by hand: only to a phone support confirmed is the sender's own (a number typed in from an email
+        // may be anyone's)
+        String wa = t.source() == TicketSource.EMAIL_MANUAL && !t.phoneConfirmed() ? null : whatsAppNumber(t);
         if (wa == null) {
             if (reopened) {   // a copy may go untold; an acknowledgement may not
                 tellByHand(t, dueBy, "No email or WhatsApp reaches them from here", now);
@@ -1725,7 +1727,7 @@ public class TicketService {
             if (whatsapp.ackSentSince(t.id(), now.minus(ACK_WITHIN))) {
                 coveredByEarlierAck(t, dueBy, now);
             } else {
-                queueWhatsAppAck(t, wa, words, now);
+                queueWhatsAppAck(t, wa, words, dueBy, now);
             }
         } else {
             // A courtesy, not an acknowledgement (the ticket was acknowledged already, and they see the message in
@@ -1752,8 +1754,13 @@ public class TicketService {
      * yourself" (support tells them by email or a call, and taps "I've sent the acknowledgement").
      */
     private void tellByHand(Ticket t, Instant dueBy, String why, Instant now) {
+        tellByHand(t, dueBy, why, "ACK_BY_HAND", now);
+    }
+
+    /** As above, recorded as {@code event} (WHATSAPP_SKIPPED for the hourly limit), with the same times. */
+    private void tellByHand(Ticket t, Instant dueBy, String why, String event, Instant now) {
         store.notAcknowledged(t.id());
-        store.addEvent(t.id(), null, "ACK_BY_HAND", why + ": tell them by " + shownTime(t.dueFrom().plus(ACK_WITHIN))
+        store.addEvent(t.id(), null, event, why + ": tell them by " + shownTime(t.dueFrom().plus(ACK_WITHIN))
                 + " that it's open again and resolved by " + shownTime(dueBy), now);
     }
 
@@ -1763,12 +1770,14 @@ public class TicketService {
                 + "covers it: none sent again (now resolved by " + shownTime(dueBy) + ")", now);
     }
 
-    /** A WhatsApp acknowledgement within the hourly budget; past it, the ticket shows "Not acknowledged". */
-    private void queueWhatsAppAck(Ticket t, String wa, String words, Instant now) {
+    /**
+     * A WhatsApp acknowledgement within the hourly budget; past it, "Not acknowledged" with the tell-by and
+     * resolve-by times, as every case told by hand (the event stays WHATSAPP_SKIPPED, the reason in its words).
+     */
+    private void queueWhatsAppAck(Ticket t, String wa, String words, Instant dueBy, Instant now) {
         if (whatsapp.acksSince(now.minus(Duration.ofHours(1))) >= whatsappSettings.acksPerHour()) {
-            store.notAcknowledged(t.id());
-            store.addEvent(t.id(), null, "WHATSAPP_SKIPPED", "Too many WhatsApp acknowledgements this hour: none sent "
-                    + "that it opened again (tell them yourself)", now);
+            tellByHand(t, dueBy, "Too many WhatsApp acknowledgements this hour (WHATSAPP_SKIPPED): none sent that it "
+                    + "opened again", "WHATSAPP_SKIPPED", now);
             return;
         }
         Language language = whatsAppLanguage(t.requesterId(), latestIncomingText(t));
