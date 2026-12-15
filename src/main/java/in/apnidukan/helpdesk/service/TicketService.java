@@ -169,6 +169,9 @@ public class TicketService {
                             + "replying to our email.");
         }
         Ticket t = open(source, title, userId, email, null, text, 0, null, true, screen, now);
+        if (screen != null) {
+            store.aboutApp(t.id(), userId, source.name());   // the screen is in this app
+        }
         attach(t, userId, sent);
         return new Created(t.id(), t.label(), email);
     }
@@ -1122,8 +1125,9 @@ public class TicketService {
         TeamRole role = requireHandles(adminId);
         String v = view == null || view.isBlank() ? "ACTIVE" : view.toUpperCase(Locale.ROOT);
         Set<TicketStatus> statuses = switch (v) {
-            case "ACTIVE", "UNASSIGNED", "DUE_SOON", "OVERDUE", "TO_TELL" ->
-                    EnumSet.of(TicketStatus.OPEN, TicketStatus.WAITING);
+            case "ACTIVE", "UNASSIGNED", "DUE_SOON", "OVERDUE" -> EnumSet.of(TicketStatus.OPEN, TicketStatus.WAITING);
+            // Resolved ones too: until support says they told them, a ticket resolved without that stays here
+            case "TO_TELL" -> EnumSet.allOf(TicketStatus.class);
             case "OPEN" -> EnumSet.of(TicketStatus.OPEN);
             case "WAITING" -> EnumSet.of(TicketStatus.WAITING);
             case "RESOLVED" -> EnumSet.of(TicketStatus.RESOLVED);
@@ -1140,7 +1144,11 @@ public class TicketService {
         Instant now = clock.instant();
         Instant overdue = now.minus(Duration.ofDays(DUE_DAYS));
         Instant dueSoon = now.minus(Duration.ofDays(DUE_SOON_DAYS));
-        // TO_TELL: "Tell them yourself": the acknowledgement or "we moved your message" still to send by hand
+        // TO_TELL: "Tell them yourself": the acknowledgement or "we moved your message" still to send by hand, the
+        // most urgent first, in one page (the count says how many in all)
+        if (v.equals("TO_TELL") && before != null) {
+            return List.of();
+        }
         List<Ticket> tickets = store.list(unassigned ? null : assignee, statuses, unassigned, v.equals("TO_TELL"),
                 v.equals("OVERDUE") ? overdue : v.equals("DUE_SOON") ? dueSoon : null,
                 v.equals("DUE_SOON") ? overdue : null, before, beforeId, PAGE);
@@ -1390,7 +1398,7 @@ public class TicketService {
         String who = name(adminId);
         store.addEvent(t.id(), adminId, "MOVED_OUT", (moving.size() == 1 ? "Their message of "
                 + shownTime(m.createdAt()) : "Their " + moving.size() + " messages from " + shownTime(m.createdAt()))
-                + " moved to " + made.label() + " by " + who, now);
+                + " moved to " + made.label() + " by " + who, made.id(), now);
         store.addEvent(made.id(), adminId, "CREATED", "Moved from " + t.label() + " by " + who, now);
         store.addEvent(made.id(), null, made.assigneeId() == null ? "UNASSIGNED" : "ASSIGNED",
                 made.assigneeId() == null ? "Nobody is in support yet" : "Given to " + name(made.assigneeId()), now);
@@ -1594,6 +1602,13 @@ public class TicketService {
      */
     @Transactional
     public MyDetail addToMine(UUID userId, UUID ticketId, String message, List<UUID> fileIds, String about) {
+        return addToMine(userId, ticketId, message, fileIds, about, null);
+    }
+
+    /** As above, with the app it was sent from (CUSTOMER or PARTNER: which app the screen is in; null: unknown). */
+    @Transactional
+    public MyDetail addToMine(UUID userId, UUID ticketId, String message, List<UUID> fileIds, String about,
+                              TicketSource app) {
         List<UUID> sent = checkFiles(fileIds);
         // With files the words may be left out ("here is the photo" is optional)
         String text = MessageText.clean("message", message, sent.isEmpty() ? 2 : 0, MESSAGE_MAX);
@@ -1637,6 +1652,9 @@ public class TicketService {
                     "This request was opened again several times today. Send it as a new request.");
         }
         incoming(t, userId, text, 0, null, true, screen, now);
+        if (screen != null && (app == TicketSource.CUSTOMER || app == TicketSource.PARTNER)) {
+            store.aboutApp(t.id(), userId, app.name());
+        }
         attach(t, userId, sent);
         acknowledgeReturn(store.find(t.id()).orElse(t), "APP", text, t.status() == TicketStatus.RESOLVED, now);
         return myTicket(userId, ticketId);
@@ -1663,7 +1681,12 @@ public class TicketService {
         String app = appOf(t);
         if (channel.equals("WHATSAPP")) {
             String wa = whatsAppReplyTo(t);
-            if (wa != null && !whatsapp.ackSentSince(t.id(), now.minus(Duration.ofHours(24)))) {
+            if (wa == null) {
+                tellByHand(t, dueBy, "WhatsApp can't reach them from here (off, they asked us to stop, or the "
+                        + "number isn't their account's any more)", now);
+            } else if (whatsapp.ackSentSince(t.id(), now.minus(ACK_WITHIN))) {
+                coveredByEarlierAck(t, dueBy, now);
+            } else {
                 queueWhatsAppAck(t, wa, WhatsAppTexts.reopened(t.label(), dueBy,
                         whatsAppLanguage(t.requesterId(), text)), now);
             }
@@ -1690,13 +1713,18 @@ public class TicketService {
         }
         String wa = whatsAppNumber(t);
         if (wa == null) {
+            if (reopened) {   // a copy may go untold; an acknowledgement may not
+                tellByHand(t, dueBy, "No email or WhatsApp reaches them from here", now);
+            }
             return;
         }
         Language language = whatsAppLanguage(t.requesterId(), text);
         String words = WhatsAppTexts.added(t.label(), dueBy, app, language);
         if (reopened) {
             // As a reopen on WhatsApp itself: never two acknowledgements to one ticket inside 24 hours
-            if (!whatsapp.ackSentSince(t.id(), now.minus(Duration.ofHours(24)))) {
+            if (whatsapp.ackSentSince(t.id(), now.minus(ACK_WITHIN))) {
+                coveredByEarlierAck(t, dueBy, now);
+            } else {
                 queueWhatsAppAck(t, wa, words, now);
             }
         } else {
@@ -1717,6 +1745,22 @@ public class TicketService {
             whatsapp.queue(t.id(), null, wa, "REPLY", words, null, language.code(), t.label(), "PENDING", now);
             store.addEvent(t.id(), null, "COPY_SENT", "A copy of their message sent to them on WhatsApp", now);
         }
+    }
+
+    /**
+     * They opened it again and nothing can tell them so from here: "Not acknowledged", so it lands in "Tell them
+     * yourself" (support tells them by email or a call, and taps "I've sent the acknowledgement").
+     */
+    private void tellByHand(Ticket t, Instant dueBy, String why, Instant now) {
+        store.notAcknowledged(t.id());
+        store.addEvent(t.id(), null, "ACK_BY_HAND", why + ": tell them by " + shownTime(t.dueFrom().plus(ACK_WITHIN))
+                + " that it's open again and resolved by " + shownTime(dueBy), now);
+    }
+
+    /** Opened again inside 24 hours of the acknowledgement we sent: that one covers it (the history says so). */
+    private void coveredByEarlierAck(Ticket t, Instant dueBy, Instant now) {
+        store.addEvent(t.id(), null, "ACK_COVERED", "Opened again within 24 hours of our last acknowledgement, which "
+                + "covers it: none sent again (now resolved by " + shownTime(dueBy) + ")", now);
     }
 
     /** A WhatsApp acknowledgement within the hourly budget; past it, the ticket shows "Not acknowledged". */
@@ -1959,7 +2003,7 @@ public class TicketService {
                         : notThem(t, m) && m.senderVerified() ? SOMEONE_ELSE : displayName(t, names),
                         m.body(), m.attachments(), m.senderVerified() && !notThem(t, m), m.createdAt(),
                         files(attached.get(m.id()), links), m.whatsapp(),
-                        byMessage.getOrDefault(m.id(), List.of()), m.about(),
+                        byMessage.getOrDefault(m.id(), List.of()), m.about(), m.aboutApp(),
                         theirs(t, m) && !Objects.equals(firstIn, m.seq()),
                         theirs(t, m) ? movedVia(t, m) : null)).toList(),
                 events.stream().map(e -> new Event(e.event(), e.actorId() == null ? null
@@ -2012,7 +2056,8 @@ public class TicketService {
      * their account is deleted, or WhatsApp is off for a number that wrote on WhatsApp with no account).
      */
     private String movedVia(Ticket t, TicketMessage m) {
-        if (m.whatsapp() && whatsAppNumber(t) != null) {
+        // As tellMoved will decide for the new ticket (whatsAppReplyTo): its newest message from them is this one
+        if (whatsAppReplyTo(t, m.whatsapp()) != null) {
             return "WHATSAPP";
         }
         if (emailTo(t) != null) {
@@ -2079,6 +2124,9 @@ public class TicketService {
                 !whatsappSettings.replyTemplate().isEmpty(), waiting, failed,
                 deliveries.stream().filter(d -> d.messageId() == null).map(Delivery::of).toList());
     }
+
+    /** The acknowledgement a complaint gets within 24 hours of coming in (or of being opened again by them). */
+    static final Duration ACK_WITHIN = Duration.ofHours(24);
 
     /** Meta's customer-service window: free-form messages for 24 hours after the person's newest message. */
     public static final Duration WINDOW = Duration.ofHours(24);
@@ -2179,10 +2227,15 @@ public class TicketService {
      * the old number now).
      */
     private String whatsAppReplyTo(Ticket t) {
+        return whatsAppReplyTo(t, store.lastIncomingByWhatsApp(t.id()));
+    }
+
+    /** As above, given whether their newest message on it came by WhatsApp (for a ticket about to be made). */
+    private String whatsAppReplyTo(Ticket t, boolean lastInByWhatsApp) {
         // A ticket made by hand with a phone confirmed as the sender's own: always there (the phone is the only
         // way back from here). One not confirmed: only once a WhatsApp message from that number named its CLZ number
         boolean confirmed = t.source() == TicketSource.EMAIL_MANUAL && t.phoneConfirmed();
-        if (!confirmed && !store.lastIncomingByWhatsApp(t.id())) {
+        if (!confirmed && !lastInByWhatsApp) {
             return null;
         }
         return whatsAppNumber(t);
@@ -2370,7 +2423,10 @@ public class TicketService {
                 preview != null && preview.unread(),
                 preview == null || preview.authorId() == null || !"OUT".equals(preview.direction()) ? null
                         : names.getOrDefault(preview.authorId(), "Support"),
-                preview == null || !"OUT".equals(preview.direction()) ? null : preview.authorId());
+                preview == null || !"OUT".equals(preview.direction()) ? null : preview.authorId(),
+                // "Tell them yourself": by when the acknowledgement is due (24 hours from when it came in or was
+                // opened again by them), while it isn't sent
+                t.notAcknowledged() ? t.dueFrom().plus(ACK_WITHIN) : null);
     }
 
     /** Summaries for a list page, each with its newest message and unread mark (one query for the page). */
@@ -2499,7 +2555,7 @@ public class TicketService {
                           String requester, UUID assigneeId, String assigneeName, Instant createdAt,
                           Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged,
                           Instant reopenedAt, String preview, String previewFrom, boolean unread, String previewBy,
-                          UUID previewById) {
+                          UUID previewById, Instant tellBy) {
     }
 
     /**
@@ -2553,7 +2609,8 @@ public class TicketService {
      */
     public record Message(long seq, String direction, String author, String body, int attachments,
                           boolean senderVerified, Instant at, List<MessageFile> files, boolean whatsapp,
-                          List<Delivery> whatsappDeliveries, String about, boolean movable, String moveVia) {
+                          List<Delivery> whatsappDeliveries, String about, String aboutApp, boolean movable,
+                          String moveVia) {
         public Message {
             files = List.copyOf(files);
             whatsappDeliveries = List.copyOf(whatsappDeliveries);

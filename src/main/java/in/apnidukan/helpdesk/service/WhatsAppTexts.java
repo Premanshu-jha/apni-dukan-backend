@@ -152,7 +152,9 @@ final class WhatsAppTexts {
                         Language language) {
         Language l = usable(language);
         String words = theirWords == null ? "" : theirWords.replaceAll("\\s+", " ").strip();
-        String quote = words.length() <= 80 ? words : words.substring(0, 79) + "…";
+        // 80 characters at most with the "…", counted in code points: an emoji is never cut in half
+        String quote = words.codePointCount(0, words.length()) <= 80 ? words
+                : words.substring(0, words.offsetByCodePoints(0, 79)) + "…";
         return text(l, "moved", Map.of("from", from, "ticket", ticket, "quote", quote,
                 "date", TicketEmails.day(sentAt, l), "due", TicketEmails.day(dueBy, l)));
     }

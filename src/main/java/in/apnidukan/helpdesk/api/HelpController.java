@@ -65,15 +65,17 @@ public class HelpController {
      */
     @PostMapping("/tickets/{id}/messages")
     public TicketService.MyDetail add(@PathVariable UUID id, @Valid @RequestBody Add body) {
-        return tickets.addToMine(currentUser.get().userId(), id, body.message(), body.fileIds(), body.about());
+        return tickets.addToMine(currentUser.get().userId(), id, body.message(), body.fileIds(), body.about(),
+                body.app());
     }
 
     /**
      * @param fileIds photos, videos or PDFs to send with it (POST /files/ticket), at most 5; may be null
      * @param about   the app screen it was written from (a key such as "bookings"); may be null
+     * @param app     CUSTOMER or PARTNER: the app it was sent from (names the screen); may be null (older apps)
      */
     public record Add(@NotNull @Size(max = 6000) String message, @Size(max = 5) List<UUID> fileIds,
-                      @Size(max = 60) String about) {
+                      @Size(max = 60) String about, TicketSource app) {
     }
 
     /**

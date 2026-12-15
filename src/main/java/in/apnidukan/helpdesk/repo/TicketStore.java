@@ -207,10 +207,14 @@ public class TicketStore {
     public record MovedOut(UUID ticketId, String number, Instant at) {
     }
 
-    /** Where this ticket's messages were moved (MOVED_OUT events), oldest first: only tickets of the same person. */
+    /**
+     * Where this ticket's messages were moved (MOVED_OUT events), oldest first: only tickets of the same person. By
+     * the event's ref_ticket_id (V116); an older event by the number its words name.
+     */
     public List<MovedOut> movedOut(UUID ticketId, UUID requesterId) {
-        return jdbc.query("SELECT t.id, t.number, e.at FROM ticket_events e JOIN tickets t ON t.number = "
-                        + "CAST(substring(e.detail FROM 'CLZ-([0-9]+)') AS bigint) AND t.requester_id = ? "
+        return jdbc.query("SELECT t.id, t.number, e.at FROM ticket_events e JOIN tickets t ON (CASE WHEN "
+                        + "e.ref_ticket_id IS NOT NULL THEN t.id = e.ref_ticket_id ELSE t.number = "
+                        + "CAST(substring(e.detail FROM 'CLZ-([0-9]+)') AS bigint) END) AND t.requester_id = ? "
                         + "WHERE e.ticket_id = ? AND e.event = 'MOVED_OUT' ORDER BY e.id",
                 (rs, i) -> new MovedOut(rs.getObject(1, UUID.class), Ticket.label(rs.getLong(2)),
                         rs.getTimestamp(3).toInstant()), requesterId, ticketId);
@@ -507,7 +511,7 @@ public class TicketStore {
 
     public List<TicketMessage> messages(UUID ticketId) {
         return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
-                        + "whatsapp_id IS NOT NULL AS whatsapp, about "
+                        + "whatsapp_id IS NOT NULL AS whatsapp, about, about_app "
                         + "FROM ticket_messages WHERE ticket_id = ? ORDER BY seq", MESSAGE, ticketId);
     }
 
@@ -515,7 +519,7 @@ public class TicketStore {
             rs.getObject("id", UUID.class), rs.getLong("seq"), rs.getString("direction"),
             rs.getObject("author_id", UUID.class), rs.getString("body"), rs.getInt("attachments"),
             rs.getBoolean("sender_verified"), rs.getTimestamp("created_at").toInstant(), rs.getBoolean("whatsapp"),
-            rs.getString("about"));
+            rs.getString("about"), rs.getString("about_app"));
 
     /** The seq of the person's latest message (0 when none). */
     public long lastIncomingSeq(UUID ticketId) {
@@ -525,8 +529,24 @@ public class TicketStore {
     }
 
     public void addEvent(UUID ticketId, UUID actorId, String event, String detail, Instant now) {
-        jdbc.update("INSERT INTO ticket_events (ticket_id, actor_id, event, detail, at) VALUES (?, ?, ?, ?, ?)",
-                ticketId, actorId, event, detail == null ? null : cut(detail, 300), ts(now));
+        addEvent(ticketId, actorId, event, detail, null, now);
+    }
+
+    /** As above, about another ticket too ({@code refTicketId}: MOVED_OUT's new ticket). */
+    public void addEvent(UUID ticketId, UUID actorId, String event, String detail, UUID refTicketId, Instant now) {
+        jdbc.update("INSERT INTO ticket_events (ticket_id, actor_id, event, detail, ref_ticket_id, at) "
+                + "VALUES (?, ?, ?, ?, ?, ?)", ticketId, actorId, event, detail == null ? null : cut(detail, 300),
+                refTicketId, ts(now));
+    }
+
+    /**
+     * The app of the screen ({@code about}) on the person's newest message on the ticket, just written: CUSTOMER or
+     * PARTNER. Only a message that has a screen.
+     */
+    public void aboutApp(UUID ticketId, UUID authorId, String app) {
+        jdbc.update("UPDATE ticket_messages SET about_app = ? WHERE ticket_id = ? AND about IS NOT NULL AND seq = "
+                + "(SELECT max(seq) FROM ticket_messages WHERE ticket_id = ? AND direction = 'IN' AND author_id = ?)",
+                app, ticketId, ticketId, authorId);
     }
 
     public List<TicketEvent> events(UUID ticketId) {
@@ -762,6 +782,12 @@ public class TicketStore {
             sql.append(" AND coalesce(reopened_at, created_at) >= ?");
             args.add(ts(createdAfter));
         }
+        if (toTell) {
+            // "Tell them yourself": one page, in the order their 24 hours run out (the earliest first)
+            sql.append(" ORDER BY coalesce(reopened_at, created_at), id LIMIT ?");
+            args.add(limit);
+            return jdbc.query(sql.toString(), TICKET, args.toArray());
+        }
         if (before != null && beforeId != null) {
             // The first condition bounds the index scan; the second picks up after the cursor among equal times
             sql.append(" AND last_message_at <= ? AND (last_message_at < ? OR id > ?)");
@@ -805,11 +831,12 @@ public class TicketStore {
     }
 
     /**
-     * Tickets not resolved that support must still tell something by hand (the "we've got it" didn't go, or nothing
-     * reaches them to say their message moved): the "Tell them yourself" count, a person's own or (null) everyone's.
+     * Tickets support must still tell something by hand (the "we've got it" didn't go, or nothing reaches them to say
+     * their message moved), resolved ones too until support says they did: the "Tell them yourself" count, a
+     * person's own or (null) everyone's.
      */
     public long toTellOf(UUID assigneeId) {
-        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE not_acknowledged AND status <> 'RESOLVED' "
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE not_acknowledged "
                 + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, assigneeId, assigneeId);
         return n == null ? 0 : n;
     }
@@ -898,7 +925,7 @@ public class TicketStore {
     /** The newest message on this ticket, if any (a send repeated after a lost answer is the same as it). */
     public Optional<TicketMessage> lastMessage(UUID ticketId) {
         return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
-                + "whatsapp_id IS NOT NULL AS whatsapp, about FROM ticket_messages WHERE ticket_id = ? "
+                + "whatsapp_id IS NOT NULL AS whatsapp, about, about_app FROM ticket_messages WHERE ticket_id = ? "
                 + "ORDER BY seq DESC LIMIT 1", MESSAGE, ticketId)
                 .stream().findFirst();
     }
