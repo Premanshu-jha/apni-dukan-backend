@@ -3,6 +3,7 @@ package in.apnidukan.helpdesk.service;
 import in.apnidukan.common.notify.Language;
 import in.apnidukan.common.notify.NoticeTexts;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -16,7 +17,7 @@ final class WhatsAppTexts {
 
     private static final String KEY = "whatsapp.ticket.";
     private static final List<String> KEYS = List.of("ack", "ackQuote", "ackMore", "signedBy", "signature",
-            "resolved", "fileInApp", "fileLink");
+            "resolved", "fileInApp", "fileLink", "added", "moved", "reopened", "appCustomer", "appPartner");
     /** The public privacy policy the "Got it" links to (people without an account never saw it in an app). */
     static final String PRIVACY = "https://clozest.in/privacy";
     /** How much of their first message the "Got it" quotes back (their copy of the complaint). */
@@ -128,6 +129,34 @@ final class WhatsAppTexts {
             return Language.EN;
         }
         return max == hi ? Language.HI : max == te ? Language.TE : max == ta ? Language.TA : Language.KN;
+    }
+
+    /** "Clozest Support: we've added your message to ticket CLZ-1043..." (a message added from the app). */
+    static String added(String ticket, Instant dueBy, String app, Language language) {
+        Language l = usable(language);
+        String name = text(l, "PARTNER".equals(app) ? "appPartner" : "appCustomer", Map.of());
+        return text(l, "added", Map.of("ticket", ticket, "due", TicketEmails.day(dueBy, l), "app", name));
+    }
+
+    /** "Clozest Support: your message has opened ticket CLZ-1043 again. We'll resolve it by …" (never their words). */
+    static String reopened(String ticket, Instant dueBy, Language language) {
+        Language l = usable(language);
+        return text(l, "reopened", Map.of("ticket", ticket, "due", TicketEmails.day(dueBy, l)));
+    }
+
+    /**
+     * "...we've moved your message of 12 December 2026 ("the first words…") from ticket CLZ-1043 to a new ticket,
+     * CLZ-1050 ... we'll resolve it by …"
+     */
+    static String moved(String from, String ticket, String theirWords, Instant sentAt, Instant dueBy,
+                        Language language) {
+        Language l = usable(language);
+        String words = theirWords == null ? "" : theirWords.replaceAll("\\s+", " ").strip();
+        // 80 characters at most with the "…", counted in code points: an emoji is never cut in half
+        String quote = words.codePointCount(0, words.length()) <= 80 ? words
+                : words.substring(0, words.offsetByCodePoints(0, 79)) + "…";
+        return text(l, "moved", Map.of("from", from, "ticket", ticket, "quote", quote,
+                "date", TicketEmails.day(sentAt, l), "due", TicketEmails.day(dueBy, l)));
     }
 
     /** The language, if it has every WhatsApp text; English otherwise (never half one, half the other). */

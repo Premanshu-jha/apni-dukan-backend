@@ -16,15 +16,21 @@ import java.util.UUID;
  * @param notAcknowledged the "we've got it" was skipped, cancelled or not delivered
  * @param phoneConfirmed  a ticket made by hand (EMAIL_MANUAL): support confirmed the phone typed in is the
  *                        sender's own (then linked to its account and answered on WhatsApp); false for every other
+ * @param reopenedAt      when it was last opened again after a resolve (null: never); its "Due by" counts from here
  */
 public record Ticket(UUID id, long number, TicketSource source, TicketStatus status, String subject,
                      UUID requesterId, String requesterEmail, String requesterName, UUID assigneeId,
                      Instant createdAt, Instant lastMessageAt, Instant resolvedAt, long version,
                      boolean senderVerified, String requesterPhone,
-                     boolean notAcknowledged, boolean phoneConfirmed) {
+                     boolean notAcknowledged, boolean phoneConfirmed, Instant reopenedAt) {
 
     /** The prefix of every ticket number, in the apps and in email subjects. */
     public static final String PREFIX = "CLZ-";
+
+    /** When the 15-day grievance promise counts from: the last reopen (a new complaint then), else when it came in. */
+    public Instant dueFrom() {
+        return reopenedAt != null ? reopenedAt : createdAt;
+    }
 
     public String label() {
         return label(number);
