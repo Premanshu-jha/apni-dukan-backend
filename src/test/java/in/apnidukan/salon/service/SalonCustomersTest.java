@@ -1,0 +1,72 @@
+package in.apnidukan.salon.service;
+
+import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.security.RateLimiter;
+import in.apnidukan.salon.api.SalonCustomerResponses.CustomersPage;
+import in.apnidukan.salon.domain.CustomerFilter;
+import in.apnidukan.salon.repo.CustomerStore;
+import org.junit.jupiter.api.Test;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/** Who sees which phone number on Customers (app.customers.show-phones), and the walk-in phone rule. */
+class SalonCustomersTest {
+
+    static final Instant NOW = Instant.parse("2026-12-16T06:30:00Z");
+    static final UUID OWNER = UUID.randomUUID();
+    static final UUID SHOP = UUID.randomUUID();
+
+    private CustomersPage page(boolean showPhones) {
+        SalonAccess access = mock(SalonAccess.class);
+        when(access.ownerOrHelper(OWNER)).thenReturn(new SalonAccess.Caller(OWNER, SHOP, "OWNER", null, true));
+        RateLimiter limits = mock(RateLimiter.class);
+        when(limits.tryHit(anyString(), anyInt(), any())).thenReturn(true);
+        CustomerStore store = mock(CustomerStore.class);
+        CustomerStore.Customer online = new CustomerStore.Customer(UUID.randomUUID(), UUID.randomUUID(), "Srinivas",
+                "9200000001", null, 3, NOW, NOW, List.of("Haircut"), true, false, false);
+        CustomerStore.Customer walkIn = new CustomerStore.Customer(UUID.randomUUID(), null, "Venu", null,
+                "9848012345", 1, NOW, NOW, List.of(), false, true, false);
+        when(store.page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt())).thenReturn(
+                new CustomerStore.Page(new CustomerStore.Counts(2, 1, 1, 0, 0), List.of(online, walkIn)));
+        return new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), showPhones, 60)
+                .page(OWNER, null, null, null, null);
+    }
+
+    @Test
+    void anOnlineCustomersNumberIsHiddenUnlessTheSettingIsOn() {
+        CustomersPage off = page(false);
+        assertThat(off.items().get(0).phone()).isNull();
+        assertThat(off.items().get(0).kind()).isEqualTo("ONLINE");
+        assertThat(off.items().get(1).phone()).as("typed at the counter: always the salon's").isEqualTo("9848012345");
+        assertThat(off.items().get(1).kind()).isEqualTo("WALK_IN");
+
+        CustomersPage on = page(true);
+        assertThat(on.items().get(0).phone()).isEqualTo("9200000001");
+        assertThat(on.items().get(1).phone()).isEqualTo("9848012345");
+    }
+
+    @Test
+    void aWalkInsNumberIsStoredInTheSameFormAsAnAccountsNumber() {
+        assertThat(SalonDayService.walkInPhone("+91 98480 12345")).isEqualTo("9848012345");
+        assertThat(SalonDayService.walkInPhone("098480-12345")).isEqualTo("9848012345");
+        assertThat(SalonDayService.walkInPhone("919848012345")).isEqualTo("9848012345");
+        assertThat(SalonDayService.walkInPhone("9848012345")).isEqualTo("9848012345");
+        for (String wrong : new String[] {"12345", "5848012345", "0402345678", "98480123456", "abc"}) {
+            assertThatThrownBy(() -> SalonDayService.walkInPhone(wrong)).isInstanceOf(ApiException.class)
+                    .hasMessageNotContaining(wrong);
+        }
+    }
+}
