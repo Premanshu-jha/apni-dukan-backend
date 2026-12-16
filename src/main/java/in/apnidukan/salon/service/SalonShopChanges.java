@@ -5,6 +5,7 @@ import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.domain.SalonStaff;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.CustomerStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonClosingStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
@@ -52,11 +53,13 @@ class SalonShopChanges implements ShopChangeListener {
     private final SalonStaffRepository staff;
     private final SalonClosingStore closings;
     private final StaffHistoryStore staffHistory;
+    private final CustomerStore customers;
     private final Clock clock;
 
     SalonShopChanges(AppointmentStore appointments, ShopDirectory shops, SalonNotices notices,
                      SalonAccessStore access, SalonStaffRepository staff, SalonClosingStore closings,
-                     StaffHistoryStore staffHistory, Clock clock) {
+                     StaffHistoryStore staffHistory, CustomerStore customers, Clock clock) {
+        this.customers = customers;
         this.staffHistory = staffHistory;
         this.closings = closings;
         this.appointments = appointments;
@@ -186,7 +189,8 @@ class SalonShopChanges implements ShopChangeListener {
 
     /**
      * A closed salon's personal data goes (ShopRetirement): every barber, removed ones too, loses his name and photo,
-     * here and in the history. Returns their names (and which photo each had) for the salon's locked copy.
+     * here and in the history; the walk-ins' phone numbers typed at the counter are deleted. Returns their names (and
+     * which photo each had) and the numbers for the salon's locked copy.
      */
     @Override
     public java.util.Map<String, Object> retiring(UUID shopId, Instant now) {
@@ -204,6 +208,15 @@ class SalonShopChanges implements ShopChangeListener {
         }
         staff.flush();   // the photos' columns cleared before the shops module retires the files
         staffHistory.wipe(ids, RETIRED_BARBER);
-        return barbers.isEmpty() ? java.util.Map.of() : java.util.Map.of("barbers", barbers);
+        // The walk-ins' phone numbers (and their WhatsApp yes): to the locked copy, then deleted
+        java.util.List<java.util.Map<String, Object>> walkIns = customers.retireWalkInContacts(shopId);
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        if (!barbers.isEmpty()) {
+            out.put("barbers", barbers);
+        }
+        if (!walkIns.isEmpty()) {
+            out.put("walkInPhones", walkIns);
+        }
+        return out;
     }
 }
