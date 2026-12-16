@@ -50,6 +50,7 @@ public class PlayReports {
 
     private final PlayReportStore reports;
     private final SubscriptionStore subscriptions;
+    private final in.apnidukan.shops.repo.PlanChangeStore changes;
     private final GooglePlay googlePlay;
     private final JobLeases leases;
     private final org.springframework.transaction.support.TransactionTemplate transactions;
@@ -58,7 +59,9 @@ public class PlayReports {
 
     public PlayReports(PlayReportStore reports, SubscriptionStore subscriptions, GooglePlay googlePlay,
                        JobLeases leases, org.springframework.transaction.PlatformTransactionManager transactions,
-                       Clock clock, @Value("${app.jobs.enabled:true}") boolean enabled) {
+                       Clock clock, @Value("${app.jobs.enabled:true}") boolean enabled,
+                       in.apnidukan.shops.repo.PlanChangeStore changes) {
+        this.changes = changes;
         this.reports = reports;
         this.subscriptions = subscriptions;
         this.googlePlay = googlePlay;
@@ -86,7 +89,9 @@ public class PlayReports {
             return;
         }
         int amount = (int) Math.max(0, Math.min(amountPaise, Integer.MAX_VALUE));
-        Optional<String> initial = reports.initialOf(subscriptionId);
+        // A plan change's new subscription goes on from the first report of the same token (a new id each payment)
+        Optional<String> initial = reports.initialOf(subscriptionId).or(() -> changes.promoted(subscriptionId)
+                ? reports.initialOfToken(token.get()) : Optional.empty());
         if (initial.isEmpty()) {
             // Its first charge: the first transaction, with Google's token
             reports.queue("s-" + subscriptionId, paymentId, shopId, subscriptionId, null, token.get(), amount, at,
