@@ -1807,8 +1807,11 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
   walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`): a yes at one visit and no
   tick at a later one is a no from then on. Nothing is sent on WhatsApp in this round, and a yes can't be taken back
   from the app yet.
-- A walk-in that never becomes a visit takes its number with it: deleted when the salon cancels it, and by
-  `WalkInContactPurgeJob` (hourly) once its day is over if it wasn't completed (a no-show).
+- A walk-in that ends without becoming a visit takes its number with it: deleted when the salon cancels it, and by
+  `WalkInContactPurgeJob` (hourly) once its day is over if it was a no-show or cancelled (one still in the chair past
+  midnight is left: it will be completed). It looks only at rows added in the last 3 days.
+- Deleting a row whose tick was "no" first turns that salon's older yes rows for the number into no, so a delete never
+  brings an older yes back.
 - The same Idempotency-Key with another number or yes is 409 `IDEMPOTENCY_KEY_REUSED` (nothing recorded changes).
 - Numbers are never in a URL, an error message, a log line or analytics. A write the database refuses is logged with
   its SQL state and first line only, never "Failing row contains (...)" (`DatabaseErrors.withoutRowData`).
@@ -1820,7 +1823,7 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
 **Load.** One statement per call on the read copy, over one salon's completed visits (`ix_appointments_shop_completed`,
 V119, built CONCURRENTLY; an index-only scan, each visit's services by their key). Measured warm on Postgres 16 with
 1.5 million other visits, 1.6 million service rows and 500,000 other walk-in numbers: the list in 7 ms for a salon with
-1,500 completed visits and 0.75–0.8 s for one with 60,000; one walk-in by number 0.5 ms (their visits 0.3 ms); an
+1,500 completed visits and 0.5–1.0 s for one with 60,000 (depends on the plan); one walk-in by number 0.5 ms (their visits 0.3 ms); an
 online customer 0.4 ms; a walk-in by name 6 ms. Nothing is written and no lock is taken. Each server runs at most 3
 lists at once (`SALON_CUSTOMER_LISTS_AT_ONCE`); one more is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps
 wait out (never a sign-out). The app debounces the search and doesn't poll.
