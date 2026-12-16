@@ -750,3 +750,62 @@ their 2 usual services (`return_after_days`, 0 ignored), else 60 days. Visits = 
 | 18.36 | The rules at their edges: Haircut (21) + Beard trim (7), last visit 10 days ago; no interval, 60 days ± 1 hour; first visit 29 d 23 h / 30 d 1 h ago | Away (the shortest, 7, counts); away / not; new / not | Chips | CIT `theShortestComeBackInterval…` | OK-tested |
 | 18.37 | A walk-in (by number) later signs up and books on Clozest with the same number | Two customers: the account and the number (the numbers are stored in the same form as `users.phone`, so joining is possible later) | Two rows | — | Decision (joining not built) |
 | 18.38 | `CUSTOMERS_SHOW_PHONES` off | Online customers' numbers aren't even read from the database (the statement selects them only when on) | — | CIT `theStoreReadsOnlineNumbersOnlyWhenAskedTo` (page and one, on and off), SCT (the store is told), CIT `customersAreGrouped…` (null) | OK-tested |
+
+## 19. Dashboard and the salon's plan (V120; partner app "Dashboard"; `DASHBOARD_ENABLED`, off by default)
+
+Checked on `feat/salon-dashboard` (stacked on `feat/salon-customers`). Tests: `DIT` = `SalonDashboardIntegrationTest`
+(setting on), `DT` = `SalonDashboardTest`, `BHT` = `BusyHoursTest`. Rows 19.1 to 19.32 are the design's 32 scenarios
+(round 2b, Riya and Fatima); 19.33 on are the backend's own. Screens: the partner app's scenario rows D1 on.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 19.1 | Go back in time on Visits | `week=` a Monday, 12 weeks back or the week of approval if nearer (`visits.earliestWeek`); past weeks have no `booked` | ‹ › on Visits | DIT `anEarlierWeekAndWhereThePagerStops`, DT `theWeekIsAMonday…` | OK-tested |
+| 19.2 | Go back on Busy hours | No: always the last 4 open days of each weekday | "in the last 4 weeks" | DIT `busyHoursCount…` | OK-tested |
+| 19.3 | Go back on Your customers / Due / Who comes back | No: customers and due are "now"; who comes back has 3 months | — | DIT Grow tests | OK-tested |
+| 19.4 | Go back on Recorded income | 6 months in one answer, no arrows | — | DIT `recordedIncome…` | OK-tested |
+| 19.5 | Last month on Best services / Each barber | `month=` this month or up to 5 back; others 400 | One month bar | DIT `bestServicesAndEachBarber…`, DT `theMonthIs…` | OK-tested |
+| 19.6 | Tap a day on Visits | Each day carries its `date` | Opens Today on that day | partner D-rows | OK-tested (partner) |
+| 19.7 | One barber vs everyone on Visits / Busy hours | Everyone only (recommended: Pro's Each barber covers it) | — | — | Decision |
+| 19.8 | This month vs last | `income.lastMonthByNowPaise`; services and barbers by `month=` | Sentence | DIT `recordedIncome…` | OK-tested |
+| 19.9 | Monday morning | This week: Monday's done so far and what's booked | "0 visits so far…" | DT `theWeekIs…` (week from Monday) | OK-tested |
+| 19.10 | The 1st of a month | Income ₹0 so far vs last month's 1st at the same time; services and barbers `ready: false` | Wait text, ‹ for last month | DT `lastMonthByThisDay…` (same rule), DIT `bestServices…` (November not ready) | OK-tested |
+| 19.11 | 31st vs a 30-day month | Capped at last month's end (31 Mar compares with all of February) | — | DT `lastMonthByThisDayIsCappedAtItsEnd` | OK-tested |
+| 19.12 | Midnight | Everything on India dates; the cache is per India day (Due runs from today); `readAt` | "Updated …" | DT (cache key), DIT (dates) | OK-tested |
+| 19.13 | Closed on Sundays | Busy: the Sunday row all null; Visits: this week's Sunday `closed`; a past week's Sunday shows its visits as they were (the weekly hours keep no history) | Hatched "Closed"; "—" this week | DIT `thisWeeksVisits…`, `aPastWeekIsNeverClosedByTodaysWeeklyOff`, BHT `columnsRun…` | OK-tested |
+| 19.14 | A holiday week | Visits: the day `closed`. Busy: each weekday's last 4 open days, up to 8 weeks back, so a closed Tuesday is never an empty Tuesday | "—" | DIT `busyHoursCountEachWeekdaysLastFourOpenDays…` (closed 8 Dec skipped, 10 Nov counted) | OK-tested |
+| 19.15 | A barber on leave for a week | Counted as it was (fewer visits) | — | — | OK-untested (true numbers, nothing special) |
+| 19.16 | A new barber mid-month | `barbers[].from` = the day he was added | "from 10 Dec" | DIT `bestServices…` (Imran) | OK-tested |
+| 19.17 | A barber removed | Stays for the months he worked | His row | DIT `bestServices…` (Suresh) | OK-tested |
+| 19.18 | A visit given to another barber | Counts for `appointments.staff_id`, the barber it ended with | — | — | OK-untested (by design) |
+| 19.19 | A day with only walk-ins | Counted in visits, busy, income, services; in customers only with a name or number | — | DIT `thisWeeksVisits…`, `yourCustomers…` (the unnamed walk-in) | OK-tested |
+| 19.20 | The salon never taps Start | Those become no-shows and count nowhere | "done in the app" | DIT `thisWeeksVisits…` (NO_SHOW not counted) | OK-tested |
+| 19.21 | A booking moved to another day | It moves with it (this week is read fresh) | Booked bars change | DIT `thisWeekIsReadFresh…` | OK-tested |
+| 19.22 | A booking cancelled | It leaves `booked` | — | DIT `thisWeeksVisits…` (cancelled not counted) | OK-tested |
+| 19.23 | A service's price changed or renamed | Income keeps the booked price; services show the name now | — | DIT `bestServices…` (renamed) | OK-tested |
+| 19.24 | A service switched off | Still listed for the months it was done | — | DIT `bestServices…` (Shave) | OK-tested |
+| 19.25 | Weeks before approval | `beforeApproval` days; `week=` before the week of approval is 400 | "—" | DIT `anEarlierWeek…` | OK-tested |
+| 19.26 | Offline, then ‹ | (no call) | The usual offline message; the kept graphs stay | partner D-rows | OK-tested (partner) |
+| 19.27 | The plan changed to a lower one | Only the plan's sections are sent (others null) | They go into "More graphs" | DT `theDefaultPlanSendsOnlyItsSections…` | OK-tested |
+| 19.28 | A helper or barber | `/status` `enabled: false`; the dashboard 403 `NOT_ALLOWED` | No tab | DIT `onlyTheOwnerHas…`, DT `onlyTheOwner…` | OK-tested |
+| 19.29 | A walk-in added while the Dashboard is open | This week's Visits read on every call; the rest kept 5 minutes | Re-read on Today's change signal, at most every 30 s | DIT `thisWeekIsReadFresh…`, DT `thisWeeksVisitsAreReadEveryTime…` | OK-tested |
+| 19.30 | Tap a future day this week | Its `date` (not closed, not before approval) | Today on that day | partner D-rows | OK-tested (partner) |
+| 19.31 | 130% text in Tamil at 360 px | — | Tab labels wrap, 4 px apart | partner D-rows | OK-tested (partner) |
+| 19.32 | A barber added mid-month | As 19.16 | "Suresh · 31 visits · from 10 Dec" | DIT `bestServices…` | OK-tested |
+| 19.33 | `DASHBOARD_ENABLED` off (default) | 404 `DASHBOARD_OFF`; `/status` `{enabled: false, plan: null}`; nothing read | No tab | DT `offTheDashboardIsNotFound…`; over HTTP: SalonCustomersIntegrationTest `theDashboardIsOffByDefaultOverHttp` | OK-tested |
+| 19.34 | A salon without a plan row (every salon today) | `DASHBOARD_DEFAULT_PLAN` (START): visits and busy only | "More graphs" lists Grow and Pro | DIT `theDefaultPlanSends…`, DT | OK-tested |
+| 19.35 | A week that isn't a Monday, in the future, before the furthest week, or not a date; a month out of range | 400 `VALIDATION_FAILED` naming `week` / `month`, checked before anything is read or cached (only "before the week of approval" reads the approval day) | (the app only sends valid ones) | DIT, DT, DT `aWeekOrMonthOutOfRangeReadsAndCachesNothing` | OK-tested |
+| 19.36 | A salon with nothing yet, then its first booking | `hasAny` false, then true at once (this week is fresh) | Empty state, then the graphs | DIT `aSalonWithNothingYet…`, DT `aFirstVisitThisWeek…` | OK-tested |
+| 19.37 | Many owners at once on one server | Two bulkheads: at most 2 core reads at once (`DASHBOARD_HEAVY_READS_AT_ONCE`) and 8 light ones (this week, past weeks, month: `DASHBOARD_LIGHT_READS_AT_ONCE`), else 503 `SERVICE_BUSY`, `Retry-After: 2`; two for the same salon share one read; a salon whose core is cached reads this week while every heavy permit is held | The app waits it out | DT `aBurstOnOneServer…`, `thisWeekIsReadWhileEveryHeavyPermitIsHeld` | OK-tested |
+| 19.38 | 61 reads in a minute | 429 `TOO_MANY_REQUESTS` with `Retry-After` | — | DIT, DT | OK-tested |
+| 19.39 | Busy hours before 4 weeks since approval or 100 visits | `ready: false`, `visits` = the visits on the days counted (never before approval) | `dash.waitBusy` | DIT `busyHoursWait…` | OK-tested |
+| 19.40 | Due: the reminder's own day; already booked; a walk-in kept for later by number; reminders off | Due on the visit's end date + its shortest interval; left out; left out; listed without "Gets Clozest's reminder" | Due card | DIT `dueThisWeek…` | OK-tested |
+| 19.41 | Who comes back at exactly 60 days and at 61 | Back / not back; a month shows once its last day + 60 days has passed | Rows "3 of 4" | DIT `whoComesBack…` | OK-tested |
+| 19.42 | Every active service still on 14 days | `default14: true` (Grow and Pro) | The 14-day line on Your customers | DIT `theFourteenDayLine…` | OK-tested |
+| 19.43 | Load: a salon with 60,000 visits | Busy 8 weeks: index-only scan; income 6 months 55 ms warm; services a month 4 ms (each visit's services by key) | — | Measured locally (README) | OK-untested in CI (measured) |
+| 19.44 | A visit at 11:50 PM or 12:10 AM India time | On its India day and month (Visits, income) | — | DIT `aVisitNearMidnightInIndiaCountsOnItsIndiaDayAndMonth` | OK-tested |
+| 19.45 | A week across the new year (28 Dec–3 Jan) | One week; this week with booked, then a past week without; months Dec and Jan | "28 Dec–3 Jan" | DIT `aWeekAcrossTheNewYear` | OK-tested |
+| 19.46 | A visit booked in an offer's hours | Income at the offer price saved with it (`appointment_services.price_paise`), not the list price | — | DIT `anOfferPricedVisitCountsAtItsOfferPrice` | OK-tested |
+| 19.47 | Two salons' owners one after the other within 5 minutes | Each answer is that salon's own (cache keys hold the salon) | — | DIT `twoSalonsReadWithinFiveMinutesEachGetTheirOwnNumbers` | OK-tested |
+| 19.48 | Due: who gets Clozest's reminder | Only the count (`due.auto`); no item says who, so nobody learns a customer turned reminders off | "N of them get Clozest's reminder…" | DIT `dueThisWeek…` | OK-tested |
+| 19.49 | Due: "N more" | `GET /salon/customers?filter=DUE`: the same people as the card (same rule, days and "still to come"), latest visit first, paged and searched as the chips, `counts.due`; the other lists' answers unchanged (no `due`) | Customers on the due people | DIT `dueThisWeek…` | OK-tested |
+| 19.50 | Due: a customer in the chair right now | Not due (IN_SERVICE counts as still to come, even past its planned end); not on the DUE list either | Not listed | DIT `dueThisWeek…` (Hari) | OK-tested |

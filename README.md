@@ -1865,6 +1865,81 @@ who sees walk-in numbers (owner only, or helpers too: today both); how long walk
 **Deploy order.** Backend first: the new app sends `phone`/`whatsappOk`, which an older backend refuses (400
 `UNKNOWN_FIELD`).
 
+### Dashboard, and the salon's plan (V120; partner app "Dashboard", off until the plans launch)
+
+**What it is.** The salon owner's Dashboard tab (second tab, the owner only): graphs of the salon's visits, busy
+hours, customers, income, services and barbers, as designed in round 2 (Riya, Fatima; approved by Premanshu 16 Dec
+2026, 15:45). Scenario rows: `docs/scenarios.md` section 19.
+
+**Off until the plans launch.** `DASHBOARD_ENABLED` (`app.dashboard.enabled`) is **false by default**: then
+`GET /salon/dashboard` is 404 `DASHBOARD_OFF` and `/salon/dashboard/status` says `enabled: false`, so the app shows no
+tab. The three plans (Start, Grow, Pro) launch together later with the Plan screen and their prices.
+
+**The salon's plan (`salon_plans`, V120).** One row per salon (`START`, `GROW` or `PRO`, when and by whom it changed).
+A salon without a row has `DASHBOARD_DEFAULT_PLAN` (`app.dashboard.default-plan`, `START`), which is every salon today:
+nothing writes a row yet. The plan decides only which sections are sent: Start = Visits and Busy hours; Grow adds Your
+customers, Due this week and Who comes back; Pro adds Recorded income, Best services and Each barber. It is not
+connected to the subscription's price, Razorpay or Google Play, which are unchanged. *Choice to confirm:* with the
+default at Start, turning the Dashboard on before the tiers launch shows every salon Start's graphs and the "More
+graphs" card; setting `DASHBOARD_DEFAULT_PLAN=PRO` instead would show everyone everything until then.
+
+| Call | Who | What it does |
+| --- | --- | --- |
+| `GET /salon/dashboard/status` | any salon member | `{enabled, plan}`: `enabled` true only for the owner while the setting is on (the app shows the tab then) |
+| `GET /salon/dashboard?week=YYYY-MM-DD&month=YYYY-MM` | the owner (helpers and barbers: 403 `NOT_ALLOWED`) | `plan`, `readAt`, `approvedOn`, `hasAny` (false: the empty state), `default14`, and the sections below; a section the plan doesn't include is null. `week`: the Monday of the week on Visits, from 12 weeks back (or the week of approval if nearer, `visits.earliestWeek`) to this week; `month`: Best services and Each barber, this month or up to 5 back. Anything else: 400 `VALIDATION_FAILED` naming the field. At most 60 a minute per person (`DASHBOARD_READS_PER_MINUTE`), then 429 |
+
+**What each number is** (India dates and hours, Monday to Sunday; a visit is a COMPLETED appointment, the same set as
+History's "Done"; income is the booked price of its services):
+- `visits`: each day's completed visits; on this week also `booked` (bookings and walk-ins kept for later that haven't
+  ended, as Today's "still to come"). `closed`: a closed day or a "Closed" block (both dated), and on this week also
+  the weekly off (by the hours now; none when no hours are set). The weekly hours keep no history (`salon_hours` is
+  only the week as it is now), so a past week is never marked closed by today's weekly off: its days show the visits as
+  they were (an open day with none shows 0). `beforeApproval`: before the first APPROVED event (`shop_events`).
+- `busy`: whole visits by the hour of their start over each weekday's last 4 **open** days before this week, going
+  back up to 8 weeks, never counting a weekly off, a closed day or a day before approval. `ready` once approved 4 weeks
+  before this week and 100 visits on those days (`dash.waitBusy` until then). Emptiest: the open 2- to 4-hour window
+  on one day with the fewest visits per hour (ties: longer, then earlier); busiest: the 2-hour window with the most;
+  `even` when the emptiest isn't under half the average open hour (`BusyHours`).
+- `customers` (Grow): CustomerStore's customers, each counted once: new, then haven't come lately, then regulars, then
+  the rest. `ready` from 10.
+- `due` (Grow): each customer's last visit, due on its India end date plus the shortest non-zero come-back interval of
+  its services (the reminder's own rule, VisitFollowUpStore.REMIND_AT), today to 6 days ahead, leaving out anyone with
+  a booking or walk-in still to come, or in the chair now (IN_SERVICE, even past its planned end). The first 4 (name, service, day), the count, and how many get Clozest's reminder
+  by themselves (an online customer with reminders on and that visit's reminder not sent yet). No item says whether
+  that customer is reminded: it would show who turned the reminders off. "N more" opens Customers on the same people:
+  `GET /salon/customers?filter=DUE` (no chip of its own; `CustomerFilter.DUE` and DashboardStore's Due share the rule,
+  the days and the "still to come" statement, `CustomerStore.UPCOMING_KEYS`). That list is paged and searched like the
+  chips, latest visit first, and its `counts.due` is how many are due (left out of every other list's answer). The due
+  day is worked out for each customer's last visit only, by key.
+- `back` (Grow): customers by the month of their first visit, back = a second visit within 60 days; the latest 3
+  months whose last day + 60 days has passed. `ready` from 10 new customers in them.
+- `income` (Pro): this month so far and the 5 before; `lastMonthByNowPaise`: last month from the 1st to this day and
+  time (capped at its end), only once the whole of last month was after approval.
+- `month` (Pro): the services by income (the top 5 by their names now, then "Other services"), and each barber's
+  visits and income (removed barbers too; `from` when he was added inside that month). `ready` from 10 visits.
+
+**Checks first.** The setting, the owner, the week's and month's form and range (not after this week or month, not
+more than 12 weeks or 5 months back) are checked before anything is read or cached; only "not before the week of
+approval" needs the salon's approval day.
+
+**Fresh or cached.** This week's Visits is read on every call, so a walk-in added a moment ago shows at once. The rest
+is kept 5 minutes per salon on each server (`DASHBOARD_CACHE_SALONS` salons, 5,000): busy hours, customers, due, who
+comes back and income together; each month's services and barbers; each past week. Changing the week re-reads only
+Visits, changing the month only services and barbers.
+
+**Load.** All from the read copy. The customers' three statements are each one pass over the salon's completed visits,
+like the Customers list (7 ms for 1,500 visits, up to a second for 60,000), at most once in 5 minutes per salon. The
+rest read one salon's rows by `ix_appointments_shop_completed`, each visit's services by their key (a subquery per
+visit: a plain join over 6 months scanned every salon's service rows, 3.8 s cold; now 55 ms warm for 9,400 visits).
+Each server has two bulkheads, so the heavy reads never hold up the light ones: at most 2 core reads at once (busy
+hours, customers, due, who comes back, income: `DASHBOARD_HEAVY_READS_AT_ONCE`) and at most 8 of the rest (this week,
+a past week, a month's services and barbers: `DASHBOARD_LIGHT_READS_AT_ONCE`, kept below the read copy's pool of 10,
+`READ_DB_POOL_SIZE`). A salon whose core is cached is never held up by other salons' core reads. One more of either
+is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps wait out. Two calls for the same salon at once wait for one read. Nothing is written.
+
+**Deploy.** Backend first (the app asks `/status` and shows no tab on 404 or `enabled: false`). Then, when the plans
+launch: `DASHBOARD_ENABLED=true`, and the plan rows written by the Plan screen's own work.
+
 ### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
 
 **The apps' own addresses.** The Play Store apps' screens are files inside the app, shown under an address of their
