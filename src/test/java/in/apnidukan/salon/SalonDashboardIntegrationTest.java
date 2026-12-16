@@ -530,7 +530,7 @@ class SalonDashboardIntegrationTest {
             due.add(name);
             visit(null, name, null, daysAgo(7).minus(Duration.ofMinutes(i)), ravi, beard);     // each due today
         }
-        visit(null, "Not due", null, daysAgo(1), ravi, beard);
+        visit(null, "Not due", null, daysAgo(1), ravi, massage);                              // no come-back interval
         Reply first = get("/salon/customers?filter=DUE", owner);
         assertThat(first.status()).as(first.text()).isEqualTo(200);
         assertThat(field(field(first.body(), "counts"), "due")).isEqualTo(31);
