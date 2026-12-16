@@ -43,6 +43,7 @@ import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.domain.StaffShift;
 import in.apnidukan.salon.domain.StrikeKind;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.CustomerStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
 import in.apnidukan.salon.repo.SalonVersionStore;
@@ -122,6 +123,24 @@ public class SalonDayService {
     static final String OVERLAP = "23P01";
 
     static final TextField GUEST_NAME = new TextField("name", 2, 60);
+
+    /**
+     * A walk-in's phone number as typed ("+91 98480 12345", "098480-12345") in the 10-digit form stored, by the same
+     * rule as sign-in (auth's PhoneNumbers.normalize; modules don't share code, see ArchitectureTest) and the app's
+     * normalizePhone: 400 INVALID_PHONE when it isn't an Indian mobile number. The message never repeats the number.
+     */
+    static String walkInPhone(String input) {
+        String digits = input.replaceAll("\\D", "");
+        if (digits.length() == 12 && digits.startsWith("91")) {
+            digits = digits.substring(2);
+        } else if (digits.length() == 11 && digits.startsWith("0")) {
+            digits = digits.substring(1);
+        }
+        if (!digits.matches("[6-9]\\d{9}")) {
+            throw ApiException.badRequest("INVALID_PHONE", "Enter a 10-digit Indian mobile number");
+        }
+        return digits;
+    }
     static final TextField REASON = new TextField("reason", 2, 200);
 
     private final SalonAccess access;
@@ -141,12 +160,16 @@ public class SalonDayService {
     private final SalonVersionStore versions;
     private final VisitFollowUpStore followUps;
     private final Clock clock;
+    /** Walk-ins' numbers (walk_in_contacts), written with the walk-in. */
+    private final CustomerStore customers;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
                            SalonAccessStore salonAccess, StartCodes codes, SalonNotices notices, ShopDirectory shops,
                            ShopMemberships memberships, UserDirectory users, SalonEtags etags, SalonSetups setups,
-                           SalonVersionStore versions, VisitFollowUpStore followUps, Clock clock) {
+                           SalonVersionStore versions, VisitFollowUpStore followUps, CustomerStore customers,
+                           Clock clock) {
+        this.customers = customers;
         this.followUps = followUps;
         this.etags = etags;
         this.setups = setups;
@@ -520,6 +543,12 @@ public class SalonDayService {
      */
     @Transactional
     public AppointmentView addWalkIn(UUID userId, String idempotencyKey, WalkIn in) {
+        // The number and the WhatsApp yes are checked before anything else (nothing is added when they are wrong)
+        String phone = in.phone() == null || in.phone().isBlank() ? null : walkInPhone(in.phone());
+        boolean whatsappOk = Boolean.TRUE.equals(in.whatsappOk());
+        if (whatsappOk && phone == null) {
+            throw SalonCalendar.invalid("whatsappOk", "needs the customer's phone number");
+        }
         Caller c = access.walkIns(userId);
         UUID requestId = requestId(idempotencyKey);
         appointments.lockCustomer(c.userId());   // the same person's retries run one after the other
@@ -599,6 +628,9 @@ public class SalonDayService {
                     : barber.name() + " isn't free right now. Pick a barber who is free now.", details);
         }
         appointments.insertServices(a.id(), chosen);
+        if (phone != null) {
+            customers.addWalkInContact(a.id(), c.shopId(), phone, whatsappOk, c.userId(), now);
+        }
         appointments.event(a.id(), now, c.userId(), later ? "WALK_IN_KEPT" : "WALK_IN_STARTED", null);
         return salonView(c, a);
     }
