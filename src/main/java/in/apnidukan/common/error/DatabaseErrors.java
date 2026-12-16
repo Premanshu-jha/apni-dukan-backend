@@ -51,4 +51,25 @@ public final class DatabaseErrors {
         }
         return false;
     }
+
+    /**
+     * What a refused write may say in a log line: the SQL state and the first line of the database's own message
+     * ("new row for relation "x" violates check constraint "y""), never its Detail ("Failing row contains (...)",
+     * "Key (phone)=(...)"), which repeats the values written, phone numbers included.
+     */
+    public static String withoutRowData(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof java.sql.SQLException sql) {
+                String m = sql.getMessage() == null ? "" : sql.getMessage();
+                int cut = m.indexOf('\n');
+                int detail = m.indexOf("Detail:");
+                int end = cut < 0 ? m.length() : cut;
+                if (detail >= 0 && detail < end) {
+                    end = detail;
+                }
+                return "SQL state " + sql.getSQLState() + ": " + m.substring(0, end).strip();
+            }
+        }
+        return e.getClass().getSimpleName();
+    }
 }
