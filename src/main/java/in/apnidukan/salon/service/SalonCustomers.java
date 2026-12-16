@@ -69,16 +69,14 @@ public class SalonCustomers {
                           @Value("${app.customers.show-phones:false}") boolean showOnlinePhones,
                           @Value("${app.salon.customer-reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.customer-lists-at-once:3}") int listsAtOnce) {
-        if (listsAtOnce < 1) {
-            throw new IllegalStateException("app.salon.customer-lists-at-once must be at least 1");
-        }
         this.access = access;
         this.customers = customers;
         this.limits = limits;
         this.clock = clock;
         this.showOnlinePhones = showOnlinePhones;
         this.readsPerMinute = readsPerMinute;
-        this.lists = new Semaphore(listsAtOnce);
+        // At least one (0 would refuse every list); never thrown from here (SpotBugs CT_CONSTRUCTOR_THROW)
+        this.lists = new Semaphore(Math.max(1, listsAtOnce));
     }
 
     /**

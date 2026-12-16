@@ -350,7 +350,7 @@ public class CustomerStore {
         return Boolean.TRUE.equals(main.query("""
                         SELECT whatsapp_ok FROM walk_in_contacts WHERE shop_id = ? AND phone = ?
                         ORDER BY created_at DESC, appointment_id DESC LIMIT 1
-                        """, rs -> rs.next() ? rs.getBoolean(1) : Boolean.FALSE, shopId, phone));
+                        """, rs -> rs.next() && rs.getBoolean(1), shopId, phone));
     }
 
     /** The walk-in was cancelled: its number goes with it (in the caller's transaction). */
