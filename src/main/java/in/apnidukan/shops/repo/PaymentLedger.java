@@ -28,10 +28,30 @@ public class PaymentLedger {
         GOOGLE_PLAY
     }
 
-    /** A charge as it is recorded. */
+    /**
+     * A charge as it is recorded.
+     * @param plan           the plan it paid for (null: the single price of before, or the plans off)
+     * @param purpose        CYCLE (a month) or DIFFERENCE (an upgrade's pro-rated difference)
+     * @param subscriptionId the Razorpay subscription it came from (null: none, or Google Play's)
+     */
     public record Charge(UUID shopId, Source source, String externalId, long amountPaise, Long feePaise,
-                         Instant paidAt, Instant periodEnd, boolean test, boolean imported) {
+                         Instant paidAt, Instant periodEnd, boolean test, boolean imported, String plan,
+                         String purpose, String subscriptionId) {
+
+        /** A month's charge without a plan (as before the plans). */
+        public Charge(UUID shopId, Source source, String externalId, long amountPaise, Long feePaise, Instant paidAt,
+                      Instant periodEnd, boolean test, boolean imported) {
+            this(shopId, source, externalId, amountPaise, feePaise, paidAt, periodEnd, test, imported, null, CYCLE,
+                    null);
+        }
     }
+
+    /** Another charge for the same month: its payment, amount and Razorpay subscription (null if not known). */
+    public record OtherCharge(String paymentId, long amountPaise, String subscriptionId) {
+    }
+
+    public static final String CYCLE = "CYCLE";
+    public static final String DIFFERENCE = "DIFFERENCE";
 
     private final JdbcTemplate jdbc;
 
@@ -46,11 +66,12 @@ public class PaymentLedger {
     public boolean charge(Charge c, Instant now) {
         lockPayment(c.externalId());
         boolean added = jdbc.update("INSERT INTO subscription_payments (id, shop_id, source, kind, external_id, amount_paise, "
-                        + "fee_paise, paid_at, period_end, test, imported, created_at) "
-                        + "VALUES (?, ?, ?, 'CHARGE', ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind, external_id) DO NOTHING",
+                        + "fee_paise, paid_at, period_end, test, imported, created_at, plan, purpose, subscription_id) "
+                        + "VALUES (?, ?, ?, 'CHARGE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT (kind, external_id) DO NOTHING",
                 UUID.randomUUID(), c.shopId(), c.source().name(), c.externalId(), c.amountPaise(), c.feePaise(),
                 Timestamp.from(c.paidAt()), c.periodEnd() == null ? null : Timestamp.from(c.periodEnd()), c.test(),
-                c.imported(), Timestamp.from(now)) == 1;
+                c.imported(), Timestamp.from(now), c.plan(), c.purpose(), c.subscriptionId()) == 1;
         if (added) {
             for (Map<String, Object> w : jdbc.queryForList("DELETE FROM subscription_refunds_waiting "
                     + "WHERE payment_id = ? RETURNING refund_id, amount_paise, refunded_at", c.externalId())) {
@@ -89,6 +110,24 @@ public class PaymentLedger {
                         + "ON CONFLICT (kind, external_id) DO NOTHING",
                 UUID.randomUUID(), refundId, -Math.abs(amountPaise), Timestamp.from(at), imported,
                 Timestamp.from(now), chargeId) == 1;
+    }
+
+    /**
+     * Another Razorpay month's charge of the salon (not {@code paymentId}, not an upgrade's difference, not refunded
+     * in full) paying for a month ending within a day of {@code periodEnd}: two charges for the same month. Test-mode
+     * charges count too (they are the same mistake, only with nothing real taken).
+     */
+    public Optional<OtherCharge> otherChargeForMonth(UUID shopId, String paymentId, Instant periodEnd) {
+        return jdbc.query("SELECT c.external_id, c.amount_paise, c.subscription_id FROM subscription_payments c "
+                        + "WHERE c.shop_id = ? "
+                        + "AND c.kind = 'CHARGE' AND c.purpose = 'CYCLE' AND c.source <> 'GOOGLE_PLAY' "
+                        + "AND c.external_id <> ? AND c.period_end BETWEEN ?::timestamptz - INTERVAL '1 day' "
+                        + "AND ?::timestamptz + INTERVAL '1 day' AND c.amount_paise + COALESCE((SELECT sum(r.amount_paise) "
+                        + "FROM subscription_payments r WHERE r.kind = 'REFUND' AND r.charge_id = c.external_id), 0) > 0 "
+                        + "AND NOT EXISTS (SELECT 1 FROM subscription_refunds_due d WHERE d.payment_id = c.external_id) "
+                        + "ORDER BY c.paid_at LIMIT 1",
+                (rs, i) -> new OtherCharge(rs.getString(1), rs.getLong(2), rs.getString(3)), shopId, paymentId,
+                Timestamp.from(periodEnd), Timestamp.from(periodEnd)).stream().findFirst();
     }
 
     /** A recorded charge's amount (to give it back in full: Google Play's refunds say no amount). */

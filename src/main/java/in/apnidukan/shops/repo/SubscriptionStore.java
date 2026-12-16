@@ -60,14 +60,24 @@ public class SubscriptionStore {
                       String subscriptionId, Instant subscriptionMadeAt, String razorpayStatus,
                       Instant razorpayStatusAt, Instant creatingSince, int noticeLevel, Instant noticeFor,
                       boolean playAutoRenewing, Instant playExpiresAt, String playToken, Instant playPaidUntil,
-                      String playState) {
+                      String playState, String plan, String paidPlan, String playPlan, String playNextPlan,
+                      String playProduct, Instant playAppSeenAt) {
 
         /** A row without a Google Play subscription (everything before the Play Store app). */
         public Row(UUID shopId, Instant trialEndsAt, Instant paidUntil, Instant accessUntil, Instant bookableUntil,
                    String subscriptionId, Instant subscriptionMadeAt, String razorpayStatus, Instant razorpayStatusAt,
                    Instant creatingSince, int noticeLevel, Instant noticeFor) {
             this(shopId, trialEndsAt, paidUntil, accessUntil, bookableUntil, subscriptionId, subscriptionMadeAt,
-                    razorpayStatus, razorpayStatusAt, creatingSince, noticeLevel, noticeFor, false, null, null, null, null);
+                    razorpayStatus, razorpayStatusAt, creatingSince, noticeLevel, noticeFor, false, null, null, null, null,
+                    null, null, null, null, null, null);
+        }
+
+        /** The same row with these plans (salon_subscriptions.plan, paid_plan) and Play Store app mark (tests). */
+        public Row withPlans(String plan, String paidPlan, Instant playAppSeenAt) {
+            return new Row(shopId, trialEndsAt, paidUntil, accessUntil, bookableUntil, subscriptionId,
+                    subscriptionMadeAt, razorpayStatus, razorpayStatusAt, creatingSince, noticeLevel, noticeFor,
+                    playAutoRenewing, playExpiresAt, playToken, playPaidUntil, playState, plan, paidPlan, playPlan,
+                    playNextPlan, playProduct, playAppSeenAt);
         }
 
         /**
@@ -110,7 +120,7 @@ public class SubscriptionStore {
     private static final String COLUMNS = "shop_id, trial_ends_at, paid_until, bookable_until, "
             + "razorpay_subscription_id, subscription_made_at, razorpay_status, razorpay_status_at, creating_since, "
             + "notice_level, notice_for, play_auto_renewing, play_expires_at, play_purchase_token, play_paid_until, "
-            + "play_state";
+            + "play_state, plan, paid_plan, play_plan, play_next_plan, play_product, play_app_seen_at";
 
     private static final RowMapper<Row> ROW = (rs, i) -> {
         Instant trial = rs.getTimestamp("trial_ends_at").toInstant();
@@ -122,7 +132,9 @@ public class SubscriptionStore {
                 instant(rs.getTimestamp("razorpay_status_at")), instant(rs.getTimestamp("creating_since")),
                 rs.getInt("notice_level"), instant(rs.getTimestamp("notice_for")), rs.getBoolean("play_auto_renewing"),
                 instant(rs.getTimestamp("play_expires_at")), rs.getString("play_purchase_token"),
-                instant(rs.getTimestamp("play_paid_until")), rs.getString("play_state"));
+                instant(rs.getTimestamp("play_paid_until")), rs.getString("play_state"), rs.getString("plan"),
+                rs.getString("paid_plan"), rs.getString("play_plan"), rs.getString("play_next_plan"),
+                rs.getString("play_product"), instant(rs.getTimestamp("play_app_seen_at")));
     };
 
     private final JdbcTemplate jdbc;
@@ -172,10 +184,66 @@ public class SubscriptionStore {
      */
     public boolean saveCreated(UUID shopId, String subscriptionId, String status, Instant markedAt,
                                Instant paidUntilSeen, Instant now) {
+        return saveCreated(shopId, subscriptionId, null, status, markedAt, paidUntilSeen, now);
+    }
+
+    /** As above, with the plan it charges ({@code plan}: null for the single price of before). */
+    public boolean saveCreated(UUID shopId, String subscriptionId, String plan, String status, Instant markedAt,
+                               Instant paidUntilSeen, Instant now) {
         return jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = ?, subscription_made_at = ?, "
-                        + "razorpay_status = ?, razorpay_status_at = NULL, creating_since = NULL, updated_at = ? "
-                        + "WHERE shop_id = ? AND creating_since = ? AND paid_until IS NOT DISTINCT FROM ?",
-                subscriptionId, ts(now), status, ts(now), shopId, ts(markedAt), ts(paidUntilSeen)) == 1;
+                        + "razorpay_status = ?, razorpay_status_at = NULL, creating_since = NULL, plan = ?, "
+                        + "updated_at = ? WHERE shop_id = ? AND creating_since = ? AND paid_until IS NOT DISTINCT FROM ?",
+                subscriptionId, ts(now), status, plan, ts(now), shopId, ts(markedAt), ts(paidUntilSeen)) == 1;
+    }
+
+    /**
+     * A plan change's new subscription is authenticated (PlanChanges, the row locked): it becomes the salon's, with
+     * its plan and the status Razorpay gave at {@code statusAt}; a Play Store app's Razorpay (user choice billing)
+     * carries on with it, so its payments are still reported to Google. The old one is cancelled by the caller.
+     */
+    public void promote(UUID shopId, String subscriptionId, String plan, Instant madeAt, String status,
+                        Instant statusAt, boolean appBilling, Instant now) {
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = ?, subscription_made_at = ?, "
+                        + "razorpay_status = ?, razorpay_status_at = ?, creating_since = NULL, plan = ?, "
+                        + "app_billing_subscription_id = CASE WHEN ? THEN ? ELSE app_billing_subscription_id END, "
+                        + "notice_level = 0, notice_for = NULL, updated_at = ? WHERE shop_id = ?",
+                subscriptionId, ts(madeAt), status, ts(statusAt), plan, appBilling, subscriptionId, ts(now), shopId);
+    }
+
+    /**
+     * An upgrade's difference was paid: the rest of the paid month is on {@code plan}. Only while the month it was
+     * quoted for is still the salon's ({@code paidUntil}); returns whether it was written.
+     */
+    public boolean upgradePaidMonth(UUID shopId, String plan, Instant paidUntil, Instant now) {
+        return jdbc.update("UPDATE salon_subscriptions SET paid_plan = ?, updated_at = ? WHERE shop_id = ? "
+                + "AND paid_until = ?", plan, ts(now), shopId, ts(paidUntil)) == 1;
+    }
+
+    /** A card's AutoPay now charges {@code plan} from its next charge (updated in place at Razorpay). */
+    public void setAutoPayPlan(UUID shopId, String plan, String subscriptionId, Instant now) {
+        jdbc.update("UPDATE salon_subscriptions SET plan = ?, updated_at = ? WHERE shop_id = ? "
+                + "AND razorpay_subscription_id = ?", plan, ts(now), shopId, subscriptionId);
+    }
+
+    /** The owner opened Subscription in the Play Store app (once: the first time is kept). */
+    public void playAppSeen(UUID shopId, Instant now) {
+        jdbc.update("UPDATE salon_subscriptions SET play_app_seen_at = ? WHERE shop_id = ? AND play_app_seen_at IS NULL",
+                ts(now), shopId);
+    }
+
+    /**
+     * Google Play's plans for the salon's purchase (the row locked): the plan now, the one a deferred change moves
+     * to at the renewal (null: none), and the product (for cancel and acknowledge).
+     */
+    public void savePlayPlans(UUID shopId, String plan, String nextPlan, String product, Instant now) {
+        jdbc.update("UPDATE salon_subscriptions SET play_plan = ?, play_next_plan = ?, play_product = ?, updated_at = ? "
+                + "WHERE shop_id = ?", plan, nextPlan, product, ts(now), shopId);
+    }
+
+    /** Google Play paid the month up to paid_until on {@code plan} (an upgrade charged at once keeps the same end). */
+    public void playPaidPlan(UUID shopId, String plan, Instant paidUntil, Instant now) {
+        jdbc.update("UPDATE salon_subscriptions SET paid_plan = ?, updated_at = ? WHERE shop_id = ? "
+                + "AND paid_until = ?", plan, ts(now), shopId, ts(paidUntil));
     }
 
     /**
@@ -244,13 +312,18 @@ public class SubscriptionStore {
      * webhook changes nothing, and false is returned (nobody is told twice). The salon is bookable again at once.
      */
     public boolean paid(Row row, Instant paidUntil, Instant now) {
+        return paid(row, paidUntil, null, now);
+    }
+
+    /** As above, the month paid on {@code plan} (null: the single price of before, or the plans off). */
+    public boolean paid(Row row, Instant paidUntil, String plan, Instant now) {
         if (row.paidUntil() != null && !paidUntil.isAfter(row.paidUntil())) {
             return false;
         }
         Instant access = paidUntil.isAfter(row.trialEndsAt()) ? paidUntil : row.trialEndsAt();
-        return jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, bookable_until = ?, updated_at = ? "
-                        + "WHERE shop_id = ? AND (paid_until IS NULL OR paid_until < ?)",
-                ts(paidUntil), ts(bookableAfter(access)), ts(now), row.shopId(), ts(paidUntil)) == 1;
+        return jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, bookable_until = ?, paid_plan = ?, "
+                        + "updated_at = ? WHERE shop_id = ? AND (paid_until IS NULL OR paid_until < ?)",
+                ts(paidUntil), ts(bookableAfter(access)), plan, ts(now), row.shopId(), ts(paidUntil)) == 1;
     }
 
     /**
@@ -400,7 +473,12 @@ public class SubscriptionStore {
      * moved.
      */
     public boolean paidByPlay(Row row, Instant paidUntil, Instant now) {
-        boolean moved = paid(row, paidUntil, now);
+        return paidByPlay(row, paidUntil, null, now);
+    }
+
+    /** As above, the month paid on {@code plan}. */
+    public boolean paidByPlay(Row row, Instant paidUntil, String plan, Instant now) {
+        boolean moved = paid(row, paidUntil, plan, now);
         if (moved) {
             jdbc.update("UPDATE salon_subscriptions SET play_paid_until = ? WHERE shop_id = ?", ts(paidUntil),
                     row.shopId());
@@ -430,12 +508,29 @@ public class SubscriptionStore {
      * notices about it never attach it to a salon again.
      */
     public void dropPlay(UUID shopId, String purchaseToken, Instant now) {
-        jdbc.update("INSERT INTO play_dropped_purchases (purchase_token, shop_id, next_try_at, created_at) "
-                + "VALUES (?, ?, ?, ?) ON CONFLICT (purchase_token) DO NOTHING", purchaseToken, shopId, ts(now), ts(now));
+        dropPlay(shopId, purchaseToken, null, false, now);
+    }
+
+    /**
+     * As above, with the purchase's product (null: GOOGLE_PLAY_PRODUCT_ID). {@code replaced}: Google replaced it
+     * with a new purchase (a plan change, whose linkedPurchaseToken names it): retired here, and never cancelled at
+     * Google (that would stop the new one's plan change).
+     */
+    public void dropPlay(UUID shopId, String purchaseToken, String product, boolean replaced, Instant now) {
+        jdbc.update("INSERT INTO play_dropped_purchases (purchase_token, shop_id, product_id, cancelled, next_try_at, "
+                + "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_token) DO NOTHING", purchaseToken, shopId,
+                product, replaced, ts(now), ts(now));
         jdbc.update("UPDATE salon_subscriptions SET play_purchase_token = NULL, play_state = NULL, "
                         + "play_expires_at = NULL, play_auto_renewing = false, play_acknowledged = false, "
-                        + "play_checked_at = NULL, play_paid_until = NULL, updated_at = ? "
+                        + "play_checked_at = NULL, play_paid_until = NULL, play_plan = NULL, play_next_plan = NULL, "
+                        + "play_product = NULL, updated_at = ? "
                         + "WHERE shop_id = ? AND play_purchase_token = ?", ts(now), shopId, purchaseToken);
+    }
+
+    /** A dropped purchase's product (null: GOOGLE_PLAY_PRODUCT_ID, as before the plans). */
+    public Optional<String> droppedProduct(String purchaseToken) {
+        return jdbc.queryForList("SELECT product_id FROM play_dropped_purchases WHERE purchase_token = ? "
+                + "AND product_id IS NOT NULL", String.class, purchaseToken).stream().findFirst();
     }
 
     /** Whether this purchase was dropped by a salon (never attached again). */

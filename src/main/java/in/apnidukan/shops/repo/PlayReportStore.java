@@ -49,6 +49,15 @@ public class PlayReportStore {
     }
 
     /**
+     * The first report made with Google's token {@code token}: a plan change's new Razorpay subscription carries on
+     * with the same token, so its payments name that first one (each with its own new id).
+     */
+    public Optional<String> initialOfToken(String token) {
+        return jdbc.queryForList("SELECT id FROM play_external_transactions WHERE token = ? AND initial_id IS NULL "
+                + "ORDER BY created_at LIMIT 1", String.class, token).stream().findFirst();
+    }
+
+    /**
      * Claims the reports due now for this round: their next try moves to {@code claimedUntil} in the same statement
      * (SKIP LOCKED), so another server's round never takes the same ones, and one this round doesn't finish (the
      * server stopped) comes back by itself. Firsts before later ones (Google needs the first before it accepts a
