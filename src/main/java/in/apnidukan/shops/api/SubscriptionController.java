@@ -1,17 +1,22 @@
 package in.apnidukan.shops.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.shops.service.PlanChanges;
 import in.apnidukan.shops.service.PlaySubscriptions;
 import in.apnidukan.shops.service.SubscriptionService;
 import in.apnidukan.shops.service.SubscriptionService.Checkout;
 import in.apnidukan.shops.service.SubscriptionService.View;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+
+import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -32,7 +37,23 @@ public class SubscriptionController {
      * The Play Store app's checkout after the owner picked Razorpay on Google's choice screen: Google's token (none from
      * the website, which sends no body).
      */
-    public record CheckoutRequest(@Size(max = 1000) String externalTransactionToken) {
+    public record CheckoutRequest(@Size(max = 1000) String externalTransactionToken, @Size(max = 5) String plan) {
+    }
+
+    /** A plan change: START, GROW or PRO (plans on). */
+    public record PlanRequest(@NotBlank @Size(max = 5) String plan) {
+    }
+
+    /** The difference's order checkout answer, as Razorpay gives it to the app. */
+    public record DifferencePaid(@NotNull UUID changeId, @NotBlank @Size(max = 40) String razorpayPaymentId,
+                                 @NotBlank @Size(max = 40) String razorpayOrderId,
+                                 @NotBlank @Size(max = 128) String razorpaySignature) {
+    }
+
+    /** The new AutoPay's checkout answer for a plan change. */
+    public record PlanConfirm(@NotNull UUID changeId, @NotBlank @Size(max = 40) String razorpayPaymentId,
+                              @NotBlank @Size(max = 40) String razorpaySubscriptionId,
+                              @NotBlank @Size(max = 128) String razorpaySignature) {
     }
 
     /** The Play Store app's Google Play purchase (the owner picked Google Play on Google's choice screen). */
@@ -42,18 +63,23 @@ public class SubscriptionController {
     private final SubscriptionService subscriptions;
     private final PlaySubscriptions play;
     private final CurrentUserProvider currentUser;
+    private final PlanChanges planChanges;
 
     public SubscriptionController(SubscriptionService subscriptions, PlaySubscriptions play,
-                                  CurrentUserProvider currentUser) {
+                                  CurrentUserProvider currentUser, PlanChanges planChanges) {
+        this.planChanges = planChanges;
         this.subscriptions = subscriptions;
         this.play = play;
         this.currentUser = currentUser;
     }
 
-    /** Anyone in the salon: its trial, AutoPay and until when customers can find it. 404 NO_SHOP. */
+    /**
+     * Anyone in the salon: its trial, AutoPay and until when customers can find it (and its plans, with the plans on).
+     * The Play Store app adds ?app=play. 404 NO_SHOP.
+     */
     @GetMapping
-    public View mine() {
-        return subscriptions.mine(currentUser.get().userId());
+    public View mine(@RequestParam(name = "app", required = false) String app) {
+        return subscriptions.mine(currentUser.get().userId(), "play".equals(app));
     }
 
     /**
@@ -66,7 +92,8 @@ public class SubscriptionController {
     public Checkout checkout(@Valid @RequestBody(required = false) CheckoutRequest body) {
         String token = body == null || body.externalTransactionToken() == null
                 || body.externalTransactionToken().isBlank() ? null : body.externalTransactionToken().strip();
-        return subscriptions.checkout(currentUser.get().userId(), token);
+        String plan = body == null || body.plan() == null || body.plan().isBlank() ? null : body.plan().strip();
+        return subscriptions.checkout(currentUser.get().userId(), token, plan);
     }
 
     /**
@@ -77,6 +104,34 @@ public class SubscriptionController {
     @PostMapping("/google-play")
     public View googlePlay(@Valid @RequestBody PlayPurchase body) {
         return play.confirm(currentUser.get().userId(), body.purchaseToken());
+    }
+
+    /**
+     * Owner, plans on: change plan (see PlanChanges.change for the answers): what to pay now and the checkout to open
+     * (the difference's order, or the new AutoPay), or nothing (a card's AutoPay changed in place).
+     */
+    @PostMapping("/plan")
+    public PlanChanges.PlanCheckout changePlan(@Valid @RequestBody PlanRequest body) {
+        return planChanges.change(currentUser.get().userId(), body.plan().strip());
+    }
+
+    /** Owner: the difference's checkout answer; the higher plan starts at once. 400 PAYMENT_NOT_CONFIRMED. */
+    @PostMapping("/plan/difference")
+    public View differencePaid(@Valid @RequestBody DifferencePaid body) {
+        planChanges.differencePaid(currentUser.get().userId(), body.changeId(), body.razorpayOrderId(),
+                body.razorpayPaymentId(), body.razorpaySignature());
+        return subscriptions.mine(currentUser.get().userId());
+    }
+
+    /**
+     * Owner: the new AutoPay's checkout answer. The change shows as approved (being confirmed) until Razorpay's webhook
+     * makes the new AutoPay the salon's. 400 PAYMENT_NOT_CONFIRMED.
+     */
+    @PostMapping("/plan/confirm")
+    public View planApproved(@Valid @RequestBody PlanConfirm body) {
+        planChanges.approved(currentUser.get().userId(), body.changeId(), body.razorpayPaymentId(),
+                body.razorpaySubscriptionId(), body.razorpaySignature());
+        return subscriptions.mine(currentUser.get().userId());
     }
 
     /** Owner: the checkout's answer; AutoPay shows as on at once. 400 PAYMENT_NOT_CONFIRMED if it doesn't check out. */
