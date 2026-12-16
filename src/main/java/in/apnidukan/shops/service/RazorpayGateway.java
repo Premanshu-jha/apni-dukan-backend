@@ -82,7 +82,15 @@ public class RazorpayGateway {
 
     /** Payments can be taken: the key id, its secret and the plan are set. */
     public boolean configured() {
-        return !keyId.isBlank() && !keySecret.isBlank() && !planId.isBlank();
+        return keysSet() && !planId.isBlank();
+    }
+
+    /**
+     * The key id and its secret are set (the three plans' Razorpay plans are PlanCatalog's: with them, the single
+     * RAZORPAY_PLAN_ID may be empty).
+     */
+    public boolean keysSet() {
+        return !keyId.isBlank() && !keySecret.isBlank();
     }
 
     /** Webhooks can be checked: the webhook secret is set. */
@@ -92,7 +100,7 @@ public class RazorpayGateway {
 
     /** The key id the app's checkout opens with (public: it is in every checkout page). */
     public String keyId() {
-        requireConfigured();
+        requireKeys();
         return keyId;
     }
 
@@ -108,15 +116,35 @@ public class RazorpayGateway {
      */
     public Created createSubscription(UUID shopId, Instant startAt) {
         requireConfigured();
+        return createSubscription(shopId, startAt, planId, null, 0);
+    }
+
+    /**
+     * A new subscription to Razorpay plan {@code razorpayPlanId} (one of the three plans'). {@code changeId}: the plan
+     * change it is made for (in its notes, with the salon), or null. {@code upfrontPaise} above 0: taken with the
+     * first approval (an add-on; only where Razorpay allows it, see PlanCatalog.upfrontOnUpi).
+     */
+    public Created createSubscription(UUID shopId, Instant startAt, String razorpayPlanId, UUID changeId,
+                                      long upfrontPaise) {
+        requireKeys();
+        if (razorpayPlanId == null || razorpayPlanId.isBlank()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
+                    "Payments aren't set up yet. Please try again later.");
+        }
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("plan_id", planId);
+        body.put("plan_id", razorpayPlanId);
         body.put("total_count", TOTAL_COUNT);
         body.put("quantity", 1);
         body.put("customer_notify", 0);   // the app opens the checkout itself; Razorpay sends no links of its own
         if (startAt != null) {
             body.put("start_at", startAt.getEpochSecond());
         }
-        body.put("notes", Map.of("shop_id", shopId.toString()));
+        if (upfrontPaise > 0) {
+            body.put("addons", List.of(Map.of("item", Map.of("name", "Plan upgrade: the rest of this month",
+                    "amount", upfrontPaise, "currency", "INR"))));
+        }
+        body.put("notes", changeId == null ? Map.of("shop_id", shopId.toString())
+                : Map.of("shop_id", shopId.toString(), "plan_change_id", changeId.toString()));
         try {
             HttpRequest request = HttpRequest.newBuilder(endpoint.resolve("/v1/subscriptions"))
                     .timeout(ANSWER_TIMEOUT)
@@ -154,7 +182,7 @@ public class RazorpayGateway {
      * PAYMENTS_UNAVAILABLE when Razorpay doesn't answer; the caller tries again later.
      */
     public boolean cancelSubscription(String subscriptionId) {
-        requireConfigured();
+        requireKeys();
         if (!subscriptionId.matches("sub_[A-Za-z0-9]{1,36}")) {
             throw new IllegalArgumentException("Not a Razorpay subscription id");
         }
@@ -181,13 +209,198 @@ public class RazorpayGateway {
         }
     }
 
+    /**
+     * A one-off order for {@code amountPaise} (an upgrade's difference), captured as soon as it is paid; the salon and
+     * the plan change go in its notes (and the change's id as its receipt), so its webhooks say whose it is. Its id
+     * (order_...). 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
+     */
+    public String createOrder(UUID shopId, UUID changeId, long amountPaise) {
+        requireKeys();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("amount", amountPaise);
+        body.put("currency", "INR");
+        body.put("receipt", changeId.toString());
+        body.put("payment_capture", 1);
+        body.put("notes", Map.of("shop_id", shopId.toString(), "plan_change_id", changeId.toString(),
+                "purpose", "plan_difference"));
+        JsonNode answer = post("/v1/orders", body, "a new order");
+        String id = answer.path("id").asString("");
+        if (!id.startsWith("order_") || id.length() > 40) {
+            log.warn("Razorpay's answer to a new order had no usable id");
+            throw unavailable();
+        }
+        return id;
+    }
+
+    /** The order checkout's answer (razorpay_signature) belongs to this order and payment. */
+    public boolean orderSigned(String orderId, String paymentId, String signature) {
+        requireKeys();
+        return orderId != null && paymentId != null
+                && matches(hmac(keySecret, (orderId + "|" + paymentId).getBytes(StandardCharsets.UTF_8)), signature);
+    }
+
+    /** What a refund came to: done (taken now, or the payment is refunded already), or refused (kept, and looked at). */
+    public enum RefundResult { DONE, REFUSED }
+
+    /**
+     * Refunds {@code amountPaise} of a payment in full (normal speed), with the payment's id as its receipt (Razorpay's
+     * idempotency key: a second request is "Duplicate receipt found", never a second refund). The payment is read
+     * first, and again after a 400: DONE only when Razorpay took the refund now, or the payment is refunded in full
+     * (amount_refunded at least its amount), or our refund was asked for already (duplicate receipt). Any other 400
+     * (not enough balance, a dispute, not captured, another operation in progress) is REFUSED: the caller keeps it
+     * due and logs it. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
+     */
+    public RefundResult refund(String paymentId, long amountPaise) {
+        requireKeys();
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay payment id");
+        }
+        if (refundedInFull(paymentId)) {
+            return RefundResult.DONE;
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("amount", amountPaise);
+        body.put("speed", "normal");
+        body.put("receipt", paymentId);
+        body.put("notes", Map.of("reason", "charged twice"));
+        try {
+            post("/v1/payments/" + paymentId + "/refund", body, "a refund");
+            return RefundResult.DONE;
+        } catch (UnknownToRazorpay e) {
+            if (e.description().toLowerCase(java.util.Locale.ROOT).contains("duplicate receipt")
+                    || refundedInFull(paymentId)) {
+                return RefundResult.DONE;
+            }
+            log.error("Razorpay refused to refund payment {}: {}", paymentId, e.description());
+            return RefundResult.REFUSED;
+        }
+    }
+
+    private boolean refundedInFull(String paymentId) {
+        Payment p = payment(paymentId);
+        return p.amountPaise() > 0 && p.refundedPaise() >= p.amountPaise();
+    }
+
+    /** Captures an authorized payment (an account that doesn't capture on its own); captured already passes. */
+    public void capture(String paymentId, long amountPaise) {
+        requireKeys();
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay payment id");
+        }
+        try {
+            post("/v1/payments/" + paymentId + "/capture", Map.of("amount", amountPaise, "currency", "INR"),
+                    "a capture");
+        } catch (UnknownToRazorpay e) {
+            // Captured already (by Razorpay itself, or an earlier event): nothing to do
+        }
+    }
+
+    /** A Razorpay plan as Razorpay has it: its period, interval, amount and currency. */
+    public record RazorpayPlan(String period, int interval, long amountPaise, String currency) {
+    }
+
+    /** GET /v1/plans/{id}. {@link UnknownToRazorpay} when it doesn't exist; 503 when Razorpay doesn't answer. */
+    public RazorpayPlan plan(String planId) {
+        if (!planId.matches("plan_[A-Za-z0-9]{1,36}")) {
+            throw new UnknownToRazorpay("/v1/plans/?");
+        }
+        JsonNode p = get("/v1/plans/" + planId);
+        JsonNode item = p.path("item");
+        return new RazorpayPlan(p.path("period").asString(""), p.path("interval").asInt(0),
+                item.path("amount").asLong(0), item.path("currency").asString(""));
+    }
+
+    /** A subscription as Razorpay has it now: status (upper case) and how it pays (card, upi, emandate, or ""). */
+    public record SubscriptionInfo(String status, String paymentMethod) {
+
+        /** A card's AutoPay: Razorpay can change its plan in place (UPI and netbanking mandates can't be). */
+        public boolean card() {
+            return "card".equals(paymentMethod);
+        }
+    }
+
+    /**
+     * A subscription now (to find an approval whose webhook was lost, and whether it is a card's). 503
+     * PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
+     */
+    public SubscriptionInfo subscription(String subscriptionId) {
+        if (!subscriptionId.matches("sub_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay subscription id");
+        }
+        JsonNode sub = get("/v1/subscriptions/" + subscriptionId);
+        return new SubscriptionInfo(sub.path("status").asString("").toUpperCase(java.util.Locale.ROOT),
+                sub.path("payment_method").asString("").toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /**
+     * A card subscription moves to Razorpay plan {@code razorpayPlanId} from its next charge (schedule_change_at
+     * cycle_end: nothing is charged or refunded now; an upgrade's difference is our own order, paid before). A change
+     * scheduled before is cancelled first, so the newest pick wins. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't
+     * answer; {@link UnknownToRazorpay} when it refuses (the caller falls back to a new subscription).
+     */
+    public void changePlanAtCycleEnd(String subscriptionId, String razorpayPlanId) {
+        requireKeys();
+        if (!subscriptionId.matches("sub_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay subscription id");
+        }
+        try {
+            post("/v1/subscriptions/" + subscriptionId + "/cancel_scheduled_changes", Map.of(), "a scheduled change");
+        } catch (UnknownToRazorpay e) {
+            // None was scheduled: nothing to cancel
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("plan_id", razorpayPlanId);
+        body.put("schedule_change_at", "cycle_end");
+        body.put("customer_notify", 0);
+        send("PATCH", "/v1/subscriptions/" + subscriptionId, body, "a plan change");
+    }
+
+    private JsonNode post(String path, Map<String, Object> body, String what) {
+        return send("POST", path, body, what);
+    }
+
+    private JsonNode send(String method, String path, Map<String, Object> body, String what) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(endpoint.resolve(path))
+                    .timeout(ANSWER_TIMEOUT)
+                    .header("Authorization", authorization())
+                    .header("Content-Type", "application/json")
+                    .method(method, HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)))
+                    .build();
+            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() == 400) {
+                throw new UnknownToRazorpay(path, errorDescription(response.body()));
+            }
+            if (response.statusCode() / 100 != 2) {
+                log.warn("Razorpay refused {}: HTTP {}", what, response.statusCode());
+                throw unavailable();
+            }
+            return JSON.readTree(response.body());
+        } catch (JacksonException e) {
+            log.warn("Razorpay's answer to {} wasn't readable", what);
+            throw unavailable();
+        } catch (IOException e) {
+            log.warn("Razorpay didn't answer {}: {}", what, e.getClass().getSimpleName());
+            throw unavailable();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw unavailable();
+        }
+    }
+
     /** A paid invoice of a subscription: the payment that paid it and the end of the time it paid for. */
     public record PaidInvoice(String paymentId, Instant periodEnd) {
     }
 
-    /** A payment as Razorpay has it: amount, fee (with GST), when, and how much of it was refunded. */
+    /** A payment as Razorpay has it: amount, fee (with GST), when, how much was refunded, and its order (or ""). */
     public record Payment(String id, long amountPaise, Long feePaise, Instant createdAt, String status,
-                          long refundedPaise) {
+                          long refundedPaise, String orderId) {
+
+        /** Without its order (a subscription's charge). */
+        public Payment(String id, long amountPaise, Long feePaise, Instant createdAt, String status,
+                       long refundedPaise) {
+            this(id, amountPaise, feePaise, createdAt, status, refundedPaise, "");
+        }
     }
 
     /** A refund of a payment. */
@@ -217,9 +430,20 @@ public class RazorpayGateway {
     /** A read about an id Razorpay doesn't have (HTTP 400 or 404): skip it, trying again won't help. */
     public static final class UnknownToRazorpay extends RuntimeException {
         private static final long serialVersionUID = 1L;
+        /** Razorpay's own words for the refusal (error.description), or "". */
+        private final String description;
 
         UnknownToRazorpay(String path) {
+            this(path, "");
+        }
+
+        UnknownToRazorpay(String path, String description) {
             super("Razorpay doesn't know " + path.replaceAll("\\?.*", ""));
+            this.description = description == null ? "" : description;
+        }
+
+        public String description() {
+            return description;
         }
     }
 
@@ -254,7 +478,7 @@ public class RazorpayGateway {
         JsonNode fee = p.path("fee");
         return new Payment(paymentId, p.path("amount").asLong(0), fee.isNumber() ? fee.asLong() : null,
                 Instant.ofEpochSecond(p.path("created_at").asLong(0)), p.path("status").asString(""),
-                p.path("amount_refunded").asLong(0));
+                p.path("amount_refunded").asLong(0), p.path("order_id").asString(""));
     }
 
     /** A payment's refunds. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer. */
@@ -274,7 +498,7 @@ public class RazorpayGateway {
     }
 
     private JsonNode get(String path) {
-        requireConfigured();
+        requireKeys();
         try {
             HttpRequest request = HttpRequest.newBuilder(endpoint.resolve(path))
                     .timeout(ANSWER_TIMEOUT)
@@ -304,13 +528,24 @@ public class RazorpayGateway {
         }
     }
 
+    /** Razorpay's error.description in an answer (cut to 200 characters), or "". */
+    private static String errorDescription(byte[] body) {
+        try {
+            String d = JSON.readTree(body).path("error").path("description").asString("")
+                    .replaceAll("[\\r\\n\\t]", " ");
+            return d.length() > 200 ? d.substring(0, 200) : d;
+        } catch (JacksonException e) {
+            return "";
+        }
+    }
+
     private String authorization() {
         return "Basic " + Base64.getEncoder().encodeToString((keyId + ":" + keySecret).getBytes(StandardCharsets.UTF_8));
     }
 
     /** The checkout's answer (razorpay_signature) belongs to this payment and subscription. */
     public boolean checkoutSigned(String paymentId, String subscriptionId, String signature) {
-        requireConfigured();
+        requireKeys();
         return matches(hmac(keySecret, (paymentId + "|" + subscriptionId).getBytes(StandardCharsets.UTF_8)),
                 signature);
     }
@@ -318,6 +553,13 @@ public class RazorpayGateway {
     /** A webhook's body came from Razorpay (X-Razorpay-Signature). False without a webhook secret. */
     public boolean webhookSigned(byte[] body, String signature) {
         return webhooksConfigured() && matches(hmac(webhookSecret, body), signature);
+    }
+
+    private void requireKeys() {
+        if (!keysSet()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
+                    "Payments aren't set up yet. Please try again later.");
+        }
     }
 
     private void requireConfigured() {
