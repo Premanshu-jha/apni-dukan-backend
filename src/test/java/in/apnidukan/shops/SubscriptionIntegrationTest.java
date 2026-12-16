@@ -220,6 +220,21 @@ class SubscriptionIntegrationTest {
     }
 
     @Test
+    void withThePlansOffNothingAboutPlansShowsAndAPlanChangeIsRefused() {
+        approve();
+        Reply mine = get("/shops/me/subscription?app=play", owner);
+        assertThat(mine.body()).containsEntry("pricePerMonth", 500);
+        assertThat(mine.body().get("plans")).isNull();
+        assertThat(count("salon_subscriptions WHERE play_app_seen_at IS NOT NULL")).isZero();
+        assertThat(post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner).code()).isEqualTo("PLANS_OFF");
+        // A plan sent by a newer app is ignored: the single ₹500 plan
+        Reply r = post("/shops/me/subscription/checkout", Map.of("plan", "PRO"), owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        assertThat(RAZORPAY_BODIES.get(0)).contains("\"plan_id\":\"plan_500\"");
+        assertThat(count("salon_subscriptions WHERE plan IS NOT NULL OR paid_plan IS NOT NULL")).isZero();
+    }
+
+    @Test
     void everyoneInTheSalonSeesItOnlyTheOwnerPays() {
         approve();
         assertThat(get("/shops/me/subscription", helper).body()).containsEntry("state", "TRIAL")
