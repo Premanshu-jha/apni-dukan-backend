@@ -1,0 +1,370 @@
+package in.apnidukan.salon.repo;
+
+import in.apnidukan.common.config.ReadCopy;
+import org.springframework.stereotype.Repository;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * What the Dashboard reads (SalonDashboard), besides the customers' parts (CustomerStore). Every statement reads one
+ * salon's rows by an index of its own: appointments by ix_appointments_shop_time / ix_appointments_shop_completed
+ * (V119) for a range of days or months, and each visit's services by appointment_services' key, in a subquery per
+ * visit, so Postgres never scans every salon's service rows to join them (measured: a plain join over 6 months did,
+ * 3.8 s cold on 1.6 million service rows). A visit is a COMPLETED appointment (never a block), placed on the India
+ * date and hour of its start: the same set as History's "Done" (AppointmentStore.completedPaise), so one number on two
+ * screens matches. Read from the read copy (ReadCopy): the numbers may be a moment behind.
+ */
+@Repository
+public class DashboardStore {
+
+    private final ReadCopy reads;
+
+    public DashboardStore(ReadCopy reads) {
+        this.reads = reads;
+    }
+
+    /** The salon's opening hours: weekday (1 = Monday) to [open, close) minutes after midnight. */
+    public record Hours(int weekday, int openMin, int closeMin) {
+    }
+
+    /** A month's recorded income (the first day of the month, India). */
+    public record MonthIncome(LocalDate month, long paise) {
+    }
+
+    /** A service's times done and recorded income in a month. */
+    public record ServiceRow(UUID serviceId, String name, int times, long paise) {
+    }
+
+    /** A barber's visits and recorded income in a month; createdAt: when his profile was added. */
+    public record BarberRow(UUID staffId, String name, Instant createdAt, int visits, long paise) {
+    }
+
+    /**
+     * The salon's customers (as on Customers: CustomerStore), each counted once, in this order: new, haven't come
+     * lately, regulars (coming as usual), the rest (now and then).
+     */
+    public record Ring(int fresh, int away, int regular, int other) {
+
+        public int total() {
+            return fresh + away + regular + other;
+        }
+    }
+
+    /**
+     * A customer due in the days asked.
+     * @param service the service of their last visit that sets the day (the shortest come-back interval), named now
+     */
+    public record Due(String name, String service, LocalDate dueOn) {
+    }
+
+    /**
+     * The customers due in the days asked: how many, how many Clozest reminds by itself (an online customer with
+     * come-back reminders on and the reminder of that visit not sent yet), and the soonest few. Who in the list is
+     * reminded is never said: that would show that a customer turned the reminders off.
+     */
+    public record DueList(int count, int auto, List<Due> items) {
+
+        public DueList {
+            items = List.copyOf(items);
+        }
+    }
+
+    /** The customers whose first visit was in a month, and how many of them came again within 60 days. */
+    public record Cohort(LocalDate month, int back, int total) {
+    }
+
+    /** When the salon was first approved (its first APPROVED event), if ever. */
+    public Optional<Instant> firstApproved(UUID shopId) {
+        return reads.read(jdbc -> jdbc.query(
+                "SELECT min(at) AS at FROM shop_events WHERE shop_id = ? AND event = 'APPROVED'",
+                rs -> rs.next() ? Optional.ofNullable(instant(rs, "at")) : Optional.<Instant>empty(), shopId));
+    }
+
+    public List<Hours> hours(UUID shopId) {
+        return reads.read(jdbc -> jdbc.query(
+                "SELECT weekday, open_min, close_min FROM salon_hours WHERE shop_id = ? ORDER BY weekday",
+                (rs, n) -> new Hours(rs.getInt("weekday"), rs.getInt("open_min"), rs.getInt("close_min")), shopId));
+    }
+
+    /** The salon's closed days (its own, and any CLOSED block) in [from, to], India dates. */
+    public Set<LocalDate> closedDays(UUID shopId, LocalDate from, LocalDate to, Instant fromAt, Instant toAt) {
+        return reads.read(jdbc -> new HashSet<>(jdbc.query("""
+                        SELECT day FROM salon_closed_days WHERE shop_id = ? AND day BETWEEN ? AND ?
+                        UNION
+                        SELECT (starts_at AT TIME ZONE 'Asia/Kolkata')::date FROM appointments
+                        WHERE shop_id = ? AND kind = 'BLOCK' AND block_type = 'CLOSED' AND status = 'BLOCKED'
+                          AND starts_at >= ? AND starts_at < ?
+                        """, (rs, n) -> rs.getObject(1, LocalDate.class), shopId, from, to, shopId, at(fromAt),
+                at(toAt))));
+    }
+
+    /** Completed visits per India date in [from, to). */
+    public Map<LocalDate, Integer> visitsPerDay(UUID shopId, Instant from, Instant to) {
+        return reads.read(jdbc -> {
+            Map<LocalDate, Integer> out = new HashMap<>();
+            jdbc.query("""
+                    SELECT (starts_at AT TIME ZONE 'Asia/Kolkata')::date AS d, count(*) AS n FROM appointments
+                    WHERE shop_id = ? AND status = 'COMPLETED' AND starts_at >= ? AND starts_at < ?
+                    GROUP BY d
+                    """, rs -> {
+                out.put(rs.getObject("d", LocalDate.class), rs.getInt("n"));
+            }, shopId, at(from), at(to));
+            return out;
+        });
+    }
+
+    /**
+     * Still to come per India date: bookings and walk-ins kept for later, CONFIRMED and not over yet (as Today's
+     * "still to come"), starting before {@code to}.
+     */
+    public Map<LocalDate, Integer> bookedPerDay(UUID shopId, Instant now, Instant to) {
+        return reads.read(jdbc -> {
+            Map<LocalDate, Integer> out = new HashMap<>();
+            jdbc.query("""
+                    SELECT (starts_at AT TIME ZONE 'Asia/Kolkata')::date AS d, count(*) AS n FROM appointments
+                    WHERE shop_id = ? AND status = 'CONFIRMED' AND kind <> 'BLOCK' AND ends_at > ? AND starts_at < ?
+                    GROUP BY d
+                    """, rs -> {
+                out.put(rs.getObject("d", LocalDate.class), rs.getInt("n"));
+            }, shopId, at(now), at(to));
+            return out;
+        });
+    }
+
+    /** Completed visits per (India date, hour of its start) in [from, to). */
+    public Map<LocalDate, int[]> visitsPerDayHour(UUID shopId, Instant from, Instant to) {
+        return reads.read(jdbc -> {
+            Map<LocalDate, int[]> out = new HashMap<>();
+            jdbc.query("""
+                    SELECT (starts_at AT TIME ZONE 'Asia/Kolkata')::date AS d,
+                           extract(hour FROM starts_at AT TIME ZONE 'Asia/Kolkata')::int AS h, count(*) AS n
+                    FROM appointments WHERE shop_id = ? AND status = 'COMPLETED' AND starts_at >= ? AND starts_at < ?
+                    GROUP BY d, h
+                    """, rs -> {
+                out.computeIfAbsent(rs.getObject("d", LocalDate.class), k -> new int[24])[rs.getInt("h")] =
+                        rs.getInt("n");
+            }, shopId, at(from), at(to));
+            return out;
+        });
+    }
+
+    /** Whether the salon has any visit, or any booking still to come (else the Dashboard's empty state). */
+    public boolean hasAny(UUID shopId, Instant now) {
+        return Boolean.TRUE.equals(reads.read(jdbc -> jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM appointments WHERE shop_id = ? AND status = 'COMPLETED')
+                    OR EXISTS (SELECT 1 FROM appointments WHERE shop_id = ? AND status = 'CONFIRMED'
+                               AND kind <> 'BLOCK' AND ends_at > ?)
+                """, Boolean.class, shopId, shopId, at(now))));
+    }
+
+    /** Whether every active service still has the default 14 days to come back (V34), and there is one. */
+    public boolean allDefault14(UUID shopId) {
+        return Boolean.TRUE.equals(reads.read(jdbc -> jdbc.queryForObject("""
+                SELECT count(*) > 0 AND count(*) FILTER (WHERE return_after_days <> 14) = 0
+                FROM salon_services WHERE shop_id = ? AND active
+                """, Boolean.class, shopId)));
+    }
+
+    /** Recorded income (booked prices of completed visits) per India month in [from, to). */
+    public List<MonthIncome> incomeByMonth(UUID shopId, Instant from, Instant to) {
+        return reads.read(jdbc -> jdbc.query("""
+                SELECT date_trunc('month', a.starts_at AT TIME ZONE 'Asia/Kolkata')::date AS m,
+                       coalesce(sum((SELECT sum(s.price_paise) FROM appointment_services s
+                                     WHERE s.appointment_id = a.id)), 0) AS p
+                FROM appointments a
+                WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.starts_at >= ? AND a.starts_at < ?
+                GROUP BY m ORDER BY m
+                """, (rs, n) -> new MonthIncome(rs.getObject("m", LocalDate.class), rs.getLong("p")), shopId, at(from),
+                at(to)));
+    }
+
+    /** Recorded income of completed visits starting in [from, to). */
+    public long incomeBetween(UUID shopId, Instant from, Instant to) {
+        Long p = reads.read(jdbc -> jdbc.queryForObject("""
+                SELECT coalesce(sum((SELECT sum(s.price_paise) FROM appointment_services s
+                                     WHERE s.appointment_id = a.id)), 0)
+                FROM appointments a
+                WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.starts_at >= ? AND a.starts_at < ?
+                """, Long.class, shopId, at(from), at(to)));
+        return p == null ? 0 : p;
+    }
+
+    /** Completed visits starting in [from, to). */
+    public int visitsBetween(UUID shopId, Instant from, Instant to) {
+        Integer n = reads.read(jdbc -> jdbc.queryForObject("""
+                SELECT count(*) FROM appointments
+                WHERE shop_id = ? AND status = 'COMPLETED' AND starts_at >= ? AND starts_at < ?
+                """, Integer.class, shopId, at(from), at(to)));
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Each service's times done and recorded income in [from, to), most income first: the current name from
+     * salon_services (else the name it was booked under).
+     */
+    public List<ServiceRow> services(UUID shopId, Instant from, Instant to) {
+        // Grouped first, then each service's name now by its key (a handful of rows, never a join over every salon's
+        // services)
+        return reads.read(jdbc -> jdbc.query("""
+                SELECT g.service_id, coalesce((SELECT ss.name FROM salon_services ss WHERE ss.id = g.service_id),
+                                              g.name) AS name, g.times, g.p
+                FROM (SELECT s.service_id, min(s.name) AS name, count(*) AS times, sum(s.price_paise) AS p
+                      FROM appointments a
+                      CROSS JOIN LATERAL (SELECT x.service_id, x.name, x.price_paise FROM appointment_services x
+                                          WHERE x.appointment_id = a.id OFFSET 0) s   -- OFFSET 0: per visit, by key
+                      WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.starts_at >= ? AND a.starts_at < ?
+                      GROUP BY s.service_id) g
+                ORDER BY g.p DESC, g.times DESC, name, g.service_id
+                """, (rs, n) -> new ServiceRow(rs.getObject("service_id", UUID.class), rs.getString("name"),
+                rs.getInt("times"), rs.getLong("p")), shopId, at(from), at(to)));
+    }
+
+    /**
+     * Each barber's completed visits and recorded income in [from, to): the barber a visit ended with
+     * (appointments.staff_id), removed barbers too. Most visits first.
+     */
+    public List<BarberRow> barbers(UUID shopId, Instant from, Instant to) {
+        return reads.read(jdbc -> {
+            List<BarberRow> out = new ArrayList<>();
+            jdbc.query("""
+                    SELECT g.staff_id, st.name, st.created_at, g.visits, g.p
+                    FROM (SELECT a.staff_id, count(*) AS visits,
+                                 coalesce(sum((SELECT sum(s.price_paise) FROM appointment_services s
+                                               WHERE s.appointment_id = a.id)), 0) AS p
+                          FROM appointments a
+                          WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.starts_at >= ? AND a.starts_at < ?
+                          GROUP BY a.staff_id) g
+                    CROSS JOIN LATERAL (SELECT x.name, x.created_at FROM salon_staff x
+                                        WHERE x.id = g.staff_id OFFSET 0) st
+                    ORDER BY g.visits DESC, g.p DESC, st.name, g.staff_id
+                    """, rs -> {
+                out.add(new BarberRow(rs.getObject("staff_id", UUID.class), rs.getString("name"),
+                        instant(rs, "created_at"), rs.getInt("visits"), rs.getLong("p")));
+            }, shopId, at(from), at(to));
+            return out;
+        });
+    }
+
+    // ---------- customers (CustomerStore's people: VISITS_WITH_KEYS, CUSTOMERS) ----------
+
+    /** Parameters: now, shop, shop (its services), false (no phones are read). */
+    private static final String RING = "WITH " + CustomerStore.VISITS_WITH_KEYS + CustomerStore.CUSTOMERS + """
+            SELECT count(*) FILTER (WHERE fresh) AS fresh,
+                   count(*) FILTER (WHERE NOT fresh AND away) AS away,
+                   count(*) FILTER (WHERE NOT fresh AND NOT away AND regular) AS regular,
+                   count(*) FILTER (WHERE NOT fresh AND NOT away AND NOT regular) AS other
+            FROM c
+            """;
+
+    /**
+     * Each customer's last visit, its due day by the reminder's own rule (VisitFollowUpStore.REMIND_AT: the visit's
+     * India end date plus the shortest non-zero come-back interval of its services), leaving out customers with a
+     * booking or a walk-in kept for later still to come (keyed as in VISITS_WITH_KEYS). Parameters: now, shop, shop
+     * (still to come), first day, last day, how many items.
+     */
+    private static final String DUE = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
+            ),
+            """ + CustomerStore.UPCOMING_KEYS + """
+            ,
+            lastv AS (
+                SELECT DISTINCT ON (k) k, id FROM v WHERE k IS NOT NULL ORDER BY k, starts_at DESC, id DESC
+            ),
+            d AS (
+                SELECT l.k, a.kind, a.customer_id, a.guest_name,
+                       (SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days)
+                        FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
+                        WHERE aps.appointment_id = a.id AND ss.return_after_days > 0) AS due_on,
+                       (SELECT ss.name
+                        FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
+                        WHERE aps.appointment_id = a.id AND ss.return_after_days > 0
+                        ORDER BY ss.return_after_days, aps.position LIMIT 1) AS service,
+                       a.kind = 'BOOKING'
+                           AND coalesce((SELECT p.come_back_reminders FROM salon_customer_prefs p
+                                         WHERE p.user_id = a.customer_id), true)
+                           AND EXISTS (SELECT 1 FROM visit_follow_ups f
+                                       WHERE f.appointment_id = a.id AND f.remind_at IS NOT NULL) AS auto
+                FROM lastv l JOIN appointments a ON a.id = l.id
+                WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = l.k)
+            )
+            SELECT CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE btrim(d.guest_name) END AS name, d.service, d.due_on,
+                   count(*) OVER () AS n_all, count(*) FILTER (WHERE d.auto) OVER () AS n_auto
+            FROM d LEFT JOIN users u ON u.id = d.customer_id
+            WHERE d.due_on BETWEEN ?::date AND ?::date
+            ORDER BY d.due_on, name NULLS LAST, d.k
+            LIMIT ?
+            """;
+
+    /**
+     * Customers by the month (India) of their first visit, and whether their second came within 60 days, for the
+     * latest 3 months whose last day + 60 days is on or before the day given. Parameters: now, shop, that day.
+     */
+    private static final String BACK = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
+            ),
+            r AS (
+                SELECT k, starts_at, row_number() OVER (PARTITION BY k ORDER BY starts_at, id) AS i
+                FROM v WHERE k IS NOT NULL
+            ),
+            f AS (
+                SELECT k, min(starts_at) FILTER (WHERE i = 1) AS first_at, min(starts_at) FILTER (WHERE i = 2) AS second_at
+                FROM r WHERE i <= 2 GROUP BY k
+            ),
+            m AS (
+                SELECT date_trunc('month', first_at AT TIME ZONE 'Asia/Kolkata')::date AS month,
+                       second_at IS NOT NULL AND second_at <= first_at + interval '60 days' AS back
+                FROM f
+            )
+            SELECT month, count(*) FILTER (WHERE back) AS back, count(*) AS total FROM m
+            WHERE (month + interval '1 month')::date - 1 + 60 <= ?::date
+            GROUP BY month ORDER BY month DESC LIMIT 3
+            """;
+
+    public Ring ring(UUID shopId, Instant now) {
+        return reads.read(jdbc -> jdbc.query(RING, rs -> rs.next()
+                ? new Ring(rs.getInt("fresh"), rs.getInt("away"), rs.getInt("regular"), rs.getInt("other"))
+                : new Ring(0, 0, 0, 0), at(now), shopId, shopId, false));
+    }
+
+    /** The customers due from {@code from} to {@code to} (India dates), soonest first; {@code size} of them listed. */
+    public DueList due(UUID shopId, Instant now, LocalDate from, LocalDate to, int size) {
+        return reads.read(jdbc -> {
+            List<Due> items = new ArrayList<>();
+            int[] counts = new int[2];
+            jdbc.query(DUE, rs -> {
+                counts[0] = rs.getInt("n_all");
+                counts[1] = rs.getInt("n_auto");
+                items.add(new Due(rs.getString("name"), rs.getString("service"),
+                        rs.getObject("due_on", LocalDate.class)));
+            }, at(now), shopId, shopId, from, to, size);
+            return new DueList(counts[0], counts[1], items);
+        });
+    }
+
+    /** The latest 3 months of new customers whose 60 days have passed by {@code today}, latest first. */
+    public List<Cohort> back(UUID shopId, Instant now, LocalDate today) {
+        return reads.read(jdbc -> jdbc.query(BACK, (rs, n) -> new Cohort(rs.getObject("month", LocalDate.class),
+                rs.getInt("back"), rs.getInt("total")), at(now), shopId, today));
+    }
+
+    // ---------- rows ----------
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime t = rs.getObject(column, OffsetDateTime.class);
+        return t == null ? null : t.toInstant();
+    }
+
+    private static OffsetDateTime at(Instant instant) {
+        return AppointmentStore.at(instant);
+    }
+}
