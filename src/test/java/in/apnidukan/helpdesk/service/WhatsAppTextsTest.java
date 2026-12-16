@@ -46,7 +46,8 @@ class WhatsAppTextsTest {
                 .containsExactly("Refunded.\n\n— Neha, Clozest Support · CLZ-1043");
         assertThat(WhatsAppTexts.reply("CLZ-1043", "Refunded.", true, null, Language.EN))
                 .containsExactly("Refunded.\n\nWe've marked ticket CLZ-1043 as resolved. If you still need help, just "
-                        + "write here and it will open again.\n\n— Clozest Support · CLZ-1043");
+                        + "write here: within 7 days it opens again, later it starts a new request.\n\n— Clozest "
+                        + "Support · CLZ-1043");
         assertThat(WhatsAppTexts.reply("CLZ-1043", "", false, "Neha", Language.EN))
                 .containsExactly("— Neha, Clozest Support · CLZ-1043");
     }
@@ -65,5 +66,14 @@ class WhatsAppTextsTest {
         // No space at all: cut at the limit, never inside an emoji
         List<String> solid = WhatsAppTexts.reply("CLZ-1043", "😀".repeat(3000), false, "Neha", Language.EN);
         solid.forEach(p -> assertThat(Character.isHighSurrogate(p.charAt(p.length() - 1))).isFalse());
+    }
+
+    @Test
+    void aLongQuoteIsCutAtEightyCharactersWithoutSplittingAnEmoji() {
+        String words = "a".repeat(78) + "😀😀😀";   // 81 code points, 84 chars
+        String text = WhatsAppTexts.moved("CLZ-1001", "CLZ-1002", words, java.time.Instant.parse("2026-12-10T06:30:00Z"),
+                java.time.Instant.parse("2026-12-25T06:30:00Z"), Language.EN);
+        assertThat(text).contains("a".repeat(78) + "😀…").doesNotContain("😀😀");
+        assertThat(text.chars().filter(c -> Character.isSurrogate((char) c)).count() % 2).isZero();   // no half emoji
     }
 }

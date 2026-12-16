@@ -1258,6 +1258,257 @@ class WhatsAppIntegrationTest {
     }
 
     /** A guest's ticket (its "Got it" sent); returns its id. */
+    @Test
+    void aPlainAddsCopyGoesOnWhatsAppOnlyInsideTheWindowAndTheBudgetOncePerRoundAndHour() {
+        // Asha has no email: a copy of what she adds in the app goes on WhatsApp, where her ticket came from
+        jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        inbox.drain();
+        String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        long replies = count("ticket_whatsapp WHERE kind = 'REPLY'");
+
+        // Inside the window and the budget: sent (a REPLY, never counted as an acknowledgement) and logged
+        assertThat(add(id, "Also the salon was closed when I went").status()).isEqualTo(200);
+        assertThat(count("ticket_whatsapp WHERE kind = 'REPLY'")).isEqualTo(replies + 1);
+        assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(1);
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(1);
+
+        // One per round: a second add before support replies sends nothing
+        CLOCK.advance(Duration.ofMinutes(10));
+        add(id, "And the staff did not pick up the phone");
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(1);
+
+        // A new round (support replied) but within the hour of the last copy: still nothing
+        assertThat(reply(id, "We're checking with the salon.", List.of()).status()).isEqualTo(200);
+        CLOCK.advance(Duration.ofMinutes(5));
+        add(id, "Thanks, waiting for your answer");
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(1);
+        // An hour after the last copy: the next one goes
+        CLOCK.advance(Duration.ofMinutes(50));
+        add(id, "Any update on this please?");
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(2);
+
+        // Outside the 24-hour window (nothing from her on WhatsApp since): skipped, never "Not acknowledged"
+        CLOCK.set(NOW.plus(Duration.ofHours(25)));
+        reply(id, "The salon says it was a mistake.", List.of());
+        CLOCK.advance(Duration.ofMinutes(1));
+        long before = count("ticket_whatsapp");
+        add(id, "So will I get my money back?");
+        assertThat(count("ticket_whatsapp")).isEqualTo(before);
+        assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(2);
+        assertThat(count("ticket_events WHERE event = 'WHATSAPP_SKIPPED' AND detail LIKE '%window is closed%'"))
+                .isEqualTo(1);
+        assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                .isEqualTo(false);
+        // The skip counts as the round's copy: a run of adds isn't a run of skips
+        CLOCK.advance(Duration.ofMinutes(10));
+        add(id, "Please tell me soon");
+        assertThat(count("ticket_events WHERE event = 'WHATSAPP_SKIPPED'")).isEqualTo(1);
+
+        // Over the hour's acknowledgement budget (a flood of new WhatsApp tickets): skipped the same way
+        Object budget = org.springframework.test.util.ReflectionTestUtils.getField(settings, "acksPerHour");
+        org.springframework.test.util.ReflectionTestUtils.setField(settings, "acksPerHour", 1);
+        try {
+            signed(textAt("919000000003", "Asha", "wamid.in.2", "I'm here", CLOCK.instant().getEpochSecond()));
+            inbox.drain();   // her window is open again
+            reply(id, "Yes, the refund is on its way.", List.of());
+            signed(textAt(GUEST, "Ravi", "wamid.in.3", "My booking is wrong, please help",
+                    CLOCK.instant().getEpochSecond()));
+            inbox.drain();
+            assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(2);   // the budget of 1 is used
+            CLOCK.advance(Duration.ofMinutes(1));
+            before = count("ticket_whatsapp WHERE ticket_id = '" + id + "'");
+            add(id, "Thank you, when will it reach me?");
+            assertThat(count("ticket_whatsapp WHERE ticket_id = '" + id + "'"))
+                    .isEqualTo(before);
+            assertThat(count("ticket_events WHERE event = 'WHATSAPP_SKIPPED' AND detail LIKE 'Too many%copy%'"))
+                    .isEqualTo(1);
+            assertThat(count("ticket_events WHERE event = 'COPY_SENT'")).isEqualTo(2);
+            assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                    .isEqualTo(false);
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(settings, "acksPerHour", budget);
+        }
+    }
+
+    @Test
+    void twoAppReopensAtOnceAtTheLastAckOfTheBudgetMakeExactlyThatOneAck() throws Exception {
+        UUID ravi = person("9000000004");
+        for (UUID who : List.of(customer, ravi)) {
+            jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", who);
+        }
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        signed(textAt("919000000004", "Ravi", "wamid.in.2", "My payment did not go through", NOW.getEpochSecond()));
+        inbox.drain();
+        String asha = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        String his = (String) only(get("/helpdesk/tickets", ravi)).get("id");
+        for (String id : List.of(asha, his)) {
+            assertThat(post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha).status()).isEqualTo(200);
+        }
+        // A day later (past each ticket's own 24 hours): one ack already this hour, from a new WhatsApp ticket
+        CLOCK.set(NOW.plus(Duration.ofHours(25)));
+        signed(textAt(GUEST, "Ravi", "wamid.in.3", "My booking is wrong, please help", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        long before = count("ticket_whatsapp WHERE kind = 'ACK'");
+        Object budget = org.springframework.test.util.ReflectionTestUtils.getField(settings, "acksPerHour");
+        org.springframework.test.util.ReflectionTestUtils.setField(settings, "acksPerHour", 2);   // N = 2, N-1 used
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var a = pool.submit(() -> {
+                start.await();
+                return post("/helpdesk/tickets/" + asha + "/messages", Map.of("message", "It happened again today"),
+                        customer).status();
+            });
+            var b = pool.submit(() -> {
+                start.await();
+                return post("/helpdesk/tickets/" + his + "/messages", Map.of("message", "Still not through, again"),
+                        ravi).status();
+            });
+            start.countDown();
+            assertThat(a.get(30, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
+            assertThat(b.get(30, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(200);
+        } finally {
+            pool.shutdownNow();
+            org.springframework.test.util.ReflectionTestUtils.setField(settings, "acksPerHour", budget);
+        }
+        // Exactly N in the hour (the guest's and one more): one got its ack, the other shows "Not acknowledged"
+        assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(before + 1);
+        assertThat(count("tickets WHERE not_acknowledged AND id IN ('" + asha + "', '" + his + "')")).isEqualTo(1);
+        assertThat(count("ticket_events WHERE event = 'WHATSAPP_SKIPPED' AND ticket_id IN ('" + asha + "', '" + his
+                + "') AND detail LIKE 'Too many WhatsApp acknowledgements%tell them by%resolved by%'")).isEqualTo(1);
+    }
+
+    @Test
+    void aReopenFromTheAppIsAcknowledgedOnWhatsAppAtMostOnceIn24Hours() {
+        jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        inbox.drain();
+        String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        String acks = "ticket_whatsapp WHERE kind = 'ACK' AND ticket_id = '" + id + "'";
+        assertThat(count(acks)).isEqualTo(1);   // the "Got it"
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        // An hour later, opened again from the app: the "Got it" was inside 24 hours, so no second one
+        CLOCK.advance(Duration.ofHours(1));
+        assertThat(add(id, "It happened again today").status()).isEqualTo(200);
+        assertThat(count(acks)).isEqualTo(1);
+        assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                .isEqualTo(false);
+        // Resolved again, and opened again a day later: acknowledged
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        CLOCK.advance(Duration.ofHours(24));
+        // The skip is in the history: the earlier acknowledgement covered it
+        assertThat(count("ticket_events WHERE event = 'ACK_COVERED' AND ticket_id = '" + id + "'")).isEqualTo(1);
+        assertThat(add(id, "And once more, the next day").status()).isEqualTo(200);
+        assertThat(count(acks)).isEqualTo(2);
+    }
+
+    @Test
+    void afterTheyStoppedWhatsAppAMoveSaysTheAppAndAReopenThereLandsInTellThemYourself() {
+        jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        CLOCK.advance(Duration.ofMinutes(5));
+        signed(textAt("919000000003", "Asha", "wamid.in.2", "Different problem: my payout did not come",
+                CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        jdbc.update("INSERT INTO whatsapp_opt_outs (phone, since, set_by) VALUES ('919000000003', now(), NULL)");
+        // The sheet says what the notice will do: not WhatsApp (they stopped it), but their app
+        Object d = get("/admin/tickets/" + id, neha).body();
+        Object second = ((List<?>) field(d, "messages")).get(1);
+        assertThat(field(second, "moveVia")).isEqualTo("APP");
+        long before = count("ticket_whatsapp");
+        Reply moved = post("/admin/tickets/" + id + "/messages/" + field(second, "seq") + "/move",
+                Map.of("version", field(d, "version")), neha);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        String made = (String) field(field(moved.body(), "ticket"), "id");
+        assertThat(count("ticket_whatsapp")).isEqualTo(before);   // no WhatsApp notice went
+        assertThat(field(field(moved.body(), "ticket"), "notAcknowledged")).isEqualTo(false);   // the app tells them
+
+        // Both resolved; then a WhatsApp message opens one again: nothing can tell them on WhatsApp now
+        for (String t : List.of(id, made)) {
+            post("/admin/tickets/" + t + "/close", Map.of("seenSeq", 999_999), neha);
+        }
+        CLOCK.advance(Duration.ofHours(1));
+        signed(textAt("919000000003", "Asha", "wamid.in.3", "It happened again", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        assertThat(count("ticket_events WHERE event = 'ACK_BY_HAND'")).isEqualTo(1);
+        assertThat(count("tickets WHERE not_acknowledged AND status = 'OPEN'")).isEqualTo(1);
+        assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(1);   // only the first "Got it"
+    }
+
+    @Test
+    void forgettingThePersonTakesTheirTicketsOffTellThemYourself() {
+        // A number with no account, forgotten on request: nobody to tell any more
+        signed(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
+        inbox.drain();
+        String guest = (String) only(get("/admin/tickets", neha)).get("id");
+        jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = CAST(? AS uuid)", guest);
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(1);
+        assertThat(post("/admin/tickets/" + guest + "/whatsapp/forget", Map.of(), neha).status()).isEqualTo(200);
+        assertThat(count("tickets WHERE not_acknowledged")).isZero();
+        assertThat((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).isEmpty();
+
+        // An account deleted: the same for its tickets
+        signed(text("919000000003", "Asha", "wamid.in.2", "My booking SB12 shows cancelled"));
+        inbox.drain();
+        String theirs = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = CAST(? AS uuid)", theirs);
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(1);
+        transactions(() -> deletion.accountDeleted(customer, CLOCK.instant()));
+        assertThat(count("tickets WHERE not_acknowledged")).isZero();
+        assertThat(field(get("/admin/tickets/counts", neha).body(), "toTell")).isEqualTo(0);
+    }
+
+    @Test
+    void aReopenByEmailOfATicketMadeByHandNeverGoesToAnUnconfirmedPhone() {
+        Map<String, Object> typed = emailForm("vikram@gmail.com", "9000000444", "Vikram S", "Refund",
+                "Where is my refund for the cancelled booking?");
+        typed.put("phoneConfirmed", false);   // a number typed in from his email: maybe not his
+        Reply made = post("/admin/tickets/from-email", typed, neha);
+        assertThat(made.status()).as(made.text()).isIn(200, 201);
+        String id = (String) field(field(made.body(), "ticket"), "id");
+        long number = Long.parseLong(((String) field(field(made.body(), "ticket"), "number")).substring(4));
+        post("/admin/tickets/" + id + "/acknowledged", Map.of(), neha);
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        CLOCK.advance(Duration.ofDays(1));
+        String toHim = "ticket_whatsapp WHERE ticket_id = '" + id + "'";
+        long before = count(toHim);
+        String byHand = "ticket_events WHERE event = 'ACK_BY_HAND' AND ticket_id = '" + id + "'";
+        long handBefore = count(byHand);
+        transactions(() -> ticketService.receive(new in.apnidukan.helpdesk.service.InboundEmail("vikram@gmail.com",
+                "Vikram S", "Re: [CLZ-" + number + "] Refund", "<v2@gmail.com>", "Still no refund, please check", 0,
+                false, number, true), List.of()));
+        Object t = field(get("/admin/tickets/" + id, neha).body(), "ticket");
+        assertThat(field(t, "status")).isEqualTo("OPEN");
+        assertThat(count(toHim)).isEqualTo(before);   // nothing on WhatsApp to that number
+        assertThat(field(t, "notAcknowledged")).isEqualTo(true);
+        assertThat(count(byHand)).isEqualTo(handBefore + 1);   // this reopen's own, with tell-by and resolve-by
+        assertThat(((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).stream()
+                .map(r -> field(r, "id")).toList()).contains(id);
+    }
+
+    @Test
+    void aWhatsAppReopenWithin24HoursOfTheGotItIsCoveredByIt() {
+        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        inbox.drain();
+        String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        CLOCK.advance(Duration.ofHours(1));
+        signed(textAt("919000000003", "Asha", "wamid.in.2", "It happened again", CLOCK.instant().getEpochSecond()));
+        inbox.drain();
+        assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "status")).isEqualTo("OPEN");
+        assertThat(count("ticket_whatsapp WHERE kind = 'ACK' AND ticket_id = '" + id + "'")).isEqualTo(1);
+        assertThat(count("ticket_events WHERE event = 'ACK_COVERED' AND ticket_id = '" + id
+                + "' AND detail LIKE '%resolved by%'")).isEqualTo(1);
+        assertThat(field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "notAcknowledged"))
+                .isEqualTo(false);
+    }
+
+    private Reply add(String ticketId, String words) {
+        return post("/helpdesk/tickets/" + ticketId + "/messages", Map.of("message", words), customer);
+    }
+
     private String guestTicket() {
         signed(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
         inbox.drain();

@@ -2739,6 +2739,58 @@ Then, the same day: delete the **original emails** (and any replies sent to them
 and empty them from Trash; note the date and the ticket numbers in the grievance log. (Whether a locked copy must be
 kept for a year first, as "Forget this number" keeps one, is a legal call: ask before running this.)
 
+### Support tickets: adding to an open request, and moving a message (V114; customer #48, partner #75, admin "Unreleased — adding to open requests")
+
+"Write to us" in the apps now adds to the person's open request by default. What the backend gives them, and support:
+
+| | API | Rule |
+|---|---|---|
+| The picker | `GET /api/v1/helpdesk/tickets?open=true` | Every request of theirs not RESOLVED, newest first, up to 100 (never cut by My requests' 30). Each `MyTicket` now also has `source` (CUSTOMER, PARTNER, WHATSAPP, EMAIL, EMAIL_MANUAL: the apps preselect only their own app's) and `dueBy`. Additive: older apps ignore them. |
+| Adding | `POST /api/v1/helpdesk/tickets/{id}/messages {message, fileIds?, about?}` | In this order: 400 VALIDATION_FAILED (the words, a bad `about`), 404 (not theirs), **409 TICKET_CLOSED** (resolved more than 7 days ago: send a new request), the same send repeated after a lost answer kept once (same words and files, within 2 minutes, still the newest, not resolved since), 429 TOO_MANY_MESSAGES (20 an hour), **429 TOO_MANY_REOPENS** (this resolved ticket opened again 3 times in the last day, counted from ticket_events REOPENED). |
+| The copy | (queued with the message) | An app add now sends the same kind of copy as a new request: `email.ticket.added` ("We've added your message to ticket CLZ-1001…", their words quoted) to their address; with no address and a WhatsApp number the ticket is answered on, `whatsapp.ticket.added` (never their words). A repeated send sends none. |
+| The screen | `about` on new questions and adds | A screen key (`bookings`, `salon/day`, `bookings/:id`: lowercase, digits, `/ : _ . -`, at most 60), never translated text; kept on the message (`ticket_messages.about`) and shown to support as "Opened from: …". |
+| Due by | `dueBy` (admin and apps), the DUE_SOON / OVERDUE views and counts | Counts 15 days from the **last reopen** (`tickets.reopened_at`, set when the person writes on a resolved ticket or support reopens it), else from when it came in. Reasoning: a message after a resolve is a new complaint received then, and the original one was already resolved inside its 15 days (Contact page: "We acknowledge a complaint within 24 hours and resolve it within 15 days"). To be confirmed by a lawyer. |
+| Admin list | `GET /admin/tickets`, `/admin/tickets/search` | Each row has `preview` (the newest message's first 140 characters), `previewFrom` (IN, OUT, NOTE) and `unread` (they wrote after support last opened it: `tickets.support_seen_seq`, set when the ticket page is opened). One extra query per page, no per-row queries. |
+| Move | `POST /admin/tickets/{id}/messages/{seq}/move {version}` | A new ticket for the same person and source, dated at that message, given to the same support person; the message and its files move (seq kept, so both conversations keep their order); MOVED_OUT on the old ticket, "Moved from CLZ-…" on the new. The person is told where our replies reach them (WhatsApp `whatsapp.ticket.moved`, else email `email.ticket.moved`) and, with an account, in their app's list (HELP_MOVED). 400 NOT_THEIRS (support's own message), FIRST_MESSAGE (the one the ticket began with stays); 404; 409 TICKET_CHANGED. |
+
+Tests: `HelpdeskIntegrationTest` "the open requests list…", "adding to a request resolved more than a week ago…", "…at most three times a day", "after a reopen dueBy counts from the reopen…", "the screen a message was written from…", "adding to a request sends the same copy…", "the admin list shows the newest message and unread…", "support moves a message…". Not tested: the WhatsApp copy of an add (needs a WhatsApp-only account), moving a message that carries files (the SQL moves `ticket_message_files` with it).
+
+#### Round 3 (V115; the review panel's rechecks)
+
+- **Only their own messages move:** an account's, or (no account) one whose sender was proven; an unproven email is
+  never moved as theirs (400 NOT_THEIRS). Each admin message says `movable` and `moveVia` (how they'd be told).
+  "Move this and their later messages" (`andLater`) takes them together, files included. The old ticket goes back
+  as it was: waiting on them when support's reply is now newest; resolved again, with its earlier due day, when the
+  moved message was the one that opened it again. The person's app shows "Moved to CLZ-…" on the old request
+  (`movedTo`). The move notice quotes the message (only to their own verified email; its first words on WhatsApp),
+  its day and the new resolve-by day; with nothing to reach them it lands in **Tell them yourself** (`view=TO_TELL`,
+  `counts.toTell`) until support says they told them.
+- **Due by:** only the person's own reopens (by email, WhatsApp or the app) restart it; support's "Open again" keeps
+  it (R1). Each person reopen's event says its due day, so every round is provable from the history. A return more
+  than 7 days after the resolve adds "Came back after N days: check whether it's a new problem".
+- **Acknowledgements:** every reopen by the person is acknowledged ("Your message has opened ticket CLZ-… again …
+  we'll resolve it by {day}") by email, or on WhatsApp for a WhatsApp reopen (never twice inside 24 hours; past the
+  hourly budget the ticket shows Not acknowledged). A plain add from the app gets one copy per round of support's
+  replies, at most one an hour, not counted in the new-ticket WhatsApp budget. Their words are quoted only to their
+  account's current verified email. Copies say where we reply (by email and in the Clozest app / Clozest Partner app,
+  or by email). WhatsApp's "resolved" text now says it opens again only within 7 days.
+- **Apps:** `MyTicket.resolvedAt` and `canAdd` (open, or resolved within 7 days).
+- **Admin:** `unread` clears only when the holder opens the ticket (or a super admin opens an Unassigned one);
+  previews say who wrote support's newest (`previewBy`, `previewById`).
+- **V115:** `ix_tickets_unresolved_due` on `coalesce(reopened_at, created_at)` for the due views and counts, and
+  `ix_tickets_to_tell`, both built concurrently.
+- A plain add's WhatsApp copy (someone with no email) goes only inside Meta's 24-hour window and while the hour's acknowledgements are within `app.whatsapp.acks-per-hour` (it never counts toward it). Otherwise it's skipped: WHATSAPP_SKIPPED is logged, the ticket is not marked "Not acknowledged" (it was acknowledged already, and the message is in their app), and the skip counts as that round's copy. Test: WhatsAppIntegrationTest.aPlainAddsCopyGoesOnWhatsAppOnlyInsideTheWindowAndTheBudgetOncePerRoundAndHour.
+- **The hourly WhatsApp acknowledgement budget holds under a burst:** `acksSince` takes `pg_advisory_xact_lock(hashtextextended('wa-ack-budget', 0))` right before counting, after the ticket's lock, on every path (a new WhatsApp ticket's "Got it", a reopen's ack, a plain add's copy). On the inbound WhatsApp path the number's hold lock comes after it; that lock's only other holder (the send job's hold) takes nothing else, so there is no cycle. A reopen from the app on a WhatsApp-only ticket is acknowledged at most once in 24 hours, as a reopen on WhatsApp is. `copyAllowed` reads only `max(created_at)` of support's replies. Tests: WhatsAppIntegrationTest.twoAppReopensAtOnceAtTheLastAckOfTheBudgetMakeExactlyThatOneAck, aReopenFromTheAppIsAcknowledgedOnWhatsAppAtMostOnceIn24Hours.
+- **Support operations and compliance rechecks (V116, V117):**
+  - "Opened from" names the app the message was sent from: `ticket_messages.about_app` (CUSTOMER or PARTNER), set from the ask's `app` and from the new optional `app` on an add; null on older rows (the admin names those from the ticket's source).
+  - The Move sheet's channel (`moveVia`) and the notice now use one rule (`whatsAppReplyTo`), so an opted-out or WhatsApp-off ticket says "app" in both.
+  - MOVED_OUT stores the new ticket's id (`ticket_events.ref_ticket_id`); the app's "Moved to" line uses it, and older events still by the number in their words.
+  - "Tell them yourself" keeps resolved tickets until "I've sent the acknowledgement", one page sorted by when the 24 hours run out (`tellBy` on each row); V117 replaces V115's index concurrently (V115 untouched).
+  - Every reopen by the person is acknowledged or flagged: with nothing to reach them (an EMAIL_MANUAL ticket, no email and no WhatsApp, or WhatsApp off, stopped or no longer their number) the ticket is "Not acknowledged" with an ACK_BY_HAND event (tell-by and resolve-by times); inside 24 hours of the last acknowledgement an ACK_COVERED event records that it covered this one, with the new resolve-by date.
+  - The WhatsApp move notice's quote is cut by code points (an emoji is never split).
+  - Forgetting the person (account deleted, or a number forgotten on request) also clears `not_acknowledged`: nobody is left to tell, so those tickets leave "Tell them yourself". A plain add's copy checks the hourly acknowledgement count without the budget's lock (it queues no acknowledgement, so it never waits behind them).
+  - A ticket made by hand never gets a WhatsApp acknowledgement or copy on the email/app path unless support confirmed the phone as the sender's own; otherwise it is told by hand (G1). Past the hourly WhatsApp limit, a reopen is told by hand the same way (tell-by and resolve-by times), its event still WHATSAPP_SKIPPED (G2). `GET /admin/tickets/counts` also says how many "Tell them yourself" tickets are past their 24 hours (`toTellLate`).
+
 ### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
 
 A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as "Need help" or an
