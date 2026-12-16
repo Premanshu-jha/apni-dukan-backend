@@ -82,6 +82,8 @@ class SalonCustomersIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired TransactionTemplate tx;
     @Autowired List<ShopChangeListener> shopListeners;
+    @Autowired in.apnidukan.salon.repo.CustomerStore customerStore;
+    @Autowired in.apnidukan.salon.service.WalkInContactPurgeJob purge;
 
     RestClient http;
     UUID owner;
@@ -228,10 +230,11 @@ class SalonCustomersIntegrationTest {
 
     @Test
     void theListIsPagedThirtyAtATimeWithoutGapsOrRepeats() {
-        // 31 customers, two of them with their last visit at the very same moment (the id breaks the tie)
-        Instant same = daysAgo(7);
+        // 31 customers; the last two (places 30 and 31) have their last visit at the very same moment, older than
+        // everyone else's, so the tie sits across the page end (the id breaks it)
+        Instant same = daysAgo(60);
         for (int i = 0; i < 31; i++) {
-            visit(person("Customer " + i), null, null, i < 2 ? same : daysAgo(8 + i), ravi, haircut);
+            visit(person("Customer " + i), null, null, i >= 29 ? same : daysAgo(1 + i), ravi, haircut);
         }
         Reply first = get("/salon/customers", owner);
         List<?> page1 = (List<?>) field(first.body(), "items");
@@ -247,6 +250,9 @@ class SalonCustomersIntegrationTest {
         page1.forEach(i -> ids.add(field(i, "id")));
         page2.forEach(i -> ids.add(field(i, "id")));
         assertThat(ids).hasSize(31);
+        // One of the tie on each page
+        assertThat(field(page1.get(29), "lastVisitAt")).isEqualTo(same.toString());
+        assertThat(field(page2.get(0), "lastVisitAt")).isEqualTo(same.toString());
         // Exactly one full page: no next
         UUID lastOne = UUID.fromString((String) field(page2.get(0), "id"));
         jdbc.update("DELETE FROM appointment_services WHERE appointment_id = ?", lastOne);
@@ -332,7 +338,10 @@ class SalonCustomersIntegrationTest {
         assertThat(foreign.status()).isEqualTo(404);
         assertThat(field(foreign.body(), "code")).isEqualTo("CUSTOMER_NOT_FOUND");
         assertThat((List<?>) field(get("/salon/customers", otherOwner).body(), "items")).isEmpty();
-        // An id that is no customer's (a no-show, an unnamed walk-in)
+        // An id that is no customer's: a no-show, an unnamed walk-in, nobody's
+        UUID noShow = appointment(salon, customer, null, daysAgo(4), ravi, "NO_SHOW", haircut);
+        assertThat(field(get("/salon/customers/" + noShow + "/visits", owner).body(), "code"))
+                .isEqualTo("CUSTOMER_NOT_FOUND");
         UUID unnamed = visit(null, null, null, daysAgo(1), ravi, haircut);
         assertThat(get("/salon/customers/" + unnamed + "/visits", owner).status()).isEqualTo(404);
         assertThat(get("/salon/customers/" + UUID.randomUUID() + "/visits", owner).status()).isEqualTo(404);
@@ -348,6 +357,9 @@ class SalonCustomersIntegrationTest {
         Reply over = get("/salon/customers", owner);
         assertThat(over.status()).isEqualTo(429);
         assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(field(over.body(), "message"))
+                .isEqualTo("Too many customer pages at once. Wait a few seconds and try again.");
+        assertThat(Integer.parseInt(over.retryAfter())).isBetween(1, 60);
     }
 
     // ---------- walk-ins' numbers ----------
@@ -411,6 +423,92 @@ class SalonCustomersIntegrationTest {
         assertThat(count("walk_in_contacts")).isZero();
         Map<?, ?> row = (Map<?, ?>) ((List<?>) field(get("/salon/customers", owner).body(), "items")).get(0);
         assertThat(row.get("phone")).isNull();
+    }
+
+
+    // ---------- the rules at their edges ----------
+
+    @Test
+    void theShortestComeBackIntervalOfTheUsualServicesDecidesHaventComeLately() {
+        // Haircut (21 days) and Beard trim (7): the 7 counts, so 10 days is too long
+        UUID both = person("Both Services");
+        visit(both, null, null, daysAgo(40), ravi, haircut, beard);
+        visit(both, null, null, NOW.minus(Duration.ofDays(10)), ravi, haircut, beard);
+        // Haircut only: 10 days is fine
+        UUID haircutOnly = person("Haircut Only");
+        visit(haircutOnly, null, null, NOW.minus(Duration.ofDays(10)), ravi, haircut);
+        // Head massage only (no interval): 60 days, to the hour
+        UUID justOver = person("Just Over");
+        visit(justOver, null, null, NOW.minus(Duration.ofDays(60)).minus(Duration.ofHours(1)), ravi, massage);
+        UUID justUnder = person("Just Under");
+        visit(justUnder, null, null, NOW.minus(Duration.ofDays(60)).plus(Duration.ofHours(1)), ravi, massage);
+        // New: the first visit 29 days ago is new, 31 days ago isn't (head massage: no interval, so neither is away)
+        UUID new29 = person("First 29");
+        visit(new29, null, null, NOW.minus(Duration.ofDays(29)), ravi, massage);
+        UUID old31 = person("First 31");
+        visit(old31, null, null, NOW.minus(Duration.ofDays(31)), ravi, massage);
+
+        assertThat(names(get("/salon/customers?filter=AWAY", owner))).containsExactlyInAnyOrder("Both Services", "Just Over");
+        assertThat(names(get("/salon/customers?filter=NEW", owner))).containsExactlyInAnyOrder("Haircut Only", "First 29");
+    }
+
+    // ---------- walk-ins' numbers: the yes, cancelling, the purge, a retried request ----------
+
+    @Test
+    void onlyTheLatestWalkInWithANumberSaysWhetherItMayBeRemindedOnWhatsApp() {
+        assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
+        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
+        assertThat(customerStore.whatsAppYes(salon, "9848012345")).isTrue();
+        // A later visit without the tick: a no from then on
+        CLOCK.set(NOW.plus(Duration.ofMinutes(40)));
+        id(walkIn(Map.of("phone", "9848012345")));
+        assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
+        // Ticked again later: yes again
+        CLOCK.set(NOW.plus(Duration.ofMinutes(80)));
+        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
+        assertThat(customerStore.whatsAppYes(salon, "9848012345")).isTrue();
+        // Another salon never sees this salon's yes
+        assertThat(customerStore.whatsAppYes(UUID.randomUUID(), "9848012345")).isFalse();
+    }
+
+    @Test
+    void aCancelledWalkInTakesItsNumberWithIt() {
+        UUID id = id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
+        assertThat(count("walk_in_contacts")).isEqualTo(1);
+        Reply cancelled = post("/salon/appointments/" + id + "/cancel", Map.of("reason", "Added by mistake"), owner);
+        assertThat(cancelled.status()).as(cancelled.text()).isEqualTo(200);
+        assertThat(count("walk_in_contacts")).isZero();
+    }
+
+    @Test
+    void numbersOfWalkInsThatNeverBecameAVisitGoOnceTheirDayIsOver() {
+        Instant yesterday = NOW.minus(Duration.ofDays(1));
+        UUID noShow = appointment(salon, null, "Venu", yesterday, ravi, "NO_SHOW", haircut);
+        UUID done = appointment(salon, null, "Raju", yesterday, ravi, "COMPLETED", haircut);
+        UUID today = appointment(salon, null, "Ravi K", NOW.plus(Duration.ofHours(2)), ravi, "CONFIRMED", haircut);
+        for (UUID a : List.of(noShow, done, today)) {
+            jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, created_by, "
+                    + "created_at) VALUES (?, ?, '9848012345', false, ?, ?)", a, salon, owner,
+                    Timestamp.from(yesterday));
+        }
+        assertThat(purge.runOnce()).isEqualTo(1);
+        assertThat(count("walk_in_contacts WHERE appointment_id = '" + noShow + "'")).isZero();
+        assertThat(count("walk_in_contacts WHERE appointment_id = '" + done + "'")).isEqualTo(1);
+        assertThat(count("walk_in_contacts WHERE appointment_id = '" + today + "'")).isEqualTo(1);
+        assertThat(purge.runOnce()).isZero();
+    }
+
+    @Test
+    void theSameKeyWithAnotherNumberOrYesIsAnotherRequest() {
+        UUID key = UUID.randomUUID();
+        Reply first = call(HttpMethod.POST, "/salon/walk-ins", walkInBody(Map.of("phone", "9848012345")), owner, key);
+        id(first);
+        for (Map<String, Object> other : List.<Map<String, Object>>of(Map.of("phone", "9848011111"),
+                Map.of("phone", "9848012345", "whatsappOk", true), Map.of())) {
+            Reply again = call(HttpMethod.POST, "/salon/walk-ins", walkInBody(other), owner, key);
+            assertThat(field(again.body(), "code")).as(other.toString()).isEqualTo("IDEMPOTENCY_KEY_REUSED");
+        }
+        assertThat(count("walk_in_contacts")).isEqualTo(1);
     }
 
     // ---------- helpers ----------
@@ -553,7 +651,7 @@ class SalonCustomersIntegrationTest {
         int status = res.getStatusCode().value();
         String text = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
         Object parsed = text.isBlank() ? Map.of() : JSON.readValue(text, Object.class);
-        return new Reply(status, parsed, text);
+        return new Reply(status, parsed, text, res.getHeaders().getFirst("Retry-After"));
     }
 
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
@@ -567,6 +665,6 @@ class SalonCustomersIntegrationTest {
         return UUID.fromString((String) field(r.body(), "id"));
     }
 
-    private record Reply(int status, Object body, String text) {
+    private record Reply(int status, Object body, String text, String retryAfter) {
     }
 }

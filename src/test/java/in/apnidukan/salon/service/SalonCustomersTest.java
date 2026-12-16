@@ -16,10 +16,12 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** Who sees which phone number on Customers (app.customers.show-phones), and the walk-in phone rule. */
@@ -39,10 +41,13 @@ class SalonCustomersTest {
                 "9200000001", null, 3, NOW, NOW, List.of("Haircut"), true, false, false);
         CustomerStore.Customer walkIn = new CustomerStore.Customer(UUID.randomUUID(), null, "Venu", null,
                 "9848012345", 1, NOW, NOW, List.of(), false, true, false);
-        when(store.page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt())).thenReturn(
-                new CustomerStore.Page(new CustomerStore.Counts(2, 1, 1, 0, 0), List.of(online, walkIn)));
-        return new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), showPhones, 60)
-                .page(OWNER, null, null, null, null);
+        when(store.page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt(), anyBoolean()))
+                .thenReturn(new CustomerStore.Page(new CustomerStore.Counts(2, 1, 1, 0, 0), List.of(online, walkIn)));
+        CustomersPage page = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), showPhones, 60,
+                3).page(OWNER, null, null, null, null);
+        // The store is told whether to read online numbers at all (with the setting off they never leave the database)
+        verify(store).page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt(), eq(showPhones));
+        return page;
     }
 
     @Test
@@ -67,6 +72,44 @@ class SalonCustomersTest {
         for (String wrong : new String[] {"12345", "5848012345", "0402345678", "98480123456", "abc"}) {
             assertThatThrownBy(() -> SalonDayService.walkInPhone(wrong)).isInstanceOf(ApiException.class)
                     .hasMessageNotContaining(wrong);
+        }
+    }
+
+    @Test
+    void aBurstOfListsOnOneServerIsHeldAtTheBulkheadWith503AndRetryAfter() throws Exception {
+        SalonAccess access = mock(SalonAccess.class);
+        when(access.ownerOrHelper(OWNER)).thenReturn(new SalonAccess.Caller(OWNER, SHOP, "OWNER", null, true));
+        RateLimiter limits = mock(RateLimiter.class);
+        when(limits.tryHit(anyString(), anyInt(), any())).thenReturn(true);
+        CustomerStore store = mock(CustomerStore.class);
+        java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch finish = new java.util.concurrent.CountDownLatch(1);
+        CustomerStore.Page empty = new CustomerStore.Page(new CustomerStore.Counts(0, 0, 0, 0, 0), List.of());
+        when(store.page(any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean())).thenAnswer(i -> {
+            running.countDown();
+            finish.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            return empty;
+        }).thenReturn(empty);
+        SalonCustomers customers = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), false,
+                60, 1);
+        java.util.concurrent.ExecutorService one = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<CustomersPage> slow = one.submit(() -> customers.page(OWNER, null, null, null,
+                    null));
+            assertThat(running.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            assertThatThrownBy(() -> customers.page(OWNER, null, null, null, null))
+                    .isInstanceOfSatisfying(ApiException.class, e -> {
+                        assertThat(e.getStatus().value()).isEqualTo(503);
+                        assertThat(e.getCode()).isEqualTo("SERVICE_BUSY");
+                        assertThat(e.getRetryAfterSeconds()).isEqualTo(2L);
+                    });
+            finish.countDown();
+            assertThat(slow.get(10, java.util.concurrent.TimeUnit.SECONDS).items()).isEmpty();
+            // Its place is free again
+            assertThat(customers.page(OWNER, null, null, null, null).items()).isEmpty();
+        } finally {
+            finish.countDown();
+            one.shutdownNow();
         }
     }
 }
