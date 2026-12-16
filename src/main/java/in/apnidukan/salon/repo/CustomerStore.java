@@ -208,7 +208,8 @@ public class CustomerStore {
 
     /**
      * The DUE list (CustomerFilter.DUE): as LIST, with the chips' counts the same, but the page holds only those due
-     * in the days given, and their count. The due day is worked out for each customer's last visit only, by key.
+     * in the days given, and their count. The due day is worked out once per customer (a LATERAL on their last
+     * visit, by key); a customer whose last visit has no come-back interval has no row there, so is never due.
      * Parameters: now, shop, shop (its services), show online phones, search twice, shop (still to come), first day,
      * last day, after last visit twice and after id (null on the first page), page size.
      */
@@ -219,13 +220,16 @@ public class CustomerStore {
             """ + UPCOMING_KEYS + """
             , fd AS (
                 SELECT f.* FROM f
+                CROSS JOIN LATERAL (
+                    SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days) AS due_on
+                    FROM appointments a
+                    JOIN appointment_services aps ON aps.appointment_id = a.id
+                    JOIN salon_services ss ON ss.id = aps.service_id
+                    WHERE a.id = f.last_id AND ss.return_after_days > 0
+                    GROUP BY a.id, a.ends_at
+                ) d
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = f.k)
-                  AND (SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days)
-                       FROM appointments a
-                       JOIN appointment_services aps ON aps.appointment_id = a.id
-                       JOIN salon_services ss ON ss.id = aps.service_id
-                       WHERE a.id = f.last_id AND ss.return_after_days > 0
-                       GROUP BY a.id, a.ends_at) BETWEEN ?::date AND ?::date
+                  AND d.due_on BETWEEN ?::date AND ?::date
             ),
             t AS (
                 SELECT count(*) AS n_all, count(*) FILTER (WHERE regular) AS n_regular,

@@ -73,7 +73,7 @@ import java.util.function.Supplier;
  * Customers list: 7 ms for 1,500 visits, up to a second for 60,000), at most once in 5 minutes per salon and plan. Two
  * bulkheads per server, so the heavy reads can never hold up the light ones: at most
  * {@code app.dashboard.heavy-reads-at-once} (2) of those core reads at the same moment, and at most
- * {@code app.dashboard.light-reads-at-once} (8, below the read copy's pool of 10) of the rest (this week, a past week,
+ * {@code app.dashboard.light-reads-at-once} (5, well below the read copy's pool of 10) of the rest (this week, a past week,
  * a month's services and barbers). One more of either is 503 SERVICE_BUSY with Retry-After, which the apps wait out.
  * At most
  * {@code app.dashboard.reads-per-minute} (60) calls a minute per person (429 TOO_MANY_REQUESTS). All of it from the
@@ -148,7 +148,7 @@ public class SalonDashboard {
                           @Value("${app.dashboard.default-plan:START}") SalonPlan defaultPlan,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.dashboard.heavy-reads-at-once:2}") int heavyAtOnce,
-                          @Value("${app.dashboard.light-reads-at-once:8}") int lightAtOnce,
+                          @Value("${app.dashboard.light-reads-at-once:5}") int lightAtOnce,
                           @Value("${app.dashboard.cache-salons:5000}") long cacheSalons) {
         this.access = access;
         this.store = store;
@@ -266,7 +266,7 @@ public class SalonDashboard {
             ring = new RingView(r.total() >= MIN_CUSTOMERS, r.total(), r.fresh(), r.away(), r.regular(), r.other());
             DashboardStore.DueList d = store.due(shopId, now, today, today.plusDays(DUE_DAYS - 1L), DUE_SHOWN);
             due = new DueView(d.count(), d.auto(), d.items().stream()
-                    .map(i -> new DueItem(i.name(), i.service(), i.dueOn())).toList());
+                    .map(i -> new DueItem(i.id(), i.name(), i.service(), i.dueOn())).toList());
             List<DashboardStore.Cohort> cohorts = store.back(shopId, now, today);
             int newOnes = cohorts.stream().mapToInt(DashboardStore.Cohort::total).sum();
             back = new BackView(newOnes >= MIN_CUSTOMERS, cohorts.stream()

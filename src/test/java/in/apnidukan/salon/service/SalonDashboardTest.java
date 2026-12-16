@@ -72,7 +72,7 @@ class SalonDashboardTest {
     }
 
     private SalonDashboard dashboard(boolean enabled, SalonPlan defaultPlan, int atOnce) {
-        return new SalonDashboard(access, store, plans, limits, clock, enabled, defaultPlan, 60, atOnce, 8, 100);
+        return new SalonDashboard(access, store, plans, limits, clock, enabled, defaultPlan, 60, atOnce, 5, 100);
     }
 
     private SalonDashboard on() {

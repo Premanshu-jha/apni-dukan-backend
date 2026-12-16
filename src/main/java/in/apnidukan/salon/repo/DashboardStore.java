@@ -64,9 +64,10 @@ public class DashboardStore {
 
     /**
      * A customer due in the days asked.
+     * @param id      their id as on Customers (their first completed visit's id), so the app can open their page
      * @param service the service of their last visit that sets the day (the shortest come-back interval), named now
      */
-    public record Due(String name, String service, LocalDate dueOn) {
+    public record Due(UUID id, String name, String service, LocalDate dueOn) {
     }
 
     /**
@@ -281,8 +282,12 @@ public class DashboardStore {
             lastv AS (
                 SELECT DISTINCT ON (k) k, id FROM v WHERE k IS NOT NULL ORDER BY k, starts_at DESC, id DESC
             ),
+            -- Their id as on Customers (CustomerStore: the first completed visit's id), for the app to open their page
+            firstv AS (
+                SELECT DISTINCT ON (k) k, id FROM v WHERE k IS NOT NULL ORDER BY k, starts_at, id
+            ),
             d AS (
-                SELECT l.k, a.kind, a.customer_id, a.guest_name,
+                SELECT l.k, fv.id AS ref_id, a.kind, a.customer_id, a.guest_name,
                        (SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days)
                         FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
                         WHERE aps.appointment_id = a.id AND ss.return_after_days > 0) AS due_on,
@@ -295,10 +300,10 @@ public class DashboardStore {
                                          WHERE p.user_id = a.customer_id), true)
                            AND EXISTS (SELECT 1 FROM visit_follow_ups f
                                        WHERE f.appointment_id = a.id AND f.remind_at IS NOT NULL) AS auto
-                FROM lastv l JOIN appointments a ON a.id = l.id
+                FROM lastv l JOIN appointments a ON a.id = l.id JOIN firstv fv ON fv.k = l.k
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = l.k)
             )
-            SELECT CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE btrim(d.guest_name) END AS name, d.service, d.due_on,
+            SELECT d.ref_id, CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE btrim(d.guest_name) END AS name, d.service, d.due_on,
                    count(*) OVER () AS n_all, count(*) FILTER (WHERE d.auto) OVER () AS n_auto
             FROM d LEFT JOIN users u ON u.id = d.customer_id
             WHERE d.due_on BETWEEN ?::date AND ?::date
@@ -344,7 +349,7 @@ public class DashboardStore {
             jdbc.query(DUE, rs -> {
                 counts[0] = rs.getInt("n_all");
                 counts[1] = rs.getInt("n_auto");
-                items.add(new Due(rs.getString("name"), rs.getString("service"),
+                items.add(new Due(rs.getObject("ref_id", UUID.class), rs.getString("name"), rs.getString("service"),
                         rs.getObject("due_on", LocalDate.class)));
             }, at(now), shopId, shopId, from, to, size);
             return new DueList(counts[0], counts[1], items);

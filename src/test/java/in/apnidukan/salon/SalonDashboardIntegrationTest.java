@@ -469,11 +469,16 @@ class SalonDashboardIntegrationTest {
         assertThat(field(due, "count")).isEqualTo(5);
         assertThat(field(due, "auto")).isEqualTo(1);
         // Only the count says how many Clozest reminds; no item says who (Deepa turned reminders off)
-        assertThat(field(due, "items")).isEqualTo(List.of(
+        List<?> items = (List<?>) field(due, "items");
+        assertThat(items.stream().map(i -> {
+            Map<Object, Object> m = new HashMap<>((Map<?, ?>) i);
+            m.remove("id");
+            return (Object) m;
+        }).toList()).containsExactly(
                 Map.of("name", "Esha", "service", "Beard trim", "dueOn", "2026-12-16"),
                 Map.of("name", "Deepa", "service", "Beard trim", "dueOn", "2026-12-18"),
                 Map.of("name", "Anil", "service", "Haircut", "dueOn", "2026-12-19"),
-                Map.of("name", "Raju", "service", "Beard trim", "dueOn", "2026-12-20")));
+                Map.of("name", "Raju", "service", "Beard trim", "dueOn", "2026-12-20"));
 
         // "5 more" opens Customers on the same people: the DUE list, latest visit first, with its count; the chips'
         // counts are as on every other list
@@ -488,6 +493,62 @@ class SalonDashboardIntegrationTest {
         // A search narrows it as on any chip
         Reply searched = get("/salon/customers?filter=DUE&q=esh", owner);
         assertThat(field(field(searched.body(), "counts"), "due")).isEqualTo(1);
+        // Each item's id is that customer's id on Customers, so the app opens their page
+        Map<Object, Object> idByName = new HashMap<>();
+        for (Object c : (List<?>) field(list.body(), "items")) {
+            idByName.put(((Map<?, ?>) c).get("name"), ((Map<?, ?>) c).get("id"));
+        }
+        for (Object i : items) {
+            Map<?, ?> m = (Map<?, ?>) i;
+            assertThat(m.get("id")).as((String) m.get("name")).isEqualTo(idByName.get(m.get("name")));
+            assertThat(get("/salon/customers/" + m.get("id") + "/visits", owner).status()).isEqualTo(200);
+        }
+    }
+
+    /** A booking left CONFIRMED after its time (never marked) isn't "still to come": that customer is still due. */
+    @Test
+    void aStaleConfirmedBookingDoesNotHideACustomerWhoIsDue() {
+        plan("GROW");
+        UUID lata = person("Lata");
+        visit(lata, null, null, daysAgo(7), ravi, beard);                                     // due today
+        appointment(salon, lata, null, NOW.minus(Duration.ofHours(3)), ravi, "CONFIRMED", beard);   // over, unmarked
+        UUID mohan = person("Mohan");
+        visit(mohan, null, null, daysAgo(7), ravi, beard);                                    // due today
+        appointment(salon, mohan, null, NOW.plus(Duration.ofHours(3)), ravi, "CONFIRMED", beard);   // still to come
+        Object due = field(dashboard("").body(), "due");
+        assertThat(field(due, "count")).isEqualTo(1);
+        assertThat(((Map<?, ?>) ((List<?>) field(due, "items")).get(0)).get("name")).isEqualTo("Lata");
+        assertThat(field(field(get("/salon/customers?filter=DUE", owner).body(), "counts"), "due")).isEqualTo(1);
+    }
+
+    /** The DUE list pages like the chips: 31 due, 30 on the first page, the 31st on the next, none twice. */
+    @Test
+    void theDueListIsPagedLikeTheChips() {
+        List<String> due = new ArrayList<>();
+        for (int i = 0; i < 31; i++) {
+            String name = String.format("Due %02d", i);
+            due.add(name);
+            visit(null, name, null, daysAgo(7).minus(Duration.ofMinutes(i)), ravi, beard);     // each due today
+        }
+        visit(null, "Not due", null, daysAgo(1), ravi, beard);
+        Reply first = get("/salon/customers?filter=DUE", owner);
+        assertThat(first.status()).as(first.text()).isEqualTo(200);
+        assertThat(field(field(first.body(), "counts"), "due")).isEqualTo(31);
+        List<?> page1 = (List<?>) field(first.body(), "items");
+        assertThat(page1).hasSize(30);
+        Map<?, ?> next = (Map<?, ?>) field(first.body(), "next");
+        assertThat(next).isNotNull();
+        Reply second = get("/salon/customers?filter=DUE&afterAt=" + next.get("afterAt") + "&afterId=" + next.get("afterId"),
+                owner);
+        List<?> page2 = (List<?>) field(second.body(), "items");
+        assertThat(page2).hasSize(1);
+        assertThat(field(second.body(), "next")).isNull();
+        List<Object> names = new ArrayList<>();
+        for (Object c : page1) {
+            names.add(((Map<?, ?>) c).get("name"));
+        }
+        names.add(((Map<?, ?>) page2.get(0)).get("name"));
+        assertThat(names).containsExactlyInAnyOrderElementsOf(due);
     }
 
     @Test

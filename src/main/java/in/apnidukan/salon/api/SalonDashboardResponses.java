@@ -89,10 +89,11 @@ public final class SalonDashboardResponses {
     }
 
     /**
-     * name: null when there is none (the app says "Customer"). No per-customer reminder flag: it would show that a
-     * customer turned come-back reminders off (DueView.auto counts them instead).
+     * id: their id as on Customers (GET /salon/customers/{id}). name: null when there is none (the app says
+     * "Customer"). No per-customer reminder flag: it would show that a customer turned come-back reminders off
+     * (DueView.auto counts them instead).
      */
-    public record DueItem(String name, String service, LocalDate dueOn) {
+    public record DueItem(UUID id, String name, String service, LocalDate dueOn) {
     }
 
     /**

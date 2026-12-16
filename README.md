@@ -1904,7 +1904,9 @@ History's "Done"; income is the booked price of its services):
   the rest. `ready` from 10.
 - `due` (Grow): each customer's last visit, due on its India end date plus the shortest non-zero come-back interval of
   its services (the reminder's own rule, VisitFollowUpStore.REMIND_AT), today to 6 days ahead, leaving out anyone with
-  a booking or walk-in still to come, or in the chair now (IN_SERVICE, even past its planned end). The first 4 (name, service, day), the count, and how many get Clozest's reminder
+  a booking or walk-in still to come, or in the chair now (IN_SERVICE, even past its planned end). "The next 7 days" is
+  today and the 6 days after it (`CustomerFilter.DUE_DAYS`, 7 days in all). A booking left CONFIRMED after its time
+  isn't "still to come". The first 4 (id as on Customers, name, service, day), the count, and how many get Clozest's reminder
   by themselves (an online customer with reminders on and that visit's reminder not sent yet). No item says whether
   that customer is reminded: it would show who turned the reminders off. "N more" opens Customers on the same people:
   `GET /salon/customers?filter=DUE` (no chip of its own; `CustomerFilter.DUE` and DashboardStore's Due share the rule,
@@ -1932,7 +1934,7 @@ like the Customers list (7 ms for 1,500 visits, up to a second for 60,000), at m
 rest read one salon's rows by `ix_appointments_shop_completed`, each visit's services by their key (a subquery per
 visit: a plain join over 6 months scanned every salon's service rows, 3.8 s cold; now 55 ms warm for 9,400 visits).
 Each server has two bulkheads, so the heavy reads never hold up the light ones: at most 2 core reads at once (busy
-hours, customers, due, who comes back, income: `DASHBOARD_HEAVY_READS_AT_ONCE`) and at most 8 of the rest (this week,
+hours, customers, due, who comes back, income: `DASHBOARD_HEAVY_READS_AT_ONCE`) and at most 5 of the rest (this week,
 a past week, a month's services and barbers: `DASHBOARD_LIGHT_READS_AT_ONCE`, kept below the read copy's pool of 10,
 `READ_DB_POOL_SIZE`). A salon whose core is cached is never held up by other salons' core reads. One more of either
 is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps wait out. Two calls for the same salon at once wait for one read. Nothing is written.
