@@ -4,6 +4,8 @@ import in.apnidukan.common.context.ShopChangeListener;
 import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
+import in.apnidukan.salon.domain.CustomerFilter;
+import in.apnidukan.salon.repo.CustomerStore;
 import in.apnidukan.support.CapturingSenders;
 import in.apnidukan.support.TestClock;
 import in.apnidukan.support.TestContainers;
@@ -82,7 +84,7 @@ class SalonCustomersIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired TransactionTemplate tx;
     @Autowired List<ShopChangeListener> shopListeners;
-    @Autowired in.apnidukan.salon.repo.CustomerStore customerStore;
+    @Autowired CustomerStore customerStore;
     @Autowired in.apnidukan.salon.service.WalkInContactPurgeJob purge;
 
     RestClient http;
@@ -442,11 +444,12 @@ class SalonCustomersIntegrationTest {
         visit(justOver, null, null, NOW.minus(Duration.ofDays(60)).minus(Duration.ofHours(1)), ravi, massage);
         UUID justUnder = person("Just Under");
         visit(justUnder, null, null, NOW.minus(Duration.ofDays(60)).plus(Duration.ofHours(1)), ravi, massage);
-        // New: the first visit 29 days ago is new, 31 days ago isn't (head massage: no interval, so neither is away)
+        // New: a first visit 29 days 23 hours ago is new, 30 days 1 hour ago isn't (head massage: no interval, so
+        // neither is away)
         UUID new29 = person("First 29");
-        visit(new29, null, null, NOW.minus(Duration.ofDays(29)), ravi, massage);
+        visit(new29, null, null, NOW.minus(Duration.ofDays(29)).minus(Duration.ofHours(23)), ravi, massage);
         UUID old31 = person("First 31");
-        visit(old31, null, null, NOW.minus(Duration.ofDays(31)), ravi, massage);
+        visit(old31, null, null, NOW.minus(Duration.ofDays(30)).plus(Duration.ofHours(-1)), ravi, massage);
 
         assertThat(names(get("/salon/customers?filter=AWAY", owner))).containsExactlyInAnyOrder("Both Services", "Just Over");
         assertThat(names(get("/salon/customers?filter=NEW", owner))).containsExactlyInAnyOrder("Haircut Only", "First 29");
@@ -509,6 +512,66 @@ class SalonCustomersIntegrationTest {
             assertThat(field(again.body(), "code")).as(other.toString()).isEqualTo("IDEMPOTENCY_KEY_REUSED");
         }
         assertThat(count("walk_in_contacts")).isEqualTo(1);
+    }
+
+
+    @Test
+    void aWalkInStillInTheChairPastMidnightKeepsItsNumber() {
+        // Started 23:40 India time on 15 Dec, still in the chair when the purge runs at 00:10 on 16 Dec
+        Instant started = Instant.parse("2026-12-15T18:10:00Z");
+        CLOCK.set(Instant.parse("2026-12-15T18:40:00Z"));
+        UUID inChair = appointment(salon, null, "Venu", started, ravi, "IN_SERVICE", haircut);
+        jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, created_by, created_at) "
+                + "VALUES (?, ?, '9848012345', false, ?, ?)", inChair, salon, owner, Timestamp.from(started));
+        assertThat(purge.runOnce()).isZero();
+        jdbc.update("UPDATE appointments SET status = 'COMPLETED' WHERE id = ?", inChair);
+        assertThat(purge.runOnce()).isZero();
+        assertThat(count("walk_in_contacts")).isEqualTo(1);
+    }
+
+    @Test
+    void deletingANoNeverBringsBackAnOlderYes() {
+        // A yes at one visit, then a later visit with the number and no tick, which the salon cancels
+        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
+        CLOCK.set(NOW.plus(Duration.ofMinutes(40)));
+        UUID no = id(walkIn(Map.of("phone", "9848012345")));
+        assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
+        Reply cancelled = post("/salon/appointments/" + no + "/cancel", Map.of("reason", "Added by mistake"), owner);
+        assertThat(cancelled.status()).as(cancelled.text()).isEqualTo(200);
+        // The no is gone, and it took the older yes with it: still no
+        assertThat(count("walk_in_contacts")).isEqualTo(1);
+        assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
+        assertThat(count("walk_in_contacts WHERE whatsapp_ok_at IS NULL AND whatsapp_ok_by IS NULL")).isEqualTo(1);
+
+        // The same through the purge: a yes, then a no-show with no tick
+        UUID yes = appointment(salon, null, "Raju", NOW.minus(Duration.ofDays(20)), ravi, "COMPLETED", haircut);
+        UUID noShow = appointment(salon, null, "Raju", NOW.minus(Duration.ofDays(1)), ravi, "NO_SHOW", haircut);
+        jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, whatsapp_ok_at, "
+                + "whatsapp_ok_by, created_by, created_at) VALUES (?, ?, '9848011111', true, ?, ?, ?, ?)", yes, salon,
+                Timestamp.from(NOW.minus(Duration.ofDays(20))), owner, owner, Timestamp.from(NOW.minus(Duration.ofDays(20))));
+        jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, created_by, created_at) "
+                + "VALUES (?, ?, '9848011111', false, ?, ?)", noShow, salon, owner,
+                Timestamp.from(NOW.minus(Duration.ofDays(1))));
+        assertThat(purge.runOnce()).isEqualTo(1);
+        assertThat(customerStore.whatsAppYes(salon, "9848011111")).isFalse();
+        // A yes that is deleted leaves the older rows as they were (only a no takes a yes back)
+    }
+
+    @Test
+    void theStoreReadsOnlineNumbersOnlyWhenAskedTo() {
+        UUID srinivas = person("Srinivas Reddy");
+        visit(srinivas, null, null, daysAgo(2), ravi, haircut);
+        String phone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, srinivas);
+        CustomerStore.Customer shown = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31, true)
+                .items().get(0);
+        assertThat(shown.userPhone()).isEqualTo(phone);
+        CustomerStore.Customer hidden = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31, false)
+                .items().get(0);
+        assertThat(hidden.userPhone()).isNull();
+        UUID ref = hidden.id();
+        CustomerStore.Key key = customerStore.key(salon, ref).orElseThrow();
+        assertThat(customerStore.one(salon, key, NOW, true).orElseThrow().userPhone()).isEqualTo(phone);
+        assertThat(customerStore.one(salon, key, NOW, false).orElseThrow().userPhone()).isNull();
     }
 
     // ---------- helpers ----------
