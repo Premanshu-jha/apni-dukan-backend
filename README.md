@@ -1828,9 +1828,14 @@ online customer 0.4 ms; a walk-in by name 6 ms. Nothing is written and no lock i
 lists at once (`SALON_CUSTOMER_LISTS_AT_ONCE`); one more is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps
 wait out (never a sign-out). The app debounces the search and doesn't poll.
 
-**Open, for Premanshu (not in this round):** a per-customer opt-in before online customers' numbers are shown;
-double opt-in for WhatsApp; Remove number / forget a number across salons; STOP handling; who sees walk-in numbers
-(owner only, or helpers too: today both); how long walk-in numbers are kept.
+**Decided (Premanshu, 16 Dec 2026, 14:09): the simple version.** No per-customer "let salons see my number" setting
+and no WhatsApp double opt-in. App customers' numbers are shown to the salons they book: `CUSTOMERS_SHOW_PHONES` is
+only the go-live switch, turned on in the same release as the customer app's booking-screen line ("Your number is
+shared with the salon you book."), the partner agreement (`auth.agreePoint2`) and both privacy policies. Walk-ins:
+the number and the barber's tick; every WhatsApp message will say "Reply STOP" (when sending is built).
+
+**Still open (not in this round):** Remove number / forget a number across salons; STOP handling (with the sending);
+who sees walk-in numbers (owner only, or helpers too: today both); how long walk-in numbers are kept.
 
 **Deploy order.** Backend first: the new app sends `phone`/`whatsappOk`, which an older backend refuses (400
 `UNKNOWN_FIELD`).
