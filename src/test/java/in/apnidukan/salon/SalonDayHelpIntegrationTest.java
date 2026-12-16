@@ -312,11 +312,12 @@ class SalonDayHelpIntegrationTest {
         Reply late = walkIn(raju, at("20:45").toString(), null);
         assertThat(late.status()).isEqualTo(400);
         assertThat(late.text()).contains("outside Raju's hours");
-        // Nothing is sent to the customer: a phone number isn't something a walk-in takes
+        // A walk-in may now keep the customer's number (Customers; SalonCustomersIntegrationTest), checked first: a
+        // wrong one adds nothing and keeps no time. Nothing is ever sent to it from here (no SMS to ask about)
         Reply withPhone = call(HttpMethod.POST, "/salon/walk-ins", Map.of("staffId", raju.toString(),
-                "serviceIds", List.of(haircut.toString()), "startAt", at("16:00").toString(), "phone", "9848012345"),
+                "serviceIds", List.of(haircut.toString()), "startAt", at("16:00").toString(), "phone", "12345"),
                 owner, UUID.randomUUID());
-        assertThat(field(withPhone.body(), "code")).isEqualTo("UNKNOWN_FIELD");
+        assertThat(field(withPhone.body(), "code")).isEqualTo("INVALID_PHONE");
         assertThat(get("/salon/walk-ins/texts", owner).status()).isEqualTo(404);   // no SMS to ask about any more
         // A time someone just took
         book(at("16:00"), raju);

@@ -71,16 +71,23 @@ public final class BookingRequests {
      *                           ended since), nothing is added and the answer is 409 PRICE_CHANGED with the new total
      * @param startAt optional: keep this later time today (the barber's next free start from the walk-in options);
      *                null starts it now (the salon tells the customer the time; nothing is sent)
+     * @param phone   optional: the customer's mobile number, if they give it at the counter (as the apps' phone
+     *                inputs take it: "+91 98480 12345" is fine; 400 INVALID_PHONE otherwise). Kept in
+     *                walk_in_contacts and shown to the salon on Customers; never sent anything yet
+     * @param whatsappOk optional: true when the customer said it is OK to remind them on WhatsApp (needs the phone:
+     *                400 VALIDATION_FAILED otherwise); recorded with the time and who ticked it
      */
     public record WalkIn(@NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                          @NotNull UUID staffId,
                          @Size(max = 60) String name,
                          @PositiveOrZero Long expectedPricePaise,
-                         Instant startAt) {
+                         Instant startAt,
+                         @Size(max = 20) String phone,
+                         Boolean whatsappOk) {
 
         /** A walk-in starting now, as before (tests and older callers). */
         public WalkIn(List<UUID> serviceIds, UUID staffId, String name, Long expectedPricePaise) {
-            this(serviceIds, staffId, name, expectedPricePaise, null);
+            this(serviceIds, staffId, name, expectedPricePaise, null, null, null);
         }
     }
 

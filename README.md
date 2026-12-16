@@ -1777,6 +1777,94 @@ On the salon's screens a booking shows the customer's name and, for the owner an
 `customerPhone`, to call someone who is running late, only while the booking is ahead or in progress (CONFIRMED,
 IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)").
 
+### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
+
+**What it is.** The partner app's new Customers screen (Salon tab, second row; owner and helpers) lists who came to the
+salon, from its completed visits, and opens each one's visits. Scenario rows: `docs/scenarios.md` section 18.
+
+| Call | Who | What it does |
+| --- | --- | --- |
+| `GET /salon/customers?q=&filter=&afterAt=&afterId=` | owner, helper (a barber: 403 `NOT_ALLOWED`, as History and Ratings) | Latest visit first, 30 a page, `next` as in "Pages". `q`: part of a name, any case (at most 60). `filter`: `ALL` (default), `REGULAR`, `NEW`, `AWAY`. `counts {all, regular, newCustomer, away}` with the search applied, and `unnamedWalkInVisits`, on every page. Each item: `id` (the customer's first completed visit's id), `kind` `ONLINE`/`WALK_IN`, `name` (null: say "Customer"), `phone`, `visits`, `firstVisitAt`, `lastVisitAt`, `usual` (at most 2 service names), `regular`, `newCustomer`, `away`. At most 60 calls a minute per person (`SALON_CUSTOMER_READS_PER_MINUTE`), then 429 `TOO_MANY_REQUESTS` |
+| `GET /salon/customers/{id}/visits?afterAt=&afterId=` | owner, helper | Newest first, 30 a page: `{id, at, services, barber}`; `customer` (as in the list) on the first page only. 404 `CUSTOMER_NOT_FOUND` when the id isn't this salon's customer or nothing of theirs is left |
+| `POST /salon/walk-ins` (new optional fields) | as before | `phone` (an Indian mobile as the apps' phone inputs take it; 400 `INVALID_PHONE`) and `whatsappOk` (the customer's yes to WhatsApp reminders; needs `phone`, else 400 `VALIDATION_FAILED`) |
+
+**Who is one customer.** An online booking's account; a walk-in's number when one was typed; else the walk-in's typed
+name, trimmed and case ignored (two people called Raju look like one). Walk-ins with neither are only counted.
+Deleted accounts stay, with no name or number ("Customer" in the app).
+
+**Rules (defaults Premanshu didn't object to; `CustomerFilter`).** Regular: 3 or more completed visits. New: the first
+visit within the last 30 days. Haven't come lately: longer since the last visit than the shortest come-back interval
+(`return_after_days`, 0 ignored) of their 2 usual services (most frequent, latest first on a tie), or 60 days.
+
+**Phone numbers.**
+- A walk-in's number, typed at the counter, is shown to that salon's owner and helpers at once.
+- An online customer's number is shown to the salons they book (Premanshu, 16 Dec 2026) once
+  `CUSTOMERS_SHOW_PHONES=true` (`app.customers.show-phones`, **off by default**). Until the texts change, the partner
+  agreement (`auth.agreePoint2`) and the privacy policies promise a salon sees a number only until the booking is
+  over, so it is switched on in the same release as those texts and the customer app's booking-screen line.
+- Walk-ins' numbers are stored as 10 digits, the same form as `users.phone` (same rule as `PhoneNumbers.normalize`),
+  so a walk-in who later signs up with that number can be joined to their visits. The joining is not built.
+- `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it), one row per
+  walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`): a yes at one visit and no
+  tick at a later one is a no from then on. Nothing is sent on WhatsApp in this round, and a yes can't be taken back
+  from the app yet.
+- A walk-in that ends without becoming a visit takes its number with it: deleted when the salon cancels it, and by
+  `WalkInContactPurgeJob` (hourly) once its day is over if it was a no-show or cancelled (one still in the chair past
+  midnight is left: it will be completed). It looks only at rows added in the last 3 days.
+- Deleting a row whose tick was "no" first turns that salon's older yes rows for the number into no, so a delete never
+  brings an older yes back.
+- The same Idempotency-Key with another number or yes is 409 `IDEMPOTENCY_KEY_REUSED` (nothing recorded changes).
+- Numbers are never in a URL, an error message, a log line or analytics. A write the database refuses is logged with
+  its SQL state and first line only, never "Failing row contains (...)" (`DatabaseErrors.withoutRowData`).
+- With `CUSTOMERS_SHOW_PHONES` off, online customers' numbers aren't even read from the database.
+- When a salon closes for good, its walk-ins' numbers go to the locked copy and are deleted
+  (`SalonShopChanges.retiring`).
+
+**Removing a walk-in's number when they ask (no button yet: an engineer does it, support raises it).** In Neon's SQL
+editor on the main branch, as one transaction, stopping at any surprise:
+
+```sql
+BEGIN;
+-- 1. The salon: by its name and area, or its shop code (support has the code from the ticket)
+SELECT id, shop_code, name, area, city, status FROM shops
+ WHERE type = 'SALON' AND (shop_code = 1042 OR (name ILIKE '%Sharma%' AND area ILIKE '%Kondapur%'));
+-- 2. That salon's rows for the number (10 digits, no +91): check they are the ones meant
+SELECT appointment_id, whatsapp_ok, whatsapp_ok_at, created_at FROM walk_in_contacts
+ WHERE shop_id = '<id from step 1>' AND phone = '9848012345' ORDER BY created_at;
+-- 3. Delete them all (every row for the number at this salon, so no older yes is left behind)
+DELETE FROM walk_in_contacts
+ WHERE shop_id = '<id from step 1>' AND phone = '9848012345'
+RETURNING appointment_id;
+-- 4. The count from step 3 must equal the rows seen in step 2; if not, ROLLBACK and ask
+COMMIT;
+```
+
+Then write the ticket's reply (number removed from that salon) and note the date. The name typed with the walk-in stays
+on the visits (a name, not a number). Still open, not in this round: removing a number from **every** salon in one go
+(across salons), and from a **closed** salon (its numbers are already in the locked copy, which only a lawful request
+reads, `docs/tools/vault_read.py`). A deleted number stays in Neon's restore history until that ages out (the
+project's history retention), then it is gone.
+
+**Load.** One statement per call on the read copy, over one salon's completed visits (`ix_appointments_shop_completed`,
+V119, built CONCURRENTLY; an index-only scan, each visit's services by their key). Measured warm on Postgres 16 with
+1.5 million other visits, 1.6 million service rows and 500,000 other walk-in numbers: the list in 7 ms for a salon with
+1,500 completed visits and 0.5–1.0 s for one with 60,000 (depends on the plan); one walk-in by number 0.5 ms (their visits 0.3 ms); an
+online customer 0.4 ms; a walk-in by name 6 ms. Nothing is written and no lock is taken. Each server runs at most 3
+lists at once (`SALON_CUSTOMER_LISTS_AT_ONCE`); one more is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps
+wait out (never a sign-out). The app debounces the search and doesn't poll.
+
+**Decided (Premanshu, 16 Dec 2026, 14:09): the simple version.** No per-customer "let salons see my number" setting
+and no WhatsApp double opt-in. App customers' numbers are shown to the salons they book: `CUSTOMERS_SHOW_PHONES` is
+only the go-live switch, turned on in the same release as the customer app's booking-screen line ("Your number is
+shared with the salon you book."), the partner agreement (`auth.agreePoint2`) and both privacy policies. Walk-ins:
+the number and the barber's tick; every WhatsApp message will say "Reply STOP" (when sending is built).
+
+**Still open (not in this round):** Remove number / forget a number across salons; STOP handling (with the sending);
+who sees walk-in numbers (owner only, or helpers too: today both); how long walk-in numbers are kept.
+
+**Deploy order.** Backend first: the new app sends `phone`/`whatsappOk`, which an older backend refuses (400
+`UNKNOWN_FIELD`).
+
 ### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
 
 **The apps' own addresses.** The Play Store apps' screens are files inside the app, shown under an address of their

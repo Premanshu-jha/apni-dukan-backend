@@ -129,6 +129,18 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * A write the database refused that no caller turned into an answer of its own: as any unexpected error (500),
+     * but the log line has only the SQL state and the database's first line, never the refused row's values (a
+     * walk-in's phone number in "Failing row contains (...)").
+     */
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    public ResponseEntity<ErrorResponse> handleRefusedWrite(org.springframework.dao.DataIntegrityViolationException e) {
+        log.error("A write was refused by the database: {}", DatabaseErrors.withoutRowData(e));
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ErrorResponse.of("INTERNAL_ERROR", "Something went wrong. Please try again."));
+    }
+
+    /**
      * Spring's own web errors (unknown URL, wrong HTTP method, wrong content type, ...) carry their proper status.
      * Keep it (404, 405, 415...) instead of turning them into 500.
      */
