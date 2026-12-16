@@ -67,6 +67,8 @@ final class PlanRules {
             if (!trial) {
                 return paidPlan(r);
             }
+            // ?app=play can be sent by anyone signed in as the owner: accepted as is (Nikhil, security review): at most
+            // the 3 days of the grace on Grow instead of Start, and nothing is paid or hidden differently
             return r.playAppSeenAt() != null ? Plan.TRIAL : Plan.START;
         }
         return Plan.START;

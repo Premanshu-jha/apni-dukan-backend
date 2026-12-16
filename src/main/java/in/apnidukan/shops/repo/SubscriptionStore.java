@@ -315,6 +315,16 @@ public class SubscriptionStore {
         return paid(row, paidUntil, null, now);
     }
 
+    /**
+     * Two charges paid the same month and the other one is refunded: the month is this charge's, its end and plan
+     * exactly (earlier or later than the refunded one's), the row locked.
+     */
+    public void paidByInstead(Row row, Instant paidUntil, String plan, Instant now) {
+        Instant access = paidUntil.isAfter(row.trialEndsAt()) ? paidUntil : row.trialEndsAt();
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, bookable_until = ?, paid_plan = ?, updated_at = ? "
+                + "WHERE shop_id = ?", ts(paidUntil), ts(bookableAfter(access)), plan, ts(now), row.shopId());
+    }
+
     /** As above, the month paid on {@code plan} (null: the single price of before, or the plans off). */
     public boolean paid(Row row, Instant paidUntil, String plan, Instant now) {
         if (row.paidUntil() != null && !paidUntil.isAfter(row.paidUntil())) {

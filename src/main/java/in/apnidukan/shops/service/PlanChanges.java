@@ -353,6 +353,10 @@ public class PlanChanges {
         }
         if ("authorized".equals(payment.status())) {
             razorpay.capture(paymentId, payment.amountPaise());
+            // Applied only once Razorpay says it is captured (asked again)
+            if (!"captured".equals(razorpay.payment(paymentId).status())) {
+                throw notConfirmed();
+            }
         } else if (!"captured".equals(payment.status())) {
             throw notConfirmed();
         }
@@ -394,6 +398,20 @@ public class PlanChanges {
         if (!razorpay.checkoutSigned(paymentId, subscriptionId, signature)) {
             throw notConfirmed();
         }
+        // Upfront on: the approval's payment must be the quoted difference, captured (read from Razorpay, outside any
+        // lock). Razorpay's payment doesn't name its subscription; the signature above ties the two together
+        RazorpayGateway.Payment upfront = null;
+        if (catalog.upfrontOnUpi()) {
+            Change asked = changes.find(changeId).filter(x -> x.shopId().equals(owner.getShopId()))
+                    .orElseThrow(PlanChanges::notConfirmed);
+            if ("OPEN".equals(asked.status()) && asked.amountPaise() > 0) {
+                upfront = razorpay.payment(paymentId);
+                if (upfront.amountPaise() != asked.amountPaise() || !"captured".equals(upfront.status())) {
+                    throw notConfirmed();
+                }
+            }
+        }
+        RazorpayGateway.Payment upfrontPaid = upfront;
         Instant now = now();
         transactions.executeWithoutResult(s -> {
             Row r = store.lock(owner.getShopId()).orElseThrow(PlanChanges::notStarted);
@@ -402,9 +420,10 @@ public class PlanChanges {
             if (!c.waiting()) {
                 return;   // done already (the webhook came first), or replaced: nothing more
             }
-            // Upfront (PLANS_UPI_UPFRONT): the approval's own payment took the difference
-            if ("OPEN".equals(c.status()) && c.amountPaise() > 0 && catalog.upfrontOnUpi()) {
-                applyDifference(c, r, paymentId, c.amountPaise(), null, now, now);
+            // Upfront (PLANS_UPI_UPFRONT): the approval's own payment took the difference, checked with Razorpay
+            if ("OPEN".equals(c.status()) && c.amountPaise() > 0 && catalog.upfrontOnUpi() && upfrontPaid != null) {
+                applyDifference(c, r, paymentId, upfrontPaid.amountPaise(), upfrontPaid.feePaise(),
+                        upfrontPaid.createdAt(), now);
             }
             changes.approved(c.id(), now);
         });
@@ -488,7 +507,7 @@ public class PlanChanges {
             // Google Play renews the salon's subscription: a Razorpay one would charge twice (as the webhook does)
             changes.end(c.id(), "DROPPED", now);
             cancelAfterCommit(subscriptionId, r.shopId(), now);
-            tellDropped(r.shopId(), c, now);
+            tellDroppedForPlay(r.shopId(), c, now);
             return "CHANGE_DROPPED";
         }
         if (!charged && !now.isBefore(c.periodEnd().minus(PlanRules.CHANGE_CLOSES_BEFORE))) {
@@ -565,12 +584,14 @@ public class PlanChanges {
      */
     private void refundNow(String paymentId, long amountPaise) {
         Instant now = now();
-        Boolean mine = ownTransaction.execute(s -> changes.claimRefund(paymentId, now, now.minus(REFUND_RETRY)));
-        if (!Boolean.TRUE.equals(mine)) {
+        Optional<Integer> failures = ownTransaction.execute(s -> changes.claimRefund(paymentId, now,
+                now.minus(REFUND_RETRY)));
+        if (failures == null || failures.isEmpty()) {
             return;
         }
+        String receipt = PlanChangeStore.receipt(paymentId, failures.get());
         try {
-            if (razorpay.refund(paymentId, amountPaise) == RazorpayGateway.RefundResult.DONE) {
+            if (razorpay.refund(paymentId, amountPaise, receipt) == RazorpayGateway.RefundResult.DONE) {
                 ownTransaction.executeWithoutResult(s -> changes.refunded(paymentId, now()));
             }
         } catch (ApiException | RazorpayGateway.UnknownToRazorpay e) {
@@ -608,7 +629,7 @@ public class PlanChanges {
                 cancelAfterCommit(c.subscriptionId(), shopId, now);
             }
             if (tellOwner) {
-                tellDropped(shopId, c, now);
+                tellDroppedForPlay(shopId, c, now);
             }
         });
     }
@@ -744,15 +765,18 @@ public class PlanChanges {
                 continue;
             }
             transactions.executeWithoutResult(s -> {
-                store.lock(c.shopId());
-                if (changes.reminded(c.id(), now)) {
+                Optional<Row> row = store.lock(c.shopId());
+                if (row.isPresent() && changes.reminded(c.id(), now)) {
                     Plan to = Plan.of(c.toPlan()).orElseThrow();
                     Instant by = c.periodEnd().minus(PlanRules.CHANGE_CLOSES_BEFORE);
+                    // With AutoPay on, what happens if not: it goes on as before; without, only the deadline
+                    boolean autoPay = row.get().autoPaySetUp();
                     tell(c.shopId(), "PLAN_CHANGE_REMIND", "Finish changing your plan",
                             "Finish changing to " + label(to) + " in Clozest by " + SubscriptionService.day(by)
-                                    + ", or your plan stays as it is.", now,
-                            Notifications.Text.of("PLAN_CHANGE_REMIND", Map.of("plan", label(to),
-                                    "day", SubscriptionService.dayValue(by))));
+                                    + (autoPay ? ". If you don't, your old AutoPay goes on as before."
+                                    : ", before your next payment is due."), now,
+                            Notifications.Text.of(autoPay ? "PLAN_CHANGE_REMIND" : "PLAN_CHANGE_REMIND_NOAUTOPAY",
+                                    Map.of("plan", label(to), "day", SubscriptionService.dayValue(by))));
                 }
             });
         }
@@ -802,12 +826,22 @@ public class PlanChanges {
 
     /**
      * "Your plan didn't change" to the owner: an unfinished change was dropped (not approved in time, approved too
-     * late, cancelled at Razorpay, or Google Play renews the salon). One message each.
+     * late, or cancelled at Razorpay), with or without AutoPay on (a salon that paid a month and stopped AutoPay can
+     * change too): neutral words that hold for each. Google Play renewing has its own (tellDroppedForPlay).
      */
+    /** As {@link #tellDropped}, when Google Play now renews the salon (its plan is changed in the Play Store). */
+    private void tellDroppedForPlay(UUID shopId, Change c, Instant now) {
+        Plan to = Plan.of(c.toPlan()).orElseThrow();
+        tell(shopId, "PLAN_CHANGE_DROPPED", "Your plan didn't change",
+                "Your change to " + label(to) + " was cancelled because your plan is now paid through Google Play. "
+                        + "To change your plan, use the Play Store.", now,
+                Notifications.Text.of("PLAN_CHANGE_DROPPED_PLAY", Map.of("plan", label(to))));
+    }
+
     private void tellDropped(UUID shopId, Change c, Instant now) {
         Plan to = Plan.of(c.toPlan()).orElseThrow();
         tell(shopId, "PLAN_CHANGE_DROPPED", "Your plan didn't change",
-                "Your change to " + label(to) + " wasn't finished in time. Your old AutoPay goes on as before; you can "
+                "Your change to " + label(to) + " wasn't finished. Your plan and payments go on as before; you can "
                         + "change your plan again after your next payment.", now,
                 Notifications.Text.of("PLAN_CHANGE_DROPPED", Map.of("plan", label(to))));
     }
@@ -841,7 +875,7 @@ public class PlanChanges {
     /** "AutoPay is on: Clozest Pro, ₹1999 a month" to the owner (the plan named, as every plan message). */
     private void tellAutoPay(UUID shopId, Plan plan) {
         tell(shopId, "SUBSCRIPTION_AUTOPAY", "AutoPay is on", label(plan) + ": ₹" + plan.priceRupees()
-                        + " will be paid each month by itself. You can stop it any time in your UPI app.", now(),
+                        + " will be paid each month by itself, until you stop it.", now(),
                 SubscriptionService.text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", plan.priceRupees())));
     }
 

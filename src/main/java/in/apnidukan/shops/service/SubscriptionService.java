@@ -518,11 +518,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 if ("subscription.charged".equals(event) && currentEnd > 0) {
                     Optional<Row> salon = shop.flatMap(store::lock);
                     if (salon.isPresent()) {
-                        if (record(salon.get().shopId(), subscriptionId, salon.get().subscriptionId(), root,
-                                Instant.ofEpochSecond(currentEnd), at, now)) {
+                        Recorded rec = record(salon.get().shopId(), subscriptionId, salon.get().subscriptionId(), root,
+                                Instant.ofEpochSecond(currentEnd), at, now);
+                        if (rec == Recorded.REFUND_THIS) {
                             return "REFUNDING";   // a second charge for a month already paid: going back
                         }
-                        paid(salon.get(), Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
+                        credit(salon.get(), rec, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
                                 now);
                         return "CREDITED";
                     }
@@ -533,7 +534,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
             }
             Row row = found.get();
             boolean kept = STATUSES.contains(status) && store.saveStatus(row.shopId(), status, at, now);
-            boolean refunding = false;
+            Recorded recorded = Recorded.PAID;
             // Opened from the Play Store app after Razorpay was picked on Google's choice screen: every charge is
             // reported to Google (queued here, in this transaction; sent by PlayReports)
             if ("subscription.charged".equals(event)) {
@@ -541,7 +542,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 reports.recordFromApp(row.shopId(), subscriptionId, payment.path("id").asString(""),
                         payment.path("amount").asLong(catalog.price(Plan.of(planOf(sub)).orElse(null)) * 100L), at,
                         now);
-                refunding = record(row.shopId(), subscriptionId, row.subscriptionId(), root,
+                recorded = record(row.shopId(), subscriptionId, row.subscriptionId(), root,
                         currentEnd > 0 ? Instant.ofEpochSecond(currentEnd) : null, at, now);
             }
             // Google Play renews the salon's subscription already: a Razorpay one approved meanwhile (a checkout left
@@ -552,8 +553,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
             }
             switch (event) {
                 case "subscription.charged" -> {
-                    if (currentEnd > 0 && !refunding) {
-                        paid(row, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub), now);
+                    if (currentEnd > 0 && recorded != Recorded.REFUND_THIS) {
+                        credit(row, recorded, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
+                                now);
                     }
                 }
                 case "subscription.authenticated" -> {
@@ -561,8 +563,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         Plan plan = planFor(sub, row);
                         int price = catalog.price(plan);
                         tell(row.shopId(), "SUBSCRIPTION_AUTOPAY", "AutoPay is on",
-                                named(plan, ": ") + "₹" + price + " will be paid each month by itself. You can stop "
-                                        + "it any time in your UPI app.", now,
+                                plan == null ? "₹" + price + " will be paid each month by itself. You can stop it any "
+                                        + "time in your UPI app." : named(plan, ": ") + "₹" + price + " will be paid "
+                                        + "each month by itself, until you stop it.", now,
                                 text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", price)));
                     }
                 }
@@ -591,17 +594,30 @@ public class SubscriptionService implements SmartInitializingSingleton {
                     // activated, paused, resumed, completed...: the status above is all
                 }
             }
-            return refunding ? "REFUNDING" : kept ? "UPDATED" : "OLD";
+            return recorded == Recorded.REFUND_THIS ? "REFUNDING" : kept ? "UPDATED" : "OLD";
         });
     }
 
     /**
-     * Returns true when this charge is (or already was) one to refund in full: it then pays for nothing.
-     * The charge in the payments ledger (analytics): Razorpay's payment, its amount and fee (with GST), the time it
+     * Returns REFUND_THIS when this charge is (or already was) one to refund in full (it then pays for nothing), and
+     * REFUNDED_OTHER when the other charge of its month is refunded instead. The charge in the payments ledger (analytics): Razorpay's payment, its amount and fee (with GST), the time it
      * paid for, website or app. In the webhook's transaction; a charge without a payment id is only logged.
      */
-    private boolean record(UUID shopId, String subscriptionId, String salonSubscription, JsonNode root,
-                           Instant periodEnd, Instant at, Instant now) {
+    /** What a charge came to: it pays (as usual), it is refunded, or it pays and the other charge of its month is. */
+    enum Recorded { PAID, REFUND_THIS, REFUNDED_OTHER }
+
+    /** A charge that pays: as usual, or (the other charge of its month refunded) the month is exactly this one's. */
+    private void credit(Row row, Recorded recorded, Instant paidUntil, String plan, int rupees, Instant now) {
+        if (recorded == Recorded.REFUNDED_OTHER) {
+            store.paidByInstead(row, paidUntil, plan, now);
+            tellPaid(row, paidUntil, plan, rupees, now);
+        } else {
+            paid(row, paidUntil, plan, rupees, now);
+        }
+    }
+
+    private Recorded record(UUID shopId, String subscriptionId, String salonSubscription, JsonNode root,
+                            Instant periodEnd, Instant at, Instant now) {
         JsonNode sub = root.path("payload").path("subscription").path("entity");
         String plan = planOf(sub);
         JsonNode payment = root.path("payload").path("payment").path("entity");
@@ -609,7 +625,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         if (!paymentId.startsWith("pay_") || paymentId.length() > 100) {
             log.warn("Razorpay charged subscription {} without a usable payment id: not in the payments list",
                     subscriptionId);
-            return false;
+            return Recorded.PAID;
         }
         JsonNode fee = payment.path("fee");
         Instant paidAt = payment.has("created_at") ? Instant.ofEpochSecond(payment.path("created_at").asLong()) : at;
@@ -621,23 +637,23 @@ public class SubscriptionService implements SmartInitializingSingleton {
         // that isn't the salon's subscription's, if known; else this, the later one (then it pays for nothing here)
         if (!added) {
             // The same charge again (another event): still going back if it was one to refund
-            return planChanges.refunding(paymentId);
+            return planChanges.refunding(paymentId) ? Recorded.REFUND_THIS : Recorded.PAID;
         }
         if (!catalog.enabled() || periodEnd == null) {
-            return false;
+            return Recorded.PAID;
         }
         Optional<PaymentLedger.OtherCharge> other = ledger.otherChargeForMonth(shopId, paymentId, periodEnd);
         if (other.isEmpty()) {
-            return false;
+            return Recorded.PAID;
         }
         PaymentLedger.OtherCharge o = other.get();
         if (subscriptionId.equals(salonSubscription) && o.subscriptionId() != null
                 && !o.subscriptionId().equals(salonSubscription)) {
             planChanges.refundAndAlert(shopId, o.paymentId(), o.amountPaise(), "SAME_MONTH", now);
-            return false;
+            return Recorded.REFUNDED_OTHER;
         }
         planChanges.refundAndAlert(shopId, paymentId, amount, "SAME_MONTH", now);
-        return true;
+        return Recorded.REFUND_THIS;
     }
 
     /** The plan of a webhook's subscription entity (its Razorpay plan_id), or null (the single plan, plans off). */

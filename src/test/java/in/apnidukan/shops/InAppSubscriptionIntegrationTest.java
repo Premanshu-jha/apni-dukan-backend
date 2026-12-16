@@ -494,6 +494,39 @@ class InAppSubscriptionIntegrationTest {
     }
 
     @Test
+    void anExpiredPurchaseWhoseRefundNoticeWasLostIsTakenBackByTheRecheck() {
+        Instant expires = TUESDAY_10_00.plus(Duration.ofDays(60));
+        PURCHASES.put("gp-lost-00001", purchase(salon, expires, true, true));
+        post("/shops/me/subscription/google-play", Map.of("purchaseToken", "gp-lost-00001"), owner);
+        assertThat(paidUntil()).isEqualTo(expires);
+        // Revoked at Google two hours ago, the notice lost; the hourly recheck asks near its end: taken back
+        CLOCK.set(expires.minus(Duration.ofHours(12)));
+        Instant ended = CLOCK.instant().minus(Duration.ofHours(2));
+        PURCHASES.put("gp-lost-00001", purchase(salon, ended, false, true)
+                .replace("SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_EXPIRED"));
+        play.recheck();
+        assertThat(paidUntil()).isEqualTo(ended);
+    }
+
+    @Test
+    void anExpiredPurchaseReplacedByAPlanChangeTakesNothingBackWhileItsSuccessorMayStillCome() {
+        Instant expires = TUESDAY_10_00.plus(Duration.ofDays(60));
+        PURCHASES.put("gp-repl-00001", purchase(salon, expires, true, true));
+        post("/shops/me/subscription/google-play", Map.of("purchaseToken", "gp-repl-00001"), owner);
+        CLOCK.set(expires.minus(Duration.ofHours(12)));
+        Instant ended = CLOCK.instant().minus(Duration.ofHours(2));
+        PURCHASES.put("gp-repl-00001", purchase(salon, ended, false, true)
+                .replace("SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_EXPIRED")
+                .replace("\"lineItems\"", "\"canceledStateContext\":{\"replacementCancellation\":{}},\"lineItems\""));
+        play.recheck();
+        assertThat(paidUntil()).isEqualTo(expires);
+        // A day on and still the salon's (no successor came): taken back then
+        CLOCK.advance(Duration.ofHours(25));
+        play.recheck();
+        assertThat(paidUntil()).isEqualTo(ended);
+    }
+
+    @Test
     void aSecondPurchaseReplacesTheFirstWhichStopsRenewingAndIsNeverAttachedAgain() {
         PURCHASES.put("gp-a-0000001", purchase(salon, TUESDAY_10_00.plus(Duration.ofDays(60)), true, true));
         post("/shops/me/subscription/google-play", Map.of("purchaseToken", "gp-a-0000001"), owner);

@@ -94,6 +94,12 @@ class PlanChangeIntegrationTest {
     static final List<String> REFUND_TRIES = new CopyOnWriteArrayList<>();
     /** How the fake answers a refund: 200, or 400 with this description. */
     static volatile String refundRefusal = null;
+    /** Refunds the fake made, by receipt: "paymentId status" (a receipt used again is refused, as Razorpay does). */
+    static final Map<String, String> RECEIPTS = new ConcurrentHashMap<>();
+    /** The fake makes the refund but its answer is lost (503). */
+    static volatile boolean loseRefundAnswer = false;
+    /** The X-Refund-Idempotency keys the fake got. */
+    static final List<String> IDEMPOTENCY = new CopyOnWriteArrayList<>();
     private static final HttpServer RAZORPAY = fakeRazorpay();
 
     private static HttpServer fakeRazorpay() {
@@ -137,14 +143,33 @@ class PlanChangeIntegrationTest {
                     answer(exchange, 200, "{}");
                 } else if (path.endsWith("/refund")) {
                     REFUND_TRIES.add(id);
-                    if (refundRefusal != null) {
+                    IDEMPOTENCY.add(String.valueOf(exchange.getRequestHeaders().getFirst("X-Refund-Idempotency")));
+                    String receipt = body.replaceAll(".*\"receipt\":\"([^\"]*)\".*", "$1");
+                    String refusal = RECEIPTS.containsKey(receipt)
+                            ? "Duplicate receipt found for this refund request." : refundRefusal;
+                    if (refusal != null) {
                         answer(exchange, 400, "{\"error\":{\"code\":\"BAD_REQUEST_ERROR\",\"description\":\""
-                                + refundRefusal + "\"}}");
+                                + refusal + "\"}}");
                         return;
                     }
+                    RECEIPTS.put(receipt, id + " processed");
                     REFUNDS.add(id + " " + body);
                     REFUNDED.put(id, Long.parseLong(p[1]));
+                    if (loseRefundAnswer) {
+                        answer(exchange, 503, "{}");
+                        return;
+                    }
                     answer(exchange, 200, "{\"id\":\"rfnd_P1\",\"status\":\"processed\"}");
+                } else if (path.endsWith("/refunds")) {
+                    StringBuilder items = new StringBuilder();
+                    RECEIPTS.forEach((receipt, v) -> {
+                        if (v.startsWith(id + " ")) {
+                            items.append(items.length() == 0 ? "" : ",").append("{\"id\":\"rfnd_X").append(items
+                                    .length()).append("\",\"amount\":100,\"status\":\"").append(v.split(" ")[1])
+                                    .append("\",\"receipt\":\"").append(receipt).append("\"}");
+                        }
+                    });
+                    answer(exchange, 200, "{\"items\":[" + items + "]}");
                 } else {
                     answer(exchange, 200, "{\"id\":\"" + id + "\",\"amount\":" + p[1] + ",\"status\":\"" + p[2]
                             + "\",\"order_id\":\"" + p[0] + "\",\"amount_refunded\":" + REFUNDED.getOrDefault(id, 0L)
@@ -240,6 +265,9 @@ class PlanChangeIntegrationTest {
         REFUNDED.clear();
         CAPTURES.clear();
         REFUND_TRIES.clear();
+        RECEIPTS.clear();
+        IDEMPOTENCY.clear();
+        loseRefundAnswer = false;
         refundRefusal = null;
         boss = person("9000000009");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', name = 'Prem' WHERE id = ?", boss);
@@ -356,7 +384,7 @@ class PlanChangeIntegrationTest {
         assertThat(plans()).containsEntry("plan", "PRO").containsEntry("autoPayPlan", "PRO");
         assertThat(plans().get("change")).isNull();
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_AUTOPAY' AND body LIKE "
-                + "'Clozest Pro: ₹1999 will be paid each month%'")).isEqualTo(1);
+                + "'Clozest Pro: ₹1999 will be paid each month by itself, until you stop it.'")).isEqualTo(1);
         // The month's charge names its plan too
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_PAID' AND body LIKE "
                 + "'₹999 received for your salon (Clozest Grow). Paid up to 10 Jan 2027.%'")).isEqualTo(1);
@@ -379,7 +407,8 @@ class PlanChangeIntegrationTest {
         planChanges.runOnce();
         planChanges.runOnce();
         assertThat(count("notification_jobs WHERE type = 'PLAN_CHANGE_REMIND' AND body LIKE "
-                + "'Finish changing to Clozest Pro in Clozest by 9 Jan 2027%'")).isEqualTo(1);
+                + "'Finish changing to Clozest Pro in Clozest by 9 Jan 2027. If you don''t, your old AutoPay goes on "
+                + "as before.'")).isEqualTo(1);
         // 25 hours before the next charge the job drops the change, cancels the new AutoPay and says so
         CLOCK.set(NEXT.minus(Duration.ofHours(25)));
         assertThat(planChanges.runOnce()).isEqualTo(1);
@@ -478,7 +507,8 @@ class PlanChangeIntegrationTest {
                 + "AND amount_paise = 99900 AND refunded_at IS NOT NULL")).isEqualTo(1);
         assertThat(REFUNDS).hasSize(1);
         assertThat(REFUNDS.get(0)).startsWith("pay_G2 ").contains("\"amount\":99900")
-                .contains("\"receipt\":\"pay_G2\"");
+                .contains("\"receipt\":\"pay_G2-1\"");
+        assertThat(IDEMPOTENCY).containsExactly("pay_G2-1");
         assertThat(paidUntil()).isEqualTo(Instant.ofEpochSecond(febEnd));
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_PAID' AND body LIKE '%Clozest Grow%' "
                 + "AND body LIKE '%Paid up to 10 Feb%'")).isZero();
@@ -518,6 +548,8 @@ class PlanChangeIntegrationTest {
         assertThat(REFUNDS).hasSize(1);
         assertThat(REFUNDS.get(0)).startsWith("pay_G3 ");
         assertThat(paidUntil()).isEqualTo(Instant.ofEpochSecond(febEnd + 7200));
+        assertThat(jdbc.queryForObject("SELECT paid_plan FROM salon_subscriptions WHERE shop_id = ?", String.class,
+                salon)).isEqualTo("START");
         assertThat(plans()).containsEntry("plan", "START");
     }
 
@@ -548,14 +580,55 @@ class PlanChangeIntegrationTest {
         assertThat(REFUND_TRIES).hasSize(1);   // the payment read first showed it refunded: not asked again
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_R1' AND refunded_at IS NOT NULL"))
                 .isEqualTo(1);
-        // Razorpay's refund.failed for it: due again at once; the job sends it
-        REFUNDED.remove("pay_R1");
-        refundRefusal = null;
-        assertThat(webhook(refundFailed("pay_R1", 41900), "evt_rf").body()).containsEntry("result", "REFUND_FAILED");
+        assertThat(REFUNDS).isEmpty();
+    }
+
+    @Test
+    void aRefundWhoseAnswerWasLostIsFoundByItsReceiptAndAFailedOneGoesAgainWithANewKey() {
+        paidGrowMonth();
+        Reply up = post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner);
+        String orderId = (String) ((Map<?, ?>) up.body().get("difference")).get("orderId");
+        post("/shops/me/subscription/plan", Map.of("plan", "START"), owner);   // replaces it
+        PAYMENTS.put("pay_F1", orderId + " 41900 captured");
+        // Razorpay makes the refund but its answer is lost: still due
+        loseRefundAnswer = true;
+        webhook(orderPaid(orderId, "pay_F1", 41900, now()), "evt_f1");
+        assertThat(RECEIPTS).containsKey("pay_F1-1");
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NULL")).isEqualTo(1);
+        // Retried with the same key (the payment not shown refunded yet): "Duplicate receipt", and the payment's
+        // refunds show ours pending: done, no second refund
+        loseRefundAnswer = false;
+        REFUNDED.remove("pay_F1");
+        RECEIPTS.put("pay_F1-1", "pay_F1 pending");
+        CLOCK.advance(Duration.ofMinutes(11));
         planChanges.runOnce();
         assertThat(REFUND_TRIES).hasSize(2);
         assertThat(REFUNDS).hasSize(1);
-        assertThat(REFUNDS.get(0)).contains("\"receipt\":\"pay_R1\"");
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NOT NULL"))
+                .isEqualTo(1);
+        // Then Razorpay says that refund failed: sent again with a new key (a failed refund's key isn't reused)
+        RECEIPTS.put("pay_F1-1", "pay_F1 failed");
+        assertThat(webhook(refundFailed("pay_F1", 41900), "evt_ff").body()).containsEntry("result", "REFUND_FAILED");
+        planChanges.runOnce();
+        assertThat(REFUND_TRIES).hasSize(3);
+        assertThat(REFUNDS).hasSize(2);
+        assertThat(REFUNDS.get(1)).contains("\"receipt\":\"pay_F1-2\"");
+        assertThat(IDEMPOTENCY).containsExactly("pay_F1-1", "pay_F1-1", "pay_F1-2");
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NOT NULL "
+                + "AND failures = 1")).isEqualTo(1);
+    }
+
+    @Test
+    void elevenPlanPicksInAnHourAreTooMany() {
+        approve();
+        for (int i = 0; i < 10; i++) {
+            assertThat(post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner).code())
+                    .isEqualTo("PLAN_CHANGE_NEEDS_AUTOPAY");
+        }
+        Reply r = post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner);
+        assertThat(r.status()).isEqualTo(429);
+        assertThat(r.code()).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner).status()).isEqualTo(429);
     }
 
     // ---------- abandoned, replaced, too close ----------
@@ -649,7 +722,8 @@ class PlanChangeIntegrationTest {
         assertThat(late.body()).containsEntry("result", "CHANGE_TOO_LATE");
         assertThat(CANCELLED).containsExactly(startSub);
         assertThat(count("notification_jobs WHERE type = 'PLAN_CHANGE_DROPPED' AND body LIKE "
-                + "'Your change to Clozest Start wasn''t finished in time.%'")).isEqualTo(1);
+                + "'Your change to Clozest Start wasn''t finished. Your plan and payments go on as before;%'"))
+                .isEqualTo(1);
         assertThat(salonSubscription()).isEqualTo(growSub);
 
         // After the charge, a full new month: a change can start again

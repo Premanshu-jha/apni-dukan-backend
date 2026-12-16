@@ -63,6 +63,9 @@ CREATE TABLE subscription_refunds_due (
     -- when a server last took it to send (the after-commit try and the job never send it at the same moment)
     tried_at     TIMESTAMPTZ,
     attempts     INTEGER      NOT NULL DEFAULT 0,
+    -- refund.failed for it so far: each new try uses a new receipt (<payment id>-2, -3...), as Razorpay refuses a
+    -- receipt used before
+    failures     INTEGER      NOT NULL DEFAULT 0,
     created_at   TIMESTAMPTZ  NOT NULL
 );
 CREATE INDEX ix_subscription_refunds_due ON subscription_refunds_due (created_at) WHERE refunded_at IS NULL;

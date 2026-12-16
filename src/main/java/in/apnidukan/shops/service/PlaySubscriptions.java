@@ -62,6 +62,8 @@ public class PlaySubscriptions {
     /** A round's time (its lease is longer), and a dropped purchase's wait between cancel tries. */
     static final Duration ROUND = Duration.ofMinutes(5);
     static final Duration CANCEL_RETRY = Duration.ofMinutes(30);
+    /** An expired purchase without a refund or revoke notice takes its time back only this long after it ended. */
+    static final Duration EXPIRED_WAIT = Duration.ofDays(1);
 
     private final SubscriptionService subscriptions;
     private final SubscriptionStore store;
@@ -170,7 +172,8 @@ public class PlaySubscriptions {
 
     /**
      * As above; {@code revoked}: Google said it refunded or revoked it, so time it took back is taken back here too.
-     * An expired purchase alone (a plan change's old token, a lapsed one) takes nothing back.
+     * An expired purchase without that takes it back only once it is still the salon's a day after it ended
+     * ({@link #EXPIRED_WAIT}: by then a plan change's new purchase would have replaced it).
      */
     String refresh(String purchaseToken, boolean revoked) {
         Instant asked = now();
@@ -189,9 +192,11 @@ public class PlaySubscriptions {
                 if (store.dropped(purchaseToken)) {
                     return false;   // a purchase the salon dropped: never again
                 }
-                // A plan change on Google Play gave a new token naming the old one (linkedPurchaseToken)
+                // A plan change on Google Play gave a new token naming the old one (linkedPurchaseToken), bought for
+                // the same salon (or naming none)
                 if (play.linkedPurchaseToken() != null) {
-                    row = store.lockByPlayToken(play.linkedPurchaseToken());
+                    row = store.lockByPlayToken(play.linkedPurchaseToken()).filter(r -> play.accountId().isBlank()
+                            || play.accountId().equals(r.shopId().toString()));
                 }
             }
             if (row.isEmpty()) {
@@ -248,8 +253,12 @@ public class PlaySubscriptions {
             // What Google took: the order's own total (an upgrade charged at once is Google's pro-rated amount)
             long paise = orderTotal != null ? orderTotal : play.pricePaise() != null ? play.pricePaise()
                     : catalog.price(plans.now()) * 100L;
+            // A plan raised within the month only for a new order Google charged now (an upgrade's proration);
+            // otherwise the month keeps the plan it was paid for until its end
+            boolean newOrder = play.orderId() != null && ledger.chargeAmount(play.orderId()).isEmpty()
+                    && orderTotal != null && orderTotal > 0;
             subscriptions.paidByPlay(salon, play.expiresAt(), planName, (int) (paise / 100), now);
-            if (catalog.enabled() && planName != null) {
+            if (catalog.enabled() && planName != null && newOrder) {
                 store.playPaidPlan(salon.shopId(), planName, play.expiresAt(), now);
             }
             // The period's order in the payments ledger (analytics); each renewal is a new order
@@ -258,8 +267,12 @@ public class PlaySubscriptions {
                         play.orderId(), paise, null, paidAt(play.expiresAt(), asked), play.expiresAt(), play.test(),
                         false, planName, proration ? PaymentLedger.DIFFERENCE : PaymentLedger.CYCLE, null), now);
             }
-        } else if (play.over() && play.expiresAt() != null
-                && (revoked || !"SUBSCRIPTION_STATE_EXPIRED".equals(play.state()))) {
+        } else if (play.over() && play.expiresAt() != null && (revoked
+                || !"SUBSCRIPTION_STATE_EXPIRED".equals(play.state()) || !play.replaced()
+                || asked.isAfter(play.expiresAt().plus(EXPIRED_WAIT)))) {
+            // Expired before the time it paid for, and not for a replacement: a refund or revoke whose notice was
+            // lost, taken back (as the hourly recheck always did). Replaced (a plan change): its successor carries the
+            // time, so wait; still the salon's a day after it ended (no successor came): taken back then
             if (store.takeBackPlay(salon, play.expiresAt(), now)) {
                 log.info("Google Play took back salon {}'s payment: its paid time goes back", salon.shopId());
                 // Refunded or revoked: the order's money goes back in the payments ledger (Google says no amount:

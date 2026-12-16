@@ -189,6 +189,14 @@ public class PlanChangeStore {
     public record RefundDue(String paymentId, long amountPaise) {
     }
 
+    /**
+     * The receipt and X-Refund-Idempotency key for a refund's next try: "<payment id>-1", then "-2", "-3"... after
+     * each refund.failed (a failed refund's key is never sent again).
+     */
+    public static String receipt(String paymentId, int failures) {
+        return paymentId + "-" + (failures + 1);
+    }
+
     /** Refunds still to make that no server took since {@code before}, oldest first. */
     public List<RefundDue> refundsDue(Instant before, int limit) {
         return jdbc.query("SELECT payment_id, amount_paise FROM subscription_refunds_due WHERE refunded_at IS NULL "
@@ -198,12 +206,13 @@ public class PlanChangeStore {
 
     /**
      * This server takes the refund to send now: only if it is still due and no server took it since {@code before}
-     * (the after-commit try and the job never send it at the same moment). Returns whether it was taken.
+     * (the after-commit try and the job never send it at the same moment). Returns its refund.failed count if taken
+     * (for its receipt), empty if not.
      */
-    public boolean claimRefund(String paymentId, Instant now, Instant before) {
-        return jdbc.update("UPDATE subscription_refunds_due SET tried_at = ?, attempts = attempts + 1 "
-                + "WHERE payment_id = ? AND refunded_at IS NULL AND (tried_at IS NULL OR tried_at < ?)", ts(now),
-                paymentId, ts(before)) == 1;
+    public Optional<Integer> claimRefund(String paymentId, Instant now, Instant before) {
+        return jdbc.queryForList("UPDATE subscription_refunds_due SET tried_at = ?, attempts = attempts + 1 "
+                + "WHERE payment_id = ? AND refunded_at IS NULL AND (tried_at IS NULL OR tried_at < ?) "
+                + "RETURNING failures", Integer.class, ts(now), paymentId, ts(before)).stream().findFirst();
     }
 
     /** Razorpay took the refund (or the payment is refunded already). */
@@ -221,8 +230,8 @@ public class PlanChangeStore {
 
     /** Razorpay says our refund failed (refund.failed): due again, at once. Returns whether it is one of ours. */
     public boolean refundFailed(String paymentId) {
-        return jdbc.update("UPDATE subscription_refunds_due SET refunded_at = NULL, tried_at = NULL "
-                + "WHERE payment_id = ?", paymentId) == 1;
+        return jdbc.update("UPDATE subscription_refunds_due SET refunded_at = NULL, tried_at = NULL, "
+                + "failures = failures + 1 WHERE payment_id = ?", paymentId) == 1;
     }
 
     // ---------- reminders ----------

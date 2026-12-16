@@ -1,6 +1,10 @@
 package in.apnidukan.shops.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.security.RateLimiter;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
 import in.apnidukan.shops.service.PlanChanges;
 import in.apnidukan.shops.service.PlaySubscriptions;
 import in.apnidukan.shops.service.SubscriptionService;
@@ -11,6 +15,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
+import java.time.Duration;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -64,10 +69,14 @@ public class SubscriptionController {
     private final PlaySubscriptions play;
     private final CurrentUserProvider currentUser;
     private final PlanChanges planChanges;
+    private final RateLimiter limits;
+    /** Plan picks (a change, or a checkout for a plan) one owner may start in an hour. */
+    static final int PLAN_PICKS_PER_HOUR = 10;
 
     public SubscriptionController(SubscriptionService subscriptions, PlaySubscriptions play,
-                                  CurrentUserProvider currentUser, PlanChanges planChanges) {
+                                  CurrentUserProvider currentUser, PlanChanges planChanges, RateLimiter limits) {
         this.planChanges = planChanges;
+        this.limits = limits;
         this.subscriptions = subscriptions;
         this.play = play;
         this.currentUser = currentUser;
@@ -93,6 +102,9 @@ public class SubscriptionController {
         String token = body == null || body.externalTransactionToken() == null
                 || body.externalTransactionToken().isBlank() ? null : body.externalTransactionToken().strip();
         String plan = body == null || body.plan() == null || body.plan().isBlank() ? null : body.plan().strip();
+        if (plan != null) {
+            requirePlanPicksLeft(currentUser.get().userId());
+        }
         return subscriptions.checkout(currentUser.get().userId(), token, plan);
     }
 
@@ -112,7 +124,25 @@ public class SubscriptionController {
      */
     @PostMapping("/plan")
     public PlanChanges.PlanCheckout changePlan(@Valid @RequestBody PlanRequest body) {
+        requirePlanPicksLeft(currentUser.get().userId());
         return planChanges.change(currentUser.get().userId(), body.plan().strip());
+    }
+
+    /**
+     * At most {@link #PLAN_PICKS_PER_HOUR} plan picks an hour per owner (each can ask Razorpay for an order or a
+     * subscription): one more is 429 TOO_MANY_REQUESTS with Retry-After. Redis not answering lets it through.
+     */
+    private void requirePlanPicksLeft(UUID userId) {
+        String key = "plan-picks:" + userId;
+        try {
+            if (!limits.tryHit(key, PLAN_PICKS_PER_HOUR, Duration.ofHours(1))) {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
+                        "You've picked a plan many times in the last hour. Please try again a little later.")
+                        .retryAfter(limits.secondsLeft(key));
+            }
+        } catch (DataAccessException redisDown) {
+            // Redis not answering: let it through (Razorpay's own limits still hold)
+        }
     }
 
     /** Owner: the difference's checkout answer; the higher plan starts at once. 400 PAYMENT_NOT_CONFIRMED. */

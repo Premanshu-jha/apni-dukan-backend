@@ -243,14 +243,16 @@ public class RazorpayGateway {
     public enum RefundResult { DONE, REFUSED }
 
     /**
-     * Refunds {@code amountPaise} of a payment in full (normal speed), with the payment's id as its receipt (Razorpay's
-     * idempotency key: a second request is "Duplicate receipt found", never a second refund). The payment is read
-     * first, and again after a 400: DONE only when Razorpay took the refund now, or the payment is refunded in full
-     * (amount_refunded at least its amount), or our refund was asked for already (duplicate receipt). Any other 400
-     * (not enough balance, a dispute, not captured, another operation in progress) is REFUSED: the caller keeps it
-     * due and logs it. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
+     * Refunds {@code amountPaise} of a payment in full (normal speed), with {@code receipt} (Razorpay's idempotency
+     * key: the same receipt again is "Duplicate receipt found", never a second refund; after a refund.failed the
+     * caller sends a new one). The payment is read first, and again after a 400: DONE only when Razorpay took the
+     * refund now, or the payment is refunded in full (amount_refunded at least its amount), or, on a duplicate
+     * receipt, the payment's refunds show one with this receipt processed or still pending. Any other 400 (not enough
+     * balance, a dispute, not captured, another operation in progress, a failed refund's receipt) is REFUSED: the
+     * caller keeps it due and logs it. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
      */
-    public RefundResult refund(String paymentId, long amountPaise) {
+    public RefundResult refund(String paymentId, long amountPaise, String receipt) {
+        // receipt doubles as the X-Refund-Idempotency key (at least 10 letters, digits, '-' or '_')
         requireKeys();
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
             throw new IllegalArgumentException("Not a Razorpay payment id");
@@ -261,15 +263,25 @@ public class RazorpayGateway {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("amount", amountPaise);
         body.put("speed", "normal");
-        body.put("receipt", paymentId);
+        body.put("receipt", receipt);
         body.put("notes", Map.of("reason", "charged twice"));
         try {
-            post("/v1/payments/" + paymentId + "/refund", body, "a refund");
-            return RefundResult.DONE;
-        } catch (UnknownToRazorpay e) {
-            if (e.description().toLowerCase(java.util.Locale.ROOT).contains("duplicate receipt")
-                    || refundedInFull(paymentId)) {
+            JsonNode answer = send("POST", "/v1/payments/" + paymentId + "/refund", body, "a refund",
+                    Map.of("X-Refund-Idempotency", receipt));
+            // Done only on a refund in the answer, or the payment shown refunded in full
+            if (answer.path("id").asString("").startsWith("rfnd_") || refundedInFull(paymentId)) {
                 return RefundResult.DONE;
+            }
+            log.error("Razorpay's answer to refunding payment {} had no refund", paymentId);
+            return RefundResult.REFUSED;
+        } catch (UnknownToRazorpay e) {
+            if (refundedInFull(paymentId)) {
+                return RefundResult.DONE;
+            }
+            if (e.description().toLowerCase(java.util.Locale.ROOT).contains("duplicate receipt")
+                    && refunds(paymentId).stream().anyMatch(r -> receipt.equals(r.receipt())
+                    && java.util.Set.of("processed", "pending", "created").contains(r.status()))) {
+                return RefundResult.DONE;   // our refund with this receipt is on its way
             }
             log.error("Razorpay refused to refund payment {}: {}", paymentId, e.description());
             return RefundResult.REFUSED;
@@ -356,16 +368,22 @@ public class RazorpayGateway {
     }
 
     private JsonNode post(String path, Map<String, Object> body, String what) {
-        return send("POST", path, body, what);
+        return send("POST", path, body, what, Map.of());
     }
 
     private JsonNode send(String method, String path, Map<String, Object> body, String what) {
+        return send(method, path, body, what, Map.of());
+    }
+
+    private JsonNode send(String method, String path, Map<String, Object> body, String what,
+                          Map<String, String> headers) {
         try {
-            HttpRequest request = HttpRequest.newBuilder(endpoint.resolve(path))
+            HttpRequest.Builder b = HttpRequest.newBuilder(endpoint.resolve(path))
                     .timeout(ANSWER_TIMEOUT)
                     .header("Authorization", authorization())
-                    .header("Content-Type", "application/json")
-                    .method(method, HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)))
+                    .header("Content-Type", "application/json");
+            headers.forEach(b::header);
+            HttpRequest request = b.method(method, HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)))
                     .build();
             HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() == 400) {
@@ -404,7 +422,12 @@ public class RazorpayGateway {
     }
 
     /** A refund of a payment. */
-    public record Refund(String id, long amountPaise, Instant createdAt, String status) {
+    public record Refund(String id, long amountPaise, Instant createdAt, String status, String receipt) {
+
+        /** Without its receipt. */
+        public Refund(String id, long amountPaise, Instant createdAt, String status) {
+            this(id, amountPaise, createdAt, status, "");
+        }
     }
 
     /**
@@ -491,7 +514,8 @@ public class RazorpayGateway {
             String id = r.path("id").asString("");
             if (id.matches("rfnd_[A-Za-z0-9]{1,36}")) {
                 refunds.add(new Refund(id, r.path("amount").asLong(0),
-                        Instant.ofEpochSecond(r.path("created_at").asLong(0)), r.path("status").asString("")));
+                        Instant.ofEpochSecond(r.path("created_at").asLong(0)), r.path("status").asString(""),
+                        r.path("receipt").asString("")));
             }
         }
         return refunds;

@@ -75,12 +75,13 @@ public final class GooglePlay {
      * A Google Play subscription as Google has it. productId, expiresAt, autoRenewing, orderId and pricePaise sum up
      * every line item: the product paid for longest, the latest end, whether any renews. {@code items}: all of them
      * (a deferred plan change can show two); {@code linkedPurchaseToken}: the purchase this one replaced (an upgrade
-     * gets a new token), or null.
+     * gets a new token), or null; {@code replaced}: Google says it was cancelled for a replacement
+     * (canceledStateContext.replacementCancellation).
      */
     public record PlaySubscription(String state, String productId, Instant expiresAt, boolean autoRenewing,
                                    String accountId, boolean acknowledged, boolean test, boolean freeTrial,
                                    String orderId, Long pricePaise, java.util.List<LineItem> items,
-                                   String linkedPurchaseToken) {
+                                   String linkedPurchaseToken, boolean replaced) {
 
         public PlaySubscription {
             items = items == null ? java.util.List.of() : java.util.List.copyOf(items);
@@ -98,7 +99,7 @@ public final class GooglePlay {
                                 String orderId, Long pricePaise) {
             this(state, productId, expiresAt, autoRenewing, accountId, acknowledged, test, freeTrial, orderId,
                     pricePaise, java.util.List.of(new LineItem(productId, expiresAt, autoRenewing, null, orderId,
-                            pricePaise)), null);
+                            pricePaise)), null, false);
         }
 
         /** Whether any line item is one of these products. */
@@ -249,7 +250,9 @@ public final class GooglePlay {
                 longest == null ? null : longest.orderId(),
                 longest == null ? null : longest.pricePaise(),
                 items,
-                token(linked) ? linked : null);
+                token(linked) ? linked : null,
+                // Cancelled because another purchase replaced it (a plan change): its successor carries the time
+                s.path("canceledStateContext").has("replacementCancellation"));
     }
 
     /**
