@@ -1865,6 +1865,91 @@ who sees walk-in numbers (owner only, or helpers too: today both); how long walk
 **Deploy order.** Backend first: the new app sends `phone`/`whatsappOk`, which an older backend refuses (400
 `UNKNOWN_FIELD`).
 
+### Plans: Clozest Start, Grow and Pro (V121; `PLANS_ENABLED`, off until they launch)
+
+**What it is.** Premanshu's three plans, ₹499, ₹999 and ₹1999 a month, no barber limit on any, features by plan
+(only the Dashboard's sections read the plan today; every listed feature is to be built). The plan is never shown to
+customers and never read by search. Design: partner `design/plans` (`spec.md`). Scenario rows: `docs/scenarios.md`
+section 20.
+
+**Off by default.** `PLANS_ENABLED` (`app.plans.enabled`) is false: then nothing changes. The single price
+(`SUBSCRIPTION_PRICE_RUPEES`, 500, which replaces the old `PRICE_RUPEES` constant everywhere: checkout text, notices,
+the ledger's fallback, Google Play) and the single `RAZORPAY_PLAN_ID` / `GOOGLE_PLAY_PRODUCT_ID` stay in use, the view
+has `plans: null`, and `POST /plan` is 404 `PLANS_OFF`. `SUBSCRIPTIONS_ENFORCED` is unchanged (false by default).
+
+**Turning it on** (Premanshu, later): make three monthly Razorpay plans at exactly ₹499, ₹999 and ₹1999 and set
+`RAZORPAY_PLAN_ID_START`, `_GROW`, `_PRO`; three Google Play subscription products (one monthly base plan each) and
+`GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO`; add `order.paid` and `payment.captured` to the Razorpay webhook's
+events; then `PLANS_ENABLED=true`. A plan whose id is empty is simply not offered. `PLANS_UPI_UPFRONT` stays false
+until Razorpay answers ticket #22411531.
+
+**The rules (`PlanRules`).** The 30-day trial gives Grow. A paid month has the plan it was paid for
+(`salon_subscriptions.paid_plan`). AutoPay's charge on its way: its plan. Unpaid after the trial: Start's features in the
+grace (data kept), except a salon that opened Subscription in the Play Store app (`?app=play`, `play_app_seen_at`),
+which keeps Grow through the 3-day grace; after a paid month, the month's plan through the grace; hidden: Start.
+Nothing is sold or priced at the single ₹500 once the plans are on (no salon ever paid it; Premanshu replaced it):
+only the three Razorpay plans and Play products are used, and a row without a plan counts as the trial's plan at its
+price. The single price is the plans-off fallback only.
+
+**Messages.** With the plans on, the approval message and every subscription notice name the salon's own plan and its
+price ("Clozest Grow, ₹999 a month": its AutoPay's plan, else the trial's), never a generic "from ₹499". Other
+languages use new `_PLAN` texts (`notices/*.properties`), English placeholders until Lakshmi (language reviewer)
+writes them; no policy text changed.
+
+**Changing plan (`PlanChanges`, `salon_plan_changes`).**
+- Upgrade: the pro-rated difference for the days left, rounded down (`PlanQuote`; today in India counts, the month its
+  own 28–31 days), fixed when the change is made and reused for an hour, so the amount charged is the amount shown
+  (also across midnight).
+- UPI or netbanking: step 1 is a one-off Razorpay order for the difference (Pro starts once it is paid: signed answer
+  `POST /plan/difference` or `order.paid`); step 2 a **new** subscription on the new plan, first charge on the old next
+  payment date (Razorpay can't change a UPI AutoPay, and has no add-ons on UPI). It waits next to the live one and
+  becomes the salon's only on `subscription.authenticated` (or activated, charged, or Razorpay saying so when the
+  5-minute job asks after a lost webhook); only then is the old one cancelled. The checkout's signed answer
+  (`POST /plan/confirm`) marks it APPROVED only.
+- Downgrade or a change in the trial: nothing to pay; the new subscription from the next payment date (the higher
+  plan runs to it; nothing is refunded).
+- Card: Razorpay changes the card's AutoPay in place from the next charge (`PATCH /subscriptions/{id}`,
+  `schedule_change_at: cycle_end`); an upgrade pays the same difference (our order, our amount) first.
+- No change starts within 25 hours of the next charge (the bank's pre-debit notice has gone), nor until that charge is
+  in: 409 `PLAN_CHANGE_TOO_CLOSE` (`chargeOn`, `changesFrom`). An approval that arrives that late is cancelled
+  (`CHANGE_TOO_LATE`), and the job drops waiting changes at that point. Two charges for one month are never kept: the
+  second is refunded in full at once (`subscription_refunds_due`, the job retries) and logged as an ERROR; so is a
+  difference paid after its change was replaced.
+- One change waits per salon. The same pick reuses it; a different pick replaces one nothing happened on; one in
+  progress (difference paid, or approved and not yet confirmed) refuses it: 409 `PLAN_CHANGE_WAITING` with `plan` and
+  `startedAt`.
+
+**Google Play.** Any of the three products (and the single one of before) is accepted. Every line item is read (a
+DEFERRED downgrade shows two), so the plan now and the next one are known (`play_plan`, `play_next_plan`). An upgrade
+(CHARGE_PRORATED_PRICE) brings a new token naming the old (`linkedPurchaseToken`): the old one is retired, never
+cancelled at Google. The ledger takes Google's own order total (`orders.get`), never our formula. A Razorpay change
+made in the Play Store app carries on its user-choice billing: each payment is reported to Google with a new id.
+
+**Under load.** Razorpay and Google are asked outside database transactions; every write is under the salon's
+subscription row lock (two servers handling the same webhooks promote once); a unique index keeps one waiting change per
+salon; the job (every 5 minutes, one server, `plan-changes` lease) works in batches of 50.
+
+**Refunds and messages.** A refund is sent once at a time (a server takes it for 10 minutes; receipt = the payment
+id), the payment is read before and after a 400, and it is marked done only when the payment shows it refunded in
+full; any other refusal stays due and is logged as an ERROR; `refund.failed` puts it back. The owner is told when an
+unfinished change is dropped (`PLAN_CHANGE_DROPPED`), and reminded once about 48 hours before it closes
+(`PLAN_CHANGE_REMIND`). Each Razorpay plan is checked (monthly, every month, rupees, at exactly its
+price; the three ids different) before anything is sold on it (`PlanCheck`); a wrong one is never offered. Google
+Play's base-plan prices aren't checked (Google charges its own; the ledger records what it took).
+
+**Switching off, and rolling back.** The plan-change job runs whatever `PLANS_ENABLED` says, and known plan orders and
+subscriptions are handled either way, so a change left waiting still finishes. Even so, to switch the plans off: set
+`PLANS_ENABLED=false`, then wait until `SELECT count(*) FROM salon_plan_changes WHERE status IN ('OPEN', 'PAID',
+'APPROVED')` is 0 (at most 25 hours plus a month's cycle; changes close 25 hours before their charge). Rolling back
+to the jar before this round: at once while the plans have never been on; otherwise only after switching off and
+draining as above. V121 never needs rolling back (new tables and nullable or defaulted columns only; the old jar
+ignores them).
+
+**Follow-up (not in this round).** An index on `subscription_payments (charge_id)` for the same-month check's refund
+sum (Siddharth, database architect): small per salon today.
+
+**API for the partner app (the app work comes after).** See the PR description (#109).
+
 ### Dashboard, and the salon's plan (V120; partner app "Dashboard", off until the plans launch)
 
 **What it is.** The salon owner's Dashboard tab (second tab, the owner only): graphs of the salon's visits, busy
