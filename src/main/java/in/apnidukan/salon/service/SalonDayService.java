@@ -556,9 +556,16 @@ public class SalonDayService {
         if (earlier.isPresent()) {
             Appointment e = earlier.get();
             List<UUID> hadServices = ids(appointments.services(List.of(e.id())).getOrDefault(e.id(), List.of()));
+            // The number and the WhatsApp yes are part of the walk-in too: the same key with another number (or a yes
+            // that wasn't given) is another request, never a silent change of what was recorded
+            Optional<CustomerStore.Contact> hadContact = customers.walkInContact(e.id());
+            boolean sameContact = phone == null ? hadContact.isEmpty()
+                    : hadContact.isPresent() && hadContact.get().phone().equals(phone)
+                    && hadContact.get().whatsappOk() == whatsappOk;
             if (e.kind() != AppointmentKind.WALK_IN || !e.shopId().equals(c.shopId())
                     || !e.staffId().equals(in.staffId())
-                    || !hadServices.equals(new ArrayList<>(new java.util.LinkedHashSet<>(in.serviceIds())))) {
+                    || !hadServices.equals(new ArrayList<>(new java.util.LinkedHashSet<>(in.serviceIds())))
+                    || !sameContact) {
                 throw keyReused();   // the same key for a different walk-in: nothing was added
             }
             // The same request again (an answer lost on the way): the walk-in it added, now or kept for later,
@@ -963,6 +970,9 @@ public class SalonDayService {
                 : appointments.close(a.id(), AppointmentStatus.CANCELLED_BY_SALON, reason, now);
         if (!closed) {
             throw changed();
+        }
+        if (a.kind() == AppointmentKind.WALK_IN) {
+            customers.dropWalkInContact(a.id());   // never a visit: the number it came with goes too
         }
         if (a.isBooking()) {
             notices.cancelledBySalon(a, salonCard(c.shopId()), reason, now);
