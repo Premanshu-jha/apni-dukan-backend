@@ -1777,6 +1777,47 @@ On the salon's screens a booking shows the customer's name and, for the owner an
 `customerPhone`, to call someone who is running late, only while the booking is ahead or in progress (CONFIRMED,
 IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)").
 
+### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
+
+**What it is.** The partner app's new Customers screen (Salon tab, second row; owner and helpers) lists who came to the
+salon, from its completed visits, and opens each one's visits. Scenario rows: `docs/scenarios.md` section 18.
+
+| Call | Who | What it does |
+| --- | --- | --- |
+| `GET /salon/customers?q=&filter=&afterAt=&afterId=` | owner, helper (a barber: 403 `NOT_ALLOWED`, as History and Ratings) | Latest visit first, 30 a page, `next` as in "Pages". `q`: part of a name, any case (at most 60). `filter`: `ALL` (default), `REGULAR`, `NEW`, `AWAY`. `counts {all, regular, newCustomer, away}` with the search applied, and `unnamedWalkInVisits`, on every page. Each item: `id` (the customer's first completed visit's id), `kind` `ONLINE`/`WALK_IN`, `name` (null: say "Customer"), `phone`, `visits`, `firstVisitAt`, `lastVisitAt`, `usual` (at most 2 service names), `regular`, `newCustomer`, `away`. At most 60 calls a minute per person (`SALON_CUSTOMER_READS_PER_MINUTE`), then 429 `TOO_MANY_REQUESTS` |
+| `GET /salon/customers/{id}/visits?afterAt=&afterId=` | owner, helper | Newest first, 30 a page: `{id, at, services, barber}`; `customer` (as in the list) on the first page only. 404 `CUSTOMER_NOT_FOUND` when the id isn't this salon's customer or nothing of theirs is left |
+| `POST /salon/walk-ins` (new optional fields) | as before | `phone` (an Indian mobile as the apps' phone inputs take it; 400 `INVALID_PHONE`) and `whatsappOk` (the customer's yes to WhatsApp reminders; needs `phone`, else 400 `VALIDATION_FAILED`) |
+
+**Who is one customer.** An online booking's account; a walk-in's number when one was typed; else the walk-in's typed
+name, trimmed and case ignored (two people called Raju look like one). Walk-ins with neither are only counted.
+Deleted accounts stay, with no name or number ("Customer" in the app).
+
+**Rules (defaults Premanshu didn't object to; `CustomerFilter`).** Regular: 3 or more completed visits. New: the first
+visit within the last 30 days. Haven't come lately: longer since the last visit than the shortest come-back interval
+(`return_after_days`, 0 ignored) of their 2 usual services (most frequent, latest first on a tie), or 60 days.
+
+**Phone numbers.**
+- A walk-in's number, typed at the counter, is shown to that salon's owner and helpers at once.
+- An online customer's number is shown only when `CUSTOMERS_SHOW_PHONES=true` (`app.customers.show-phones`, **off by
+  default**). The partner agreement (`auth.agreePoint2`) and the customers' privacy policy promise that a salon sees a
+  number only until the booking is over. Those texts change (legal) and customers are told before it is switched on.
+- Walk-ins' numbers are stored as 10 digits, the same form as `users.phone` (same rule as `PhoneNumbers.normalize`),
+  so a walk-in who later signs up with that number can be joined to their visits. The joining is not built.
+- `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it). Nothing is sent
+  on WhatsApp in this round, and a yes can't be taken back from the app yet.
+- Numbers are never in a URL, an error message, a log line or analytics. When a salon closes for good, its walk-ins'
+  numbers go to the locked copy and are deleted (`SalonShopChanges.retiring`). A walk-in asking to be forgotten:
+  support runs, in Neon, `DELETE FROM walk_in_contacts WHERE shop_id = '<salon>' AND phone = '<10 digits>';` (no
+  button yet).
+
+**Load.** One statement per call on the read copy, over one salon's completed visits (`ix_appointments_shop_completed`,
+V119, built CONCURRENTLY; an index-only scan). Measured on Postgres 16 with 1.5 million other visits in the table: 10 ms
+for a salon with 1,500 completed visits, about 0.5 s for one with 60,000. Nothing is written and no lock is taken. The
+app debounces the search and doesn't poll.
+
+**Deploy order.** Backend first: the new app sends `phone`/`whatsappOk`, which an older backend refuses (400
+`UNKNOWN_FIELD`).
+
 ### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
 
 **The apps' own addresses.** The Play Store apps' screens are files inside the app, shown under an address of their

@@ -702,3 +702,42 @@ came in", replies to our emails, the manual acknowledgement, edited resends) is 
 | 17.33 | Rolled back to the WhatsApp round (#97) after manual tickets and notes exist | Read as `EMAIL` (one WARN), no 500, and its replies would be emailed to the typed address as for an emailed ticket; a note shows there as incoming on the admin website only (never in the app) | — | HIT `aTicketWithASourceThisVersionDoesntKnow…` (on #97 and here), `TicketStoreSourceTest` | OK-tested (the source) / OK-untested (the note on #97, code reading) |
 | 17.34 | They answer, by email to support@, the acknowledgement support sent by hand, with `[CLZ-1001]` in the subject, from the address on the ticket (any case) | Comes in by the worker and joins the ticket (`ADDED`, no second ticket); still `BY_HAND`; nothing emailed back | Their message on the ticket | HIT `anEmailNamingATicketMadeByHandJoinsIt…` | OK-tested |
 | 17.35 | A complaint by phone or letter from someone with no email address: a phone alone / not confirmed / confirmed as an account's / neither | 201 with no address / `BY_HAND` (support calls them), nothing emailed / linked, `APP` / 400 `VALIDATION_FAILED` (`email`: "…or their mobile number (at least one)") | The call-them banner / as with an address | HIT `aPhoneAloneIsEnoughForACallOrALetter…`, FRT `theFingerprintChanges…` | OK-tested |
+
+## 18. Customers and walk-ins' phone numbers (V118–V119; partner app "Customers")
+
+Checked on `feat/salon-customers` (on `main` `1251c62`). Tests: `CIT` = `SalonCustomersIntegrationTest`, `SCT` =
+`SalonCustomersTest`. Rules (Premanshu didn't object; defaults): Regular = 3+ completed visits here; New = first visit
+in the last 30 days; Haven't come lately (`AWAY`) = longer since the last visit than the shortest come-back interval of
+their 2 usual services (`return_after_days`, 0 ignored), else 60 days. Visits = COMPLETED appointments only.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 18.1 | The owner opens Customers | `GET /salon/customers`: latest visit first, 30 a page, `counts {all, regular, newCustomer, away}`, `unnamedWalkInVisits`, `next` | The list, "N customers", chips | CIT `customersAreGrouped…` | OK-tested |
+| 18.2 | A helper / a barber / another salon's owner / signed out | 200 / 403 `NOT_ALLOWED` (as History and Ratings) / 404 `CUSTOMER_NOT_FOUND` for this salon's id, his own list empty / 401 | Barbers have no Salon tab | CIT `onlyTheSalonsOwnerAndHelpers…` | OK-tested |
+| 18.3 | No-shows, cancellations, breaks, another salon's visits | Not counted, not shown | — | CIT `customersAreGrouped…` | OK-tested |
+| 18.4 | A walk-in typed "Raju", " raju ", "RAJU" | One customer (trimmed, case ignored); the latest typed name shown; two different Rajus look like one (said in the PR) | One row | CIT same | OK-tested |
+| 18.5 | A walk-in with a number, typed with different names | One customer by the number; the latest name; the number shown | Row with the number | CIT same, `aWalkInByNameOrNumber…` | OK-tested |
+| 18.6 | The same name once with a number and once without | Two customers (the number groups apart) | Two rows | CIT `aWalkInByNameOrNumber…` | OK-tested (INCONVENIENCE noted: the owner may see "Raju" twice) |
+| 18.7 | Walk-ins with neither a name nor a number | Only `unnamedWalkInVisits` | "Walk-ins without a name: N visits" | CIT same | OK-tested |
+| 18.8 | An online customer's phone number, setting off (default) | `phone: null` | No number; "Phone numbers aren't shown here." on detail | CIT same, SCT | OK-tested |
+| 18.9 | `CUSTOMERS_SHOW_PHONES=true` | Online customers' numbers in `phone` | The number with Call | SCT `anOnlineCustomersNumber…` | OK-tested (unit); switching it on waits for the policy texts (Pooja) |
+| 18.10 | A customer deleted their account | `name: null`, `phone: null`, visits kept | "Customer" | CIT `aDeletedAccount…` | OK-tested |
+| 18.11 | Filters Regular / New / Haven't come lately; a regular who hasn't come lately is in both | Each list and count; a day later someone passes 60 days | Chip lists | CIT same | OK-tested |
+| 18.12 | Search "  RED " / a name that matches nobody / 61 characters | Part of the name, any case, counts follow / empty, counts 0 / 400 `VALIDATION_FAILED` | Rows / "No customer named …" / — (the field stops at 60) | CIT same | OK-tested |
+| 18.13 | More than one page; two customers whose last visit is the same moment; exactly 30 | Keyset (`afterAt`, `afterId`): no gaps or repeats; exactly 30: `next: null` | Show more | CIT `theListIsPaged…` | OK-tested |
+| 18.14 | Half a cursor / a filter that doesn't exist | 400 | — | CIT same, `customersAreGrouped…` | OK-tested |
+| 18.15 | A customer's visits, 32 of them | `GET /salon/customers/{id}/visits`: newest first, services as booked, the barber's name, 30 a page; `customer` on the first page only | Detail with Show more | CIT `aCustomersVisits…` | OK-tested |
+| 18.16 | An id that is a no-show, an unnamed walk-in or random | 404 `CUSTOMER_NOT_FOUND` | "No visits to show for this customer now." | CIT `onlyTheSalonsOwner…` | OK-tested |
+| 18.17 | Many at once: one person 61 times a minute (typing fast, many tabs) | 429 `TOO_MANY_REQUESTS` with `Retry-After` past 60; Redis down: let through | The app's error with Try again | CIT `aBurstOfReads…` | OK-tested (Redis down: code reading) |
+| 18.18 | A whole city at 6 pm | Each call one statement on the read copy over one salon's completed visits (ix_appointments_shop_completed, index-only): measured 10 ms for 1,500 visits, ~0.5 s for 60,000 (Postgres 16, 1.5 M other rows); nothing written, no locks; the app debounces search and doesn't poll | — | measured by hand (CustomerStore comment) | OK-untested in CI |
+| 18.19 | The read copy is behind by a second | A visit that ended a moment ago may come a second later | — | ReadCopy | N/A |
+| 18.20 | A walk-in with "+91 98480 12345" and the WhatsApp tick | Stored as 9848012345 (the same 10-digit form as `users.phone`, so a later sign-up with that number can be joined: not built), `whatsapp_ok` with the time and who ticked it; not on the day board's answer | The walk-in form | CIT `aWalkInKeepsTheNumber…`, SCT | OK-tested |
+| 18.21 | A number without the tick / no number | `whatsapp_ok: false`, no time / no row | — | CIT same | OK-tested |
+| 18.22 | "12345", a landline, the tick without a number | 400 `INVALID_PHONE` (the message never repeats the number) / 400 `VALIDATION_FAILED` (`whatsappOk`); nothing added | The field's message | CIT `aWrongNumberOr…`, SCT | OK-tested |
+| 18.23 | The same walk-in sent twice (lost answer) | The same walk-in, one number row | — | CIT `theSameWalkInSentTwice…` | OK-tested |
+| 18.24 | The salon closes for good (ShopRetirement) | The walk-ins' numbers and WhatsApp yeses to the locked copy, then deleted | — | CIT `aClosedSalonsWalkInNumbers…` | OK-tested |
+| 18.25 | A walk-in customer asks the salon or us to forget their number | No button yet: support deletes the rows by hand (README) | — | — | GAP (decision for Pooja/Premanshu) |
+| 18.26 | A walk-in says no to WhatsApp later | No way to take the tick back in this round (nothing is sent yet) | — | — | GAP (needed before any WhatsApp sending) |
+| 18.27 | An older partner app (no phone field) | Sends no `phone`: as before | — | the 4-field `WalkIn` | OK-tested |
+| 18.28 | The new partner app against the old backend | `phone`/`whatsappOk` are unknown fields: 400 `UNKNOWN_FIELD`; Customers 404 | — | — | N/A (backend goes live first) |
+| 18.29 | Phone numbers in logs and analytics | Never in a URL (ids are visit ids), never in an error message, not in analytics events | — | CIT `aWrongNumberOr…` | OK-tested |
