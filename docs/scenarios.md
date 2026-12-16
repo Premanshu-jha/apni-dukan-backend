@@ -736,7 +736,7 @@ their 2 usual services (`return_after_days`, 0 ignored), else 60 days. Visits = 
 | 18.22 | "12345", a landline, the tick without a number | 400 `INVALID_PHONE` (the message never repeats the number) / 400 `VALIDATION_FAILED` (`whatsappOk`); nothing added | The field's message | CIT `aWrongNumberOr…`, SCT | OK-tested |
 | 18.23 | The same walk-in sent twice (lost answer) | The same walk-in, one number row | — | CIT `theSameWalkInSentTwice…` | OK-tested |
 | 18.24 | The salon closes for good (ShopRetirement) | The walk-ins' numbers and WhatsApp yeses to the locked copy, then deleted | — | CIT `aClosedSalonsWalkInNumbers…` | OK-tested |
-| 18.25 | A walk-in customer asks the salon or us to forget their number | No button yet: support deletes the rows by hand (README) | — | — | GAP (decision for Pooja/Premanshu) |
+| 18.25 | A walk-in customer asks the salon or us to forget their number | No button yet: support raises it and an engineer runs the README runbook (one transaction: find the salon, see the rows, DELETE … RETURNING, check the count, COMMIT); across all salons and from a closed salon's locked copy: open; Neon's restore history keeps it until that ages out | — | — | GAP (manual runbook; the button and across-salons removal are open) |
 | 18.26 | A walk-in says no to WhatsApp later | No way to take the tick back in this round (nothing is sent yet) | — | — | GAP (needed before any WhatsApp sending) |
 | 18.27 | An older partner app (no phone field) | Sends no `phone`: as before | — | the 4-field `WalkIn` | OK-tested |
 | 18.28 | The new partner app against the old backend | `phone`/`whatsappOk` are unknown fields: 400 `UNKNOWN_FIELD`; Customers 404 | — | — | N/A (backend goes live first) |

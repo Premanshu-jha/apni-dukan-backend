@@ -1798,9 +1798,10 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
 
 **Phone numbers.**
 - A walk-in's number, typed at the counter, is shown to that salon's owner and helpers at once.
-- An online customer's number is shown only when `CUSTOMERS_SHOW_PHONES=true` (`app.customers.show-phones`, **off by
-  default**). The partner agreement (`auth.agreePoint2`) and the customers' privacy policy promise that a salon sees a
-  number only until the booking is over. Those texts change (legal) and customers are told before it is switched on.
+- An online customer's number is shown to the salons they book (Premanshu, 16 Dec 2026) once
+  `CUSTOMERS_SHOW_PHONES=true` (`app.customers.show-phones`, **off by default**). Until the texts change, the partner
+  agreement (`auth.agreePoint2`) and the privacy policies promise a salon sees a number only until the booking is
+  over, so it is switched on in the same release as those texts and the customer app's booking-screen line.
 - Walk-ins' numbers are stored as 10 digits, the same form as `users.phone` (same rule as `PhoneNumbers.normalize`),
   so a walk-in who later signs up with that number can be joined to their visits. The joining is not built.
 - `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it), one row per
@@ -1815,10 +1816,34 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
 - The same Idempotency-Key with another number or yes is 409 `IDEMPOTENCY_KEY_REUSED` (nothing recorded changes).
 - Numbers are never in a URL, an error message, a log line or analytics. A write the database refuses is logged with
   its SQL state and first line only, never "Failing row contains (...)" (`DatabaseErrors.withoutRowData`).
-- With `CUSTOMERS_SHOW_PHONES` off, online customers' numbers aren't even read from the database. When a salon closes for good, its walk-ins'
-  numbers go to the locked copy and are deleted (`SalonShopChanges.retiring`). A walk-in asking to be forgotten:
-  support runs, in Neon, `DELETE FROM walk_in_contacts WHERE shop_id = '<salon>' AND phone = '<10 digits>';` (no
-  button yet).
+- With `CUSTOMERS_SHOW_PHONES` off, online customers' numbers aren't even read from the database.
+- When a salon closes for good, its walk-ins' numbers go to the locked copy and are deleted
+  (`SalonShopChanges.retiring`).
+
+**Removing a walk-in's number when they ask (no button yet: an engineer does it, support raises it).** In Neon's SQL
+editor on the main branch, as one transaction, stopping at any surprise:
+
+```sql
+BEGIN;
+-- 1. The salon: by its name and area, or its shop code (support has the code from the ticket)
+SELECT id, shop_code, name, area, city, status FROM shops
+ WHERE type = 'SALON' AND (shop_code = 1042 OR (name ILIKE '%Sharma%' AND area ILIKE '%Kondapur%'));
+-- 2. That salon's rows for the number (10 digits, no +91): check they are the ones meant
+SELECT appointment_id, whatsapp_ok, whatsapp_ok_at, created_at FROM walk_in_contacts
+ WHERE shop_id = '<id from step 1>' AND phone = '9848012345' ORDER BY created_at;
+-- 3. Delete them all (every row for the number at this salon, so no older yes is left behind)
+DELETE FROM walk_in_contacts
+ WHERE shop_id = '<id from step 1>' AND phone = '9848012345'
+RETURNING appointment_id;
+-- 4. The count from step 3 must equal the rows seen in step 2; if not, ROLLBACK and ask
+COMMIT;
+```
+
+Then write the ticket's reply (number removed from that salon) and note the date. The name typed with the walk-in stays
+on the visits (a name, not a number). Still open, not in this round: removing a number from **every** salon in one go
+(across salons), and from a **closed** salon (its numbers are already in the locked copy, which only a lawful request
+reads, `docs/tools/vault_read.py`). A deleted number stays in Neon's restore history until that ages out (the
+project's history retention), then it is gone.
 
 **Load.** One statement per call on the read copy, over one salon's completed visits (`ix_appointments_shop_completed`,
 V119, built CONCURRENTLY; an index-only scan, each visit's services by their key). Measured warm on Postgres 16 with
