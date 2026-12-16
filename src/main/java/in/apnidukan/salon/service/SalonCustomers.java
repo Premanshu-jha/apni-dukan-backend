@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 
 /**
  * Customers (the owner and helpers; a barber gets 403 NOT_ALLOWED, as for Bookings → History and Ratings): who came
@@ -40,6 +41,10 @@ import java.util.UUID;
  *
  * <p>Load: each call is one or two statements on the read copy (see CustomerStore for the measured times), and at most
  * {@code app.salon.customer-reads-per-minute} calls a minute per person (search as you type is debounced by the app).
+ * Each server runs at most {@code app.salon.customer-lists-at-once} (3) lists at the same moment (a bulkhead): a list
+ * of a very big salon takes up to a second, and a burst of them must never take every database connection that
+ * bookings need. One more is refused at once with 503 SERVICE_BUSY and Retry-After, which the apps wait out and try
+ * again (never a sign-out).
  */
 @Service
 public class SalonCustomers {
@@ -57,16 +62,23 @@ public class SalonCustomers {
     private final Clock clock;
     private final boolean showOnlinePhones;
     private final int readsPerMinute;
+    /** Lists running on this server now (the bulkhead). */
+    private final Semaphore lists;
 
     public SalonCustomers(SalonAccess access, CustomerStore customers, RateLimiter limits, Clock clock,
                           @Value("${app.customers.show-phones:false}") boolean showOnlinePhones,
-                          @Value("${app.salon.customer-reads-per-minute:60}") int readsPerMinute) {
+                          @Value("${app.salon.customer-reads-per-minute:60}") int readsPerMinute,
+                          @Value("${app.salon.customer-lists-at-once:3}") int listsAtOnce) {
+        if (listsAtOnce < 1) {
+            throw new IllegalStateException("app.salon.customer-lists-at-once must be at least 1");
+        }
         this.access = access;
         this.customers = customers;
         this.limits = limits;
         this.clock = clock;
         this.showOnlinePhones = showOnlinePhones;
         this.readsPerMinute = readsPerMinute;
+        this.lists = new Semaphore(listsAtOnce);
     }
 
     /**
@@ -83,8 +95,17 @@ public class SalonCustomers {
         }
         Caller c = access.ownerOrHelper(userId);
         requireReadsLeft(userId);
-        CustomerStore.Page page = customers.page(c.shopId(), clock.instant(), search,
-                filter == null ? CustomerFilter.ALL : filter, afterAt, afterId, PAGE + 1);
+        if (!lists.tryAcquire()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
+                    "We're having a short problem. Try again in a few seconds.").retryAfter(2);
+        }
+        CustomerStore.Page page;
+        try {
+            page = customers.page(c.shopId(), clock.instant(), search, filter == null ? CustomerFilter.ALL : filter,
+                    afterAt, afterId, PAGE + 1, showOnlinePhones);
+        } finally {
+            lists.release();
+        }
         boolean more = page.items().size() > PAGE;
         List<Customer> shown = more ? page.items().subList(0, PAGE) : page.items();
         Customer last = shown.isEmpty() ? null : shown.get(shown.size() - 1);
@@ -105,7 +126,7 @@ public class SalonCustomers {
         Key key = customers.key(c.shopId(), id).orElseThrow(SalonCustomers::notFound);
         CustomerView customer = null;
         if (afterAt == null) {
-            customer = customers.one(c.shopId(), key, clock.instant()).map(this::view)
+            customer = customers.one(c.shopId(), key, clock.instant(), showOnlinePhones).map(this::view)
                     .orElseThrow(SalonCustomers::notFound);
         }
         List<CustomerStore.Visit> rows = customers.visits(c.shopId(), key, afterAt, afterId, PAGE + 1);

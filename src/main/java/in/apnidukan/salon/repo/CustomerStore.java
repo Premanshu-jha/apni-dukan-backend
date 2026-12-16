@@ -26,21 +26,28 @@ import java.util.UUID;
  *
  * <p>Who a customer is: an online booking's customer_id; a walk-in's phone number when one was typed; else the walk-in's
  * typed name (trimmed, case ignored, so the same name may be two people). Walk-ins with neither are only counted.
- * Each customer's id is the id of their first completed visit: stable as visits are added, and it carries no phone or
- * name in a URL.
+ * A walk-in who later books on Clozest is two customers (their account and their number): joining them is not built.
+ * Each customer's id is the id of their first completed visit: it carries no phone or name in a URL, and stays the
+ * same as visits are added. It changes only if an even earlier visit of theirs completes later (a walk-in left in the
+ * chair overnight, ended by the automatic end) or that first visit leaves the group: an old id then answers 404 or
+ * the same customer, never someone else's visits (the id is always looked up again in this salon).
  *
- * <p>Load: every list and count is one statement over one salon's completed visits, found by
- * ix_appointments_shop_completed (V119) as an index-only scan, then grouped. Measured on Postgres 16 with 1.5 million
- * other visits in the table: 10 ms for a salon with 1,500 completed visits, about 0.5 s for one with 60,000 (55 a day
- * for 3 years). Read from the read copy when there is one (ReadCopy): the list may be a moment behind, which is fine
- * for a visit that ended.
+ * <p>Load (measured on Postgres 16, 1.5 million other completed visits and 1.6 million service rows in the tables,
+ * 500,000 other walk-in numbers; warm, the second run of each): the list is one statement over one salon's completed
+ * visits, read by ix_appointments_shop_completed (V119) as an index-only scan, each visit's services by
+ * appointment_services' key, then grouped: 7 ms for a salon with 1,500 completed visits, 0.75 to 0.8 s for one with
+ * 60,000 (55 a day for 3 years; that cost is the 60,000 service lookups). One walk-in customer by number: 0.5 ms (the
+ * number's rows by ix_walk_in_contacts_shop_phone, this salon only), their visits 0.3 ms; an online customer 0.4 ms
+ * (ix_appointments_customer); a walk-in by name 6 ms (the salon's completed visits, filtered). Read from the read
+ * copy when there is one (ReadCopy): the list may be a moment behind, which is fine for a visit that ended. Lists are
+ * held to a few at a time per server (SalonCustomers' bulkhead).
  */
 @Repository
 public class CustomerStore {
 
     /**
      * A customer as the list shows them.
-     * @param id            their first completed visit's id
+     * @param id            their first completed visit's id (see the class comment for when it changes)
      * @param customerId    an online customer's user id; null for a walk-in
      * @param name          the account's name now (null once the account was deleted or never had one), or the
      *                      walk-in's latest typed name (null for a number without a name)
@@ -77,6 +84,10 @@ public class CustomerStore {
     public record Key(UUID customerId, String phone, String name) {
     }
 
+    /** A walk-in's number and whether that customer said yes to WhatsApp then. */
+    public record Contact(String phone, boolean whatsappOk) {
+    }
+
     /** One completed visit. */
     public record Visit(UUID id, Instant at, List<String> services, String barber) {
 
@@ -95,9 +106,10 @@ public class CustomerStore {
                        CASE WHEN a.kind = 'BOOKING' THEN 'u' || a.customer_id::text
                             WHEN w.phone IS NOT NULL THEN 'p' || w.phone
                             WHEN btrim(coalesce(a.guest_name, '')) <> '' THEN 'n' || lower(btrim(a.guest_name))
-                       END AS k
+                       END AS k,
+                       ARRAY(SELECT s.service_id FROM appointment_services s WHERE s.appointment_id = a.id) AS svc
                 FROM appointments a
-                LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id
+                LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
                 WHERE a.shop_id = ? AND a.status = 'COMPLETED'
             """;
 
@@ -113,11 +125,12 @@ public class CustomerStore {
             + " AS walk_in_phone"
             + " FROM v WHERE k IS NOT NULL GROUP BY k"
             + "), "
-            // How often each customer had each service, and when last
+            // How often each customer had each service, and when last (the services were read with each visit, by
+            // its key, so this is no second join over the services table)
             + "sv AS ("
-            + " SELECT v.k, s.service_id, count(*) AS times, max(v.starts_at) AS latest"
-            + " FROM v JOIN appointment_services s ON s.appointment_id = v.id"
-            + " WHERE v.k IS NOT NULL GROUP BY v.k, s.service_id"
+            + " SELECT v.k, x.service_id, count(*) AS times, max(v.starts_at) AS latest"
+            + " FROM v CROSS JOIN LATERAL unnest(v.svc) AS x(service_id)"
+            + " WHERE v.k IS NOT NULL GROUP BY v.k, x.service_id"
             + "), "
             // Their usual services (the most frequent, the latest first on a tie) and the shortest come-back interval
             + "usual AS ("
@@ -125,14 +138,16 @@ public class CustomerStore {
             + " min(ss.return_after_days) FILTER (WHERE ss.return_after_days > 0) AS come_back_days"
             + " FROM (SELECT k, service_id,"
             + " row_number() OVER (PARTITION BY k ORDER BY times DESC, latest DESC, service_id) AS r FROM sv) u"
-            + " JOIN salon_services ss ON ss.id = u.service_id"
+            + " JOIN salon_services ss ON ss.id = u.service_id AND ss.shop_id = ?"
             + " WHERE u.r <= " + CustomerFilter.USUAL_SERVICES
             + " GROUP BY u.k"
             + "), "
             + "c AS ("
             + " SELECT g.k, g.ref_id, g.visits, g.first_at, g.last_at, g.customer_id, g.walk_in_phone,"
             + " CASE WHEN g.customer_id IS NULL THEN g.guest_name ELSE p.name END AS name,"
-            + " p.phone AS user_phone, coalesce(u.names, '{}') AS usual,"
+            // An online customer's number is read only while app.customers.show-phones is on (else it never leaves
+            // the database)
+            + " CASE WHEN ?::boolean THEN p.phone END AS user_phone, coalesce(u.names, '{}') AS usual,"
             + " g.visits >= " + CustomerFilter.REGULAR_VISITS + " AS regular,"
             + " g.first_at >= n.now_at - interval '" + CustomerFilter.NEW_DAYS + " days' AS fresh,"
             + " g.last_at < n.now_at - make_interval(days => coalesce(u.come_back_days, "
@@ -143,8 +158,8 @@ public class CustomerStore {
             + ") ";
 
     /**
-     * A page of the list with the counts. Parameters: now, shop, search (null: none), filter, after last visit, after
-     * id (both null on the first page), page size.
+     * A page of the list with the counts. Parameters: now, shop, shop (its services), show online phones, search
+     * (null: none) twice, filter four times, after last visit twice and after id (null on the first page), page size.
      */
     private static final String LIST = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
             , f AS (
@@ -169,7 +184,7 @@ public class CustomerStore {
     private static final String ONE_ONLINE = "WITH " + VISITS_WITH_KEYS
             + " AND a.kind = 'BOOKING' AND a.customer_id = ?" + CUSTOMERS + "SELECT * FROM c";
     private static final String ONE_BY_PHONE = "WITH " + VISITS_WITH_KEYS
-            + " AND a.kind = 'WALK_IN' AND w.phone = ?" + CUSTOMERS + "SELECT * FROM c";
+            + " AND a.kind = 'WALK_IN' AND w.shop_id = a.shop_id AND w.phone = ?" + CUSTOMERS + "SELECT * FROM c";
     private static final String ONE_BY_NAME = "WITH " + VISITS_WITH_KEYS
             + " AND a.kind = 'WALK_IN' AND w.phone IS NULL AND lower(btrim(a.guest_name)) = lower(btrim(?))" + CUSTOMERS
             + "SELECT * FROM c";
@@ -180,7 +195,7 @@ public class CustomerStore {
                    ARRAY(SELECT s.name FROM appointment_services s WHERE s.appointment_id = a.id ORDER BY s.position)
                        AS services
             FROM appointments a
-            LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id
+            LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
             LEFT JOIN salon_staff st ON st.id = a.staff_id
             WHERE a.shop_id = ? AND a.status = 'COMPLETED'
             """;
@@ -191,7 +206,8 @@ public class CustomerStore {
             """;
     private static final String VISITS_ONLINE = VISITS_BASE + " AND a.kind = 'BOOKING' AND a.customer_id = ?"
             + VISITS_PAGE;
-    private static final String VISITS_BY_PHONE = VISITS_BASE + " AND a.kind = 'WALK_IN' AND w.phone = ?"
+    private static final String VISITS_BY_PHONE = VISITS_BASE
+            + " AND a.kind = 'WALK_IN' AND w.shop_id = a.shop_id AND w.phone = ?"
             + VISITS_PAGE;
     private static final String VISITS_BY_NAME = VISITS_BASE
             + " AND a.kind = 'WALK_IN' AND w.phone IS NULL AND lower(btrim(a.guest_name)) = lower(btrim(?))" + VISITS_PAGE;
@@ -209,9 +225,10 @@ public class CustomerStore {
      *
      * @param search   part of a name, any case (null: everyone)
      * @param afterAt  the last item's lastVisitAt (null on the first page), with afterId its id
+     * @param onlinePhones whether online customers' numbers are read at all (app.customers.show-phones)
      */
     public Page page(UUID shopId, Instant now, String search, CustomerFilter filter, Instant afterAt, UUID afterId,
-                     int size) {
+                     int size, boolean onlinePhones) {
         return reads.read(jdbc -> {
             List<Customer> items = new ArrayList<>();
             Counts[] counts = new Counts[1];
@@ -219,6 +236,8 @@ public class CustomerStore {
                 int i = 0;
                 ps.setObject(++i, at(now));
                 ps.setObject(++i, shopId);
+                ps.setObject(++i, shopId);   // its services
+                ps.setBoolean(++i, onlinePhones);
                 ps.setString(++i, search);
                 ps.setString(++i, search);
                 for (int n = 0; n < 4; n++) {
@@ -248,7 +267,8 @@ public class CustomerStore {
     public Optional<Key> key(UUID shopId, UUID id) {
         return reads.read(jdbc -> jdbc.query("""
                         SELECT a.kind, a.customer_id, a.guest_name, w.phone
-                        FROM appointments a LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id
+                        FROM appointments a
+                        LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
                         WHERE a.id = ? AND a.shop_id = ? AND a.status = 'COMPLETED'
                         """, rs -> {
                     if (!rs.next()) {
@@ -268,17 +288,17 @@ public class CustomerStore {
     }
 
     /** The customer with this key, as the list shows them; empty when none of their visits is left. */
-    public Optional<Customer> one(UUID shopId, Key key, Instant now) {
+    public Optional<Customer> one(UUID shopId, Key key, Instant now, boolean onlinePhones) {
         ResultSetExtractor<Optional<Customer>> first = rs -> rs.next() ? Optional.of(customer(rs)) : Optional.empty();
         Object value = keyValue(key);
         // Each statement named where it runs (a constant; what the owner typed is only ever a parameter)
         if (key.customerId() != null) {
-            return reads.read(jdbc -> jdbc.query(ONE_ONLINE, first, at(now), shopId, value));
+            return reads.read(jdbc -> jdbc.query(ONE_ONLINE, first, at(now), shopId, value, shopId, onlinePhones));
         }
         if (key.phone() != null) {
-            return reads.read(jdbc -> jdbc.query(ONE_BY_PHONE, first, at(now), shopId, value));
+            return reads.read(jdbc -> jdbc.query(ONE_BY_PHONE, first, at(now), shopId, value, shopId, onlinePhones));
         }
-        return reads.read(jdbc -> jdbc.query(ONE_BY_NAME, first, at(now), shopId, value));
+        return reads.read(jdbc -> jdbc.query(ONE_BY_NAME, first, at(now), shopId, value, shopId, onlinePhones));
     }
 
     /** A page of the customer's completed visits, newest first, after the cursor (both null: the first page). */
@@ -314,14 +334,56 @@ public class CustomerStore {
                 whatsappOk ? by : null, by, at(now));
     }
 
+    /** The number and WhatsApp yes kept with this walk-in, if any (a retried request is compared with them). */
+    public Optional<Contact> walkInContact(UUID appointmentId) {
+        return main.query("SELECT phone, whatsapp_ok FROM walk_in_contacts WHERE appointment_id = ?",
+                rs -> rs.next() ? Optional.of(new Contact(rs.getString("phone"), rs.getBoolean("whatsapp_ok")))
+                        : Optional.<Contact>empty(), appointmentId);
+    }
+
     /**
-     * A closed salon's walk-in numbers, taken out of use (ShopRetirement): returned for the locked copy, then
-     * deleted, in the caller's transaction.
+     * Whether this salon may remind this number on WhatsApp: <b>only the latest row for (salon, number) counts</b>
+     * (the newest walk-in with that number, by when it was added). A yes ticked at one visit and not ticked at a later
+     * one is a no from then on; a later yes counts again. Nothing sends on WhatsApp yet; whatever does must ask here.
+     */
+    public boolean whatsAppYes(UUID shopId, String phone) {
+        return Boolean.TRUE.equals(main.query("""
+                        SELECT whatsapp_ok FROM walk_in_contacts WHERE shop_id = ? AND phone = ?
+                        ORDER BY created_at DESC, appointment_id DESC LIMIT 1
+                        """, rs -> rs.next() ? rs.getBoolean(1) : Boolean.FALSE, shopId, phone));
+    }
+
+    /** The walk-in was cancelled: its number goes with it (in the caller's transaction). */
+    public void dropWalkInContact(UUID appointmentId) {
+        main.update("DELETE FROM walk_in_contacts WHERE appointment_id = ?", appointmentId);
+    }
+
+    /**
+     * Numbers of walk-ins that never became a visit (cancelled, a no-show, or otherwise not COMPLETED once their day
+     * is over: they started before {@code dayStart}), added since {@code since} (a walk-in is for today only, so
+     * older rows were dealt with by earlier rounds). Up to {@code limit} at a time; returns how many went. Each recent
+     * row's walk-in is looked up by its key (a scalar subquery the planner can't turn into a scan of appointments):
+     * about 25 ms for 7,000 recent rows, whatever the size of appointments.
+     */
+    public int purgeUnfinished(Instant dayStart, Instant since, int limit) {
+        return main.update("""
+                DELETE FROM walk_in_contacts WHERE appointment_id IN (
+                    SELECT w.appointment_id FROM walk_in_contacts w
+                    WHERE w.created_at >= ?
+                      AND (SELECT a.status <> 'COMPLETED' AND a.starts_at < ?
+                           FROM appointments a WHERE a.id = w.appointment_id)
+                    LIMIT ?)
+                """, at(since), at(dayStart), limit);
+    }
+
+    /**
+     * A closed salon's walk-in numbers, taken out of use (ShopRetirement): deleted, and returned for the locked copy,
+     * in one statement in the caller's transaction.
      */
     public List<Map<String, Object>> retireWalkInContacts(UUID shopId) {
-        List<Map<String, Object>> kept = main.query("""
-                SELECT appointment_id, phone, whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by
-                FROM walk_in_contacts WHERE shop_id = ? ORDER BY created_at, appointment_id
+        return main.query("""
+                DELETE FROM walk_in_contacts WHERE shop_id = ?
+                RETURNING appointment_id, phone, whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by
                 """, (rs, n) -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("appointmentId", rs.getObject("appointment_id", UUID.class).toString());
@@ -333,8 +395,6 @@ public class CustomerStore {
             m.put("whatsappOkBy", okBy == null ? null : okBy.toString());
             return m;
         }, shopId);
-        main.update("DELETE FROM walk_in_contacts WHERE shop_id = ?", shopId);
-        return kept;
     }
 
     // ---------- rows ----------

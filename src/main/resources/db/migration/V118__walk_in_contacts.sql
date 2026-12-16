@@ -5,9 +5,13 @@ SET LOCAL lock_timeout = '3s';
 -- One row per walk-in that has a number; walk-ins without one have no row.
 --   phone: 10 digits, an Indian mobile (as users.phone), checked like the apps' phone inputs (PhoneNumbers).
 --   whatsapp_ok: the customer's own yes, asked at the counter; whatsapp_ok_at/_by: when and by whom it was recorded.
+--   Only the LATEST row for (shop_id, phone) counts (by created_at, then appointment_id): a yes at one visit and no
+--   tick at a later one is a no from then on (CustomerStore.whatsAppYes, as the leads' consent: a changed record ends
+--   it). Whatever sends on WhatsApp later must ask there, never read one row alone.
 -- Shown to that salon's owner and helpers on Customers (the customer gave it to the salon). Never logged or counted
--- in analytics. When the salon closes for good, ShopRetirement moves the numbers to the locked copy and deletes the
--- rows (SalonShopChanges.retiring).
+-- in analytics. A walk-in that never becomes a visit takes its number with it: deleted when the salon cancels it,
+-- and by WalkInContactPurgeJob once its day is over if it was never completed (a no-show). When the salon closes
+-- for good, ShopRetirement moves the numbers to the locked copy and deletes the rows (SalonShopChanges.retiring).
 -- No foreign keys: appointments is the busiest table (see V33), and shops and users rows are never deleted.
 CREATE TABLE walk_in_contacts (
     appointment_id  UUID         PRIMARY KEY,
@@ -22,5 +26,8 @@ CREATE TABLE walk_in_contacts (
     CHECK (whatsapp_ok = (whatsapp_ok_by IS NOT NULL))
 );
 
--- A salon's walk-ins with this number (Customers: one walk-in customer's visits); a closing salon's rows
-CREATE INDEX ix_walk_in_contacts_shop_phone ON walk_in_contacts (shop_id, phone);
+-- A salon's walk-ins with this number (Customers: one walk-in customer's visits, read from the index with their ids;
+-- the latest yes); a closing salon's rows
+CREATE INDEX ix_walk_in_contacts_shop_phone ON walk_in_contacts (shop_id, phone) INCLUDE (appointment_id);
+-- The purge's recent rows (it looks only at the last few days)
+CREATE INDEX ix_walk_in_contacts_created ON walk_in_contacts (created_at);
