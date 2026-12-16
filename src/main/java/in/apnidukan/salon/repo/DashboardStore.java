@@ -279,15 +279,16 @@ public class DashboardStore {
             ),
             """ + CustomerStore.UPCOMING_KEYS + """
             ,
+            -- Each customer's last visit, and their id as on Customers (CustomerStore: the first completed visit's id,
+            -- for the app to open their page), in one pass over v (read twice, v would be materialised with every
+            -- visit's services)
             lastv AS (
-                SELECT DISTINCT ON (k) k, id FROM v WHERE k IS NOT NULL ORDER BY k, starts_at DESC, id DESC
-            ),
-            -- Their id as on Customers (CustomerStore: the first completed visit's id), for the app to open their page
-            firstv AS (
-                SELECT DISTINCT ON (k) k, id FROM v WHERE k IS NOT NULL ORDER BY k, starts_at, id
+                SELECT k, (array_agg(id ORDER BY starts_at DESC, id DESC))[1] AS id,
+                       (array_agg(id ORDER BY starts_at, id))[1] AS ref_id
+                FROM v WHERE k IS NOT NULL GROUP BY k
             ),
             d AS (
-                SELECT l.k, fv.id AS ref_id, a.kind, a.customer_id, a.guest_name,
+                SELECT l.k, l.ref_id, a.kind, a.customer_id, a.guest_name,
                        (SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days)
                         FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
                         WHERE aps.appointment_id = a.id AND ss.return_after_days > 0) AS due_on,
@@ -300,7 +301,7 @@ public class DashboardStore {
                                          WHERE p.user_id = a.customer_id), true)
                            AND EXISTS (SELECT 1 FROM visit_follow_ups f
                                        WHERE f.appointment_id = a.id AND f.remind_at IS NOT NULL) AS auto
-                FROM lastv l JOIN appointments a ON a.id = l.id JOIN firstv fv ON fv.k = l.k
+                FROM lastv l JOIN appointments a ON a.id = l.id
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = l.k)
             )
             SELECT d.ref_id, CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE btrim(d.guest_name) END AS name, d.service, d.due_on,
