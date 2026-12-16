@@ -35,8 +35,8 @@ import java.util.UUID;
  * <p>Load (measured on Postgres 16, 1.5 million other completed visits and 1.6 million service rows in the tables,
  * 500,000 other walk-in numbers; warm, the second run of each): the list is one statement over one salon's completed
  * visits, read by ix_appointments_shop_completed (V119) as an index-only scan, each visit's services by
- * appointment_services' key, then grouped: 7 ms for a salon with 1,500 completed visits, 0.75 to 0.8 s for one with
- * 60,000 (55 a day for 3 years; that cost is the 60,000 service lookups). One walk-in customer by number: 0.5 ms (the
+ * appointment_services' key, then grouped: 7 ms for a salon with 1,500 completed visits, 0.5 to 1.0 s for one with
+ * 60,000 (55 a day for 3 years; that cost is the 60,000 service lookups, and depends on the plan Postgres picks). One walk-in customer by number: 0.5 ms (the
  * number's rows by ix_walk_in_contacts_shop_phone, this salon only), their visits 0.3 ms; an online customer 0.4 ms
  * (ix_appointments_customer); a walk-in by name 6 ms (the salon's completed visits, filtered). Read from the read
  * copy when there is one (ReadCopy): the list may be a moment behind, which is fine for a visit that ended. Lists are
@@ -353,28 +353,60 @@ public class CustomerStore {
                         """, rs -> rs.next() && rs.getBoolean(1), shopId, phone));
     }
 
-    /** The walk-in was cancelled: its number goes with it (in the caller's transaction). */
+    /**
+     * Deletes the rows, and makes sure that never brings back an older yes: when a deleted row's tick was a no, the
+     * same salon's older yes rows for that number become no (a later "no" counts as taking the yes back; the privacy
+     * side wins). Without this, deleting the latest row would make an older yes the latest again (whatsAppYes).
+     * Rows deleted in the same statement are left alone. Between the two halves: the SELECT of the walk-ins' ids.
+     * (Constants only, joined at compile time.)
+     */
+    private static final String DELETE_KEEPING_NOS_HEAD = """
+            WITH gone AS (
+                DELETE FROM walk_in_contacts WHERE appointment_id = ANY (ARRAY(""";
+    private static final String DELETE_KEEPING_NOS_TAIL = """
+            ))
+                RETURNING appointment_id, shop_id, phone, whatsapp_ok, created_at
+            ),
+            withdrawn AS (
+                UPDATE walk_in_contacts w SET whatsapp_ok = false, whatsapp_ok_at = NULL, whatsapp_ok_by = NULL
+                FROM gone g
+                WHERE NOT g.whatsapp_ok AND w.whatsapp_ok AND w.shop_id = g.shop_id AND w.phone = g.phone
+                  AND (w.created_at, w.appointment_id) < (g.created_at, g.appointment_id)
+                  AND w.appointment_id NOT IN (SELECT appointment_id FROM gone)
+                RETURNING 1
+            )
+            SELECT count(*) FROM gone
+            """;
+
+    /** The walk-in was cancelled: its number goes with it, an older yes never comes back (caller's transaction). */
     public void dropWalkInContact(UUID appointmentId) {
-        main.update("DELETE FROM walk_in_contacts WHERE appointment_id = ?", appointmentId);
+        main.queryForObject(DROP_ONE, Integer.class, appointmentId);
     }
 
+    private static final String DROP_ONE = DELETE_KEEPING_NOS_HEAD + "SELECT ?::uuid" + DELETE_KEEPING_NOS_TAIL;
+
     /**
-     * Numbers of walk-ins that never became a visit (cancelled, a no-show, or otherwise not COMPLETED once their day
-     * is over: they started before {@code dayStart}), added since {@code since} (a walk-in is for today only, so
-     * older rows were dealt with by earlier rounds). Up to {@code limit} at a time; returns how many went. Each recent
-     * row's walk-in is looked up by its key (a scalar subquery the planner can't turn into a scan of appointments):
-     * about 25 ms for 7,000 recent rows, whatever the size of appointments.
+     * Numbers of walk-ins that ended without becoming a visit (a no-show, or cancelled: by the salon, or a no-show
+     * undone, which closes it as cancelled) once their day is over (they started before {@code dayStart}), added since
+     * {@code since}: a walk-in is for today, so only the last {@link
+     * in.apnidukan.salon.service.WalkInContactPurgeJob#LOOK_BACK} are looked at; a row older than that whose walk-in
+     * was closed even later is left (scenario 18.34). A walk-in still in the chair past midnight is never touched (it
+     * will be COMPLETED). Up to {@code limit} at a time; returns how many went; an older yes never comes back
+     * (DELETE_KEEPING_NOS_HEAD). The ids are collected first and deleted by the primary key (= ANY (ARRAY(...))), so a
+     * generic plan uses the key too; each recent row's walk-in is looked up by its key (a scalar subquery the planner
+     * can't turn into a scan of appointments): 25 to 55 ms a slice, whatever the size of appointments.
      */
     public int purgeUnfinished(Instant dayStart, Instant since, int limit) {
-        return main.update("""
-                DELETE FROM walk_in_contacts WHERE appointment_id IN (
-                    SELECT w.appointment_id FROM walk_in_contacts w
-                    WHERE w.created_at >= ?
-                      AND (SELECT a.status <> 'COMPLETED' AND a.starts_at < ?
-                           FROM appointments a WHERE a.id = w.appointment_id)
-                    LIMIT ?)
-                """, at(since), at(dayStart), limit);
+        Integer n = main.queryForObject(PURGE, Integer.class, at(since), at(dayStart), limit);
+        return n == null ? 0 : n;
     }
+
+    private static final String PURGE = DELETE_KEEPING_NOS_HEAD + """
+            SELECT w.appointment_id FROM walk_in_contacts w
+            WHERE w.created_at >= ?
+              AND (SELECT a.status IN ('NO_SHOW', 'CANCELLED_BY_SALON', 'CANCELLED_BY_CUSTOMER') AND a.starts_at < ?
+                   FROM appointments a WHERE a.id = w.appointment_id)
+            LIMIT ?""" + DELETE_KEEPING_NOS_TAIL;
 
     /**
      * A closed salon's walk-in numbers, taken out of use (ShopRetirement): deleted, and returned for the locked copy,

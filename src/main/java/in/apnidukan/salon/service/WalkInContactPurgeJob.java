@@ -17,11 +17,14 @@ import java.time.Instant;
 import java.time.LocalDate;
 
 /**
- * Every hour: a walk-in's number goes when the walk-in never became a visit. A cancel deletes it at once
- * (SalonDayService.cancel); this round takes the rest once their day is over (India time): a walk-in kept for later
- * that was a no-show, a no-show undone (closed as cancelled), anything not COMPLETED. Only rows added in the last
- * {@link #LOOK_BACK} are looked at (a walk-in is for today; older rows were dealt with by earlier rounds), 1,000 at a
- * time, each slice its own short transaction. Safe on several servers (a job lease) and to run twice.
+ * Every hour: a walk-in's number goes when the walk-in ended without becoming a visit. A cancel deletes it at once
+ * (SalonDayService.cancel); this round takes the rest once their day is over (India time): a no-show (a walk-in kept
+ * for later that nobody came for), or cancelled (a no-show undone closes it as cancelled). A walk-in still in the
+ * chair after midnight is never touched (the automatic end completes it). Deleting a "no" never brings back an older
+ * yes (CustomerStore.purgeUnfinished). Only rows added in the last {@link #LOOK_BACK} are looked at (a walk-in is for
+ * today; older rows were dealt with by earlier rounds; a row older than that whose walk-in was closed even later
+ * stays: scenario 18.34), 1,000 at a time, each slice its own short transaction. Safe on several servers (a job lease)
+ * and to run twice.
  */
 @Component
 public class WalkInContactPurgeJob {

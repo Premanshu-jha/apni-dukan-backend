@@ -9,8 +9,9 @@ SET LOCAL lock_timeout = '3s';
 --   tick at a later one is a no from then on (CustomerStore.whatsAppYes, as the leads' consent: a changed record ends
 --   it). Whatever sends on WhatsApp later must ask there, never read one row alone.
 -- Shown to that salon's owner and helpers on Customers (the customer gave it to the salon). Never logged or counted
--- in analytics. A walk-in that never becomes a visit takes its number with it: deleted when the salon cancels it,
--- and by WalkInContactPurgeJob once its day is over if it was never completed (a no-show). When the salon closes
+-- in analytics. A walk-in that ends without becoming a visit takes its number with it: deleted when the salon
+-- cancels it, and by WalkInContactPurgeJob once its day is over if it was a no-show or cancelled. Deleting a "no"
+-- first turns that salon's older yes rows for the number into no, so a delete never brings a yes back. When the salon closes
 -- for good, ShopRetirement moves the numbers to the locked copy and deletes the rows (SalonShopChanges.retiring).
 -- No foreign keys: appointments is the busiest table (see V33), and shops and users rows are never deleted.
 CREATE TABLE walk_in_contacts (
