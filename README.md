@@ -1803,17 +1803,31 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
   number only until the booking is over. Those texts change (legal) and customers are told before it is switched on.
 - Walk-ins' numbers are stored as 10 digits, the same form as `users.phone` (same rule as `PhoneNumbers.normalize`),
   so a walk-in who later signs up with that number can be joined to their visits. The joining is not built.
-- `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it). Nothing is sent
-  on WhatsApp in this round, and a yes can't be taken back from the app yet.
-- Numbers are never in a URL, an error message, a log line or analytics. When a salon closes for good, its walk-ins'
+- `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it), one row per
+  walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`): a yes at one visit and no
+  tick at a later one is a no from then on. Nothing is sent on WhatsApp in this round, and a yes can't be taken back
+  from the app yet.
+- A walk-in that never becomes a visit takes its number with it: deleted when the salon cancels it, and by
+  `WalkInContactPurgeJob` (hourly) once its day is over if it wasn't completed (a no-show).
+- The same Idempotency-Key with another number or yes is 409 `IDEMPOTENCY_KEY_REUSED` (nothing recorded changes).
+- Numbers are never in a URL, an error message, a log line or analytics. A write the database refuses is logged with
+  its SQL state and first line only, never "Failing row contains (...)" (`DatabaseErrors.withoutRowData`).
+- With `CUSTOMERS_SHOW_PHONES` off, online customers' numbers aren't even read from the database. When a salon closes for good, its walk-ins'
   numbers go to the locked copy and are deleted (`SalonShopChanges.retiring`). A walk-in asking to be forgotten:
   support runs, in Neon, `DELETE FROM walk_in_contacts WHERE shop_id = '<salon>' AND phone = '<10 digits>';` (no
   button yet).
 
 **Load.** One statement per call on the read copy, over one salon's completed visits (`ix_appointments_shop_completed`,
-V119, built CONCURRENTLY; an index-only scan). Measured on Postgres 16 with 1.5 million other visits in the table: 10 ms
-for a salon with 1,500 completed visits, about 0.5 s for one with 60,000. Nothing is written and no lock is taken. The
-app debounces the search and doesn't poll.
+V119, built CONCURRENTLY; an index-only scan, each visit's services by their key). Measured warm on Postgres 16 with
+1.5 million other visits, 1.6 million service rows and 500,000 other walk-in numbers: the list in 7 ms for a salon with
+1,500 completed visits and 0.75–0.8 s for one with 60,000; one walk-in by number 0.5 ms (their visits 0.3 ms); an
+online customer 0.4 ms; a walk-in by name 6 ms. Nothing is written and no lock is taken. Each server runs at most 3
+lists at once (`SALON_CUSTOMER_LISTS_AT_ONCE`); one more is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps
+wait out (never a sign-out). The app debounces the search and doesn't poll.
+
+**Open, for Premanshu (not in this round):** a per-customer opt-in before online customers' numbers are shown;
+double opt-in for WhatsApp; Remove number / forget a number across salons; STOP handling; who sees walk-in numbers
+(owner only, or helpers too: today both); how long walk-in numbers are kept.
 
 **Deploy order.** Backend first: the new app sends `phone`/`whatsappOk`, which an older backend refuses (400
 `UNKNOWN_FIELD`).
