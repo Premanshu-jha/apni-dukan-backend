@@ -3,6 +3,7 @@ package in.apnidukan.salon.api;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * What the Dashboard endpoints return (SalonDashboardController). Dates are India dates (YYYY-MM-DD), months
