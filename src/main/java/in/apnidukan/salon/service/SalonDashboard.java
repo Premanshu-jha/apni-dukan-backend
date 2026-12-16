@@ -472,7 +472,8 @@ public class SalonDashboard {
         try {
             if (!limits.tryHit(key, readsPerMinute, Duration.ofMinutes(1))) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
-                        "Too many dashboard reads at once. Wait a few seconds and try again.")
+                        // The salon pages' own words: the partner app has them in every language (server.json)
+                        "Too many salon pages at once. Wait a few seconds and try again.")
                         .retryAfter(limits.secondsLeft(key));
             }
         } catch (DataAccessException redisDown) {

@@ -665,6 +665,9 @@ class SalonDashboardIntegrationTest {
         Reply over = dashboard("");
         assertThat(over.status()).isEqualTo(429);
         assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_REQUESTS");
+        // Words the partner app already has in every language
+        assertThat(field(over.body(), "message"))
+                .isEqualTo("Too many salon pages at once. Wait a few seconds and try again.");
         assertThat(Integer.parseInt(over.retryAfter())).isBetween(1, 60);
     }
 
