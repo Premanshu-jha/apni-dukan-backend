@@ -125,7 +125,8 @@ class PrioritySupportIntegrationTest {
         assertThat(proOf(all, fromGrow)).isFalse();
         assertThat(proOf(all, fromCustomer)).isFalse();
         List<?> proOnly = list(get("/admin/tickets?pro=true", boss));
-        assertThat(proOnly).extracting(t -> ((Map<?, ?>) t).get("id")).containsExactlyInAnyOrder(fromOwner, fromHelper);
+        List<Object> proIds = proOnly.stream().map(t -> (Object) ((Map<?, ?>) t).get("id")).toList();
+        assertThat(proIds).containsExactlyInAnyOrder(fromOwner, fromHelper);
         // Tagged when made: the salon dropping to Grow later doesn't untag it, and a new ticket isn't tagged
         plan(pro, "GROW");
         String after = ask(owner, "One more question about my salon");
