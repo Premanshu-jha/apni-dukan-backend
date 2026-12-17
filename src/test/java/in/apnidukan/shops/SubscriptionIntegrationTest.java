@@ -687,18 +687,18 @@ class SubscriptionIntegrationTest {
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_CLAIMED' AND refunded_at IS NULL "
                 + "AND settled_by IS NULL")).isEqualTo(1);
         // Razorpay has a refund of it (pending, processed or created): never paid back by hand as well
-        refundDue("pay_AT_RZP", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        refundDue("pay_ATRZP", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
         for (String status : new String[] {"pending", "processed", "created"}) {
-            REFUNDS.put("pay_AT_RZP", "{\"items\":[{\"id\":\"rfnd_A1\",\"amount\":99900,\"status\":\"" + status
-                    + "\",\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"pay_AT_RZP-2\"}]}");
-            Reply r = post("/admin/subscriptions/refunds/pay_AT_RZP/settled", Map.of("note", "Sent by UPI"), boss);
+            REFUNDS.put("pay_ATRZP", "{\"items\":[{\"id\":\"rfnd_A1\",\"amount\":99900,\"status\":\"" + status
+                    + "\",\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"pay_ATRZP-2\"}]}");
+            Reply r = post("/admin/subscriptions/refunds/pay_ATRZP/settled", Map.of("note", "Sent by UPI"), boss);
             assertThat(r.code()).as(status).isEqualTo("REFUND_AT_RAZORPAY");
             assertThat(r.text()).contains("rfnd_A1");
         }
         // A failed one at Razorpay doesn't stop it
-        REFUNDS.put("pay_AT_RZP", "{\"items\":[{\"id\":\"rfnd_A1\",\"amount\":99900,\"status\":\"failed\","
-                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"pay_AT_RZP-1\"}]}");
-        assertThat(post("/admin/subscriptions/refunds/pay_AT_RZP/settled", Map.of("note", "Sent by UPI"), boss)
+        REFUNDS.put("pay_ATRZP", "{\"items\":[{\"id\":\"rfnd_A1\",\"amount\":99900,\"status\":\"failed\","
+                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"pay_ATRZP-1\"}]}");
+        assertThat(post("/admin/subscriptions/refunds/pay_ATRZP/settled", Map.of("note", "Sent by UPI"), boss)
                 .status()).isEqualTo(204);
         // The claimed one, its try over (10 minutes on): settled; the job never takes it after
         CLOCK.advance(Duration.ofMinutes(10));
