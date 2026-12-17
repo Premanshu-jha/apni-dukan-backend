@@ -68,7 +68,7 @@ class TicketListPlanIntegrationTest {
                         false, 50),
                 // Pro only
                 store.listQuery(null, ACTIVE, false, false, true, null, null, null, false, null, null, null, 50));
-        List<JsonNode> plans = plans(pages);
+        List<JsonNode> plans = plans(pages, someone);
         for (int i = 0; i < pages.size(); i++) {
             TicketStore.Query q = pages.get(i);
             JsonNode plan = plans.get(i);
@@ -84,19 +84,34 @@ class TicketListPlanIntegrationTest {
         }
     }
 
-    /** The plans of these statements over {@value #ROWS} tickets with their statistics; nothing is left behind. */
-    private List<JsonNode> plans(List<TicketStore.Query> queries) {
+    /**
+     * The plans of these statements over {@value #ROWS} tickets with their statistics, shared among five support
+     * people ({@code someone} one of them, as a support person with a long history); nothing is left behind.
+     */
+    private List<JsonNode> plans(List<TicketStore.Query> queries, UUID someone) {
         List<JsonNode> out = new ArrayList<>();
         try {
             new TransactionTemplate(transactions).executeWithoutResult(s -> {
+                List<UUID> team = new ArrayList<>(List.of(someone));
+                for (int i = 1; i < 5; i++) {
+                    team.add(UUID.randomUUID());
+                }
+                for (int i = 0; i < team.size(); i++) {
+                    in.apnidukan.support.TestData.user(jdbc, team.get(i), "93999" + String.format("%05d", i));
+                }
                 jdbc.update("""
-                        INSERT INTO tickets (id, source, status, subject, created_at, updated_at, last_message_at,
-                                             resolved_at, pro)
+                        INSERT INTO tickets (id, source, status, subject, assignee_id, created_at, updated_at,
+                                             last_message_at, resolved_at, pro)
                         SELECT gen_random_uuid(), 'CUSTOMER',
                                CASE WHEN g % 10 = 0 THEN 'OPEN' WHEN g % 10 = 1 THEN 'WAITING' ELSE 'RESOLVED' END,
-                               'Plan test', t, t, t, CASE WHEN g % 10 > 1 THEN t END, g % 10 = 3 OR g % 20 = 0
+                               'Plan test', (?::uuid[])[1 + (g / 10) % 5], t, t, t, CASE WHEN g % 10 > 1 THEN t END,
+                               g % 10 = 3 OR g % 20 = 0
                         FROM generate_series(1, ?) g,
-                             LATERAL (SELECT TIMESTAMPTZ '2026-01-01' + g * INTERVAL '10 minutes' AS t) x""", ROWS);
+                             LATERAL (SELECT TIMESTAMPTZ '2026-01-01' + g * INTERVAL '10 minutes' AS t) x""",
+                        ps -> {
+                            ps.setArray(1, ps.getConnection().createArrayOf("uuid", team.toArray()));
+                            ps.setInt(2, ROWS);
+                        });
                 jdbc.execute("ANALYZE tickets");
                 // Kept as in the first version of this test: no sequential or bitmap scan, so only index paths and
                 // their order are compared
