@@ -639,9 +639,10 @@ class LoyaltyIntegrationTest {
         for (int d = 60; d >= 35; d -= 5) {
             counted(PHONE, NOW.minus(Duration.ofDays(d)));
         }
-        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at, used_at) VALUES (?, ?, "
-                + "?, 50, 'USED', ?, ?)", UUID.randomUUID(), salon, "P" + PHONE,
-                Timestamp.from(NOW.minus(Duration.ofDays(30))), Timestamp.from(NOW.minus(Duration.ofDays(29))));
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at, used_at, "
+                + "appointment_id) VALUES (?, ?, ?, 50, 'USED', ?, ?, ?)", UUID.randomUUID(), salon, "P" + PHONE,
+                Timestamp.from(NOW.minus(Duration.ofDays(30))), Timestamp.from(NOW.minus(Duration.ofDays(29))),
+                UUID.randomUUID());
         counted(PHONE, NOW.minus(Duration.ofDays(20)));
         counted(PHONE, NOW.minus(Duration.ofDays(10)));
         // Another regular whose reward was earned yesterday: the visits before it are less than a week old, kept
