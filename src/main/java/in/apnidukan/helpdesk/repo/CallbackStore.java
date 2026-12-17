@@ -39,10 +39,13 @@ public class CallbackStore {
                 userId).stream().findFirst();
     }
 
-    /** The ticket is a call-back asked for now (asked again on a ticket of before: waiting again). */
-    public void asked(UUID ticketId, Instant at) {
-        jdbc.update("UPDATE tickets SET callback_at = ?, callback_done_at = NULL WHERE id = ?", Timestamp.from(at),
-                ticketId);
+    /**
+     * The ticket is a call-back asked for at {@code at}, to be called by {@code dueAt} (asked again on a ticket of
+     * before: waiting again).
+     */
+    public void asked(UUID ticketId, Instant at, Instant dueAt) {
+        jdbc.update("UPDATE tickets SET callback_at = ?, callback_done_at = NULL, callback_due_at = ? WHERE id = ?",
+                Timestamp.from(at), Timestamp.from(dueAt), ticketId);
     }
 
     /** Support called them back; false when the ticket isn't a call-back waiting. */

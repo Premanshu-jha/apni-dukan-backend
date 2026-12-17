@@ -31,10 +31,15 @@ public final class BookingRequests {
      * @param earlierAlert optional: true = tell me if an earlier time opens that day (see EarlierSlotAlerts); left
      *                     out or false = off. Not part of what makes a retry "the same booking"
      */
+    /**
+     * @param expectedPricePaise optional: the total the app showed (the free time's price, with the reward when
+     *                           shown); a different total now is 409 PRICE_CHANGED and nothing is booked
+     */
     public record Book(@NotNull UUID salonId,
                        @NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                        @NotNull Instant startAt,
-                       Boolean earlierAlert) {
+                       Boolean earlierAlert,
+                       @PositiveOrZero Long expectedPricePaise) {
     }
 
     /** Switch "tell me if an earlier slot opens" on or off for my booking. */

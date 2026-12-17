@@ -217,6 +217,8 @@ public class Loyalty {
             throw planFeature();
         }
         store.saveRule(c.shopId(), every, percent, userId, now);
+        // Customers who already have the visits the new rule asks for get their reward now (shown is charged)
+        store.earnDue(c.shopId(), every, percent, now);
         return overview(c.shopId(), now);
     }
 
@@ -339,14 +341,23 @@ public class Loyalty {
     }
 
     /**
-     * The customer app's free times: the reward the customer's next booking here would use (an EARNED one while the
-     * salon is on Pro, or within the 30 days after), read only in one indexed read: nothing is written, locked or
-     * held. A reward is earned when the visit that makes it is counted (LoyaltyJob), so this is what price() finds.
+     * The customer app's free times: the reward the customer's next booking here would use, read only: nothing is
+     * written, locked or held. Shown is charged: a reward is EARNED when the visit that makes it is counted
+     * (LoyaltyJob) or when the owner's new rule makes it due (change: LoyaltyStore.earnDue), and price() uses an
+     * EARNED one while the salon is on Pro or within the 30 days after. One indexed read; the plan is read only for a
+     * customer with an EARNED reward at a salon loyalty last saw leave Pro over 30 days ago (back on Pro: shown).
      */
     public Optional<Reward> rewardToShow(UUID shopId, String who, Instant now) {
-        java.util.OptionalInt percent = store.earnedPercent(shopId, who, now);
-        return percent.isEmpty() ? Optional.empty()
-                : Optional.of(new Reward(null, shopId, who, percent.getAsInt(), "EARNED", now, null));
+        Optional<int[]> earned = store.earnedReward(shopId, who, now);
+        if (earned.isEmpty() || earned.get()[1] == 0 && !features.pro(shopId)) {
+            return Optional.empty();
+        }
+        return Optional.of(new Reward(null, shopId, who, earned.get()[0], "EARNED", now, null));
+    }
+
+    /** The reward a booking being moved holds (read only), for its free times' prices; empty when none. */
+    public Optional<Reward> heldToShow(UUID appointmentId) {
+        return store.heldReadOnly(appointmentId);
     }
 
     /**

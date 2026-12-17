@@ -5,6 +5,7 @@ import in.apnidukan.salon.repo.SalonPlanStore;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -55,6 +56,18 @@ public class SalonFeatures {
 
         public SalonPlan plan(UUID shopId) {
             return seen.computeIfAbsent(shopId, SalonFeatures.this::plan);
+        }
+
+        /** Reads the plans of these salons not read yet in one go (SalonPlanStore.plansOf), for a job's batch. */
+        public void load(java.util.Collection<UUID> shopIds) {
+            List<UUID> missing = shopIds.stream().distinct().filter(id -> !seen.containsKey(id)).toList();
+            if (missing.isEmpty()) {
+                return;
+            }
+            Map<UUID, SalonPlan> found = plans.plansOf(missing);
+            for (UUID id : missing) {
+                seen.put(id, found.getOrDefault(id, SalonPlan.START));
+            }
         }
 
         public boolean grow(UUID shopId) {
