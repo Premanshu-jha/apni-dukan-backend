@@ -162,7 +162,7 @@ class LoyaltyIntegrationTest {
         assertThat(screen).containsEntry("available", true).containsEntry("every", 6).containsEntry("percent", 50)
                 .containsEntry("rewardsNext", null);
         assertThat(Instant.parse((String) screen.get("proFrom"))).isEqualTo(india("2026-12-18T10:00"));   // the first walk-in seen on Pro
-        assertThat((List<?>) screen.get("rewards")).containsExactly(Map.of("name", "Venu", "percent", 50,
+        assertThat(list(screen.get("rewards"))).containsExactly(Map.of("name", "Venu", "percent", 50,
                 "offPaise", 7500, "day", "2026-12-23", "barber", "Ravi"));
         // Later reads of the visit still say how it was priced
         Reply history = get("/salon/history?from=2026-12-23&to=2026-12-23", owner);
@@ -335,7 +335,7 @@ class LoyaltyIntegrationTest {
         Reply second = get("/salon/loyalty/rewards?afterAt=" + next.get("afterAt") + "&afterId=" + next.get("afterId"),
                 owner);
         assertThat(second.status()).as(second.text()).isEqualTo(200);
-        assertThat((List<?>) map(second.body()).get("rewards")).containsExactly(Map.of("name", "Customer 30",
+        assertThat(list(map(second.body()).get("rewards"))).containsExactly(Map.of("name", "Customer 30",
                 "percent", 50, "offPaise", 7500, "day", "2026-12-16", "barber", "Ravi"));
         assertThat(map(second.body()).get("rewardsNext")).isNull();
     }
@@ -533,6 +533,10 @@ class LoyaltyIntegrationTest {
     }
 
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+
+    private static List<Object> list(Object json) {
+        return new ArrayList<>((List<?>) json);
+    }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> map(Object json) {
