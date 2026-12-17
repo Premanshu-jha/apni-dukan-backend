@@ -222,8 +222,12 @@ class SalonShopChanges implements ShopChangeListener {
         // ...and their birthdays (M10)
         java.util.List<java.util.Map<String, Object>> walkInBirthdays = birthdays.retire(shopId);
         birthdays.retireWishes(shopId);   // when each was wished (P2)
-        // ...and the come-back rows that hold the numbers; nothing waiting is sent to them any more
-        whatsApp.retire(shopId, now);
+        // ...and the come-back rows that hold the numbers; nothing waiting is sent to them any more; and the
+        // first-notice records of those numbers that no other salon holds (N4: found from the numbers themselves)
+        java.util.Set<String> phones = new java.util.HashSet<>();
+        walkIns.forEach(w -> phones.add((String) w.get("phone")));
+        walkInBirthdays.forEach(b -> phones.add((String) b.get("phone")));
+        whatsApp.retire(shopId, phones, now);
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
         if (!barbers.isEmpty()) {

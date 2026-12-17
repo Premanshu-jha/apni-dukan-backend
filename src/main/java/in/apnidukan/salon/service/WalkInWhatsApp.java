@@ -49,7 +49,8 @@ import java.util.UUID;
  *   <li>T4, the answer to START.</li>
  * </ul>
  * Every message is queued (whatsapp_messages) and checked again just before it goes: the number hasn't replied STOP
- * (one list for every salon), the salon's plan has WhatsApp and its monthly cap isn't used up (Grow 150, Pro 300; the
+ * (one list for every salon), the salon is live (APPROVED: a suspended, sent-back or closed salon sends nothing,
+ * SALON_NOT_LIVE; nor is anything queued for it: Nikhil's N2), the salon's plan has WhatsApp and its monthly cap isn't used up (Grow 150, Pro 300; the
  * trial has Grow's: counted under the month row's lock, so two servers never pass it together), the salon's yes for
  * the number is still there and its words cover the message (the first words cover reminders only: M2), and for T1
  * that the kept time is still the same. No SMS instead, ever (M7). Not set up yet (no provider or no template
@@ -131,12 +132,14 @@ public class WalkInWhatsApp implements WhatsAppReplies {
     /**
      * A walk-in kept for later today with a number that said yes: its T1 reminder an hour before, if it was kept more
      * than 75 minutes ahead. Returns when it is due to go (W07's line), or null when none is queued. Whether it really
-     * goes is decided then (the cap, STOP, the plan, the time unchanged).
+     * goes is decided then (the cap, STOP, the salon still live, the plan, the time unchanged). A salon that isn't
+     * live (SALON_NOT_LIVE) queues nothing.
      */
     public Instant queueKeptTime(Appointment walkIn, String phone, String salonName, String barberName,
                                  String language, Instant now) {
         if (walkIn.status() != AppointmentStatus.CONFIRMED
                 || !walkIn.startsAt().isAfter(now.plus(REMIND_IF_AHEAD))
+                || !store.salon(walkIn.shopId()).map(WalkInWhatsAppStore.Salon::live).orElse(false)
                 || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.plan(walkIn.shopId()), now)
                 || !customers.completedWalkIn(walkIn.shopId(), phone)) {
             return null;   // it wouldn't go: nothing is queued and the screen shows no reminder line
@@ -149,8 +152,9 @@ public class WalkInWhatsApp implements WhatsAppReplies {
 
     /**
      * When each of these walk-ins' reminder is due to go, by walk-in: only one that would go as things are now (the
-     * number hasn't sent STOP, the salon's yes is still there, its plan has WhatsApp and this month's messages aren't
-     * used up), so the screen never promises a reminder that won't come. It is checked again when it goes.
+     * number hasn't sent STOP, the salon is live and its yes is still there, its plan has WhatsApp and this month's
+     * messages aren't used up), so the screen never promises a reminder that won't come. It is checked again when it
+     * goes.
      */
     public java.util.Map<UUID, Instant> remindersFor(java.util.Collection<UUID> walkInIds) {
         java.util.Map<UUID, Instant> out = new java.util.HashMap<>();
@@ -159,7 +163,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         java.util.Map<UUID, Boolean> capLeft = new java.util.HashMap<>();
         for (WalkInWhatsAppStore.Waiting w : store.remindersFor(walkInIds)) {
             SalonPlan plan = plans.plan(w.shopId());
-            boolean left = capLeft.computeIfAbsent(w.shopId(), shop -> !capUsedUp(shop, plan, now));
+            boolean left = capLeft.computeIfAbsent(w.shopId(), shop -> !capUsedUp(shop, plan, now)
+                    && store.salon(shop).map(WalkInWhatsAppStore.Salon::live).orElse(false));
             if (left && plan.includes(SalonPlan.GROW) && !optOuts.stopped(w.phone())
                     && customers.whatsAppYesOf(w.shopId(), w.phone()).isPresent()
                     && customers.completedWalkIn(w.shopId(), w.phone())) {
@@ -335,8 +340,9 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             String id = d.values() == null ? templates.sendText(m.phone(), STOP_REPLY)
                     : templates.send(m.phone(), d.kind(), d.first(), d.language(), d.values());
             transactions.executeWithoutResult(s -> {
-                store.finish(m.id(), "SENT", null, id, now);
-                if (d.first()) {
+                // Only while the row is still this send's: support's delete (M11) or the salon's closing (M10) may
+                // have ended it while the provider was asked, and then no first-notice record is written (N4)
+                if (store.finish(m.id(), "SENT", null, id, now) && d.first()) {
                     store.markNoticed(m.phone(), now);
                 }
             });
@@ -382,9 +388,14 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         }
         // A salon's message whose salon row is gone is skipped, never sent: it would name no salon, and its first
         // message's link would say clozest.in/?from=0 (Rahul's review of #122). Not counted.
-        Optional<Long> shopCode = m.shopId() == null ? Optional.empty() : store.shopCode(m.shopId());
-        if (m.shopId() != null && shopCode.isEmpty()) {
+        Optional<WalkInWhatsAppStore.Salon> salon = m.shopId() == null ? Optional.empty() : store.salon(m.shopId());
+        if (m.shopId() != null && salon.isEmpty()) {
             return Decision.skip("NO_SALON");
+        }
+        // N2: a salon suspended, sent back for a check or closed since the message was queued sends nothing. Not
+        // counted
+        if (salon.isPresent() && !salon.get().live()) {
+            return Decision.skip("SALON_NOT_LIVE");
         }
         Kind kind;
         String language = m.language();
@@ -452,7 +463,7 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             if (first) {
                 // A1: the first message names where the salon is on Clozest and our walk-in privacy notice
                 values = new java.util.ArrayList<>(values);
-                values.add("clozest.in/?from=" + shopCode.orElseThrow());   // there (checked above): never 0
+                values.add("clozest.in/?from=" + salon.orElseThrow().code());   // there (checked above): never 0
                 values.add("clozest.in/privacy?lang=" + language + "#walk-in");
                 values = List.copyOf(values);
             }

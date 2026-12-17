@@ -67,12 +67,13 @@ public class LoyaltyController {
         return loyalty.rewardsPage(currentUser.get().userId(), afterAt, afterId);
     }
 
-    /** 400 INVALID_PHONE, 403 WALK_INS_NOT_ALLOWED. */
+    /** 400 INVALID_PHONE, 403 WALK_INS_NOT_ALLOWED, 429 TOO_MANY_REQUESTS, 503 SERVICE_BUSY. */
     @PostMapping("/api/v1/salon/loyalty/number")
     public Loyalty.NumberState number(@Valid @RequestBody NumberRequest in) {
         UUID me = currentUser.get().userId();
-        // 120 numbers an hour per person, as the WhatsApp number state (429 TOO_MANY_REQUESTS)
-        SalonWhatsApp.requireNumberReadsLeft(limits, "loyalty-number:" + me);
+        // 120 numbers an hour per person, on the same count as the WhatsApp number state (429 TOO_MANY_REQUESTS; 503
+        // SERVICE_BUSY while Redis doesn't answer)
+        SalonWhatsApp.requireNumberReadsLeft(limits, me);
         return loyalty.number(me, in.phone());
     }
 

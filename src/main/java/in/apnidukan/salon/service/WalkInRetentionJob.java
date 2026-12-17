@@ -1,6 +1,7 @@
 package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
+import in.apnidukan.common.jobs.JobMarks;
 import in.apnidukan.common.jobs.LongStatements;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.BirthdayStore;
@@ -24,12 +25,16 @@ import java.time.LocalDate;
  *       that salon (all of the number's rows there together, so no older yes comes back);</li>
  *   <li>a birthday whose number has no walk-in row left at that salon (gone by this, a cancelled or no-show walk-in,
  *       or support's delete), and the records of when it was wished there;</li>
- *   <li>the walk-in's name on the visits of a number that goes (with its rows, in the same statement);</li>
+ *   <li>the walk-in's name on the visits of a number that goes (with its rows, in the same statement), and the
+ *       number's first-notice record once no salon holds it (N4);</li>
  *   <li>walk-in come-back rows older than 12 months, WhatsApp queue rows older than 90 days (sent, skipped or
  *       cancelled; they hold the number) and wishes from before last year.</li>
  * </ul>
  * The STOP list stays: it is the number's own choice and must keep working. Batches of {@value #BATCH}, each its own
- * transaction; one server at a time; safe to run twice.
+ * transaction; one server at a time; safe to run twice. The 12-month delete reads only the rows that crossed the 12
+ * months since its last finished round (job_marks "walk-in-keep", from {@link #MARK_OVERLAP} before it: servers'
+ * clocks may differ a little), so its last, empty round each hour reads about an hour of rows (Siddharth's F1); its
+ * first round ever reads them all once.
  */
 @Component
 public class WalkInRetentionJob {
@@ -38,6 +43,10 @@ public class WalkInRetentionJob {
 
     static final Duration KEEP_WALK_INS = Duration.ofDays(365);
     static final Duration KEEP_MESSAGES = Duration.ofDays(90);
+    /** The 12-month delete's mark (job_marks). */
+    static final String MARK = "walk-in-keep";
+    /** Each round reads from this long before the last finished round's line (clocks that differ, a late commit). */
+    static final Duration MARK_OVERLAP = Duration.ofDays(1);
     static final int BATCH = 1_000;
     private static final Duration MAX_ROUND = Duration.ofMinutes(10);
 
@@ -45,17 +54,19 @@ public class WalkInRetentionJob {
     private final BirthdayStore birthdays;
     private final WalkInWhatsAppStore messages;
     private final JobLeases leases;
+    private final JobMarks marks;
     private final LongStatements statements;
     private final Clock clock;
     private final boolean jobs;
 
     public WalkInRetentionJob(CustomerStore customers, BirthdayStore birthdays, WalkInWhatsAppStore messages,
-                              JobLeases leases, LongStatements statements, Clock clock,
+                              JobLeases leases, JobMarks marks, LongStatements statements, Clock clock,
                               @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.customers = customers;
         this.birthdays = birthdays;
         this.messages = messages;
         this.leases = leases;
+        this.marks = marks;
         this.statements = statements;
         this.clock = clock;
         this.jobs = jobs;
@@ -72,12 +83,15 @@ public class WalkInRetentionJob {
     public int runOnce() {
         Instant now = clock.instant();
         Instant before = now.minus(KEEP_WALK_INS);
+        // F1: only rows that crossed the line since the last finished round (all of them, the first time)
+        Instant from = marks.get(MARK).map(m -> m.minus(MARK_OVERLAP)).orElse(Instant.EPOCH);
         int gone = 0;
         int n;
         do {
-            n = statements.run(() -> customers.purgeOld(before, BATCH));
+            n = statements.run(() -> customers.purgeOld(from, before, BATCH));
             gone += n;
         } while (n > 0);
+        marks.advance(MARK, before, now);   // only once every number past the line went
         do {
             n = statements.run(() -> birthdays.deleteOrphans(BATCH));
             gone += n;

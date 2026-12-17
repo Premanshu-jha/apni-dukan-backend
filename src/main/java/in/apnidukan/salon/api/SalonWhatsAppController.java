@@ -41,7 +41,10 @@ public class SalonWhatsAppController {
         this.currentUser = currentUser;
     }
 
-    /** The walk-in form's line for a typed number (anyone who may add walk-ins). 400 INVALID_PHONE. */
+    /**
+     * The walk-in form's line for a typed number (anyone who may add walk-ins). 400 INVALID_PHONE; 429
+     * TOO_MANY_REQUESTS (120 an hour per person, with the loyalty number); 503 SERVICE_BUSY.
+     */
     @PostMapping("/api/v1/salon/walk-ins/number")
     public SalonWhatsApp.NumberState number(@Valid @RequestBody NumberRequest body) {
         return whatsApp.numberState(currentUser.get().userId(), body.phone());
