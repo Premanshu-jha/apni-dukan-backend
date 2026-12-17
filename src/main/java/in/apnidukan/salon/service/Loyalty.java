@@ -339,27 +339,14 @@ public class Loyalty {
     }
 
     /**
-     * The customer app's free times: the reward the customer's next booking here would use, as {@link #price} would
-     * find it, read only (a GET in a read-only transaction: nothing is written, locked or held). An earned reward, or
-     * on Pro one the customer has made the visits for (price() earns it when they book). Empty when none.
+     * The customer app's free times: the reward the customer's next booking here would use (an EARNED one while the
+     * salon is on Pro, or within the 30 days after), read only in one indexed read: nothing is written, locked or
+     * held. A reward is earned when the visit that makes it is counted (LoyaltyJob), so this is what price() finds.
      */
     public Optional<Reward> rewardToShow(UUID shopId, String who, Instant now) {
-        Optional<Settings> row = store.settings(shopId);
-        boolean pro = features.pro(shopId);
-        boolean honour = !pro && row.filter(r -> r.proFrom() != null)
-                .map(r -> r.proUntil() == null || now.isBefore(r.proUntil().plus(HONOUR))).orElse(false);
-        if (!pro && !honour) {
-            return Optional.empty();
-        }
-        Optional<Reward> earned = store.openReward(shopId, who, false).filter(r -> "EARNED".equals(r.status()));
-        if (earned.isPresent() || !pro) {
-            return earned;
-        }
-        Standing s = new Standing(State.PRO, row.orElse(null));
-        if (store.openReward(shopId, who, false).isEmpty() && count(shopId, who, now) >= s.every() - 1) {
-            return Optional.of(new Reward(null, shopId, who, s.percent(), "EARNED", now, null));
-        }
-        return Optional.empty();
+        java.util.OptionalInt percent = store.earnedPercent(shopId, who, now);
+        return percent.isEmpty() ? Optional.empty()
+                : Optional.of(new Reward(null, shopId, who, percent.getAsInt(), "EARNED", now, null));
     }
 
     /**

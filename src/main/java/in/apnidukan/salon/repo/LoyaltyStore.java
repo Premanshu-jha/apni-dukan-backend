@@ -334,6 +334,21 @@ public class LoyaltyStore {
     }
 
     /**
+     * The customer app's free times: the percent of the customer's reward earned at this salon that their next booking
+     * would use, in one indexed read (ux_loyalty_rewards_open, the salon's settings by key): an EARNED reward while the
+     * salon is on Pro as loyalty knows it, or within the 30 days after it left (Loyalty.HONOUR), as Loyalty.price
+     * gives it. Empty when none.
+     */
+    public java.util.OptionalInt earnedPercent(UUID shopId, String who, Instant now) {
+        List<Integer> p = jdbc.queryForList("""
+                SELECT r.percent FROM loyalty_rewards r JOIN loyalty_settings s ON s.shop_id = r.shop_id
+                WHERE r.shop_id = ? AND r.who = ? AND r.status = 'EARNED' AND s.pro_from IS NOT NULL
+                  AND (s.pro_until IS NULL OR s.pro_until > ?)""", Integer.class, shopId, who,
+                at(now.minus(java.time.Duration.ofDays(30))));
+        return p.isEmpty() ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(p.get(0));
+    }
+
+    /**
      * M11: support deletes a walk-in's number at one salon ({@code who} = 'P' + the number): its counted visits and its
      * rewards not used yet go; the salon's "Rewards given" keep their rows without the number (who becomes 'D' + the
      * row's id). Returns how many rows went or lost the number.

@@ -841,7 +841,9 @@ class SalonScaleIntegrationTest {
         String token = token(customer);
         STATEMENTS.set(0);
         assertThat(call(HttpMethod.GET, path, null, token, null).status()).isEqualTo(200);
-        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(3);
+        // The salon, its counters with the pause, that day's busy time, and the customer's earned loyalty reward
+        // (one indexed read, Grow/Pro round: the free times show its price)
+        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(4);
         // A pause is seen at once (it is read with the counters, not kept)
         assertThat(post("/salon/pause", Map.of(), owner).status()).isEqualTo(200);
         assertThat(field(get(path, customer).body(), "code")).isEqualTo("SALON_NOT_BOOKABLE");
@@ -952,14 +954,15 @@ class SalonScaleIntegrationTest {
         String token = token(customer);
         STATEMENTS.set(0);
         assertThat(call(HttpMethod.GET, path, null, token, null).status()).isEqualTo(200);
-        assertThat(STATEMENTS.get()).isEqualTo(2);   // the salon, and its counters with the pause
+        // The salon, its counters with the pause, and the customer's earned loyalty reward (one indexed read)
+        assertThat(STATEMENTS.get()).isEqualTo(3);
         // All three barbers booked at 12:00: the counter moved, the busy time is read again, 12:00 is gone
         id(book(customer, at("12:00")));
         id(book(person("9000000102"), at("12:00")));
         id(book(person("9000000103"), at("12:00")));
         STATEMENTS.set(0);
         assertThat(starts(call(HttpMethod.GET, path, null, token, null))).doesNotContain("12:00").contains("12:30");
-        assertThat(STATEMENTS.get()).isEqualTo(3);
+        assertThat(STATEMENTS.get()).isEqualTo(4);   // + the busy time read again
     }
 
     /**
