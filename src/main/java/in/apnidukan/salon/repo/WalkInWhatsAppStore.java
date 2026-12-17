@@ -153,21 +153,38 @@ public class WalkInWhatsAppStore {
                 + "walk_in_follow_ups WHERE completed_at < ? LIMIT ?)", at(before), limit);
     }
 
-    /** M11: one number's come-back rows and waiting messages at one salon. */
+    /**
+     * M11: one number's come-back rows and its messages at one salon, whatever their status (a message's values hold
+     * the walk-in's name: Pooja's P2, Nikhil's F1). One being sent at this moment can't be taken back: it is marked
+     * CANCELLED with its values emptied, so nothing of it is kept.
+     */
     public void deleteNumber(UUID shopId, String phone, Instant now) {
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ? AND phone = ?", shopId, phone);
-        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', updated_at = ? "
-                + "WHERE shop_id = ? AND phone = ? AND status = 'WAITING'", at(now), shopId, phone);
+        jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND phone = ? AND status <> 'SENDING'", shopId,
+                phone);
+        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', params = '{}', "
+                + "updated_at = ? WHERE shop_id = ? AND phone = ? AND status = 'SENDING'", at(now), shopId, phone);
+    }
+
+    /** The number's first-notice record, once no salon holds it any more (M11, M10). */
+    public void forgetNoticed(String phone) {
+        jdbc.update("DELETE FROM whatsapp_noticed WHERE phone = ?", phone);
     }
 
     /**
      * M10: a salon closed or handed over (its walk-in numbers go to the locked copy and are deleted): the come-back rows
-     * holding those numbers go too, and its waiting messages are cancelled.
+     * holding those numbers go too, and so do its messages and the first-notice records only it needed.
      */
     public void retire(UUID shopId, Instant now) {
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ?", shopId);
-        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', updated_at = ? "
-                + "WHERE shop_id = ? AND status = 'WAITING'", at(now), shopId);
+        // The first-notice records of its numbers no other salon holds (called after its walk-in rows went)
+        jdbc.update("DELETE FROM whatsapp_noticed n WHERE n.phone IN (SELECT m.phone FROM whatsapp_messages m "
+                + "WHERE m.shop_id = ?) AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = n.phone)",
+                shopId);
+        // Its messages, whatever their status (their values hold names: P2, F1); one being sent is emptied
+        jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND status <> 'SENDING'", shopId);
+        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', params = '{}', "
+                + "updated_at = ? WHERE shop_id = ? AND status = 'SENDING'", at(now), shopId);
     }
 
     // ---------- STOP, START and the first message ----------

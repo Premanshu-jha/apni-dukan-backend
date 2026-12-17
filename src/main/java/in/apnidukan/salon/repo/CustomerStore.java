@@ -481,7 +481,7 @@ public class CustomerStore {
     public String walkInName(UUID shopId, String phone) {
         return main.query("""
                         SELECT a.guest_name FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
-                        WHERE w.shop_id = ? AND w.phone = ? AND a.guest_name IS NOT NULL
+                        WHERE w.shop_id = ? AND w.phone = ? AND a.guest_name IS NOT NULL AND a.status = 'COMPLETED'
                         ORDER BY w.created_at DESC LIMIT 1
                         """, rs -> rs.next() ? rs.getString(1) : null, shopId, phone);
     }
@@ -567,10 +567,16 @@ public class CustomerStore {
      * no older yes can come back. Returns how many rows went.
      */
     public int purgeOld(Instant before, int limit) {
-        return main.update("""
-                DELETE FROM walk_in_contacts w WHERE (w.shop_id, w.phone) IN (
-                    SELECT shop_id, phone FROM walk_in_contacts GROUP BY shop_id, phone
-                    HAVING max(created_at) < ? LIMIT ?)""", at(before), limit);
+        // ...with the walk-in's name on those visits (P1), in the same statement
+        Integer n = main.queryForObject("""
+                WITH doomed AS (SELECT shop_id, phone FROM walk_in_contacts GROUP BY shop_id, phone
+                                HAVING max(created_at) < ? LIMIT ?),
+                gone AS (DELETE FROM walk_in_contacts w USING doomed d
+                         WHERE w.shop_id = d.shop_id AND w.phone = d.phone RETURNING w.appointment_id),
+                cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
+                            AND guest_name IS NOT NULL RETURNING id)
+                SELECT count(*) FROM gone""", Integer.class, at(before), limit);
+        return n == null ? 0 : n;
     }
 
     /**
@@ -598,9 +604,40 @@ public class CustomerStore {
                 rs.getString("name"), rs.getInt("walk_ins"), rs.getBoolean("birthday")), phone, phone, limit);
     }
 
-    /** M11: one number's walk-in rows at one salon (support deletes them on request); returns how many went. */
+    /**
+     * M11: one number's walk-in rows at one salon (support deletes them on request), and the walk-in's name on those
+     * visits (Pooja's P1: the policy promises the walk-in's details go); returns how many rows went. One statement.
+     */
     public int deleteNumber(UUID shopId, String phone) {
-        return main.update("DELETE FROM walk_in_contacts WHERE shop_id = ? AND phone = ?", shopId, phone);
+        Integer n = main.queryForObject("""
+                WITH gone AS (DELETE FROM walk_in_contacts WHERE shop_id = ? AND phone = ? RETURNING appointment_id),
+                cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
+                            AND guest_name IS NOT NULL RETURNING id)
+                SELECT count(*) FROM gone""", Integer.class, shopId, phone);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Whether the number has a completed walk-in at this salon (Nikhil's F2: messages, wishes and the name come only
+     * from real visits; a walk-in added and cancelled never feeds one).
+     */
+    public boolean completedWalkIn(UUID shopId, String phone) {
+        return Boolean.TRUE.equals(main.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
+                               WHERE w.shop_id = ? AND w.phone = ? AND a.status = 'COMPLETED')""", Boolean.class,
+                shopId, phone));
+    }
+
+    /** Whether this salon holds any walk-in row for the number (its STOP shows only there: Nikhil's F4). */
+    public boolean heldBy(UUID shopId, String phone) {
+        return Boolean.TRUE.equals(main.queryForObject("SELECT EXISTS (SELECT 1 FROM walk_in_contacts "
+                + "WHERE shop_id = ? AND phone = ?)", Boolean.class, shopId, phone));
+    }
+
+    /** Whether any salon still holds a walk-in row for the number (the first-notice record goes with the last). */
+    public boolean heldAnywhere(String phone) {
+        return Boolean.TRUE.equals(main.queryForObject("SELECT EXISTS (SELECT 1 FROM walk_in_contacts "
+                + "WHERE phone = ?)", Boolean.class, phone));
     }
 
     /**
@@ -608,13 +645,19 @@ public class CustomerStore {
      * in one statement in the caller's transaction.
      */
     public List<Map<String, Object>> retireWalkInContacts(UUID shopId) {
+        // ...and the walk-ins' names on those visits (P1), kept in the locked copy with the number, in one statement
         return main.query("""
-                DELETE FROM walk_in_contacts WHERE shop_id = ?
-                RETURNING appointment_id, phone, whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by
+                WITH gone AS (DELETE FROM walk_in_contacts WHERE shop_id = ?
+                              RETURNING appointment_id, phone, whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by),
+                named AS (SELECT a.id, a.guest_name FROM appointments a WHERE a.id IN (SELECT appointment_id FROM gone)),
+                cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
+                            AND guest_name IS NOT NULL RETURNING id)
+                SELECT g.*, n.guest_name FROM gone g LEFT JOIN named n ON n.id = g.appointment_id
                 """, (rs, n) -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("appointmentId", rs.getObject("appointment_id", UUID.class).toString());
             m.put("phone", rs.getString("phone"));
+            m.put("name", rs.getString("guest_name"));
             m.put("whatsappOk", rs.getBoolean("whatsapp_ok"));
             Instant okAt = instant(rs, "whatsapp_ok_at");
             m.put("whatsappOkAt", okAt == null ? null : okAt.toString());

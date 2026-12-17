@@ -58,9 +58,9 @@ class OneLoadTest {
         AtomicInteger reads = new AtomicInteger();
         CountDownLatch reading = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
-        ExecutorService two = Executors.newFixedThreadPool(2);
+        ExecutorService one = Executors.newSingleThreadExecutor();
         try {
-            Future<String> first = two.submit(() -> cache.get("k", () -> {
+            Future<String> first = one.submit(() -> cache.get("k", () -> {
                 reads.incrementAndGet();
                 reading.countDown();
                 try {
@@ -71,17 +71,28 @@ class OneLoadTest {
                 return "V";
             }));
             assertThat(reading.await(10, TimeUnit.SECONDS)).isTrue();
-            Future<String> second = two.submit(() -> cache.get("k", () -> {
+            // The second caller comes while the first is still reading: it waits for that read (parked), never
+            // reading itself; without the waiting it would read at once and finish
+            java.util.concurrent.atomic.AtomicReference<String> got = new java.util.concurrent.atomic.AtomicReference<>();
+            Thread second = new Thread(() -> got.set(cache.get("k", () -> {
                 reads.incrementAndGet();
                 return "other";
-            }));
+            })));
+            second.start();
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (second.getState() != Thread.State.WAITING && second.getState() != Thread.State.TERMINATED
+                    && System.nanoTime() < until) {
+                Thread.sleep(5);
+            }
+            assertThat(second.getState()).as("waiting for the first read").isEqualTo(Thread.State.WAITING);
             finish.countDown();
             assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo("V");
-            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo("V");
+            second.join(10_000);
+            assertThat(got.get()).isEqualTo("V");
             assertThat(reads.get()).isEqualTo(1);
         } finally {
             finish.countDown();
-            two.shutdownNow();
+            one.shutdownNow();
         }
         assertThatThrownBy(() -> cache.get("x", () -> {
             throw new IllegalStateException("busy");

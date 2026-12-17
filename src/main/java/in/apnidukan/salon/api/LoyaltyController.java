@@ -39,8 +39,11 @@ public class LoyaltyController {
     private final Loyalty loyalty;
     private final SalonDayService day;
     private final CurrentUserProvider currentUser;
+    private final in.apnidukan.common.security.RateLimiter limits;
 
-    public LoyaltyController(Loyalty loyalty, SalonDayService day, CurrentUserProvider currentUser) {
+    public LoyaltyController(Loyalty loyalty, SalonDayService day, CurrentUserProvider currentUser,
+                             in.apnidukan.common.security.RateLimiter limits) {
+        this.limits = limits;
         this.loyalty = loyalty;
         this.day = day;
         this.currentUser = currentUser;
@@ -66,7 +69,10 @@ public class LoyaltyController {
     /** 400 INVALID_PHONE, 403 WALK_INS_NOT_ALLOWED. */
     @PostMapping("/api/v1/salon/loyalty/number")
     public Loyalty.NumberState number(@Valid @RequestBody NumberRequest in) {
-        return loyalty.number(currentUser.get().userId(), in.phone());
+        UUID me = currentUser.get().userId();
+        // 120 numbers an hour per person, as the WhatsApp number state (429 TOO_MANY_REQUESTS)
+        in.apnidukan.salon.service.SalonWhatsApp.requireNumberReadsLeft(limits, "loyalty-number:" + me);
+        return loyalty.number(me, in.phone());
     }
 
     /**
