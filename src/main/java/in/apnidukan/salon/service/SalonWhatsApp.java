@@ -27,21 +27,13 @@ public class SalonWhatsApp {
     private final in.apnidukan.common.context.WhatsAppOptOuts optOuts;
     private final WalkInWhatsApp whatsApp;
     private final SalonFeatures features;
-    private final in.apnidukan.common.security.RateLimiter limits;
+    private final NumberReads numberReads;
     private final Clock clock;
-
-    /**
-     * Numbers one person may look up an hour at the counter, the WhatsApp state and the loyalty number together (a
-     * busy day is far fewer; a script finds out little).
-     */
-    static final int NUMBER_READS_PER_HOUR = 120;
-    /** The one count both lookups share, per person (Nikhil's re-check: two counts gave a script 240 an hour). */
-    static final String NUMBER_READS = "number-reads:";
 
     public SalonWhatsApp(SalonAccess access, CustomerStore customers, BirthdayStore birthdays,
                          in.apnidukan.common.context.WhatsAppOptOuts optOuts, WalkInWhatsApp whatsApp,
-                         SalonFeatures features, in.apnidukan.common.security.RateLimiter limits, Clock clock) {
-        this.limits = limits;
+                         SalonFeatures features, NumberReads numberReads, Clock clock) {
+        this.numberReads = numberReads;
         this.access = access;
         this.customers = customers;
         this.birthdays = birthdays;
@@ -82,34 +74,11 @@ public class SalonWhatsApp {
     public NumberState numberState(UUID userId, String typed) {
         Caller c = access.walkIns(userId);
         String phone = SalonDayService.walkInPhone(typed);
-        requireNumberReadsLeft(limits, userId);
+        numberReads.require(userId, typed);   // 120 distinct numbers an hour, with the loyalty number and the prices
         MonthDay day = birthdays.walkIn(c.shopId(), phone).orElse(null);
         State s = state(c.shopId(), phone);
         return new NumberState(s.state(), s.since(), Birthday.of(day), features.grow(c.shopId()),
                 capUsedUp(c.shopId()));
-    }
-
-    /**
-     * At most {@link #NUMBER_READS_PER_HOUR} number lookups an hour per person (Nikhil's F4), one count for
-     * {@code POST /salon/walk-ins/number}, {@code POST /salon/loyalty/number} and {@code POST /salon/walk-ins/prices}
-     * together: 429 TOO_MANY_REQUESTS with
-     * Retry-After. Redis not answering: 503 SERVICE_BUSY with Retry-After, never let through (a number's state is
-     * what a script would be after; the counter's screens wait and try again).
-     */
-    public static void requireNumberReadsLeft(in.apnidukan.common.security.RateLimiter limits, UUID person) {
-        String key = NUMBER_READS + person;
-        boolean allowed;
-        try {
-            allowed = limits.tryHit(key, NUMBER_READS_PER_HOUR, java.time.Duration.ofHours(1));
-        } catch (org.springframework.dao.DataAccessException redisDown) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
-                    "We're having a short problem. Try again in a few seconds.").retryAfter(5);
-        }
-        if (!allowed) {
-            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
-                    "Too many numbers looked up in the last hour. Please try again a little later.")
-                    .retryAfter(limits.secondsLeft(key));
-        }
     }
 
     /**
