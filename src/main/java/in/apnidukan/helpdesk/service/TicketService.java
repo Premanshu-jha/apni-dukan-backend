@@ -817,7 +817,8 @@ public class TicketService {
 
     /** What people write to stop WhatsApp messages from us, in the apps' languages (the whole message). */
     static final Set<String> STOP_WORDS = Set.of("stop", "रोकें", "रोको", "बंद करो", "ఆపు", "ఆపండి", "थांबवा",
-            "थांबा", "நிறுத்து", "நிறுத்துங்கள்", "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "unsubscribe");
+            "थांबा", "நிறுத்து", "நிறுத்துங்கள்", "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "unsubscribe",
+            "स्टॉप", "స్టాప్", "ஸ்டாப்", "ಸ್ಟಾಪ್"); // "stop" typed in each script (स्टॉप: Hindi and Marathi), as START
 
     /**
      * What people write to get WhatsApp messages from us again, in the same six languages as STOP (Deepak 9/10; the
