@@ -653,7 +653,7 @@ class LoyaltyIntegrationTest {
                 + "'EARNED', ?)", UUID.randomUUID(), salon, "P" + recent, Timestamp.from(NOW.minus(Duration.ofDays(1))));
         int before = sinceLastReward("P" + PHONE);
         assertThat(before).isEqualTo(2);
-        CLOCK.set(india("2026-12-18T03:05"));   // the nightly delete runs at 3 AM India time
+        CLOCK.set(india("2026-12-20T03:05"));   // 3 AM India time (its own day: the delete runs once a day per job)
         loyaltyJob.runOnce();
         assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).as("only the two after the reward")
                 .isEqualTo(2);
