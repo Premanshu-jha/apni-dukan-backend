@@ -3,6 +3,7 @@ package in.apnidukan.salon.api;
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.salon.service.Loyalty;
 import in.apnidukan.salon.service.SalonDayService;
+import in.apnidukan.salon.service.SalonWhatsApp;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -71,7 +72,7 @@ public class LoyaltyController {
     public Loyalty.NumberState number(@Valid @RequestBody NumberRequest in) {
         UUID me = currentUser.get().userId();
         // 120 numbers an hour per person, as the WhatsApp number state (429 TOO_MANY_REQUESTS)
-        in.apnidukan.salon.service.SalonWhatsApp.requireNumberReadsLeft(limits, "loyalty-number:" + me);
+        SalonWhatsApp.requireNumberReadsLeft(limits, "loyalty-number:" + me);
         return loyalty.number(me, in.phone());
     }
 
