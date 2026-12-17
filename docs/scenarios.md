@@ -957,6 +957,7 @@ Contract `docs/grow-pro/api.md` §1, §2, §7. Tests: `WWIT` = `WalkInWhatsAppIn
 | 21.48 | An account deleted | Its birthday and loyalty rows go at once | — | WWIT `aDeletedAccountsBirthdayAndLoyaltyGoAtOnce` | OK-tested |
 | 21.49 | 29 February in a common year; the next year; an app customer without a visit in 12 months | Wished on 28 February; wished again the next year; not wished | — | WWIT `aBirthdayOn29February…`, `aBirthdayIsWishedAgain…`, `anAppCustomerWithout…` | OK-tested |
 | 21.50 | S8: the month's count at midnight India time on the 1st | 11:59 PM on 31 Dec: December's (150 of 150); 12:01 AM: January's, 0 | Month line | WWIT `theMonthsCountStartsAgainAtMidnightIndiaTimeOnTheFirst` | OK-tested |
+| 21.51 | A salon's message whose salon row is gone (Rahul's review of #122) | `SKIPPED` `NO_SALON` right after the STOP check, not counted; never sent, so never a first message with `clozest.in/?from=0` | — | WWIT `aMessageWhoseSalonRowIsGoneIsSkippedNeverSentWithFromZero` | OK-tested |
 
 ## Grow/Pro stream B. Barbers' week and leave requests (V130; Grow and Pro; no switch)
 
@@ -1104,3 +1105,21 @@ drafts for Lakshmi (language reviewer), marked in each file. Tests: `PNT` = `Pan
 | P.12 | An unknown number, a kirana's, a suspended salon's | 404 `SALON_NOT_FOUND` | BIT same | OK-tested |
 | P.13 | The salon is hidden for not paying, then pays | 404 `SALON_NOT_FOUND` while hidden; found again once paid | SIT `aLapsedSalonIsHidden…` | OK-tested |
 | P.14 | Signed out; a script trying numbers | 401; counted with the salon page reads (429 past 60 a minute) | BIT `aSalonsNumberCountsAsASalonRead` | OK-tested |
+
+## M13. Support deletes an account on a verified request (Google Play's delete without the app)
+
+Checked on `feat/grow-pro` `eb6229d`. `SADIT` = `SupportAccountDeletionIntegrationTest` (real Postgres and Redis).
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| M13.1 | A customer asks on their ticket to delete their account | Check: `kind CUSTOMER`, name, `shop null`; delete with that `userId`: 200, the app's own deletion (devices signed out, details wiped) | Ticket buttons | SADIT `aCustomersAccountIsDeleted…` | OK-tested |
+| M13.2 | A salon owner on a paid plan (Razorpay AutoPay on, Google Play renewing) | Check: `SHOP_OWNER` with the shop, `autoPay`/`googlePlay` true; delete: the shop closed first by the owner's own close (AutoPay cancelled at Razorpay, Play stopped renewing, members out), then the account | Ticket buttons | SADIT `anOwnersSalonOnAPaidPlanIsClosed…` | OK-tested |
+| M13.3 | The same delete tapped again; two taps (or two people) at once | 200 `alreadyDeleted: true`, deleted once (a lock per account), one log row | — | SADIT `aCustomersAccountIsDeleted…`, `twoTapsAtOnceDeleteTheAccountOnce` | OK-tested |
+| M13.4 | A field agent; a support person on a ticket not theirs; an unknown ticket | 403 `SUPPORT_ONLY`; 404; 404 | — | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
+| M13.5 | An email whose sender wasn't proven (may be forged) | 409 `REQUEST_NOT_VERIFIED` (check and delete), nothing deleted | "Ask them to write from the app" | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
+| M13.6 | The ticket names no live account; a team member's account | 404 `ACCOUNT_NOT_FOUND`; 409 `TEAM_MEMBER` | — | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
+| M13.7 | Step 2 with another account than step 1 named | 409 `ACCOUNT_CHANGED`, nothing deleted | "Check again" | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
+| M13.8 | Many checks or deletions (a stolen support login) | 30 an hour per person, then 429 with Retry-After; Redis down: 503 `SERVICE_BUSY` | "Wait" | SADIT `checksAndDeletionsAreLimitedPerSupportPerson`, `SupportAccountDeletionTest.redisDownAnswers503AndDeletesNothing` | OK-tested |
+| M13.9 | The change log | `admin_events` per check and deletion: who, when, `ticket CLZ-…, user <id>[, shop <id>]`; never a phone or email; the ticket's history `ACCOUNT_DELETED` | Team log, ticket | SADIT `aCustomersAccountIsDeleted…`, `anOwnersSalon…` | OK-tested |
+| M13.10 | The app would refuse now (a booking about to start) | Its own 409 unchanged (`BOOKING_SOON`), for a customer and for an owner; nothing closed or deleted (one transaction) | — | SADIT `aBookingAboutToStartGetsTheAppsOwnRefusalAndNothingIsClosedOrDeleted` | OK-tested |
+

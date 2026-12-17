@@ -536,6 +536,21 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void aMessageWhoseSalonRowIsGoneIsSkippedNeverSentWithFromZero() {
+        // A waiting come-back for a salon id no shop row has (the first message to the number: it would carry the
+        // salon's link): skipped, nothing sent, nothing counted, never a "?from=0"
+        UUID gone = UUID.randomUUID();
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, "
+                        + "status, created_at, updated_at) VALUES (?, ?, ?, 'COME_BACK', ?, 'en', "
+                        + "ARRAY['Haircut', 'Old Salon'], ?, 'WAITING', ?, ?)", UUID.randomUUID(), gone, PHONE,
+                UUID.randomUUID(), Timestamp.from(NOW), Timestamp.from(NOW), Timestamp.from(NOW));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).isEmpty();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NO_SALON'")).isEqualTo(1);
+        assertThat(count("whatsapp_month_counts")).isZero();
+    }
+
+    @Test
     void theMonthsCountStartsAgainAtMidnightIndiaTimeOnTheFirst() {
         cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",

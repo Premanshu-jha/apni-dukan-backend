@@ -34,10 +34,39 @@ public class TicketAdminController {
 
     private final TicketService tickets;
     private final CurrentUserProvider currentUser;
+    private final in.apnidukan.helpdesk.service.SupportAccountDeletion accountDeletion;
 
-    public TicketAdminController(TicketService tickets, CurrentUserProvider currentUser) {
+    public TicketAdminController(TicketService tickets, CurrentUserProvider currentUser,
+                                 in.apnidukan.helpdesk.service.SupportAccountDeletion accountDeletion) {
         this.tickets = tickets;
         this.currentUser = currentUser;
+        this.accountDeletion = accountDeletion;
+    }
+
+    /**
+     * M13, step 1: the account this ticket's verified request names, for support to confirm with the person:
+     * {userId, kind (CUSTOMER or SHOP_OWNER), name, shop: {shopId, shopCode, name, type, status, autoPay, googlePlay} or
+     * null, deleted}. See SupportAccountDeletion for the refusals.
+     */
+    @PostMapping("/{id}/account-deletion/check")
+    public in.apnidukan.helpdesk.service.SupportAccountDeletion.AccountToDelete checkAccountDeletion(
+            @PathVariable UUID id) {
+        return accountDeletion.check(me(), id);
+    }
+
+    /**
+     * M13, step 2: deletes the account step 1 named ({@code userId}), closing the shop it owns first: {userId,
+     * shopClosed, autoPayStopped, googlePlayStopped, alreadyDeleted}. 409 ACCOUNT_CHANGED if the ticket now names
+     * another account.
+     */
+    @PostMapping("/{id}/account-deletion")
+    public in.apnidukan.helpdesk.service.SupportAccountDeletion.AccountDeleted deleteAccount(@PathVariable UUID id,
+            @Valid @RequestBody DeleteAccount body) {
+        return accountDeletion.delete(me(), id, body.userId());
+    }
+
+    /** @param userId the account step 1 named */
+    public record DeleteAccount(@NotNull UUID userId) {
     }
 
     /**

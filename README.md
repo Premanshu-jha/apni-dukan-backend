@@ -1676,6 +1676,12 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   the body, never the URL, and is never logged. Each lookup and each delete is written to the team's change log
   (`admin_events` `WALK_IN_NUMBER_LOOKUP` / `WALK_IN_NUMBER_DELETED`: who, when, how many salons found or rows
   deleted; never the number or which salons). Index `ix_walk_in_contacts_phone` (V151).
+- **M13, account deletion by support:** for Google Play's "delete without the app", support deletes an account from
+  its ticket on a verified request: `POST /admin/tickets/{id}/account-deletion/check` names the account (and the shop
+  it owns, with its AutoPay and Google Play renewal), `POST /admin/tickets/{id}/account-deletion {userId}` closes that
+  shop by the owner's own close and deletes the account by the app's own deletion (`OwnedShops`,
+  `AccountDeletions`: one path each). Support people and super admins, 30 an hour each, logged in `admin_events`
+  (V154, validated in V155) without a phone or email. See `docs/grow-pro/api.md` §7b.
 - **Under load:** the send loop runs on one server (job lease), claims rows (`claimed_at`, taken again after 10
   minutes) and asks the provider outside any transaction; the cap is one conditional UPDATE on the month row. A server
   that dies between the provider's answer and the row's update can send that message twice (the row is taken again):

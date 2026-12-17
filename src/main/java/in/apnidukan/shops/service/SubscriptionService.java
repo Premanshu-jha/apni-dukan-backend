@@ -814,6 +814,13 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * locked; Razorpay is asked right after the commit, and SubscriptionNoticeJob tries again until it is done.
      * Returns whether there was a subscription to stop.
      */
+    /** M13: whether the salon's Razorpay AutoPay is on, and its Google Play subscription renews, now. */
+    public boolean[] renewing(UUID shopId) {
+        Instant now = now();
+        return store.find(shopId).map(r -> new boolean[] {r.autoPayOn(now), r.playRenewing(now)})
+                .orElse(new boolean[] {false, false});
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean stopAutoPay(UUID shopId) {
         Instant now = now();

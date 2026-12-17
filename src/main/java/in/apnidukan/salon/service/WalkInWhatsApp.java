@@ -380,6 +380,12 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         if (optOuts.stopped(m.phone())) {
             return Decision.skip("STOPPED");
         }
+        // A salon's message whose salon row is gone is skipped, never sent: it would name no salon, and its first
+        // message's link would say clozest.in/?from=0 (Rahul's review of #122). Not counted.
+        Optional<Long> shopCode = m.shopId() == null ? Optional.empty() : store.shopCode(m.shopId());
+        if (m.shopId() != null && shopCode.isEmpty()) {
+            return Decision.skip("NO_SALON");
+        }
         Kind kind;
         String language = m.language();
         if ("STARTED".equals(m.kind())) {
@@ -445,9 +451,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             List<String> values = m.params();
             if (first) {
                 // A1: the first message names where the salon is on Clozest and our walk-in privacy notice
-                long code = store.shopCode(m.shopId()).orElse(0L);
                 values = new java.util.ArrayList<>(values);
-                values.add("clozest.in/?from=" + code);
+                values.add("clozest.in/?from=" + shopCode.orElseThrow());   // there (checked above): never 0
                 values.add("clozest.in/privacy?lang=" + language + "#walk-in");
                 values = List.copyOf(values);
             }
