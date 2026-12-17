@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -67,12 +68,13 @@ class ReadLimitDefaultsTest {
         CountDownLatch running = new CountDownLatch(2);
         CountDownLatch finish = new CountDownLatch(1);
         CustomerStore.Page empty = new CustomerStore.Page(new CustomerStore.Counts(0, 0, 0, 0, 0, null), List.of());
-        when(store.page(any(), any(), any(), any(), any(), any(), anyInt())).thenAnswer(i -> {
+        when(store.page(any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean())).thenAnswer(i -> {
             running.countDown();
             finish.await(10, TimeUnit.SECONDS);
             return empty;
         });
-        SalonCustomers customers = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), 60, 2);
+        SalonCustomers customers = new SalonCustomers(access, store, mock(SalonFeatures.class), limits,
+                Clock.fixed(NOW, ZoneOffset.UTC), 60, 2);
         ExecutorService two = Executors.newFixedThreadPool(2);
         try {
             List<Future<?>> slow = new ArrayList<>();

@@ -270,10 +270,12 @@ public class DashboardStore {
             """;
 
     /**
-     * Each customer's last visit, its due day by the reminder's own rule (VisitFollowUpStore.REMIND_AT: the visit's
-     * India end date plus the shortest non-zero come-back interval of its services), leaving out customers with a
-     * booking or a walk-in kept for later still to come (keyed as in VISITS_WITH_KEYS). Parameters: now, shop, shop
-     * (still to come), first day, last day, how many items.
+     * Each customer's last visit, its due day by the reminder's own rule (CustomerStore.DUE_ON: on Grow and Pro their
+     * own usual gap when they have one, else the visit's India end date plus the shortest non-zero come-back interval
+     * of its services), leaving out customers with a booking or a walk-in kept for later still to come (keyed as in
+     * VISITS_WITH_KEYS). "auto": an online customer whose come-back reminder of that visit is still to go (the
+     * services' time, or on Grow and Pro their own gap's). Parameters: now, shop, shop (still to come), own gap twice,
+     * first day, last day, how many items.
      */
     static final String DUE = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
             ),
@@ -294,9 +296,8 @@ public class DashboardStore {
             -- into the filter and ran it three times per customer: Siddharth, 17 Dec 2026)
             d AS MATERIALIZED (
                 SELECT l.k, l.ref_id, a.kind, a.customer_id, l.guest_name,
-                       (SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days)
-                        FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
-                        WHERE aps.appointment_id = a.id AND ss.return_after_days > 0) AS due_on,
+                       """ + CustomerStore.DUE_ON + """
+                           AS due_on,
                        (SELECT ss.name
                         FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
                         WHERE aps.appointment_id = a.id AND ss.return_after_days > 0
@@ -304,9 +305,11 @@ public class DashboardStore {
                        a.kind = 'BOOKING'
                            AND coalesce((SELECT p.come_back_reminders FROM salon_customer_prefs p
                                          WHERE p.user_id = a.customer_id), true)
-                           AND EXISTS (SELECT 1 FROM visit_follow_ups f
-                                       WHERE f.appointment_id = a.id AND f.remind_at IS NOT NULL) AS auto
+                           AND EXISTS (SELECT 1 FROM visit_follow_ups f WHERE f.appointment_id = a.id
+                                       AND (f.remind_at IS NOT NULL OR (?::boolean AND f.own_gap_at IS NOT NULL)))
+                           AS auto
                 FROM lastv l JOIN appointments a ON a.id = l.id
+                LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = l.k)
             )
             SELECT d.ref_id, CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE d.guest_name END AS name, d.service, d.due_on,
@@ -347,7 +350,10 @@ public class DashboardStore {
                 : new Ring(0, 0, 0, 0), at(now), shopId, shopId));
     }
 
-    /** The customers due from {@code from} to {@code to} (India dates), soonest first; {@code size} of them listed. */
+    /**
+     * The customers due from {@code from} to {@code to} (India dates), soonest first; {@code size} of them listed. The
+     * Dashboard's Due is a Grow section, so it always uses the customers' own usual gap (CustomerStore.DUE_ON).
+     */
     public DueList due(UUID shopId, Instant now, LocalDate from, LocalDate to, int size) {
         return reads.read(jdbc -> {
             List<Due> items = new ArrayList<>();
@@ -357,7 +363,7 @@ public class DashboardStore {
                 counts[1] = rs.getInt("n_auto");
                 items.add(new Due(rs.getObject("ref_id", UUID.class), rs.getString("name"), rs.getString("service"),
                         rs.getObject("due_on", LocalDate.class)));
-            }, at(now), shopId, shopId, from, to, size);
+            }, at(now), shopId, shopId, true, true, from, to, size);
             return new DueList(counts[0], counts[1], items);
         });
     }

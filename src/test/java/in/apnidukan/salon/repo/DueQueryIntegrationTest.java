@@ -1,5 +1,6 @@
 package in.apnidukan.salon.repo;
 
+import in.apnidukan.salon.domain.CustomerFilter;
 import in.apnidukan.support.TestContainers;
 import in.apnidukan.support.TestData;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,10 +22,17 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The Dashboard's Due query (DashboardStore.DUE) gives exactly the same rows with its {@code d} CTE MATERIALIZED (the
- * due day worked out once per customer: Siddharth, 17 Dec 2026) as inlined, on a salon with every kind of customer:
- * online customers, walk-ins by number and by name only, a walk-in with neither, a service with 0 days (never due),
- * a customer with a booking still to come (not due), and due days on both sides of the range.
+ * The Due lists: the Dashboard's (DashboardStore.DUE) and the Customers "Due" chip (CustomerStore's DUE list).
+ * <ul>
+ *   <li>DUE gives exactly the same rows with its {@code d} CTE MATERIALIZED (the due day worked out once per customer:
+ *       Siddharth, 17 Dec 2026) as inlined, with and without the own gap;</li>
+ *   <li>on Grow and Pro a customer with 3+ visit days is due after their own usual gap (as their come-back reminder),
+ *       on Start after the services' days; both lists name the same people and the same count;</li>
+ *   <li>a visit that ends after midnight India time counts from its India end date.</li>
+ * </ul>
+ * The salon has every kind of customer: online customers, walk-ins by number and by name only, a walk-in with neither,
+ * a service with 0 days (never due), a customer with a booking still to come (not due), and due days on both sides of
+ * the range.
  *
  * "Now" is Thursday 17 Dec 2026, 12:00 in India.
  */
@@ -33,6 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DueQueryIntegrationTest {
 
     static final Instant NOW = Instant.parse("2026-12-17T06:30:00Z");
+    static final LocalDate FROM = LocalDate.of(2026, 12, 17);
+    static final LocalDate TO = FROM.plusDays(6);
 
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
@@ -40,6 +50,7 @@ class DueQueryIntegrationTest {
     }
 
     @Autowired JdbcTemplate jdbc;
+    @Autowired CustomerStore customers;
 
     UUID owner;
     UUID salon;
@@ -91,37 +102,90 @@ class DueQueryIntegrationTest {
         visit(null, null, null, at("2026-12-13T11:00"), beard);
         // Two with the same due day and name order (the list's order is by day, name, key)
         visit(null, "9848012346", "Anil", at("2026-11-30T11:00"), haircut);
+        // Own gaps (Grow and Pro): Hari comes every 10 days (due 11 Dec by his gap, 22 Dec by the haircut's 21);
+        // the walk-in Isha every 7 days (due today, 17 Dec, by her gap; 31 Dec by the haircut's)
+        UUID hari = person("Hari");
+        for (String day : new String[] {"2026-11-01", "2026-11-11", "2026-11-21", "2026-12-01"}) {
+            visit(hari, null, null, at(day + "T10:00"), haircut);
+        }
+        for (String day : new String[] {"2026-11-26", "2026-12-03", "2026-12-10"}) {
+            visit(null, "9848012399", "Isha", at(day + "T10:00"), haircut);
+        }
+        // A beard at 11:40 PM on 16 Dec ends at 12:10 AM on the 17th (India): due 24 Dec, after the range
+        UUID kiran = person("Kiran");
+        visit(kiran, null, null, at("2026-12-02T10:00"), beard);
+        visit(kiran, null, null, at("2026-12-16T23:40"), beard);
     }
 
     @Test
     void theMaterializedDueDayGivesTheSameRowsAsTheInlinedOne() {
         String inlined = DashboardStore.DUE.replace("d AS MATERIALIZED (", "d AS (");
         assertThat(inlined).as("the CTE is still there to inline").isNotEqualTo(DashboardStore.DUE);
-        LocalDate from = LocalDate.of(2026, 12, 17);
-        LocalDate to = from.plusDays(6);
-        for (int size : new int[] {1, 3, 100}) {
-            List<String> materialized = rows(DashboardStore.DUE, from, to, size);
-            List<String> plain = rows(inlined, from, to, size);
-            assertThat(materialized).as("page of " + size).isEqualTo(plain);
+        for (boolean ownGap : new boolean[] {true, false}) {
+            for (int size : new int[] {1, 3, 100}) {
+                assertThat(rows(DashboardStore.DUE, ownGap, FROM, TO, size)).as("own gap " + ownGap + ", page " + size)
+                        .isEqualTo(rows(inlined, ownGap, FROM, TO, size));
+            }
+            // A range with nobody in it: nothing, the same both ways
+            LocalDate june = LocalDate.of(2027, 6, 1);
+            assertThat(rows(DashboardStore.DUE, ownGap, june, june.plusDays(6), 10)).isEmpty();
+            assertThat(rows(inlined, ownGap, june, june.plusDays(6), 10)).isEmpty();
         }
-        List<String> all = rows(DashboardStore.DUE, from, to, 100);
-        // Anil, Bala, Chandu, Esh, Venu, Raghu and the walk-in Anil: 7 due; not Dev (before the range), Farid (0
-        // days), Gopi (booked), nor the walk-in with neither a number nor a name
-        assertThat(all).hasSize(7);
-        assertThat(all.get(0)).startsWith("Bala|Beard|2026-12-18|7");
-        // A range with nobody in it: nothing, the same both ways
-        assertThat(rows(DashboardStore.DUE, LocalDate.of(2027, 6, 1), LocalDate.of(2027, 6, 7), 10))
-                .isEmpty();
-        assertThat(rows(inlined, LocalDate.of(2027, 6, 1), LocalDate.of(2027, 6, 7), 10)).isEmpty();
+    }
+
+    @Test
+    void growAndProUseTheCustomersOwnGapAndStartTheServicesDays() {
+        // Anil, Bala, Chandu, Esh, Venu, Raghu and the walk-in Anil are due either way; not Dev (before the range),
+        // Farid (0 days), Gopi (booked), Kiran (24 Dec, from the India end date), nor the walk-in with neither a
+        // number nor a name
+        List<String> grow = names(rows(DashboardStore.DUE, true, FROM, TO, 100));
+        assertThat(grow).containsExactly("Isha", "Bala", "Esh", "Raghu", "Anil", "Anil", "Venu", "Chandu");
+        List<String> start = names(rows(DashboardStore.DUE, false, FROM, TO, 100));
+        assertThat(start).containsExactly("Bala", "Esh", "Raghu", "Anil", "Anil", "Venu", "Chandu", "Hari");
+        assertThat(rows(DashboardStore.DUE, true, FROM, TO, 100).get(0)).startsWith("Isha|Haircut|2026-12-17|8|");
+        assertThat(rows(DashboardStore.DUE, false, FROM, TO, 100).get(7)).startsWith("Hari|Haircut|2026-12-22|8|");
+
+        // The Customers "Due" chip names the same people, with the same count (latest visit first)
+        CustomerStore.Page onGrow = customers.page(salon, NOW, null, CustomerFilter.DUE, null, null, 100, true);
+        assertThat(onGrow.counts().due()).isEqualTo(8);
+        assertThat(onGrow.items().stream().map(CustomerStore.Customer::name).sorted().toList())
+                .isEqualTo(grow.stream().sorted().toList());
+        CustomerStore.Page onStart = customers.page(salon, NOW, null, CustomerFilter.DUE, null, null, 100, false);
+        assertThat(onStart.counts().due()).isEqualTo(8);
+        assertThat(onStart.items().stream().map(CustomerStore.Customer::name).sorted().toList())
+                .isEqualTo(start.stream().sorted().toList());
+        // The other chips' counts don't depend on the plan
+        assertThat(onGrow.counts().all()).isEqualTo(onStart.counts().all());
+    }
+
+    @Test
+    void theOwnGapMovesWithMidnightInIndia() {
+        // Isha's own gap is 7 days: due 17 Dec. Asked at 11:59 PM on the 16th (India) for 16-22 Dec she is in; at
+        // 12:01 AM on the 18th for 18-24 Dec she is out, and Kiran (24 Dec, from his visit's India end date) is in
+        Instant lateOn16 = at("2026-12-16T23:59");
+        assertThat(names(rows(DashboardStore.DUE, true, lateOn16, LocalDate.of(2026, 12, 16), LocalDate.of(2026, 12, 22),
+                100))).contains("Isha");
+        assertThat(names(rows(DashboardStore.DUE, true, at("2026-12-18T00:01"), LocalDate.of(2026, 12, 18),
+                LocalDate.of(2026, 12, 24), 100))).doesNotContain("Isha").contains("Kiran");
     }
 
     // ---------- helpers ----------
 
-    private List<String> rows(String sql, LocalDate from, LocalDate to, int size) {
+    private List<String> rows(String sql, boolean ownGap, LocalDate from, LocalDate to, int size) {
+        return rows(sql, ownGap, NOW, from, to, size);
+    }
+
+    /** The statement's rows as "name|service|due on|count|auto|id". Parameters as DashboardStore.due sets them. */
+    private List<String> rows(String sql, boolean ownGap, Instant now, LocalDate from, LocalDate to, int size) {
         return jdbc.query(sql, (rs, n) -> rs.getString("name") + "|" + rs.getString("service") + "|"
                         + rs.getObject("due_on", LocalDate.class) + "|" + rs.getInt("n_all") + "|" + rs.getInt("n_auto")
                         + "|" + rs.getObject("ref_id", UUID.class),
-                java.time.OffsetDateTime.ofInstant(NOW, java.time.ZoneOffset.UTC), salon, salon, from, to, size);
+                java.time.OffsetDateTime.ofInstant(now, java.time.ZoneOffset.UTC), salon, salon, ownGap, ownGap, from,
+                to, size);
+    }
+
+    private static List<String> names(List<String> rows) {
+        return rows.stream().map(r -> r.substring(0, r.indexOf('|'))).toList();
     }
 
     private static Instant at(String indiaTime) {

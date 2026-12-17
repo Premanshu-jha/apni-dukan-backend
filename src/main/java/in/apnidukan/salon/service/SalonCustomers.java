@@ -57,17 +57,21 @@ public class SalonCustomers {
 
     private final SalonAccess access;
     private final CustomerStore customers;
+    /** The salon's plan: on Grow and Pro the Due chip uses the customers' own usual gap (CustomerStore.DUE_ON). */
+    private final SalonFeatures features;
     private final RateLimiter limits;
     private final Clock clock;
     private final int readsPerMinute;
     /** Lists running on this server now (the bulkhead). */
     private final Semaphore lists;
 
-    public SalonCustomers(SalonAccess access, CustomerStore customers, RateLimiter limits, Clock clock,
+    public SalonCustomers(SalonAccess access, CustomerStore customers, SalonFeatures features, RateLimiter limits,
+                          Clock clock,
                           @Value("${app.salon.customer-reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.customer-lists-at-once:2}") int listsAtOnce) {
         this.access = access;
         this.customers = customers;
+        this.features = features;
         this.limits = limits;
         this.clock = clock;
         this.readsPerMinute = readsPerMinute;
@@ -89,14 +93,15 @@ public class SalonCustomers {
         }
         Caller c = access.ownerOrHelper(userId);
         requireReadsLeft(userId);
+        CustomerFilter f = filter == null ? CustomerFilter.ALL : filter;
+        boolean ownGap = f == CustomerFilter.DUE && features.grow(c.shopId());   // read before taking a place
         if (!lists.tryAcquire()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
                     "We're having a short problem. Try again in a few seconds.").retryAfter(2);
         }
         CustomerStore.Page page;
         try {
-            page = customers.page(c.shopId(), clock.instant(), search, filter == null ? CustomerFilter.ALL : filter,
-                    afterAt, afterId, PAGE + 1);
+            page = customers.page(c.shopId(), clock.instant(), search, f, afterAt, afterId, PAGE + 1, ownGap);
         } finally {
             lists.release();
         }

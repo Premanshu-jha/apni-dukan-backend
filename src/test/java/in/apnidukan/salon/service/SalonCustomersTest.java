@@ -16,6 +16,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -40,11 +41,12 @@ class SalonCustomersTest {
                 "9200000001", null, 3, NOW, NOW, List.of("Haircut"), true, false, false);
         CustomerStore.Customer walkIn = new CustomerStore.Customer(UUID.randomUUID(), null, "Venu", null,
                 "9848012345", 1, NOW, NOW, List.of(), false, true, false);
-        when(store.page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt()))
+        when(store.page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt(), anyBoolean()))
                 .thenReturn(new CustomerStore.Page(new CustomerStore.Counts(2, 1, 1, 0, 0, null), List.of(online, walkIn)));
-        CustomersPage page = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), 60, 3)
+        CustomersPage page = new SalonCustomers(access, store, mock(SalonFeatures.class), limits,
+                Clock.fixed(NOW, ZoneOffset.UTC), 60, 3)
                 .page(OWNER, null, null, null, null);
-        verify(store).page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt());
+        verify(store).page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt(), anyBoolean());
         return page;
     }
 
@@ -79,12 +81,13 @@ class SalonCustomersTest {
         java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch finish = new java.util.concurrent.CountDownLatch(1);
         CustomerStore.Page empty = new CustomerStore.Page(new CustomerStore.Counts(0, 0, 0, 0, 0, null), List.of());
-        when(store.page(any(), any(), any(), any(), any(), any(), anyInt())).thenAnswer(i -> {
+        when(store.page(any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean())).thenAnswer(i -> {
             running.countDown();
             finish.await(10, java.util.concurrent.TimeUnit.SECONDS);
             return empty;
         }).thenReturn(empty);
-        SalonCustomers customers = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), 60, 1);
+        SalonCustomers customers = new SalonCustomers(access, store, mock(SalonFeatures.class), limits,
+                Clock.fixed(NOW, ZoneOffset.UTC), 60, 1);
         java.util.concurrent.ExecutorService one = java.util.concurrent.Executors.newSingleThreadExecutor();
         try {
             java.util.concurrent.Future<CustomersPage> slow = one.submit(() -> customers.page(OWNER, null, null, null,
@@ -104,5 +107,27 @@ class SalonCustomersTest {
             finish.countDown();
             one.shutdownNow();
         }
+    }
+
+    @Test
+    void theDueChipUsesTheOwnGapOnGrowAndProOnly() {
+        SalonAccess access = mock(SalonAccess.class);
+        when(access.ownerOrHelper(OWNER)).thenReturn(new SalonAccess.Caller(OWNER, SHOP, "OWNER", null, true));
+        RateLimiter limits = mock(RateLimiter.class);
+        when(limits.tryHit(anyString(), anyInt(), any())).thenReturn(true);
+        CustomerStore store = mock(CustomerStore.class);
+        when(store.page(any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean())).thenReturn(
+                new CustomerStore.Page(new CustomerStore.Counts(0, 0, 0, 0, 0, 0), List.of()));
+        SalonFeatures features = mock(SalonFeatures.class);
+        SalonCustomers customers = new SalonCustomers(access, store, features, limits,
+                Clock.fixed(NOW, ZoneOffset.UTC), 60, 2);
+        when(features.grow(SHOP)).thenReturn(true);
+        customers.page(OWNER, null, CustomerFilter.DUE, null, null);
+        verify(store).page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.DUE), any(), any(), anyInt(), eq(true));
+        customers.page(OWNER, null, CustomerFilter.REGULAR, null, null);
+        verify(store).page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.REGULAR), any(), any(), anyInt(), eq(false));
+        when(features.grow(SHOP)).thenReturn(false);   // Start (or the salon dropped to it)
+        customers.page(OWNER, "venu", CustomerFilter.DUE, null, null);
+        verify(store).page(eq(SHOP), eq(NOW), eq("venu"), eq(CustomerFilter.DUE), any(), any(), anyInt(), eq(false));
     }
 }
