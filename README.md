@@ -1740,9 +1740,16 @@ app and as a push, opening `/terms`.
   never get it.
 - **Once only:** a row per salon in `plan_launch_notices` (primary key), written in the notice's transaction; a second
   server or a restart inserts nothing and sends nothing.
-- **When:** every 10 minutes from start, 200 salons a transaction, one server at a time, 9 AM to 9 PM India time.
+- **When:** every 10 minutes from start, 200 salons a transaction, one server at a time, 9 AM to 9 PM India time; and
+  only once the trials have moved (Pooja's round 6): `subscription_enforcement` has its row from this release (the
+  first server start with payments set up wrote it, `SubscriptionService.beginEnforcement`, at or after the
+  `release_marks` moment). A server without payments set up never sends it.
 - **The date:** `RELEASE_DATE` (`app.plans.release-date`, default 2026-12-17), written "17 Dec 2026" as the other
-  subscription notices: set it to the day the release goes live, the same day as the policy versions.
+  subscription notices.
+- **Go-live check: one day everywhere.** `RELEASE_DATE`, `POLICY_CUSTOMER_VERSION`, `POLICY_PARTNER_VERSION` and both
+  apps' `policiesUpdated` (`src/lib/business.ts`) must all be the actual go-live day, India date, the day payments are
+  set up (the trials move then): otherwise the notice, the policy pages and the consent prompts disagree. Set the
+  three variables in Railway before deploying if the day isn't 2026-12-17.
 
 ## Run it on your laptop
 
