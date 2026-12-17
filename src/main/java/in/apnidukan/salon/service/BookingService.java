@@ -400,9 +400,16 @@ public class BookingService {
         List<SalonOffer> running = setup.offersFrom(date);   // from memory with the setup: no read
         // A booking being moved is priced as the move will price it: from the prices it was booked at
         List<BookedService> base = booked.isEmpty() ? chosen : listPrices(booked);
+        // The customer's earned loyalty reward, which a new booking here uses (a booking being moved keeps its own)
+        Optional<in.apnidukan.salon.repo.LoyaltyStore.Reward> reward = moving != null || starts.isEmpty()
+                ? Optional.empty() : loyalty.rewardToShow(salonId, Loyalty.online(customerId), now);
         return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(),
-                starts.stream().map(t -> Slot.of(t, t.minus(LATE_CANCEL), SalonOffer.price(base, running, t)))
-                        .toList(), days);
+                starts.stream().map(t -> {
+                    List<BookedService> priced = SalonOffer.price(base, running, t);
+                    return Slot.of(t, t.minus(LATE_CANCEL), priced,
+                            reward.map(r -> Loyalty.totalWith(priced, r)).orElse(null));
+                }).toList(), days,
+                reward.map(r -> new in.apnidukan.salon.api.BookingResponses.RewardShown(r.percent())).orElse(null));
     }
 
     /**

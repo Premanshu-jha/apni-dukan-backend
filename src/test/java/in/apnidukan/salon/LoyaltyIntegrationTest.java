@@ -217,6 +217,37 @@ class LoyaltyIntegrationTest {
     }
 
     @Test
+    void theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing() {
+        UUID venu = person("Venu");
+        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-18";
+        // No reward yet: none shown
+        Reply none = get(times, venu);
+        assertThat(none.status()).as(none.text()).isEqualTo(200);
+        assertThat(map(none.body()).get("reward")).isNull();
+        assertThat(map(list(map(none.body()).get("starts")).get(0)).get("rewardTotalPaise")).isNull();
+        // Earned: 50% off the haircut at every start, nothing held or written by looking
+        earnedReward(PHONE, 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE status = 'EARNED'", "U" + venu);
+        int rewards = count("loyalty_rewards");
+        Reply shown = get(times, venu);
+        assertThat(shown.status()).as(shown.text()).isEqualTo(200);
+        assertThat(map(shown.body())).containsEntry("reward", Map.of("percent", 50));
+        Map<String, Object> first = map(list(map(shown.body()).get("starts")).get(0));
+        assertThat(first).containsEntry("pricePaise", 15000).containsEntry("rewardTotalPaise", 7500);
+        assertThat(count("loyalty_rewards WHERE status = 'HELD'")).isZero();
+        assertThat(count("loyalty_rewards")).isEqualTo(rewards);
+        // The booking costs what was shown
+        Reply booked = call(HttpMethod.POST, "/bookings", Map.of("salonId", salon.toString(), "serviceIds",
+                List.of(haircut), "startAt", first.get("startAt")), venu, UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isBetween(200, 201);
+        assertThat(map(booked.body())).containsEntry("totalPricePaise", 7500);
+        // Not on Pro (and never was): no reward shown
+        plan("GROW");
+        jdbc.update("DELETE FROM loyalty_settings");
+        assertThat(map(get(times, person("Asha")).body()).get("reward")).isNull();
+    }
+
+    @Test
     void theOfferWinsWhenItIsLowerAndTheRewardIsKeptAndA100PercentRewardIsFree() {
         earnedReward(PHONE, 10);
         Reply offer = post("/salon/offers", Map.of("percentOff", 20, "serviceIds", List.of(), "startsOn",

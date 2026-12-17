@@ -44,6 +44,7 @@ public class SalonSupportService {
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore messages;
     private final RateLimiter limits;
     private final in.apnidukan.salon.repo.SupportLog log;
+    private final in.apnidukan.salon.repo.LoyaltyStore loyalty;
     private final Clock clock;
 
     /** Walk-in number lookups one support person may make in an hour (M11: a few a day are expected). */
@@ -55,7 +56,9 @@ public class SalonSupportService {
                                ShopDirectory shops, in.apnidukan.salon.repo.CustomerStore customers,
                                in.apnidukan.salon.repo.BirthdayStore birthdays,
                                in.apnidukan.salon.repo.WalkInWhatsAppStore messages, RateLimiter limits,
-                               in.apnidukan.salon.repo.SupportLog log, Clock clock) {
+                               in.apnidukan.salon.repo.SupportLog log,
+                               in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock) {
+        this.loyalty = loyalty;
         this.limits = limits;
         this.log = log;
         this.customers = customers;
@@ -176,6 +179,7 @@ public class SalonSupportService {
         int rows = customers.deleteNumber(shopId, phone);
         boolean birthday = birthdays.deleteWalkIn(shopId, phone);
         messages.deleteNumber(shopId, phone, clock.instant());
+        loyalty.forgetAt(shopId, Loyalty.walkIn(phone));   // its loyalty visits and rewards held by the number
         // In the same transaction: who deleted and how much; never the number or the salon
         log.record(adminId, "WALK_IN_NUMBER_DELETED",
                 "walk-in rows: " + rows + ", birthday: " + (birthday ? "yes" : "no"), clock.instant());

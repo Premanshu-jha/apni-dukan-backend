@@ -56,13 +56,16 @@ class SalonShopChanges implements ShopChangeListener {
     private final CustomerStore customers;
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp;
+    private final in.apnidukan.salon.repo.LoyaltyStore loyalty;
     private final Clock clock;
 
     SalonShopChanges(AppointmentStore appointments, ShopDirectory shops, SalonNotices notices,
                      SalonAccessStore access, SalonStaffRepository staff, SalonClosingStore closings,
                      StaffHistoryStore staffHistory, CustomerStore customers,
                      in.apnidukan.salon.repo.BirthdayStore birthdays,
-                     in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp, Clock clock) {
+                     in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
+                     in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock) {
+        this.loyalty = loyalty;
         this.customers = customers;
         this.birthdays = birthdays;
         this.whatsApp = whatsApp;
@@ -220,6 +223,7 @@ class SalonShopChanges implements ShopChangeListener {
         java.util.List<java.util.Map<String, Object>> walkInBirthdays = birthdays.retire(shopId);
         // ...and the come-back rows that hold the numbers; nothing waiting is sent to them any more
         whatsApp.retire(shopId, now);
+        loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
         if (!barbers.isEmpty()) {
             out.put("barbers", barbers);

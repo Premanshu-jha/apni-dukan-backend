@@ -211,14 +211,20 @@ public final class BookingResponses {
      * @param starts exact moments; each is also given as "HH:mm" in India time
      * @param days   every day from today to the end of the salon's booking window, each with how busy it is for
      *               these services (the day buttons' colours)
+     * @param reward the signed-in customer's loyalty reward earned at this salon (Pro, or within 30 days after), which
+     *               their next booking uses; null when none (or when moving a booking)
      */
     public record Slots(LocalDate date, int durationMinutes, int freeCancelMinutes, List<Slot> starts,
-                        List<DayBusyView> days) {
+                        List<DayBusyView> days, RewardShown reward) {
 
         public Slots {
             starts = List.copyOf(starts);
             days = List.copyOf(days);
         }
+    }
+
+    /** A loyalty reward the customer has earned at the salon: {@code percent}% off (per service, against offers). */
+    public record RewardShown(int percent) {
     }
 
     /**
@@ -227,16 +233,25 @@ public final class BookingResponses {
      *                       than freeCancelMinutes away (the booking can be cancelled free only for those minutes)
      * @param pricePaise     what the chosen services cost at this start (with the salon's offer, if one applies)
      * @param listPricePaise their price without the offer; null when no offer applies at this start
+     * @param rewardTotalPaise with the customer's reward ({@code Slots.reward}): the total the booking will cost at
+     *                       this start, each service at the lower of its offer price and the reward's price (as
+     *                       Loyalty prices the booking); null when there's no reward or it lowers nothing here (the
+     *                       reward is then kept for a later visit)
      */
-    public record Slot(Instant startAt, String time, Instant lateCancelFrom, long pricePaise, Long listPricePaise) {
+    public record Slot(Instant startAt, String time, Instant lateCancelFrom, long pricePaise, Long listPricePaise,
+                       Long rewardTotalPaise) {
 
         public static Slot of(Instant t, Instant lateCancelFrom, List<BookedService> priced) {
+            return of(t, lateCancelFrom, priced, null);
+        }
+
+        public static Slot of(Instant t, Instant lateCancelFrom, List<BookedService> priced, Long rewardTotalPaise) {
             long price = priced.stream().mapToLong(BookedService::pricePaise).sum();
             boolean offer = priced.stream().anyMatch(s -> s.offerId() != null);
             long list = priced.stream()
                     .mapToLong(s -> s.listPricePaise() == null ? s.pricePaise() : s.listPricePaise()).sum();
             return new Slot(t, SalonTime.format(t.atZone(SalonTime.ZONE).toLocalTime().toSecondOfDay() / 60),
-                    lateCancelFrom, price, offer ? list : null);
+                    lateCancelFrom, price, offer ? list : null, rewardTotalPaise);
         }
     }
 

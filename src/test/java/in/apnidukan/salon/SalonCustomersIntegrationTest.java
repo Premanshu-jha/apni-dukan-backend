@@ -483,10 +483,17 @@ class SalonCustomersIntegrationTest {
                 + "status, created_at, updated_at) VALUES (?, ?, '9848012345', 'COME_BACK', ?, 'en', "
                 + "ARRAY['Haircut'], ?, 'WAITING', ?, ?)", UUID.randomUUID(), salon, visit,
                 Timestamp.from(NOW.plus(Duration.ofDays(18))), Timestamp.from(NOW), Timestamp.from(NOW));
+        jdbc.update("INSERT INTO loyalty_visits (appointment_id, shop_id, who, day, counted_at) "
+                + "VALUES (?, ?, 'P9848012345', DATE '2026-12-13', ?)", visit, salon, Timestamp.from(NOW));
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at, appointment_id, "
+                + "off_paise, used_at) VALUES (?, ?, 'P9848012345', 50, 'USED', ?, ?, 7500, ?)", UUID.randomUUID(),
+                salon, Timestamp.from(NOW), visit, Timestamp.from(NOW));
         Map<String, Object> kept = new HashMap<>();
         tx.executeWithoutResult(s -> shopListeners.forEach(l -> kept.putAll(l.retiring(salon, NOW))));
         assertThat(kept.get("walkInPhones").toString()).contains("9848012345");
         assertThat(kept.get("walkInBirthdays").toString()).contains("9848012345");
+        assertThat(count("loyalty_visits")).isZero();
+        assertThat(count("loyalty_rewards WHERE who LIKE 'P%'")).isZero();
         assertThat(count("walk_in_contacts")).isZero();
         assertThat(count("walk_in_birthdays")).isZero();
         assertThat(count("walk_in_follow_ups")).isZero();

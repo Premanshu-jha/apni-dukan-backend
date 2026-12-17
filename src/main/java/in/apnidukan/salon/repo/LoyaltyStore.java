@@ -333,6 +333,29 @@ public class LoyaltyStore {
         jdbc.update("DELETE FROM loyalty_rewards WHERE who = ? AND status <> 'USED'", who);
     }
 
+    /**
+     * M11: support deletes a walk-in's number at one salon ({@code who} = 'P' + the number): its counted visits and its
+     * rewards not used yet go; the salon's "Rewards given" keep their rows without the number (who becomes 'D' + the
+     * row's id). Returns how many rows went or lost the number.
+     */
+    public int forgetAt(UUID shopId, String who) {
+        int n = jdbc.update("DELETE FROM loyalty_visits WHERE shop_id = ? AND who = ?", shopId, who);
+        n += jdbc.update("DELETE FROM loyalty_rewards WHERE shop_id = ? AND who = ? AND status <> 'USED'", shopId, who);
+        n += jdbc.update("UPDATE loyalty_rewards SET who = 'D' || id::text WHERE shop_id = ? AND who = ?", shopId, who);
+        return n;
+    }
+
+    /**
+     * M10: a closed salon's loyalty: every counted visit and unused reward goes, and the rewards given keep no customer
+     * (who becomes 'D' + the row's id: walk-ins' numbers are in it).
+     */
+    public void retire(UUID shopId) {
+        jdbc.update("DELETE FROM loyalty_visits WHERE shop_id = ?", shopId);
+        jdbc.update("DELETE FROM loyalty_rewards WHERE shop_id = ? AND status <> 'USED'", shopId);
+        jdbc.update("UPDATE loyalty_rewards SET who = 'D' || id::text WHERE shop_id = ? AND who NOT LIKE 'D%'",
+                shopId);
+    }
+
     // ---------- rows ----------
 
     private static Reward reward(ResultSet rs, int n) throws SQLException {

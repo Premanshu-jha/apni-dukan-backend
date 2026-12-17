@@ -443,6 +443,14 @@ class WalkInWhatsAppIntegrationTest {
                 + "status, created_at, updated_at) VALUES (?, ?, '9848099999', 'COME_BACK', ?, 'en', "
                 + "ARRAY['Haircut', 'Sharma Hair'], ?, 'WAITING', ?, ?)", UUID.randomUUID(), salon, visit,
                 Timestamp.from(NOW.plus(Duration.ofDays(21))), Timestamp.from(NOW), Timestamp.from(NOW));
+        // ...and its loyalty at this salon: a counted visit, an earned reward, a reward given (C's tables)
+        jdbc.update("INSERT INTO loyalty_visits (appointment_id, shop_id, who, day, counted_at) "
+                + "VALUES (?, ?, 'P9848099999', DATE '2026-12-10', ?)", UUID.randomUUID(), salon, Timestamp.from(NOW));
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at) "
+                + "VALUES (?, ?, 'P9848099999', 50, 'EARNED', ?)", UUID.randomUUID(), salon, Timestamp.from(NOW));
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at, appointment_id, "
+                + "off_paise, used_at) VALUES (?, ?, 'P9848099999', 50, 'USED', ?, ?, 7500, ?)", UUID.randomUUID(),
+                salon, Timestamp.from(NOW), UUID.randomUUID(), Timestamp.from(NOW));
         UUID support = person("Support");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", support);
         Reply gone = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(),
@@ -454,6 +462,10 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(count("walk_in_follow_ups")).isZero();
         assertThat(count("whatsapp_messages WHERE status = 'WAITING'")).isZero();
         assertThat(count("whatsapp_messages WHERE status = 'CANCELLED' AND reason = 'DELETED'")).isEqualTo(1);
+        assertThat(count("loyalty_visits")).isZero();
+        assertThat(count("loyalty_rewards WHERE who = 'P9848099999'")).isZero();
+        assertThat(count("loyalty_rewards WHERE status = 'USED' AND who LIKE 'D%'")).as("rewards given stay, "
+                + "without the number").isEqualTo(1);
     }
 
     // ---------- M11: support finds the salons holding a walk-in's number, and deletes it there ----------

@@ -277,7 +277,13 @@ visit.
   `PRICE_CHANGED`, `details.pricePaise` the total now.
 - A reward priced into a visit is held by it (two walk-ins at once never share one): used when the visit is done,
   given back when it is cancelled or a no-show. A booking moved to another time is priced again (the reward stays
-  where it is still lower, else it is given back). Customer app slot prices don't show the reward.
+  where it is still lower, else it is given back).
+- **The customer app's free times** (`GET /api/v1/salons/{id}/availability`, signed in): `"reward": {"percent": 50}`
+  when the customer has a reward earned at this salon (on Pro, or within the 30 days after), else `null`; each start
+  gets `"rewardTotalPaise"`: what the booking will cost there with the reward (priced exactly as the booking: each
+  service the lower of offer and reward), `null` when there's no reward or it lowers nothing at that start (the reward
+  is then kept). Show `pricePaise` struck and `rewardTotalPaise` beside it. Nothing is held by looking; while moving a
+  booking (`moving=`) both are `null` (the booking keeps its own reward).
 
 ### 4.4 `GET /api/v1/salon/customers/{id}/loyalty` (the customer's page, C08/C09)
 
@@ -326,8 +332,10 @@ null ("Walk-ins count for loyalty only with their number").
 
 `POST /api/v1/admin/salon/walk-in-numbers/delete` (support people and super admins only: 403 `SUPPORT_ONLY`; 400
 `INVALID_PHONE`; 404 `SHOP_NOT_FOUND`). Body `{"shopId": "…", "phone": "…"}`. Deletes
-that salon's walk-in rows for the number, its birthday, come-back rows and waiting messages:
-`{"walkIns": 4, "birthday": true}`. The STOP list is kept (the number's own choice).
+that salon's walk-in rows for the number, its birthday, come-back rows, waiting messages and its loyalty there
+(counted visits and unused rewards; rewards given stay in the salon's list without the number):
+`{"walkIns": 4, "birthday": true}`. The STOP list is kept (the number's own choice). A closed salon's loyalty goes the
+same way (M10), and the 12-month delete (M5) covers loyalty rows too (LoyaltyJob, nightly).
 
 ### 7a. Support finds the salons holding a walk-in number (M11)
 
