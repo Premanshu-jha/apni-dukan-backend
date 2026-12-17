@@ -738,7 +738,7 @@ public class TicketService {
                     "WHATSAPP_OPTED_OUT", "They wrote STOP: no more WhatsApp messages to them"
                             + (cancelled > 0 ? " (" + cancelled + " waiting cancelled)" : ""), now));
             // One list for every salon too: its walk-in messages stop and its birthdays go (M4)
-            String mobile = mobile(m.phone());
+            String mobile = tenDigits(m.phone());
             if (mobile != null) {
                 replies.forEach(r -> r.stopped(mobile, now));
             }
@@ -750,7 +750,7 @@ public class TicketService {
                 whatsapp.clearOptOut(m.phone());
                 store.lockLatestOfPhone(account, m.phone()).ifPresent(t -> store.addEvent(t.id(), null,
                         "WHATSAPP_OPTED_IN", "They wrote START: WhatsApp messages to them again", now));
-                String mobile = mobile(m.phone());
+                String mobile = tenDigits(m.phone());
                 if (mobile != null) {
                     replies.forEach(r -> r.started(mobile, now));
                 }
@@ -821,7 +821,7 @@ public class TicketService {
     }
 
     /** The 10-digit Indian mobile of a WhatsApp number (91 and the 10 digits), or null (M6: one format). */
-    static String mobile(String waNumber) {
+    static String tenDigits(String waNumber) {
         String d = waNumber == null ? "" : waNumber.replaceAll("[^0-9]", "");
         if (d.length() == 12 && d.startsWith("91")) {
             d = d.substring(2);
