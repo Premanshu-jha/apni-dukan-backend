@@ -327,15 +327,6 @@ public class LoyaltyStore {
     // ---------- keeping only what is needed ----------
 
     /**
-     * Everything of customers with no visit counted at that salon since {@code before} (12 months: "visits count for 12
-     * months after your last visit"): their visits, unused rewards and rewards used before then, at most {@code limit}
-     * rows of each per call. A customer still coming keeps their rewards (a reward's place in the count stays), and a
-     * walk-in's number is kept no longer than the walk-in's own rows (M5). A regular's visits counted before their
-     * latest reward also go once {@code settledBefore} (a week ago) is past them: the count reads only the visits after
-     * the latest reward (Loyalty.count), and the week keeps the "once a day" and "once a visit" rows while a visit of
-     * that day can still be read again.
-     */
-    /**
      * forgetOld's first step (F2): from the old visits (ix_loyalty_visits_counted), each with one probe for a later
      * reward of the same customer (ix_loyalty_rewards_shop_who_earned, V181), never a pass over every reward.
      * Parameters: settled before, limit.
@@ -349,6 +340,15 @@ public class LoyaltyStore {
                 LIMIT ?)
             """;
 
+    /**
+     * Everything of customers with no visit counted at that salon since {@code before} (12 months: "visits count for 12
+     * months after your last visit"): their visits, unused rewards and rewards used before then, at most {@code limit}
+     * rows of each per call. A customer still coming keeps their rewards (a reward's place in the count stays), and a
+     * walk-in's number is kept no longer than the walk-in's own rows (M5). A regular's visits counted before their
+     * latest reward also go once {@code settledBefore} (a week ago) is past them: the count reads only the visits after
+     * the latest reward (Loyalty.count), and the week keeps the "once a day" and "once a visit" rows while a visit of
+     * that day can still be read again.
+     */
     public int forgetOld(Instant before, Instant settledBefore, int limit) {
         int n = jdbc.update(FORGET_BEFORE_LATEST_REWARD, at(settledBefore), limit);
         n += jdbc.update("""
