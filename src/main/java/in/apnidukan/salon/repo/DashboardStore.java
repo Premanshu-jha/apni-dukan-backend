@@ -275,7 +275,7 @@ public class DashboardStore {
      * booking or a walk-in kept for later still to come (keyed as in VISITS_WITH_KEYS). Parameters: now, shop, shop
      * (still to come), first day, last day, how many items.
      */
-    private static final String DUE = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
+    static final String DUE = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
             ),
             """ + CustomerStore.UPCOMING_KEYS + """
             ,
