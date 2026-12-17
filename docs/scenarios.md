@@ -1076,3 +1076,23 @@ the scenario list.)
 | 23.22 | Every reply | `X-Request-Id`: 16 hex characters, new for each request, made by the server | — | SAIT `theUptimeCheck…` | OK-tested |
 | 23.23 | An outside uptime check on `/actuator/health` | 200 `{"status":"UP"}` only, no token, no details; 503 DOWN when the database doesn't answer | — | SAIT `theUptimeCheck…`; AuthIntegrationTest | OK-tested |
 | 23.24 | Many sign-ins at once (a morning of admins) | Each alert is one Redis count and a queued email (the bounded background line; the caller's thread only when it is full); the sign-in never waits on the email provider | — | code | OK-untested |
+
+## 24. The Play review number (G1 of the Play launch plan; no migration)
+
+Tests: `PRIT` = `PlayReviewIntegrationTest`, `PRNT` = `PlayReviewNumberTest`.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 24.1 | `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` unset (the default) | That number signs in with an SMS code like any other | As always | PRNT `offUnless…` | OK-tested |
+| 24.2 | Only one set, a code not 6 digits or easy (111111, 123456, 654321), a number that isn't Indian mobile | The server refuses to start (IllegalStateException naming the variable) | — | PRNT `oneWithoutTheOther…` | OK-tested |
+| 24.3 | The reviewer asks for a code | 202; no SMS sent, none counted against the SMS budget | Code screen | PRIT `theReviewerSignsIn…` | OK-tested |
+| 24.4 | The reviewer types the fixed code | 200; a test account (first time) or their test account; security log, `admin_events` PLAY_REVIEW_SIGN_IN, the super admins emailed (no number, no code) | Signed in | PRIT `theReviewerSignsIn…` | OK-tested |
+| 24.5 | A refresh days later, OTP test mode off | 200: the review account stays signed in | — | PRIT `theReviewerSignsIn…` | OK-tested |
+| 24.6 | A wrong code; 10 tries in an hour then the right one | 400 `WRONG_CODE`; 429 `TOO_MANY_REQUESTS` from the 11th (right or wrong), one "being guessed" email; nothing created | "Wrong code" / "Wait" | PRIT `aWrongCode…` | OK-tested |
+| 24.7 | That number belongs to a real account (not a test account), or an admin | 400 `WRONG_CODE`; no alert | "Wrong code" | PRIT `neverARealAccount…` (real); code (admin) | OK-tested |
+| 24.8 | The review account made a member of a salon with a real owner | Its refresh 401 `TEST_MODE_OFF`; sign-in 400 `WRONG_CODE` | Signed out | PRIT `neverARealSalon…` | OK-tested |
+| 24.9 | Its own test salon's edit code | 202, no SMS; the fixed code unlocks editing (wrong: 400); counts as a try | Edit unlocked | PRIT `itsOwnTestSalons…` | OK-tested |
+| 24.10 | Another number typing the review code | 400 (the normal SMS code check); the SMS code works; a real account | As always | PRIT `everyOtherNumber…` | OK-tested |
+| 24.11 | The variables taken off after approval | Next refresh 401 `TEST_MODE_OFF` (within 15 minutes); the number gets SMS codes again | Signed out | code (`requireLive`) | OK-untested |
+| 24.12 | Redis down while the code is typed | 503 `SERVICE_BUSY`, never let through | "Try again" | code (`PlayReviewNumber.check`) | OK-untested |
+| 24.13 | The reviewer books at a real salon in the customer app | Allowed today: the instructions point to the review salon only | — | — | GAP (decision: refuse bookings by the review account at salons with a real owner?) |

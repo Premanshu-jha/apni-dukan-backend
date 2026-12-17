@@ -2299,6 +2299,39 @@ Cloudflare edge check works (the health path skips it).
 3. An uptime check (Railway's, or UptimeRobot and the like) on the two addresses above, every minute or five.
 4. Keep logs past Railway's 7 days if the plan allows (DPDP breach reporting needs to look back).
 
+### The Play review number (G1 of the Play launch plan; no migration, no app change)
+
+Google's reviewer must be able to sign in for the whole review (the first can take a week), but OTP test mode lasts
+8 hours at most. So one **Play review number** signs in with a **fixed code**, no SMS (`PlayReviewNumber`):
+- **Off unless both are set** on the backend in Railway: `PLAY_REVIEW_PHONE` (a 10-digit number the company holds) and
+  `PLAY_REVIEW_CODE` (6 digits; a secret: the founder pastes it into Railway and into Play Console only). One without
+  the other, a code that isn't 6 digits, or an easy one (111111, 123456, 654321…): the server refuses to start. Take
+  both off after approval: the number then gets no fixed code, and whoever is signed in with it is signed out at the
+  next refresh (within 15 minutes).
+- **No SMS** is ever sent to it. The fixed code works for sign-in and for the salon's edit code; never for account
+  recovery, deletion, an email or the admin website.
+- **Only its own test account:** the account is made as a test account (kept out of analytics; its salon may end its
+  own trial). The code is refused (400 `WRONG_CODE`) for an account that is a real one or an admin, or that is a member
+  of any salon whose owner isn't a test account, at sign-in and at every refresh (401 then). It stays signed in across
+  days without test mode.
+- **Rate-limited:** 10 code tries an hour for the number, right or wrong (429 with Retry-After; 503 while Redis doesn't
+  answer), on top of the per-network limits. The 11th try emails the super admins ("the Play review code is being
+  guessed").
+- **Every sign-in** is in the security log, in `admin_events` (`PLAY_REVIEW_SIGN_IN`, with the device name) and emailed
+  to the super admins ("the Play review number signed in"; no number, no code).
+
+**Setting it up before sending the apps for review (Karthik's 6a):**
+1. Founder: Railway → the backend → Variables: `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` (a code of his choice, not
+   easy), then Deploy.
+2. Sign in once in the partner app with that number and code, register "Clozest Review Salon", add services and hours,
+   and Submit; the field team or a super admin approves it (G7). Add a name and a verified email the company owns, so
+   the reviewer meets no sign-up step. The customer app uses the same account (any account can book).
+3. Play Console → App content → App access → "All or some functionality is restricted", for each app: phone
+   `+91 <PLAY_REVIEW_PHONE>`, and in "Any other instructions": "Sign in with this phone number and the code
+   <PLAY_REVIEW_CODE>. It is a review account: no SMS is sent, type the code on the code screen. The salon 'Clozest
+   Review Salon' is approved. Subscription: You › Subscription › Pay opens Google's choice screen."
+4. After approval: take both variables off and Deploy.
+
 ### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
 
 **The apps' own addresses.** The Play Store apps' screens are files inside the app, shown under an address of their
@@ -4355,6 +4388,8 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   under memory pressure. If Redis stops answering, signed-in calls keep working; sign-in codes and start codes
   answer 503 `SERVICE_BUSY` until it is back (`Retry-After: 5`).
 - `APP_PRODUCTION=true`, own DLT templates, `SMS_ACCOUNT_MOVED_ENABLED=true`.
+- **Play review number (G1):** `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` only while Google reviews the apps; off
+  after approval (see "The Play review number").
 - **Alerts (H3):** every super admin has a verified email (else nobody gets the security alerts); Railway monitors on
   `@level:error` and on "Security alert" lines; an uptime check on `/actuator/health` and `/api/v1/auth/me` (401). See
   "Security alerts and JSON logs".
