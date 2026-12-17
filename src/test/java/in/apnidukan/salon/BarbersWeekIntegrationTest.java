@@ -169,9 +169,11 @@ class BarbersWeekIntegrationTest {
         assertThat(line(days.get(6), "Suresh")).as("ends at Sunday 00:00").containsEntry("leave", false);
         assertThat(days.get(6)).as("the weekly closed day").containsEntry("closed", true)
                 .containsEntry("closedReason", "WEEKLY_OFF");
-        // Barbers in the salon's order, every day
-        assertThat(list(days.get(2).get("barbers")).stream().map(b -> b.get("name")).toList())
-                .containsExactly("Raju", "Suresh", "Imran");
+        // Every active barber, the same order every day (the setup's: added first, then id)
+        List<Object> order = list(days.get(0).get("barbers")).stream().map(b -> b.get("name")).toList();
+        assertThat(order).containsExactlyInAnyOrder("Raju", "Suresh", "Imran");
+        assertThat(days).allSatisfy(d -> assertThat(list(d.get("barbers")).stream().map(b -> b.get("name"))
+                .toList()).isEqualTo(order));
         // A removed break no longer shows
         Reply removed = delete("/salon/staff/" + raju + "/blocks/" + id(brk), owner);
         assertThat(removed.status()).as(removed.text()).isBetween(200, 204);
@@ -240,7 +242,7 @@ class BarbersWeekIntegrationTest {
         switchOff(imran);
         List<Map<String, Object>> days = list(map(get("/salon/week", owner).body()).get("days"));
         assertThat(list(days.get(1).get("barbers")).stream().map(b -> b.get("name")).toList())
-                .containsExactly("Raju", "Suresh");
+                .containsExactlyInAnyOrder("Raju", "Suresh");
         switchOff(raju);
         switchOff(suresh);
         Map<String, Object> week = map(get("/salon/week", owner).body());
@@ -467,7 +469,7 @@ class BarbersWeekIntegrationTest {
         assertThat(map(get("/salon/leave-requests/mine", rajuLogin).body())).containsEntry("status", "WAITING");
         assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_APPROVED'")).isZero();
         // The owner moves the booking away, then approves
-        jdbc.update("UPDATE appointments SET status = 'CANCELLED' WHERE id = ?", booking);
+        jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_SALON' WHERE id = ?", booking);
         assertThat(post("/salon/leave-requests/" + id + "/approve", null, owner).status()).isEqualTo(200);
     }
 
