@@ -82,8 +82,13 @@ public class ClozestTemplates implements WhatsAppTemplates {
         }
     }
 
-    /** No answer (status 0) or taken without an id (200): unknown whether it went (N4); else a clear answer. */
-    private static Failed failed(WhatsAppProvider.ProviderException e) {
-        return new Failed(e.reason(), e.retryable(), e.status() == 0 || e.status() == 200);
+    /**
+     * No answer (status 0), taken without an id (200), or a gateway's 502 / 504 in front of 360dialog (it may have
+     * passed the message on before its answer was lost; Neha's L4): unknown whether it went, so never sent again (N4).
+     * Anything else is a clear answer.
+     */
+    static Failed failed(WhatsAppProvider.ProviderException e) {
+        int s = e.status();
+        return new Failed(e.reason(), e.retryable(), s == 0 || s == 200 || s == 502 || s == 504);
     }
 }

@@ -6,6 +6,7 @@ import in.apnidukan.common.context.OwnedShops.OwnedShop;
 import in.apnidukan.common.context.TeamRole;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.notify.SecurityAlerts;
 import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.helpdesk.domain.Ticket;
 import in.apnidukan.helpdesk.repo.AccountDeletionLog;
@@ -32,8 +33,11 @@ import java.util.UUID;
  *       a ticket given to them (404 otherwise, as the ticket itself).</li>
  *   <li>The account is the ticket's: the account it came from, else the WhatsApp number's (Meta confirms the number)
  *       or the verified email's. A request is verified when it came from the app, from WhatsApp, as an email whose
- *       sender was proven, or as a ticket made by hand whose phone support confirmed (409 REQUEST_NOT_VERIFIED
- *       otherwise); 404 ACCOUNT_NOT_FOUND when it names no live account.</li>
+ *       sender was proven (409 REQUEST_NOT_VERIFIED otherwise); 404 ACCOUNT_NOT_FOUND when it names no live account.
+ *       A ticket made by hand (EMAIL_MANUAL) is never verified by support's word alone (N1): support sends a one-time
+ *       code by SMS to the account's own phone ({@link #sendCode}), the person reads it out, support enters it
+ *       ({@link #verifyCode}); only a right code, in its lifetime, verifies that ticket for that account, for
+ *       {@value #VERIFIED_MINUTES} minutes (409 CODE_NEEDED otherwise).</li>
  *   <li>A shop the person owns is closed first, the owner's own closing (OwnedShops: its AutoPay stopped at Razorpay,
  *       its Google Play purchase stopped renewing, bookings ahead cancelled, everyone's membership ended); then the
  *       app's own deletion (AccountDeletions), in the same transaction. Never someone on the team (409 TEAM_MEMBER),
@@ -43,13 +47,16 @@ import java.util.UUID;
  *   <li>At most {@value #PER_HOUR} checks and deletions an hour per support person (429; Redis not answering: 503
  *       SERVICE_BUSY, never let through). Each check and each deletion is written to the team's change log (who,
  *       when, the ticket, the account, the shop), and the deletion to the ticket's history; never a phone or an email.
- *   </li>
+ *       Every deletion also emails the super admins (SecurityAlerts SUPPORT_ACCOUNT_DELETION: ids and the ticket's
+ *       number only).</li>
  * </ul>
  */
 @Service
 public class SupportAccountDeletion {
 
     static final int PER_HOUR = 30;
+    /** How long a right code read out by the person keeps the ticket verified for that account. */
+    static final int VERIFIED_MINUTES = 30;
 
     private final TicketStore tickets;
     private final UserDirectory users;
@@ -57,18 +64,20 @@ public class SupportAccountDeletion {
     private final OwnedShops shops;
     private final AccountDeletionLog log;
     private final RateLimiter limits;
+    private final SecurityAlerts alerts;
     private final TransactionTemplate tx;
     private final Clock clock;
 
     public SupportAccountDeletion(TicketStore tickets, UserDirectory users, AccountDeletions accounts, OwnedShops shops,
-                                  AccountDeletionLog log, RateLimiter limits, PlatformTransactionManager transactions,
-                                  Clock clock) {
+                                  AccountDeletionLog log, RateLimiter limits, SecurityAlerts alerts,
+                                  PlatformTransactionManager transactions, Clock clock) {
         this.tickets = tickets;
         this.users = users;
         this.accounts = accounts;
         this.shops = shops;
         this.log = log;
         this.limits = limits;
+        this.alerts = alerts;
         this.tx = new TransactionTemplate(transactions);
         this.clock = clock;
     }
@@ -88,10 +97,67 @@ public class SupportAccountDeletion {
      * @param shopClosed        the shop closed first; null for a customer
      * @param autoPayStopped    its Razorpay AutoPay was on and is cancelled at Razorpay
      * @param googlePlayStopped its Google Play subscription renewed and is stopped renewing
-     * @param alreadyDeleted    deleted before (a second tap, or another support person): nothing done now
+     * @param autoPayStopPending the AutoPay cancel was asked of Razorpay and it hasn't confirmed yet (tried again until
+     *                           it does; Neha's L1): say "AutoPay stop pending", not "stopped". Nothing is refunded.
+     * @param alreadyDeleted    deleted before (a second tap, another support person, or from another ticket of the
+     *                          same person): nothing done now
      */
-    public record AccountDeleted(UUID userId, UUID shopClosed, boolean autoPayStopped, boolean googlePlayStopped,
-                                 boolean alreadyDeleted) {
+    public record AccountDeleted(UUID userId, UUID shopClosed, boolean autoPayStopped, boolean autoPayStopPending,
+                                 boolean googlePlayStopped, boolean alreadyDeleted) {
+    }
+
+    /** @param sentTo the account's phone as support may say it: "ending 45" (never the number) */
+    public record CodeSent(UUID userId, String sentTo) {
+    }
+
+    /** @param verifiedUntil the ticket counts as verified for this account until then */
+    public record CodeVerified(UUID userId, Instant verifiedUntil) {
+    }
+
+    /**
+     * N1: for a ticket made by hand (EMAIL_MANUAL), sends a one-time code by SMS to the phone of the account the ticket
+     * names (the login code's sender and limits: 3 an account's phone in 10 minutes, the SMS budget). 409
+     * CODE_NOT_NEEDED for other tickets.
+     */
+    public CodeSent sendCode(UUID adminId, UUID ticketId, String ip) {
+        Ticket t = manualTicket(adminId, ticketId);
+        UUID userId = named(t).orElseThrow(SupportAccountDeletion::accountNotFound);
+        accounts.checkCanDeleteForSupport(userId);
+        String lastTwo = accounts.sendSupportCode(userId, ip);
+        Instant now = clock.instant();
+        tx.executeWithoutResult(s -> tickets.addEvent(t.id(), adminId, "ACCOUNT_CODE_SENT",
+                "A code was sent by SMS to the account's phone, to confirm the deletion request", now));
+        return new CodeSent(userId, "ending " + lastTwo);
+    }
+
+    /**
+     * N1: the code the person read out. Right and in its lifetime (10 minutes): this ticket is verified for this
+     * account for {@value #VERIFIED_MINUTES} minutes. Wrong: 400 WRONG_CODE (5 tries a code, 10 wrong a day, as the
+     * login code). 409 ACCOUNT_CHANGED if the ticket now names another account than the one the code went to.
+     */
+    public CodeVerified verifyCode(UUID adminId, UUID ticketId, UUID userId, String code, String ip) {
+        Ticket t = manualTicket(adminId, ticketId);
+        UUID named = named(t).orElseThrow(SupportAccountDeletion::accountNotFound);
+        if (!named.equals(userId)) {
+            throw accountChanged();
+        }
+        accounts.verifySupportCode(userId, code, ip);
+        Instant now = clock.instant();
+        tx.executeWithoutResult(s -> {
+            log.codeVerified(t.id(), userId, adminId, now);
+            tickets.addEvent(t.id(), adminId, "ACCOUNT_CODE_VERIFIED",
+                    "The account's owner read back the code sent to the account's phone", now);
+        });
+        return new CodeVerified(userId, now.plus(Duration.ofMinutes(VERIFIED_MINUTES)));
+    }
+
+    private Ticket manualTicket(UUID adminId, UUID ticketId) {
+        Ticket t = ticket(adminId, ticketId);
+        if (t.source() != in.apnidukan.helpdesk.domain.TicketSource.EMAIL_MANUAL) {
+            throw new ApiException(HttpStatus.CONFLICT, "CODE_NOT_NEEDED",
+                    "This request came from the app, WhatsApp or the account's email: no code is needed.");
+        }
+        return t;
     }
 
     public AccountToDelete check(UUID adminId, UUID ticketId) {
@@ -99,7 +165,7 @@ public class SupportAccountDeletion {
         Optional<UUID> found = accountOf(t);
         Instant now = clock.instant();
         if (found.isEmpty()) {
-            Optional<UUID> gone = Optional.ofNullable(t.requesterId()).filter(id -> log.deletedFrom(t.label(), id));
+            Optional<UUID> gone = Optional.ofNullable(t.requesterId()).filter(log::deletedBySupport);
             if (gone.isPresent()) {
                 return new AccountToDelete(gone.get(), "CUSTOMER", null, null, true);
             }
@@ -121,15 +187,14 @@ public class SupportAccountDeletion {
         AccountDeleted done = tx.execute(s -> {
             log.lock(userId);
             if (!users.isActive(userId)) {
-                if (log.deletedFrom(t.label(), userId)) {
-                    return new AccountDeleted(userId, null, false, false, true);
+                if (log.deletedBySupport(userId)) {
+                    return new AccountDeleted(userId, null, false, false, false, true);
                 }
                 throw accountNotFound();
             }
             UUID named = accountOf(t).orElseThrow(SupportAccountDeletion::accountNotFound);
             if (!named.equals(userId)) {
-                throw new ApiException(HttpStatus.CONFLICT, "ACCOUNT_CHANGED",
-                        "This ticket now names another account. Check it again.");
+                throw accountChanged();
             }
             accounts.checkCanDeleteForSupport(userId);
             Instant now = clock.instant();
@@ -140,9 +205,20 @@ public class SupportAccountDeletion {
             tickets.addEvent(t.id(), adminId, "ACCOUNT_DELETED", closed.isPresent()
                     ? "Their account was deleted on their request, after their shop was closed"
                     : "Their account was deleted on their request", now);
-            return new AccountDeleted(userId, shopId, closed.map(OwnedShop::autoPay).orElse(false),
+            alerts.send(SecurityAlerts.Kind.SUPPORT_ACCOUNT_DELETION, "an account was deleted by support",
+                    "Support deleted an account on a request, at " + alerts.now() + ".\n\nTicket: " + t.label()
+                            + "\nBy (team member id): " + adminId + "\nAccount (user id): " + userId
+                            + (shopId == null ? "" : "\nShop closed first (shop id): " + shopId)
+                            + "\nRequest came as: " + t.source()
+                            + "\n\nIf nobody on the team should have done this, remove that person's access now.");
+            return new AccountDeleted(userId, shopId, closed.map(OwnedShop::autoPay).orElse(false), false,
                     closed.map(OwnedShop::googlePlay).orElse(false), false);
         });
+        if (done != null && done.autoPayStopped() && done.shopClosed() != null
+                && shops.autoPayStopPending(done.shopClosed())) {
+            // read after the commit: the cancel is tried at Razorpay right then (SubscriptionService.cancelAfterCommit)
+            return new AccountDeleted(done.userId(), done.shopClosed(), true, true, done.googlePlayStopped(), false);
+        }
         return done;
     }
 
@@ -172,18 +248,36 @@ public class SupportAccountDeletion {
         return t;
     }
 
-    /** The live account the ticket names, if its request is verified (409 REQUEST_NOT_VERIFIED otherwise). */
+    /**
+     * The live account the ticket names, if its request is verified (409 REQUEST_NOT_VERIFIED otherwise). A ticket
+     * made by hand: only by the code the person read back, for that account, in the last {@value #VERIFIED_MINUTES}
+     * minutes (409 CODE_NEEDED otherwise); support's tick that the phone was confirmed is never enough (N1).
+     */
     private Optional<UUID> accountOf(Ticket t) {
+        if (t.source() == in.apnidukan.helpdesk.domain.TicketSource.EMAIL_MANUAL) {
+            Optional<UUID> named = named(t);
+            if (named.isPresent() && !log.codeVerifiedSince(t.id(), named.get(),
+                    clock.instant().minus(Duration.ofMinutes(VERIFIED_MINUTES)))) {
+                throw new ApiException(HttpStatus.CONFLICT, "CODE_NEEDED",
+                        "Send a code to the account's phone and enter the code the person reads out to you.");
+            }
+            return named;
+        }
         boolean verified = switch (t.source()) {
             case CUSTOMER, PARTNER, WHATSAPP -> true;
             case EMAIL -> t.senderVerified();
-            case EMAIL_MANUAL -> t.phoneConfirmed();
+            case EMAIL_MANUAL -> false;   // above
         };
         if (!verified) {
             throw new ApiException(HttpStatus.CONFLICT, "REQUEST_NOT_VERIFIED",
                     "We can't be sure this request came from the account's owner. Ask them to write from the app, "
                             + "from WhatsApp on the account's number, or from the account's email.");
         }
+        return named(t);
+    }
+
+    /** The live account the ticket names, verified or not. */
+    private Optional<UUID> named(Ticket t) {
         if (t.requesterId() != null) {
             return users.isActive(t.requesterId()) ? Optional.of(t.requesterId()) : Optional.empty();
         }
@@ -195,6 +289,11 @@ public class SupportAccountDeletion {
             return users.findByVerifiedEmail(t.requesterEmail()).filter(users::isActive);
         }
         return Optional.empty();
+    }
+
+    private static ApiException accountChanged() {
+        return new ApiException(HttpStatus.CONFLICT, "ACCOUNT_CHANGED",
+                "This ticket now names another account. Check it again.");
     }
 
     private static ApiException accountNotFound() {

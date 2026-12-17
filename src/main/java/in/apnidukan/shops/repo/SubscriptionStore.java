@@ -310,6 +310,12 @@ public class SubscriptionStore {
                 + "ON CONFLICT (subscription_id) DO NOTHING", subscriptionId, shopId, ts(now));
     }
 
+    /** Whether a cancel of one of this salon's subscriptions is still waiting for Razorpay (Neha's L1). */
+    public boolean cancelWaiting(UUID shopId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM razorpay_cancellations "
+                + "WHERE shop_id = ?)", Boolean.class, shopId));
+    }
+
     /** Razorpay cancelled it (or it was over already). */
     public void cancelled(String subscriptionId) {
         jdbc.update("DELETE FROM razorpay_cancellations WHERE subscription_id = ?", subscriptionId);
@@ -325,13 +331,6 @@ public class SubscriptionStore {
                         + "WHERE subscription_id = ? RETURNING tries, wanted_at",
                 (rs, i) -> new CancelWaiting(rs.getInt(1), rs.getTimestamp(2).toInstant()), ts(now), subscriptionId)
                 .stream().findFirst();
-    }
-
-    /** Whether a cancel of this salon's Razorpay subscription is still waiting for Razorpay to confirm it. */
-    public boolean autoPayStopPending(UUID shopId) {
-        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM razorpay_cancellations WHERE shop_id = ?)",
-                Boolean.class, shopId);
-        return Boolean.TRUE.equals(yes);
     }
 
     /** Cancels not going through: failed {@code tries} times or more, or wanted before {@code wantedBefore}. */

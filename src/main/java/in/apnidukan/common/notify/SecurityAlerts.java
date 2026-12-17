@@ -56,7 +56,7 @@ public final class SecurityAlerts {
     /** What happened, and how many emails of it may go out an hour. */
     public enum Kind {
         ADMIN_SIGN_IN(20), ADMIN_CHANGED(20), TOKEN_REUSED(10), WALK_IN_LOOKUPS(10), WALK_IN_DELETES(10),
-        PLAY_REVIEW(10);
+        PLAY_REVIEW(10), SUPPORT_ACCOUNT_DELETION(30);
 
         private final int perHour;
 
@@ -112,6 +112,25 @@ public final class SecurityAlerts {
 
     static String time(Instant at) {
         return TIME.format(at.atZone(INDIA));
+    }
+
+    /** N7's longest device name in an alert. */
+    static final int DEVICE_NAME_MAX = 40;
+
+    /**
+     * N7: a device name as a phone (or anyone signing in) wrote it, safe to put in an alert: letters, digits and
+     * spaces only (no quotes, links, new lines or markup; an Indian script's vowel signs stay with their letters), runs of spaces as one, at most {@value #DEVICE_NAME_MAX}
+     * characters; "unknown device" when nothing is left.
+     */
+    public static String deviceName(String device) {
+        if (device == null) {
+            return "unknown device";
+        }
+        String kept = device.replaceAll("[^\\p{L}\\p{M}\\p{N} ]", "").replaceAll(" {2,}", " ").strip();
+        if (kept.length() > DEVICE_NAME_MAX) {
+            kept = kept.substring(0, DEVICE_NAME_MAX).strip();
+        }
+        return kept.isEmpty() ? "unknown device" : kept;
     }
 
     /** Every phone-number-like run of digits replaced by {@link #HIDDEN}. */

@@ -1032,6 +1032,28 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         deletionListeners.forEach(l -> l.checkCanDelete(userId, at));
     }
 
+    @Override
+    public String sendSupportCode(UUID userId, String ip) {
+        User user = users.findById(userId).filter(u -> !u.isDeleted() && u.getPhone() != null)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
+                        "This ticket doesn't name a Clozest account (or it was deleted already)."));
+        limitSends(ip);
+        SmsBudget.To to = SmsBudget.To.recovery(user.getPhone());
+        smsBudget.requireRoom(to);   // before a new code replaces one they already have
+        String code = otp.issue(OtpPurpose.SUPPORT_DELETE, user.getPhone(), ip);
+        sendSms(to, () -> sms.sendOtp(user.getPhone(), code));
+        return user.getPhone().substring(user.getPhone().length() - 2);
+    }
+
+    @Override
+    public void verifySupportCode(UUID userId, String code, String ip) {
+        User user = users.findById(userId).filter(u -> !u.isDeleted() && u.getPhone() != null)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
+                        "This ticket doesn't name a Clozest account (or it was deleted already)."));
+        limitVerifies(ip);
+        otp.verify(OtpPurpose.SUPPORT_DELETE, user.getPhone(), code, ip);
+    }
+
     /** M13 (AccountDeletions): the app's deletion, without the code; signed out everywhere after the commit. */
     @Override
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)

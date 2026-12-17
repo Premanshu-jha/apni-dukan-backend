@@ -1681,7 +1681,13 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   it owns, with its AutoPay and Google Play renewal), `POST /admin/tickets/{id}/account-deletion {userId}` closes that
   shop by the owner's own close and deletes the account by the app's own deletion (`OwnedShops`,
   `AccountDeletions`: one path each). Support people and super admins, 30 an hour each, logged in `admin_events`
-  (V154, validated in V155) without a phone or email. See `docs/grow-pro/api.md` §7b.
+  (V154, validated in V155) without a phone or email, and every deletion emailed to the super admins (ids only). A
+  ticket made by hand from an email is verified only by an SMS code to the account's own phone that the person reads
+  out (`/send-code`, `/verify-code`; `support_deletion_codes`, V190), never by support's tick. The answer says
+  `autoPayStopPending` until Razorpay confirms the cancel. See `docs/grow-pro/api.md` §7b.
+- **STOP and START replies:** one a number an India day, held by a unique key (`answer_day`, V191, index V192) even
+  when two servers queue one at once. A 502 or 504 from 360dialog's gateway counts as no answer (`UNKNOWN`, never sent
+  again).
 - **Under load:** the send loop runs on one server (job lease), claims rows (`claimed_at`, taken again after 10
   minutes) and asks the provider outside any transaction; the cap is one conditional UPDATE on the month row. A server
   that dies between the provider's answer and the row's update can send that message twice (the row is taken again):
@@ -2324,7 +2330,8 @@ Google's reviewer must be able to sign in for the whole review (the first can ta
 8 hours at most. So one **Play review number** signs in with a **fixed code**, no SMS (`PlayReviewNumber`):
 - **Off unless both are set** on the backend in Railway: `PLAY_REVIEW_PHONE` (a 10-digit number the company holds) and
   `PLAY_REVIEW_CODE` (6 digits; a secret: the founder pastes it into Railway and into Play Console only). One without
-  the other, a code that isn't 6 digits, or an easy one (111111, 123456, 654321…): the server refuses to start. Take
+  the other, a code that isn't 6 digits, or an easy one (111111, 123456, 654321…): the server refuses to start; so
+  does a number that a real (not test) account already has (pick a spare SIM no one signed up with). Take
   both off after approval: the number then gets no fixed code, and whoever is signed in with it is signed out at the
   next refresh (within 15 minutes).
 - **No SMS** is ever sent to it. The fixed code works for sign-in and for the salon's edit code; never for account
@@ -2339,8 +2346,10 @@ Google's reviewer must be able to sign in for the whole review (the first can ta
 - **Rate-limited:** 10 code tries an hour for the number, right or wrong (429 with Retry-After; 503 while Redis doesn't
   answer), on top of the per-network limits. The 11th try emails the super admins ("the Play review code is being
   guessed").
-- **Every sign-in** is in the security log, in `admin_events` (`PLAY_REVIEW_SIGN_IN`, with the device name) and emailed
-  to the super admins ("the Play review number signed in"; no number, no code).
+- **Every sign-in** is in the security log, in `admin_events` (`PLAY_REVIEW_SIGN_IN`, with the device name: letters,
+  digits and spaces only, at most 40) and emailed to the super admins ("the Play review number signed in"; no number,
+  no code).
+- **No shop is ever handed over** to the review number, a test phone or a test account (409 `HANDOVER_NOT_ALLOWED`).
 
 **Setting it up before sending the apps for review (Karthik's 6a):**
 1. Founder: Railway → the backend → Variables: `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` (a code of his choice, not
