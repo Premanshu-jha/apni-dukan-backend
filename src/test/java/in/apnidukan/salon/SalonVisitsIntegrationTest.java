@@ -660,6 +660,52 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
+    void onGrowAnAppCustomersComeBackReminderGoesAfterTheirOwnGap() {
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
+        UUID regular = person();
+        // Haircuts 10 days apart (the service says 21): from the third visit day on, their own gap is 10 days
+        completedVisit(regular, at("11:00"));
+        CLOCK.set(at("09:00").plus(Duration.ofDays(10)));
+        completedVisit(regular, at("11:00").plus(Duration.ofDays(10)));
+        CLOCK.set(at("09:00").plus(Duration.ofDays(20)));
+        UUID third = completedVisit(regular, at("11:00").plus(Duration.ofDays(20)));
+        Instant ownGap = at("10:00").plus(Duration.ofDays(30));
+        assertThat(moment("own_gap_at", third)).isEqualTo(ownGap);
+        assertThat(moment("remind_at", third)).isEqualTo(at("10:00").plus(Duration.ofDays(41)));
+        jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
+
+        CLOCK.set(ownGap);
+        followUps.runOnce();
+        // One reminder, from the latest visit (the earlier visits' are dropped: they came again since)
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH' AND user_id = '"
+                + regular + "'")).isEqualTo(1);
+        assertThat(count("visit_follow_ups WHERE appointment_id = '" + third
+                + "' AND (remind_at IS NOT NULL OR own_gap_at IS NOT NULL)")).isZero();
+    }
+
+    @Test
+    void onStartAnAppCustomersComeBackReminderKeepsTheServicesDays() {
+        UUID regular = person();
+        completedVisit(regular, at("11:00"));
+        CLOCK.set(at("09:00").plus(Duration.ofDays(10)));
+        completedVisit(regular, at("11:00").plus(Duration.ofDays(10)));
+        CLOCK.set(at("09:00").plus(Duration.ofDays(20)));
+        UUID third = completedVisit(regular, at("11:00").plus(Duration.ofDays(20)));
+        jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
+        CLOCK.set(at("10:00").plus(Duration.ofDays(30)));
+        followUps.runOnce();
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND user_id = '" + regular + "'"))
+                .isZero();
+        // The own-gap time is dropped; the services' time (21 days after the visit) stays and goes then
+        assertThat(count("visit_follow_ups WHERE appointment_id = '" + third
+                + "' AND own_gap_at IS NULL AND remind_at IS NOT NULL")).isEqualTo(1);
+        CLOCK.set(at("10:00").plus(Duration.ofDays(41)));
+        followUps.runOnce();
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH' AND user_id = '"
+                + regular + "'")).isEqualTo(1);
+    }
+
+    @Test
     void aVisitEndingLateInTheEveningIsAskedAboutTheNextMorning() {
         UUID customer = person();
         UUID b = completedVisit(customer, at("20:30"));

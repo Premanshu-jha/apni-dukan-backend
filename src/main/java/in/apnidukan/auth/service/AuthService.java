@@ -60,7 +60,7 @@ import java.util.UUID;
  * database transaction, then notices (SMS, email) after it has committed.
  */
 @Service
-public class AuthService {
+public class AuthService implements in.apnidukan.common.context.AccountDeletions {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
@@ -114,6 +114,10 @@ public class AuthService {
     private final Duration adminCodeWindow;
     private final SecurityLog securityLog;
     private final PrivacyVault vault;
+    /** H3: the super admins are emailed on an admin sign-in and on a copied refresh token. */
+    private final TeamAlerts teamAlerts;
+    /** G1: Google's reviewer signs in with one configured number and a fixed code (off unless both are set). */
+    private final PlayReviewNumber playReview;
     private final SecureRandom random = new SecureRandom();
 
     public AuthService(UserRepository users, RefreshTokenRepository refreshTokens, OtpService otp,
@@ -127,7 +131,8 @@ public class AuthService {
                        RefreshTokenStore tokenStore, TestAccountShops testAccountShops, AdminTeamService team,
                        List<PhoneChangeListener> phoneListeners, EditUnlockStore editUnlocks,
                        List<LanguageChangeListener> languageListeners, AdminSessionStore adminSessions,
-                       SecurityLog securityLog, PrivacyVault vault,
+                       SecurityLog securityLog, PrivacyVault vault, TeamAlerts teamAlerts,
+                       PlayReviewNumber playReview,
                        @Value("${app.auth.refresh-grace-seconds:30}") long refreshGraceSeconds,
                        @Value("${app.auth.admin-code-hours:12}") long adminCodeHours) {
         if (refreshGraceSeconds < 0 || refreshGraceSeconds > RETRY_GRACE.toSeconds()) {
@@ -142,6 +147,8 @@ public class AuthService {
         this.adminSessions = adminSessions;
         this.securityLog = securityLog;
         this.vault = vault;
+        this.teamAlerts = teamAlerts;
+        this.playReview = playReview;
         this.adminCodeWindow = Duration.ofHours(adminCodeHours);
         this.phoneListeners = phoneListeners;
         this.editUnlocks = editUnlocks;
@@ -194,6 +201,9 @@ public class AuthService {
         String phone = PhoneNumbers.normalize(phoneInput);
         limitSends(ip);
         humans.require(captchaToken, ip);
+        if (playReview.isReviewPhone(phone)) {
+            return;   // the Play review number: its fixed code, never an SMS
+        }
         if (testMode.acceptsAnyCode(phone)) {
             return;   // OTP test mode: a test number signs in with any 6 digits, no SMS
         }
@@ -208,7 +218,11 @@ public class AuthService {
     public AuthTokens verifyLoginOtp(String phoneInput, String code, String device, String ip) {
         String phone = PhoneNumbers.normalize(phoneInput);
         limitVerifies(ip);
-        boolean testSignIn = testCodeAccepted(phone, code);
+        boolean reviewSignIn = playReview.isReviewPhone(phone);
+        if (reviewSignIn) {
+            playReview.check(code);   // its fixed code only (429 past 10 tries an hour); no SMS code exists for it
+        }
+        boolean testSignIn = reviewSignIn || testCodeAccepted(phone, code);
         if (!testSignIn) {
             otp.verify(OtpPurpose.LOGIN, phone, code, ip);
         }
@@ -219,12 +233,20 @@ public class AuthService {
                     // Changed between the check and now (made an admin, or a real account): the real code only
                     throw new ApiException(HttpStatus.BAD_REQUEST, "WRONG_CODE", "That code is not correct");
                 }
+                if (reviewSignIn && !playReview.onlyTestSalons(existing.getId())) {
+                    // The review account was added to a real salon: the fixed code must never open it
+                    log.warn("Play review number refused: its account is in a salon of a real owner");
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "WRONG_CODE", "That code is not correct");
+                }
                 if (!testSignIn && existing.isTestAccount()) {
                     // The real holder of a former test number signed in with the SMS code: the account is theirs
                     // now, and every tester still signed in to it is signed out
                     becomeReal(existing);
                 }
                 signedIn(existing.getId(), phone, device, false, testSignIn);
+                if (reviewSignIn) {
+                    playReview.signedIn(existing.getId(), trimDevice(device));
+                }
                 return issueTokens(existing, device, false);
             }
             User created;
@@ -239,6 +261,9 @@ public class AuthService {
                 throw new ApiException(HttpStatus.CONFLICT, "TRY_AGAIN", "Please try again.");
             }
             signedIn(created.getId(), phone, device, true, testSignIn);
+            if (reviewSignIn) {
+                playReview.signedIn(created.getId(), trimDevice(device));
+            }
             return issueTokens(created, device, true);
         });
     }
@@ -342,6 +367,7 @@ public class AuthService {
                 // The database's sign-out stands even if Redis doesn't answer (an error here would undo it)
                 revocations.revokeAllOrWarn(user.getId(), "A copied refresh token came back: signed out everywhere");
                 log.warn("Refresh token reused for user {}: all sessions ended", user.getId());
+                teamAlerts.tokenReused(user);   // emailed once this sign-out has committed
                 throw unauthorized("REFRESH_TOKEN_REUSED",
                         "For your safety you were signed out everywhere. Sign in again.");
             }
@@ -361,7 +387,7 @@ public class AuthService {
             refreshTokens.revokeIfActive(stored.id(), now, RevokeReason.EXPIRED);
             throw unauthorized("REFRESH_TOKEN_EXPIRED", "Sign in again.");
         }
-        if (user.isTestAccount() && !testMode.acceptsAnyCode(user.getPhone())) {
+        if (user.isTestAccount() && !testMode.acceptsAnyCode(user.getPhone()) && !playReview.keepsSignedIn(user)) {
             // A test account lives only while OTP test mode is on for its number
             refreshTokens.revokeIfActive(stored.id(), now, RevokeReason.EXPIRED);
             throw unauthorized("TEST_MODE_OFF", "Test mode is off. Sign in again.");
@@ -816,8 +842,8 @@ public class AuthService {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only a shop's owner needs this code.");
         }
         limitSends(ip);
-        if (testMode.acceptsAnyCode(user.getPhone())) {
-            return;
+        if (testMode.acceptsAnyCode(user.getPhone()) || playReview.keepsSignedIn(user)) {
+            return;   // test mode, or the Play review account (its fixed code): no SMS
         }
         SmsBudget.To to = SmsBudget.To.signedIn(user.getPhone());
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
@@ -832,7 +858,9 @@ public class AuthService {
     public Instant unlockEditing(UUID userId, String code, String ip) {
         User user = me(userId);
         limitVerifies(ip);
-        if (!testCodeAccepted(user.getPhone(), code)) {
+        if (playReview.keepsSignedIn(user)) {
+            playReview.check(code);   // the Play review account's fixed code (it never gets an SMS)
+        } else if (!testCodeAccepted(user.getPhone(), code)) {
             otp.verify(OtpPurpose.EDIT_UNLOCK, user.getPhone(), code, ip);
         }
         return editUnlocks.unlock(userId);
@@ -885,6 +913,7 @@ public class AuthService {
         }
         adminSessions.record(sessionId, userId, adminCodeWindow);
         securityLog.record(SecurityLog.Kind.ADMIN_ACCESS, userId, Map.of("session", sessionId.toString()));
+        teamAlerts.adminSignedIn(user);
         JwtService.IssuedToken access = accessToken(user, sessionId, true);
         return new AdminAccess(access.token(), access.expiresAt(), user);
     }
@@ -951,26 +980,36 @@ public class AuthService {
         Instant at = Instant.now(clock);
         deletionListeners.forEach(l -> l.checkCanDelete(userId, at));
         otp.verify(OtpPurpose.DELETE_ACCOUNT, me.getPhone(), code, ip);
-        tx.executeWithoutResult(status -> {
-            requireNotOwner(userId);
-            team.accountDeleting(userId);   // a team member: the team lock first, as every team change takes it
-            Instant now = Instant.now(clock);
-            // The modules first: they take their own locks (a customer's bookings) before this person's row,
-            // the order a booking takes them in too
-            deletionListeners.forEach(l -> l.accountDeleted(userId, now));
-            memberships.find(userId).ifPresent(m -> memberships.removeMember(m.shopId(), userId));
-            User user = users.lockById(userId).filter(u -> !u.isDeleted())
-                    .orElseThrow(() -> unauthorized("NOT_SIGNED_IN", "Sign in first."));   // deleted meanwhile
-            requireNotOwner(userId);   // again, under the lock: a shop registered meanwhile held this row first
-            refreshTokens.revokeAllForUser(userId, now);
-            refreshTokens.forgetDevices(userId);
-            // The locked copy (a year, then erased) and the log line, before the details are wiped
-            vault.keep(PrivacyVault.Subject.USER, userId.toString(), "ACCOUNT_DELETED", identity(user), now);
-            securityLog.record(SecurityLog.Kind.ACCOUNT_DELETED, userId, Map.of());
-            user.anonymise(now);
-            users.saveAndFlush(user);
-            team.accountDeleted(userId);   // a field agent's pincodes go, their waiting visits to someone else
-        });
+        tx.executeWithoutResult(status -> deleteNow(userId));
+        signOutEverywhere(userId);
+    }
+
+    /**
+     * The deletion itself, in the caller's transaction (the app's after the code, support's after closing the shop):
+     * the same steps either way, so there is one deletion path.
+     */
+    private void deleteNow(UUID userId) {
+        requireNotOwner(userId);
+        team.accountDeleting(userId);   // a team member: the team lock first, as every team change takes it
+        Instant now = Instant.now(clock);
+        // The modules first: they take their own locks (a customer's bookings) before this person's row,
+        // the order a booking takes them in too
+        deletionListeners.forEach(l -> l.accountDeleted(userId, now));
+        memberships.find(userId).ifPresent(m -> memberships.removeMember(m.shopId(), userId));
+        User user = users.lockById(userId).filter(u -> !u.isDeleted())
+                .orElseThrow(() -> unauthorized("NOT_SIGNED_IN", "Sign in first."));   // deleted meanwhile
+        requireNotOwner(userId);   // again, under the lock: a shop registered meanwhile held this row first
+        refreshTokens.revokeAllForUser(userId, now);
+        refreshTokens.forgetDevices(userId);
+        // The locked copy (a year, then erased) and the log line, before the details are wiped
+        vault.keep(PrivacyVault.Subject.USER, userId.toString(), "ACCOUNT_DELETED", identity(user), now);
+        securityLog.record(SecurityLog.Kind.ACCOUNT_DELETED, userId, Map.of());
+        user.anonymise(now);
+        users.saveAndFlush(user);
+        team.accountDeleted(userId);   // a field agent's pincodes go, their waiting visits to someone else
+    }
+
+    private void signOutEverywhere(UUID userId) {
         try {
             revocations.revokeAll(userId);   // after the commit: tokens still in use stop working now
         } catch (DataAccessException redisDown) {
@@ -979,6 +1018,54 @@ public class AuthService {
             log.warn("Account {} deleted, but Redis didn't take the sign-out ({})", userId,
                     redisDown.getClass().getSimpleName());
         }
+    }
+
+    /** M13 (AccountDeletions): as the app's own check, and never someone on the Apni Dukan team. */
+    @Override
+    public void checkCanDeleteForSupport(UUID userId) {
+        AdminRole role = users.findById(userId).map(User::getAdminRole).orElse(AdminRole.NONE);
+        if (role != AdminRole.NONE) {
+            throw new ApiException(HttpStatus.CONFLICT, "TEAM_MEMBER",
+                    "This account is on the Apni Dukan team. Take it off the team first.");
+        }
+        Instant at = Instant.now(clock);
+        deletionListeners.forEach(l -> l.checkCanDelete(userId, at));
+    }
+
+    @Override
+    public String sendSupportCode(UUID userId, String ip) {
+        User user = users.findById(userId).filter(u -> !u.isDeleted() && u.getPhone() != null)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
+                        "This ticket doesn't name a Clozest account (or it was deleted already)."));
+        limitSends(ip);
+        SmsBudget.To to = SmsBudget.To.recovery(user.getPhone());
+        smsBudget.requireRoom(to);   // before a new code replaces one they already have
+        String code = otp.issue(OtpPurpose.SUPPORT_DELETE, user.getPhone(), ip);
+        sendSms(to, () -> sms.sendOtp(user.getPhone(), code));
+        return user.getPhone().substring(user.getPhone().length() - 2);
+    }
+
+    @Override
+    public void verifySupportCode(UUID userId, String code, String ip) {
+        User user = users.findById(userId).filter(u -> !u.isDeleted() && u.getPhone() != null)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
+                        "This ticket doesn't name a Clozest account (or it was deleted already)."));
+        limitVerifies(ip);
+        otp.verify(OtpPurpose.SUPPORT_DELETE, user.getPhone(), code, ip);
+    }
+
+    /** M13 (AccountDeletions): the app's deletion, without the code; signed out everywhere after the commit. */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void deleteForSupport(UUID userId) {
+        checkCanDeleteForSupport(userId);
+        deleteNow(userId);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                signOutEverywhere(userId);
+            }
+        });
     }
 
     /** What deleting the account wipes from the person's row, for the locked copy. */

@@ -73,7 +73,8 @@ class SalonDashboardTest {
     }
 
     private SalonDashboard dashboard(int atOnce) {
-        return new SalonDashboard(access, store, plans, limits, clock, 60, atOnce, 5, 100);
+        return new SalonDashboard(access, store, plans, mock(in.apnidukan.common.context.WhatsAppOptOuts.class),
+                () -> true, limits, clock, 60, atOnce, 5, 100);
     }
 
     private SalonDashboard on() {
@@ -407,5 +408,20 @@ class SalonDashboardTest {
             assertThat(e.getRetryAfterSeconds()).isEqualTo(12L);
         });
         verifyNoInteractions(store);
+    }
+
+    @Test
+    void dueSaysClozestRemindsTheWalkInsOnWhatsAppButNotTheNumbersThatRepliedStop() {
+        when(plans.planOf(SHOP)).thenReturn(Optional.of(in.apnidukan.salon.domain.SalonPlan.GROW));
+        when(store.due(eq(SHOP), any(), any(), any(), anyInt())).thenReturn(new DashboardStore.DueList(5, 1,
+                List.of(), List.of("9848012345", "9848012346", "9848012347")));
+        in.apnidukan.common.context.WhatsAppOptOuts optOuts = mock(in.apnidukan.common.context.WhatsAppOptOuts.class);
+        when(optOuts.stoppedAmong(any())).thenReturn(java.util.Set.of("9848012346"));
+        SalonDashboard d = new SalonDashboard(access, store, plans, optOuts, () -> true, limits, clock, 60, 3, 5, 100);
+        assertThat(d.dashboard(OWNER, null, null).due().auto()).as("1 online + 2 walk-ins").isEqualTo(3);
+        // Deepak 3: before WhatsApp is set up no walk-in is counted as reminded
+        SalonDashboard notLive = new SalonDashboard(access, store, plans, optOuts, () -> false, limits, clock, 60, 3, 5,
+                100);
+        assertThat(notLive.dashboard(OWNER, null, null).due().auto()).as("the online one only").isEqualTo(1);
     }
 }

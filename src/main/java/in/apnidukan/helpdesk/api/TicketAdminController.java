@@ -34,24 +34,89 @@ public class TicketAdminController {
 
     private final TicketService tickets;
     private final CurrentUserProvider currentUser;
+    private final in.apnidukan.helpdesk.service.SupportAccountDeletion accountDeletion;
+    private final in.apnidukan.common.web.ClientAddress client;
 
-    public TicketAdminController(TicketService tickets, CurrentUserProvider currentUser) {
+    public TicketAdminController(TicketService tickets, CurrentUserProvider currentUser,
+                                 in.apnidukan.helpdesk.service.SupportAccountDeletion accountDeletion,
+                                 in.apnidukan.common.web.ClientAddress client) {
         this.tickets = tickets;
         this.currentUser = currentUser;
+        this.accountDeletion = accountDeletion;
+        this.client = client;
+    }
+
+    /**
+     * M13, step 1: the account this ticket's verified request names, for support to confirm with the person:
+     * {userId, kind (CUSTOMER or SHOP_OWNER), name, shop: {shopId, shopCode, name, type, status, autoPay, googlePlay} or
+     * null, deleted}. See SupportAccountDeletion for the refusals.
+     */
+    @PostMapping("/{id}/account-deletion/check")
+    public in.apnidukan.helpdesk.service.SupportAccountDeletion.AccountToDelete checkAccountDeletion(
+            @PathVariable UUID id) {
+        return accountDeletion.check(me(), id);
+    }
+
+    /**
+     * M13, step 2: deletes the account step 1 named ({@code userId}), closing the shop it owns first: {userId,
+     * shopClosed, autoPayStopped, googlePlayStopped, alreadyDeleted}. 409 ACCOUNT_CHANGED if the ticket now names
+     * another account.
+     */
+    @PostMapping("/{id}/account-deletion")
+    public in.apnidukan.helpdesk.service.SupportAccountDeletion.AccountDeleted deleteAccount(@PathVariable UUID id,
+            @Valid @RequestBody DeleteAccount body) {
+        return accountDeletion.delete(me(), id, body.userId());
+    }
+
+    /** @param userId the account step 1 named */
+    public record DeleteAccount(@NotNull UUID userId) {
+    }
+
+    /**
+     * M13 (N1), a ticket made by hand only: sends a one-time code by SMS to the phone of the account the ticket names,
+     * for the person to read out: 202 {userId, sentTo: "ending 45"}. 409 CODE_NOT_NEEDED (not made by hand), 404
+     * ACCOUNT_NOT_FOUND, 429 TOO_MANY_CODES (3 an account's phone in 10 minutes) and TOO_MANY_REQUESTS, 503
+     * SMS_PAUSED (the SMS budget), SMS_FAILED, SERVICE_BUSY.
+     */
+    @PostMapping("/{id}/account-deletion/send-code")
+    public ResponseEntity<in.apnidukan.helpdesk.service.SupportAccountDeletion.CodeSent> sendAccountDeletionCode(
+            @PathVariable UUID id, jakarta.servlet.http.HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(accountDeletion.sendCode(me(), id, client.of(request)));
+    }
+
+    /**
+     * M13 (N1): the code the person read out, for the account send-code named: 200 {userId, verifiedUntil}; then step
+     * 1 and 2 work on this ticket for that account for 30 minutes. 400 WRONG_CODE, CODE_EXPIRED; 429 TOO_MANY_ATTEMPTS
+     * (send a new one), TRY_LATER, LOCKED_FOR_TODAY, TOO_MANY_REQUESTS; 409 ACCOUNT_CHANGED (the ticket now names
+     * another account), CODE_NOT_NEEDED.
+     */
+    @PostMapping("/{id}/account-deletion/verify-code")
+    public in.apnidukan.helpdesk.service.SupportAccountDeletion.CodeVerified verifyAccountDeletionCode(
+            @PathVariable UUID id, @Valid @RequestBody DeletionCode body, jakarta.servlet.http.HttpServletRequest request) {
+        return accountDeletion.verifyCode(me(), id, body.userId(), body.code(), client.of(request));
+    }
+
+    /** @param userId the account send-code named; @param code the 6 digits the person read out */
+    public record DeletionCode(@NotNull UUID userId,
+                               @NotNull @jakarta.validation.constraints.Pattern(regexp = "\\d{6}") String code) {
     }
 
     /**
      * @param view     ACTIVE (default), OPEN, WAITING, RESOLVED or UNASSIGNED (super admins)
      * @param assignee super admins: one person's tickets
+     * @param pro      true: only tickets from Pro salons (priority support)
      * @param before   the next page: the previous page's last lastMessageAt, exactly as received
      * @param beforeId and its id
+     * @param beforePro and its pro (Pro salons' tickets come first on every page; null: read from that ticket)
      */
     @GetMapping
     public List<Summary> list(@RequestParam(required = false) String view,
                               @RequestParam(required = false) UUID assignee,
+                              @RequestParam(required = false) Boolean pro,
                               @RequestParam(required = false) Instant before,
-                              @RequestParam(required = false) UUID beforeId) {
-        return tickets.list(me(), view, assignee, before, beforeId);
+                              @RequestParam(required = false) UUID beforeId,
+                              @RequestParam(required = false) Boolean beforePro) {
+        return tickets.list(me(), view, assignee, Boolean.TRUE.equals(pro), before, beforeId, beforePro);
     }
 
     /**

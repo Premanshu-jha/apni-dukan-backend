@@ -66,6 +66,20 @@ class ShopDirectoryNearbyTest {
     }
 
     @Test
+    void forARealCustomerTestSalonsAreLeftOutInTheQueryWithNoMoreParameters() {
+        // Deepak 7: the Play review salon (its owner a test account) never shows up for real customers
+        assertThat(nearby(null, null)).doesNotContain("test_account");
+        jdbc.sql.clear();
+        jdbc.args.clear();
+        directory.nearby("SALON", new BigDecimal("17.466"), new BigDecimal("78.365"), 2000, 30, null, true, null,
+                false);
+        String sql = jdbc.sql.get(0);
+        assertThat(sql).contains("o.role = 'OWNER' AND ou.test_account");
+        assertThat(sql.indexOf("test_account")).isLessThan(sql.indexOf("ORDER BY metres, s.id"));
+        assertThat(sql.chars().filter(c -> c == '?').count()).as(sql).isEqualTo(jdbc.args.get(0).size());
+    }
+
+    @Test
     void whilePaymentsArentSetUpNoSalonIsLeftOutForNotPaying() {
         when(payments.ready()).thenReturn(false);
         String sql = nearby(null, null);

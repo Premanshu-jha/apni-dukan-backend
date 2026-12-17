@@ -78,6 +78,8 @@ public class PlanChanges {
     static final int BATCH = 50;
     /** A refund taken by a server is left to it this long before another try. */
     static final Duration REFUND_RETRY = Duration.ofMinutes(10);
+    /** A refund tried this many times (or failed by Razorpay once) is on the admin website's failing list. */
+    public static final int REFUND_ALERT_TRIES = 3;
     /** The owner is reminded to finish a change this long before it closes (25 hours before the next charge). */
     static final Duration REMIND_BEFORE = Duration.ofHours(48);
     /** A round stops after this, well inside its 4-minute lease. */
@@ -642,8 +644,25 @@ public class PlanChanges {
                 ownTransaction.executeWithoutResult(s -> changes.refunded(paymentId, now()));
             }
         } catch (ApiException | RazorpayGateway.UnknownToRazorpay e) {
-            log.warn("Couldn't refund payment {} now; will try again", paymentId);
+            // The alert: from its 3rd try on, an ERROR each time, and it is on the admin website's failing list
+            Integer tries = ownTransaction.execute(st -> changes.attempts(paymentId));
+            if (failures.get() > 0 || tries != null && tries >= REFUND_ALERT_TRIES) {
+                log.error("Refund of payment {} still isn't going through; see Admin > Payments > Refunds failing",
+                        paymentId);
+            } else {
+                log.warn("Couldn't refund payment {} now; will try again", paymentId);
+            }
         }
+    }
+
+    /** The payments of this salon kept to refund in full (refunded or not): "check payment again" compares them. */
+    java.util.Set<String> refundsOf(UUID shopId) {
+        return changes.refundsOf(shopId);
+    }
+
+    /** Why this payment is kept to refund (SAME_MONTH, LATE_DIFFERENCE, SHOP_CLOSED, AFTER_STOP), if it is. */
+    java.util.Optional<String> refundReason(String paymentId) {
+        return changes.refundReason(paymentId);
     }
 
     /** Whether this payment is one we refund in full (two charges for one month, a late difference). */
@@ -658,6 +677,12 @@ public class PlanChanges {
     @Transactional(propagation = Propagation.MANDATORY)
     public String onRefundFailed(String paymentId) {
         if (!changes.refundFailed(paymentId)) {
+            if (changes.settledByHand(paymentId)) {
+                // Paid back by hand meanwhile: never tried again (that would pay twice)
+                log.warn("Razorpay's refund of payment {} failed after a super admin settled it by hand: not tried "
+                        + "again", paymentId);
+                return "SETTLED_BY_HAND";
+            }
             return null;
         }
         log.error("Razorpay's refund of payment {} failed: it is tried again; check it in the dashboard", paymentId);
@@ -932,7 +957,7 @@ public class PlanChanges {
                 ownTransaction.executeWithoutResult(s -> store.cancelled(subscriptionId));
             }
         } catch (RuntimeException e) {
-            log.warn("Couldn't cancel Razorpay subscription {} now; will try again", subscriptionId);
+            SubscriptionService.cancelNotDone(store, ownTransaction, subscriptionId, now());
         }
     }
 
@@ -947,9 +972,10 @@ public class PlanChanges {
 
     /** "AutoPay is on: Clozest Pro, ₹1999 a month" to the owner (the plan named, as every plan message). */
     private void tellAutoPay(UUID shopId, Plan plan) {
-        tell(shopId, "SUBSCRIPTION_AUTOPAY", "AutoPay is on", label(plan) + ": ₹" + plan.priceRupees()
+        String price = in.apnidukan.common.notify.IndianRupees.format(plan.priceRupees());
+        tell(shopId, "SUBSCRIPTION_AUTOPAY", "AutoPay is on", label(plan) + ": ₹" + price
                         + " will be paid each month by itself, until you stop it.", now(),
-                SubscriptionService.text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", plan.priceRupees())));
+                SubscriptionService.text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", price)));
     }
 
     private void tell(UUID shopId, String type, String title, String body, Instant now, Notifications.Text text) {

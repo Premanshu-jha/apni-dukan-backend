@@ -148,6 +148,15 @@ public class SubscriptionStore {
                 .stream().findFirst();
     }
 
+    /** The rows of these salons (those that have one), in one read. */
+    public List<Row> findAll(java.util.Collection<UUID> shopIds) {
+        if (shopIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE shop_id = ANY(?)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())), ROW);
+    }
+
     /** The row, locked until the transaction ends (one change at a time per salon). */
     public Optional<Row> lock(UUID shopId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE shop_id = ? FOR UPDATE", ROW, shopId)
@@ -298,17 +307,144 @@ public class SubscriptionStore {
     /** A Razorpay subscription to cancel (razorpay_cancellations): tried at once, then by the job until it is done. */
     public void wantCancelled(String subscriptionId, UUID shopId, Instant now) {
         jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) VALUES (?, ?, ?) "
-                + "ON CONFLICT (subscription_id) DO NOTHING", subscriptionId, shopId, ts(now));
+                + "ON CONFLICT (subscription_id) DO UPDATE SET confirmed_at = NULL "
+                + "WHERE razorpay_cancellations.confirmed_at IS NOT NULL", subscriptionId, shopId, ts(now));
     }
 
-    /** Razorpay cancelled it (or it was over already). */
+    /**
+     * B2: when this Razorpay subscription's cancel was first asked (confirmed or not), if it ever was: a charge it
+     * makes after that is given back.
+     */
+    public Optional<Instant> cancelAskedAt(String subscriptionId) {
+        return jdbc.queryForList("SELECT wanted_at FROM razorpay_cancellations WHERE subscription_id = ?",
+                Timestamp.class, subscriptionId).stream().findFirst().map(Timestamp::toInstant);
+    }
+
+    /**
+     * Takes the digest of this kind to send now: true when none went since {@code before} (one statement, so two
+     * servers never both send it).
+     */
+    public boolean claimDigest(String kind, Instant now, Instant before) {
+        return jdbc.update("INSERT INTO payment_digest_sent (kind, sent_at) VALUES (?, ?) ON CONFLICT (kind) "
+                + "DO UPDATE SET sent_at = EXCLUDED.sent_at WHERE payment_digest_sent.sent_at < ?", kind, ts(now),
+                ts(before)) == 1;
+    }
+
+    /**
+     * Deepak's 5: the shop is closed, or has no owner whose account is still there (deleted): a charge for it is
+     * never kept.
+     */
+    public boolean closedOrOwnerGone(UUID shopId) {
+        Boolean yes = jdbc.queryForObject("SELECT s.status = 'CLOSED' OR NOT EXISTS (SELECT 1 FROM shop_members m "
+                + "JOIN users u ON u.id = m.user_id WHERE m.shop_id = s.id AND m.role = 'OWNER' "
+                + "AND u.deleted_at IS NULL) FROM shops s WHERE s.id = ?", Boolean.class, shopId);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * B1: since when the shop has been gone, as closedOrOwnerGone sees it: its closing (its latest CLOSED event, else
+     * status_since) or its owner's account deletion, the earlier of the two known. Empty when it isn't gone; a gone
+     * shop whose moment is unknown (no owner row left to tell) has {@code since} null.
+     */
+    public record Gone(Instant since) {
+    }
+
+    public Optional<Gone> goneSince(UUID shopId) {
+        return jdbc.query("""
+                SELECT s.status = 'CLOSED' AS closed,
+                       CASE WHEN s.status = 'CLOSED' THEN coalesce(
+                           (SELECT max(e.at) FROM shop_events e WHERE e.shop_id = s.id AND e.event = 'CLOSED'),
+                           s.status_since) END AS closed_at,
+                       NOT EXISTS (SELECT 1 FROM shop_members m JOIN users u ON u.id = m.user_id
+                                   WHERE m.shop_id = s.id AND m.role = 'OWNER' AND u.deleted_at IS NULL) AS no_owner,
+                       (SELECT min(u.deleted_at) FROM shop_members m JOIN users u ON u.id = m.user_id
+                        WHERE m.shop_id = s.id AND m.role = 'OWNER' AND u.deleted_at IS NOT NULL) AS owner_deleted_at
+                FROM shops s WHERE s.id = ?""", (rs, i) -> {
+                    if (!rs.getBoolean("closed") && !rs.getBoolean("no_owner")) {
+                        return Optional.<Gone>empty();
+                    }
+                    Instant closedAt = rs.getTimestamp("closed_at") == null ? null
+                            : rs.getTimestamp("closed_at").toInstant();
+                    Instant deletedAt = rs.getTimestamp("owner_deleted_at") == null ? null
+                            : rs.getTimestamp("owner_deleted_at").toInstant();
+                    Instant since = closedAt == null ? deletedAt : deletedAt == null ? closedAt
+                            : closedAt.isBefore(deletedAt) ? closedAt : deletedAt;
+                    return Optional.of(new Gone(since));
+                }, shopId).stream().findFirst().flatMap(g -> g);
+    }
+
+    /**
+     * A salon without a subscription yet: its own plan (salon_plans, V120: the salon module's SalonPlanStore reads it
+     * the same way), for support's summary. Empty: Start.
+     */
+    public Optional<String> ownPlan(UUID shopId) {
+        return jdbc.queryForList("SELECT plan FROM salon_plans WHERE shop_id = ?", String.class, shopId).stream()
+                .findFirst();
+    }
+
+    /** The shop's type (SALON, KIRANA), if it exists. */
+    public Optional<String> shopType(UUID shopId) {
+        return jdbc.queryForList("SELECT type FROM shops WHERE id = ?", String.class, shopId).stream().findFirst();
+    }
+
+    /**
+     * Neha's A2: whether a stop of the salon's Google Play subscription still waits for Google to confirm it (a dropped
+     * purchase not cancelled yet; one Google replaced is never cancelled and so never waits).
+     */
+    public boolean googlePlayStopPending(UUID shopId) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM play_dropped_purchases WHERE shop_id = ? "
+                + "AND NOT cancelled)", Boolean.class, shopId);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * Whether the salon's AutoPay stop still waits for Razorpay to confirm it (Neha's L1 and re-check): a cancel of
+     * its current subscription, or, when it has none now (its AutoPay was just stopped), any cancel of the salon's. A
+     * cancel of another of its subscriptions (a dropped plan change's new one) doesn't count: the AutoPay it pays with
+     * is on. The salon's row by its key, then a cancel by its key (or, with none current, the salon's few).
+     */
+    public boolean autoPayStopPending(UUID shopId) {
+        return jdbc.queryForList("""
+                        SELECT CASE WHEN s.razorpay_subscription_id IS NOT NULL
+                            THEN EXISTS (SELECT 1 FROM razorpay_cancellations c
+                                         WHERE c.subscription_id = s.razorpay_subscription_id
+                                           AND c.confirmed_at IS NULL)
+                            ELSE EXISTS (SELECT 1 FROM razorpay_cancellations c WHERE c.shop_id = s.shop_id
+                                         AND c.confirmed_at IS NULL) END
+                        FROM salon_subscriptions s WHERE s.shop_id = ?""", Boolean.class, shopId)
+                .stream().anyMatch(Boolean.TRUE::equals);
+    }
+
+    /** Razorpay cancelled it (or it was over already): kept, confirmed (B2: a later charge of it is known). */
     public void cancelled(String subscriptionId) {
-        jdbc.update("DELETE FROM razorpay_cancellations WHERE subscription_id = ?", subscriptionId);
+        jdbc.update("UPDATE razorpay_cancellations SET confirmed_at = now() WHERE subscription_id = ? "
+                + "AND confirmed_at IS NULL", subscriptionId);
+    }
+
+    /** A cancel not done yet: how many tries failed so far and when it was wanted. */
+    public record CancelWaiting(int tries, Instant wantedAt) {
+    }
+
+    /** A try to cancel failed: counted (V180). Empty when it isn't waiting any more. */
+    public Optional<CancelWaiting> cancelFailed(String subscriptionId, Instant now) {
+        return jdbc.query("UPDATE razorpay_cancellations SET tries = tries + 1, last_tried_at = ? "
+                        + "WHERE subscription_id = ? AND confirmed_at IS NULL RETURNING tries, wanted_at",
+                (rs, i) -> new CancelWaiting(rs.getInt(1), rs.getTimestamp(2).toInstant()), ts(now), subscriptionId)
+                .stream().findFirst();
+    }
+
+    /** Cancels not going through: failed {@code tries} times or more, or wanted before {@code wantedBefore}. */
+    public long cancelsStuck(int tries, Instant wantedBefore) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM razorpay_cancellations WHERE confirmed_at IS NULL "
+                        + "AND (tries >= ? OR wanted_at < ?)",
+                Long.class, tries, ts(wantedBefore));
+        return n == null ? 0 : n;
     }
 
     /** Cancellations still to make, oldest first. */
     public List<String> cancellationsDue(int limit) {
-        return jdbc.queryForList("SELECT subscription_id FROM razorpay_cancellations ORDER BY wanted_at LIMIT ?",
+        return jdbc.queryForList("SELECT subscription_id FROM razorpay_cancellations WHERE confirmed_at IS NULL "
+                        + "ORDER BY wanted_at LIMIT ?",
                 String.class, limit);
     }
 

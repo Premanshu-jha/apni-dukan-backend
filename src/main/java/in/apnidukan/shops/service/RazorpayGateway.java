@@ -165,8 +165,8 @@ public class RazorpayGateway {
 
     /**
      * Cancels a subscription at once (no more charges, retries stopped). True once it is cancelled, or Razorpay says
-     * it can't be (already cancelled, completed or expired: Razorpay answers 400 BAD_REQUEST_ERROR). 503
-     * PAYMENTS_UNAVAILABLE when Razorpay doesn't answer; the caller tries again later.
+     * it can't be because it is over already (400 "Subscription is not cancellable in cancelled status.", or expired,
+     * completed). 503 PAYMENTS_UNAVAILABLE for any other answer or none; the caller tries again later.
      */
     public boolean cancelSubscription(String subscriptionId) {
         requireKeys();
@@ -181,11 +181,18 @@ public class RazorpayGateway {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString("{\"cancel_at_cycle_end\":0}"))
                     .build();
-            int status = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
-            if (status / 100 == 2 || status == 400) {
+            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            int status = response.statusCode();
+            if (status / 100 == 2) {
                 return true;
             }
-            log.warn("Razorpay didn't cancel a subscription: HTTP {}", status);
+            // Only Razorpay's own "it can't be cancelled any more" (already cancelled, expired or completed) counts as
+            // done; any other refusal (another operation in progress, a bad request) is tried again
+            String why = errorDescription(response.body());
+            if (status == 400 && OVER_ALREADY.matcher(why).find()) {
+                return true;
+            }
+            log.warn("Razorpay didn't cancel a subscription: HTTP {} {}", status, why);
             throw unavailable();
         } catch (IOException e) {
             log.warn("Razorpay didn't answer a cancel: {}", e.getClass().getSimpleName());
@@ -479,6 +486,25 @@ public class RazorpayGateway {
         return out;
     }
 
+    /**
+     * A subscription and a payment exactly as Razorpay has them (their JSON entities), for a super admin's "check the
+     * payment again" (SubscriptionService.checkPayments), which applies them as the webhook would. 503
+     * PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
+     */
+    public JsonNode subscriptionEntity(String subscriptionId) {
+        if (!subscriptionId.matches("sub_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay subscription id");
+        }
+        return get("/v1/subscriptions/" + subscriptionId);
+    }
+
+    public JsonNode paymentEntity(String paymentId) {
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay payment id");
+        }
+        return get("/v1/payments/" + paymentId);
+    }
+
     /** One payment. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer. */
     public Payment payment(String paymentId) {
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
@@ -538,6 +564,10 @@ public class RazorpayGateway {
             throw unavailable();
         }
     }
+
+    /** Razorpay's words for a cancel of a subscription that is over already (its cancel API's 400s). */
+    static final java.util.regex.Pattern OVER_ALREADY = java.util.regex.Pattern.compile(
+            "not cancellable in (cancelled|expired|completed) status", java.util.regex.Pattern.CASE_INSENSITIVE);
 
     /** Razorpay's error.description in an answer (cut to 200 characters), or "". */
     private static String errorDescription(byte[] body) {

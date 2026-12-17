@@ -1,6 +1,7 @@
 package in.apnidukan.salon.service;
 
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.notify.Language;
 import in.apnidukan.salon.api.BookingResponses;
 import in.apnidukan.salon.api.BookingResponses.CardFacts;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
@@ -183,6 +184,14 @@ class VisitRulesTest {
         assertThat(VisitFollowUpJob.services(List.of("Haircut", "Beard trim"))).isEqualTo("Haircut and Beard trim");
         assertThat(VisitFollowUpJob.services(List.of("A", "B", "C"))).isEqualTo("A, B and C");
         assertThat(VisitFollowUpJob.services(List.of())).isEqualTo("visit");
+        // In the walk-in's language (WhatsApp come-back): that language's "and"
+        assertThat(VisitFollowUpJob.services(List.of("Haircut", "Beard trim"), Language.EN))
+                .isEqualTo("Haircut and Beard trim");
+        assertThat(VisitFollowUpJob.services(List.of("Haircut", "Beard trim"), Language.HI))
+                .isEqualTo("Haircut और Beard trim");
+        assertThat(VisitFollowUpJob.services(List.of("A", "B", "C"), Language.TE)).isEqualTo("A, B, C");
+        assertThat(VisitFollowUpJob.services(List.of("Haircut"), Language.TA)).isEqualTo("Haircut");
+        assertThat(VisitFollowUpJob.services(List.of(), Language.EN)).isEqualTo("visit");
         assertThat(VisitFollowUpJob.ago(1)).isEqualTo("1 day");
         assertThat(VisitFollowUpJob.ago(7)).isEqualTo("a week");
         assertThat(VisitFollowUpJob.ago(10)).isEqualTo("10 days");
@@ -195,7 +204,8 @@ class VisitRulesTest {
     @Test
     void aBatchSizeBelowOneIsRefusedAtStartup() {
         for (int size : new int[] {0, -1}) {
-            assertThatThrownBy(() -> new VisitFollowUpJob(null, null, null, null, Clock.systemUTC(), true, size))
+            assertThatThrownBy(() -> new VisitFollowUpJob(null, null, null, null, null, Clock.systemUTC(), true,
+                    size))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("follow-up-batch");
         }
     }

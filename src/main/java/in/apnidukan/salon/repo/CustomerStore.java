@@ -204,13 +204,30 @@ public class CustomerStore {
             """;
 
     /**
-     * The DUE list (CustomerFilter.DUE): as LIST, with the chips' counts the same, but the page holds only those due
-     * in the days given, and their count. The due day is worked out once per customer (a LATERAL on their last
-     * visit, by key); a customer whose last visit has no come-back interval has no row there, so is never due.
-     * Parameters: now, shop, shop (its services), search twice, shop (still to come), first day,
-     * last day, after last visit twice and after id (null on the first page), page size.
+     * The day a customer whose last visit is {@code a} (its walk-in contact {@code w} joined LEFT) is due, as their
+     * come-back reminder works it out: on Grow and Pro (the one parameter, true) their own usual gap when they have one
+     * (VisitFollowUpStore.ownGapAt: 3+ visit days at the salon, the median of the last up to 5 gaps, kept within 7 to
+     * 180 days, after the visit's India date), else the services' (the visit's India end date plus the shortest
+     * non-zero come-back interval of its services); null when every service of it has 0 ("no reminder": nobody is
+     * due, own gap included). Online customers and walk-ins with a number have an own gap, as their reminders do; a
+     * walk-in known only by name keeps the services' days. Also read by DashboardStore's Due.
      */
-    private static final String LIST_DUE = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
+    static final String DUE_ON = "coalesce(CASE WHEN ?::boolean THEN date((CASE WHEN a.kind = 'BOOKING' THEN "
+            + VisitFollowUpStore.ownGapAt(VisitFollowUpStore.BOOKING_VISITS) + " WHEN w.phone IS NOT NULL THEN "
+            + VisitFollowUpStore.ownGapAt(VisitFollowUpStore.WALK_IN_VISITS) + " END) AT TIME ZONE 'Asia/Kolkata') END, "
+            + "(SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days) "
+            + "FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id "
+            + "WHERE aps.appointment_id = a.id AND ss.return_after_days > 0))";
+
+    /**
+     * The DUE list (CustomerFilter.DUE): as LIST, with the chips' counts the same, but the page holds only those due
+     * in the days given, and their count. The due day ({@link #DUE_ON}) is worked out once per customer (a LATERAL on
+     * their last visit, by key; its OFFSET 0 keeps Postgres from pulling it up into a hash join over every completed
+     * visit, which ran the own-gap subplan once per visit: 16.9 s against 1.06 s on a 60k-visit salon); a customer whose last visit has no come-back interval is never due.
+     * Parameters: now, shop, shop (its services), search twice, shop (still to come), own gap (Grow and Pro), first
+     * day, last day, after last visit twice and after id (null on the first page), page size.
+     */
+    static final String LIST_DUE = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
             , f AS (
                 SELECT * FROM c WHERE ?::text IS NULL OR strpos(lower(name), lower(?::text)) > 0
             ),
@@ -218,12 +235,13 @@ public class CustomerStore {
             , fd AS (
                 SELECT f.* FROM f
                 CROSS JOIN LATERAL (
-                    SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days) AS due_on
+                    SELECT
+                    """ + DUE_ON + """
+                         AS due_on
                     FROM appointments a
-                    JOIN appointment_services aps ON aps.appointment_id = a.id
-                    JOIN salon_services ss ON ss.id = aps.service_id
-                    WHERE a.id = f.last_id AND ss.return_after_days > 0
-                    GROUP BY a.id, a.ends_at
+                    LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
+                    WHERE a.id = f.last_id
+                    OFFSET 0
                 ) d
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = f.k)
                   AND d.due_on BETWEEN ?::date AND ?::date
@@ -286,9 +304,10 @@ public class CustomerStore {
      *
      * @param search   part of a name, any case (null: everyone)
      * @param afterAt  the last item's lastVisitAt (null on the first page), with afterId its id
+     * @param ownGap   the DUE list uses the customers' own usual gap (Grow and Pro: {@link #DUE_ON})
      */
     public Page page(UUID shopId, Instant now, String search, CustomerFilter filter, Instant afterAt, UUID afterId,
-                     int size) {
+                     int size, boolean ownGap) {
         return reads.read(jdbc -> {
             List<Customer> items = new ArrayList<>();
             Counts[] counts = new Counts[1];
@@ -303,6 +322,7 @@ public class CustomerStore {
                 ps.setString(++i, search);
                 if (due) {
                     ps.setObject(++i, shopId);   // still to come
+                    ps.setBoolean(++i, ownGap);
                     ps.setObject(++i, today);
                     ps.setObject(++i, today.plusDays(CustomerFilter.DUE_DAYS - 1L));
                 } else {
@@ -387,18 +407,96 @@ public class CustomerStore {
 
     // ---------- walk-ins' numbers ----------
 
+    /** The first words of the tick ("OK with WhatsApp reminders"): they cover visit reminders only (M2). */
+    public static final String WORDS_REMINDERS_ONLY = "V1";
     /**
-     * Keeps the number typed for this walk-in, in the transaction that adds it, and the customer's yes to WhatsApp
-     * reminders (when and who recorded it) if given.
+     * The words of 17 Dec 2026 ("18 or older and OK with WhatsApp messages from Clozest for this salon: visit
+     * reminders and birthday wishes"): reminders and birthday wishes. The app sends this version with the tick.
      */
-    public void addWalkInContact(UUID appointmentId, UUID shopId, String phone, boolean whatsappOk, UUID by,
-                                 Instant now) {
+    public static final String WORDS_CURRENT = "2026-12-17";
+    /** The versions an app may send (an app without the new screens sends none: the first words). */
+    public static final java.util.Set<String> WORDS = java.util.Set.of(WORDS_REMINDERS_ONLY, WORDS_CURRENT);
+
+    /**
+     * A salon's yes for a number (its latest walk-in row): the words' version, the language of whoever ticked (the
+     * templates'), and when.
+     */
+    public record WhatsAppYes(String words, String language, Instant at) {
+
+        /** The words cover birthday wishes (only the current ones do). */
+        public boolean birthdays() {
+            return WORDS_CURRENT.equals(words);
+        }
+    }
+
+    /**
+     * Keeps the number typed for this walk-in, in the transaction that adds it, and the customer's WhatsApp yes:
+     * {@code whatsappOk} true is a new yes under {@code words} (when, who, the ticker's language), false a no, and
+     * null keeps what the number's latest walk-in at this salon had (the tick isn't shown for a number that said yes:
+     * a yes ends only with STOP, or an explicit untick).
+     */
+    public void addWalkInContact(UUID appointmentId, UUID shopId, String phone, Boolean whatsappOk, String words,
+                                 String language, UUID by, Instant now) {
+        if (whatsappOk == null) {
+            int carried = main.update("""
+                    INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, whatsapp_ok_at,
+                                                  whatsapp_ok_by, wa_words, wa_language, created_by, created_at)
+                    SELECT ?, ?, ?, l.whatsapp_ok, l.whatsapp_ok_at, l.whatsapp_ok_by, l.wa_words, l.wa_language, ?, ?
+                    FROM (SELECT whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by, wa_words, wa_language
+                          FROM walk_in_contacts WHERE shop_id = ? AND phone = ?
+                          ORDER BY created_at DESC, appointment_id DESC LIMIT 1) l
+                    """, appointmentId, shopId, phone, by, at(now), shopId, phone);
+            if (carried == 1) {
+                return;
+            }
+        }
+        boolean yes = Boolean.TRUE.equals(whatsappOk);
         main.update("""
                         INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, whatsapp_ok_at,
-                                                      whatsapp_ok_by, created_by, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """, appointmentId, shopId, phone, whatsappOk, whatsappOk ? at(now) : null,
-                whatsappOk ? by : null, by, at(now));
+                                                      whatsapp_ok_by, wa_words, wa_language, created_by, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, appointmentId, shopId, phone, yes, yes ? at(now) : null,
+                yes ? by : null, yes ? words : null, yes ? language : null, by, at(now));
+    }
+
+    /**
+     * A6: the language of this number's latest yes at any salon (the ticker's, the templates'), for the answer to START
+     * (T4); empty when it never said yes. ix_walk_in_contacts_phone.
+     */
+    public Optional<String> latestYesLanguage(String phone) {
+        return main.queryForList("""
+                SELECT wa_language FROM walk_in_contacts WHERE phone = ? AND whatsapp_ok AND wa_language IS NOT NULL
+                ORDER BY whatsapp_ok_at DESC NULLS LAST, created_at DESC LIMIT 1""", String.class, phone).stream()
+                .findFirst();
+    }
+
+    /** The salon's yes for this number, if its latest walk-in row has one (see {@link #whatsAppYes}). */
+    public Optional<WhatsAppYes> whatsAppYesOf(UUID shopId, String phone) {
+        return main.query("""
+                        SELECT whatsapp_ok, wa_words, wa_language, whatsapp_ok_at FROM walk_in_contacts
+                        WHERE shop_id = ? AND phone = ? ORDER BY created_at DESC, appointment_id DESC LIMIT 1
+                        """, rs -> rs.next() && rs.getBoolean(1)
+                        ? Optional.of(new WhatsAppYes(rs.getString(2) == null ? WORDS_REMINDERS_ONLY : rs.getString(2),
+                                rs.getString(3) == null ? "en" : rs.getString(3), instant(rs, "whatsapp_ok_at")))
+                        : Optional.<WhatsAppYes>empty(), shopId, phone);
+    }
+
+    /** Whether this online customer completed a visit at the salon since {@code since}. */
+    public boolean visitedSince(UUID shopId, UUID customerId, Instant since) {
+        return Boolean.TRUE.equals(main.queryForObject("SELECT EXISTS (SELECT 1 FROM appointments WHERE "
+                + "customer_id = ? AND shop_id = ? AND status = 'COMPLETED' AND ends_at >= ?)", Boolean.class,
+                customerId, shopId, at(since)));
+    }
+
+    /**
+     * The walk-ins' latest typed name for this number at this salon (the birthday wish's {name}), or null.
+     */
+    public String walkInName(UUID shopId, String phone) {
+        return main.query("""
+                        SELECT a.guest_name FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
+                        WHERE w.shop_id = ? AND w.phone = ? AND a.guest_name IS NOT NULL AND a.status = 'COMPLETED'
+                        ORDER BY w.created_at DESC LIMIT 1
+                        """, rs -> rs.next() ? rs.getString(1) : null, shopId, phone);
     }
 
     /** The number and WhatsApp yes kept with this walk-in, if any (a retried request is compared with them). */
@@ -435,17 +533,27 @@ public class CustomerStore {
                 RETURNING appointment_id, shop_id, phone, whatsapp_ok, created_at
             ),
             withdrawn AS (
-                UPDATE walk_in_contacts w SET whatsapp_ok = false, whatsapp_ok_at = NULL, whatsapp_ok_by = NULL
+                UPDATE walk_in_contacts w SET whatsapp_ok = false, whatsapp_ok_at = NULL, whatsapp_ok_by = NULL,
+                    wa_words = NULL, wa_language = NULL
                 FROM gone g
                 WHERE NOT g.whatsapp_ok AND w.whatsapp_ok AND w.shop_id = g.shop_id AND w.phone = g.phone
                   AND (w.created_at, w.appointment_id) < (g.created_at, g.appointment_id)
                   AND w.appointment_id NOT IN (SELECT appointment_id FROM gone)
                 RETURNING 1
+            ),
+            unnamed AS (
+                UPDATE appointments SET guest_name = NULL
+                WHERE id IN (SELECT appointment_id FROM gone) AND guest_name IS NOT NULL
+                RETURNING 1
             )
             SELECT count(*) FROM gone
             """;
 
-    /** The walk-in was cancelled: its number goes with it, an older yes never comes back (caller's transaction). */
+    /**
+     * The walk-in was cancelled: its number goes with it, and so does the name typed with it (Pooja's G3: a walk-in
+     * that never became a visit keeps nothing), an older yes never comes back (caller's transaction). The same for
+     * purgeUnfinished (the no-shows and cancels whose day is over), in the same statement.
+     */
     public void dropWalkInContact(UUID appointmentId) {
         main.queryForObject(DROP_ONE, Integer.class, appointmentId);
     }
@@ -476,17 +584,133 @@ public class CustomerStore {
             LIMIT ?""" + DELETE_KEEPING_NOS_TAIL;
 
     /**
+     * M5: every walk-in row of a number at a salon whose latest walk-in there is older than {@code before} (12 months
+     * after the last visit): deleted, up to {@code limit} numbers at a time. All of a number's rows go together, so
+     * no older yes can come back. Found from the old rows (ix_walk_in_contacts_created) with an anti-join, never by
+     * grouping the whole table (Siddharth's D2), and only from rows added since {@code from} (Siddharth's F1: the
+     * job's mark less its overlap, so its last round each hour reads a few days of rows, not every old row a regular has;
+     * a number whose latest row is older than {@code from} went in an earlier round). Returns how many rows went.
+     * In the same statement: the walk-in's name on those visits (P1), and the number's first-notice record where no
+     * other salon holds the number any more (Nikhil's N4; the 90-day-old messages can't be asked which numbers had
+     * one).
+     */
+    public int purgeOld(Instant from, Instant before, int limit) {
+        Integer n = main.queryForObject("""
+                WITH doomed AS MATERIALIZED (
+                    SELECT DISTINCT x.shop_id, x.phone FROM walk_in_contacts x
+                    WHERE x.created_at >= ? AND x.created_at < ?
+                      AND NOT EXISTS (SELECT 1 FROM walk_in_contacts n WHERE n.shop_id = x.shop_id
+                                      AND n.phone = x.phone AND n.created_at >= ?)
+                    LIMIT ?),
+                gone AS (DELETE FROM walk_in_contacts w USING doomed d
+                         WHERE w.shop_id = d.shop_id AND w.phone = d.phone RETURNING w.appointment_id),
+                cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
+                            AND guest_name IS NOT NULL RETURNING id),
+                noticed AS (DELETE FROM whatsapp_noticed t WHERE t.phone IN (SELECT phone FROM doomed)
+                            AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = t.phone
+                                            AND NOT EXISTS (SELECT 1 FROM doomed d WHERE d.shop_id = w.shop_id
+                                                            AND d.phone = w.phone))
+                            RETURNING 1)
+                SELECT count(*) FROM gone""", Integer.class, at(from), at(before), at(before), limit);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Pooja's G3: the typed name of walk-ins that kept no number (none was typed, or it went with a cancel or a
+     * no-show), started from {@code from} (the job's mark less its overlap) and before {@code before} (12 months ago):
+     * cleared, up to {@code limit} at a time; returns how many. A walk-in that still has its number keeps its name
+     * until the number goes (12 months after the number's last visit there, M5; or support's delete, M11; or the
+     * salon's closing, M10), which clears it in the same statement. Read through ix_appointments_walk_in_named (V220),
+     * each probe by walk_in_contacts' key.
+     */
+    public int forgetOldNames(Instant from, Instant before, int limit) {
+        return main.update("""
+                UPDATE appointments SET guest_name = NULL WHERE id = ANY (ARRAY(
+                    SELECT a.id FROM appointments a
+                    WHERE a.kind = 'WALK_IN' AND a.guest_name IS NOT NULL AND a.starts_at >= ? AND a.starts_at < ?
+                      AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.appointment_id = a.id)
+                    LIMIT ?)) AND guest_name IS NOT NULL""", at(from), at(before), limit);
+    }
+
+    /**
+     * M11: a salon holding one walk-in number (support finds where to delete it): how many walk-in rows it has for the
+     * number, and whether a birthday is kept for it there.
+     */
+    public record NumberHolder(UUID shopId, long shopCode, String salonName, int walkIns, boolean birthday,
+                               boolean loyalty) {
+    }
+
+    /**
+     * M11: every salon holding this walk-in number (walk-in rows, a birthday, or loyalty visits or rewards, kept as
+     * who 'P' + the number), by name, at most {@code limit}. Read from the main database (support deletes right after).
+     * Indexes: ix_walk_in_contacts_phone (V151), ix_walk_in_birthdays_phone, ix_loyalty_visits_who_only,
+     * ix_loyalty_rewards_who.
+     */
+    public List<NumberHolder> salonsWithNumber(String phone, int limit) {
+        return main.query("""
+                WITH w AS (SELECT shop_id, count(*) AS walk_ins FROM walk_in_contacts WHERE phone = ? GROUP BY shop_id),
+                b AS (SELECT DISTINCT shop_id FROM walk_in_birthdays WHERE phone = ?),
+                l AS (SELECT shop_id FROM loyalty_visits WHERE who = ? UNION SELECT shop_id FROM loyalty_rewards WHERE who = ?),
+                held AS (SELECT shop_id FROM w UNION SELECT shop_id FROM b UNION SELECT shop_id FROM l)
+                SELECT s.id, s.shop_code, s.name, coalesce(w.walk_ins, 0) AS walk_ins, b.shop_id IS NOT NULL AS birthday,
+                       l.shop_id IS NOT NULL AS loyalty
+                FROM held h JOIN shops s ON s.id = h.shop_id
+                LEFT JOIN w ON w.shop_id = h.shop_id LEFT JOIN b ON b.shop_id = h.shop_id
+                LEFT JOIN l ON l.shop_id = h.shop_id
+                ORDER BY lower(s.name), s.id
+                LIMIT ?""", (rs, n) -> new NumberHolder(rs.getObject("id", UUID.class), rs.getLong("shop_code"),
+                rs.getString("name"), rs.getInt("walk_ins"), rs.getBoolean("birthday"), rs.getBoolean("loyalty")),
+                phone, phone, "P" + phone, "P" + phone, limit);
+    }
+
+    /**
+     * M11: one number's walk-in rows at one salon (support deletes them on request), and the walk-in's name on those
+     * visits (Pooja's P1: the policy promises the walk-in's details go); returns how many rows went. One statement.
+     */
+    public int deleteNumber(UUID shopId, String phone) {
+        Integer n = main.queryForObject("""
+                WITH gone AS (DELETE FROM walk_in_contacts WHERE shop_id = ? AND phone = ? RETURNING appointment_id),
+                cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
+                            AND guest_name IS NOT NULL RETURNING id)
+                SELECT count(*) FROM gone""", Integer.class, shopId, phone);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Whether the number has a completed walk-in at this salon (Nikhil's F2: messages, wishes and the name come only
+     * from real visits; a walk-in added and cancelled never feeds one).
+     */
+    public boolean completedWalkIn(UUID shopId, String phone) {
+        return Boolean.TRUE.equals(main.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
+                               WHERE w.shop_id = ? AND w.phone = ? AND a.status = 'COMPLETED')""", Boolean.class,
+                shopId, phone));
+    }
+
+    /** Whether any salon still holds a walk-in row for the number (the first-notice record goes with the last). */
+    public boolean heldAnywhere(String phone) {
+        return Boolean.TRUE.equals(main.queryForObject("SELECT EXISTS (SELECT 1 FROM walk_in_contacts "
+                + "WHERE phone = ?)", Boolean.class, phone));
+    }
+
+    /**
      * A closed salon's walk-in numbers, taken out of use (ShopRetirement): deleted, and returned for the locked copy,
      * in one statement in the caller's transaction.
      */
     public List<Map<String, Object>> retireWalkInContacts(UUID shopId) {
+        // ...and the walk-ins' names on those visits (P1), kept in the locked copy with the number, in one statement
         return main.query("""
-                DELETE FROM walk_in_contacts WHERE shop_id = ?
-                RETURNING appointment_id, phone, whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by
+                WITH gone AS (DELETE FROM walk_in_contacts WHERE shop_id = ?
+                              RETURNING appointment_id, phone, whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by),
+                named AS (SELECT a.id, a.guest_name FROM appointments a WHERE a.id IN (SELECT appointment_id FROM gone)),
+                cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
+                            AND guest_name IS NOT NULL RETURNING id)
+                SELECT g.*, n.guest_name FROM gone g LEFT JOIN named n ON n.id = g.appointment_id
                 """, (rs, n) -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("appointmentId", rs.getObject("appointment_id", UUID.class).toString());
             m.put("phone", rs.getString("phone"));
+            m.put("name", rs.getString("guest_name"));
             m.put("whatsappOk", rs.getBoolean("whatsapp_ok"));
             Instant okAt = instant(rs, "whatsapp_ok_at");
             m.put("whatsappOkAt", okAt == null ? null : okAt.toString());

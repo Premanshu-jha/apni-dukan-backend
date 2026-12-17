@@ -2,6 +2,8 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
+import in.apnidukan.common.notify.Language;
+import in.apnidukan.common.notify.NoticeTexts;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.domain.SalonTime;
@@ -59,6 +61,7 @@ public class VisitFollowUpJob {
     private static final Duration MAX_ROUND = Duration.ofMinutes(5);
 
     private final VisitFollowUpStore followUps;
+    private final SalonFeatures features;
     private final Notifications notifications;
     private final JobLeases leases;
     private final LongStatements statements;
@@ -66,7 +69,8 @@ public class VisitFollowUpJob {
     private final boolean enabled;
     private final int batchSize;
 
-    public VisitFollowUpJob(VisitFollowUpStore followUps, Notifications notifications, JobLeases leases,
+    public VisitFollowUpJob(VisitFollowUpStore followUps, SalonFeatures features, Notifications notifications,
+                            JobLeases leases,
                             LongStatements statements, Clock clock,
                             @Value("${app.jobs.enabled:true}") boolean enabled,
                             @Value("${app.jobs.follow-up-batch:500}") int batchSize) {
@@ -74,6 +78,7 @@ public class VisitFollowUpJob {
             throw new IllegalStateException("app.jobs.follow-up-batch must be at least 1");
         }
         this.followUps = followUps;
+        this.features = features;
         this.notifications = notifications;
         this.leases = leases;
         this.statements = statements;
@@ -101,8 +106,9 @@ public class VisitFollowUpJob {
                 taken = counts[0];
                 sent += counts[1];
             } while (taken == batchSize);
+            SalonFeatures.Cache plans = features.cache();
             do {
-                int[] counts = statements.run(() -> reminders(now));
+                int[] counts = statements.run(() -> reminders(now, plans));
                 taken = counts[0];
                 sent += counts[1];
             } while (taken == batchSize);
@@ -135,8 +141,10 @@ public class VisitFollowUpJob {
     }
 
     /** One batch of come-back reminders: {taken off the queue, queued as messages}. */
-    private int[] reminders(Instant now) {
-        List<Reminder> due = followUps.takeReminders(now, batchSize);
+    private int[] reminders(Instant now, SalonFeatures.Cache plans) {
+        // Grow and Pro: the customer's own usual gap when they have one (V01), else the services' days
+        VisitFollowUpStore.Taken taken = followUps.takeReminders(now, batchSize, plans::grow);
+        List<Reminder> due = taken.due();
         List<Notice> out = new ArrayList<>();
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
         for (Reminder r : due) {
@@ -160,7 +168,7 @@ public class VisitFollowUpJob {
         if (!out.isEmpty()) {
             notifications.queueAll(out);
         }
-        return new int[] {due.size(), out.size()};
+        return new int[] {taken.taken(), out.size()};
     }
 
     /** Whether a due reminder should go out (see the class comment). */
@@ -184,6 +192,15 @@ public class VisitFollowUpJob {
             return names.get(0);
         }
         return String.join(", ", names.subList(0, names.size() - 1)) + " and " + names.get(names.size() - 1);
+    }
+
+    /**
+     * services() in a language (a WhatsApp message's value, sent in the walk-in's language): the names joined with
+     * that language's "and" (list.and: "Haircut और Beard trim", Telugu "Haircut, Beard trim").
+     */
+    static String services(List<String> names, Language language) {
+        return NoticeTexts.fill(language, "{services}", java.util.Map.of("services", servicesValue(names)))
+                .orElseGet(() -> services(names));
     }
 
     /** services() as a text's value: the names as they are, joined with the reader's "and". */

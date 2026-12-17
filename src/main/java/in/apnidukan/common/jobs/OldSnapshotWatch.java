@@ -52,7 +52,7 @@ public class OldSnapshotWatch {
     /** The oldest transaction holding back the snapshot for longer than the warning time, logged; empty if none. */
     public Optional<Oldest> check() {
         List<Oldest> found = jdbc.query("SELECT pid, EXTRACT(EPOCH FROM now() - xact_start)::bigint, state "
-                        + "FROM pg_stat_activity WHERE pid <> pg_backend_pid() "
+                        + "FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_type = 'client backend' "
                         + "AND (backend_xid IS NOT NULL OR backend_xmin IS NOT NULL) "
                         + "AND xact_start < now() - make_interval(secs => ?) ORDER BY xact_start LIMIT 1",
                 (rs, i) -> new Oldest(rs.getInt(1), Duration.ofSeconds(rs.getLong(2)), rs.getString(3)),
