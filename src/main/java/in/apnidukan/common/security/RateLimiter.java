@@ -27,6 +27,19 @@ public class RateLimiter {
             return n
             """, Long.class);
 
+    /**
+     * A set of distinct members per window: a member already in it is free; a new one is added only while the set has
+     * fewer than ARGV[2]; the window (ARGV[3] ms) starts with the first member. 1 allowed, 0 refused. One atomic step,
+     * so two servers adding at once never pass the limit together.
+     */
+    private static final DefaultRedisScript<Long> ADD_DISTINCT = new DefaultRedisScript<>("""
+            if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 1 end
+            if redis.call('SCARD', KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+            redis.call('SADD', KEYS[1], ARGV[1])
+            if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[3]) end
+            return 1
+            """, Long.class);
+
     private final StringRedisTemplate redis;
 
     public RateLimiter(StringRedisTemplate redis) {
@@ -36,6 +49,17 @@ public class RateLimiter {
     /** Counts one hit; returns false if this hit goes over the limit. */
     public boolean tryHit(String key, int max, Duration window) {
         return hit(key, window) <= max;
+    }
+
+    /**
+     * Counts {@code member} once per window under this key: true when it is already counted, or is a new one within
+     * {@code max} distinct members; false when it would be the {@code max + 1}th. The caller passes a hash, never a
+     * raw phone number or address. Redis not answering: the DataAccessException goes to the caller.
+     */
+    public boolean tryAddDistinct(String key, String member, int max, Duration window) {
+        Long allowed = redis.execute(ADD_DISTINCT, List.of("rl:" + key), member, Integer.toString(max),
+                Long.toString(window.toMillis()));
+        return allowed != null && allowed == 1L;
     }
 
     /** Counts one hit and returns the count so far in this window. */

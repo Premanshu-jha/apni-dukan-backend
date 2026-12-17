@@ -567,11 +567,14 @@ class SalonCustomersIntegrationTest {
 
     @Test
     void aCancelledWalkInTakesItsNumberWithIt() {
-        UUID id = id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true, "waWords", "2026-12-17")));
+        UUID id = id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true, "waWords", "2026-12-17",
+                "name", "Venu")));
         assertThat(count("walk_in_contacts")).isEqualTo(1);
         Reply cancelled = post("/salon/appointments/" + id + "/cancel", Map.of("reason", "Added by mistake"), owner);
         assertThat(cancelled.status()).as(cancelled.text()).isEqualTo(200);
         assertThat(count("walk_in_contacts")).isZero();
+        // Pooja's G3: the name typed with it goes with the number
+        assertThat(jdbc.queryForObject("SELECT guest_name FROM appointments WHERE id = ?", String.class, id)).isNull();
     }
 
     @Test
@@ -589,6 +592,9 @@ class SalonCustomersIntegrationTest {
         assertThat(count("walk_in_contacts WHERE appointment_id = '" + noShow + "'")).isZero();
         assertThat(count("walk_in_contacts WHERE appointment_id = '" + done + "'")).isEqualTo(1);
         assertThat(count("walk_in_contacts WHERE appointment_id = '" + today + "'")).isEqualTo(1);
+        // Pooja's G3: the no-show's name goes with its number; the visit's and today's stay
+        assertThat(jdbc.queryForList("SELECT guest_name FROM appointments WHERE id IN (?, ?, ?) ORDER BY guest_name",
+                String.class, noShow, done, today)).containsExactly("Raju", "Ravi K", null);
         assertThat(purge.runOnce()).isZero();
     }
 
