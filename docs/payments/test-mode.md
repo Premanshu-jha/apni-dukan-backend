@@ -121,7 +121,8 @@ expected.
    - Alert email: clozestnetwork@gmail.com
    - Active events: every `subscription.*` event, plus `order.paid`, `payment.captured`, `payment.authorized`,
      `refund.processed` and `refund.failed`.
-   - When Test Mode asks for an OTP here, Razorpay's page says to use its default test OTP **754081**.
+   - Razorpay asks for an OTP sent to his phone/email — he types it. (In Test Mode, Razorpay's webhook help page
+     gives its own test code instead; he reads it there. The code is never written here.)
 5. **[P]** Payment capture: set it to **automatic** for Test Mode (Account & Settings, payment capture; check the
    exact name on the Dashboard). The backend also captures a plan-change payment that arrives only `authorized`
    (`payment.authorized` → `captureIfOurs`), so the R10 proof shows which of the two captured it.
@@ -599,7 +600,7 @@ without him (staged, not deployed), and has the list below checked live first.
 2. **Neon:** copy the `payments-test` connection addresses (and passwords if needed) into Railway (1.1).
 3. **Cloudflare:** an R2 token for `clozest-payments-test` only; paste its two keys (1.4).
 4. **Razorpay (Test Mode on):** generate the test key and paste it; create the three test plans and send Claude their
-   ids; add the test webhook (URL, a new secret pasted in both places, the events list, OTP 754081); automatic capture
+   ids; add the test webhook (URL, a new secret pasted in both places, the events list, the OTP he types); automatic capture
    (1.5).
 5. **Play Console:** confirm the three products, the service account's permissions and the user-choice enrolment;
    add licence testers; upload the test-server bundle to internal testing ("never promote") and open the opt-in link
