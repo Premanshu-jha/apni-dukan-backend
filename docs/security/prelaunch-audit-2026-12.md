@@ -1,7 +1,167 @@
 # Pre-launch security audit (Play Store launch, December 2026)
 
-Author: Imran (security). Date: 17 Dec 2026, round 2 (round 1 was `57ce1d4`). This audit only looked; it changed
-nothing.
+Author: Imran (security). Date: 17 Dec 2026, round 2 (round 1 was `57ce1d4`); **round 3 on 18 Dec 2026 for
+release/2026-12-18, first section below**. This audit only looked; it changed nothing.
+
+## Round 3 (18 Dec 2026): release/2026-12-18
+
+**Read from** (each equal to `git ls-remote` when read, fetched with `+`): backend `release/2026-12-18` `ce4d76c`
+(code as tested at `89b0053`; main `1ae0b1b`), partner `8d7fc1d` (main `2ca86ba`), customer `5bccf9b` (main
+`8b18d9f`), admin `1cfc1f7` (main `a1ff709`), websites `faa9e45` (main `33c377d`). Every release branch is a
+fast-forward of its main. CI on GitHub: green on backend `ce4d76c` and `89b0053` (build, semgrep, dependencies,
+email-worker), partner, customer and admin; websites `check` red by design (checklist section 3, step 5).
+**Live, names and settings only:** Railway `describe-service` for the four services (variable names, never
+`list-variables`), monitors, webhooks; Neon branches, endpoints, roles, default privileges, project settings and
+read-only `SELECT`s that return counts and dates; Cloudflare zone settings, the custom-rule phase (only each rule's
+description and whether its expression names a path), R2 CORS origins, Pages projects; GitHub branch protection,
+security settings and the Migrate job's last run. No secret value was opened or printed; no Transform rule was read.
+
+### Verdict
+
+**Go, once five things are done first** (the click list below, steps 1 to 5). The release code adds no new way in. It
+closes most of H3 in code, and the Play review number is carefully fenced. But the checklist rests on two settings
+that are not on today. Three of its steps would not work as written: the websites push, the app rollback and query
+1.3. And one pre-deploy check is not green: 1.2 finds an enforcement row from 16 Nov.
+No sign of compromise: in the last 2 days there were no security events, no refresh-token reuse and no team changes.
+There is one super admin, with a verified email, so the new alert emails have someone to reach.
+
+### What this release changes in the findings
+
+| # | Now (18 Dec) | What changed |
+|---|---|---|
+| C1 | **Open.** `main` unprotected in backend, partner, customer, admin (GitHub API: `protected: false`). `checkSuites: false` on all four Railway services. Websites `main` **is** protected (PR, strict `check`, admins included, no force-push) | Nothing in the code. New: the partner and customer `android` job, which signs and sends the Capgo update, has **no `needs:`**. It sends even when `build`/`e2e` fail on that push. Harmless for this release if the exact tested commits are pushed. It should wait for the other jobs before the next round |
+| H1 | **Open.** Live connections are `neondb_owner`; `clozest_app` is `no_login`. `MIGRATE_ON_START` is not on Railway (defaults to true), `DB_URL_DIRECT` is. The Migrate job on `1ae0b1b` skipped: "DB_MIGRATION_* not set: the server migrates itself" | The release brings **37 migrations (V122–V242)**. As things stand, the new jar runs them itself at startup as the owner. `clozest_app` is ready for them: default privileges give it `arwd` on new tables and `rwU` on new sequences, there is no `SECURITY DEFINER` in V122–V242, and nothing at runtime needs the owner. `AppDatabaseRoleIntegrationTest` exists |
+| H2 | **Half done.** The Neon account is now on **Launch** (`launch_v3`), but `history_retention_seconds` is still **21600 (6 h)**. No snapshots and no schedule | Only one setting is left: history at 7 days. Then one restore drill |
+| H3 | **Mostly fixed in code, nothing wired up live.** JSON logs (`JsonLogFormat`, `logging.structured.format.console`), a request id on every log line, and `SecurityAlerts` emails to super admins: admin sign-in, team changes, token reuse, walk-in lookups and deletes, support account deletion, Play review sign-in and guessing, stuck payments. Each kind is capped per hour, with no phone numbers and sent after commit. Live: **0 Railway monitors, 0 webhooks**, no uptime check | Railway monitors can now filter on level. Still needed: an uptime check, Railway monitors and an inbox filter on the subject `Clozest security: ` |
+| M1 | Open: no rate-limit rule (`http_ratelimit` has no entrypoint) | — |
+| M2 | Open: all three app services still have their `*.up.railway.app` domains. R2 CORS still allows them and `http://localhost:5173` | — |
+| M3 | Open: SSL `full`, Always Use HTTPS off, HSTS off | — |
+| M4 | Open: `perf-dashboard-2026-12-17` (`br-steep-shape-aoevjudv`, **415 MB**, read-write, created 17 Dec 06:52 UTC from `dev`) and `read-copy-prod` (`ep-quiet-firefly-ao30xa9a`, on the empty `production` branch, last active 17 Dec 06:52) both still exist. The live read copy is `read-copy` (`ep-odd-grass-aopy1gvy`) on `dev`, active today. `dev` is still not the default and not protected. Passwordless console access is on for every endpoint | — |
+| M5 | Open: secret scanning and push protection are off on partner, customer and admin (on for backend and websites). Dependabot security updates are off everywhere. The customer default branch is still `feature/customer-app` | — |
+| M6 | Still off: no `WHATSAPP_*` on Railway. The skip rule still covers `/api/v1/payments/` (Razorpay and Google Play) but **not** `/api/v1/helpdesk/whatsapp/webhook` | The release adds `WHATSAPP_WALK_IN_TEMPLATES`/`_LANGUAGES`, template names only (not secret), with no effect until WhatsApp is set up |
+| M7 | **Better.** Walk-in lookups and deletes and support account deletions now email the super admins (`WALK_IN_LOOKUPS`, `WALK_IN_DELETES`, `SUPPORT_ACCOUNT_DELETION`). The undo still depends on H2 | — |
+| M8 | Open (legal question) | JSON logs make shipping logs to India storage easier later |
+| M9 | Open (DNS unread). Still double-attached: `clozest.in`/`www` on Pages `clozest` **and** Railway customer; `partner.clozest.in` on Pages `clozest-partner` **and** Railway partner. The checklist names both as "the website" for these hosts, so DNS decides which push actually changes what people see | — |
+| L1 | Becomes live when Play billing is set up: `GOOGLE_PLAY_NOTIFICATION_SECRET` is the `?secret=` in the Pub/Sub push URL | Keep it out of anything that logs full URLs. Cloudflare and Railway HTTP logs carry the path only; check Pub/Sub's own logs |
+
+### New infrastructure the release needs
+
+| Setting | Secret? | Who sets it | Note |
+|---|---|---|---|
+| `RAZORPAY_PLAN_ID_START/GROW/PRO` | No (ids) | A teammate, staged | Same mode as the keys. When any one is set and the keys are set, `PaymentsReady` turns on hiding of unpaid salons (no switch any more). The enforcement row is from **16 Nov**, so salons past their trial by 3 days are hidden from the first deploy that has a plan id |
+| `GOOGLE_PLAY_PRODUCT_ID_START/GROW/PRO` | No | A teammate | — |
+| `GOOGLE_PLAY_SERVICE_ACCOUNT`, `GOOGLE_PLAY_NOTIFICATION_SECRET` | **Yes** | Premanshu pastes | The checklist says "as today", but **neither is on Railway today**. Both are new. The service-account key is a GCP key, so put it in the breach plan's rotation list (already there as Firebase) and give it the least Play Console role that works (view financial data, manage orders and subscriptions) |
+| `GOOGLE_PLAY_ALLOW_TEST_PURCHASES` | No | Leave unset | Default false. Never true in production |
+| `PLAY_REVIEW_PHONE`, `PLAY_REVIEW_CODE` | Code: **yes** | Premanshu pastes, and types the same code in Play Console › App access | Fenced well (`PlayReviewNumber`): 6 digits, not an easy one, refuses to start if the number is a real account's. Only a test account and test salons. 10 tries an hour (constant-time compare). Every sign-in is logged and emailed. **But:** (a) Google reviews **every** update, not only the first, so "take both off after approval" breaks the next review. Keep them while the app is in review; rotate the code if the guessing alert fires. (b) The 10-an-hour limit is global, so anyone can use it up and block the reviewer for an hour. Low risk; watch for the guessing email during a review. (c) Use a spare SIM of ours that nobody else uses |
+| `WHATSAPP_WALK_IN_TEMPLATES`, `WHATSAPP_WALK_IN_LANGUAGES` | No | A teammate | No effect until WhatsApp is on (M6) |
+| `RELEASE_DATE`, `POLICY_CUSTOMER_VERSION`, `POLICY_PARTNER_VERSION` | No | A teammate | **Leave unset for an 18 Dec go-live.** The defaults (2026-12-17) equal the apps' `policiesUpdated`, and a past date is allowed. Setting them to "the go-live day" without rebuilding the apps (checklist section 4) makes the backend and the apps disagree on the policy version |
+| New alert emails | — | — | They go to every super admin with a verified email (today 1). Add an inbox filter on the subject `Clozest security: ` that never archives. Each email says what to do |
+| Leftover names | — | A teammate, after go-live | `SUBSCRIPTIONS_ENFORCED` is no longer read. Delete it so the list matches the code |
+| Customer app native level 4 → 5 | — | Premanshu (Play) | Install Referrer adds a native part. Like the partner app, customer phones on the old Play build keep their old screens until a native-5 customer AAB is published. The checklist only names the partner AAB |
+
+### The go-live checklist (`docs/release/2026-12-18.md`), security and operations view
+
+**Protects against a bad deploy?** Partly.
+- Good: the exact tested commits go out (all fast-forwards). Backend first. Railway's health check
+  (`/actuator/health`) keeps the old backend serving if the new jar fails to start. Native-4 phones are offered
+  nothing new.
+- **Wrong premise (section 0, "Who each push reaches"):** "`migrate.yml` runs Flyway… Railway waits for it". Today
+  neither is true. The Migrate secrets are unset (its last run skipped) and `checkSuites` is false. So Railway
+  deploys on the push, and the new jar migrates itself as `neondb_owner`. That works, but it is H1's risk. If the
+  founder flips `MIGRATE_ON_START=false` without the three Migrate secrets, the Migrate job still "succeeds" (it only
+  prints a notice). The new jar then starts on a V121 database, fails Hibernate's validate and never turns healthy. The
+  old jar keeps serving, but the release stops. Fix: do H1 completely, and prove the secrets with a by-hand Migrate run
+  on today's main before the push (click list step 3).
+- **Websites step will be refused:** websites `main` is protected (PR required, `check` strict, admins included).
+  `git push origin faa9e45:refs/heads/main` fails, and "close #47, don't merge" removes the only allowed way. For
+  websites: mark #47 ready, rerun `check` after step 3, and merge it with a merge commit (its tree equals
+  `faa9e45`). The same applies to the other four repos once C1 is on.
+- **Query 1.3 is case-wrong:** `razorpay_status` is stored in upper case (`AUTHENTICATED`, `ACTIVE`, `CREATED`), but
+  the query excludes lower-case words. As written it would count cancelled subscriptions as live. Today it returns
+  **1**: one `CREATED` subscription from 16 Nov on a real salon, never approved, so no money moves. It is not a live
+  ₹500 AutoPay. The checklist says "must be 0: stop". Vikram (release engineer) should fix the query (upper case, or
+  `SubscriptionStore.AUTOPAY_RUNNING`), and Premanshu checks that the Razorpay dashboard agrees.
+- **Check 1.2 is not green:** `subscription_enforcement` has a row with `started_at` 16 Nov 2026. Per the checklist,
+  the plans-launch notice (F5) **never goes**. Premanshu decides before the deploy (accept, or a fix PR), as the
+  checklist says.
+- Checks 1.1 (Flyway at **121**) and 1.4 (**0** waiting plan changes) pass today. There are no staged Railway changes.
+
+**Is the rollback safe?** Not as written, for the two Play apps.
+- **Step 1 cannot ship the old screens.** Reverting or resetting partner/customer main to `2ca86ba`/`8b18d9f`
+  lowers `android/native-level` from 5 to 4. `scripts/check-native-level.mjs` fails a push whose level goes down
+  ("it may only go up"), in the same `android` job that sends the update. So nothing is sent. Pulling the release
+  back in the admin website doesn't help either. The only native-5 phones are new Play installs, and their own
+  bundled screens are the new ones (`AppUpdates`: none newer → "the screens the app came with").
+- So for a backend rollback, which needs the old screens first (unknown fields → 400), the working path is a **new
+  release that restores the old `src/` but keeps `android/` and the native level at 5**. It is built and sent by
+  CI, and it must be LIVE in admin › App releases before the backend moves. Prefer a **roll-forward fix** for
+  anything short of a data-loss or security problem.
+- Step 2 ("redeploy `1ae0b1b`" in Railway) is fine. It only lasts until the next push to main, which redeploys the
+  new code while auto-deploy is on.
+- Step 3: Flyway 11 ignores applied future migrations by default, and V122–V242 drop no column or table. The checklist
+  already says the new CHECK constraints are untested against the old jar's writes. That drill (the old jar on a
+  branch at V242) is cheap in CI with Testcontainers. Do it before relying on step 3.
+- The real undo for bad data is H2 (history). At 6 hours, a bad migration or a bad job noticed next morning can't be
+  undone. Set 7 days **before** the push.
+
+**Secrets in the steps?** Handled correctly where it matters: Premanshu pastes, and nobody reads back. Three points:
+1. Step 1.5 ("no staged changes"): use Railway's staged-changes view or `get-staged-changes`, which show names.
+   Never the Variables tab's eye icon or the Raw Editor.
+2. The two Google Play secrets are new, not "as today". Treat them as a provider-issued paste.
+3. The Play review code is the one secret that is meant to be shared (with Google). Don't put it in the repo, the
+   store listing drafts or a project doc. It goes in Railway and in Play Console › App access only.
+
+### Premanshu's clicks, in order
+
+Before the backend push:
+1. **Neon › project apni-dukan › Settings › Instant restore (history): 7 days.** Why: H2. An undo window for the
+   37 migrations and new jobs. The plan is already Launch; this is the one setting. **2 min** (storage for 56 MB
+   is a few rupees a month). Then a teammate runs a restore drill to a new branch and deletes it (10 min).
+2. **Neon › Branches › delete `perf-dashboard-2026-12-17`**, then **Computes › delete `read-copy-prod`** (on
+   the empty `production` branch, **not** `read-copy` on `dev`, which the live app uses). Why: M4. 415 MB copy of live
+   personal data with its own read-write compute and passwordless console; a stray endpoint. **2 min.**
+3. **H1, the database user (about 20 min, with a backend teammate):**
+   a. GitHub › backend › Settings › Secrets › Actions: `DB_MIGRATION_URL` (direct JDBC URL of `dev`),
+      `DB_MIGRATION_USER` (`neondb_owner`), `DB_MIGRATION_PASSWORD`: he pastes.
+   b. Actions › Migrate › Run workflow on `main`. On `1ae0b1b` there is nothing to migrate, so this is a harmless
+      check that the secrets work. Its "Run the migrations" step must **run** (not be skipped) and succeed.
+   c. The teammate runs `ALTER ROLE clozest_app LOGIN;`. Premanshu sets its password in Neon › Roles (shown once)
+      and pastes it into Railway `DB_PASSWORD`, with `DB_USER=clozest_app` and `MIGRATE_ON_START=false`. Deploy
+      the **current** jar and check health. `1ae0b1b` already reads these settings, and the database stays at
+      V121. The read copy (`READ_DB_URL`) signs in with the same user, which is fine: `read-copy` is a compute of
+      `dev`. Unverified (values unread): `DB_URL` and `READ_DB_URL` must not carry a `user=`/`password=` of their
+      own. Premanshu checks this while pasting.
+   Why: H1. The release's 37 migrations then run from GitHub as the owner, and the live server can no longer change
+   or drop tables. Delete `DB_URL_DIRECT` only after the release is healthy.
+4. **Railway › each of the 4 services › Settings › Source › "Wait for CI": on.** Why: C1. The backend then waits
+   for CI and Migrate. A failed migration means no deploy, and the old jar keeps serving. **4 min.** (Each backend
+   deploy then starts after CI, about 10 to 15 minutes later.)
+5. **Cloudflare › clozest.in:** SSL/TLS → **Full (strict)**; Edge Certificates → **Always Use HTTPS on**, **HSTS on**
+   (max-age 6 months, no preload yet); Security › WAF › Rate limiting → one rule, path starts with `/api/v1/auth/`,
+   about 20 requests per 10 s per IP, block 10 s. Why: M3 and M1. Sign-in codes cost SMS money. **10 min.** If any
+   host shows a 526 error after the switch to strict, set SSL back to Full and tell Imran.
+
+Go live (checklist section 3, with the websites change above). Then, the same evening:
+
+6. **GitHub › backend, partner, customer, admin › Settings › Branches › protect `main`:** PR required (0 approvals),
+   required checks (backend `build`, `semgrep`, `dependencies`; apps `build`, `e2e`, `headers`, `secrets`,
+   `android` where present), up to date, admins included, no force-push or delete. Also **secret scanning and push
+   protection on** for partner, customer and admin, and the customer default branch → `main`. Why: C1 and M5. It is
+   done after the go-live because the checklist moves main by direct push. Leave no gap of more than a few hours.
+   **15 min.**
+7. **Monitors:** an uptime check every 5 minutes, emailing clozestnetwork@gmail.com (any free uptime service), on
+   `https://api.clozest.in/actuator/health`, `https://clozest.in`, `https://partner.clozest.in` and
+   `https://admin.clozest.in`. Railway › backend › Observability: monitors on CPU and memory, and a log alert on
+   `@level:error` if the plan offers it. A Gmail filter on the subject `Clozest security: ` (never archive). Why:
+   H3. "How would we know tonight?" **15 min.**
+
+Later (not blocking): remove the three `*.up.railway.app` app domains and their R2 CORS origins and localhost (M2);
+the DNS check (M9); make `dev` the default and protected branch (M4); add the WhatsApp webhook path to the Cloudflare
+skip rule when WhatsApp goes on (M6).
+
+---
+
+## Round 2 (17 Dec 2026)
 
 **Read from these commits** (each one equal to `git ls-remote origin <branch>` when read):
 backend `main` `1ae0b1b` and `feat/grow-pro` `7a3cd1c`; partner `main` `2ca86ba` (and `feat/grow-pro-app` `2f111b2`
