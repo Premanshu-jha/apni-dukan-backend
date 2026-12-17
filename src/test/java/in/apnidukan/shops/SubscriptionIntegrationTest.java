@@ -939,7 +939,7 @@ class SubscriptionIntegrationTest {
 
         // A shop still open whose owner deleted their account: the same
         jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", salon);
-        jdbc.update("UPDATE users SET deleted_at = now() WHERE id = ?", owner);
+        jdbc.update("UPDATE users SET deleted_at = now(), phone = NULL WHERE id = ?", owner);
         String again = withPayment(event("subscription.charged", sub, "active", paidTo + 86_400L * 30, t + 200),
                 "pay_GONE", 99_900, 1_180, t + 190);
         assertThat(webhook(again, sign(again), "evt_c5c").body()).containsEntry("result", "REFUNDING_CLOSED");
