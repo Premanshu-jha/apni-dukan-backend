@@ -2299,7 +2299,7 @@ Cloudflare edge check works (the health path skips it).
 3. An uptime check (Railway's, or UptimeRobot and the like) on the two addresses above, every minute or five.
 4. Keep logs past Railway's 7 days if the plan allows (DPDP breach reporting needs to look back).
 
-### The Play review number (G1 of the Play launch plan; no migration, no app change)
+### The Play review number (G1 of the Play launch plan; V160–V161, no app change)
 
 Google's reviewer must be able to sign in for the whole review (the first can take a week), but OTP test mode lasts
 8 hours at most. So one **Play review number** signs in with a **fixed code**, no SMS (`PlayReviewNumber`):

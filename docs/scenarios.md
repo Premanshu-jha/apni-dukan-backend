@@ -1074,10 +1074,10 @@ the scenario list.)
 | 23.20 | Any log line | One JSON object on one line: time, level (debug/info/warn/error), logger, message, requestId (in a request), thread, error (stack trace) | — | JLFT | OK-tested |
 | 23.21 | A message containing line breaks, quotes or control characters | Escaped; the line stays one line (no forged lines) | — | JLFT `aLineHas…`, `controlCharacters…` | OK-tested |
 | 23.22 | Every reply | `X-Request-Id`: 16 hex characters, new for each request, made by the server | — | SAIT `theUptimeCheck…` | OK-tested |
-| 23.23 | An outside uptime check on `/actuator/health` | 200 `{"status":"UP"}` only, no token, no details; 503 DOWN when the database doesn't answer | — | SAIT `theUptimeCheck…`; AuthIntegrationTest | OK-tested |
+| 23.23 | An outside uptime check on `/actuator/health` | 200 `{"status":"UP"}` (plus the probe group names) only, no token, no details; 503 DOWN when the database doesn't answer | — | SAIT `theUptimeCheck…`; AuthIntegrationTest | OK-tested |
 | 23.24 | Many sign-ins at once (a morning of admins) | Each alert is one Redis count and a queued email (the bounded background line; the caller's thread only when it is full); the sign-in never waits on the email provider | — | code | OK-untested |
 
-## 24. The Play review number (G1 of the Play launch plan; no migration)
+## 24. The Play review number (G1 of the Play launch plan; V160–V161: `admin_events` takes PLAY_REVIEW_SIGN_IN)
 
 Tests: `PRIT` = `PlayReviewIntegrationTest`, `PRNT` = `PlayReviewNumberTest`.
 

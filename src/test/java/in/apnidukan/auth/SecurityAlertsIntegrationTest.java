@@ -248,7 +248,9 @@ class SecurityAlertsIntegrationTest {
             assertThat(res.getHeaders().getFirst("X-Request-Id")).matches("[0-9a-f]{16}");
             return res.bodyTo(Map.class);
         });
-        assertThat(health).isEqualTo(Map.of("status", "UP"));
+        assertThat(health.get("status")).isEqualTo("UP");
+        // Only the status (and Spring's probe group names): no components, details, versions or database facts
+        assertThat(health.keySet()).allSatisfy(k -> assertThat(k).isIn("status", "groups"));
 
         String first = http.get().uri("/auth/me").exchange((rq, res) -> res.getHeaders().getFirst("X-Request-Id"));
         String second = http.get().uri("/auth/me").exchange((rq, res) -> res.getHeaders().getFirst("X-Request-Id"));
