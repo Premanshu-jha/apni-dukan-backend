@@ -52,9 +52,15 @@ Who: anyone who may add walk-ins. Body `{"phone": "98480 12345"}` (as typed; 400
 }
 ```
 - `whatsApp`: `YES` (yes under the current words at this salon: W12, or W14 when `birthday` is null),
-  `YES_OLD_WORDS` (W13: show the line and the normal tick), `STOPPED` (W05: no tick), `NO` (W01; a yes at another
-  salon is `NO` here).
+  `YES_OLD_WORDS` (W13: show the line and the normal tick), `STOPPED` (W05: no tick; only at a salon that holds a
+  walk-in row of the number, elsewhere a STOP is `NO` with `since` null), `NO` (W01; a yes at another salon is `NO`
+  here).
 - `since`: when the yes (or the STOP) was given; null for `NO`.
+- At most 120 numbers an hour per person (this call; `POST /salon/loyalty/number` has its own 120): 429
+  `TOO_MANY_REQUESTS` with `Retry-After`.
+- Messages (T1–T3) go only to a number with a completed walk-in at this salon: a first-time walk-in kept for later
+  gets no reminder (`whatsAppReminderAt` null), and a wish's `{name}` is the latest name of a completed visit, letters
+  and spaces only (no digits or signs), at most 30 characters.
 - `available`: the plan has WhatsApp (Grow, Pro). False on Start: show no tick.
 - `capUsedUp`: this month's messages are used up (W04); null on Start.
 
@@ -74,7 +80,8 @@ Who: owner and helpers; `{id}` as in the Customers list; 404 `CUSTOMER_NOT_FOUND
 ```
 - `whatsApp`, `since`: as 1.2 for a walk-in with a number; null for an online customer or a walk-in without one.
 - `birthday`: the walk-in's at this salon, or an online customer's own (`online: true`, read-only, C07; shown only on
-  Grow/Pro and only if they completed a visit here in the last 12 months). Null when none.
+  Grow/Pro, only if they completed a visit here in the last 12 months, and to the owner only: helpers get null, as
+  for the online customer's number). Null when none.
 - `wishedOn`: this salon's last wish; null if never (show "Wished on" only when set).
 - `canAddBirthday`: a walk-in with `YES` and no birthday, on Grow/Pro.
 
@@ -332,9 +339,13 @@ null ("Walk-ins count for loyalty only with their number").
 
 `POST /api/v1/admin/salon/walk-in-numbers/delete` (support people and super admins only: 403 `SUPPORT_ONLY`; 400
 `INVALID_PHONE`; 404 `SHOP_NOT_FOUND`). Body `{"shopId": "…", "phone": "…"}`. Deletes
-that salon's walk-in rows for the number, its birthday, come-back rows, waiting messages and its loyalty there
+that salon's walk-in rows for the number and the walk-in's name on those visits, its birthday and when it was wished,
+come-back rows, every message for it there (any status; one being sent at that moment is kept as CANCELLED with its
+values emptied), the first-notice record once no salon holds the number, and its loyalty there
 (counted visits and unused rewards; rewards given stay in the salon's list without the number):
-`{"walkIns": 4, "birthday": true}`. The STOP list is kept (the number's own choice). A closed salon's loyalty goes the
+`{"walkIns": 4, "birthday": true}`. At most 30 deletes an hour per person (429 `TOO_MANY_REQUESTS`; 503
+`SERVICE_BUSY` when that can't be counted). The audit row names the salon, never the number. The STOP list is kept
+(the number's own choice). A closed salon's loyalty goes the
 same way (M10), and the 12-month delete (M5) covers loyalty rows too (LoyaltyJob, nightly).
 
 ### 7a. Support finds the salons holding a walk-in number (M11)

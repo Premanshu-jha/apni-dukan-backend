@@ -27,11 +27,16 @@ public class SalonWhatsApp {
     private final in.apnidukan.common.context.WhatsAppOptOuts optOuts;
     private final WalkInWhatsApp whatsApp;
     private final SalonFeatures features;
+    private final in.apnidukan.common.security.RateLimiter limits;
     private final Clock clock;
+
+    /** Numbers one person may look up an hour at the counter (a busy day is far fewer; a script finds out little). */
+    static final int NUMBER_READS_PER_HOUR = 120;
 
     public SalonWhatsApp(SalonAccess access, CustomerStore customers, BirthdayStore birthdays,
                          in.apnidukan.common.context.WhatsAppOptOuts optOuts, WalkInWhatsApp whatsApp,
-                         SalonFeatures features, Clock clock) {
+                         SalonFeatures features, in.apnidukan.common.security.RateLimiter limits, Clock clock) {
+        this.limits = limits;
         this.access = access;
         this.customers = customers;
         this.birthdays = birthdays;
@@ -72,14 +77,38 @@ public class SalonWhatsApp {
     public NumberState numberState(UUID userId, String typed) {
         Caller c = access.walkIns(userId);
         String phone = SalonDayService.walkInPhone(typed);
+        requireNumberReadsLeft(limits, "walk-in-number:" + userId);
         MonthDay day = birthdays.walkIn(c.shopId(), phone).orElse(null);
         State s = state(c.shopId(), phone);
         return new NumberState(s.state(), s.since(), Birthday.of(day), features.grow(c.shopId()),
                 capUsedUp(c.shopId()));
     }
 
+    /**
+     * At most {@link #NUMBER_READS_PER_HOUR} number lookups an hour per person under this key (Nikhil's F4): 429
+     * TOO_MANY_REQUESTS with Retry-After. Redis not answering lets it through (the counter keeps working).
+     */
+    public static void requireNumberReadsLeft(in.apnidukan.common.security.RateLimiter limits, String key) {
+        try {
+            if (!limits.tryHit(key, NUMBER_READS_PER_HOUR, java.time.Duration.ofHours(1))) {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
+                        "Too many numbers looked up in the last hour. Please try again a little later.")
+                        .retryAfter(limits.secondsLeft(key));
+            }
+        } catch (org.springframework.dao.DataAccessException redisDown) {
+            // let it through
+        }
+    }
+
+    /**
+     * The number's state here. STOPPED only where this salon holds the number (a walk-in row of it): elsewhere a STOP
+     * is NO, without since, so typing numbers at one salon never tells who stopped WhatsApp (Nikhil's F4).
+     */
     private State state(UUID shopId, String phone) {
         java.util.Optional<Instant> stopped = optOuts.stoppedAt(phone);
+        if (stopped.isPresent() && !customers.heldBy(shopId, phone)) {
+            return new State("NO", null);
+        }
         if (stopped.isPresent()) {
             return new State("STOPPED", stopped.get());
         }
@@ -117,7 +146,8 @@ public class SalonWhatsApp {
         if (key.customerId() != null) {
             boolean recent = grow && customers.visitedSince(c.shopId(), key.customerId(),
                     clock.instant().minus(java.time.Duration.ofDays(365)));
-            MonthDay own = recent ? birthdays.user(key.customerId()).orElse(null) : null;
+            // An online customer's own birthday: the owner only, as their number (Nikhil's F5b)
+            MonthDay own = recent && c.isOwner() ? birthdays.user(key.customerId()).orElse(null) : null;
             return new CustomerRows(null, null, Birthday.of(own), own != null,
                     own == null ? null : birthdays.lastWished(c.shopId(), "U" + key.customerId()), false);
         }

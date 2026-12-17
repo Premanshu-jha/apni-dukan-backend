@@ -162,6 +162,29 @@ public class BirthdayStore {
     }
 
     /** Wishes of years before {@code beforeYear}: forgotten (only this year's stop a second wish). */
+    /** M11: this salon's wish records for the number ('P' + it: who and when a wish went). */
+    public void forgetWishes(UUID shopId, String phone) {
+        jdbc.update("DELETE FROM birthday_sent WHERE shop_id = ? AND who = ?", shopId, "P" + phone);
+    }
+
+    /** M10: a closed salon's wish records for walk-ins' numbers. */
+    public void retireWishes(UUID shopId) {
+        jdbc.update("DELETE FROM birthday_sent WHERE shop_id = ? AND who LIKE 'P%'", shopId);
+    }
+
+    /**
+     * Wish records of numbers the salon holds no walk-in row for any more (M5 and the like: Pooja's P2), up to
+     * {@code limit}; returns how many went.
+     */
+    public int deleteOrphanWishes(int limit) {
+        return jdbc.update("""
+                DELETE FROM birthday_sent s WHERE (s.shop_id, s.who, s.year) IN (
+                    SELECT x.shop_id, x.who, x.year FROM birthday_sent x WHERE x.who LIKE 'P%'
+                      AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.shop_id = x.shop_id
+                                      AND w.phone = substr(x.who, 2))
+                    LIMIT ?)""", limit);
+    }
+
     public int forgetOld(int beforeYear) {
         return jdbc.update("DELETE FROM birthday_sent WHERE year < ?", beforeYear);
     }

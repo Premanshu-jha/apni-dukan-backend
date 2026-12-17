@@ -23,7 +23,8 @@ import java.time.LocalDate;
  *   <li>a walk-in's number, its WhatsApp yes and everything that hangs on them, 12 months after their last visit at
  *       that salon (all of the number's rows there together, so no older yes comes back);</li>
  *   <li>a birthday whose number has no walk-in row left at that salon (gone by this, a cancelled or no-show walk-in,
- *       or support's delete);</li>
+ *       or support's delete), and the records of when it was wished there;</li>
+ *   <li>the walk-in's name on the visits of a number that goes (with its rows, in the same statement);</li>
  *   <li>walk-in come-back rows older than 12 months, WhatsApp queue rows older than 90 days (sent, skipped or
  *       cancelled; they hold the number) and wishes from before last year.</li>
  * </ul>
@@ -79,6 +80,10 @@ public class WalkInRetentionJob {
         } while (n > 0);
         do {
             n = statements.run(() -> birthdays.deleteOrphans(BATCH));
+            gone += n;
+        } while (n == BATCH);
+        do {
+            n = statements.run(() -> birthdays.deleteOrphanWishes(BATCH));   // P2: wishes of numbers gone
             gone += n;
         } while (n == BATCH);
         do {

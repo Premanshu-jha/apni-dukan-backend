@@ -1660,10 +1660,14 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   0 days sends none.
 - **Keeping (M5, M10, M11):** `WalkInRetentionJob` (hourly) deletes a number's walk-in rows, yes and birthday at a
   salon 12 months after its last visit there, come-back rows older than 12 months, queue rows older than 90 days and
-  wishes from before last year. A closed salon's numbers and birthdays go to its locked copy and are deleted, its
-  come-back rows are deleted and its waiting messages cancelled (`SalonShopChanges.retiring`). Support deletes one
-  number at one salon: `POST /admin/salon/walk-in-numbers/delete`. The STOP list is always kept (the number's own
-  choice). A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
+  wishes from before last year; the walk-in's name goes from those visits in the same statement, and wish records of
+  numbers gone. A closed salon's numbers, names and birthdays go to its locked copy and are deleted, and its come-back
+  rows, messages (any status), wish records and loyalty rows go (`SalonShopChanges.retiring`). Support deletes one
+  number at one salon (`POST /admin/salon/walk-in-numbers/delete`, 30 an hour): the same, plus the first-notice record
+  once no salon holds the number. The STOP list is always kept (the number's own choice).
+- **Who gets messages:** only a number with a completed walk-in at that salon (a first-time kept walk-in gets no
+  reminder); a wish's name is letters and spaces only. A STOP shows as STOPPED only where the salon holds the number.
+  Number lookups at the counter: 120 an hour per person. An online customer's birthday on their page: owner only. A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
   support first finds the salons holding it: `POST /admin/salon/walk-in-numbers/lookup {phone}` (support people and
   super admins only, 403 `SUPPORT_ONLY` for field agents and anyone else; +91 / 0 / spaces taken off, 400
   `INVALID_PHONE`) answers `[{shopId, shopCode, salonName, walkIns, birthday}]`, by name, at most 50, `[]` when none

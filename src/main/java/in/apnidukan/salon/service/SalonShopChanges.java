@@ -221,6 +221,7 @@ class SalonShopChanges implements ShopChangeListener {
         java.util.List<java.util.Map<String, Object>> walkIns = customers.retireWalkInContacts(shopId);
         // ...and their birthdays (M10)
         java.util.List<java.util.Map<String, Object>> walkInBirthdays = birthdays.retire(shopId);
+        birthdays.retireWishes(shopId);   // when each was wished (P2)
         // ...and the come-back rows that hold the numbers; nothing waiting is sent to them any more
         whatsApp.retire(shopId, now);
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
