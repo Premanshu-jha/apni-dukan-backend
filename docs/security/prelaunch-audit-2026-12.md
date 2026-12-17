@@ -1,123 +1,146 @@
 # Pre-launch security audit (Play Store launch, December 2026)
 
-Author: Imran (security). Date: 17 Dec 2026. This audit only looked; it changed nothing.
+Author: Imran (security). Date: 17 Dec 2026, round 2 (round 1 was `57ce1d4`). This audit only looked; it changed
+nothing.
 
-**Read from these commits** (each one equal to `git ls-remote origin main` when read):
-backend `1ae0b1b`, partner `2ca86ba`, customer `8b18d9f` (`origin/main`, not the repo's default branch), admin `a1ff709`.
-**Live systems read:** Railway (projects, services, domains, service settings and variable *names* only, monitors,
-webhooks, TCP proxies, staged changes), Neon (project settings, branches, endpoints, roles, members, one read-only
-query on roles and connections), Cloudflare (zone settings and the custom firewall rules; values hidden), GitHub
-(repo visibility, branch protection, alert settings, the CI runs on each main), the live sites in a browser.
-**No secret value was opened or printed.** No Railway variable values, no Cloudflare Transform rules, no `.env`.
+**Read from these commits** (each one equal to `git ls-remote origin <branch>` when read):
+backend `main` `1ae0b1b` and `feat/grow-pro` `7a3cd1c`; partner `main` `2ca86ba` (and `feat/grow-pro-app` `2f111b2`
+for npm audit); customer `main` `8b18d9f` (the repo's default branch is still `feature/customer-app`); admin `main`
+`a1ff709`.
+**Live systems read (names and settings only):** Railway (4 projects, every service's config and variable *names*,
+domains, monitors, webhooks, TCP proxies, staged changes, the HTTP and log tables for 7 days), Neon (project, branches,
+endpoints, roles, snapshots and schedule, read-only queries on roles, grants, connections and the security tables),
+Cloudflare (zone settings, the custom firewall, rate-limit, managed and DDoS rule phases, DNSSEC, R2 bucket settings and
+CORS, account members, API token names and scopes, notifications, the account audit log, Pages projects, Workers,
+Access apps), GitHub (visibility, default branch, branch protection, secret scanning, Dependabot, CI runs).
+**No secret value was opened or printed.** No Railway `list-variables` (it returns values), no Cloudflare Transform
+rules, no `.env`. The secret scan prints only the kind, commit, file and length of a match.
+**Not readable from this session:** Cloudflare DNS records (blocked twice by the session's safety check; not worked
+around), GitHub Actions secrets (blocked by the proxy), Redis Cloud, MSG91, Resend, Razorpay and Google consoles, and
+the live sites from the shell (outbound blocked; round 1 checked them in a browser).
 
 ## Summary
 
-Nothing found that lets an outsider in today. The code is in good shape: no secrets in any repo's history, zero
-High/Critical dependency advisories, strict security headers, short sign-in tokens with reuse detection, admin email
-second step, and the edge secret is enforced (tested live). The gaps are around the code: who can change `main`, what
-a leaked Railway variable would give, how far back we can restore, and whether anyone would notice an attack.
+No sign that anyone has got in. In the last 14 days the security log has one admin sign-in and no refresh-token reuse.
+Nobody else is in the Neon, Cloudflare or Railway accounts, and Cloudflare's audit log has only system events. The code
+is in good shape. But three things stand between one stolen credential and every user, and they need fixing before
+launch:
+1. Any push to `main` goes live with no gate: backend, websites, and a signed live update to every installed app.
+2. The backend runs as the database owner and migrates itself at startup.
+3. Nothing would tell us, and after 6 hours (database) or 7 days (logs) the evidence and the undo are gone.
 
-| # | Severity | Finding | Fix | Owner |
+## Findings
+
+| # | Sev | Finding (evidence) | Fix | Owner |
 |---|---|---|---|---|
-| 1 | HIGH | The live backend connects to Neon as `neondb_owner` (owner, BYPASSRLS, CREATEROLE). `clozest_app` exists but is NOLOGIN | Give `clozest_app` LOGIN and a password; point `DB_USER`/`DB_PASSWORD` at it; check every grant; keep the owner only for the Migrate workflow | Backend engineer (SQL and grants check), Premanshu pastes the password |
-| 2 | HIGH | `main` is not protected in any of the four repos. A push to `main` deploys the backend to Railway and releases the apps to every phone (Capgo live update) | Protect `main`: PR required, CI checks required, no force-push or delete, admins included (lesson 9 setup) | Premanshu (GitHub settings, in Chrome) |
-| 3 | HIGH | Neon keeps 6 hours of history (`history_retention_seconds` 21600). A breach or bad delete noticed next morning can't be undone | Raise the restore window (look up the current plan's maximum first) or schedule daily snapshots; then test one restore on a branch | Premanshu (plan), DevOps (restore drill) |
-| 4 | HIGH | Nothing alerts us. No Railway monitors or webhooks; no uptime check; Cloudflare notifications not checked | Uptime monitor on `api.clozest.in/actuator/health` and the three sites; Railway monitors (CPU, memory, 5xx) to email; email alert on admin sign-in, admin added and refresh-token reuse from `security_events` | DevOps, backend engineer |
-| 5 | MED | `DB_URL_DIRECT` is still defined on the backend service. Earlier audits recorded it as removed | Check what it is used for; delete it if unused | DevOps, with Premanshu's OK |
-| 6 | MED | The partner, customer and admin apps answer on their `*.up.railway.app` addresses, skipping Cloudflare. Checked live: `apni-dukan-partner-production.up.railway.app` shows the partner app; the admin one shows the admin sign-in. The backend's Railway address correctly refuses (503 `SERVICE_BUSY`) | Remove the three Railway service domains once the custom domains are confirmed working through Cloudflare. They aren't needed and give phishers a real-looking second address | DevOps, with Premanshu's OK |
-| 7 | MED | Cloudflare SSL mode is `full`, not `full (strict)`. "Always use HTTPS" is off. Edge HSTS is off. The apps send HSTS themselves (Caddy); the API probably doesn't | Switch to Full (strict) (Railway has valid certificates) and turn Always use HTTPS on | DevOps, with Premanshu's OK |
-| 8 | MED | Neon: live data is on the branch named `dev`, which isn't protected. A copy of live data, `perf-dashboard-2026-12-17`, was made today with its own read-write endpoint. `read-copy-prod` is running on the old `production` branch | Delete the perf branch when that work ends; mark the live branch protected; rename or document which branch is live; stop the old read copy if `READ_DB_URL` doesn't use it | DevOps, with Premanshu's OK |
-| 9 | MED | Dependabot security alerts are off in all four repos. The customer repo's default branch is still `feature/customer-app`, so its Dependabot PRs and the GitHub page target a stale branch | Turn on Dependabot alerts (free); set the customer default branch to `main` | Premanshu (GitHub settings) |
-| 10 | MED | The servers are in Singapore (Railway `asia-southeast1`, Neon `ap-southeast-1`). CERT-In's 2022 directions ask for 180 days of logs kept in India. Railway's log retention wasn't checked | Ask a lawyer whether it applies to us at this size; if it does, ship logs (Railway log drain or Cloudflare Logpush) to storage in India for 180 days | Premanshu (legal question) |
-| 11 | MED | Cloudflare: not verified, because reading DNS records and the rate-limit and other rulesets was blocked by this session's safety check. Not checked: proxy status of each name, rate-limit rules, R2 bucket public access and CORS, account members | Run the read in a session where it is allowed, or Premanshu checks in the dashboard (DNS page, Security › WAF, R2 › bucket settings, Manage account › Members) | DevOps / Premanshu |
-| 12 | LOW | The Google Play notification endpoint takes its secret in the URL (`?secret=`). URLs land in proxy logs. Play isn't configured on Railway yet, so this is off today | When Play billing is set up, use Pub/Sub push authentication (OIDC token) or a header, not the query string | Backend engineer |
-| 13 | LOW | Apps keep the refresh token in `localStorage`. Strict CSP (no inline scripts, `frame-ancestors 'none'`) makes XSS unlikely | Accept for launch; revisit if CSP is ever loosened | — |
-| 14 | LOW | Any partner-repo branch build (not only `main`) decodes the Play upload key in CI. It is the upload key, which Play App Signing can reset, not the app signing key | Load the upload key only on `main` | Android engineer |
-| 15 | LOW | DNSSEC off on `clozest.in`. No Neon IP allow-list (needs the Scale plan); public connections allowed; passwordless console access on endpoints means the Neon account is a way into the DB | Turn on DNSSEC (Cloudflare, then the DS record at GoDaddy); 2FA on the Neon login (see "Needs Premanshu") | Premanshu |
-| 16 | LOW | 1 low advisory (`minimatch`, dev-only) in partner and customer. Admin clean. Production dependencies: 0 in all three | Next Dependabot round | Frontend |
+| C1 | **CRITICAL** | **A push to `main` goes live with no gate.** `main` is unprotected in all four repos. All four Railway services have `checkSuites: false`, so they deploy on push even if CI fails. Partner and customer CI sign and send a Capgo live update to every installed app on each push to `main` (partner `ci.yml`, "Send the screens as an update"). Many people and agent sessions hold push rights, so one leaked GitHub token ships code to the server and to every phone | Protect `main` in all four repos: PR required, `check` required on an up-to-date branch, no force-push or delete, admins included, approvals off (lesson 9). Turn on Railway's "Wait for CI" for the four services | Premanshu (GitHub settings in Chrome); DevOps (Railway setting, with his OK) |
+| H1 | HIGH | **The backend runs as the owner, and it migrates itself.** The live backend's connections are `neondb_owner` (BYPASSRLS, CREATEROLE; pg_stat_activity shows the JDBC driver through pgbouncer). `clozest_app` is still NOLOGIN. `MIGRATE_ON_START` isn't on Railway, so it defaults to `true`: Flyway runs at startup as `DB_USER` over `DB_URL_DIRECT` (`application.properties` lines 80–83). Earlier audits recorded this as fixed. Good news: `clozest_app` already has full data rights on all 160 tables, and default privileges cover new tables and sequences | In this order, before the grow-pro release (it carries new migrations): (1) set the Migrate workflow's `DB_MIGRATION_URL/USER/PASSWORD` GitHub secrets (owner, direct URL); (2) give `clozest_app` LOGIN and a password; (3) on Railway set `MIGRATE_ON_START=false` and point `DB_USER`/`DB_PASSWORD` at `clozest_app`; (4) deploy, check health and the first migration run from CI; (5) only then delete `DB_URL_DIRECT` (round 1 #5 said delete it now: **don't**, Flyway uses it today) | Backend engineer (SQL); Premanshu pastes the password into Railway and the GitHub secrets |
+| H2 | HIGH | **The restore window is 6 hours.** `history_retention_seconds` is 21600. No snapshots, and no snapshot schedule on `dev`. A breach or bad delete noticed next morning can't be undone. Neon's docs say Free allows at most 6 h, Launch up to 7 days, Scale up to 30, with history billed at $0.20/GB-month ([Neon history window](https://neon.com/docs/postgres/backup-restore/history-window)). The live branch is about 56 MB | Move to a plan with at least 7 days of history (check the [pricing page](https://neon.com/pricing) first), set 7 days, and test one restore to a new branch | Premanshu (plan); DevOps (restore drill) |
+| H3 | HIGH | **Nothing would tell us.** No Railway monitors or webhooks. The only Cloudflare notification is the auto-created budget alert. Railway keeps logs for **7 days**, and all 17,944 backend lines in the last 7 days are tagged `info`, so an alert on errors or warnings can't work: the logs are plain text, not JSON. Refresh-token reuse goes only to a WARN log line and `refresh_tokens.revoke_reason`, not to `security_events`. An email channel to super admins already exists (`TeamEmails`, used only by `LicenceAiWatch`) | (a) An uptime check on `api.clozest.in/actuator/health` and the sites. (b) JSON logs (Spring Boot structured console logging), then Railway monitors for error rate, 5xx, CPU and memory, plus a webhook to email. (c) A small backend PR: email super admins, through `TeamEmails`, on admin sign-in, admin added or role changed, refresh-token reuse, and a support person going past N walk-in-number lookups in a day. (d) Cloudflare notifications for origin errors, DDoS and certificates | DevOps (a, b, d); backend engineer (c, through follow-process) |
+| M1 | MED | **No Cloudflare rate limit and no managed WAF.** The `http_ratelimit` phase has no ruleset. The zone is on the Free plan (`waf: off`, security level medium). The only custom rule skips challenges for webhooks. The backend has its own Redis-based limits | Add the one rate-limit rule the Free plan allows, on `/api/v1/auth/` (sign-in codes cost SMS money) | DevOps, with his OK |
+| M2 | MED | **The apps answer on their Railway addresses, skipping Cloudflare.** The partner, customer and admin `*.up.railway.app` domains are still on. In the last 7 days they got 18 (partner) and 12 (admin) requests. The R2 bucket's CORS also allows the three Railway origins and `http://localhost:5173`. The backend's Railway address correctly refuses (edge secret) | Remove the three Railway service domains, and the same origins plus localhost from R2 CORS | DevOps, with his OK |
+| M3 | MED | **TLS settings:** Cloudflare SSL mode is `full`, not `full (strict)`. Always Use HTTPS is off and edge HSTS is off. The API sends no HSTS: Spring adds it only on secure requests, and `server.forward-headers-strategy=none`. Minimum TLS 1.2 and TLS 1.3 are fine | Full (strict), Always Use HTTPS on, edge HSTS for `api.clozest.in` | DevOps, with his OK |
+| M4 | MED | **Neon branches.** Live data is on `dev`, which is unprotected and isn't the default branch. The default branch is `production`, which is empty (0 tables), so any tool or person who leaves out the branch reaches the empty one. A read-only endpoint, `read-copy-prod`, is attached to that empty branch. `perf-dashboard-2026-12-17` is a full read-write copy of live personal data made today, and its compute was active at 09:57 UTC. Every endpoint allows passwordless console access | Delete the perf branch when that work ends. Delete `read-copy-prod` (the live `READ_DB_URL` must use `read-copy` on `dev`; confirm by name only). Make `dev` the default and protected branch, or rename it so "live" is obvious | DevOps, with his OK |
+| M5 | MED | **Repos are public, and secret scanning is off on three.** All four app repos and `clozest-websites` are public. Partner, customer and admin have secret scanning and push protection off; the backend has both on. Dependabot is off everywhere. The customer repo's default branch is stale | Turn on secret scanning, push protection and Dependabot alerts in all repos (free on public repos). Set the customer default branch to `main`. Make the backend private before launch, because it shows the fraud and licence checks and the rate-limit numbers. Look up the Actions minutes cost first | Premanshu (GitHub settings) |
+| M6 | MED | **WhatsApp go-live (grow-pro), operations side.** The webhook is `/api/v1/helpdesk/whatsapp/webhook`. The Cloudflare skip rule covers only `/api/v1/payments/`, `/app-releases/` and `/helpdesk/inbound`, so Meta's or 360dialog's POSTs can be challenged. No `WHATSAPP_*` variables are on Railway yet, so WhatsApp is off today (`WHATSAPP_ENABLED` defaults to false). The send queue (`whatsapp_messages`) keeps phone numbers and send times | When it goes on: add the webhook path to the skip rule; set exactly one signing secret (`WHATSAPP_DIALOG_SECRET` for 360dialog); keep the provider key only in Railway; set a monthly spend alert at the provider; check the privacy policy names the provider | DevOps; Premanshu pastes provider secrets |
+| M7 | MED | **Support's walk-in number lookup and delete (M11).** One support account can map any phone number to the salons it has visited (30 an hour per person) and delete rows for good. Every use is recorded in `admin_events`, but nobody is told. With a 6-hour restore window, a wrong or malicious delete can't be brought back the next day | The alert in H3 (c) and the restore window in H2. Keep the support team list short and review it monthly | Backend engineer; Premanshu (team list) |
+| M8 | MED | **CERT-In logs.** The servers are in Singapore, and Railway keeps logs for 7 days (confirmed). CERT-In's directions ask for 180 days of logs kept in India | Ask a lawyer whether this applies to us; if it does, ship logs to storage in India | Premanshu (legal question) |
+| M9 | MED | **Cloudflare DNS is still unread.** The session's safety check blocked it twice. The WAF rule names `api-test.clozest.in`, but no Railway service has that domain, so it may be a dangling record. `clozest.in`, `www` and `partner` are attached both to Cloudflare Pages and to the Railway customer and partner services, so DNS decides which one answers | Check the DNS page in the dashboard: proxy on for every name, delete `api-test` if nothing serves it, and drop the Railway custom-domain entries that DNS no longer points to | Premanshu or DevOps (dashboard) |
+| L1 | LOW | The Google Play notification endpoint takes its secret in the URL. Play billing isn't set up, so this is off | Use Pub/Sub OIDC push authentication or a header | Backend engineer |
+| L2 | LOW | Refresh tokens are kept in `localStorage`. The strict CSP makes XSS unlikely | Accept for launch | — |
+| L3 | LOW | Partner CI decodes the Play upload key on any branch build (`main` and `kirana**` pushes, PRs) | Load it on `main` only | Android engineer |
+| L4 | LOW | DNSSEC is off. Neon allows public connections with no IP allow-list (that needs Scale) | DNSSEC on (Cloudflare, then the DS record at GoDaddy) | Premanshu |
+| L5 | LOW | Dependencies: backend `7a3cd1c` Trivy 0 High/Critical, but `ignore-unfixed: true` hides advisories with no fixed version. Partner and customer `main`, and partner `feat/grow-pro-app`: 1 low advisory (`minimatch`, dev-only). Admin: 0. Production dependencies: 0 everywhere | Next Dependabot round; once a month, read a Trivy run without `ignore-unfixed` | Frontend, backend |
+| L6 | LOW | The account-level R2 token is scoped to the one bucket (item write) but shows never used. So the backend's R2 key may be a different, user-level token that this session can't list | Confirm the backend's R2 key is a bucket-scoped token; delete any unused tokens | Premanshu (dashboard) |
+| L7 | LOW | `clozest-websites` is public with Pages preview deployments set to "all", so every one of its 50 branches has a public `*.pages.dev` preview | Previews only for PR branches, or protect previews with Access | DevOps |
+| L8 | LOW | The same Railway workspace and Cloudflare account hold the Vidyavriti and OMR projects. The admin site isn't behind Cloudflare Access | Keep 2FA on both logins. Optional: Cloudflare Access on `admin.clozest.in` (free for up to 50 users) | Premanshu |
 
 ## Must be done before launch
-1. **#1 Backend on `clozest_app`, not the owner.** A Railway variable leak now gives full owner rights: dropping
-   tables, making roles, reading past row security. Railway had a variable leak in October 2026.
-2. **#2 Protect `main` in all four repos.** With OTA updates, a push to `main` reaches every installed app.
-3. **#3 A restore window longer than a night**, and one restore tested.
-4. **#4 At least an uptime monitor and an email on unusual admin and sign-in events,** so the answer to "if someone
-   got in tonight, how would we know?" isn't "we wouldn't".
-5. **#6 and #7:** remove the Railway addresses of the three apps; Cloudflare Full (strict) and Always HTTPS.
-6. **#8:** delete today's copy of live data once the perf work is done.
-7. **#11:** finish the Cloudflare read (rate-limit rule on `/api/v1/auth/*`, R2 bucket private, proxy on for every name).
+1. **C1:** protect `main` in all four repos, and Railway "Wait for CI" on all four services.
+2. **H1:** backend on `clozest_app`, with migrations moved to the CI Migrate job, in the order above, before or with
+   the grow-pro release.
+3. **H2:** a restore window of at least 7 days, and one restore tested.
+4. **H3 (a) and (c):** an uptime check, and an email to super admins on admin sign-in, admin changes and token reuse.
+   JSON logs and monitors can follow in the first week.
+5. **M1, M2, M3:** the rate-limit rule on `/api/v1/auth/`, Railway app domains removed, Full (strict) and Always HTTPS.
+6. **M4:** delete the perf copy of live data and `read-copy-prod`.
+7. **M5:** secret scanning and push protection on all repos (two clicks each).
+8. **M9:** the DNS check.
 
 ## What was checked and found fine
-- **Secrets in git:** every branch and every commit was scanned (backend 792, partner 604, customer 396, admin 307)
-  for cloud keys, Razorpay live/test keys, Anthropic/OpenAI/Google/GitHub tokens, private keys, DB/Redis URLs with
-  passwords, JWTs, service-account JSON, keystores and `.env` files. Nothing real found. Hits were placeholders in
-  README text, fixed test values, and a javadoc naming a variable. Only `.env.example`/`.env.e2e` are committed, and
-  they hold public values. CI runs gitleaks in all four repos.
-- **Dependencies:** backend CI on `1ae0b1b` passed Trivy (pom.xml: 0 High/Critical; `.trivyignore` empty) and Semgrep
-  (341 rules, 0 findings). npm audit is in each app's CI.
-- **Edge secret:** `EDGE_ENFORCE` and `EDGE_SECRET` exist on Railway (names only). Live test: the backend's
-  `railway.app` address answers 503 `SERVICE_BUSY`; `api.clozest.in` answers normally. Only the health check and CORS
-  preflights skip the check.
-- **Auth:** 15-minute access tokens, 30-day refresh tokens with rotation and reuse detection (all sessions ended),
-  roles re-read from the database, admin website email second step, `security_events` log kept for a year. OTP test
-  mode can't open real or admin accounts. Webhooks (Razorpay, RazorpayX, helpdesk, WhatsApp) are checked with HMAC and
-  constant-time comparison.
-- **Actuator:** only `health`, with no details.
-- **Security headers (apps):** CSP with `script-src 'self'`, `frame-ancestors 'none'`, HSTS 2 years with
-  includeSubDomains, nosniff, Referrer-Policy, Permissions-Policy all off. CI checks the headers.
-- **Uploads:** R2 files are reached through presigned links (code). The bucket's own public setting wasn't checked
-  (#11).
-- **Android:** `allowBackup=false`; no keys in `capacitor.config.ts` or Gradle; live updates are signed (Capgo key in
-  CI).
-- **Railway:** nothing staged; no TCP proxy (no public DB port); one backend copy in Singapore.
-- **Neon access:** one member (Premanshu, admin). `clozest_app` has a 5 s statement limit and no special rights. It
-  just can't log in (#1).
+- **No sign of compromise.** Last 14 days: `security_events` shows 1 admin sign-in, 1 code sent and 1 sign-in;
+  `refresh_tokens` show no `REUSE_DETECTED`; `admin_events` has no rows. One super admin, with a verified email.
+  Cloudflare's audit log since 14 Dec has only system events (certificate checks for a Vidyavriti zone). The backend
+  got 85 requests in 7 days through `api.clozest.in` and 3 to its Railway address, which were refused.
+- **Who has access:** Neon has one member (admin). Cloudflare has one member, a Super Administrator **with 2FA on**.
+  The Railway workspace is personal.
+- **Secrets in git:** all branches of every repo scanned again (backend 855 commits, partner 662, customer 401, admin
+  319). No new real match. The one new hit is on `feat/grow-pro` (`13a42f2`,
+  `src/test/java/in/apnidukan/shops/PlanChangeIntegrationTest.java`): a test fixture named `app_billing_token`. The
+  other hits are the ones from round 1 (README placeholder, test values, javadoc). CI runs gitleaks in all four
+  repos.
+- **Edge secret:** enforced in code (`EdgeSecretFilter`). Only the health check and CORS preflights skip it. The
+  backend's Railway address refuses requests.
+- **R2:** the bucket is private (r2.dev off, no custom domain), files are reached through presigned links, and
+  lifecycle rules are on.
+- **Auth, headers, actuator, Android, webhooks HMAC:** as in round 1, unchanged on `1ae0b1b`.
+- **Grow-pro new surfaces (infra only; Nikhil reviewed the code):** the support lookup is POST-only (no phone numbers
+  in URLs), SUPPORT_ONLY, 30 an hour, and audited. The WhatsApp webhook checks a signature. Sends check STOP, the plan
+  and the monthly cap just before each one goes. Loyalty and the walk-in endpoints sit under the salon's own
+  authorisation. CI on `7a3cd1c` is green (build, semgrep, dependencies, email-worker).
+- **Railway:** nothing staged, no TCP proxy, one backend copy in Singapore. Partner and admin run in `sfo`; they are
+  static, so this is only a latency point.
 
 ## First-hour breach plan
 This builds on `docs/privacy/breach-plan.md`, which stays the DPDP checklist. The order matters.
 
 **Minute 0–10: write it down and call.**
-- Write the time you found out (DPDP and CERT-In clocks start from "becoming aware" or "noticing").
-- Call: Premanshu (owner; only he can rotate provider-issued secrets and change plans), Imran (security lead), the
-  DevOps/backend engineer on duty. One person keeps the timeline note.
+- Note the time you found out. The CERT-In and DPDP clocks start from noticing or becoming aware.
+- Call Premanshu (the owner: only he can rotate provider-issued secrets, change plans and pause payments), Imran
+  (security lead) and the DevOps/backend engineer on duty. Phone numbers come from the team roster in the project
+  docs. One person keeps the timeline note.
 
 **Minute 10–30: cut access, most dangerous first.**
-1. **Database:** rotate the Neon password of the role the backend uses (Neon › Roles › Reset password); Premanshu
-   pastes it into Railway `DB_PASSWORD`. If data is still being taken, stop the backend service (Railway › service ›
-   remove the active deployment) or suspend the compute.
-2. **Sessions:** rotate `JWT_SECRET` with Railway's generator (the value never passes through anyone). Everyone is
-   signed out and every stolen token dies.
-3. **Money:** rotate the Razorpay key and webhook secret in the Razorpay dashboard and update Railway.
-4. **Things that cost money or send messages:** MSG91, Resend, Anthropic, Google Geocoding, Mapbox, R2 keys
-   (Cloudflare › R2 › API tokens: delete and recreate), Redis password, VAPID, Firebase service account (GCP › IAM ›
-   service account keys), `EDGE_SECRET` (Cloudflare rule and Railway together), `HELPDESK_INBOUND_SECRET`,
-   `APP_RELEASE_TOKEN_*` (GitHub secret and Railway together).
-5. **Accounts:** if a person's account is the way in, sign that account out everywhere (GitHub, Railway, Neon,
-   Cloudflare, Google) and check each one's security log for new tokens, SSH keys, OAuth apps and members.
-6. **Code path:** if GitHub was the way in, stop releases. Pause the Capgo channel so no new bundle reaches phones,
-   and check the last commits on every `main`.
-`PRIVACY_VAULT_KEY`: rotate only if that key itself leaked, and keep the old one to read old locked copies.
+1. **Database.** Reset the Neon password of the role the backend uses (today `neondb_owner`; after H1, `clozest_app`)
+   in Neon › Roles. Premanshu pastes it into Railway `DB_PASSWORD` (and the GitHub Migrate secret if it was the owner).
+   If data is still leaving, remove the backend's active deployment or suspend the `dev` compute.
+2. **Sessions.** Rotate `JWT_SECRET` with Railway's generator, so the value never passes through anyone. Everyone is
+   signed out, and every stolen token stops working.
+3. **Code path.** If GitHub or a token was the way in, stop releases first. Pause the Capgo channel so no new bundle
+   reaches phones, and turn off Railway auto-deploy. Check the last commits on every `main`.
+4. **Money and messages.** Rotate the Razorpay key and webhook secret. Then rotate MSG91, Resend, Anthropic, Google
+   Geocoding, Mapbox, the WhatsApp provider key and webhook secret (once on), the R2 token (delete and recreate),
+   the Redis password, VAPID, the Firebase service-account key (GCP › IAM), `EDGE_SECRET` (Cloudflare rule and
+   Railway together), `HELPDESK_INBOUND_SECRET`, and `APP_RELEASE_TOKEN_*` (GitHub and Railway together).
+5. **Accounts.** If a person's account was the way in, sign it out everywhere (GitHub, Railway, Neon, Cloudflare,
+   Google) and check each security log for new tokens, SSH keys, OAuth apps and members.
+`PRIVACY_VAULT_KEY`: rotate it only if that key itself leaked, and keep the old one to read old locked copies.
 
 **Minute 30–60: keep evidence, judge scope.**
-- Export Railway logs for the window and query `security_events` from the start time. Make a Neon branch at the
-  current point as a frozen copy; don't delete anything.
-- Decide which data and whose, roughly, to start the notices.
+- Export Railway logs for the window now: they are kept only 7 days. Query `security_events`, `admin_events` and
+  `refresh_tokens` from the start time.
+- Make a Neon branch at the current point as a frozen copy. It must happen within the 6-hour history window. Don't
+  delete anything.
+- Work out which data and whose, roughly, to start the notices.
 
 **Notices (who, by when):**
 | To | When | Source |
 |---|---|---|
-| CERT-In (incident@cert-in.org.in / its reporting form) | Within **6 hours** of noticing a cyber incident | CERT-In directions of 28 Apr 2022 ([summary](https://www.internetsociety.org/wp-content/uploads/2022/06/IIB-India-CERT-In-Directions-2022.pdf); [Linklaters](https://www.linklaters.com/en/insights/blogs/digilinks/2022/may/india-new-and-onerous-cyber-security-framework-and-breach-reporting-obligations)) |
-| Razorpay | Immediately, and **no later than 24 hours**, for any actual or suspected breach or compromise of customer data | Razorpay Terms of Use, clause 12.3 ([razorpay.com/terms](https://razorpay.com/terms/)) |
-| Affected people and the Data Protection Board | Without delay; the Board's detailed report **within 72 hours** | DPDP Act s.8(6) and DPDP Rules 2025 rule 7(1), 7(2) ([rule 7](https://www.dpdpa.com/dpdparules/rule7.html)). The Rules were notified on 13 Nov 2025, and rule 7 starts in the final phase, 18 months later (about May 2027; [Legal500](https://www.legal500.com/firms/237811-saga-legal/c-india/news-and-developments/the-privacy-timer-starts-now-analysing-the-dpdp-rules-and-its-18-month-countdown)). Follow it anyway: it is already our policy and the breach plan |
-| Google (Play / Firebase) | No fixed deadline found in this audit (not verified). If the Play Console account or upload key is compromised: Play Console support for an upload-key reset; if the Firebase service account leaked: delete the key in GCP | To verify before launch |
+| CERT-In (incident@cert-in.org.in or its form) | Within **6 hours** of noticing | CERT-In directions of 28 Apr 2022 ([summary](https://www.internetsociety.org/wp-content/uploads/2022/06/IIB-India-CERT-In-Directions-2022.pdf)) |
+| Razorpay | Immediately, and **no later than 24 hours** after becoming aware of any actual or suspected breach of customer data. Card details must never be stored (cl. 12.4) | Razorpay Terms, clause 12.3 ([razorpay.com/terms](https://razorpay.com/terms/), read 17 Dec 2026) |
+| Each affected person | **Without delay**: what happened, likely effects, what we did, what they can do, and a contact | DPDP Rules 2025, rule 7(1) ([rule 7](https://www.dpdpa.com/dpdparules/rule7.html)) |
+| Data Protection Board | A first notice **without delay**, then the detailed report **within 72 hours** of becoming aware | DPDP Act s.8(6); Rules rule 7(2)(a) and (b). Rule 7 comes into force in the final phase (about May 2027). Follow it now anyway: it is our policy |
+| Google (Play/Firebase) | The Play User Data policy sets **no general breach-notice deadline** for developers. The one duty: for EU, UK or Swiss personal data, notify data-protection-office@google.com immediately if we can't meet its conditions. Also update the Data safety section if our data handling changes. A compromised upload key: ask Play Console support for an upload-key reset. A leaked Firebase key: delete it in GCP | [Play User Data policy](https://support.google.com/googleplay/android-developer/answer/10144311) |
 
 ## Needs Premanshu
-- **2FA check:** confirm an authenticator app (not SMS) is on GitHub, Railway, Neon (Google login), Cloudflare,
-  Razorpay, MSG91, Resend, Anthropic, Google Cloud/Play Console, GoDaddy, Redis Cloud and clozestnetwork@gmail.com. I
-  can't see this from here.
-- **GitHub:** protect `main` in four repos (#2), turn on Dependabot alerts, set the customer default branch to `main`
-  (#9). These are settings only he can change.
-- **Neon plan:** a longer restore window (#3). Look up the current price before deciding.
-- **OKs for DevOps:** password for `clozest_app` (#1), delete `DB_URL_DIRECT` (#5), remove the three Railway app
-  domains (#6), Cloudflare Full (strict) and Always HTTPS (#7), delete the perf branch (#8).
-- **Legal question:** CERT-In 180-day logs in India (#10).
+- **GitHub (C1, M5):** protect `main` in the four repos; turn on secret scanning, push protection and Dependabot; set
+  the customer default branch to `main`; decide whether the backend goes private. Only he can change these settings.
+- **Secrets (H1):** paste the `clozest_app` password into Railway and the three Migrate secrets into GitHub.
+- **Neon plan (H2):** a restore window of at least 7 days. Check the price first.
+- **OKs for DevOps:** Railway "Wait for CI", removing the Railway app domains and the R2 CORS origins, Full (strict),
+  Always HTTPS and HSTS, the auth rate-limit rule, deleting the perf branch and `read-copy-prod`, the default/protected
+  branch.
+- **Dashboard checks this session can't do:** DNS (M9); which R2 token the backend uses (L6); 2FA with an
+  authenticator app on GitHub, Railway, Neon (Google login), Razorpay, MSG91, Resend, Anthropic, Google Cloud/Play,
+  GoDaddy, Redis Cloud and clozestnetwork@gmail.com. Cloudflare's 2FA is confirmed on.
+- **Legal question (M8):** CERT-In's 180 days of logs in India.
