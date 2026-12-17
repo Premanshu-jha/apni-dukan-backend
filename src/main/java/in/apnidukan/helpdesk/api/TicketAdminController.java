@@ -35,12 +35,15 @@ public class TicketAdminController {
     private final TicketService tickets;
     private final CurrentUserProvider currentUser;
     private final in.apnidukan.helpdesk.service.SupportAccountDeletion accountDeletion;
+    private final in.apnidukan.common.web.ClientAddress client;
 
     public TicketAdminController(TicketService tickets, CurrentUserProvider currentUser,
-                                 in.apnidukan.helpdesk.service.SupportAccountDeletion accountDeletion) {
+                                 in.apnidukan.helpdesk.service.SupportAccountDeletion accountDeletion,
+                                 in.apnidukan.common.web.ClientAddress client) {
         this.tickets = tickets;
         this.currentUser = currentUser;
         this.accountDeletion = accountDeletion;
+        this.client = client;
     }
 
     /**
@@ -67,6 +70,33 @@ public class TicketAdminController {
 
     /** @param userId the account step 1 named */
     public record DeleteAccount(@NotNull UUID userId) {
+    }
+
+    /**
+     * M13 (N1), a ticket made by hand only: sends a one-time code by SMS to the phone of the account the ticket names,
+     * for the person to read out: 202 {userId, sentTo: "ending 45"}. 409 CODE_NOT_NEEDED (not made by hand), 404
+     * ACCOUNT_NOT_FOUND, 429 as the login code (3 an account's phone in 10 minutes), 503 SMS_BUDGET.
+     */
+    @PostMapping("/{id}/account-deletion/send-code")
+    public ResponseEntity<in.apnidukan.helpdesk.service.SupportAccountDeletion.CodeSent> sendAccountDeletionCode(
+            @PathVariable UUID id, jakarta.servlet.http.HttpServletRequest request) {
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(accountDeletion.sendCode(me(), id, client.of(request)));
+    }
+
+    /**
+     * M13 (N1): the code the person read out, for the account send-code named: 200 {userId, verifiedUntil}; then step
+     * 1 and 2 work on this ticket for that account for 30 minutes. 400 WRONG_CODE, TOO_MANY_ATTEMPTS (send a new one),
+     * CODE_EXPIRED; 409 ACCOUNT_CHANGED (the ticket now names another account), CODE_NOT_NEEDED.
+     */
+    @PostMapping("/{id}/account-deletion/verify-code")
+    public in.apnidukan.helpdesk.service.SupportAccountDeletion.CodeVerified verifyAccountDeletionCode(
+            @PathVariable UUID id, @Valid @RequestBody DeletionCode body, jakarta.servlet.http.HttpServletRequest request) {
+        return accountDeletion.verifyCode(me(), id, body.userId(), body.code(), client.of(request));
+    }
+
+    /** @param userId the account send-code named; @param code the 6 digits the person read out */
+    public record DeletionCode(@NotNull UUID userId,
+                               @NotNull @jakarta.validation.constraints.Pattern(regexp = "\\d{6}") String code) {
     }
 
     /**

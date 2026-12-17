@@ -73,6 +73,8 @@ class ShopOwnershipIntegrationTest {
         TestContainers.register(registry);
         registry.add("app.jobs.salon-closing-batch", () -> "50");   // the closing job goes through its slices
         registry.add("app.jobs.account-wipe-slice", () -> "100");   // and so does the salon-message purge
+        registry.add("app.auth.play-review.phone", () -> REVIEW_PHONE);   // N3
+        registry.add("app.auth.play-review.code", () -> "482915");
     }
 
     @Autowired in.apnidukan.salon.service.SalonClosingJob closings;
@@ -221,6 +223,37 @@ class ShopOwnershipIntegrationTest {
     }
 
     // ---------- handing over ----------
+
+    /** N3: the Play review number of this test's server (no account has it). */
+    static final String REVIEW_PHONE = "9000000588";
+
+    @Test
+    void neverHandedToThePlayReviewNumberATestNumberOrATestAccount() {
+        jdbc.update("INSERT INTO test_phones (phone, label, added_by, added_at) VALUES ('9000000411', 'x', ?, now())",
+                owner);
+        UUID tester = person("9000000412");
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", tester);
+        for (String phone : List.of(REVIEW_PHONE, "9000000411", "9000000412")) {
+            Reply r = post("/shops/me/handover", Map.of("phone", phone, "version", shopVersion()), owner);
+            assertThat(r.status()).as(phone + ": " + r.text()).isEqualTo(409);
+            assertThat(field(r.body(), "code")).isEqualTo("HANDOVER_NOT_ALLOWED");
+        }
+        assertThat(count("shop_handovers")).isZero();
+        assertThat(count("notification_jobs WHERE type = 'SHOP_HANDOVER_REQUEST'")).isZero();
+
+        // Asked while a real account; a test account by the time they accept: refused, the owner stays
+        UUID taker = person("9000000413");
+        assertThat(post("/shops/me/handover", Map.of("phone", "9000000413", "version", shopVersion()), owner)
+                .status()).isEqualTo(202);
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", taker);
+        List<?> waiting = (List<?>) get("/me/handover", taker).body();
+        Reply accepted = post("/me/handover/" + field(waiting.get(0), "id") + "/accept", null, taker);
+        assertThat(accepted.status()).as(accepted.text()).isEqualTo(409);
+        assertThat(field(accepted.body(), "code")).isEqualTo("HANDOVER_NOT_ALLOWED");
+        assertThat(jdbc.queryForList("SELECT user_id FROM shop_members WHERE shop_id = ? AND role = 'OWNER'",
+                UUID.class, salon)).containsExactly(owner);
+        assertThat(count("shop_members WHERE user_id = '" + taker + "'")).isZero();
+    }
 
     @Test
     void aHandOverToSomeoneWithoutAShopAnswersTheSameForAnyNumberAndSwapsTheOwnerOnAccept() {

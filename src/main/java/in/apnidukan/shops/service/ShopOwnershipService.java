@@ -236,6 +236,11 @@ public class ShopOwnershipService implements TestAccountShops, in.apnidukan.comm
         return Optional.of(before);
     }
 
+    @Override
+    public boolean autoPayStopPending(UUID shopId) {
+        return subscriptions.autoPayCancelWaiting(shopId);
+    }
+
     private OwnedShop owned(Shop shop) {
         boolean[] renewing = subscriptions.renewing(shop.getId());
         return new OwnedShop(shop.getId(), shop.getShopCode(), shop.details().name(), shop.getType().name(),
@@ -304,6 +309,11 @@ public class ShopOwnershipService implements TestAccountShops, in.apnidukan.comm
         if (me != null && phone.equals(me.phone())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                     Map.of("phone", "is your own number"));
+        }
+        if (users.testOrReviewPhone(phone)) {
+            // N3: a shop is never handed to Google's reviewer or to a tester's number (it would leave the real owner
+            // and be kept out of the analytics). Said openly: these numbers are ours, not a person's.
+            throw handoverNotAllowed();
         }
         Instant now = now();
         handovers.expire(shopId, now);
@@ -376,6 +386,11 @@ public class ShopOwnershipService implements TestAccountShops, in.apnidukan.comm
             throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
         }
         users.requireCompleteProfile(userId);   // an owner, like anyone registering a shop
+        Person taker = users.find(Set.of(userId)).get(userId);
+        if (users.isTestAccount(userId) || (taker != null && users.testOrReviewPhone(taker.phone()))) {
+            // N3: asked before the number became the review number or a test one
+            throw handoverNotAllowed();
+        }
         Instant now = now();
         Handover h = handovers.lock(handoverId).orElseThrow();
         requireWaiting(h, now);
@@ -550,4 +565,11 @@ public class ShopOwnershipService implements TestAccountShops, in.apnidukan.comm
     private Instant now() {
         return Instant.now(clock).truncatedTo(ChronoUnit.MICROS);
     }
+
+    /** N3: 409 HANDOVER_NOT_ALLOWED, to the Play review number or a test account or number. */
+    private static ApiException handoverNotAllowed() {
+        return new ApiException(HttpStatus.CONFLICT, "HANDOVER_NOT_ALLOWED",
+                "A shop can't be handed over to this number. Ask Clozest support if you need help.");
+    }
+
 }

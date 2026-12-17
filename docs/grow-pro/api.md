@@ -457,21 +457,42 @@ Support people (on tickets given to them) and super admins only. Two steps from 
    `kind`: `CUSTOMER` (a helper's or barber's membership ends with the account) or `SHOP_OWNER` (the shop is closed
    first: bookings ahead cancelled, everyone's membership ended, its Razorpay AutoPay cancelled, its Google Play
    subscription stopped renewing). `shop` null for a customer; `autoPay`/`googlePlay`: what closing will stop.
-   `deleted: true` (with `kind` CUSTOMER, `shop` null): deleted from this ticket already.
+   `deleted: true` (with `kind` CUSTOMER, `shop` null): deleted by support already (from this ticket or another).
 2. `POST /api/v1/admin/tickets/{ticketId}/account-deletion` `{"userId": "<the userId step 1 gave>"}` → 200
 
 ```json
-{"userId": "5b1e…", "shopClosed": "3f6c…", "autoPayStopped": true, "googlePlayStopped": false,
- "alreadyDeleted": false}
+{"userId": "5b1e…", "shopClosed": "3f6c…", "autoPayStopped": true, "autoPayStopPending": true,
+ "googlePlayStopped": false, "alreadyDeleted": false}
 ```
 
-   The app's own deletion and close (one path). A second tap, or two people at once: 200 with
-   `"alreadyDeleted": true`, nothing more done.
+   The app's own deletion and close (one path). A second tap, two people at once, or the same person's other ticket:
+   200 with `"alreadyDeleted": true`, nothing more done. `autoPayStopPending: true` (with `autoPayStopped`): the
+   cancel was asked of Razorpay and it hasn't confirmed yet (it is tried again until it does): show "AutoPay stop
+   pending", not "stopped". Nothing is refunded in either case.
+
+**A ticket made by hand from an email (`EMAIL_MANUAL`)** is verified only by a one-time code (N1): support's tick
+"I've confirmed this is their own number" is never enough. Steps 1 and 2 answer 409 `CODE_NEEDED` until:
+
+- `POST /api/v1/admin/tickets/{ticketId}/account-deletion/send-code` (no body) → 202
+  `{"userId": "5b1e…", "sentTo": "ending 45"}`: an SMS code to the phone of the account the ticket names (never the
+  number in the answer). Then ask the person to read it out. Errors: 409 `CODE_NOT_NEEDED` (not a ticket made by hand),
+  404 `ACCOUNT_NOT_FOUND`, 409 `TEAM_MEMBER` / the app's own refusals, 429 `TOO_MANY_REQUESTS` with `Retry-After`
+  (the login code's limits: 3 codes to a phone in 10 minutes, per network; and step 1's 30 an hour per person), 503
+  `SMS_BUDGET` / `SERVICE_BUSY`.
+- `POST /api/v1/admin/tickets/{ticketId}/account-deletion/verify-code` `{"userId": "<send-code's userId>",
+  "code": "123456"}` → 200 `{"userId": "5b1e…", "verifiedUntil": "2026-12-17T07:00:00Z"}`. Then steps 1 and 2 work on
+  this ticket for this account for 30 minutes. Errors: 400 `WRONG_CODE` (with attempts left), 400
+  `TOO_MANY_ATTEMPTS` (the 5th wrong: send a new code), 400 `CODE_EXPIRED` (10 minutes, or used), 400
+  `VALIDATION_FAILED` (not 6 digits), 409 `ACCOUNT_CHANGED` (the ticket now names another account), 409
+  `CODE_NOT_NEEDED`.
+
+Every deletion emails the super admins ("Clozest security: an account was deleted by support": the ticket's number,
+the team member's, account's and shop's ids, how the request came; no phone, email or name).
 
 Which account: the one the ticket came from; else the WhatsApp number's account (Meta confirms the number), or the
 proven email's. Errors: 403 `SUPPORT_ONLY` (field agents; anyone off the team never reaches /admin), 404 `NOT_FOUND`
 (no such ticket, or a support person's ticket given to someone else), 409 `REQUEST_NOT_VERIFIED` (an email whose sender
-wasn't proven, or a ticket made by hand whose phone wasn't confirmed), 404 `ACCOUNT_NOT_FOUND` (the ticket names no
+wasn't proven), 409 `CODE_NEEDED` (a ticket made by hand, no code read back in the last 30 minutes), 404 `ACCOUNT_NOT_FOUND` (the ticket names no
 live account), 409 `TEAM_MEMBER` (take them off the team first), 409 `ACCOUNT_CHANGED` (step 2's `userId` isn't the
 ticket's account any more: check again), the app's own refusals (409, e.g. a booking about to start), 400
 `VALIDATION_FAILED` (`userId` missing), 429 `TOO_MANY_REQUESTS` with `Retry-After` (30 checks and deletions an hour per

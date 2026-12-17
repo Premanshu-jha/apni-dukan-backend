@@ -36,10 +36,27 @@ public class AccountDeletionLog {
                 UUID.randomUUID(), Timestamp.from(at), by, event, detail);
     }
 
-    /** Whether this account was deleted by support from this ticket (a second tap answers the same). */
-    public boolean deletedFrom(String ticketLabel, UUID userId) {
+    /**
+     * Whether support deleted this account, from any ticket (a second tap, or the same person's other ticket, answers
+     * alreadyDeleted: Sneha's L6).
+     */
+    public boolean deletedBySupport(UUID userId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM admin_events WHERE event = ? "
-                + "AND detail LIKE ?)", Boolean.class, DELETED, "ticket " + ticketLabel + ", user " + userId + "%"));
+                + "AND detail LIKE ?)", Boolean.class, DELETED, "ticket %, user " + userId + "%"));
+    }
+
+    /** N1: the person read back the code sent to this account's phone, on this ticket (support_deletion_codes, V190). */
+    public void codeVerified(UUID ticketId, UUID userId, UUID by, Instant at) {
+        jdbc.update("INSERT INTO support_deletion_codes (ticket_id, user_id, verified_by, verified_at) "
+                + "VALUES (?, ?, ?, ?) ON CONFLICT (ticket_id, user_id) DO UPDATE SET verified_by = EXCLUDED.verified_by, "
+                + "verified_at = EXCLUDED.verified_at", ticketId, userId, by, Timestamp.from(at));
+    }
+
+    /** N1: whether that happened on this ticket, for this account, since then. */
+    public boolean codeVerifiedSince(UUID ticketId, UUID userId, Instant since) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM support_deletion_codes "
+                + "WHERE ticket_id = ? AND user_id = ? AND verified_at >= ?)", Boolean.class, ticketId, userId,
+                Timestamp.from(since)));
     }
 
     /**

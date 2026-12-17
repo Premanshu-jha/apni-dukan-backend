@@ -28,4 +28,10 @@ public interface OwnedShops {
      * meanwhile).
      */
     Optional<OwnedShop> closeForAccountDeletion(UUID ownerId, UUID by);
+
+    /**
+     * Neha's L1: the shop's Razorpay AutoPay cancel was asked for and Razorpay hasn't confirmed it yet (the cancel is
+     * tried again until it has): "AutoPay stop pending". Nothing is refunded either way.
+     */
+    boolean autoPayStopPending(UUID shopId);
 }
