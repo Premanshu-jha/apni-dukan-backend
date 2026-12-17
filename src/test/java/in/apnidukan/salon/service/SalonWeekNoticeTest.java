@@ -5,6 +5,8 @@ import in.apnidukan.salon.repo.SalonSummaryStore;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -21,7 +23,8 @@ class SalonWeekNoticeTest {
         assertThat(n.title()).isEqualTo("Last week: 23 visits");
         assertThat(n.body()).isEqualTo("The week before: 18. ₹12,450 recorded, 4 new customers.");
         assertThat(n.text().key()).isEqualTo("SALON_WEEK_SUMMARY");
-        assertThat(n.text().values()).containsEntry("income", "12,450").containsEntry("visits", 23);
+        Map<String, Object> values = new HashMap<>(n.text().values());   // Map<String, ?>: copied to compare
+        assertThat(values).containsEntry("income", "12,450").containsEntry("visits", 23);
         assertThat(n.url()).isEqualTo("/salon/dashboard");
     }
 
