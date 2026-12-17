@@ -1669,7 +1669,9 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   `INVALID_PHONE`) answers `[{shopId, shopCode, salonName, walkIns, birthday}]`, by name, at most 50, `[]` when none
   (a salon holding only a birthday for it shows `walkIns: 0`). At most 30 lookups an hour per person (429
   `TOO_MANY_REQUESTS`; while that count can't be checked, 503 `SERVICE_BUSY`, never let through). The number goes in
-  the body, never the URL, and is never logged. Index `ix_walk_in_contacts_phone` (V151).
+  the body, never the URL, and is never logged. Each lookup and each delete is written to the team's change log
+  (`admin_events` `WALK_IN_NUMBER_LOOKUP` / `WALK_IN_NUMBER_DELETED`: who, when, how many salons found or rows
+  deleted; never the number or which salons). Index `ix_walk_in_contacts_phone` (V151).
 - **Under load:** the send loop runs on one server (job lease), claims rows (`claimed_at`, taken again after 10
   minutes) and asks the provider outside any transaction; the cap is one conditional UPDATE on the month row. A server
   that dies between the provider's answer and the row's update can send that message twice (the row is taken again):

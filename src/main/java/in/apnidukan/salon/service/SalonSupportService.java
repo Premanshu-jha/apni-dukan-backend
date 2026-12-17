@@ -43,6 +43,7 @@ public class SalonSupportService {
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore messages;
     private final RateLimiter limits;
+    private final in.apnidukan.salon.repo.SupportLog log;
     private final Clock clock;
 
     /** Walk-in number lookups one support person may make in an hour (M11: a few a day are expected). */
@@ -54,8 +55,9 @@ public class SalonSupportService {
                                ShopDirectory shops, in.apnidukan.salon.repo.CustomerStore customers,
                                in.apnidukan.salon.repo.BirthdayStore birthdays,
                                in.apnidukan.salon.repo.WalkInWhatsAppStore messages, RateLimiter limits,
-                               Clock clock) {
+                               in.apnidukan.salon.repo.SupportLog log, Clock clock) {
         this.limits = limits;
+        this.log = log;
         this.customers = customers;
         this.birthdays = birthdays;
         this.messages = messages;
@@ -114,7 +116,8 @@ public class SalonSupportService {
      * salon (support people can't open salon pages). Support people and super admins (403 SUPPORT_ONLY otherwise,
      * field agents too); 400 INVALID_PHONE; at most {@link #LOOKUPS_PER_HOUR} an hour per person (429
      * TOO_MANY_REQUESTS; Redis not answering: 503 SERVICE_BUSY, never let through, as each lookup tells where a person
-     * goes). An empty list when no salon has it. The number is never logged.
+     * goes). An empty list when no salon has it. The number is never logged; each lookup goes in the team's change log
+     * (admin_events WALK_IN_NUMBER_LOOKUP: who, when, how many salons), as each delete does (WALK_IN_NUMBER_DELETED).
      */
     public List<SalonWithNumber> lookUpWalkInNumber(UUID adminId, String typed) {
         requireSupport(adminId);
@@ -132,8 +135,12 @@ public class SalonSupportService {
                     "Too many number lookups in the last hour. Please try again a little later.")
                     .retryAfter(limits.secondsLeft(key));
         }
-        return customers.salonsWithNumber(phone, LOOKUP_SALONS).stream().map(h -> new SalonWithNumber(h.shopId(),
-                h.shopCode(), h.salonName(), h.walkIns(), h.birthday())).toList();
+        List<SalonWithNumber> found = customers.salonsWithNumber(phone, LOOKUP_SALONS).stream()
+                .map(h -> new SalonWithNumber(h.shopId(), h.shopCode(), h.salonName(), h.walkIns(), h.birthday()))
+                .toList();
+        // Who looked and how many salons came back; never the number or which salons
+        log.record(adminId, "WALK_IN_NUMBER_LOOKUP", "salons found: " + found.size(), clock.instant());
+        return found;
     }
 
     /**
@@ -169,6 +176,9 @@ public class SalonSupportService {
         int rows = customers.deleteNumber(shopId, phone);
         boolean birthday = birthdays.deleteWalkIn(shopId, phone);
         messages.deleteNumber(shopId, phone, clock.instant());
+        // In the same transaction: who deleted and how much; never the number or the salon
+        log.record(adminId, "WALK_IN_NUMBER_DELETED",
+                "walk-in rows: " + rows + ", birthday: " + (birthday ? "yes" : "no"), clock.instant());
         return new NumberDeleted(rows, birthday);
     }
 

@@ -283,7 +283,8 @@ that salon's walk-in rows for the number, its birthday, come-back rows and waiti
 there. `[]` when no salon holds it. Then delete with §7 (`shopId` from here). Errors: 403 `SUPPORT_ONLY` (field
 agents, anyone not support), 400 `INVALID_PHONE`, 400 `VALIDATION_FAILED` (missing, over 20 characters), 429
 `TOO_MANY_REQUESTS` with `Retry-After` (30 an hour per person), 503 `SERVICE_BUSY` with `Retry-After` (the count
-couldn't be checked). The number is never logged.
+couldn't be checked). The number is never logged. Each lookup and each delete is written to the team's change log
+(`admin_events`: who, when, how many; never the number or the salons).
 
 ## 8. Who sees what
 

@@ -502,6 +502,16 @@ class WalkInWhatsAppIntegrationTest {
         Reply none = adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", "9876500000"), support);
         assertThat(none.status()).isEqualTo(200);
         assertThat((List<?>) none.body()).isEmpty();
+
+        // Each lookup and the delete are in the team's change log: who, what, how many; never the number or salons
+        assertThat(jdbc.queryForList("SELECT event || ' ' || detail FROM admin_events WHERE by_user = ? "
+                + "ORDER BY at, event", String.class, support)).containsExactlyInAnyOrder(
+                "WALK_IN_NUMBER_LOOKUP salons found: 2", "WALK_IN_NUMBER_DELETED walk-in rows: 2, birthday: yes",
+                "WALK_IN_NUMBER_LOOKUP salons found: 1", "WALK_IN_NUMBER_LOOKUP salons found: 0");
+        String logged = String.join(" ", jdbc.queryForList("SELECT event || coalesce(phone, '') || "
+                + "coalesce(detail, '') FROM admin_events", String.class));
+        assertThat(logged).doesNotContain(PHONE).doesNotContain("9876500000").doesNotContain("Sharma")
+                .doesNotContain("Anand").doesNotContain(salon.toString()).doesNotContain(other.toString());
     }
 
     @Test
@@ -522,6 +532,7 @@ class WalkInWhatsAppIntegrationTest {
             assertThat(delete.code()).isEqualTo("SUPPORT_ONLY");
         }
         assertThat(count("walk_in_contacts")).isEqualTo(1);
+        assertThat(count("admin_events WHERE event LIKE 'WALK_IN_NUMBER_%'")).as("refused: nothing done").isZero();
         // A super admin may look up too
         UUID boss = person("Boss");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
