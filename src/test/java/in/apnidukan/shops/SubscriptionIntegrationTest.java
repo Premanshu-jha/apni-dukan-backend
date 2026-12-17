@@ -782,6 +782,26 @@ class SubscriptionIntegrationTest {
     }
 
     @Test
+    void aDroppedPlanChangesCancelStillWaitingIsntTheSalonsAutoPayStopping() {
+        approve();
+        String sub = (String) post("/shops/me/subscription/checkout", null, owner).body().get("subscriptionId");
+        long t = TUESDAY_10_00.getEpochSecond();
+        String authenticated = event("subscription.authenticated", sub, "authenticated", 0, t + 10);
+        webhook(authenticated, sign(authenticated), "evt_p3");
+        // Neha's re-check: a plan change dropped, its new subscription's cancel still waiting at Razorpay (as
+        // PlanChanges leaves it while Razorpay is down); the salon's own AutoPay is on
+        jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) "
+                + "VALUES ('sub_DROPPEDCHANGE', ?, ?)", salon, java.sql.Timestamp.from(TUESDAY_10_00));
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("autoPayStopPending", false);
+        // Its own AutoPay stopped while Razorpay is down: pending (it has no current subscription now)
+        cancelStatus = 500;
+        Reply r = post("/admin/shops/" + salon + "/subscription/stop-autopay", Map.of("reason", "Owner asked"), boss);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("autoPayStopPending", true);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("autoPayStopPending", true);
+    }
+
+    @Test
     void aCancelWaitingAnHourIsOnTheAlertEvenAfterOneTry() {
         approve();
         String sub = (String) post("/shops/me/subscription/checkout", null, owner).body().get("subscriptionId");

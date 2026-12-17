@@ -1048,6 +1048,52 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void theWalkInFormsPricesForANumberCountOnTheSameLookupsAndWithoutANumberDont() {
+        for (int i = 0; i < 60; i++) {
+            assertThat(post("/salon/walk-ins/number", Map.of("phone", PHONE), owner).status()).isEqualTo(200);
+            Reply priced = post("/salon/walk-ins/prices", Map.of("phone", PHONE), owner);
+            assertThat(priced.status()).as(priced.text()).isEqualTo(200);
+        }
+        // Nikhil's R2: the prices tell whether the number has a reward here, so the 121st number is 429
+        Reply over = post("/salon/walk-ins/prices", Map.of("phone", PHONE), owner);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
+        // Without a number nothing is told, and nothing counted
+        Reply plain = get("/salon/walk-ins/prices", owner);
+        assertThat(plain.status()).as(plain.text()).isEqualTo(200);
+    }
+
+    @Test
+    void aNumberKeptByANoShowAtItsRoundIsStillDeletedOnceThePurgeTakesThatRow() {
+        // Its last visit two days past the 12 months, and a no-show walk-in with it today (its day not over yet)
+        pastWalkIn(PHONE, NOW.minus(Duration.ofDays(367)));
+        UUID noShow = UUID.randomUUID();
+        jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, created_by, created_at) "
+                + "VALUES (?, ?, ?, false, ?, ?)", noShow, salon, PHONE, owner,
+                Timestamp.from(NOW.minus(Duration.ofHours(1))));
+        retention.runOnce();
+        assertThat(count("walk_in_contacts WHERE phone = '" + PHONE + "'")).as("kept by the newer row").isEqualTo(2);
+        // WalkInContactPurgeJob takes the no-show's row once its day is over (here by hand), up to 3 days later
+        jdbc.update("DELETE FROM walk_in_contacts WHERE appointment_id = ?", noShow);
+        CLOCK.advance(Duration.ofDays(1));
+        retention.runOnce();
+        // Siddharth's re-check: the round reads 4 days back from its mark, so the last visit is still read
+        assertThat(count("walk_in_contacts WHERE phone = '" + PHONE + "'")).isZero();
+    }
+
+    @Test
+    void firstNoticeRecordsOfNumbersNoSalonHoldsGoInTheHourlyRound() {
+        cameBefore(PHONE);
+        for (String n : List.of(PHONE, "9848033333")) {
+            jdbc.update("INSERT INTO whatsapp_noticed (phone, noticed_at) VALUES (?, ?)", n, Timestamp.from(NOW));
+        }
+        // Sneha's re-check: however a record was left behind (21R.4's same-instant send, say), the round takes it
+        retention.runOnce();
+        assertThat(count("whatsapp_noticed WHERE phone = '9848033333'")).isZero();
+        assertThat(count("whatsapp_noticed WHERE phone = '" + PHONE + "'")).as("a salon holds it").isEqualTo(1);
+    }
+
+    @Test
     void theIndiaMonthAndDayDecideTheCapAndTheNumbersLimitsOnTheSendPath() {
         cameBefore(PHONE);
         keptTime();
