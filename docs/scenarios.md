@@ -926,6 +926,7 @@ Contract `docs/grow-pro/api.md` §1, §2, §7. Tests: `WWIT` = `WalkInWhatsAppIn
 | 21.16 | App customer deletes the account | Their birthday deleted at once | — | — | OK-untested |
 | 21.17 | Two servers at once / a server dies mid-send | One server sends (job lease); a row claimed by a stopped server is taken again after 10 minutes, so a message the provider took just before the stop can go twice | — | — | OK-untested |
 | 21.18 | STOP arrives while a message is being sent | Checked just before each send; one already past the check can still go | — | — | OK-untested |
+
 ## 22. Grow and Pro, stream C: loyalty, offer results, the Monday summary, priority support, own-gap Due (V140–V141)
 
 Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/plan-features` `7479d12`,
