@@ -335,15 +335,22 @@ public class LoyaltyStore {
      * the latest reward (Loyalty.count), and the week keeps the "once a day" and "once a visit" rows while a visit of
      * that day can still be read again.
      */
+    /**
+     * forgetOld's first step (F2): from the old visits (ix_loyalty_visits_counted), each with one probe for a later
+     * reward of the same customer (ix_loyalty_rewards_shop_who_earned, V181), never a pass over every reward.
+     * Parameters: settled before, limit.
+     */
+    static final String FORGET_BEFORE_LATEST_REWARD = """
+            DELETE FROM loyalty_visits WHERE ctid IN (
+                SELECT v.ctid FROM loyalty_visits v
+                WHERE v.counted_at < ?
+                  AND EXISTS (SELECT 1 FROM loyalty_rewards r WHERE r.shop_id = v.shop_id AND r.who = v.who
+                              AND r.earned_at > v.counted_at)
+                LIMIT ?)
+            """;
+
     public int forgetOld(Instant before, Instant settledBefore, int limit) {
-        int n = jdbc.update("""
-                DELETE FROM loyalty_visits WHERE ctid IN (
-                    SELECT v.ctid FROM (SELECT shop_id, who, max(earned_at) AS last_at FROM loyalty_rewards
-                                        GROUP BY shop_id, who) r
-                    JOIN loyalty_visits v ON v.shop_id = r.shop_id AND v.who = r.who
-                     AND v.counted_at < r.last_at AND v.counted_at < ?
-                    LIMIT ?)
-                """, at(settledBefore), limit);
+        int n = jdbc.update(FORGET_BEFORE_LATEST_REWARD, at(settledBefore), limit);
         n += jdbc.update("""
                 DELETE FROM loyalty_visits WHERE ctid IN (
                     SELECT v.ctid FROM loyalty_visits v WHERE v.counted_at < ?

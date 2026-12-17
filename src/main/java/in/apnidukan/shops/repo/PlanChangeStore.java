@@ -265,7 +265,7 @@ public class PlanChangeStore {
     /** Refunds still to make that no server took since {@code before}, oldest first. */
     public List<RefundDue> refundsDue(Instant before, int limit) {
         return jdbc.query("SELECT payment_id, amount_paise FROM subscription_refunds_due WHERE refunded_at IS NULL "
-                        + "AND (tried_at IS NULL OR tried_at < ?) ORDER BY created_at LIMIT ?",
+                        + "AND settled_by IS NULL AND (tried_at IS NULL OR tried_at < ?) ORDER BY created_at LIMIT ?",
                 (rs, i) -> new RefundDue(rs.getString(1), rs.getLong(2)), ts(before), limit);
     }
 
@@ -276,8 +276,8 @@ public class PlanChangeStore {
      */
     public Optional<Integer> claimRefund(String paymentId, Instant now, Instant before) {
         return jdbc.queryForList("UPDATE subscription_refunds_due SET tried_at = ?, attempts = attempts + 1 "
-                + "WHERE payment_id = ? AND refunded_at IS NULL AND (tried_at IS NULL OR tried_at < ?) "
-                + "RETURNING failures", Integer.class, ts(now), paymentId, ts(before)).stream().findFirst();
+                + "WHERE payment_id = ? AND refunded_at IS NULL AND settled_by IS NULL "
+                + "AND (tried_at IS NULL OR tried_at < ?) RETURNING failures", Integer.class, ts(now), paymentId, ts(before)).stream().findFirst();
     }
 
     /** Razorpay took the refund (or the payment is refunded already). */
@@ -324,19 +324,48 @@ public class PlanChangeStore {
         return n == null ? 0 : n;
     }
 
-    /**
-     * A super admin paid a failing refund back by hand ({@code note}: how): done, no more tries. False when it isn't
-     * one still to refund.
-     */
-    public boolean settledByHand(String paymentId, UUID by, String note, Instant now) {
-        return jdbc.update("UPDATE subscription_refunds_due SET refunded_at = ?, settled_by = ?, settled_note = ? "
-                + "WHERE payment_id = ? AND refunded_at IS NULL", ts(now), by, note, paymentId) == 1;
+    /** What settling a refund by hand did. */
+    public enum Settled { DONE, NOT_FAILING, TRYING }
+
+    /** A refund still to make, as settling it by hand needs it. */
+    public record Due(String paymentId, long amountPaise) {
     }
 
-    /** Razorpay says our refund failed (refund.failed): due again, at once. Returns whether it is one of ours. */
+    /** The refund, if it is still to make (not refunded, not settled by hand). */
+    public Optional<Due> due(String paymentId) {
+        return jdbc.query("SELECT payment_id, amount_paise FROM subscription_refunds_due WHERE payment_id = ? "
+                        + "AND refunded_at IS NULL AND settled_by IS NULL",
+                (rs, i) -> new Due(rs.getString(1), rs.getLong(2)), paymentId).stream().findFirst();
+    }
+
+    /**
+     * A super admin paid a failing refund back by hand ({@code note}: how): done, no more tries. Never while a try
+     * may be on its way to Razorpay (taken since {@code triedBefore}: TRYING), and claimRefund never takes it after
+     * (the same row, the same condition: one of the two wins). NOT_FAILING when it isn't one still to refund.
+     */
+    public Settled settledByHand(String paymentId, UUID by, String note, Instant now, Instant triedBefore) {
+        if (jdbc.update("UPDATE subscription_refunds_due SET refunded_at = ?, settled_by = ?, settled_note = ? "
+                + "WHERE payment_id = ? AND refunded_at IS NULL AND settled_by IS NULL "
+                + "AND (tried_at IS NULL OR tried_at < ?)", ts(now), by, note, paymentId, ts(triedBefore)) == 1) {
+            return Settled.DONE;
+        }
+        return due(paymentId).isPresent() ? Settled.TRYING : Settled.NOT_FAILING;
+    }
+
+    /**
+     * Razorpay says our refund failed (refund.failed): due again, at once. Returns whether it is one of ours still to
+     * make: one settled by hand stays settled (paid back already: trying again would pay twice).
+     */
     public boolean refundFailed(String paymentId) {
         return jdbc.update("UPDATE subscription_refunds_due SET refunded_at = NULL, tried_at = NULL, "
-                + "failures = failures + 1 WHERE payment_id = ?", paymentId) == 1;
+                + "failures = failures + 1 WHERE payment_id = ? AND settled_by IS NULL", paymentId) == 1;
+    }
+
+    /** Whether this refund was settled by hand (a refund.failed for it then changes nothing). */
+    public boolean settledByHand(String paymentId) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM subscription_refunds_due WHERE payment_id = ? "
+                + "AND settled_by IS NOT NULL)", Boolean.class, paymentId);
+        return Boolean.TRUE.equals(yes);
     }
 
     // ---------- reminders ----------

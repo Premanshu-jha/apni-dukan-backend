@@ -115,8 +115,13 @@ public class SubscriptionService implements SmartInitializingSingleton {
     public record View(String state, Instant trialEndsAt, Instant paidUntil, Instant accessUntil, Instant hiddenFrom,
                        String razorpayStatus, int pricePerMonth, boolean enforced, boolean canPay,
                        boolean paymentsReady, boolean testMode, boolean autoPayFailed, boolean testSalon,
-                       String inAppProductId, boolean googlePlay, Instant inAppPayFrom, PlansView plans) {
+                       String inAppProductId, boolean googlePlay, Instant inAppPayFrom, PlansView plans,
+                       boolean cancelPending) {
     }
+
+    /** A cancel not confirmed by Razorpay after this many tries, or this long, is an ERROR and on the admin's alert. */
+    static final int CANCEL_ALERT_TRIES = 3;
+    static final Duration CANCEL_ALERT_AFTER = Duration.ofHours(1);
 
     /**
      * The plans, for the partner app's Subscription screen (never sent to customers).
@@ -808,12 +813,6 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
     }
 
-    /**
-     * The salon closes or gets a new owner: the owner's AutoPay is cancelled at Razorpay, so he is charged no more
-     * (what was paid stays with the salon; a new owner sets up his own). In the caller's transaction, the salon's row
-     * locked; Razorpay is asked right after the commit, and SubscriptionNoticeJob tries again until it is done.
-     * Returns whether there was a subscription to stop.
-     */
     /** M13: whether the salon's Razorpay AutoPay is on, and its Google Play subscription renews, now. */
     public boolean[] renewing(UUID shopId) {
         Instant now = now();
@@ -821,6 +820,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 .orElse(new boolean[] {false, false});
     }
 
+    /**
+     * The salon closes or gets a new owner: the owner's AutoPay is cancelled at Razorpay, so he is charged no more
+     * (what was paid stays with the salon; a new owner sets up his own). In the caller's transaction, the salon's row
+     * locked; Razorpay is asked right after the commit, and SubscriptionNoticeJob tries again until it is done (the
+     * view says cancelPending meanwhile). Returns whether there was a subscription to stop.
+     */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean stopAutoPay(UUID shopId) {
         Instant now = now();
@@ -889,9 +894,24 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 return true;
             }
         } catch (RuntimeException e) {
-            log.warn("Couldn't cancel Razorpay subscription {} now; will try again", subscriptionId);
+            cancelNotDone(store, ownTransaction, subscriptionId, now());
         }
         return false;
+    }
+
+    /**
+     * A cancel that didn't go through now: counted; after CANCEL_ALERT_TRIES tries or CANCEL_ALERT_AFTER an ERROR
+     * each time (and the admin's alert counts it), before that a warning. Also PlanChanges' cancels.
+     */
+    static void cancelNotDone(SubscriptionStore store, TransactionTemplate tx, String subscriptionId, Instant now) {
+        Optional<SubscriptionStore.CancelWaiting> w = tx.execute(s -> store.cancelFailed(subscriptionId, now));
+        if (w != null && w.isPresent() && (w.get().tries() >= CANCEL_ALERT_TRIES
+                || w.get().wantedAt().isBefore(now.minus(CANCEL_ALERT_AFTER)))) {
+            log.error("Razorpay subscription {} still isn't cancelled after {} tries; see Admin > Payments: it may "
+                    + "still charge", subscriptionId, w.get().tries());
+        } else {
+            log.warn("Couldn't cancel Razorpay subscription {} now; will try again", subscriptionId);
+        }
     }
 
     /** SubscriptionNoticeJob: the cancellations still to make; returns how many were done. */
@@ -930,8 +950,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
         String subscriptionId = row.subscriptionId();
         List<RazorpayGateway.PaidInvoice> invoices = razorpay.paidInvoices(subscriptionId, 0);
+        // M2: every paid invoice whose payment isn't in the ledger, whatever month it paid for, so a lost second
+        // charge for a month already paid is found too (and refunded in full, as its webhook would have)
         List<RazorpayGateway.PaidInvoice> missed = invoices.stream()
-                .filter(i -> i.periodEnd() != null && (row.paidUntil() == null || i.periodEnd().isAfter(row.paidUntil())))
+                .filter(i -> i.periodEnd() != null && ledger.chargeAmount(i.paymentId()).isEmpty())
                 .sorted(java.util.Comparator.comparing(RazorpayGateway.PaidInvoice::periodEnd)).toList();
         List<Applied> applied = new java.util.ArrayList<>();
         if (!missed.isEmpty()) {
@@ -940,6 +962,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 JsonNode payment = razorpay.paymentEntity(i.paymentId());
                 tools.jackson.databind.node.ObjectNode subAtInvoice = (tools.jackson.databind.node.ObjectNode) sub.deepCopy();
                 subAtInvoice.put("current_end", i.periodEnd().getEpochSecond());
+                // L2: the plan this payment paid for, by its amount, never the subscription's plan of now (it may
+                // have changed since); none matching: no plan (credited as the salon's own)
+                Optional<Plan> paidFor = planOfAmount(payment.path("amount").asLong(-1));
+                if (paidFor.isPresent()) {
+                    subAtInvoice.put("plan_id", catalog.razorpayPlan(paidFor.get()));
+                } else {
+                    subAtInvoice.remove("plan_id");
+                }
                 tools.jackson.databind.node.ObjectNode root = JSON.createObjectNode();
                 root.put("event", "subscription.charged");
                 root.put("created_at", payment.path("created_at").asLong(now().getEpochSecond()));
@@ -953,6 +983,16 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return new PaymentCheck(invoices.size(), applied, forAdmin(shopId));
     }
 
+    /** The plan whose monthly price is exactly this many paise (a month's charge), if one is. */
+    static Optional<Plan> planOfAmount(long paise) {
+        for (Plan p : Plan.values()) {
+            if (p.priceRupees() * 100L == paise) {
+                return Optional.of(p);
+            }
+        }
+        return Optional.empty();
+    }
+
     /** The salon's subscription for the admin website (anyone on the team who can see the salon). */
     @Transactional(readOnly = true)
     public View forAdmin(UUID shopId) {
@@ -963,7 +1003,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     private static View withTestSalon(View v, boolean test) {
         return new View(v.state(), v.trialEndsAt(), v.paidUntil(), v.accessUntil(), v.hiddenFrom(), v.razorpayStatus(),
                 v.pricePerMonth(), v.enforced(), v.canPay(), v.paymentsReady(), v.testMode(), v.autoPayFailed(), test,
-                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans());
+                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans(), v.cancelPending());
     }
 
     /**
@@ -1001,7 +1041,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                     catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null,
                     "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps());
             return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), ready, false,
-                    ready, test, false, false, inApp, false, null, plans);
+                    ready, test, false, false, inApp, false, null, plans, false);
         }
         String state;
         boolean autoPay = row.autoPayOn(now);
@@ -1017,7 +1057,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return new View(state, row.trialEndsAt(), row.paidUntil(), row.accessUntil(), row.bookableUntil(),
                 row.razorpayStatus(), priceFor(row), ready, owner && ready && !autoPay, ready, test,
                 row.autoPayFailed(now), false, inApp, row.playRenewing(now),
-                inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now, inPlayApp));
+                inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now, inPlayApp),
+                store.cancelPending(row.shopId()));
     }
 
     /** The plans part of the view. */

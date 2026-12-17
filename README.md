@@ -2238,12 +2238,12 @@ visit's reminder still to go).
 | `GET /admin/tickets?pro=true` | support | only tickets from Pro salons; every summary has `pro`, `callbackAt`, `callbackDoneAt` |
 | `POST /admin/tickets/{id}/called` | support who may open it | marks the call-back done (409 `WRONG_STATUS` if it isn't one waiting) |
 | `GET /admin/tickets` | support | Pro salons' tickets first on every page, then newest activity; next page `before`, `beforeId`, `beforePro` (the last one's `lastMessageAt`, `id`, `pro`; `beforePro` optional) |
-| `GET /admin/tickets/callbacks` | support (their own), super admins | call-backs waiting, oldest due first, at most 200: `[{ticketId, number, status, askedAt, dueAt, overdue, shopId, salonName, phone, requester, assigneeId, assigneeName}]` |
+| `GET /admin/tickets/callbacks?afterDue=&afterId=` | support (their own), super admins | call-backs waiting, oldest due first, 200 a page (next: the last row's `dueAt` and `ticketId`): `[{ticketId, number, status, askedAt, dueAt, overdue, shopId, salonName, phone, requester, assigneeId, assigneeName}]` |
 | `POST /bookings` `{…, expectedPricePaise}` | customer | optional; a different total is 409 `PRICE_CHANGED` (`details.pricePaise`) |
 | `POST /admin/shops/{id}/subscription/stop-autopay` `{reason}` | super admins | stops AutoPay (Razorpay cancelled after the commit), timeline note; 409 `NO_AUTOPAY` / `SUBSCRIPTION_NOT_STARTED` |
 | `POST /admin/shops/{id}/subscription/check-payment` | super admins | `{paidInvoices, applied: [{paymentId, periodEnd, result}], subscription}`: a charge whose webhook was lost is applied |
-| `GET /admin/subscriptions/refunds/failing`, `GET /admin/subscriptions/waiting` | super admins | refunds not going through (failed, or 3 tries) and their count `{failingRefunds}` |
-| `POST /admin/subscriptions/refunds/{paymentId}/settled` `{note}` | super admins | 204: paid back by hand; 409 `NOT_FAILING` |
+| `GET /admin/subscriptions/refunds/failing`, `GET /admin/subscriptions/waiting` | super admins | refunds not going through (failed, or 3 tries) and the alert's counts `{failingRefunds, cancelsStuck}` |
+| `POST /admin/subscriptions/refunds/{paymentId}/settled` `{note}` | super admins | 204: paid back by hand (a minus ledger row, `by_hand`); 409 `NOT_FAILING`, `REFUND_IN_PROGRESS`, `REFUND_AT_RAZORPAY` |
 
 **Under load.** The counter's lookup and pricing are a few indexed reads of one customer's rows; the reward's row is
 the only lock. `LoyaltyJob` runs on one server at a time (job lease), reads completed visits by an index on

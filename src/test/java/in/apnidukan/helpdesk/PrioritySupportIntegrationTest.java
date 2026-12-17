@@ -301,6 +301,14 @@ class PrioritySupportIntegrationTest {
         Map<Object, Object> second = new java.util.HashMap<>((Map<?, ?>) waiting.get(1));
         assertThat(second).containsEntry("salonName", nameOf(grow)).containsEntry("requester", "Verma")
                 .containsEntry("overdue", false);
+        // L7: the next page after the first item (its dueAt and ticketId): only Verma's; one of the two alone: 400
+        List<?> next = list(get("/admin/tickets/callbacks?afterDue=" + first.get("dueAt") + "&afterId="
+                + first.get("ticketId"), boss));
+        assertThat(next).hasSize(1);
+        assertThat(((Map<?, ?>) next.get(0)).get("requester")).isEqualTo("Verma");
+        assertThat(list(get("/admin/tickets/callbacks?afterDue=" + second.get("dueAt") + "&afterId="
+                + second.get("ticketId"), boss))).isEmpty();
+        assertThat(get("/admin/tickets/callbacks?afterDue=" + first.get("dueAt"), boss).status()).isEqualTo(400);
         // Called: off the list
         assertThat(post("/admin/tickets/" + first.get("ticketId") + "/called", null, boss).status()).isEqualTo(200);
         assertThat(list(get("/admin/tickets/callbacks", boss))).hasSize(1);

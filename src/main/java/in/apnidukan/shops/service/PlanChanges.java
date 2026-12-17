@@ -667,6 +667,12 @@ public class PlanChanges {
     @Transactional(propagation = Propagation.MANDATORY)
     public String onRefundFailed(String paymentId) {
         if (!changes.refundFailed(paymentId)) {
+            if (changes.settledByHand(paymentId)) {
+                // Paid back by hand meanwhile: never tried again (that would pay twice)
+                log.warn("Razorpay's refund of payment {} failed after a super admin settled it by hand: not tried "
+                        + "again", paymentId);
+                return "SETTLED_BY_HAND";
+            }
             return null;
         }
         log.error("Razorpay's refund of payment {} failed: it is tried again; check it in the dashboard", paymentId);
@@ -941,7 +947,7 @@ public class PlanChanges {
                 ownTransaction.executeWithoutResult(s -> store.cancelled(subscriptionId));
             }
         } catch (RuntimeException e) {
-            log.warn("Couldn't cancel Razorpay subscription {} now; will try again", subscriptionId);
+            SubscriptionService.cancelNotDone(store, ownTransaction, subscriptionId, now());
         }
     }
 

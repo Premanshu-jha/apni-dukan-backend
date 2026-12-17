@@ -161,7 +161,6 @@ public class BirthdayStore {
                 }, shopId, who);
     }
 
-    /** Wishes of years before {@code beforeYear}: forgotten (only this year's stop a second wish). */
     /** M11: this salon's wish records for the number ('P' + it: who and when a wish went). */
     public void forgetWishes(UUID shopId, String phone) {
         jdbc.update("DELETE FROM birthday_sent WHERE shop_id = ? AND who = ?", shopId, "P" + phone);
@@ -185,6 +184,7 @@ public class BirthdayStore {
                     LIMIT ?)""", limit);
     }
 
+    /** Wishes of years before {@code beforeYear}: forgotten (only this year's stop a second wish). */
     public int forgetOld(int beforeYear) {
         return jdbc.update("DELETE FROM birthday_sent WHERE year < ?", beforeYear);
     }

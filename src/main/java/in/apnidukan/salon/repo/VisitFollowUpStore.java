@@ -55,15 +55,21 @@ public class VisitFollowUpStore {
      */
     static final int VISITS_READ = 50;
 
-    /** An online customer's other completed visits at the salon (ix_appointments_customer), latest first. */
-    static final String BOOKING_VISITS = "SELECT x.ends_at FROM appointments x WHERE x.customer_id = a.customer_id "
-            + "AND x.shop_id = a.shop_id AND x.status = 'COMPLETED' AND x.id <> a.id ORDER BY x.ends_at DESC "
-            + "LIMIT " + VISITS_READ;
+    /**
+     * An online customer's other completed visits at the salon, latest start first, read in the order of
+     * ix_appointments_customer_done (V184) so the LIMIT stops the reads (F4).
+     */
+    static final String BOOKING_VISITS = "SELECT x.ends_at FROM appointments x WHERE x.shop_id = a.shop_id "
+            + "AND x.customer_id = a.customer_id AND x.status = 'COMPLETED' AND x.id <> a.id "
+            + "ORDER BY x.starts_at DESC LIMIT " + VISITS_READ;
 
-    /** A walk-in's other completed visits at the salon with the same number (ix_walk_in_contacts_shop_phone). */
+    /**
+     * A walk-in's other completed visits at the salon with the same number, latest added first, read in the order of
+     * ix_walk_in_contacts_shop_phone_created (V185) so the LIMIT stops the reads (F4).
+     */
     static final String WALK_IN_VISITS = "SELECT x.ends_at FROM walk_in_contacts wx JOIN appointments x "
             + "ON x.id = wx.appointment_id WHERE wx.shop_id = a.shop_id AND wx.phone = w.phone "
-            + "AND x.status = 'COMPLETED' AND x.id <> a.id ORDER BY x.ends_at DESC LIMIT " + VISITS_READ;
+            + "AND x.status = 'COMPLETED' AND x.id <> a.id ORDER BY wx.created_at DESC LIMIT " + VISITS_READ;
 
     /** The columns written and the values read from appointment {@code a}: two parameters, the completion twice. */
     private static final String INSERT_FROM_A = "INSERT INTO visit_follow_ups (appointment_id, customer_id, shop_id, "

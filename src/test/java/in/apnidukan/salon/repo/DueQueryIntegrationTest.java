@@ -50,6 +50,7 @@ class DueQueryIntegrationTest {
     }
 
     @Autowired JdbcTemplate jdbc;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired CustomerStore customers;
     @Autowired DashboardStore dashboard;
 
@@ -154,6 +155,59 @@ class DueQueryIntegrationTest {
         assertThat(customerRows(CustomerStore.LIST_DUE, true, Instant.parse(cursor[2]), UUID.fromString(cursor[1]), 100))
                 .isEqualTo(customerRows(pulledUp, true, Instant.parse(cursor[2]), UUID.fromString(cursor[1]), 100))
                 .doesNotContain(first).hasSize(7);
+    }
+
+    @Test
+    void theOwnGapReadsTheLatestVisitsInIndexOrderSoItsLimitStopsTheReads() {
+        // F4 (Siddharth): an online customer's and a number's other visits come from an index already in the order
+        // wanted (V184, V185): no sort of all their visits before the LIMIT 50
+        UUID last = jdbc.queryForObject("SELECT id FROM appointments WHERE shop_id = ? AND customer_id IS NOT NULL "
+                + "AND status = 'COMPLETED' ORDER BY starts_at DESC LIMIT 1", UUID.class, salon);
+        String[][] cases = {
+            {VisitFollowUpStore.BOOKING_VISITS, "ix_appointments_customer_done"},
+            {VisitFollowUpStore.WALK_IN_VISITS, "ix_walk_in_contacts_shop_phone_created"}};
+        for (String[] c : cases) {
+            String sql = "SELECT " + VisitFollowUpStore.ownGapAt(c[0]) + " FROM appointments a "
+                    + "LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id WHERE a.id = ?";
+            String json = new org.springframework.transaction.support.TransactionTemplate(transactions).execute(t -> {
+                jdbc.execute("SET LOCAL enable_seqscan = off");
+                jdbc.execute("SET LOCAL enable_bitmapscan = off");
+                return jdbc.queryForObject("EXPLAIN (FORMAT JSON) " + sql, String.class, last);
+            });
+            assertThat(json).as(c[1]).contains("\"Index Name\": \"" + c[1] + "\"");
+            List<String> sortKeys = new java.util.ArrayList<>();
+            sortKeys(new tools.jackson.databind.ObjectMapper().readTree(json), sortKeys);
+            assertThat(sortKeys).as("no sort of the visits read: " + c[1])
+                    .noneMatch(k -> k.contains("x.ends_at") || k.contains("x.starts_at") || k.contains("wx.created_at"));
+        }
+    }
+
+    @Test
+    void aRegularsOldVisitsAreFoundFromTheVisitsWithOneRewardProbeEachNotByGroupingEveryReward() {
+        // F2 (Siddharth): LoyaltyStore.forgetOld's first statement probes ix_loyalty_rewards_shop_who_earned (V181)
+        String json = new org.springframework.transaction.support.TransactionTemplate(transactions).execute(t -> {
+            jdbc.execute("SET LOCAL enable_seqscan = off");
+            jdbc.execute("SET LOCAL enable_bitmapscan = off");
+            return jdbc.queryForObject("EXPLAIN (FORMAT JSON) " + LoyaltyStore.FORGET_BEFORE_LATEST_REWARD,
+                    String.class, java.sql.Timestamp.from(NOW), 5000);
+        });
+        assertThat(json).contains("\"Index Name\": \"ix_loyalty_rewards_shop_who_earned\"");
+        // The one aggregate is the IN's own (by ctid): nothing groups the rewards by customer
+        List<String> groupKeys = new java.util.ArrayList<>();
+        keys(new tools.jackson.databind.ObjectMapper().readTree(json), "Group Key", groupKeys);
+        assertThat(groupKeys).noneMatch(k -> k.contains("shop_id") || k.contains("who"));
+    }
+
+    private static void sortKeys(tools.jackson.databind.JsonNode node, List<String> out) {
+        keys(node, "Sort Key", out);
+    }
+
+    /** Every value of this plan field (a list of keys) anywhere in the plan. */
+    private static void keys(tools.jackson.databind.JsonNode node, String field, List<String> out) {
+        if (node.isObject() && node.has(field)) {
+            node.get(field).forEach(k -> out.add(k.asString()));
+        }
+        node.forEach(child -> keys(child, field, out));
     }
 
     @Test

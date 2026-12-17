@@ -92,12 +92,25 @@ public class CallbackService {
      */
     @Transactional(readOnly = true)
     public List<Waiting> waitingList(UUID adminId) {
+        return waitingList(adminId, null, null);
+    }
+
+    /**
+     * One page of it (L7): after the previous page's last item ({@code afterDue}: its dueAt, {@code afterId}: its
+     * ticketId; both or neither, else 400 VALIDATION_FAILED). A full page (200) means there may be more.
+     */
+    @Transactional(readOnly = true)
+    public List<Waiting> waitingList(UUID adminId, Instant afterDue, UUID afterId) {
         TeamRole role = users.teamRole(adminId);
         if (!role.handlesTickets()) {
             throw ApiException.notFound("Page");
         }
-        List<Ticket> waiting = ticketStore.callbacksWaitingList(role == TeamRole.SUPPORT ? adminId : null,
-                WAITING_MAX);
+        if ((afterDue == null) != (afterId == null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("afterId", "send afterDue and afterId together"));
+        }
+        List<Ticket> waiting = ticketStore.callbacksWaitingList(role == TeamRole.SUPPORT ? adminId : null, afterDue,
+                afterId, WAITING_MAX);
         if (waiting.isEmpty()) {
             return List.of();
         }
