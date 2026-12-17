@@ -42,7 +42,7 @@ class SalonCustomersTest {
         CustomerStore.Customer walkIn = new CustomerStore.Customer(UUID.randomUUID(), null, "Venu", null,
                 "9848012345", 1, NOW, NOW, List.of(), false, true, false);
         when(store.page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt(), anyBoolean()))
-                .thenReturn(new CustomerStore.Page(new CustomerStore.Counts(2, 1, 1, 0, 0), List.of(online, walkIn)));
+                .thenReturn(new CustomerStore.Page(new CustomerStore.Counts(2, 1, 1, 0, 0, null), List.of(online, walkIn)));
         CustomersPage page = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), showPhones, 60,
                 3).page(OWNER, null, null, null, null);
         // The store is told whether to read online numbers at all (with the setting off they never leave the database)
@@ -84,7 +84,7 @@ class SalonCustomersTest {
         CustomerStore store = mock(CustomerStore.class);
         java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch finish = new java.util.concurrent.CountDownLatch(1);
-        CustomerStore.Page empty = new CustomerStore.Page(new CustomerStore.Counts(0, 0, 0, 0, 0), List.of());
+        CustomerStore.Page empty = new CustomerStore.Page(new CustomerStore.Counts(0, 0, 0, 0, 0, null), List.of());
         when(store.page(any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean())).thenAnswer(i -> {
             running.countDown();
             finish.await(10, java.util.concurrent.TimeUnit.SECONDS);
