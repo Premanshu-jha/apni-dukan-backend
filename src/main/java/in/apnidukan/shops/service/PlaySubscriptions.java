@@ -2,6 +2,7 @@ package in.apnidukan.shops.service;
 
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.jobs.JobLeases;
+import in.apnidukan.shops.domain.Plan;
 import in.apnidukan.shops.domain.ShopMember;
 import in.apnidukan.shops.repo.PaymentLedger;
 import in.apnidukan.shops.repo.SubscriptionStore;
@@ -61,6 +62,8 @@ public class PlaySubscriptions {
     /** A round's time (its lease is longer), and a dropped purchase's wait between cancel tries. */
     static final Duration ROUND = Duration.ofMinutes(5);
     static final Duration CANCEL_RETRY = Duration.ofMinutes(30);
+    /** An expired purchase without a refund or revoke notice takes its time back only this long after it ended. */
+    static final Duration EXPIRED_WAIT = Duration.ofDays(1);
 
     private final SubscriptionService subscriptions;
     private final SubscriptionStore store;
@@ -73,12 +76,15 @@ public class PlaySubscriptions {
     private final boolean enabled;
 
     private final PaymentLedger ledger;
+    private final PlanCatalog catalog;
 
     public PlaySubscriptions(SubscriptionService subscriptions, SubscriptionStore store, GooglePlay googlePlay,
                              JobLeases leases, PlatformTransactionManager transactions, Clock clock,
                              @Value("${app.google-play.notification-secret:}") String notificationSecret,
                              @Value("${app.google-play.allow-test-purchases:false}") boolean allowTests,
-                             @Value("${app.jobs.enabled:true}") boolean enabled, PaymentLedger ledger) {
+                             @Value("${app.jobs.enabled:true}") boolean enabled, PaymentLedger ledger,
+                             PlanCatalog catalog) {
+        this.catalog = catalog;
         this.subscriptions = subscriptions;
         this.ledger = ledger;
         this.store = store;
@@ -102,11 +108,12 @@ public class PlaySubscriptions {
         UUID shopId = owner.getShopId();
         Instant asked = now();
         GooglePlay.PlaySubscription play = googlePlay.subscription(purchaseToken)
-                .filter(p -> p.productId().equals(googlePlay.productId()))
+                .filter(p -> p.hasAny(catalog.ourProducts()))
                 .filter(p -> p.accountId().equals(shopId.toString()))
                 .filter(p -> allowTests || !p.test())
                 .orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, "PLAY_PURCHASE_INVALID",
                         "Google Play doesn't show this payment for your salon."));
+        Long orderTotal = orderTotal(play);
         Boolean attached = transactions.execute(s -> {
             Row row = store.lock(shopId).orElseThrow(() -> new ApiException(HttpStatus.CONFLICT,
                     "SUBSCRIPTION_NOT_STARTED", "Your salon's free trial starts once our field team approves it."));
@@ -115,7 +122,7 @@ public class PlaySubscriptions {
                 throw new ApiException(HttpStatus.CONFLICT, "PLAY_PURCHASE_TAKEN",
                         "This Google Play payment no longer belongs to your salon.");
             }
-            return apply(row, purchaseToken, play, asked, now());
+            return apply(row, purchaseToken, play, orderTotal, false, asked, now());
         });
         // Only a purchase the salon has now (one it doesn't keep is left for Google to refund)
         if (Boolean.TRUE.equals(attached)) {
@@ -134,6 +141,7 @@ public class PlaySubscriptions {
             throw new ApiException(HttpStatus.FORBIDDEN, "BAD_SECRET", "Not from Google Play.");
         }
         String token;
+        boolean revoked;
         try {
             JsonNode push = JSON.readTree(body);
             byte[] data = Base64.getDecoder().decode(push.path("message").path("data").asString(""));
@@ -145,36 +153,57 @@ public class PlaySubscriptions {
             token = note.has("voidedPurchaseNotification")
                     ? note.path("voidedPurchaseNotification").path("purchaseToken").asString("")
                     : note.path("subscriptionNotification").path("purchaseToken").asString("");
+            // Refunded (voided) or revoked (SUBSCRIPTION_REVOKED, 12): only then is paid time taken back
+            revoked = note.has("voidedPurchaseNotification")
+                    || note.path("subscriptionNotification").path("notificationType").asInt(0) == 12;
         } catch (JacksonException | IllegalArgumentException e) {
             return "IGNORED";   // not ours to retry: a 2xx stops Pub/Sub sending it again
         }
         if (!GooglePlay.token(token)) {
             return "IGNORED";
         }
-        return refresh(token);
+        return refresh(token, revoked);
     }
 
-    /** Asks Google about one purchase and writes what it says. */
+    /** Asks Google about one purchase and writes what it says (no refund or revoke signal: the recheck). */
     String refresh(String purchaseToken) {
+        return refresh(purchaseToken, false);
+    }
+
+    /**
+     * As above; {@code revoked}: Google said it refunded or revoked it, so time it took back is taken back here too.
+     * An expired purchase without that takes it back only once it is still the salon's a day after it ended
+     * ({@link #EXPIRED_WAIT}: by then a plan change's new purchase would have replaced it).
+     */
+    String refresh(String purchaseToken, boolean revoked) {
         Instant asked = now();
         Optional<GooglePlay.PlaySubscription> found = googlePlay.subscription(purchaseToken)
-                .filter(p -> p.productId().equals(googlePlay.productId()))
+                .filter(p -> p.hasAny(catalog.ourProducts()))
                 .filter(p -> allowTests || !p.test());
         if (found.isEmpty()) {
             transactions.executeWithoutResult(s -> store.playChecked(purchaseToken, now()));
             return "UNKNOWN";
         }
         GooglePlay.PlaySubscription play = found.get();
+        Long orderTotal = orderTotal(play);
         Boolean known = transactions.execute(s -> {
             Optional<Row> row = store.lockByPlayToken(purchaseToken);
             if (row.isEmpty()) {
                 if (store.dropped(purchaseToken)) {
                     return false;   // a purchase the salon dropped: never again
                 }
+                // A plan change on Google Play gave a new token naming the old one (linkedPurchaseToken), bought for
+                // the same salon (or naming none)
+                if (play.linkedPurchaseToken() != null) {
+                    row = store.lockByPlayToken(play.linkedPurchaseToken()).filter(r -> play.accountId().isBlank()
+                            || play.accountId().equals(r.shopId().toString()));
+                }
+            }
+            if (row.isEmpty()) {
                 // Bought, but the app never confirmed it (closed at the wrong moment): the salon it was bought for
                 row = shopOf(play.accountId()).flatMap(store::lock);
             }
-            return row.isPresent() && apply(row.get(), purchaseToken, play, asked, now());
+            return row.isPresent() && apply(row.get(), purchaseToken, play, orderTotal, revoked, asked, now());
         });
         if (Boolean.TRUE.equals(known)) {
             acknowledge(purchaseToken, play);
@@ -192,33 +221,58 @@ public class PlaySubscriptions {
      * salon's paid-up end; a refund or revoke takes back what Google Play gave; a renewing purchase stops the salon's
      * Razorpay subscription. Returns whether the salon has this purchase now.
      */
-    private boolean apply(Row row, String purchaseToken, GooglePlay.PlaySubscription play, Instant asked,
-                          Instant now) {
+    private boolean apply(Row row, String purchaseToken, GooglePlay.PlaySubscription play, Long orderTotal,
+                          boolean revoked, Instant asked, Instant now) {
         Row salon = row;
         String own = row.playToken();
+        boolean proration = false;
         if (own != null && !own.equals(purchaseToken)) {
+            // Google replaced the salon's purchase with this one (a plan change: an upgrade gets a new token)
+            boolean replaces = own.equals(play.linkedPurchaseToken());
+            // ...charged at once for the rest of the same month (CHARGE_PRORATED_PRICE): a difference, not a month
+            proration = replaces && play.expiresAt() != null && row.paidUntil() != null
+                    && !play.expiresAt().isAfter(row.paidUntil());
             boolean newer = play.autoRenewing() && play.expiresAt() != null
                     && (row.playExpiresAt() == null || play.expiresAt().isAfter(row.playExpiresAt()));
-            if (!play.paid() || row.playRenewing(now) && !newer) {
+            if (!replaces && (!play.paid() || row.playRenewing(now) && !newer)) {
                 return false;   // the salon keeps the purchase it has
             }
-            store.dropPlay(row.shopId(), own, now);
+            // A replaced one is retired, never cancelled at Google (that would undo the change)
+            store.dropPlay(row.shopId(), own, row.playProduct(), replaces, now);
             salon = store.lock(row.shopId()).orElseThrow();
         }
         if (!store.savePlay(salon.shopId(), purchaseToken, play.state(), play.expiresAt(),
                 play.autoRenewing() && play.entitled(), play.acknowledged(), asked, now)) {
             return true;   // a newer answer is there already
         }
+        Plans plans = plans(play, asked);
+        store.savePlayPlans(salon.shopId(), plans.now() == null ? null : plans.now().name(),
+                plans.next() == null ? null : plans.next().name(), plans.product(), now);
         if (play.paid()) {
-            subscriptions.paidByPlay(salon, play.expiresAt(), now);
+            String planName = plans.now() == null ? null : plans.now().name();
+            // What Google took: the order's own total (an upgrade charged at once is Google's pro-rated amount)
+            long paise = orderTotal != null ? orderTotal : play.pricePaise() != null ? play.pricePaise()
+                    : catalog.price(plans.now()) * 100L;
+            // A plan raised within the month only for a new order Google charged now (an upgrade's proration);
+            // otherwise the month keeps the plan it was paid for until its end
+            boolean newOrder = play.orderId() != null && ledger.chargeAmount(play.orderId()).isEmpty()
+                    && orderTotal != null && orderTotal > 0;
+            subscriptions.paidByPlay(salon, play.expiresAt(), planName, (int) (paise / 100), now);
+            if (catalog.enabled() && planName != null && newOrder) {
+                store.playPaidPlan(salon.shopId(), planName, play.expiresAt(), now);
+            }
             // The period's order in the payments ledger (analytics); each renewal is a new order
             if (play.orderId() != null) {
                 ledger.charge(new PaymentLedger.Charge(salon.shopId(), PaymentLedger.Source.GOOGLE_PLAY,
-                        play.orderId(), play.pricePaise() != null ? play.pricePaise()
-                        : SubscriptionService.PRICE_RUPEES * 100L, null, paidAt(play.expiresAt(), asked),
-                        play.expiresAt(), play.test(), false), now);
+                        play.orderId(), paise, null, paidAt(play.expiresAt(), asked), play.expiresAt(), play.test(),
+                        false, planName, proration ? PaymentLedger.DIFFERENCE : PaymentLedger.CYCLE, null), now);
             }
-        } else if (play.over() && play.expiresAt() != null) {
+        } else if (play.over() && play.expiresAt() != null && (revoked
+                || !"SUBSCRIPTION_STATE_EXPIRED".equals(play.state()) || !play.replaced()
+                || asked.isAfter(play.expiresAt().plus(EXPIRED_WAIT)))) {
+            // Expired before the time it paid for, and not for a replacement: a refund or revoke whose notice was
+            // lost, taken back (as the hourly recheck always did). Replaced (a plan change): its successor carries the
+            // time, so wait; still the salon's a day after it ended (no successor came): taken back then
             if (store.takeBackPlay(salon, play.expiresAt(), now)) {
                 log.info("Google Play took back salon {}'s payment: its paid time goes back", salon.shopId());
                 // Refunded or revoked: the order's money goes back in the payments ledger (Google says no amount:
@@ -236,13 +290,68 @@ public class PlaySubscriptions {
         return true;
     }
 
+    /**
+     * The plans of a purchase (plans on): the highest plan paid for now among its line items, the plan a deferred
+     * change moves to at the renewal (deferredItemReplacement, or a second, lower item that renews), and the product
+     * paid for now. All null with the plans off (the single product).
+     */
+    record Plans(Plan now, Plan next, String product) {
+    }
+
+    Plans plans(GooglePlay.PlaySubscription play, Instant asked) {
+        if (!catalog.enabled()) {
+            return new Plans(null, null, null);
+        }
+        Plan current = null;
+        String product = null;
+        for (GooglePlay.LineItem item : play.items()) {
+            Optional<Plan> p = catalog.planOfProduct(item.productId());
+            boolean paidNow = item.expiresAt() != null && item.expiresAt().isAfter(asked);
+            if (p.isPresent() && paidNow && (current == null || p.get().compareTo(current) > 0)) {
+                current = p.get();
+                product = item.productId();
+            }
+        }
+        if (current == null) {
+            current = catalog.planOfProduct(play.productId()).orElse(null);
+            product = play.productId();
+        }
+        Plan next = null;
+        for (GooglePlay.LineItem item : play.items()) {
+            if (item.deferredProductId() != null) {
+                next = catalog.planOfProduct(item.deferredProductId()).orElse(next);
+            }
+        }
+        if (next == null && current != null) {
+            for (GooglePlay.LineItem item : play.items()) {
+                Optional<Plan> p = catalog.planOfProduct(item.productId());
+                if (item.autoRenewing() && p.isPresent() && p.get().compareTo(current) < 0) {
+                    next = p.get();
+                }
+            }
+        }
+        return new Plans(current, next == current ? null : next, product);
+    }
+
+    /** Google's total for the purchase's latest order (plans on; asked outside any transaction), or null. */
+    private Long orderTotal(GooglePlay.PlaySubscription play) {
+        if (!catalog.enabled() || !play.paid() || play.orderId() == null) {
+            return null;
+        }
+        Optional<Long> total = googlePlay.orderTotalPaise(play.orderId());
+        if (total.isEmpty()) {
+            log.warn("Google Play didn't give an order's total: its list price is recorded");
+        }
+        return total.orElse(null);
+    }
+
     /** Acknowledged at Google if not yet; a failure is only logged (recheck tries again in a few minutes). */
     private void acknowledge(String purchaseToken, GooglePlay.PlaySubscription play) {
         if (play.acknowledged() || !play.entitled()) {
             return;
         }
         try {
-            googlePlay.acknowledge(purchaseToken);
+            googlePlay.acknowledge(purchaseToken, catalog.enabled() ? plans(play, now()).product() : null);
             transactions.executeWithoutResult(s -> store.playAcknowledged(purchaseToken));
         } catch (ApiException e) {
             log.warn("Google Play didn't take the acknowledgement now; will try again");
@@ -279,7 +388,8 @@ public class PlaySubscriptions {
             if (System.nanoTime() - stopAt > 0) {
                 break;
             }
-            if (googlePlay.cancel(token)) {
+            String product = transactions.execute(s -> store.droppedProduct(token).orElse(null));
+            if (googlePlay.cancel(token, product)) {
                 transactions.executeWithoutResult(s -> store.dropCancelled(token));
             } else {
                 log.warn("Couldn't stop a dropped Google Play purchase renewing; will try again");
