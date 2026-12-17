@@ -33,7 +33,9 @@ import java.util.UUID;
  * <p>Once only: each salon's row in plan_launch_notices is written in the same transaction as its notice, and a
  * second insert writes nothing (so neither a second server nor a restart sends it again). Every 10 minutes from start,
  * 200 salons a transaction, one server at a time (JobLeases), only from 9 AM to 9 PM India time (no messages at night,
- * as the subscription notices). Salons created after the release (release_marks, V230) are never told.
+ * as the subscription notices). Salons created after the release (release_marks, V230) are never told, and nobody is
+ * told before the trials were counted from the release (subscription_enforcement: written by the first server with
+ * payments set up; PlanLaunchStore.due).
  */
 @Component
 public class PlanLaunchNoticeJob {

@@ -69,6 +69,7 @@ class PlanLaunchNoticeIntegrationTest {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired PlanLaunchNoticeJob job;
+    @Autowired in.apnidukan.shops.service.SubscriptionService subscriptions;
 
     int phones;
 
@@ -77,6 +78,27 @@ class PlanLaunchNoticeIntegrationTest {
         TestData.clean(jdbc);
         CLOCK.set(NOW);
         phones = 0;
+        enforcementStarted();
+    }
+
+    /** As the first server with payments set up does (SubscriptionService.beginEnforcement): the trials moved. */
+    private void enforcementStarted() {
+        jdbc.update("INSERT INTO subscription_enforcement (id, started_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING",
+                Timestamp.from(NOW.minusSeconds(3600)));
+    }
+
+    @Test
+    void notSentUntilTheTrialsHaveMovedOnAServerWithPaymentsSetUp() {
+        jdbc.update("DELETE FROM subscription_enforcement");
+        salon(person(), true, "APPROVED");
+        // No payments here: beginEnforcement writes nothing, so the notice never goes
+        subscriptions.beginEnforcement();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM subscription_enforcement", Integer.class)).isZero();
+        assertThat(job.runOnce()).isZero();
+        assertThat(count()).isZero();
+        // A server with payments set up starts: the trials count from then, and now the notice goes
+        enforcementStarted();
+        assertThat(job.runOnce()).isEqualTo(1);
     }
 
     @Test
