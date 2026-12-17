@@ -72,7 +72,7 @@ import java.util.stream.Collectors;
  * helper's membership is only deleted while it isn't OWNER (ShopService.removeMember checks under its row lock).
  */
 @Service
-public class ShopOwnershipService implements TestAccountShops {
+public class ShopOwnershipService implements TestAccountShops, in.apnidukan.common.context.OwnedShops {
 
     private static final Logger log = LoggerFactory.getLogger(ShopOwnershipService.class);
 
@@ -87,6 +87,8 @@ public class ShopOwnershipService implements TestAccountShops {
     /** The field team's note on a shop closed because its test account was claimed by the number's holder. */
     static final String TEST_ACCOUNT_CLAIMED = "Closed automatically: a test account's shop, and the number's real "
             + "holder signed in";
+    /** The field team's note on a shop closed by support because its owner asked to delete their account (M13). */
+    static final String ACCOUNT_DELETION = "Closed by Clozest support: the owner asked to delete their account";
     /** The answer to every hand-over request, whether or not the number has an account. */
     public static final String SAME_ANSWER = "If that number has a Clozest account, they'll see your request.";
 
@@ -201,6 +203,43 @@ public class ShopOwnershipService implements TestAccountShops {
         } else {
             leave(fresh, true);
         }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<OwnedShop> ownedBy(UUID userId) {
+        return members.findByUserId(userId).filter(m -> m.getRole() == ShopRole.OWNER)
+                .flatMap(m -> shops.findById(m.getShopId())).map(this::owned);
+    }
+
+    /**
+     * M13: support closes the shop of an owner deleting their account (a verified request), the same closing as the
+     * owner's own (closeLocked: AutoPay and Google Play stopped, bookings cancelled, everyone leaves), without the
+     * owner's edit code or version: support acts on the request, not in the owner's app.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<OwnedShop> closeForAccountDeletion(UUID ownerId, UUID by) {
+        Optional<ShopMember> member = members.findByUserId(ownerId).filter(m -> m.getRole() == ShopRole.OWNER);
+        if (member.isEmpty()) {
+            return Optional.empty();
+        }
+        UUID shopId = member.get().getShopId();
+        Shop shop = shops.lockById(shopId).orElseThrow();
+        Optional<ShopMember> owner = members.findByShopIdAndUserId(shopId, ownerId)
+                .filter(m -> m.getRole() == ShopRole.OWNER);   // read again under the shop's lock
+        if (owner.isEmpty()) {
+            return Optional.empty();   // handed over or closed a moment ago
+        }
+        OwnedShop before = owned(shop);
+        closeLocked(shop, owner.get(), by, ACCOUNT_DELETION, now());
+        return Optional.of(before);
+    }
+
+    private OwnedShop owned(Shop shop) {
+        boolean[] renewing = subscriptions.renewing(shop.getId());
+        return new OwnedShop(shop.getId(), shop.getShopCode(), shop.details().name(), shop.getType().name(),
+                shop.getStatus().name(), renewing[0], renewing[1]);
     }
 
     /**

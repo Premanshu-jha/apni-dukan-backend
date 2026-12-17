@@ -1061,3 +1061,21 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 | 22.51 | Due's "Clozest reminds N" with walk-ins | Online customers whose reminder is still to go, plus walk-ins whose number's latest row has a WhatsApp yes, not STOPPED, with that visit's reminder still to go; a later "no" at the counter takes them out | Due | DQIT `walkInsClozestRemindsOnWhatsApp…`, DT `dueSaysClozestReminds…` | OK-tested |
 | 22.52 | `GET /help/callback` with none | JSON `null`, `application/json` | Card without "asked" | PSIT `theOwnerAsksOnce…` | OK-tested |
 | 22.53 | Deploying V140 on a busy database | V140 adds the checks NOT VALID; V142 validates them on its own (SHARE UPDATE EXCLUSIVE: bookings go on) | — | `MigrationLockTimeoutTest`; code | OK-untested (by reading) |
+
+## M13. Support deletes an account on a verified request (Google Play's delete without the app)
+
+Checked on `feat/grow-pro` `eb6229d`. `SADIT` = `SupportAccountDeletionIntegrationTest` (real Postgres and Redis).
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| M13.1 | A customer asks on their ticket to delete their account | Check: `kind CUSTOMER`, name, `shop null`; delete with that `userId`: 200, the app's own deletion (devices signed out, details wiped) | Ticket buttons | SADIT `aCustomersAccountIsDeleted…` | OK-tested |
+| M13.2 | A salon owner on a paid plan (Razorpay AutoPay on, Google Play renewing) | Check: `SHOP_OWNER` with the shop, `autoPay`/`googlePlay` true; delete: the shop closed first by the owner's own close (AutoPay cancelled at Razorpay, Play stopped renewing, members out), then the account | Ticket buttons | SADIT `anOwnersSalonOnAPaidPlanIsClosed…` | OK-tested |
+| M13.3 | The same delete tapped again; two taps (or two people) at once | 200 `alreadyDeleted: true`, deleted once (a lock per account), one log row | — | SADIT `aCustomersAccountIsDeleted…`, `twoTapsAtOnceDeleteTheAccountOnce` | OK-tested |
+| M13.4 | A field agent; a support person on a ticket not theirs; an unknown ticket | 403 `SUPPORT_ONLY`; 404; 404 | — | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
+| M13.5 | An email whose sender wasn't proven (may be forged) | 409 `REQUEST_NOT_VERIFIED` (check and delete), nothing deleted | "Ask them to write from the app" | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
+| M13.6 | The ticket names no live account; a team member's account | 404 `ACCOUNT_NOT_FOUND`; 409 `TEAM_MEMBER` | — | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
+| M13.7 | Step 2 with another account than step 1 named | 409 `ACCOUNT_CHANGED`, nothing deleted | "Check again" | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
+| M13.8 | Many checks or deletions (a stolen support login) | 30 an hour per person, then 429 with Retry-After; Redis down: 503 `SERVICE_BUSY` | "Wait" | SADIT `checksAndDeletionsAreLimitedPerSupportPerson` (Redis down: untested) | OK-tested |
+| M13.9 | The change log | `admin_events` per check and deletion: who, when, `ticket CLZ-…, user <id>[, shop <id>]`; never a phone or email; the ticket's history `ACCOUNT_DELETED` | Team log, ticket | SADIT `aCustomersAccountIsDeleted…`, `anOwnersSalon…` | OK-tested |
+| M13.10 | The app would refuse now (a booking about to start) | Its own 409, nothing closed or deleted (one transaction) | — | Code (`AccountDeletions.checkCanDeleteForSupport`, the listeners) | OK-untested |
+

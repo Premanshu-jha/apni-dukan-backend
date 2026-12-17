@@ -60,7 +60,7 @@ import java.util.UUID;
  * database transaction, then notices (SMS, email) after it has committed.
  */
 @Service
-public class AuthService {
+public class AuthService implements in.apnidukan.common.context.AccountDeletions {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
@@ -951,26 +951,36 @@ public class AuthService {
         Instant at = Instant.now(clock);
         deletionListeners.forEach(l -> l.checkCanDelete(userId, at));
         otp.verify(OtpPurpose.DELETE_ACCOUNT, me.getPhone(), code, ip);
-        tx.executeWithoutResult(status -> {
-            requireNotOwner(userId);
-            team.accountDeleting(userId);   // a team member: the team lock first, as every team change takes it
-            Instant now = Instant.now(clock);
-            // The modules first: they take their own locks (a customer's bookings) before this person's row,
-            // the order a booking takes them in too
-            deletionListeners.forEach(l -> l.accountDeleted(userId, now));
-            memberships.find(userId).ifPresent(m -> memberships.removeMember(m.shopId(), userId));
-            User user = users.lockById(userId).filter(u -> !u.isDeleted())
-                    .orElseThrow(() -> unauthorized("NOT_SIGNED_IN", "Sign in first."));   // deleted meanwhile
-            requireNotOwner(userId);   // again, under the lock: a shop registered meanwhile held this row first
-            refreshTokens.revokeAllForUser(userId, now);
-            refreshTokens.forgetDevices(userId);
-            // The locked copy (a year, then erased) and the log line, before the details are wiped
-            vault.keep(PrivacyVault.Subject.USER, userId.toString(), "ACCOUNT_DELETED", identity(user), now);
-            securityLog.record(SecurityLog.Kind.ACCOUNT_DELETED, userId, Map.of());
-            user.anonymise(now);
-            users.saveAndFlush(user);
-            team.accountDeleted(userId);   // a field agent's pincodes go, their waiting visits to someone else
-        });
+        tx.executeWithoutResult(status -> deleteNow(userId));
+        signOutEverywhere(userId);
+    }
+
+    /**
+     * The deletion itself, in the caller's transaction (the app's after the code, support's after closing the shop):
+     * the same steps either way, so there is one deletion path.
+     */
+    private void deleteNow(UUID userId) {
+        requireNotOwner(userId);
+        team.accountDeleting(userId);   // a team member: the team lock first, as every team change takes it
+        Instant now = Instant.now(clock);
+        // The modules first: they take their own locks (a customer's bookings) before this person's row,
+        // the order a booking takes them in too
+        deletionListeners.forEach(l -> l.accountDeleted(userId, now));
+        memberships.find(userId).ifPresent(m -> memberships.removeMember(m.shopId(), userId));
+        User user = users.lockById(userId).filter(u -> !u.isDeleted())
+                .orElseThrow(() -> unauthorized("NOT_SIGNED_IN", "Sign in first."));   // deleted meanwhile
+        requireNotOwner(userId);   // again, under the lock: a shop registered meanwhile held this row first
+        refreshTokens.revokeAllForUser(userId, now);
+        refreshTokens.forgetDevices(userId);
+        // The locked copy (a year, then erased) and the log line, before the details are wiped
+        vault.keep(PrivacyVault.Subject.USER, userId.toString(), "ACCOUNT_DELETED", identity(user), now);
+        securityLog.record(SecurityLog.Kind.ACCOUNT_DELETED, userId, Map.of());
+        user.anonymise(now);
+        users.saveAndFlush(user);
+        team.accountDeleted(userId);   // a field agent's pincodes go, their waiting visits to someone else
+    }
+
+    private void signOutEverywhere(UUID userId) {
         try {
             revocations.revokeAll(userId);   // after the commit: tokens still in use stop working now
         } catch (DataAccessException redisDown) {
@@ -979,6 +989,32 @@ public class AuthService {
             log.warn("Account {} deleted, but Redis didn't take the sign-out ({})", userId,
                     redisDown.getClass().getSimpleName());
         }
+    }
+
+    /** M13 (AccountDeletions): as the app's own check, and never someone on the Apni Dukan team. */
+    @Override
+    public void checkCanDeleteForSupport(UUID userId) {
+        AdminRole role = users.findById(userId).map(User::getAdminRole).orElse(AdminRole.NONE);
+        if (role != AdminRole.NONE) {
+            throw new ApiException(HttpStatus.CONFLICT, "TEAM_MEMBER",
+                    "This account is on the Apni Dukan team. Take it off the team first.");
+        }
+        Instant at = Instant.now(clock);
+        deletionListeners.forEach(l -> l.checkCanDelete(userId, at));
+    }
+
+    /** M13 (AccountDeletions): the app's deletion, without the code; signed out everywhere after the commit. */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void deleteForSupport(UUID userId) {
+        checkCanDeleteForSupport(userId);
+        deleteNow(userId);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                signOutEverywhere(userId);
+            }
+        });
     }
 
     /** What deleting the account wipes from the person's row, for the locked copy. */

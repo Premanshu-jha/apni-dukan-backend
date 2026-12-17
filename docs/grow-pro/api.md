@@ -389,6 +389,43 @@ agents, anyone not support), 400 `INVALID_PHONE`, 400 `VALIDATION_FAILED` (missi
 couldn't be checked). The number is never logged. Each lookup and each delete is written to the team's change log
 (`admin_events`: who, when, how many; never the number or the salons).
 
+### 7b. Support deletes an account on a verified request (M13: Google Play's delete without the app)
+
+Support people (on tickets given to them) and super admins only. Two steps from the ticket, as M11:
+
+1. `POST /api/v1/admin/tickets/{ticketId}/account-deletion/check` (no body) → 200
+
+```json
+{"userId": "5b1e…", "kind": "SHOP_OWNER", "name": "Sharma", "deleted": false,
+ "shop": {"shopId": "3f6c…", "shopCode": 1042, "name": "Sharma Hair", "type": "SALON", "status": "APPROVED",
+          "autoPay": true, "googlePlay": false}}
+```
+
+   `kind`: `CUSTOMER` (a helper's or barber's membership ends with the account) or `SHOP_OWNER` (the shop is closed
+   first: bookings ahead cancelled, everyone's membership ended, its Razorpay AutoPay cancelled, its Google Play
+   subscription stopped renewing). `shop` null for a customer; `autoPay`/`googlePlay`: what closing will stop.
+   `deleted: true` (with `kind` CUSTOMER, `shop` null): deleted from this ticket already.
+2. `POST /api/v1/admin/tickets/{ticketId}/account-deletion` `{"userId": "<the userId step 1 gave>"}` → 200
+
+```json
+{"userId": "5b1e…", "shopClosed": "3f6c…", "autoPayStopped": true, "googlePlayStopped": false,
+ "alreadyDeleted": false}
+```
+
+   The app's own deletion and close (one path). A second tap, or two people at once: 200 with
+   `"alreadyDeleted": true`, nothing more done.
+
+Which account: the one the ticket came from; else the WhatsApp number's account (Meta confirms the number), or the
+proven email's. Errors: 403 `SUPPORT_ONLY` (field agents; anyone off the team never reaches /admin), 404 `NOT_FOUND`
+(no such ticket, or a support person's ticket given to someone else), 409 `REQUEST_NOT_VERIFIED` (an email whose sender
+wasn't proven, or a ticket made by hand whose phone wasn't confirmed), 404 `ACCOUNT_NOT_FOUND` (the ticket names no
+live account), 409 `TEAM_MEMBER` (take them off the team first), 409 `ACCOUNT_CHANGED` (step 2's `userId` isn't the
+ticket's account any more: check again), the app's own refusals (409, e.g. a booking about to start), 400
+`VALIDATION_FAILED` (`userId` missing), 429 `TOO_MANY_REQUESTS` with `Retry-After` (30 checks and deletions an hour per
+person), 503 `SERVICE_BUSY` with `Retry-After` (that count can't be checked). Each check and each deletion goes in the
+team's change log (`admin_events` `ACCOUNT_DELETION_CHECKED` / `ACCOUNT_DELETED_BY_SUPPORT`: who, when, the ticket, the
+account, the shop; never a phone or an email), and the deletion in the ticket's history (`ACCOUNT_DELETED`).
+
 ## 8. Who sees what
 
 | Feature | Start | Grow, trial | Pro | Owner | Helper | Barber |
