@@ -1092,7 +1092,7 @@ drafts for Lakshmi (language reviewer), marked in each file. Tests: `PNT` = `Pan
 |---|---|---|---|---|
 | P.1 | A customer's birthday wish in the app (A7) | `BOOKING_BIRTHDAY` "Happy birthday!" / "Wishes from {salon}, on Clozest." from notices/*.properties, so a Hindi or Telugu reader gets theirs | PNT `theAppBirthdayWish…`, WWIT `birthdaysAreWished…` | OK-tested |
 | P.2 | Monday summary, many visits / one visit (A10) | "Last week: 23 visits" / "Last week: 1 visit" (`_ONE`); body "The week before: 18. ₹12,450 recorded, 4 new customers." | SWNT, PNT, PIIT `mondayAtEight…` | OK-tested |
-| P.3 | Monday summary with 1 new customer | "1 new customers": no `_ONE` form for the new customers (only for visits) | — | GAP (asked of Arjun) |
+| P.3 | Monday summary with 1 new customer | "…recorded, 1 new customer." (`_NEWONE`, and `_ONE_NEWONE` with one visit too), in all six languages (drafts for Lakshmi) | SWNT `oneNewCustomer` | OK-tested |
 | P.4 | Leave messages (A11) | Owner "{name} asked for leave" / "{when}. Open Barbers' week to answer."; barber: declined "Your leave request wasn't approved" / "{when}", closed "Leave request closed" / "{when}. Ask the owner.", lapsed "Leave request not answered" / "{when}. Ask the owner." | PNT `leaveRequests…`, BWIT | OK-tested |
 | P.5 | Salon hidden (A12) | "…takes no new online bookings. Pay for {plan} (₹{price} a month) in Clozest to show it again. Bookings already made stay." | PNT, SIT `ownersAreToldAWeekBefore…` | OK-tested |
 | P.6 | AutoPay stopped (A12) | "AutoPay for your salon has stopped. Your salon stays on Clozest until {day}; open Clozest to pay and keep taking online bookings." | PNT, SIT (halted) | OK-tested |
