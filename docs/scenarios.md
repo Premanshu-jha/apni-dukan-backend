@@ -1064,6 +1064,7 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 | 22.53 | Deploying V140 on a busy database | V140 adds the checks NOT VALID; V142 validates them on its own (SHARE UPDATE EXCLUSIVE: bookings go on) | — | `MigrationLockTimeoutTest`; code | OK-untested (by reading) |
 | 21.23 | M11 and M10 with loyalty (stream C's rows keyed by the walk-in's number) | Support's delete and a closed salon remove the number's counted visits and unused rewards; rewards given stay without the number (`who` 'D' + id) | — | WWIT `aNumberGoes12Months…`, CIT `aClosedSalonsWalkInNumbersGoToTheLockedCopy` | OK-tested |
 | 21.24 | The customer app's free times with an earned reward / none / not on Pro | `reward {percent}`, each start's `rewardTotalPaise` (the booking costs that); null when none; nothing held or written | Struck price | LIT `theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing` | OK-tested |
+| 21.41 | A salon's message whose salon row is gone (Rahul's review of #122) | `SKIPPED` `NO_SALON` right after the STOP check, not counted; never sent, so never a first message with `clozest.in/?from=0` | — | WWIT `aMessageWhoseSalonRowIsGoneIsSkippedNeverSentWithFromZero` | OK-tested |
 
 ## Panel round: message words (`fix/panel-rahul`, from `feat/grow-pro` `7a3cd1c`)
 
@@ -1102,7 +1103,7 @@ Checked on `feat/grow-pro` `eb6229d`. `SADIT` = `SupportAccountDeletionIntegrati
 | M13.5 | An email whose sender wasn't proven (may be forged) | 409 `REQUEST_NOT_VERIFIED` (check and delete), nothing deleted | "Ask them to write from the app" | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
 | M13.6 | The ticket names no live account; a team member's account | 404 `ACCOUNT_NOT_FOUND`; 409 `TEAM_MEMBER` | — | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
 | M13.7 | Step 2 with another account than step 1 named | 409 `ACCOUNT_CHANGED`, nothing deleted | "Check again" | SADIT `onlySupportOnTheirOwnTickets…` | OK-tested |
-| M13.8 | Many checks or deletions (a stolen support login) | 30 an hour per person, then 429 with Retry-After; Redis down: 503 `SERVICE_BUSY` | "Wait" | SADIT `checksAndDeletionsAreLimitedPerSupportPerson` (Redis down: untested) | OK-tested |
+| M13.8 | Many checks or deletions (a stolen support login) | 30 an hour per person, then 429 with Retry-After; Redis down: 503 `SERVICE_BUSY` | "Wait" | SADIT `checksAndDeletionsAreLimitedPerSupportPerson`, `SupportAccountDeletionTest.redisDownAnswers503AndDeletesNothing` | OK-tested |
 | M13.9 | The change log | `admin_events` per check and deletion: who, when, `ticket CLZ-…, user <id>[, shop <id>]`; never a phone or email; the ticket's history `ACCOUNT_DELETED` | Team log, ticket | SADIT `aCustomersAccountIsDeleted…`, `anOwnersSalon…` | OK-tested |
-| M13.10 | The app would refuse now (a booking about to start) | Its own 409, nothing closed or deleted (one transaction) | — | Code (`AccountDeletions.checkCanDeleteForSupport`, the listeners) | OK-untested |
+| M13.10 | The app would refuse now (a booking about to start) | Its own 409 unchanged (`BOOKING_SOON`), for a customer and for an owner; nothing closed or deleted (one transaction) | — | SADIT `aBookingAboutToStartGetsTheAppsOwnRefusalAndNothingIsClosedOrDeleted` | OK-tested |
 

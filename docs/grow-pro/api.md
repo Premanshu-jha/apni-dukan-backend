@@ -143,7 +143,8 @@ theirs in the last 12 months.
     `clozest.in/?from=<salon code>` and `clozest.in/privacy?lang=<lang>#walk-in`. The salon code is
     `shops.shop_code` (the `shopCode` the APIs give, 1001 and up; there is no `shops.code` column), the code the
     customer site reads from `?from=`; `<lang>` the yes's language (`en`, `hi`, `te`, ...). The `_FIRST` templates
-    need these two extra variables when they are registered.
+    need these two extra variables when they are registered. A salon's message whose salon row is gone is skipped
+    (`NO_SALON`), never sent: a first message never carries `?from=0`.
 
 ## 2. Own-gap come-back reminders (Grow) — built (stream A)
 

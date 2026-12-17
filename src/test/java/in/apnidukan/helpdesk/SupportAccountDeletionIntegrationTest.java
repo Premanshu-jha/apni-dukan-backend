@@ -219,6 +219,39 @@ class SupportAccountDeletionIntegrationTest {
     }
 
     @Test
+    void aBookingAboutToStartGetsTheAppsOwnRefusalAndNothingIsClosedOrDeleted() {
+        // M13.10: the customer has a booking in 30 minutes; the owner too (as a customer) and owns a salon
+        UUID barber = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_staff (id, shop_id, name, active, version, created_at, updated_at) "
+                + "VALUES (?, ?, 'Raju', true, 0, ?, ?)", barber, salon, ts(NOW), ts(NOW));
+        booking(customer, barber, "TB000001", NOW.plus(Duration.ofMinutes(20)));
+        booking(owner, barber, "TB000002", NOW.plus(Duration.ofMinutes(50)));
+        for (UUID who : List.of(customer, owner)) {
+            String ticket = ask(who, "Please delete my Clozest account", "CUSTOMER");
+            Reply checked = post("/admin/tickets/" + ticket + "/account-deletion/check", Map.of(), boss);
+            assertThat(checked.status()).as(checked.text()).isEqualTo(409);
+            assertThat(checked.code()).isEqualTo("BOOKING_SOON");
+            Reply deleted = post("/admin/tickets/" + ticket + "/account-deletion", Map.of("userId", who), boss);
+            assertThat(deleted.status()).as(deleted.text()).isEqualTo(409);
+            assertThat(deleted.code()).as("the app's own refusal, unchanged").isEqualTo("BOOKING_SOON");
+        }
+        assertThat(count("users WHERE deleted_at IS NOT NULL")).isZero();
+        assertThat(jdbc.queryForObject("SELECT status FROM shops WHERE id = ?", String.class, salon))
+                .as("not closed either: one transaction").isEqualTo("APPROVED");
+        assertThat(count("shop_members WHERE user_id = '" + owner + "' AND role = 'OWNER'")).isEqualTo(1);
+        assertThat(count("appointments WHERE status = 'CONFIRMED'")).isEqualTo(2);
+        assertThat(count("admin_events WHERE event = 'ACCOUNT_DELETED_BY_SUPPORT'")).isZero();
+    }
+
+    private void booking(UUID who, UUID barber, String number, Instant at) {
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, customer_id, booking_no, start_code, "
+                        + "starts_at, ends_at, status, created_by, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, 'BOOKING', ?, ?, '1234', ?, ?, 'CONFIRMED', ?, ?, ?)",
+                UUID.randomUUID(), salon, barber, who, number, ts(at), ts(at.plus(Duration.ofMinutes(25))), who,
+                ts(NOW), ts(NOW));
+    }
+
+    @Test
     void twoTapsAtOnceDeleteTheAccountOnce() throws Exception {
         String ticket = ask(customer, "Please delete my Clozest account", "CUSTOMER");
         post("/admin/tickets/" + ticket + "/account-deletion/check", Map.of(), boss);
