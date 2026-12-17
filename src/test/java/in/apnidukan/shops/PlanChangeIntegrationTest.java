@@ -571,24 +571,25 @@ class PlanChangeIntegrationTest {
     }
 
     @Test
-    void whenTheStaleAutoPaysChargeCameFirstItIsTheOneRefundedAndTheSalonsOwnPays() {
+    void whenTheStaleAutoPaysChargeCameFirstItIsRefundedAsAfterItsStopAndTheSalonsOwnPays() {
         paidGrowMonth();
         Reply down = post("/shops/me/subscription/plan", Map.of("plan", "START"), owner);
         String startSub = (String) ((Map<?, ?>) down.body().get("autoPay")).get("subscriptionId");
         webhook(event("subscription.authenticated", startSub, "authenticated", "plan_s", 0, now()), "evt_a");
         assertThat(salonSubscription()).isEqualTo(startSub);
         long febEnd = NEXT.plus(Duration.ofDays(31)).getEpochSecond();
-        // The old Grow AutoPay (its cancel lost) charges first: credited, as money taken always counts
+        // The old Grow AutoPay (its cancel lost) charges first, after its cancel was asked: given back in full at
+        // once (Neha's B2: "nothing more is charged" holds), it pays for nothing
         CLOCK.set(NEXT.plusSeconds(60));
         PAYMENTS.put("pay_G3", "order_none 99900 captured");
         assertThat(webhook(withPayment(event("subscription.charged", growSub, "active", "plan_g", febEnd, now(),
-                salon), "pay_G3", 99900), "evt_g3").body()).containsEntry("result", "CREDITED");
-        // Then the salon's own Start AutoPay charges the same month (its end 2 hours later): the stale one goes back
+                salon), "pay_G3", 99900), "evt_g3").body()).containsEntry("result", "REFUNDING_AFTER_STOP");
+        // Then the salon's own Start AutoPay charges the month (its end 2 hours later): it pays
         CLOCK.set(NEXT.plusSeconds(300));
         Reply own = webhook(withPayment(event("subscription.charged", startSub, "active", "plan_s", febEnd + 7200,
                 now()), "pay_S3", 49900), "evt_s3");
         assertThat(own.body()).containsEntry("result", "UPDATED");
-        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_G3' AND reason = 'SAME_MONTH'"))
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_G3' AND reason = 'AFTER_STOP'"))
                 .isEqualTo(1);
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_S3'")).isZero();
         assertThat(REFUNDS).hasSize(1);
