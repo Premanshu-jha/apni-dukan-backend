@@ -902,6 +902,30 @@ is about the backend's answer.
 | 20.76 | Two servers starting at once, hiding beginning (payments set up) | Every salon's trial counted from then once (`subscription_enforcement`); a later start changes nothing; a server without payments set up starts nothing | — | SIT `twoServersStartingAtOnceMoveTheTrialsOnce`, `switchingHidingOn…` | OK-tested |
 | 20.77 | Step 2 in the app brings a different token after the difference was paid and reported (`d-` with the first) | 200; the change keeps the first token (the new one is never stored or reported), so the new AutoPay's charges name the `d-` | Step 2 as usual | PCIT `aNewTokenAtStep2AfterTheDifferenceWasReportedKeepsTheFirstSoTheChargesNameItsReport` | OK-tested |
 
+## 21. Grow and Pro, stream A: WhatsApp to walk-ins, birthdays, own gap, keeping (V123)
+
+Contract `docs/grow-pro/api.md` §1, §2, §7. Tests: `WWIT` = `WalkInWhatsAppIntegrationTest` (a fake provider), `CIT` = `SalonCustomersIntegrationTest`, `SVIT` = `SalonVisitsIntegrationTest`. Screens are the partner app's design (`design/features/spec.md`, row names W/C), not built yet.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 21.1 | A walk-in with a number and the tick (current words), kept for later today >75 min ahead | 201; `whatsAppReminderAt` = an hour before; at that time T1 goes once, the first message with the notice form; the month count rises | W07's line on the walk-in | WWIT `aKeptTimeWithAYesGetsItsReminder…` | OK-tested |
+| 21.2 | Kept within 75 minutes, or the kept time cancelled | No reminder queued / the queued one `CANCELLED`, nothing sent | No line | WWIT `aTimeKeptWithin75MinutesOrCancelled…` | OK-tested |
+| 21.3 | The tick left out at a later walk-in / taken off (`false`) / old words (`V1`) with a birthday / unknown `waWords` | Yes kept / `NO` / 400 `VALIDATION_FAILED` (`birthdayMonth`) / 400 (`waWords`); `V1` shows `YES_OLD_WORDS` | W12, W13, W01 | WWIT `aYesStaysUntilAnUntick…`; CIT `onlyTheLatestWalkInWithANumber…` | OK-tested |
+| 21.4 | The number's state on typing it (`POST /salon/walk-ins/number`) | `whatsApp`, `since` (when the yes was given), `birthday`, `available`, `capUsedUp` | Tick shown or not | WWIT `aKeptTimeWithAYes…` (`since`), `onStartNothingIsQueued…` | OK-tested |
+| 21.5 | The salon on Start | No reminder queued; `available: false`, `capUsedUp: null`; month cap 0 | No tick | WWIT `onStartNothingIsQueued…` | OK-tested |
+| 21.6 | The month's cap used up (Grow 150) | `capUsedUp: true`; a due message `SKIPPED` `CAP`, not counted | W04 | WWIT `theCapStopsMessages…` | OK-tested |
+| 21.7 | 360dialog not set up yet (no templates named) | Due messages `SKIPPED` `NOT_SET_UP`; nothing counted, nothing fails | Screens work | WWIT `notSetUpYet…` | OK-tested |
+| 21.8 | STOP from the number, then START | STOP: waiting messages `CANCELLED` `STOPPED`, birthdays at every salon deleted, state `STOPPED`, no ticket; START: the yes back, T4 once, no ticket | W05 | WWIT `stopCancelsWaitingMessages…` | OK-tested |
+| 21.9 | Birthdays on the day (walk-in with a yes; app customer with a visit in the last 12 months) | From 10:00 India time: T3 on WhatsApp for the walk-in, `BOOKING_BIRTHDAY` in the app; once a year | "Wished on" | WWIT `birthdaysAreWishedOnce…` | OK-tested |
+| 21.10 | Birthday on the customer's page: 30 Feb; 29 Feb; removed; the number's yes gone | 400; 200; 200 `birthday: null`; 409 `BIRTHDAY_NEEDS_YES` | C-screens | WWIT `aBirthdayOnTheCustomersPage…` | OK-tested |
+| 21.11 | Walk-in come-back on Grow with an own gap / on Start | Own gap (10 days) on Grow, T2 then; on Start the own gap dropped, the services' time kept, no WhatsApp | — | WWIT `aRegularIsRemindedAfterTheirOwnGap…`, `onStartTheOwnGapIsNotUsed…` | OK-tested |
+| 21.12 | App customer's come-back on Grow with 3 visit days / on Start | `own_gap_at` = 10:00 after their median gap; one `BOOKING_COME_BACK` then (earlier visits' dropped); on Start only at the services' days | — | SVIT `onGrowAnAppCustomersComeBack…`, `onStartAnAppCustomersComeBack…` | OK-tested |
+| 21.13 | M5: a number's last visit at a salon 12 months ago | Its walk-in rows, yes and birthday there deleted; another number's kept; the STOP list kept | — | WWIT `aNumberGoes12Months…` | OK-tested |
+| 21.14 | M11: support deletes one number at one salon | 200 `{walkIns, birthday}`; its rows, birthday, come-back rows deleted, waiting messages cancelled | Admin | WWIT `aNumberGoes12Months…` | OK-tested |
+| 21.15 | M10: the salon closes | Numbers and birthdays to the locked copy, then deleted; come-back rows deleted; waiting messages `CANCELLED` `DELETED` | — | CIT `aClosedSalonsWalkInNumbersGoToTheLockedCopy` | OK-tested |
+| 21.16 | App customer deletes the account | Their birthday deleted at once | — | — | OK-untested |
+| 21.17 | Two servers at once / a server dies mid-send | One server sends (job lease); a row claimed by a stopped server is taken again after 10 minutes, so a message the provider took just before the stop can go twice | — | — | OK-untested |
+| 21.18 | STOP arrives while a message is being sent | Checked just before each send; one already past the check can still go | — | — | OK-untested |
 ## Grow/Pro stream B. Barbers' week and leave requests (V130; Grow and Pro; no switch)
 
 Checked on `feat/grow-pro-b` (with `feat/grow-pro` `d12b872` merged in). Contract: `docs/grow-pro/api.md` §3. Design: partner

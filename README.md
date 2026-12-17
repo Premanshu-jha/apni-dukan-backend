@@ -1624,6 +1624,48 @@ Settings (`application.properties`): `MAPBOX_TOKEN` (console.mapbox.com › Toke
 `app.leads.requests-at-once`, `app.leads.checks-per-minute`, `app.leads.refreshes-per-minute`.
 V98 adds an index of salons by pincode (built without locking writes).
 
+## Grow and Pro features: WhatsApp to walk-ins, birthdays, own-gap reminders (stream A, V123)
+
+Stream A of the Grow/Pro round (contract: `docs/grow-pro/api.md` §1, §2, §7; split: `docs/grow-pro/split.md`). On
+wherever the salon's plan in effect (`SalonFeatures`: its subscription's plan, the trial is Grow) is Grow or Pro; no
+switch. Scenario rows: `docs/scenarios.md` section 21.
+
+- **The tick** (`POST /salon/walk-ins`): `whatsappOk` true (a yes now, needs `phone`), false (the tick taken off: a
+  no) or left out (the number keeps its latest row at this salon). `waWords` is the version of the tick's words
+  (`2026-12-17`; left out `V1`, the first words, reminders only), stored with the yes and the saved app language of
+  whoever ticked (`walk_in_contacts.wa_words`, `wa_language`). `birthdayMonth`/`birthdayDay` only with a yes under the
+  current words. `POST /salon/walk-ins/number` tells the screen the number's state (`YES`, `YES_OLD_WORDS`,
+  `STOPPED`, `NO`, with `since`, `birthday`, `available`, `capUsedUp`).
+- **What is sent** (`WalkInWhatsApp`, every 30 s on one server): T1 an hour before a kept time (only kept more than
+  75 minutes ahead; cancelled with the walk-in), T2 come back at 10:00 India time, T3 birthday wishes
+  (`BirthdayJob`, from 10:00 on the day; 29 Feb on the 28th in other years; once per salon, person and year), T4 the
+  answer to START. Each message is queued (`whatsapp_messages`) and checked again just before it goes: not STOPPED,
+  the plan has WhatsApp, the salon's yes still there and its words cover it (`V1`: no wishes), the kept time
+  unchanged, the month's cap (Grow and trial 150, Pro 300; counted under the month row's lock, a failed send given
+  back). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
+  each message ends `SKIPPED`/`NOT_SET_UP` and every screen works.
+- **STOP and START** come in on the helpdesk's WhatsApp number (`TicketService.receiveWhatsApp`, never a ticket):
+  STOP (any case, also in the apps' languages: `STOP_WORDS`) stops every salon's messages to that number, cancels
+  the waiting ones and deletes its walk-in birthdays; START brings back each salon's earlier yes and gets T4 once.
+- **Birthdays:** walk-ins' at a salon (`walk_in_birthdays`; set at the counter or on the customer's page,
+  `PUT/DELETE /salon/customers/{id}/birthday`, 409 `BIRTHDAY_NEEDS_YES`); app customers' own (`/me/birthday`,
+  `user_birthdays`, deleted with the account), wished in the app (`BOOKING_BIRTHDAY`) by each Grow/Pro salon with a
+  completed visit of theirs in the last 12 months.
+- **Own gap** (T2 and the app's `BOOKING_COME_BACK`): on Grow/Pro, a customer with 3 or more visit days at the salon
+  is reminded after their own usual gap (median of the last up to 5 gaps, 7 to 180 days) instead of the services'
+  days (`own_gap_at` next to `remind_at`, `VisitFollowUpStore.ownGapAt`); on Start the services' days. A service with
+  0 days sends none.
+- **Keeping (M5, M10, M11):** `WalkInRetentionJob` (hourly) deletes a number's walk-in rows, yes and birthday at a
+  salon 12 months after its last visit there, come-back rows older than 12 months, queue rows older than 90 days and
+  wishes from before last year. A closed salon's numbers and birthdays go to its locked copy and are deleted, its
+  come-back rows are deleted and its waiting messages cancelled (`SalonShopChanges.retiring`). Support deletes one
+  number at one salon: `POST /admin/salon/walk-in-numbers/delete`. The STOP list is always kept (the number's own
+  choice).
+- **Under load:** the send loop runs on one server (job lease), claims rows (`claimed_at`, taken again after 10
+  minutes) and asks the provider outside any transaction; the cap is one conditional UPDATE on the month row. A server
+  that dies between the provider's answer and the row's update can send that message twice (the row is taken again):
+  rare, accepted, not tested.
+
 ## Barbers' week and leave requests (Grow and Pro, V130)
 
 Stream B of the Grow/Pro round (`docs/grow-pro/api.md` §3, `docs/grow-pro/split.md`). On wherever the salon's plan in
@@ -1835,8 +1877,8 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
 - `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it), one row per
   walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`). Since Grow/Pro (V123): a
   walk-in that leaves `whatsappOk` out copies the number's latest row at that salon (its yes, words and language), so
-  the yes stays; `whatsappOk: false` (the tick taken off) is a no from then on. What is sent: see "Grow and Pro:
-  WhatsApp to walk-ins and birthdays".
+  the yes stays; `whatsappOk: false` (the tick taken off) is a no from then on. What is sent: see "Grow and Pro
+  features".
 - A walk-in that ends without becoming a visit takes its number with it: deleted when the salon cancels it, and by
   `WalkInContactPurgeJob` (hourly) once its day is over if it was a no-show or cancelled (one still in the chair past
   midnight is left: it will be completed). It looks only at rows added in the last 3 days.
