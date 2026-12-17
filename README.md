@@ -1725,6 +1725,21 @@ effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
 - `GET /salon/leave-requests/mine` answers the JSON `null` before the barber's first request.
 - Scenarios: `docs/scenarios.md`, "Grow/Pro stream B".
 
+## The one-time notice about the three plans (V230; Pooja's F5)
+
+`PlanLaunchNoticeJob` tells each live salon (approved, with a trial or paid month) that existed before this release,
+once: "New plans" / "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro ₹1,999 a
+month. …changed on {day}: read them." in the owner's language (notices/*.properties, `SUBSCRIPTION_NEW_PLANS`), in the
+app and as a push, opening `/terms`.
+
+- **Before the release** means created before the moment V230 ran (`release_marks` 'plans-launch'). Salons made later
+  never get it.
+- **Once only:** a row per salon in `plan_launch_notices` (primary key), written in the notice's transaction; a second
+  server or a restart inserts nothing and sends nothing.
+- **When:** every 10 minutes from start, 200 salons a transaction, one server at a time, 9 AM to 9 PM India time.
+- **The date:** `RELEASE_DATE` (`app.plans.release-date`, default 2026-12-17), written "17 Dec 2026" as the other
+  subscription notices: set it to the day the release goes live, the same day as the policy versions.
+
 ## Run it on your laptop
 
 1. **Install:** JDK 21 (IntelliJ can download it). IntelliJ's bundled Maven is enough.

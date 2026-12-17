@@ -1168,8 +1168,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
 
     /** To the salon's owner, in English here and as {@code text} for an owner who reads another language. */
     void tell(UUID shopId, String type, String title, String body, Instant now, Notifications.Text text) {
+        tell(shopId, type, PAY_URL, title, body, now, text);
+    }
+
+    /** tell() opening another page of the app ({@code url}). */
+    void tell(UUID shopId, String type, String url, String title, String body, Instant now,
+              Notifications.Text text) {
         for (UUID owner : store.owners(shopId)) {
-            notifications.queue(new Notice(owner, type, shopId, now, title, body, PAY_URL, Map.of())
+            notifications.queue(new Notice(owner, type, shopId, now, title, body, url, Map.of())
                     .in(text.key(), text.values()));
         }
     }
