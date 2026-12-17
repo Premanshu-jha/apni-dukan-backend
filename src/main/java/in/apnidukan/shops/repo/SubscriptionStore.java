@@ -451,6 +451,22 @@ public class SubscriptionStore {
                 + "updated_at = ? WHERE shop_id = ?", token, subscriptionId, ts(now), shopId);
     }
 
+    /** Whether any salon's subscription carries this token: Google takes each token for one purchase only. */
+    public boolean tokenOnASubscription(String token) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_subscriptions "
+                + "WHERE app_billing_token = ?)", Boolean.class, token);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * Google refused the first report made with this token: the salon's subscription is no longer the app's (its
+     * later charges aren't reported with a token Google won't take). Only while it still carries that token.
+     */
+    public void forgetAppBilling(UUID shopId, String token, Instant now) {
+        jdbc.update("UPDATE salon_subscriptions SET app_billing_token = NULL, app_billing_subscription_id = NULL, "
+                + "updated_at = ? WHERE shop_id = ? AND app_billing_token = ?", ts(now), shopId, token);
+    }
+
     /** Whether the app opened this subscription (it has Google's token). */
     public boolean openedInApp(UUID shopId, String subscriptionId) {
         Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_subscriptions WHERE shop_id = ? "

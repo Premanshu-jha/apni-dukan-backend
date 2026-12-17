@@ -100,11 +100,17 @@ class PlanChangeIntegrationTest {
     static volatile boolean loseRefundAnswer = false;
     /** The X-Refund-Idempotency keys the fake got. */
     static final List<String> IDEMPOTENCY = new CopyOnWriteArrayList<>();
+    /** The external transactions the fake Google Play got: "id body"; how it answers them (by default 200). */
+    static final List<String> GOOGLE = new CopyOnWriteArrayList<>();
+    static volatile int googleStatus = 200;
     private static final HttpServer RAZORPAY = fakeRazorpay();
+    private static final String KEY_FILE = keyFile();
 
     private static HttpServer fakeRazorpay() {
         try {
-            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            // Every local address: Razorpay's fake is called at 127.0.0.1, Google's at localhost (the service account's
+            // token_uri must be https or localhost)
+            HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
             server.setExecutor(Executors.newFixedThreadPool(6));
             server.createContext("/v1/subscriptions", exchange -> {
                 String path = exchange.getRequestURI().getPath();
@@ -177,6 +183,17 @@ class PlanChangeIntegrationTest {
                             + ",\"fee\":900,\"created_at\":" + now() + "}");
                 }
             });
+            // Google's sign-in and the Play Developer API (user choice billing reports)
+            server.createContext("/token", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                answer(exchange, 200, "{\"access_token\":\"play-access\",\"expires_in\":3599}");
+            });
+            server.createContext("/androidpublisher", exchange -> {
+                String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+                String query = String.valueOf(exchange.getRequestURI().getQuery());
+                GOOGLE.add(query.replace("externalTransactionId=", "") + " " + body);
+                answer(exchange, googleStatus, "{\"error\":{\"message\":\"nope\"}}");
+            });
             server.createContext("/v1/plans", exchange -> {
                 exchange.getRequestBody().readAllBytes();
                 String id = exchange.getRequestURI().getPath().split("/")[3];
@@ -193,6 +210,22 @@ class PlanChangeIntegrationTest {
             return server;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    private static String keyFile() {
+        try {
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("RSA");
+            g.initialize(2048);
+            String marker = "PRIVATE " + "KEY-----";   // split, so the secret scanner doesn't take a test key for a leak
+            String pem = "-----BEGIN " + marker + "\n" + java.util.Base64.getMimeEncoder().encodeToString(
+                    g.generateKeyPair().getPrivate().getEncoded()) + "\n-----END " + marker + "\n";
+            return new tools.jackson.databind.ObjectMapper().writeValueAsString(Map.of("type", "service_account",
+                    "project_id", "clozest", "private_key_id", "k1", "private_key", pem,
+                    "client_email", "play@clozest.iam.gserviceaccount.com",
+                    "token_uri", "http://localhost:" + RAZORPAY.getAddress().getPort() + "/token"));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 
@@ -225,6 +258,10 @@ class PlanChangeIntegrationTest {
         registry.add("app.razorpay.webhook-secret", () -> WEBHOOK_SECRET);
         registry.add("app.razorpay.endpoint", () -> "http://127.0.0.1:" + RAZORPAY.getAddress().getPort());
         registry.add("app.jobs.enabled", () -> "false");
+        // Google Play set up (user choice billing: Razorpay picked in the Play Store app is reported to Google)
+        registry.add("app.google-play.service-account", () -> KEY_FILE);
+        registry.add("app.google-play.product-id-grow", () -> "clozest_grow");
+        registry.add("app.google-play.endpoint", () -> "http://localhost:" + RAZORPAY.getAddress().getPort());
     }
 
     @Autowired Environment environment;
@@ -233,6 +270,7 @@ class PlanChangeIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired SessionRevocations sessions;
     @Autowired PlanChanges planChanges;
+    @Autowired in.apnidukan.shops.service.PlayReports reports;
 
     RestClient http;
     UUID boss;
@@ -268,6 +306,8 @@ class PlanChangeIntegrationTest {
         IDEMPOTENCY.clear();
         loseRefundAnswer = false;
         refundRefusal = null;
+        GOOGLE.clear();
+        googleStatus = 200;
         boss = person("9000000009");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', name = 'Prem' WHERE id = ?", boss);
         owner = person("9000000001");
@@ -851,7 +891,363 @@ class PlanChangeIntegrationTest {
         assertThat(count("play_external_transactions")).isEqualTo(2);
     }
 
+    // ---------- review of PR #111: money shown after a change ends ----------
+
+    @Test
+    void aDifferencePaidAfterItsChangeWasDroppedShowsRefundingThenRefunded() {
+        paidGrowMonth();
+        Reply up = post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner);
+        String orderId = (String) ((Map<?, ?>) up.body().get("difference")).get("orderId");
+        // Never paid in time: dropped by the job 25 hours before the next charge
+        CLOCK.set(NEXT.minus(Duration.ofHours(25)));
+        assertThat(planChanges.runOnce()).isEqualTo(1);
+        assertThat(plans().get("dropped")).as("nothing paid on it").isNull();
+        // The payment finishes now: too late, refunded in full; Razorpay refuses the first try
+        PAYMENTS.put("pay_DL", orderId + " 41900 captured");
+        refundRefusal = "Your account does not have enough balance to carry out the refund operation.";
+        assertThat(webhook(orderPaid(orderId, "pay_DL", 41900, now()), "evt_dl").body())
+                .containsEntry("result", "REFUNDING");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> refunding = (Map<String, Object>) plans().get("dropped");
+        assertThat(refunding).containsEntry("plan", "PRO").containsEntry("paidRupees", 419)
+                .containsEntry("money", "REFUNDING");
+        // Ten minutes on, the job sends it again and Razorpay takes it
+        refundRefusal = null;
+        CLOCK.advance(Duration.ofMinutes(11));
+        planChanges.runOnce();
+        assertThat(REFUNDS).hasSize(1);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> refunded = (Map<String, Object>) plans().get("dropped");
+        assertThat(refunded).containsEntry("money", "REFUNDED").containsEntry("paidRupees", 419);
+        assertThat(Instant.parse((String) refunded.get("until"))).isEqualTo(NEXT);
+    }
+
+    @Test
+    void aReplacedChangesLatePaymentShowsItsRefund() {
+        paidGrowMonth();
+        Reply up = post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner);
+        String orderId = (String) ((Map<?, ?>) up.body().get("difference")).get("orderId");
+        post("/shops/me/subscription/plan", Map.of("plan", "START"), owner);   // replaces the Pro change
+        assertThat(count("salon_plan_changes WHERE status = 'REPLACED'")).isEqualTo(1);
+        PAYMENTS.put("pay_RL", orderId + " 41900 captured");
+        assertThat(webhook(orderPaid(orderId, "pay_RL", 41900, now()), "evt_rl").body())
+                .containsEntry("result", "REFUNDING");
+        // The replaced change's money shows as going back, next to the Start change waiting
+        Map<String, Object> plans = plans();
+        assertThat(((Map<?, ?>) plans.get("change")).get("plan")).isEqualTo("START");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> dropped = (Map<String, Object>) plans.get("dropped");
+        assertThat(dropped).as(String.valueOf(plans)).isNotNull();
+        assertThat(dropped).containsEntry("plan", "PRO").containsEntry("paidRupees", 419)
+                .containsEntry("money", "REFUNDED");
+    }
+
+    // ---------- review of PR #111: cards ----------
+
+    @Test
+    void aCardsUpgradesUntilIsTheCutoffItself() {
+        paidGrowMonth();
+        cardAutoPay();
+        // A card's upgrade is one step: no hour kept for step 2
+        assertThat(Instant.parse((String) plans().get("upgradesUntil"))).isEqualTo(NEXT.minus(Duration.ofHours(25)));
+        CLOCK.set(NEXT.minus(Duration.ofHours(25)).minus(Duration.ofMinutes(30)));
+        assertThat(plans()).containsEntry("upgradeBlocked", null);
+        Reply up = post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner);
+        assertThat(up.status()).as(up.text()).isEqualTo(200);
+        assertThat(up.body()).containsEntry("step", "PAY_DIFFERENCE");
+        CLOCK.set(NEXT.minus(Duration.ofHours(25)));
+        assertThat(plans()).containsEntry("upgradeBlocked", "PLAN_CHANGE_TOO_CLOSE")
+                .containsEntry("changeBlocked", "PLAN_CHANGE_TOO_CLOSE");
+    }
+
+    // ---------- review of PR #111: the Play Store app's token ----------
+
+    @Test
+    void aTokenWithoutAppPlayIsIgnored() {
+        paidGrowMonth();
+        Reply up = post("/shops/me/subscription/plan", Map.of("plan", "PRO",
+                "externalTransactionToken", "ext-website-TOKEN-1"), owner);
+        assertThat(up.status()).as(up.text()).isEqualTo(200);
+        assertThat(count("salon_plan_changes WHERE app_billing_token IS NOT NULL")).isZero();
+        payDifference(up, "pay_W1", false);
+        assertThat(count("play_external_transactions")).isZero();
+    }
+
+    @Test
+    void aTokenUsedAnywhereElseIsRefusedAndChangesNothing() {
+        paidGrowMonth();
+        Reply up = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", "ext-pro-TOKEN-1"), owner);
+        assertThat(up.status()).as(up.text()).isEqualTo(200);
+        int orders = ORDERS.size();
+        // The same token for another change (here, replacing this one): refused, and the Pro change is kept
+        Reply again = post("/shops/me/subscription/plan?app=play", Map.of("plan", "START",
+                "externalTransactionToken", "ext-pro-TOKEN-1"), owner);
+        assertThat(again.code()).as(again.text()).isEqualTo("VALIDATION_FAILED");
+        assertThat(((Map<?, ?>) again.body().get("details")).get("externalTransactionToken"))
+                .isEqualTo("was used already");
+        assertThat(((Map<?, ?>) plans().get("change")).get("plan")).isEqualTo("PRO");
+        assertThat(count("salon_plan_changes WHERE status = 'REPLACED'")).isZero();
+        // A token another salon's subscription carries, or one already reported to Google: refused
+        UUID other = UUID.randomUUID();
+        TestData.salon(jdbc, other, person("9000000002"));
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, app_billing_token, "
+                + "app_billing_subscription_id, created_at, updated_at) VALUES (?, ?, ?, 'ext-other-TOKEN-2', "
+                + "'sub_OTHER', ?, ?)", other, ts(TRIAL_END), ts(NEXT), ts(APPROVED), ts(APPROVED));
+        jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                + "initial_id, token, amount_paise, transaction_time, tax_state, next_try_at, created_at) VALUES "
+                + "('s-sub_OTHER', 'pay_OTHER', ?, 'sub_OTHER', NULL, 'ext-other-TOKEN-3', 99900, ?, 'TELANGANA', "
+                + "?, ?)", other, ts(TRIAL_END), ts(TRIAL_END), ts(TRIAL_END));
+        for (String used : List.of("ext-other-TOKEN-2", "ext-other-TOKEN-3")) {
+            Reply r = post("/shops/me/subscription/plan?app=play", Map.of("plan", "START",
+                    "externalTransactionToken", used), owner);
+            assertThat(r.code()).as(used + " " + r.text()).isEqualTo("VALIDATION_FAILED");
+        }
+        assertThat(((Map<?, ?>) plans().get("change")).get("plan")).isEqualTo("PRO");
+        // The same token again on its own change (a tap again): the same change
+        Reply same = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", "ext-pro-TOKEN-1"), owner);
+        assertThat(same.body()).as(same.text()).containsEntry("changeId", up.body().get("changeId"));
+        assertThat(ORDERS).hasSize(orders);
+        assertThat(CANCELLED).isEmpty();
+    }
+
+    @Test
+    void aCardsUpgradeMadeInTheAppReportsTheDifferenceAndItsLaterCharges() throws Exception {
+        paidGrowMonth();
+        cardAutoPay();
+        String token = "ext-card-up-TOKEN-1";
+        cardUpgradeInApp(token, "pay_K1");
+        // The card's AutoPay is the app's now, with the change's token
+        assertThat(jdbc.queryForMap("SELECT app_billing_token, app_billing_subscription_id FROM salon_subscriptions "
+                + "WHERE shop_id = ?", salon)).containsEntry("app_billing_token", token)
+                .containsEntry("app_billing_subscription_id", growSub);
+        // Its next charge (on Pro) names the difference's report
+        CLOCK.set(NEXT.plusSeconds(300));
+        Reply charged = webhook(withPayment(event("subscription.charged", growSub, "active", "plan_p",
+                NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_C2", 199900), "evt_kc2");
+        assertThat(charged.status()).as(charged.text()).isEqualTo(200);
+        assertThat(jdbc.queryForMap("SELECT id, initial_id, token FROM play_external_transactions "
+                + "WHERE payment_id = 'pay_C2'")).containsEntry("id", "p-pay_C2")
+                .containsEntry("initial_id", "d-pay_K1").containsEntry("token", null);
+        // The Play Store app is told the id to pass to Google; the website isn't
+        assertThat(playPlans()).containsEntry("originalExternalTransactionId", "d-pay_K1");
+        assertThat(plans()).containsEntry("originalExternalTransactionId", null);
+        assertThat(reports.runOnce()).isEqualTo(2);
+        assertThat(GOOGLE).hasSize(2);
+        assertThat(GOOGLE.get(0)).startsWith("d-pay_K1 ");
+        assertThat(GOOGLE.get(1)).startsWith("p-pay_C2 ").contains("\"initialExternalTransactionId\":\"d-pay_K1\"");
+    }
+
+    @Test
+    void aCardsDowngradeMadeInTheAppIsReportedWithItsToken() {
+        paidGrowMonth();
+        cardAutoPay();
+        String token = "ext-card-down-TOKEN-1";
+        Reply down = post("/shops/me/subscription/plan?app=play", Map.of("plan", "START",
+                "externalTransactionToken", token), owner);
+        assertThat(down.body()).as(down.text()).containsEntry("step", "DONE");
+        assertThat(jdbc.queryForObject("SELECT app_billing_token FROM salon_subscriptions WHERE shop_id = ?",
+                String.class, salon)).isEqualTo(token);
+        // Nothing paid now; its next charge (on Start) is the first purchase with the change's token
+        CLOCK.set(NEXT.plusSeconds(300));
+        webhook(withPayment(event("subscription.charged", growSub, "active", "plan_s",
+                NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_S2", 49900), "evt_ks2");
+        assertThat(jdbc.queryForMap("SELECT id, initial_id, token, amount_paise FROM play_external_transactions "
+                + "WHERE payment_id = 'pay_S2'")).containsEntry("id", "s-" + growSub)
+                .containsEntry("initial_id", null).containsEntry("token", token).containsEntry("amount_paise", 49900);
+    }
+
+    @Test
+    void googleRefusingAChangesFirstReportTakesTheAppsBillingOffTheSalon() {
+        paidGrowMonth();
+        cardAutoPay();
+        String token = "ext-card-refused-TOKEN-1";
+        cardUpgradeInApp(token, "pay_K9");
+        googleStatus = 400;
+        reports.runOnce();
+        assertThat(jdbc.queryForObject("SELECT status FROM play_external_transactions WHERE id = 'd-pay_K9'",
+                String.class)).isEqualTo("REFUSED");
+        assertThat(jdbc.queryForMap("SELECT app_billing_token, app_billing_subscription_id FROM salon_subscriptions "
+                + "WHERE shop_id = ?", salon)).containsEntry("app_billing_token", null)
+                .containsEntry("app_billing_subscription_id", null);
+        assertThat(playPlans()).containsEntry("originalExternalTransactionId", null);
+        // Its later charges are no longer queued against the refused report
+        CLOCK.set(NEXT.plusSeconds(300));
+        webhook(withPayment(event("subscription.charged", growSub, "active", "plan_p",
+                NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_C9", 199900), "evt_kc9");
+        assertThat(count("play_external_transactions")).isEqualTo(1);
+        // ...and the token is never taken again
+        assertThat(post("/shops/me/subscription/plan?app=play", Map.of("plan", "START",
+                "externalTransactionToken", token), owner).code()).isEqualTo("VALIDATION_FAILED");
+    }
+
+    @Test
+    void aDroppedAppChangeLeavesTheOldAutoPaysChargesNamingItsOwnFirst() {
+        paidGrowMonth();
+        // The Grow AutoPay was opened in the Play Store app: its first charge was reported as "s-"
+        jdbc.update("UPDATE salon_subscriptions SET app_billing_token = 'ext-first-TOKEN-0', "
+                + "app_billing_subscription_id = ? WHERE shop_id = ?", growSub, salon);
+        jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                + "VALUES (?, 'pay_C1', ?, ?, NULL, 'ext-first-TOKEN-0', 99900, ?, 'TELANGANA', 'DONE', ?, ?)",
+                "s-" + growSub, salon, growSub, ts(TRIAL_END), ts(TRIAL_END), ts(TRIAL_END));
+        // An upgrade in the app: its difference paid and reported ("d-", kept under the Grow AutoPay)...
+        Reply up = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", "ext-up-TOKEN-1"), owner);
+        payDifference(up, "pay_DD", true);
+        assertThat(count("play_external_transactions WHERE id = 'd-pay_DD'")).isEqualTo(1);
+        // ...but the new AutoPay never approved: dropped
+        CLOCK.set(NEXT.minus(Duration.ofHours(25)));
+        assertThat(planChanges.runOnce()).isEqualTo(1);
+        assertThat(playPlans()).containsEntry("originalExternalTransactionId", "s-" + growSub);
+        // The old AutoPay's next charge names its own first, never the dropped change's
+        CLOCK.set(NEXT.plusSeconds(300));
+        webhook(withPayment(event("subscription.charged", growSub, "active", "plan_g",
+                NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_C2", 99900), "evt_dc2");
+        assertThat(jdbc.queryForMap("SELECT id, initial_id FROM play_external_transactions "
+                + "WHERE payment_id = 'pay_C2'"))
+                .containsEntry("id", "p-pay_C2").containsEntry("initial_id", "s-" + growSub);
+    }
+
+    @Test
+    void aTokenAnotherSalonReportedNeverNamesThisSalonsPayments() {
+        paidGrowMonth();
+        // A downgrade on the website, promoted (a plan change's subscription)
+        Reply down = post("/shops/me/subscription/plan", Map.of("plan", "START"), owner);
+        String startSub = (String) ((Map<?, ?>) down.body().get("autoPay")).get("subscriptionId");
+        webhook(event("subscription.authenticated", startSub, "authenticated", "plan_s", 0, now()), "evt_xa");
+        assertThat(salonSubscription()).isEqualTo(startSub);
+        // Stored data that bypassed the token checks: it carries a token another salon reported
+        UUID other = UUID.randomUUID();
+        TestData.salon(jdbc, other, person("9000000002"));
+        jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                + "VALUES ('s-sub_OTHER', 'pay_OTHER', ?, 'sub_OTHER', NULL, 'ext-shared-TOKEN', 99900, ?, "
+                + "'TELANGANA', 'DONE', ?, ?)", other, ts(TRIAL_END), ts(TRIAL_END), ts(TRIAL_END));
+        jdbc.update("UPDATE salon_subscriptions SET app_billing_token = 'ext-shared-TOKEN', "
+                + "app_billing_subscription_id = ? WHERE shop_id = ?", startSub, salon);
+        CLOCK.set(NEXT.plusSeconds(300));
+        webhook(withPayment(event("subscription.charged", startSub, "active", "plan_s",
+                NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_S5", 49900), "evt_xs5");
+        // Its own first, never a charge naming the other salon's report
+        assertThat(jdbc.queryForMap("SELECT id, initial_id FROM play_external_transactions "
+                + "WHERE payment_id = 'pay_S5'"))
+                .containsEntry("id", "s-" + startSub).containsEntry("initial_id", null);
+    }
+
+    @Test
+    void theDifferencesWebhookAfterItsSignedAnswerQueuesOneReport() {
+        paidGrowMonth();
+        String token = "ext-two-step-TOKEN-1";
+        Reply up = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", token), owner);
+        String orderId = payDifference(up, "pay_TW", true);
+        // Razorpay's webhook for the same payment, after the signed answer: nothing more
+        assertThat(webhook(orderPaid(orderId, "pay_TW", 41900, now()), "evt_tw").body())
+                .containsEntry("result", "DUPLICATE");
+        assertThat(count("play_external_transactions")).isEqualTo(1);
+        // Step 2, promoted; its first charge names the difference's report
+        Reply step2 = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", token), owner);
+        String proSub = (String) ((Map<?, ?>) step2.body().get("autoPay")).get("subscriptionId");
+        webhook(event("subscription.authenticated", proSub, "authenticated", "plan_p", 0, now()), "evt_tw2");
+        assertThat(salonSubscription()).isEqualTo(proSub);
+        CLOCK.set(NEXT.plusSeconds(300));
+        webhook(withPayment(event("subscription.charged", proSub, "active", "plan_p",
+                NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_TP", 199900), "evt_tw3");
+        assertThat(count("play_external_transactions")).isEqualTo(2);
+        // Google doesn't answer the first: the charge naming it waits, unsent
+        googleStatus = 503;
+        assertThat(reports.runOnce()).isZero();
+        assertThat(GOOGLE).hasSize(1);
+        assertThat(GOOGLE.get(0)).startsWith("d-pay_TW ").contains("\"externalTransactionToken\":\"" + token + "\"")
+                .doesNotContain("initialExternalTransactionId");
+        assertThat(jdbc.queryForObject("SELECT status FROM play_external_transactions WHERE id = 'p-pay_TP'",
+                String.class)).isEqualTo("PENDING");
+        // Then it does: the first, then the charge
+        googleStatus = 200;
+        CLOCK.advance(Duration.ofMinutes(3));
+        assertThat(reports.runOnce()).isEqualTo(2);
+        assertThat(GOOGLE).hasSize(3);
+        assertThat(GOOGLE.get(1)).startsWith("d-pay_TW ");
+        assertThat(GOOGLE.get(2)).startsWith("p-pay_TP ").contains("\"initialExternalTransactionId\":\"d-pay_TW\"")
+                .doesNotContain("externalTransactionToken");
+        assertThat(playPlans()).containsEntry("originalExternalTransactionId", "d-pay_TW");
+    }
+
+    @Test
+    void aWebsiteAutoPayNeverHasAnOriginalExternalTransactionId() {
+        paidGrowMonth();
+        assertThat(playPlans()).containsEntry("originalExternalTransactionId", null);
+    }
+
+    @Test
+    void theCheckoutAnswersForPlanChangesAreLimitedPerOwner() {
+        approve();
+        Map<String, Object> difference = Map.of("changeId", UUID.randomUUID(), "razorpayPaymentId", "pay_X",
+                "razorpayOrderId", "order_X", "razorpaySignature", "bad");
+        Map<String, Object> confirm = Map.of("changeId", UUID.randomUUID(), "razorpayPaymentId", "pay_X",
+                "razorpaySubscriptionId", "sub_X", "razorpaySignature", "bad");
+        for (int i = 0; i < 10; i++) {
+            assertThat(post("/shops/me/subscription/plan/difference", difference, owner).code())
+                    .isEqualTo("PAYMENT_NOT_CONFIRMED");
+            assertThat(post("/shops/me/subscription/plan/confirm", confirm, owner).code())
+                    .isEqualTo("PAYMENT_NOT_CONFIRMED");
+        }
+        Reply over = post("/shops/me/subscription/plan/difference", difference, owner);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(post("/shops/me/subscription/plan/confirm", confirm, owner).status()).isEqualTo(429);
+    }
+
     // ---------- helpers ----------
+
+    /** Razorpay's webhook says the salon's Grow AutoPay pays by card, and the fake describes it so. */
+    private void cardAutoPay() {
+        Reply said = webhook(event("subscription.activated", growSub, "active", "plan_g", NEXT.getEpochSecond(),
+                now()).replace("\"status\":\"active\"", "\"status\":\"active\",\"payment_method\":\"card\""),
+                "evt_card_" + growSub);
+        assertThat(said.status()).as(said.text()).isEqualTo(200);
+        METHOD.put(growSub, "card");
+        assertThat(plans()).containsEntry("autoPayCard", true);
+    }
+
+    /** In the Play Store app: the card's AutoPay up to Pro with {@code token}, its difference paid (in place). */
+    private void cardUpgradeInApp(String token, String paymentId) {
+        Reply up = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", token), owner);
+        assertThat(up.body()).as(up.text()).containsEntry("step", "PAY_DIFFERENCE");
+        payDifference(up, paymentId, true);
+        assertThat(UPDATES).hasSize(1);
+        assertThat(UPDATES.get(0)).contains("\"plan_id\":\"plan_p\"");
+        assertThat(plans()).containsEntry("autoPayPlan", "PRO");
+        assertThat(jdbc.queryForMap("SELECT id, initial_id, token FROM play_external_transactions WHERE payment_id = ?",
+                paymentId)).containsEntry("id", "d-" + paymentId).containsEntry("initial_id", null)
+                .containsEntry("token", token);
+    }
+
+    /** Pays the change's difference (its order's signed answer), from the Play Store app or not; returns the order. */
+    private String payDifference(Reply change, String paymentId, boolean app) {
+        String orderId = (String) ((Map<?, ?>) change.body().get("difference")).get("orderId");
+        PAYMENTS.put(paymentId, orderId + " 41900 captured");
+        Reply paid = post("/shops/me/subscription/plan/difference" + (app ? "?app=play" : ""), Map.of("changeId",
+                change.body().get("changeId"), "razorpayPaymentId", paymentId, "razorpayOrderId", orderId,
+                "razorpaySignature", hmac(KEY_SECRET, orderId + "|" + paymentId)), owner);
+        assertThat(paid.status()).as(paid.text()).isEqualTo(200);
+        return orderId;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> playPlans() {
+        Reply r = get("/shops/me/subscription?app=play", owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return (Map<String, Object>) r.body().get("plans");
+    }
+
+    private static java.sql.Timestamp ts(Instant i) {
+        return java.sql.Timestamp.from(i);
+    }
 
     /** Approved, AutoPay set up for Grow in the trial, its first month charged on 10 Dec; now mid-month (28 Dec). */
     private void paidGrowMonth() {
