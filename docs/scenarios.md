@@ -1239,3 +1239,19 @@ Tests: `PRIT` = `PlayReviewIntegrationTest`, `PRNT` = `PlayReviewNumberTest`, `B
 | 24.14 | N6: `PLAY_REVIEW_PHONE` is a live real (not test) account's number when the server starts | The server refuses to start: "PLAY_REVIEW_PHONE is the phone number of a real Clozest account…"; a test account's or nobody's: starts | — | PRNT `aNumberARealAccountHas…` | OK-tested |
 | 24.15 | N7: the device name in the review sign-in email and its change-log row | Letters (with their vowel signs), digits and spaces only, at most 40; nothing left: "unknown device" | Email | SAT `aDeviceNameKeepsOnly…` | OK-tested |
 | 24.16 | N3: a salon handed over to the Play review number, a test phone or a test account; a request accepted after the taker became a test account | 409 `HANDOVER_NOT_ALLOWED`, nothing asked or changed; the owner stays | "Can't be handed over to this number" | SOIT `neverHandedToThePlayReviewNumber…` | OK-tested |
+
+## The one-time plans notice (G2, Pooja's F5; V230; `fix/panel2-rahul` from `feat/grow-pro` `f91e838`)
+
+Tests: `PLNIT` = `PlanLaunchNoticeIntegrationTest` (real Postgres). Words: partner `design/policy-plans` `4aaf2b3`
+docs/policy/drafts.md §5; translations `design/policy-plans-i18n-6` `edb8861` drafts-i18n.md.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| N.1 | A live salon from before the release | Its owner gets `SUBSCRIPTION_NEW_PLANS` once ("New plans" / the F5 words with "17 Dec 2026"), push and inbox, no SMS, opening `/terms`; helpers don't | PLNIT `eachSalonFromBeforeTheRelease…` | OK-tested |
+| N.2 | The job runs again, or the server restarts | Nothing more (`plan_launch_notices`) | PLNIT same | OK-tested |
+| N.3 | Two servers at once, 250 salons (more than one batch) | Each salon told exactly once | PLNIT `twoServersAtOnce…` | OK-tested |
+| N.4 | A salon made after the release; one never approved; a suspended one; one without a subscription row | Not told | PLNIT `newSalonsAndSalonsNotLive…` | OK-tested |
+| N.5 | Night (after 9 PM India time) | Waits for 9 AM | PLNIT `noMessagesAtNight` | OK-tested |
+| N.6 | An owner who reads Hindi, Telugu, Tamil, Kannada or Marathi | Their language's words with the release date, under 500 characters | PLNIT `everyLanguageHas…` | OK-tested |
+| N.7 | A salon unsuspended later, after its round | Told then, once (it's still due until told) | — | OK-untested (by the query) |
+| N.8 | The release goes live on another day | Set `RELEASE_DATE` to that day (and the policy versions) before deploying | — | Operations |
