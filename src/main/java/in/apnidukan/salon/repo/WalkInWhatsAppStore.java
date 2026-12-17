@@ -253,6 +253,18 @@ public class WalkInWhatsAppStore {
                 + "updated_at = ? WHERE shop_id = ? AND phone = ? AND status = 'SENDING'", at(now), shopId, phone);
     }
 
+    /**
+     * First-notice records whose number no salon holds (no walk-in row anywhere: ix_walk_in_contacts_phone), up to
+     * {@code limit}; returns how many went. The hourly safety net behind M5, M10 and M11's own deletes.
+     */
+    public int deleteOrphanNoticed(int limit) {
+        return jdbc.update("""
+                DELETE FROM whatsapp_noticed n WHERE n.phone IN (
+                    SELECT x.phone FROM whatsapp_noticed x
+                    WHERE NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = x.phone)
+                    LIMIT ?)""", limit);
+    }
+
     /** The number's first-notice record, once no salon holds it any more (M11, M10). */
     public void forgetNoticed(String phone) {
         jdbc.update("DELETE FROM whatsapp_noticed WHERE phone = ?", phone);

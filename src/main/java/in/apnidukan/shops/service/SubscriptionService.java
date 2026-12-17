@@ -813,9 +813,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
     }
 
-    /** M13 (Neha's L1): a cancel of the salon's AutoPay still waits for Razorpay's confirmation. */
+    /**
+     * M13 (Neha's L1): the stop of the salon's AutoPay still waits for Razorpay's confirmation (its current
+     * subscription's cancel, or any when it has none now: SubscriptionStore.autoPayStopPending).
+     */
     public boolean autoPayCancelWaiting(UUID shopId) {
-        return store.cancelWaiting(shopId);
+        return store.autoPayStopPending(shopId);
     }
 
     /** M13: whether the salon's Razorpay AutoPay is on, and its Google Play subscription renews, now. */
@@ -1063,7 +1066,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 row.razorpayStatus(), priceFor(row), ready, owner && ready && !autoPay, ready, test,
                 row.autoPayFailed(now), false, inApp, row.playRenewing(now),
                 inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now, inPlayApp),
-                store.cancelWaiting(row.shopId()));
+                store.autoPayStopPending(row.shopId()));
     }
 
     /** The plans part of the view. */

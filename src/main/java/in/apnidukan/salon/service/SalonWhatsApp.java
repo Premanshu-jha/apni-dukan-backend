@@ -91,7 +91,8 @@ public class SalonWhatsApp {
 
     /**
      * At most {@link #NUMBER_READS_PER_HOUR} number lookups an hour per person (Nikhil's F4), one count for
-     * {@code POST /salon/walk-ins/number} and {@code POST /salon/loyalty/number} together: 429 TOO_MANY_REQUESTS with
+     * {@code POST /salon/walk-ins/number}, {@code POST /salon/loyalty/number} and {@code POST /salon/walk-ins/prices}
+     * together: 429 TOO_MANY_REQUESTS with
      * Retry-After. Redis not answering: 503 SERVICE_BUSY with Retry-After, never let through (a number's state is
      * what a script would be after; the counter's screens wait and try again).
      */

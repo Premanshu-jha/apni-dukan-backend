@@ -35,6 +35,8 @@ public class AutoEndJob {
     private final int batchSize;
     /** A round never runs longer than this (another server takes over after it). */
     private static final Duration MAX_ROUND = Duration.ofMinutes(5);
+    /** The completing part of a round stops starting batches after this (the rest go a minute later), inside the lease. */
+    static final Duration COMPLETE_FOR = Duration.ofMinutes(4);
     /** Alert rows are kept this long after their booking's start, then deleted. */
     static final Duration KEEP_ALERTS = Duration.ofDays(1);
 
@@ -79,11 +81,15 @@ public class AutoEndJob {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         int done = 0;
         int batch;
+        long stopAt = System.nanoTime() + COMPLETE_FOR.toNanos();
         do {
-            // Each batch its own transaction, allowed the jobs' longer statement limit (LongStatements)
-            batch = statements.run(() -> appointments.completeEnded(now, batchSize));
+            // Each batch its own transaction, allowed the jobs' longer statement limit (LongStatements), and stamped
+            // with its own moment, not the round's: a batch commits at most one statement (60 s) after its stamp, so
+            // LoyaltyJob's 30-minute re-read always sees it (Sneha's re-check, row 21R.16)
+            Instant at = clock.instant().truncatedTo(ChronoUnit.MICROS);
+            batch = statements.run(() -> appointments.completeEnded(at, batchSize));
             done += batch;
-        } while (batch == batchSize);
+        } while (batch == batchSize && System.nanoTime() - stopAt < 0);
         int missed = 0;
         do {
             batch = statements.run(() -> day.markNoShows(now, batchSize));

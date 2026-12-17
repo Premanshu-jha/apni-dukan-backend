@@ -579,7 +579,7 @@ public class CustomerStore {
      * after the last visit): deleted, up to {@code limit} numbers at a time. All of a number's rows go together, so
      * no older yes can come back. Found from the old rows (ix_walk_in_contacts_created) with an anti-join, never by
      * grouping the whole table (Siddharth's D2), and only from rows added since {@code from} (Siddharth's F1: the
-     * job's mark, so its last round each hour reads about an hour of rows, not every old row a regular still has;
+     * job's mark less its overlap, so its last round each hour reads a few days of rows, not every old row a regular has;
      * a number whose latest row is older than {@code from} went in an earlier round). Returns how many rows went.
      * In the same statement: the walk-in's name on those visits (P1), and the number's first-notice record where no
      * other salon holds the number any more (Nikhil's N4; the 90-day-old messages can't be asked which numbers had

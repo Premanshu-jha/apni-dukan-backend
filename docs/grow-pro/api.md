@@ -301,7 +301,11 @@ visit.
   {"percent": 50} | null}`: every active service priced for this number, `pricedAs` `OFFER`, `LOYALTY` or `LIST`. The
   sum of the chosen services is exactly the total `POST /salon/walk-ins` checks (`expectedPricePaise`). The screen
   reads it when a number is typed (and again with the minute's refresh); without a number, `GET /walk-ins/prices`
-  as today (its items now also carry `pricedAs`).
+  as today (its items now also carry `pricedAs`). With a number it counts on the person's one count of 120 number
+  lookups an hour (with §1.2 and §4.2: Nikhil's R2): 429 `TOO_MANY_REQUESTS` with `Retry-After`, 503 `SERVICE_BUSY`
+  while the count can't be checked; the GET without a number doesn't count. **For the partner app:** a form left open
+  with a number typed and refreshing every minute uses 60 of the 120 an hour, so refresh it only while the form is on
+  screen, and keep the last prices on a 429.
 - **The walk-in** (`POST /salon/walk-ins`) and **the customer app's booking** (`POST /bookings`) price the same way;
   each service line has `"pricedAs"` (`OFFER` / `LOYALTY` / `LIST`) and, on its `LOYALTY` lines, `"loyaltyPercent"`
   (on every read of the visit: the day, upcoming, history, my bookings), and the answer of the walk-in or booking
