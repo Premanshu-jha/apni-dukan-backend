@@ -262,9 +262,29 @@ when it gives a lower price than the offer: that service line gets `"pricedAs": 
 
 ## 7. Support deletes one walk-in number (M11) — stream A
 
-`POST /api/v1/admin/salon/walk-in-numbers/delete` (support and super admins). Body `{"shopId": "…", "phone": "…"}`. Deletes
+`POST /api/v1/admin/salon/walk-in-numbers/delete` (support people and super admins only: 403 `SUPPORT_ONLY`; 400
+`INVALID_PHONE`; 404 `SHOP_NOT_FOUND`). Body `{"shopId": "…", "phone": "…"}`. Deletes
 that salon's walk-in rows for the number, its birthday, come-back rows and waiting messages:
 `{"walkIns": 4, "birthday": true}`. The STOP list is kept (the number's own choice).
+
+### 7a. Support finds the salons holding a walk-in number (M11)
+
+`POST /api/v1/admin/salon/walk-in-numbers/lookup` (support people and super admins only). Body `{"phone": "…"}`
+(as typed: `+91 98480 12345`, `098480-12345` and `9848012345` are the same). Answer 200, by salon name, at most 50:
+
+```json
+[
+  {"shopId": "3f6c…", "shopCode": 1042, "salonName": "Sharma Hair", "walkIns": 2, "birthday": true},
+  {"shopId": "9a21…", "shopCode": 1187, "salonName": "Anand Salon", "walkIns": 0, "birthday": true}
+]
+```
+
+`walkIns`: that salon's walk-in rows for the number (0 when only a birthday is kept); `birthday`: a birthday kept for it
+there. `[]` when no salon holds it. Then delete with §7 (`shopId` from here). Errors: 403 `SUPPORT_ONLY` (field
+agents, anyone not support), 400 `INVALID_PHONE`, 400 `VALIDATION_FAILED` (missing, over 20 characters), 429
+`TOO_MANY_REQUESTS` with `Retry-After` (30 an hour per person), 503 `SERVICE_BUSY` with `Retry-After` (the count
+couldn't be checked). The number is never logged. Each lookup and each delete is written to the team's change log
+(`admin_events`: who, when, how many; never the number or the salons).
 
 ## 8. Who sees what
 

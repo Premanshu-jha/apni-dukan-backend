@@ -456,7 +456,131 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(count("whatsapp_messages WHERE status = 'CANCELLED' AND reason = 'DELETED'")).isEqualTo(1);
     }
 
+    // ---------- M11: support finds the salons holding a walk-in's number, and deletes it there ----------
+
+    @Test
+    void supportFindsEverySalonHoldingAWalkInsNumberAndOnlyThose() {
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "birthdayMonth", 5, "birthdayDay", 6));
+        walkIn(Map.of("phone", PHONE));
+        walkIn(Map.of("phone", "9848099999"));
+        // Another salon with only a birthday left for the number (its walk-in rows already gone), and one without it
+        UUID other = UUID.randomUUID();
+        TestData.salon(jdbc, other, person("Other Owner"));
+        jdbc.update("UPDATE shops SET name = 'Anand Salon' WHERE id = ?", other);
+        UUID otherOwner = jdbc.queryForObject("SELECT user_id FROM shop_members WHERE shop_id = ?", UUID.class, other);
+        jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
+                + "VALUES (?, ?, 1, 2, ?, now())", other, PHONE, otherOwner);
+        UUID third = UUID.randomUUID();
+        TestData.salon(jdbc, third, person("Third Owner"));
+        UUID support = supportPerson();
+
+        Reply found = adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", "+91 98480 12345"), support);
+        assertThat(found.status()).as(found.text()).isEqualTo(200);
+        List<?> salons = (List<?>) found.body();
+        assertThat(salons).hasSize(2);
+        // By name: Anand Salon, then Sharma Hair
+        Map<String, Object> anand = map(salons.get(0));
+        assertThat(anand).containsOnlyKeys("shopId", "shopCode", "salonName", "walkIns", "birthday")
+                .containsEntry("shopId", other.toString()).containsEntry("salonName", "Anand Salon")
+                .containsEntry("walkIns", 0).containsEntry("birthday", true);
+        assertThat(anand.get("shopCode")).isEqualTo(jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?",
+                Integer.class, other));
+        assertThat(map(salons.get(1))).containsEntry("shopId", salon.toString())
+                .containsEntry("salonName", "Sharma Hair").containsEntry("walkIns", 2).containsEntry("birthday", true);
+        // The other number isn't in the answer, nor is the number itself
+        assertThat(found.text()).doesNotContain("9848099999").doesNotContain(PHONE).doesNotContain(third.toString());
+
+        // Then support deletes it where the walk-in asked: that salon no longer holds it
+        Reply gone = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(),
+                "phone", "098480-12345"), support);
+        assertThat(map(gone.body())).as(gone.text()).containsEntry("walkIns", 2).containsEntry("birthday", true);
+        List<?> after = (List<?>) adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", PHONE), support)
+                .body();
+        assertThat(after).hasSize(1);
+        assertThat(map(after.get(0))).containsEntry("shopId", other.toString());
+        // A number no salon holds: an empty list
+        Reply none = adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", "9876500000"), support);
+        assertThat(none.status()).isEqualTo(200);
+        assertThat((List<?>) none.body()).isEmpty();
+
+        // Each lookup and the delete are in the team's change log: who, what, how many; never the number or salons
+        assertThat(jdbc.queryForList("SELECT event || ' ' || detail FROM admin_events WHERE by_user = ? "
+                + "ORDER BY at, event", String.class, support)).containsExactlyInAnyOrder(
+                "WALK_IN_NUMBER_LOOKUP salons found: 2", "WALK_IN_NUMBER_DELETED walk-in rows: 2, birthday: yes",
+                "WALK_IN_NUMBER_LOOKUP salons found: 1", "WALK_IN_NUMBER_LOOKUP salons found: 0");
+        String logged = String.join(" ", jdbc.queryForList("SELECT event || coalesce(phone, '') || "
+                + "coalesce(detail, '') FROM admin_events", String.class));
+        assertThat(logged).doesNotContain(PHONE).doesNotContain("9876500000").doesNotContain("Sharma")
+                .doesNotContain("Anand").doesNotContain(salon.toString()).doesNotContain(other.toString());
+    }
+
+    @Test
+    void onlySupportAndSuperAdminsMayLookUpOrDeleteAWalkInsNumberAndBadInputIsRefused() {
+        walkIn(Map.of("phone", PHONE));
+        UUID fieldAgent = person("Field Agent");
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT' WHERE id = ?",
+                fieldAgent);
+        // A field agent (on the team, but not support): 403 SUPPORT_ONLY, nothing found or deleted
+        for (UUID who : List.of(fieldAgent)) {
+            Reply look = adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", PHONE), who);
+            assertThat(look.status()).as(look.text()).isEqualTo(403);
+            assertThat(look.code()).isEqualTo("SUPPORT_ONLY");
+            assertThat(look.text()).doesNotContain("Sharma Hair");
+            Reply delete = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(),
+                    "phone", PHONE), who);
+            assertThat(delete.status()).isEqualTo(403);
+            assertThat(delete.code()).isEqualTo("SUPPORT_ONLY");
+        }
+        assertThat(count("walk_in_contacts")).isEqualTo(1);
+        assertThat(count("admin_events WHERE event LIKE 'WALK_IN_NUMBER_%'")).as("refused: nothing done").isZero();
+        // A super admin may look up too
+        UUID boss = person("Boss");
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
+        assertThat((List<?>) adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", PHONE), boss).body())
+                .hasSize(1);
+
+        UUID support = supportPerson();
+        // Not an Indian mobile number: 400 INVALID_PHONE, and the answer never repeats what was typed
+        for (String wrong : List.of("12345", "0402345678", "5848012345")) {
+            Reply look = adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", wrong), support);
+            assertThat(look.code()).as(wrong).isEqualTo("INVALID_PHONE");
+            assertThat(look.text()).doesNotContain(wrong);
+            Reply delete = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(),
+                    "phone", wrong), support);
+            assertThat(delete.code()).as(wrong).isEqualTo("INVALID_PHONE");
+        }
+        // A salon id that is no salon's
+        Reply noShop = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId",
+                UUID.randomUUID().toString(), "phone", PHONE), support);
+        assertThat(noShop.status()).isEqualTo(404);
+        assertThat(noShop.code()).isEqualTo("SHOP_NOT_FOUND");
+        assertThat(count("walk_in_contacts")).isEqualTo(1);
+    }
+
+    @Test
+    void lookupsAreLimitedPerSupportPerson() {
+        UUID support = supportPerson();
+        UUID colleague = supportPerson();
+        for (int i = 0; i < 30; i++) {
+            assertThat(adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", PHONE), support).status())
+                    .isEqualTo(200);
+        }
+        Reply over = adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", PHONE), support);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
+        // Each person has their own count
+        assertThat(adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", PHONE), colleague).status())
+                .isEqualTo(200);
+    }
+
     // ---------- helpers ----------
+
+    /** An admin whose designation is support (answers tickets only; can't open salon pages). */
+    private UUID supportPerson() {
+        UUID id = person("Support");
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", id);
+        return id;
+    }
 
     /** A completed walk-in with the number at {@code at}, as the automatic end leaves it. */
     private void pastWalkIn(Instant at) {

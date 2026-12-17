@@ -930,6 +930,12 @@ Contract `docs/grow-pro/api.md` §1, §2, §7. Tests: `WWIT` = `WalkInWhatsAppIn
 | 21.20 | W13: a yes under the first words, the new tick left unticked | `whatsappOk` left out: the old reminders-only yes stays (`YES_OLD_WORDS`); `false` only when a yes is unticked | W13 | WWIT `aYesStaysUntilAnUntick…` | OK-tested |
 | 21.21 | `waWords` without `whatsappOk: true` | A known version: ignored (nothing stored); an unknown one: 400 `VALIDATION_FAILED` (`waWords`) | — | WWIT `aYesStaysUntilAnUntick…` (unknown with true) | OK-untested (the ignored case) |
 | 21.22 | The plans' WhatsApp caps for the app | Subscription view `plans.whatsAppCaps` `{START: 0, GROW: 150, PRO: 300}`, the same numbers the sending counts against | Plan cards | PCIT `aWebsiteAutoPayNever…`, `PlanCapsTest` | OK-tested |
+| 21.23 | M11: support looks up a walk-in's number (they don't know the salon) | 200 `[{shopId, shopCode, salonName, walkIns, birthday}]` by name, at most 50: only salons holding it (walk-in rows or a birthday; `walkIns: 0` for a birthday only); `+91`/`0`/spaces taken off; after the delete that salon is gone from it | Admin, ticket | WWIT `supportFindsEverySalonHoldingAWalkInsNumberAndOnlyThose` | OK-tested |
+| 21.24 | M11: a number no salon holds | 200 `[]` | "No salon has this number" | WWIT `supportFinds…` | OK-tested |
+| 21.25 | M11: lookup or delete by a field agent (or anyone not support) | 403 `SUPPORT_ONLY`, nothing read or deleted; a super admin may | — | WWIT `onlySupportAndSuperAdminsMayLookUpOrDeleteAWalkInsNumber…` | OK-tested |
+| 21.26 | M11: not an Indian mobile number (lookup or delete); a salon id that is no salon's (delete) | 400 `INVALID_PHONE` (the answer never repeats it); 404 `SHOP_NOT_FOUND`, nothing deleted | The usual error | WWIT `onlySupportAndSuperAdmins…` | OK-tested |
+| 21.27 | M11: many lookups (a script, a stolen support login) | 30 an hour per person, then 429 `TOO_MANY_REQUESTS` with Retry-After; each person their own count; Redis down: 503 `SERVICE_BUSY` (never let through) | "Wait" | WWIT `lookupsAreLimitedPerSupportPerson` (Redis down: untested) | OK-tested |
+| 21.28 | M11: every lookup and delete | A row in `admin_events` (`WALK_IN_NUMBER_LOOKUP` "salons found: n", `WALK_IN_NUMBER_DELETED` "walk-in rows: n, birthday: yes/no"; the delete's in its transaction); never the number or salons; a refused one writes nothing | — | WWIT `supportFinds…`, `onlySupportAndSuperAdmins…` | OK-tested |
 
 ## Grow/Pro stream B. Barbers' week and leave requests (V130; Grow and Pro; no switch)
 
