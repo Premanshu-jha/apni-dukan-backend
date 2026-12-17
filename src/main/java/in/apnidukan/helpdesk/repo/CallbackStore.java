@@ -50,11 +50,23 @@ public class CallbackStore {
     }
 
     /** Support called them back; false when the ticket isn't a call-back waiting. */
-    /** Deepak's 6: support rang and nobody answered; false when the ticket isn't a call-back waiting. */
-    public boolean noAnswer(UUID ticketId, Instant at) {
-        return jdbc.update("UPDATE tickets SET callback_attempts = callback_attempts + 1, callback_last_attempt_at = ?, "
-                + "updated_at = ? WHERE id = ? AND callback_at IS NOT NULL AND callback_done_at IS NULL",
-                Timestamp.from(at), Timestamp.from(at), ticketId) == 1;
+    /** What a No answer did. */
+    public enum NoAnswer { COUNTED, TOO_SOON, NOT_WAITING }
+
+    /**
+     * Deepak's 6: support rang and nobody answered: counted, unless the last try was after {@code onceSince} (a double
+     * tap: TOO_SOON; two at once count once, the row's own condition); NOT_WAITING when it isn't a call-back waiting.
+     */
+    public NoAnswer noAnswer(UUID ticketId, Instant at, Instant onceSince) {
+        if (jdbc.update("UPDATE tickets SET callback_attempts = callback_attempts + 1, callback_last_attempt_at = ?, "
+                + "updated_at = ? WHERE id = ? AND callback_at IS NOT NULL AND callback_done_at IS NULL "
+                + "AND (callback_last_attempt_at IS NULL OR callback_last_attempt_at <= ?)",
+                Timestamp.from(at), Timestamp.from(at), ticketId, Timestamp.from(onceSince)) == 1) {
+            return NoAnswer.COUNTED;
+        }
+        Boolean waiting = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM tickets WHERE id = ? "
+                + "AND callback_at IS NOT NULL AND callback_done_at IS NULL)", Boolean.class, ticketId);
+        return Boolean.TRUE.equals(waiting) ? NoAnswer.TOO_SOON : NoAnswer.NOT_WAITING;
     }
 
     /** The tries that went unanswered: count and the last, per ticket (those with none are left out). */

@@ -286,6 +286,12 @@ public class PlanChangeStore {
                 ts(now), paymentId);
     }
 
+    /** Why this payment is kept to refund, if it is. */
+    public Optional<String> refundReason(String paymentId) {
+        return jdbc.queryForList("SELECT reason FROM subscription_refunds_due WHERE payment_id = ?", String.class,
+                paymentId).stream().findFirst();
+    }
+
     /** The salon's payments kept to refund (refunded or not). */
     public java.util.Set<String> refundsOf(UUID shopId) {
         return new java.util.HashSet<>(jdbc.queryForList("SELECT payment_id FROM subscription_refunds_due "

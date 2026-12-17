@@ -546,6 +546,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         if (refundIfClosed(salon.get().shopId(), root, now)) {
                             return "REFUNDING_CLOSED";
                         }
+                        if (refundIfAfterStop(salon.get().shopId(), subscriptionId, root, now)) {
+                            return "REFUNDING_AFTER_STOP";
+                        }
                         credit(salon.get(), rec, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
                                 now);
                         return "CREDITED";
@@ -583,6 +586,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 case "subscription.charged" -> {
                     if (recorded != Recorded.REFUND_THIS && refundIfClosed(row.shopId(), root, now)) {
                         return "REFUNDING_CLOSED";
+                    }
+                    if (recorded != Recorded.REFUND_THIS && refundIfAfterStop(row.shopId(), subscriptionId, root, now)) {
+                        return "REFUNDING_AFTER_STOP";
                     }
                     if (currentEnd > 0 && recorded != Recorded.REFUND_THIS) {
                         credit(row, recorded, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
@@ -643,17 +649,50 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * transaction, the charge recorded already. Returns whether it is going back.
      */
     private boolean refundIfClosed(UUID shopId, JsonNode root, Instant now) {
-        if (!store.closedOrOwnerGone(shopId)) {
+        Optional<SubscriptionStore.Gone> gone = store.goneSince(shopId);
+        if (gone.isEmpty()) {
             return false;
         }
         JsonNode payment = root.path("payload").path("payment").path("entity");
         String paymentId = payment.path("id").asString("");
         long amount = payment.path("amount").asLong(0);
+        Instant made = payment.has("created_at") ? Instant.ofEpochSecond(payment.path("created_at").asLong()) : null;
+        // B1: only a payment MADE after the closing or the owner's deletion; one made before and reported late (a
+        // webhook delayed, or "check payment again") paid for time the shop had, and is kept
+        if (made == null || gone.get().since() == null || !made.isAfter(gone.get().since())) {
+            if (made == null || gone.get().since() == null) {
+                log.error("Razorpay charged gone shop {} and when it was made, or when the shop went, isn't known: "
+                        + "kept; check it in the dashboard", shopId);
+            }
+            return false;
+        }
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}") || amount <= 0) {
             log.error("Razorpay charged closed shop {} without a usable payment: refund it in the dashboard", shopId);
             return true;
         }
         planChanges.refundAndAlert(shopId, paymentId, amount, "SHOP_CLOSED", now);
+        return true;
+    }
+
+    /**
+     * Neha's B2: a charge Razorpay made after its subscription's cancel was asked (a super admin's stop, a closing, a
+     * dropped plan change's AutoPay) is given back in full (AFTER_STOP, an ERROR) and pays for nothing, so "nothing
+     * more is charged" stays true. By when the payment was MADE, never when its webhook came. Returns whether it is
+     * going back.
+     */
+    private boolean refundIfAfterStop(UUID shopId, String subscriptionId, JsonNode root, Instant now) {
+        Optional<Instant> asked = store.cancelAskedAt(subscriptionId);
+        JsonNode payment = root.path("payload").path("payment").path("entity");
+        if (asked.isEmpty() || !payment.has("created_at")) {
+            return false;
+        }
+        Instant made = Instant.ofEpochSecond(payment.path("created_at").asLong());
+        String paymentId = payment.path("id").asString("");
+        long amount = payment.path("amount").asLong(0);
+        if (!made.isAfter(asked.get()) || !paymentId.matches("pay_[A-Za-z0-9]{1,36}") || amount <= 0) {
+            return false;
+        }
+        planChanges.refundAndAlert(shopId, paymentId, amount, "AFTER_STOP", now);
         return true;
     }
 
@@ -862,16 +901,53 @@ public class SubscriptionService implements SmartInitializingSingleton {
         Plan plan = row == null ? store.ownPlan(shopId).flatMap(Plan::of).orElse(Plan.START)
                 : PlanRules.inEffect(row, now);
         boolean play = row != null && row.playRenewing(now);
-        boolean razorpay = row != null && row.autoPayOn(now);
-        String autoPay = v.autoPayStopPending() || v.googlePlayStopPending() ? "STOP_PENDING"
-                : play || razorpay ? "ON" : "OFF";
-        String paysWith = play ? "GOOGLE_PLAY" : razorpay ? "RAZORPAY" : null;
+        boolean razorpay = row != null && row.autoPaySetUp() && row.autoPayOn(now);
+        // B3: ON whenever the method in use renews; STOP_PENDING only when none does and a stop waits, naming the
+        // method whose stop waits
+        String autoPay;
+        String paysWith;
+        if (play || razorpay) {
+            autoPay = "ON";
+            paysWith = play ? "GOOGLE_PLAY" : "RAZORPAY";
+        } else if (v.autoPayStopPending()) {
+            autoPay = "STOP_PENDING";
+            paysWith = "RAZORPAY";
+        } else if (v.googlePlayStopPending()) {
+            autoPay = "STOP_PENDING";
+            paysWith = "GOOGLE_PLAY";
+        } else {
+            autoPay = "OFF";
+            paysWith = null;
+        }
+        // Deepak: how it is paid, from what is stored (no call to Razorpay or Google): Google Play, else the method
+        // Razorpay's webhooks reported for the current subscription
+        String method = "GOOGLE_PLAY".equals(paysWith) ? "GOOGLE_PLAY" : "RAZORPAY".equals(paysWith) && row != null
+                ? store.method(row.subscriptionId()).map(SubscriptionService::methodName).orElse(null) : null;
+        in.apnidukan.common.context.ShopPlanSummaries.PlanChange change = null;
+        if (v.plans() != null && v.plans().change() != null && v.plans().change().plan() != null) {
+            change = new in.apnidukan.common.context.ShopPlanSummaries.PlanChange(v.plans().change().plan(),
+                    v.plans().change().from());
+        } else if (v.plans() != null && v.plans().scheduledPlan() != null) {
+            change = new in.apnidukan.common.context.ShopPlanSummaries.PlanChange(v.plans().scheduledPlan(),
+                    v.plans().scheduledFrom());
+        }
         in.apnidukan.common.context.ShopPlanSummaries.LastPayment last = ledger.lastCharge(shopId)
                 .map(c -> new in.apnidukan.common.context.ShopPlanSummaries.LastPayment(c.paidAt(),
                         c.refunded() ? "REFUNDED" : c.refunding() ? "REFUNDING" : "PAID", c.test()))
                 .orElse(null);
         return Optional.of(new in.apnidukan.common.context.ShopPlanSummaries.PlanSummary(plan.name(),
-                catalog.price(plan), v.state(), v.trialEndsAt(), v.paidUntil(), autoPay, paysWith, last));
+                catalog.price(plan), v.state(), v.trialEndsAt(), v.paidUntil(), autoPay, paysWith, method, change,
+                last));
+    }
+
+    /** Razorpay's payment method as support's summary names it: CARD, UPI, NETBANKING (an e-mandate too), else null. */
+    static String methodName(String razorpayMethod) {
+        return switch (razorpayMethod == null ? "" : razorpayMethod) {
+            case "card" -> "CARD";
+            case "upi" -> "UPI";
+            case "netbanking", "emandate", "nach" -> "NETBANKING";
+            default -> null;
+        };
     }
 
     /** Neha's A2: the stop of the salon's Google Play subscription still waits for Google's confirmation. */
@@ -998,6 +1074,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     public static final String APPLIED_REFUNDING_DOUBLE = "REFUNDING_DOUBLE";
     public static final String APPLIED_NOTHING = "NOTHING";
     public static final String APPLIED_REFUNDING_CLOSED = "REFUNDING_CLOSED";
+    public static final String APPLIED_REFUNDING_AFTER_STOP = "REFUNDING_AFTER_STOP";
 
     /** "Check the payment again": the paid invoices read, those applied, and the subscription after. */
     public record PaymentCheck(int paidInvoices, List<Applied> applied, View subscription) {
@@ -1060,7 +1137,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 String did;
                 if (refundsNew.contains(i.paymentId())) {
                     // going back in full: the shop is closed (Deepak's 5), else a second charge for a month paid
-                    did = store.closedOrOwnerGone(shopId) ? APPLIED_REFUNDING_CLOSED : APPLIED_REFUNDING_DOUBLE;
+                    String why = planChanges.refundReason(i.paymentId()).orElse("SAME_MONTH");
+                    did = "SHOP_CLOSED".equals(why) ? APPLIED_REFUNDING_CLOSED
+                            : "AFTER_STOP".equals(why) ? APPLIED_REFUNDING_AFTER_STOP : APPLIED_REFUNDING_DOUBLE;
                 } else if (!refundsNew.isEmpty() || paidAfter != null
                         && (paidBefore == null || paidAfter.isAfter(paidBefore))) {
                     did = APPLIED_CREDITED;   // it pays the month (another charge of it going back, if any)
@@ -1148,7 +1227,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 row.razorpayStatus(), priceFor(row), ready, owner && ready && !autoPay, ready, test,
                 row.autoPayFailed(now), false, inApp, row.playRenewing(now),
                 inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now, inPlayApp),
-                store.autoPayStopPending(row.shopId()), store.googlePlayStopPending(row.shopId()));
+                store.autoPayStopPending(row.shopId()),
+                // B3: a Google Play stop is pending only while no Play purchase of the salon still renews
+                !row.playRenewing(now) && store.googlePlayStopPending(row.shopId()));
     }
 
     /** The plans part of the view. */

@@ -383,14 +383,20 @@ null ("Walk-ins count for loyalty only with their number").
   they no longer own a salon; `phone` null for a deleted account. Mark one called with `POST …/{id}/called`.
   `attempts` / `lastAttemptAt`: the tries nobody answered (0 / null), each recorded with **No answer** (Deepak's 6):
   `POST /api/v1/admin/tickets/{id}/no-answer`, no body → the ticket (as `…/called`); the call-back stays waiting (a
-  `CALLBACK_NO_ANSWER` event on its timeline); 409 `WRONG_STATUS` when it isn't one waiting; 404 for a ticket the
-  person can't open. Asking again starts the count from 0.
+  `CALLBACK_NO_ANSWER` event on its timeline); a second within 60 seconds on the same ticket is the same try (a double
+  tap) and is ignored, the ticket answered unchanged; 409 `WRONG_STATUS` when it isn't one waiting; 404 for a ticket
+  the person can't open. Asking again starts the count from 0.
 - **The salon's plan and payments, for support** (Deepak's 1): `GET /api/v1/admin/tickets/{id}/shop-plan` → 200
   `{"shopName", "role" (the ticket person's: OWNER / HELPER / BARBER), "plan" ("START" | "GROW" | "PRO", in effect
   now), "pricePerMonth" (that plan's, rupees), "state" ("NONE" | "TRIAL" | "PAID" | "AUTOPAY" | "GRACE" | "HIDDEN",
   as the owner's screen), "trialEndsAt", "paidUntil", "autoPay" ("ON" | "STOP_PENDING" | "OFF"), "paysWith"
-  ("RAZORPAY" | "GOOGLE_PLAY" | null), "lastPayment": {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"),
-  "test"} | null}`. Read only; no other amounts, no payment, subscription or shop ids. A support person on the tickets
+  ("RAZORPAY" | "GOOGLE_PLAY" | null), "autoPayMethod" ("CARD" | "UPI" | "NETBANKING" | "GOOGLE_PLAY" | null),
+  "planChangeWaiting": {"to" ("START" | "GROW" | "PRO"), "from" (when it starts, or null)} | null, "lastPayment":
+  {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"), "test"} | null}`. `autoPay` is `ON` whenever the method in
+  use still renews (B3), `STOP_PENDING` only when none does and a stop waits for Razorpay or Google, and `paysWith`
+  then names the method whose stop waits. `autoPayMethod` says how that AutoPay is paid, which decides how the owner
+  stops it (a card in the bank's app, UPI in the UPI app, Google Play in the Play Store), from what is stored (the
+  method Razorpay's webhooks reported; no call to Razorpay or Google): null when not known or no AutoPay. Read only; no other amounts, no payment, subscription or shop ids. A support person on the tickets
   they hold, super admins on any (404 otherwise, as the ticket); 404 `SALON_NOT_FOUND` when the person works in no
   salon.
 - `POST /api/v1/help/callback` — owner of a Pro salon, body `{}`. Answer 201
@@ -419,8 +425,12 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   the owner can set AutoPay up again. 409 `SUBSCRIPTION_NOT_STARTED` (no subscription yet), 409 `NO_AUTOPAY` (none to
   stop). Timeline: "AutoPay stopped by a super admin: {reason}". The subscription (here, and the owner's and the
   admin's `GET …/subscription`) has `"autoPayStopPending": true` until Razorpay confirms the cancel (M3; also after a
-  closing, M13), and `"googlePlayStopPending": true` until Google confirms a Google Play stop (A2; the M13 delete
-  answer has both). The owner gets `SUBSCRIPTION_STOPPED_CLOZEST` in the app ("AutoPay stopped by Clozest":
+  closing, M13), and `"googlePlayStopPending": true` until Google confirms a Google Play stop, and only while no
+  Google Play purchase of the salon still renews (A2, B3; the M13 delete answer has both). Google's stop counts as
+  done on its 2xx or 410, or on a 400 after which Google's record of the purchase no longer renews (B4); any other
+  answer is tried again. A Razorpay charge made after the subscription's cancel was asked (by when the payment was
+  made, not when its webhook came) is refunded in full: reason `AFTER_STOP`, webhook result `REFUNDING_AFTER_STOP`
+  (B2), so "nothing more is charged" holds. The owner gets `SUBSCRIPTION_STOPPED_CLOZEST` in the app ("AutoPay stopped by Clozest":
   nothing more is charged, the salon stays on until its paid time ends, AutoPay can be set up again; Deepak's 4). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
   other refusal is tried again.
 - **Check a payment again** (D7): `POST /api/v1/admin/shops/{id}/subscription/check-payment`, no body → 200
@@ -432,18 +442,21 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   plan of now (L2), once (`applied` empty when nothing was missed; a late webhook then changes nothing).
   `result` is what the charge did (A1): `CREDITED` (it pays its month; another charge of that month going back, if
   any), `REFUNDING_DOUBLE` (a second charge for a month paid: going back in full), `REFUNDING_CLOSED` (the shop is
-  closed or its owner deleted: going back in full) or `NOTHING` (nothing changed for the salon). 409 `SUBSCRIPTION_NOT_STARTED`, 409
+  closed or its owner deleted before the payment was made: going back in full), `REFUNDING_AFTER_STOP` (made after
+  the AutoPay stop was asked: going back in full) or `NOTHING` (nothing changed for the salon). 409 `SUBSCRIPTION_NOT_STARTED`, 409
   `NO_AUTOPAY` (no Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer; nothing applied).
 - **Refunds that don't go through** (D6): `GET /api/v1/admin/subscriptions/refunds/failing` → `[{"paymentId",
-  "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE" | "SHOP_CLOSED"), "attempts", "failures",
+  "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE" | "SHOP_CLOSED" | "AFTER_STOP"), "attempts", "failures",
   "createdAt", "lastTriedAt"}]`, newest first, at most 200: not refunded yet, and Razorpay failed it at least once or
   it was tried 3 times. `GET /api/v1/admin/subscriptions/waiting` → `{"failingRefunds": 2, "cancelsStuck": 1}` for
   the menu's alert (`cancelsStuck`, M3: AutoPay cancels Razorpay hasn't confirmed after 3 tries or an hour: they may
   still charge). The server also logs an ERROR on each try from then ("see Admin > Payments"), as kirana's, and while
   either count is above 0 the super admins get one security-alert email ("Clozest security: payments need a look":
   how many of each, pointing to More → Payments; no phone, email or id) at most once every 6 hours (Deepak's 2).
-  A charge that lands for a closed shop, or one whose owner deleted their account, is refunded in full by itself
-  (reason `SHOP_CLOSED`, its webhook result `REFUNDING_CLOSED`; Deepak's 5).
+  A charge made after the shop closed, or after its owner deleted their account, is refunded in full by itself
+  (reason `SHOP_CLOSED`, its webhook result `REFUNDING_CLOSED`; Deepak's 5). Only one MADE after (the payment's
+  `created_at` against the closing's or deletion's moment, never the webhook's arrival, B1): a charge made before and
+  reported late paid for time the shop had, and is kept.
   `POST /api/v1/admin/subscriptions/refunds/{paymentId}/settled`, body `{"note": "…"}` (3–200 characters, else 400
   `VALIDATION_FAILED` `details.note`) → 204: paid back by hand, never tried again (a `refund.failed` arriving later
   changes nothing), off the list, and a minus row in the payments ledger marked by hand (M1). 409 `NOT_FAILING` when

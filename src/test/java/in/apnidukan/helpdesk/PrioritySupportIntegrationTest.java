@@ -313,6 +313,12 @@ class PrioritySupportIntegrationTest {
         assertThat(first).containsEntry("attempts", 0).containsEntry("lastAttemptAt", null);
         CLOCK.set(india("2026-12-18T10:05"));
         assertThat(post("/admin/tickets/" + first.get("ticketId") + "/no-answer", null, boss).status()).isEqualTo(200);
+        // Sneha: the same try tapped twice within 60 seconds counts once (the ticket answered unchanged)
+        CLOCK.set(india("2026-12-18T10:05:40"));
+        assertThat(post("/admin/tickets/" + first.get("ticketId") + "/no-answer", null, boss).status()).isEqualTo(200);
+        assertThat(new java.util.HashMap<>((Map<?, ?>) list(get("/admin/tickets/callbacks", boss)).get(0)))
+                .containsEntry("attempts", 1).containsEntry("lastAttemptAt", india("2026-12-18T10:05").toString());
+        assertThat(count("ticket_events WHERE event = 'CALLBACK_NO_ANSWER'")).isEqualTo(1);
         CLOCK.set(india("2026-12-18T11:30"));
         assertThat(post("/admin/tickets/" + first.get("ticketId") + "/no-answer", null, boss).status()).isEqualTo(200);
         Map<Object, Object> tried = new java.util.HashMap<>((Map<?, ?>) list(get("/admin/tickets/callbacks", boss))
@@ -349,12 +355,16 @@ class PrioritySupportIntegrationTest {
                 + "period_end, test, imported, plan, created_at) VALUES (?, ?, 'WEBSITE', 'CHARGE', 'pay_SUP1', 199900, ?, ?, "
                 + "false, false, 'PRO', ?)", UUID.randomUUID(), pro, java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofDays(6))),
                 java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(24))), java.sql.Timestamp.from(NOW));
+        jdbc.update("INSERT INTO razorpay_payment_methods (subscription_id, method, seen_at) VALUES ('sub_SUPPORT1', "
+                + "'upi', ?)", java.sql.Timestamp.from(NOW));
         String ticket = ask(owner, "Is my AutoPay still on for this month");
         Reply r = get("/admin/tickets/" + ticket + "/shop-plan", boss);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         Map<String, Object> plan = map(r.body());
         assertThat(plan).containsOnlyKeys("shopName", "role", "plan", "pricePerMonth", "state", "trialEndsAt",
-                "paidUntil", "autoPay", "paysWith", "lastPayment")
+                "paidUntil", "autoPay", "paysWith", "autoPayMethod", "planChangeWaiting", "lastPayment")
+                // Deepak: how it is paid (what Razorpay's webhooks reported), and no plan change waiting
+                .containsEntry("autoPayMethod", "UPI").containsEntry("planChangeWaiting", null)
                 .containsEntry("role", "OWNER").containsEntry("plan", "PRO").containsEntry("pricePerMonth", 1999)
                 .containsEntry("autoPay", "ON").containsEntry("paysWith", "RAZORPAY")
                 .containsEntry("paidUntil", NOW.plus(java.time.Duration.ofDays(24)).toString());
@@ -377,8 +387,20 @@ class PrioritySupportIntegrationTest {
         // AutoPay stop asked, not yet confirmed: STOP_PENDING
         jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) VALUES ('sub_SUPPORT1', ?, ?)",
                 pro, java.sql.Timestamp.from(NOW));
+        // B3: a stop asked while Razorpay still charges the subscription in use: ON (it still renews until confirmed)
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay", "ON")
+                .containsEntry("paysWith", "RAZORPAY");
+        // Stopped: the salon's subscription forgotten, its cancel not confirmed: STOP_PENDING, naming Razorpay
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = NULL, razorpay_status = NULL WHERE "
+                + "shop_id = ?", pro);
         assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay",
-                "STOP_PENDING");
+                "STOP_PENDING").containsEntry("paysWith", "RAZORPAY");
+        // Google Play renewing instead: ON with Google Play, though the Razorpay stop still waits
+        jdbc.update("UPDATE salon_subscriptions SET play_purchase_token = 'play-sup-1', play_auto_renewing = true, "
+                + "play_expires_at = ? WHERE shop_id = ?", java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(20))),
+                pro);
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay", "ON")
+                .containsEntry("paysWith", "GOOGLE_PLAY").containsEntry("autoPayMethod", "GOOGLE_PLAY");
     }
 
     // ---------- helpers ----------
