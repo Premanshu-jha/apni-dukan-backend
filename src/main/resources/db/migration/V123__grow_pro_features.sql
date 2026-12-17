@@ -16,7 +16,7 @@ ALTER TABLE walk_in_contacts
 UPDATE walk_in_contacts SET wa_words = 'V1' WHERE whatsapp_ok AND wa_words IS NULL;
 ALTER TABLE walk_in_contacts
     ADD CONSTRAINT ck_walk_in_contacts_words CHECK (wa_words IS NULL OR whatsapp_ok) NOT VALID;
-ALTER TABLE walk_in_contacts VALIDATE CONSTRAINT ck_walk_in_contacts_words;
+-- (checked for the existing rows in V124, outside this file's transaction, so this short lock isn't held meanwhile)
 
 -- A walk-in's birthday, day and month only (never the year), one per number per salon. Kept only with a yes under
 -- the current words: added after the tick, deleted on STOP (every salon), with the number's last row (a cancelled or
