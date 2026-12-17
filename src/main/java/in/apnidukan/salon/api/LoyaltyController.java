@@ -2,8 +2,8 @@ package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.salon.service.Loyalty;
+import in.apnidukan.salon.service.NumberReads;
 import in.apnidukan.salon.service.SalonDayService;
-import in.apnidukan.salon.service.SalonWhatsApp;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -40,11 +40,11 @@ public class LoyaltyController {
     private final Loyalty loyalty;
     private final SalonDayService day;
     private final CurrentUserProvider currentUser;
-    private final in.apnidukan.common.security.RateLimiter limits;
+    private final NumberReads numberReads;
 
     public LoyaltyController(Loyalty loyalty, SalonDayService day, CurrentUserProvider currentUser,
-                             in.apnidukan.common.security.RateLimiter limits) {
-        this.limits = limits;
+                             NumberReads numberReads) {
+        this.numberReads = numberReads;
         this.loyalty = loyalty;
         this.day = day;
         this.currentUser = currentUser;
@@ -69,24 +69,25 @@ public class LoyaltyController {
 
     /** 400 INVALID_PHONE, 403 WALK_INS_NOT_ALLOWED, 429 TOO_MANY_REQUESTS, 503 SERVICE_BUSY. */
     @PostMapping("/api/v1/salon/loyalty/number")
-    public Loyalty.NumberState number(@Valid @RequestBody NumberRequest in) {
+    public Loyalty.NumberState number(@Valid @RequestBody NumberRequest body) {
         UUID me = currentUser.get().userId();
-        // 120 numbers an hour per person, on the same count as the WhatsApp number state (429 TOO_MANY_REQUESTS; 503
-        // SERVICE_BUSY while Redis doesn't answer)
-        SalonWhatsApp.requireNumberReadsLeft(limits, me);
-        return loyalty.number(me, in.phone());
+        // 120 distinct numbers an hour per person, with the WhatsApp number state and the prices (NumberReads: 429
+        // TOO_MANY_REQUESTS; 503 SERVICE_BUSY while Redis doesn't answer); the same number again is free
+        numberReads.require(me, body.phone());
+        return loyalty.number(me, body.phone());
     }
 
     /**
      * The walk-in form's prices once a number is typed: every service with the number's loyalty reward where it is
      * lower than the offer ({@code reward} set when there is one), worked out here. 400 INVALID_PHONE. It tells
-     * whether the number has a reward here, so it counts on the same 120 an hour as the number's other lookups
-     * (Nikhil's R2): 429 TOO_MANY_REQUESTS, 503 SERVICE_BUSY (GET /salon/walk-ins/prices, without a number, doesn't).
+     * whether the number has a reward here, so it counts on the same 120 distinct numbers an hour as the number's other
+     * lookups (Nikhil's R2, NumberReads: the minute's refresh of the same number is free): 429 TOO_MANY_REQUESTS, 503
+     * SERVICE_BUSY (GET /salon/walk-ins/prices, without a number, doesn't count).
      */
     @PostMapping("/api/v1/salon/walk-ins/prices")
     public BookingResponses.WalkInPrices walkInPrices(@Valid @RequestBody PricesRequest body) {
         UUID me = currentUser.get().userId();
-        SalonWhatsApp.requireNumberReadsLeft(limits, me);
+        numberReads.require(me, body.phone());
         return day.walkInPrices(me, body.at(), body.phone());
     }
 
