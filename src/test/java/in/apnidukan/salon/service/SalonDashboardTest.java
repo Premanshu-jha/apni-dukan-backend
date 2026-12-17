@@ -72,24 +72,13 @@ class SalonDashboardTest {
         clock = new TestClock(NOW);
     }
 
-    private SalonDashboard dashboard(boolean enabled, SalonPlan defaultPlan, int atOnce) {
-        return new SalonDashboard(access, store, plans, limits, clock, enabled, defaultPlan, 60, atOnce, 5, 100);
+    private SalonDashboard dashboard(int atOnce) {
+        return new SalonDashboard(access, store, plans, mock(in.apnidukan.common.context.WhatsAppOptOuts.class),
+                () -> true, limits, clock, 60, atOnce, 5, 100);
     }
 
     private SalonDashboard on() {
-        return dashboard(true, SalonPlan.START, 3);
-    }
-
-    @Test
-    void offTheDashboardIsNotFoundAndTheAppShowsNoTab() {
-        SalonDashboard off = dashboard(false, SalonPlan.START, 3);
-        assertThatThrownBy(() -> off.dashboard(OWNER, null, null)).isInstanceOfSatisfying(ApiException.class, e -> {
-            assertThat(e.getStatus().value()).isEqualTo(404);
-            assertThat(e.getCode()).isEqualTo("DASHBOARD_OFF");
-        });
-        assertThat(off.status(OWNER).enabled()).isFalse();
-        assertThat(off.status(OWNER).plan()).isNull();
-        verifyNoInteractions(store, access);
+        return dashboard(3);
     }
 
     @Test
@@ -106,7 +95,7 @@ class SalonDashboardTest {
     }
 
     @Test
-    void theDefaultPlanSendsOnlyItsSectionsAndASalonsOwnPlanWins() {
+    void withoutAPlanStartSendsOnlyItsSectionsAndASalonsOwnPlanWins() {
         DashboardView start = on().dashboard(OWNER, null, null);
         assertThat(start.plan()).isEqualTo("START");
         assertThat(start.visits()).isNotNull();
@@ -136,10 +125,6 @@ class SalonDashboardTest {
         assertThat(pro.income().months()).hasSize(6);
         assertThat(pro.month().month()).isEqualTo("2026-12");
         assertThat(pro.month().earliestMonth()).isEqualTo("2026-07");
-
-        // The default plan itself is a setting (all of them, until the tiers launch, if so decided)
-        when(plans.planOf(SHOP)).thenReturn(Optional.empty());
-        assertThat(dashboard(true, SalonPlan.PRO, 3).dashboard(OWNER, null, null).month()).isNotNull();
     }
 
     @Test
@@ -184,7 +169,7 @@ class SalonDashboardTest {
 
     @Test
     void theLightPoolHoldsFiveReadsAtOnce() throws Exception {
-        SalonDashboard d = dashboard(true, SalonPlan.START, 10);
+        SalonDashboard d = dashboard(10);
         d.dashboard(OWNER, null, null);   // the core is now kept: what follows are light reads (this week)
         AtomicBoolean hold = new AtomicBoolean(true);
         CountDownLatch inside = new CountDownLatch(5);
@@ -360,7 +345,7 @@ class SalonDashboardTest {
             finish.await(10, TimeUnit.SECONDS);
             return true;
         });
-        SalonDashboard d = dashboard(true, SalonPlan.START, 1);
+        SalonDashboard d = dashboard(1);
         d.dashboard(OWNER, null, null);   // this salon's core is now kept
         ExecutorService one = Executors.newSingleThreadExecutor();
         try {
@@ -393,7 +378,7 @@ class SalonDashboardTest {
             finish.await(10, TimeUnit.SECONDS);
             return true;
         });
-        SalonDashboard d = dashboard(true, SalonPlan.START, 1);
+        SalonDashboard d = dashboard(1);
         ExecutorService one = Executors.newSingleThreadExecutor();
         try {
             Future<DashboardView> slow = one.submit(() -> d.dashboard(OWNER, null, null));
@@ -423,5 +408,20 @@ class SalonDashboardTest {
             assertThat(e.getRetryAfterSeconds()).isEqualTo(12L);
         });
         verifyNoInteractions(store);
+    }
+
+    @Test
+    void dueSaysClozestRemindsTheWalkInsOnWhatsAppButNotTheNumbersThatRepliedStop() {
+        when(plans.planOf(SHOP)).thenReturn(Optional.of(in.apnidukan.salon.domain.SalonPlan.GROW));
+        when(store.due(eq(SHOP), any(), any(), any(), anyInt())).thenReturn(new DashboardStore.DueList(5, 1,
+                List.of(), List.of("9848012345", "9848012346", "9848012347")));
+        in.apnidukan.common.context.WhatsAppOptOuts optOuts = mock(in.apnidukan.common.context.WhatsAppOptOuts.class);
+        when(optOuts.stoppedAmong(any())).thenReturn(java.util.Set.of("9848012346"));
+        SalonDashboard d = new SalonDashboard(access, store, plans, optOuts, () -> true, limits, clock, 60, 3, 5, 100);
+        assertThat(d.dashboard(OWNER, null, null).due().auto()).as("1 online + 2 walk-ins").isEqualTo(3);
+        // Deepak 3: before WhatsApp is set up no walk-in is counted as reminded
+        SalonDashboard notLive = new SalonDashboard(access, store, plans, optOuts, () -> false, limits, clock, 60, 3, 5,
+                100);
+        assertThat(notLive.dashboard(OWNER, null, null).due().auto()).as("the online one only").isEqualTo(1);
     }
 }

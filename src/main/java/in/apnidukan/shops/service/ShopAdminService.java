@@ -431,10 +431,10 @@ public class ShopAdminService {
         addressRequests.pending(shopId).ifPresent(r -> applyAddressRequest(adminId, shop, r));
         dashboardCounts.clearAfterCommit();
         String name = shop.details().name();
-        // The plan it has in the trial and keeps if it pays (plans on), else the single price of before
+        // The plan it has in the trial and keeps if it pays
         in.apnidukan.shops.domain.Plan plan = subscriptions.approvalPlan();
-        int price = subscriptions.priceOf(plan);
-        String then = plan == null ? "₹" + price : SubscriptionService.named(plan, ", ") + "₹" + price;
+        String price = in.apnidukan.common.notify.IndianRupees.format(subscriptions.priceOf(plan));
+        String then = SubscriptionService.named(plan, ", ") + "₹" + price;
         if (wasLive) {
             tellOwner(shop, "SHOP_RECHECKED", "Your changes are checked",
                     "Our field team checked the changes to " + name + ". Nothing more to do.",
@@ -445,10 +445,8 @@ public class ShopAdminService {
                             + trialEnds.map(ends -> " Your free trial runs until " + SubscriptionService.day(ends)
                                     + "; then " + then + " a month. Nothing to pay now.")
                                     .orElse(""),
-                    Text.of("SHOP_APPROVED", Map.of("name", name, "trial", trialEnds.<Object>map(ends -> plan == null
-                            ? Text.of("SHOP_APPROVED.trial", Map.of("day", SubscriptionService.dayValue(ends),
-                                    "price", price))
-                            : Text.of("SHOP_APPROVED.trialPlan", Map.of("day", SubscriptionService.dayValue(ends),
+                    Text.of("SHOP_APPROVED", Map.of("name", name, "trial", trialEnds.<Object>map(ends ->
+                            Text.of("SHOP_APPROVED.trialPlan", Map.of("day", SubscriptionService.dayValue(ends),
                                     "price", price, "plan", PlanChanges.label(plan)))).orElse(""))));
         } else {
             tellOwner(shop, "SHOP_APPROVED", "Your shop is live",

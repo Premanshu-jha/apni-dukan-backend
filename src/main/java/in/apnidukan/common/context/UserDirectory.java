@@ -77,6 +77,19 @@ public interface UserDirectory {
     /** What this person may do on the admin website (NONE for an unknown or deleted account). */
     TeamRole teamRole(UUID userId);
 
+    /**
+     * N3: a (normalised) phone that only testers or Google's reviewer use: the Play review number, a test phone
+     * (OTP test mode), or a test account's. A shop is never handed over to one.
+     */
+    default boolean testOrReviewPhone(String phone) {
+        return false;
+    }
+
+    /** N3: a test account (users.test_account, the Play reviewer's included). */
+    default boolean isTestAccount(UUID userId) {
+        return false;
+    }
+
     record Person(UUID id, String name, String phone) {
     }
 }

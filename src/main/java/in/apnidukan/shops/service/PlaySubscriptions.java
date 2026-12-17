@@ -258,7 +258,7 @@ public class PlaySubscriptions {
             boolean newOrder = play.orderId() != null && ledger.chargeAmount(play.orderId()).isEmpty()
                     && orderTotal != null && orderTotal > 0;
             subscriptions.paidByPlay(salon, play.expiresAt(), planName, (int) (paise / 100), now);
-            if (catalog.enabled() && planName != null && newOrder) {
+            if (planName != null && newOrder) {
                 store.playPaidPlan(salon.shopId(), planName, play.expiresAt(), now);
             }
             // The period's order in the payments ledger (analytics); each renewal is a new order
@@ -291,17 +291,13 @@ public class PlaySubscriptions {
     }
 
     /**
-     * The plans of a purchase (plans on): the highest plan paid for now among its line items, the plan a deferred
-     * change moves to at the renewal (deferredItemReplacement, or a second, lower item that renews), and the product
-     * paid for now. All null with the plans off (the single product).
+     * The plans of a purchase: the highest plan paid for now among its line items, the plan a deferred change moves to
+     * at the renewal (deferredItemReplacement, or a second, lower item that renews), and the product paid for now.
      */
     record Plans(Plan now, Plan next, String product) {
     }
 
     Plans plans(GooglePlay.PlaySubscription play, Instant asked) {
-        if (!catalog.enabled()) {
-            return new Plans(null, null, null);
-        }
         Plan current = null;
         String product = null;
         for (GooglePlay.LineItem item : play.items()) {
@@ -333,9 +329,9 @@ public class PlaySubscriptions {
         return new Plans(current, next == current ? null : next, product);
     }
 
-    /** Google's total for the purchase's latest order (plans on; asked outside any transaction), or null. */
+    /** Google's total for the purchase's latest order (asked outside any transaction), or null. */
     private Long orderTotal(GooglePlay.PlaySubscription play) {
-        if (!catalog.enabled() || !play.paid() || play.orderId() == null) {
+        if (!play.paid() || play.orderId() == null) {
             return null;
         }
         Optional<Long> total = googlePlay.orderTotalPaise(play.orderId());
@@ -351,7 +347,7 @@ public class PlaySubscriptions {
             return;
         }
         try {
-            googlePlay.acknowledge(purchaseToken, catalog.enabled() ? plans(play, now()).product() : null);
+            googlePlay.acknowledge(purchaseToken, plans(play, now()).product());
             transactions.executeWithoutResult(s -> store.playAcknowledged(purchaseToken));
         } catch (ApiException e) {
             log.warn("Google Play didn't take the acknowledgement now; will try again");

@@ -137,4 +137,47 @@
         <Method name="doFilterInternal"/>
         <Bug pattern="PERMISSIVE_CORS"/>
     </Match>
+    <!-- The admin ticket list (TicketStore.list, F3): listQuery builds one UNION ALL branch per status and Pro group
+         from fixed SQL only (the columns, fixed conditions, "?" for every value: the statuses, the assignee, the times
+         and the cursor are parameters) and hands it over in its Query record, so the statement isn't a compile-time
+         constant; nothing typed by anyone is in it. -->
+    <Match>
+        <Bug pattern="SQL_INJECTION_SPRING_JDBC"/>
+        <Class name="in.apnidukan.helpdesk.repo.TicketStore"/>
+        <Method name="list"/>
+    </Match>
+    <!-- Come-back reminders' statements (V123): VisitFollowUpStore.ownGapAt joins fixed SQL around one of two fixed
+         subqueries (BOOKING_VISITS, WALK_IN_VISITS), so the statement isn't a compile-time constant; nothing typed by
+         anyone is in it, every value is a parameter. Used when a visit finishes early (addFinished) and by the
+         automatic end (AppointmentStore.completeEnded). -->
+    <Match>
+        <Bug pattern="SQL_INJECTION_SPRING_JDBC"/>
+        <Or>
+            <And>
+                <Class name="in.apnidukan.salon.repo.VisitFollowUpStore"/>
+                <Method name="addFinished"/>
+            </And>
+            <And>
+                <Class name="in.apnidukan.salon.repo.AppointmentStore"/>
+                <Method name="completeEnded"/>
+            </And>
+        </Or>
+    </Match>
+    <!-- The Due lists (stream C): the Customers DUE chip (CustomerStore.page, LIST_DUE) and the Dashboard's Due
+         (DashboardStore.due, DUE) carry CustomerStore.DUE_ON, which joins fixed SQL around VisitFollowUpStore.ownGapAt
+         (fixed SQL around one of two fixed subqueries), so the statements aren't compile-time constants; nothing typed
+         by anyone is in them (the search is a parameter), every value is a parameter. Run inside ReadCopy.read. -->
+    <Match>
+        <Bug pattern="SQL_INJECTION_SPRING_JDBC"/>
+        <Or>
+            <And>
+                <Class name="in.apnidukan.salon.repo.CustomerStore"/>
+                <Method name="~lambda\$page\$.*"/>
+            </And>
+            <And>
+                <Class name="in.apnidukan.salon.repo.DashboardStore"/>
+                <Method name="~lambda\$due\$.*"/>
+            </And>
+        </Or>
+    </Match>
 </FindBugsFilter>

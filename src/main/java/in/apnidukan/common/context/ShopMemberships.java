@@ -14,6 +14,15 @@ public interface ShopMemberships {
 
     Optional<Membership> find(UUID userId);
 
+    /** find() for several people in one query (those in no shop are left out). */
+    default Map<UUID, Membership> findAll(java.util.Collection<UUID> userIds) {
+        Map<UUID, Membership> out = new java.util.HashMap<>();
+        for (UUID id : userIds) {
+            find(id).ifPresent(m -> out.put(id, m));
+        }
+        return out;
+    }
+
     /** Everyone working in this shop, owner first, then by when they joined. */
     List<Member> members(UUID shopId);
 

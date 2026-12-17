@@ -164,6 +164,71 @@ public class PlanChangeStore {
                 + "WHERE id = ? AND status IN ('OPEN', 'PAID', 'APPROVED')", status, ts(now), id) == 1;
     }
 
+    /** The Play Store app's token for this change (user choice billing), latest kept; see V122. */
+    public void saveAppToken(UUID id, String token) {
+        jdbc.update("UPDATE salon_plan_changes SET app_billing_token = ? WHERE id = ?", token, id);
+    }
+
+    /** Whether another change (any salon's) has this token: Google takes each token for one purchase only. */
+    public boolean tokenTakenByOther(String token, UUID id) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_plan_changes WHERE app_billing_token = ? "
+                + "AND id <> ?)", Boolean.class, token, id);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * Whether the salon's card AutoPay was changed in place in the Play Store app with this token (a card change DONE
+     * with it): its later charges go on from that change's report.
+     */
+    public boolean cardChangedWithToken(UUID shopId, String token) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_plan_changes WHERE shop_id = ? "
+                + "AND mode = 'CARD' AND status = 'DONE' AND app_billing_token = ?)", Boolean.class, shopId, token);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * Google refused the first report made with this token: the salon's changes no longer carry it, so a later
+     * promotion doesn't make their subscription the app's (the token stays in the refused report, so it is never
+     * taken again).
+     */
+    public void forgetAppToken(UUID shopId, String token) {
+        jdbc.update("UPDATE salon_plan_changes SET app_billing_token = NULL WHERE shop_id = ? "
+                + "AND app_billing_token = ?", shopId, token);
+    }
+
+    /** The change's Play Store app token, if it was made there after Razorpay was picked on Google's screen. */
+    public Optional<String> appToken(UUID id) {
+        return jdbc.queryForList("SELECT app_billing_token FROM salon_plan_changes WHERE id = ? "
+                + "AND app_billing_token IS NOT NULL", String.class, id).stream().findFirst();
+    }
+
+    /**
+     * The salon's latest dropped or replaced change with money on it (its difference paid, in time or too late: a
+     * replaced change's only after it was replaced, so it goes back) whose month isn't over yet ({@code period_end}
+     * after {@code now}), if any: what the Subscription screen says about that money.
+     */
+    public Optional<Change> droppedWithMoney(UUID shopId, Instant now) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_plan_changes WHERE shop_id = ? "
+                + "AND status IN ('DROPPED', 'REPLACED') "
+                + "AND payment_id IS NOT NULL AND period_end > ? ORDER BY updated_at DESC LIMIT 1", CHANGE,
+                shopId, ts(now)).stream().findFirst();
+    }
+
+    /** A difference paid after its change was over (refunded): the payment is noted on the change, if it has none. */
+    public void notePayment(UUID id, String paymentId, Instant paidAt) {
+        jdbc.update("UPDATE salon_plan_changes SET payment_id = ?, paid_at = ? WHERE id = ? AND payment_id IS NULL "
+                + "AND status NOT IN ('OPEN', 'PAID', 'APPROVED')", paymentId, ts(paidAt), id);
+    }
+
+    /** A refund due for this payment: its amount and when it went (null: not yet). */
+    public record Refund(long amountPaise, Instant refundedAt) {
+    }
+
+    public Optional<Refund> refund(String paymentId) {
+        return jdbc.query("SELECT amount_paise, refunded_at FROM subscription_refunds_due WHERE payment_id = ?",
+                (rs, i) -> new Refund(rs.getLong(1), instant(rs.getTimestamp(2))), paymentId).stream().findFirst();
+    }
+
     /** Waiting changes whose next charge is due before {@code before} (too close to promote any more). */
     public List<Change> dueBefore(Instant before, int limit) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_plan_changes WHERE status IN ('OPEN', 'PAID', "
@@ -200,7 +265,7 @@ public class PlanChangeStore {
     /** Refunds still to make that no server took since {@code before}, oldest first. */
     public List<RefundDue> refundsDue(Instant before, int limit) {
         return jdbc.query("SELECT payment_id, amount_paise FROM subscription_refunds_due WHERE refunded_at IS NULL "
-                        + "AND (tried_at IS NULL OR tried_at < ?) ORDER BY created_at LIMIT ?",
+                        + "AND settled_by IS NULL AND (tried_at IS NULL OR tried_at < ?) ORDER BY created_at LIMIT ?",
                 (rs, i) -> new RefundDue(rs.getString(1), rs.getLong(2)), ts(before), limit);
     }
 
@@ -211,14 +276,26 @@ public class PlanChangeStore {
      */
     public Optional<Integer> claimRefund(String paymentId, Instant now, Instant before) {
         return jdbc.queryForList("UPDATE subscription_refunds_due SET tried_at = ?, attempts = attempts + 1 "
-                + "WHERE payment_id = ? AND refunded_at IS NULL AND (tried_at IS NULL OR tried_at < ?) "
-                + "RETURNING failures", Integer.class, ts(now), paymentId, ts(before)).stream().findFirst();
+                + "WHERE payment_id = ? AND refunded_at IS NULL AND settled_by IS NULL "
+                + "AND (tried_at IS NULL OR tried_at < ?) RETURNING failures", Integer.class, ts(now), paymentId, ts(before)).stream().findFirst();
     }
 
     /** Razorpay took the refund (or the payment is refunded already). */
     public void refunded(String paymentId, Instant now) {
         jdbc.update("UPDATE subscription_refunds_due SET refunded_at = ? WHERE payment_id = ? AND refunded_at IS NULL",
                 ts(now), paymentId);
+    }
+
+    /** Why this payment is kept to refund, if it is. */
+    public Optional<String> refundReason(String paymentId) {
+        return jdbc.queryForList("SELECT reason FROM subscription_refunds_due WHERE payment_id = ?", String.class,
+                paymentId).stream().findFirst();
+    }
+
+    /** The salon's payments kept to refund (refunded or not). */
+    public java.util.Set<String> refundsOf(UUID shopId) {
+        return new java.util.HashSet<>(jdbc.queryForList("SELECT payment_id FROM subscription_refunds_due "
+                + "WHERE shop_id = ?", String.class, shopId));
     }
 
     /** Whether this payment is one to refund (kept in subscription_refunds_due, refunded or not). */
@@ -228,10 +305,79 @@ public class PlanChangeStore {
         return Boolean.TRUE.equals(yes);
     }
 
-    /** Razorpay says our refund failed (refund.failed): due again, at once. Returns whether it is one of ours. */
+    /**
+     * A refund that isn't going through: not refunded, and Razorpay failed it at least once or it was tried
+     * {@code tries} times or more (the admin website's list, newest first).
+     */
+    public record Failing(String paymentId, UUID shopId, String shopName, long amountPaise, String reason, int attempts,
+                          int failures, Instant createdAt, Instant triedAt) {
+    }
+
+    private static final String FAILING = "FROM subscription_refunds_due d LEFT JOIN shops s ON s.id = d.shop_id "
+            + "WHERE d.refunded_at IS NULL AND (d.failures > 0 OR d.attempts >= ?)";
+
+    public List<Failing> failing(int tries, int limit) {
+        return jdbc.query("SELECT d.payment_id, d.shop_id, s.name, d.amount_paise, d.reason, d.attempts, d.failures, "
+                        + "d.created_at, d.tried_at " + FAILING + " ORDER BY d.created_at DESC LIMIT ?",
+                (rs, i) -> new Failing(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3), rs.getLong(4),
+                        rs.getString(5), rs.getInt(6), rs.getInt(7), instant(rs.getTimestamp(8)),
+                        instant(rs.getTimestamp(9))), tries, limit);
+    }
+
+    public long failingCount(int tries) {
+        Long n = jdbc.queryForObject("SELECT count(*) " + FAILING, Long.class, tries);
+        return n == null ? 0 : n;
+    }
+
+    /** How many times this refund was tried so far. */
+    public int attempts(String paymentId) {
+        Integer n = jdbc.queryForList("SELECT attempts FROM subscription_refunds_due WHERE payment_id = ?",
+                Integer.class, paymentId).stream().findFirst().orElse(0);
+        return n == null ? 0 : n;
+    }
+
+    /** What settling a refund by hand did. */
+    public enum Settled { DONE, NOT_FAILING, TRYING }
+
+    /** A refund still to make, as settling it by hand needs it. */
+    public record Due(String paymentId, long amountPaise) {
+    }
+
+    /** The refund, if it is still to make (not refunded, not settled by hand). */
+    public Optional<Due> due(String paymentId) {
+        return jdbc.query("SELECT payment_id, amount_paise FROM subscription_refunds_due WHERE payment_id = ? "
+                        + "AND refunded_at IS NULL AND settled_by IS NULL",
+                (rs, i) -> new Due(rs.getString(1), rs.getLong(2)), paymentId).stream().findFirst();
+    }
+
+    /**
+     * A super admin paid a failing refund back by hand ({@code note}: how): done, no more tries. Never while a try
+     * may be on its way to Razorpay (taken since {@code triedBefore}: TRYING), and claimRefund never takes it after
+     * (the same row, the same condition: one of the two wins). NOT_FAILING when it isn't one still to refund.
+     */
+    public Settled settledByHand(String paymentId, UUID by, String note, Instant now, Instant triedBefore) {
+        if (jdbc.update("UPDATE subscription_refunds_due SET refunded_at = ?, settled_by = ?, settled_note = ? "
+                + "WHERE payment_id = ? AND refunded_at IS NULL AND settled_by IS NULL "
+                + "AND (tried_at IS NULL OR tried_at < ?)", ts(now), by, note, paymentId, ts(triedBefore)) == 1) {
+            return Settled.DONE;
+        }
+        return due(paymentId).isPresent() ? Settled.TRYING : Settled.NOT_FAILING;
+    }
+
+    /**
+     * Razorpay says our refund failed (refund.failed): due again, at once. Returns whether it is one of ours still to
+     * make: one settled by hand stays settled (paid back already: trying again would pay twice).
+     */
     public boolean refundFailed(String paymentId) {
         return jdbc.update("UPDATE subscription_refunds_due SET refunded_at = NULL, tried_at = NULL, "
-                + "failures = failures + 1 WHERE payment_id = ?", paymentId) == 1;
+                + "failures = failures + 1 WHERE payment_id = ? AND settled_by IS NULL", paymentId) == 1;
+    }
+
+    /** Whether this refund was settled by hand (a refund.failed for it then changes nothing). */
+    public boolean settledByHand(String paymentId) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM subscription_refunds_due WHERE payment_id = ? "
+                + "AND settled_by IS NOT NULL)", Boolean.class, paymentId);
+        return Boolean.TRUE.equals(yes);
     }
 
     // ---------- reminders ----------

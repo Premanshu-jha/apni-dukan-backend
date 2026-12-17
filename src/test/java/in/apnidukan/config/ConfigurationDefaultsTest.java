@@ -33,6 +33,24 @@ class ConfigurationDefaultsTest {
     }
 
     @Test
+    void thePolicyVersionsAre17DecemberUnlessTheEnvironmentSetsThem() throws IOException {
+        PropertySourcesPropertyResolver r = defaults();
+        assertThat(r.getProperty("app.policy.customer-version")).isEqualTo("2026-12-17");
+        assertThat(r.getProperty("app.policy.partner-version")).isEqualTo("2026-12-17");
+        // Sneha's M5: a moved release day is set in Railway, no new build
+        MutablePropertySources sources = new MutablePropertySources();
+        sources.addFirst(new PropertiesPropertySource("application",
+                PropertiesLoaderUtils.loadProperties(new ClassPathResource("application.properties"))));
+        java.util.Properties env = new java.util.Properties();
+        env.setProperty("POLICY_CUSTOMER_VERSION", "2026-12-20");
+        env.setProperty("POLICY_PARTNER_VERSION", "2026-12-21");
+        sources.addFirst(new PropertiesPropertySource("environment", env));
+        PropertySourcesPropertyResolver set = new PropertySourcesPropertyResolver(sources);
+        assertThat(set.getProperty("app.policy.customer-version")).isEqualTo("2026-12-20");
+        assertThat(set.getProperty("app.policy.partner-version")).isEqualTo("2026-12-21");
+    }
+
+    @Test
     void signInAndSmsLimitsAreSizedForRealTraffic() throws IOException {
         PropertySourcesPropertyResolver r = defaults();
         SignInLimits limits = new SignInLimits(number(r, "app.auth.ip-sends-per-hour"),

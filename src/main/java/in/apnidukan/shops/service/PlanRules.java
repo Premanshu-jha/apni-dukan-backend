@@ -7,7 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 
 /**
- * Premanshu's plan rules, worked out from the salon's subscription row (plans on; see "Plans" in the README):
+ * Premanshu's plan rules, worked out from the salon's subscription row (see "Plans" in the README):
  * <ul>
  *   <li>The 30-day free trial gives Grow ({@link Plan#TRIAL}).</li>
  *   <li>A paid month has the plan it was paid for (salon_subscriptions.paid_plan: the charge's plan, or the higher

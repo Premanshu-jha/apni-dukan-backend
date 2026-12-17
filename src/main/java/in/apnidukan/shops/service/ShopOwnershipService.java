@@ -72,7 +72,7 @@ import java.util.stream.Collectors;
  * helper's membership is only deleted while it isn't OWNER (ShopService.removeMember checks under its row lock).
  */
 @Service
-public class ShopOwnershipService implements TestAccountShops {
+public class ShopOwnershipService implements TestAccountShops, in.apnidukan.common.context.OwnedShops {
 
     private static final Logger log = LoggerFactory.getLogger(ShopOwnershipService.class);
 
@@ -87,6 +87,8 @@ public class ShopOwnershipService implements TestAccountShops {
     /** The field team's note on a shop closed because its test account was claimed by the number's holder. */
     static final String TEST_ACCOUNT_CLAIMED = "Closed automatically: a test account's shop, and the number's real "
             + "holder signed in";
+    /** The field team's note on a shop closed by support because its owner asked to delete their account (M13). */
+    static final String ACCOUNT_DELETION = "Closed by Clozest support: the owner asked to delete their account";
     /** The answer to every hand-over request, whether or not the number has an account. */
     public static final String SAME_ANSWER = "If that number has a Clozest account, they'll see your request.";
 
@@ -203,6 +205,53 @@ public class ShopOwnershipService implements TestAccountShops {
         }
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<OwnedShop> ownedBy(UUID userId) {
+        return members.findByUserId(userId).filter(m -> m.getRole() == ShopRole.OWNER)
+                .flatMap(m -> shops.findById(m.getShopId())).map(this::owned);
+    }
+
+    /**
+     * M13: support closes the shop of an owner deleting their account (a verified request), the same closing as the
+     * owner's own (closeLocked: AutoPay and Google Play stopped, bookings cancelled, everyone leaves), without the
+     * owner's edit code or version: support acts on the request, not in the owner's app.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<OwnedShop> closeForAccountDeletion(UUID ownerId, UUID by) {
+        Optional<ShopMember> member = members.findByUserId(ownerId).filter(m -> m.getRole() == ShopRole.OWNER);
+        if (member.isEmpty()) {
+            return Optional.empty();
+        }
+        UUID shopId = member.get().getShopId();
+        Shop shop = shops.lockById(shopId).orElseThrow();
+        Optional<ShopMember> owner = members.findByShopIdAndUserId(shopId, ownerId)
+                .filter(m -> m.getRole() == ShopRole.OWNER);   // read again under the shop's lock
+        if (owner.isEmpty()) {
+            return Optional.empty();   // handed over or closed a moment ago
+        }
+        OwnedShop before = owned(shop);
+        closeLocked(shop, owner.get(), by, ACCOUNT_DELETION, now());
+        return Optional.of(before);
+    }
+
+    @Override
+    public boolean autoPayStopPending(UUID shopId) {
+        return subscriptions.autoPayCancelWaiting(shopId);
+    }
+
+    @Override
+    public boolean googlePlayStopPending(UUID shopId) {
+        return subscriptions.googlePlayStopWaiting(shopId);
+    }
+
+    private OwnedShop owned(Shop shop) {
+        boolean[] renewing = subscriptions.renewing(shop.getId());
+        return new OwnedShop(shop.getId(), shop.getShopCode(), shop.details().name(), shop.getType().name(),
+                shop.getStatus().name(), renewing[0], renewing[1]);
+    }
+
     /**
      * The closing itself, the shop's row locked: CLOSED at once (no booking can be made from now on), its waiting
      * hand-over and invitations cancelled, the salon told (it queues the cancel of upcoming bookings, done in the
@@ -265,6 +314,11 @@ public class ShopOwnershipService implements TestAccountShops {
         if (me != null && phone.equals(me.phone())) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                     Map.of("phone", "is your own number"));
+        }
+        if (users.testOrReviewPhone(phone)) {
+            // N3: a shop is never handed to Google's reviewer or to a tester's number (it would leave the real owner
+            // and be kept out of the analytics). Said openly: these numbers are ours, not a person's.
+            throw handoverNotAllowed();
         }
         Instant now = now();
         handovers.expire(shopId, now);
@@ -337,6 +391,11 @@ public class ShopOwnershipService implements TestAccountShops {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
         }
         users.requireCompleteProfile(userId);   // an owner, like anyone registering a shop
+        Person taker = users.find(Set.of(userId)).get(userId);
+        if (users.isTestAccount(userId) || (taker != null && users.testOrReviewPhone(taker.phone()))) {
+            // N3: asked before the number became the review number or a test one
+            throw handoverNotAllowed();
+        }
         Instant now = now();
         Handover h = handovers.lock(handoverId).orElseThrow();
         requireWaiting(h, now);
@@ -511,4 +570,11 @@ public class ShopOwnershipService implements TestAccountShops {
     private Instant now() {
         return Instant.now(clock).truncatedTo(ChronoUnit.MICROS);
     }
+
+    /** N3: 409 HANDOVER_NOT_ALLOWED, to the Play review number or a test account or number. */
+    private static ApiException handoverNotAllowed() {
+        return new ApiException(HttpStatus.CONFLICT, "HANDOVER_NOT_ALLOWED",
+                "A shop can't be handed over to this number. Ask Clozest support if you need help.");
+    }
+
 }

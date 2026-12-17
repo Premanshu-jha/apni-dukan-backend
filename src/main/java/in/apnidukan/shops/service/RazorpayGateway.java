@@ -80,15 +80,16 @@ public class RazorpayGateway {
         this.http = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
     }
 
-    /** Payments can be taken: the key id, its secret and the plan are set. */
+    /**
+     * The key id, its secret and RAZORPAY_PLAN_ID are set. Salons' subscriptions are sold only on the three plans
+     * (PlanCatalog, with {@link #keysSet}); this is still what kirana's payments and the payments import
+     * (PaymentImport, which lists that plan's old subscriptions) wait for.
+     */
     public boolean configured() {
         return keysSet() && !planId.isBlank();
     }
 
-    /**
-     * The key id and its secret are set (the three plans' Razorpay plans are PlanCatalog's: with them, the single
-     * RAZORPAY_PLAN_ID may be empty).
-     */
+    /** The key id and its secret are set (the three plans' Razorpay plans are PlanCatalog's). */
     public boolean keysSet() {
         return !keyId.isBlank() && !keySecret.isBlank();
     }
@@ -110,22 +111,12 @@ public class RazorpayGateway {
     }
 
     /**
-     * A new subscription to the monthly plan for this salon. {@code startAt}: the first charge's day (the trial's
-     * end), or null to charge the first month as soon as the owner approves AutoPay. The salon's id goes in its notes,
-     * so every webhook about it says which salon it is.
+     * A new subscription to Razorpay plan {@code razorpayPlanId} (one of the three plans') for this salon.
+     * {@code startAt}: the first charge's day (the trial's end), or null to charge the first month as soon as the owner
+     * approves AutoPay. The salon's id goes in its notes, so every webhook about it says which salon it is;
+     * {@code changeId}: the plan change it is made for (in its notes too), or null.
      */
-    public Created createSubscription(UUID shopId, Instant startAt) {
-        requireConfigured();
-        return createSubscription(shopId, startAt, planId, null, 0);
-    }
-
-    /**
-     * A new subscription to Razorpay plan {@code razorpayPlanId} (one of the three plans'). {@code changeId}: the plan
-     * change it is made for (in its notes, with the salon), or null. {@code upfrontPaise} above 0: taken with the
-     * first approval (an add-on; only where Razorpay allows it, see PlanCatalog.upfrontOnUpi).
-     */
-    public Created createSubscription(UUID shopId, Instant startAt, String razorpayPlanId, UUID changeId,
-                                      long upfrontPaise) {
+    public Created createSubscription(UUID shopId, Instant startAt, String razorpayPlanId, UUID changeId) {
         requireKeys();
         if (razorpayPlanId == null || razorpayPlanId.isBlank()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
@@ -138,10 +129,6 @@ public class RazorpayGateway {
         body.put("customer_notify", 0);   // the app opens the checkout itself; Razorpay sends no links of its own
         if (startAt != null) {
             body.put("start_at", startAt.getEpochSecond());
-        }
-        if (upfrontPaise > 0) {
-            body.put("addons", List.of(Map.of("item", Map.of("name", "Plan upgrade: the rest of this month",
-                    "amount", upfrontPaise, "currency", "INR"))));
         }
         body.put("notes", changeId == null ? Map.of("shop_id", shopId.toString())
                 : Map.of("shop_id", shopId.toString(), "plan_change_id", changeId.toString()));
@@ -178,8 +165,8 @@ public class RazorpayGateway {
 
     /**
      * Cancels a subscription at once (no more charges, retries stopped). True once it is cancelled, or Razorpay says
-     * it can't be (already cancelled, completed or expired: Razorpay answers 400 BAD_REQUEST_ERROR). 503
-     * PAYMENTS_UNAVAILABLE when Razorpay doesn't answer; the caller tries again later.
+     * it can't be because it is over already (400 "Subscription is not cancellable in cancelled status.", or expired,
+     * completed). 503 PAYMENTS_UNAVAILABLE for any other answer or none; the caller tries again later.
      */
     public boolean cancelSubscription(String subscriptionId) {
         requireKeys();
@@ -194,11 +181,18 @@ public class RazorpayGateway {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString("{\"cancel_at_cycle_end\":0}"))
                     .build();
-            int status = http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
-            if (status / 100 == 2 || status == 400) {
+            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            int status = response.statusCode();
+            if (status / 100 == 2) {
                 return true;
             }
-            log.warn("Razorpay didn't cancel a subscription: HTTP {}", status);
+            // Only Razorpay's own "it can't be cancelled any more" (already cancelled, expired or completed) counts as
+            // done; any other refusal (another operation in progress, a bad request) is tried again
+            String why = errorDescription(response.body());
+            if (status == 400 && OVER_ALREADY.matcher(why).find()) {
+                return true;
+            }
+            log.warn("Razorpay didn't cancel a subscription: HTTP {} {}", status, why);
             throw unavailable();
         } catch (IOException e) {
             log.warn("Razorpay didn't answer a cancel: {}", e.getClass().getSimpleName());
@@ -492,6 +486,25 @@ public class RazorpayGateway {
         return out;
     }
 
+    /**
+     * A subscription and a payment exactly as Razorpay has them (their JSON entities), for a super admin's "check the
+     * payment again" (SubscriptionService.checkPayments), which applies them as the webhook would. 503
+     * PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
+     */
+    public JsonNode subscriptionEntity(String subscriptionId) {
+        if (!subscriptionId.matches("sub_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay subscription id");
+        }
+        return get("/v1/subscriptions/" + subscriptionId);
+    }
+
+    public JsonNode paymentEntity(String paymentId) {
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay payment id");
+        }
+        return get("/v1/payments/" + paymentId);
+    }
+
     /** One payment. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer. */
     public Payment payment(String paymentId) {
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
@@ -552,6 +565,10 @@ public class RazorpayGateway {
         }
     }
 
+    /** Razorpay's words for a cancel of a subscription that is over already (its cancel API's 400s). */
+    static final java.util.regex.Pattern OVER_ALREADY = java.util.regex.Pattern.compile(
+            "not cancellable in (cancelled|expired|completed) status", java.util.regex.Pattern.CASE_INSENSITIVE);
+
     /** Razorpay's error.description in an answer (cut to 200 characters), or "". */
     private static String errorDescription(byte[] body) {
         try {
@@ -581,13 +598,6 @@ public class RazorpayGateway {
 
     private void requireKeys() {
         if (!keysSet()) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
-                    "Payments aren't set up yet. Please try again later.");
-        }
-    }
-
-    private void requireConfigured() {
-        if (!configured()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
                     "Payments aren't set up yet. Please try again later.");
         }

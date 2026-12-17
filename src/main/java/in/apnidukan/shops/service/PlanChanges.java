@@ -10,12 +10,14 @@ import in.apnidukan.shops.domain.ShopRole;
 import in.apnidukan.shops.repo.PaymentLedger;
 import in.apnidukan.shops.repo.PlanChangeStore;
 import in.apnidukan.shops.repo.PlanChangeStore.Change;
+import in.apnidukan.shops.repo.PlayReportStore;
 import in.apnidukan.shops.repo.ShopMemberRepository;
 import in.apnidukan.shops.repo.SubscriptionStore;
 import in.apnidukan.shops.repo.SubscriptionStore.Row;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -39,14 +41,14 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Changing plan on Razorpay (plans on; see "Plans" in the README). Razorpay can't change a UPI AutoPay's plan, and
+ * Changing plan on Razorpay (see "Plans" in the README). Razorpay can't change a UPI AutoPay's plan, and
  * offers no add-ons on UPI, so:
  * <ul>
  *   <li><b>Upgrade</b> (UPI, netbanking): step 1, the pro-rated difference for the days left (PlanQuote, fixed when
  *       the change is made) as a one-off Razorpay order; once paid the higher plan starts today. Step 2, a NEW
- *       subscription on the new plan, its first charge on the old next payment date, approved with the UPI PIN. With
- *       PLANS_UPI_UPFRONT on (Razorpay's answer to ticket #22411531), the difference is taken with that approval
- *       instead, in one step.</li>
+ *       subscription on the new plan, its first charge on the old next payment date, approved with the UPI PIN. (Taking
+ *       the difference with that approval, in one step, was removed: Razorpay's help says add-ons aren't available on
+ *       UPI. It can come back if Razorpay's answer to ticket #22411531 says otherwise.)</li>
  *   <li><b>Downgrade</b> or a change in the trial: nothing now; the new subscription from the next payment date (the
  *       higher plan runs to it, nothing is refunded).</li>
  *   <li><b>Card</b> AutoPays are changed in place (Razorpay's update, from the next charge): no new approval; an
@@ -76,6 +78,8 @@ public class PlanChanges {
     static final int BATCH = 50;
     /** A refund taken by a server is left to it this long before another try. */
     static final Duration REFUND_RETRY = Duration.ofMinutes(10);
+    /** A refund tried this many times (or failed by Razorpay once) is on the admin website's failing list. */
+    public static final int REFUND_ALERT_TRIES = 3;
     /** The owner is reminded to finish a change this long before it closes (25 hours before the next charge). */
     static final Duration REMIND_BEFORE = Duration.ofHours(48);
     /** A round stops after this, well inside its 4-minute lease. */
@@ -132,6 +136,8 @@ public class PlanChanges {
     private final ShopMemberRepository members;
     private final PaymentLedger ledger;
     private final PlayReports reports;
+    private final PlayReportStore reportStore;
+    private final GooglePlay googlePlay;
     private final Notifications notifications;
     private final JobLeases leases;
     private final TransactionTemplate transactions;
@@ -143,6 +149,7 @@ public class PlanChanges {
     public PlanChanges(SubscriptionStore store, PlanChangeStore changes, PlanCatalog catalog, PlanCheck planCheck,
                        RazorpayGateway razorpay,
                        ShopMemberRepository members, PaymentLedger ledger, PlayReports reports,
+                       PlayReportStore reportStore, GooglePlay googlePlay,
                        Notifications notifications, JobLeases leases, PlatformTransactionManager transactions,
                        Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs,
                        @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}") String logoUrl) {
@@ -154,6 +161,8 @@ public class PlanChanges {
         this.members = members;
         this.ledger = ledger;
         this.reports = reports;
+        this.reportStore = reportStore;
+        this.googlePlay = googlePlay;
         this.notifications = notifications;
         this.leases = leases;
         this.transactions = new TransactionTemplate(transactions);
@@ -169,15 +178,31 @@ public class PlanChanges {
     }
 
     /**
-     * POST /shops/me/subscription/plan (owner): change to {@code planName}. 404 PLANS_OFF; 400 VALIDATION_FAILED for a
+     * POST /shops/me/subscription/plan (owner): change to {@code planName}. 400 VALIDATION_FAILED for a
      * plan that isn't one; 409 PLAN_NOT_OFFERED (its Razorpay plan isn't set up), PLAN_UNCHANGED, PLAN_CHANGE_WAITING
      * (another change in progress: its plan and startedAt), PLAN_CHANGE_TOO_CLOSE (chargeOn, changesFrom),
      * PLAN_CHANGE_UNPAID, PLAN_CHANGE_NEEDS_AUTOPAY, PLAN_CHANGE_IN_GOOGLE_PLAY, PAYMENT_STARTING; 403 OWNER_ONLY; 409
      * SUBSCRIPTION_NOT_STARTED; 503 SUBSCRIPTIONS_OFF, PAYMENTS_UNAVAILABLE.
      */
     public PlanCheckout change(UUID userId, String planName) {
-        if (!catalog.enabled()) {
-            throw plansOff();
+        return change(userId, planName, null);
+    }
+
+    /**
+     * As above, from the Play Store app after the owner picked Razorpay on Google's choice screen (user choice
+     * billing): {@code appToken} is the externalTransactionToken Google gave the app for this upgrade or downgrade;
+     * the change's payments are reported to Google with it (PlayReports). Null from the website. 503
+     * IN_APP_PAYMENTS_OFF while Google Play isn't set up on the server (nothing could be reported); 400
+     * VALIDATION_FAILED when it isn't Google's token, or when it was used already (another change's, a salon's
+     * subscription's, or in a report to Google: Google takes each token for one purchase only).
+     */
+    public PlanCheckout change(UUID userId, String planName, String appToken) {
+        if (appToken != null && !googlePlay.configured()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "IN_APP_PAYMENTS_OFF",
+                    "Paying in the app isn't available yet.");
+        }
+        if (appToken != null && !GooglePlay.externalToken(appToken)) {
+            throw badToken("is not Google's token");
         }
         ShopMember owner = owner(userId);
         UUID shopId = owner.getShopId();
@@ -193,7 +218,22 @@ public class PlanChanges {
         boolean card = before.subscriptionId() != null && before.autoPaySetUp()
                 && razorpay.subscription(before.subscriptionId()).card();
         Instant now = now();
-        Decided d = transactions.execute(s -> decide(shopId, to, card, now));
+        Decided d;
+        try {
+            d = transactions.execute(s -> {
+                Decided decided = decide(shopId, to, card, now);
+                if (appToken != null) {
+                    saveAppToken(decided.change().id(), appToken);   // the latest choice screen's token
+                }
+                return decided;
+            });
+        } catch (DuplicateKeyException e) {
+            // Another change took the same token at the same moment (ux_salon_plan_changes_app_token)
+            if (String.valueOf(e.getMessage()).contains("ux_salon_plan_changes_app_token")) {
+                throw badToken("was used already");
+            }
+            throw e;
+        }
         if (d == null) {
             throw unavailable();
         }
@@ -206,9 +246,8 @@ public class PlanChanges {
                     return changes.saveOrder(c.id(), orderId, d.markedAt(), now());
                 })), null);
             } else if (d.step() == Step.APPROVE_AUTOPAY && d.create()) {
-                long upfront = catalog.upfrontOnUpi() && "OPEN".equals(c.status()) ? c.amountPaise() : 0;
                 RazorpayGateway.Created created = razorpay.createSubscription(shopId, c.periodEnd(),
-                        catalog.razorpayPlan(to), c.id(), upfront);
+                        catalog.razorpayPlan(to), c.id());
                 saved(Boolean.TRUE.equals(transactions.execute(s -> {
                     store.lock(shopId);
                     return changes.saveSubscription(c.id(), created.id(), d.markedAt(), now());
@@ -224,6 +263,33 @@ public class PlanChanges {
         }
         Change done = changes.find(c.id()).orElseThrow();
         return checkout(userId, keyId, done, d.step(), to);
+    }
+
+    /**
+     * The change's token from the Play Store app (the salon's row locked): the same token again on the same change (a
+     * step-2 tap) is kept; a token used anywhere else is refused (400 VALIDATION_FAILED), so a token never reports two
+     * purchases, nor another salon's. Once the change's own token is in a report to Google (its difference paid), the
+     * change keeps it whatever comes later: a step-2 tap that opened Google's choice screen again brings a new token,
+     * but the upgrade was reported already, and the new AutoPay's charges must name that report.
+     */
+    private void saveAppToken(UUID changeId, String token) {
+        Optional<String> had = changes.appToken(changeId);
+        if (token.equals(had.orElse(null))) {
+            return;
+        }
+        if (had.isPresent() && reportStore.tokenReported(had.get())) {
+            return;   // the upgrade is at Google with the first token; the new one is never stored or reported
+        }
+        if (changes.tokenTakenByOther(token, changeId) || store.tokenOnASubscription(token)
+                || reportStore.tokenReported(token)) {
+            throw badToken("was used already");
+        }
+        changes.saveAppToken(changeId, token);
+    }
+
+    private static ApiException badToken(String why) {
+        return new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                Map.of("externalTransactionToken", why));
     }
 
     /** Under the salon's lock: refuse, reuse the waiting change, or open a new one. */
@@ -269,7 +335,7 @@ public class PlanChanges {
                 : PlanQuote.of(paid, to, r.accessUntil(), now);
         boolean inPlace = card && r.subscriptionId() != null;
         // A two-step upgrade (UPI) needs time for step 2: none starts within an hour of the cutoff
-        if (quote.amountRupees() > 0 && !inPlace && !catalog.upfrontOnUpi() && !now.isBefore(r.accessUntil()
+        if (quote.amountRupees() > 0 && !inPlace && !now.isBefore(r.accessUntil()
                 .minus(PlanRules.CHANGE_CLOSES_BEFORE).minus(PlanRules.TWO_STEPS_NEED))) {
             throw refused("PLAN_CHANGE_TOO_CLOSE", r);
         }
@@ -287,7 +353,7 @@ public class PlanChanges {
         if (c.card()) {
             return diffDue ? Step.PAY_DIFFERENCE : Step.DONE;
         }
-        return diffDue && !catalog.upfrontOnUpi() ? Step.PAY_DIFFERENCE : Step.APPROVE_AUTOPAY;
+        return diffDue ? Step.PAY_DIFFERENCE : Step.APPROVE_AUTOPAY;
     }
 
     private static boolean needsCreate(Change c, Step step) {
@@ -336,9 +402,6 @@ public class PlanChanges {
      * applied at once (its webhook then changes nothing). 400 PAYMENT_NOT_CONFIRMED when it doesn't check out.
      */
     public void differencePaid(UUID userId, UUID changeId, String orderId, String paymentId, String signature) {
-        if (!catalog.enabled()) {
-            throw plansOff();
-        }
         ShopMember owner = owner(userId);
         if (!razorpay.orderSigned(orderId, paymentId, signature)) {
             throw notConfirmed();
@@ -391,27 +454,10 @@ public class PlanChanges {
      * PAYMENT_NOT_CONFIRMED when it doesn't check out.
      */
     public void approved(UUID userId, UUID changeId, String paymentId, String subscriptionId, String signature) {
-        if (!catalog.enabled()) {
-            throw plansOff();
-        }
         ShopMember owner = owner(userId);
         if (!razorpay.checkoutSigned(paymentId, subscriptionId, signature)) {
             throw notConfirmed();
         }
-        // Upfront on: the approval's payment must be the quoted difference, captured (read from Razorpay, outside any
-        // lock). Razorpay's payment doesn't name its subscription; the signature above ties the two together
-        RazorpayGateway.Payment upfront = null;
-        if (catalog.upfrontOnUpi()) {
-            Change asked = changes.find(changeId).filter(x -> x.shopId().equals(owner.getShopId()))
-                    .orElseThrow(PlanChanges::notConfirmed);
-            if ("OPEN".equals(asked.status()) && asked.amountPaise() > 0) {
-                upfront = razorpay.payment(paymentId);
-                if (upfront.amountPaise() != asked.amountPaise() || !"captured".equals(upfront.status())) {
-                    throw notConfirmed();
-                }
-            }
-        }
-        RazorpayGateway.Payment upfrontPaid = upfront;
         Instant now = now();
         transactions.executeWithoutResult(s -> {
             Row r = store.lock(owner.getShopId()).orElseThrow(PlanChanges::notStarted);
@@ -419,11 +465,6 @@ public class PlanChanges {
                     .filter(x -> subscriptionId.equals(x.subscriptionId())).orElseThrow(PlanChanges::notConfirmed);
             if (!c.waiting()) {
                 return;   // done already (the webhook came first), or replaced: nothing more
-            }
-            // Upfront (PLANS_UPI_UPFRONT): the approval's own payment took the difference, checked with Razorpay
-            if ("OPEN".equals(c.status()) && c.amountPaise() > 0 && catalog.upfrontOnUpi() && upfrontPaid != null) {
-                applyDifference(c, r, paymentId, upfrontPaid.amountPaise(), upfrontPaid.feePaise(),
-                        upfrontPaid.createdAt(), now);
             }
             changes.approved(c.id(), now);
         });
@@ -451,11 +492,17 @@ public class PlanChanges {
             if (added || c.paymentId() != null) {
                 refundAndAlert(r.shopId(), paymentId, amountPaise, "LATE_DIFFERENCE", now);
             }
+            changes.notePayment(c.id(), paymentId, at);   // so the Subscription screen can say it goes back
             return "REFUNDING";
         }
         changes.paid(c.id(), paymentId, at, now);
         store.upgradePaidMonth(r.shopId(), to.name(), c.periodEnd(), now);
-        if (r.subscriptionId() != null) {
+        Optional<String> appToken = changes.appToken(c.id());
+        if (appToken.isPresent()) {
+            // Paid inside the Play Store app (user choice billing): a new purchase at Google, with this change's token
+            reports.recordChangeFromApp(r.shopId(), r.subscriptionId(), appToken.get(), paymentId, amountPaise, at,
+                    now);
+        } else if (r.subscriptionId() != null) {
             // A Play Store app's Razorpay (user choice billing): this payment is reported to Google too
             reports.recordFromApp(r.shopId(), r.subscriptionId(), paymentId, amountPaise, at, now);
         }
@@ -528,7 +575,9 @@ public class PlanChanges {
         String old = r.subscriptionId();
         boolean oldLive = old != null && !old.equals(c.subscriptionId()) && !OVER.contains(r.razorpayStatus());
         boolean app = old != null && store.openedInApp(r.shopId(), old);
-        store.promote(r.shopId(), c.subscriptionId(), c.toPlan(), c.subscriptionMadeAt(), status, at, app, now);
+        // Made in the Play Store app with its own token: the new subscription's charges are reported with it
+        store.promote(r.shopId(), c.subscriptionId(), c.toPlan(), c.subscriptionMadeAt(), status, at, app,
+                changes.appToken(c.id()).orElse(null), now);
         changes.end(c.id(), "DONE", now);
         if (oldLive) {
             cancelAfterCommit(old, r.shopId(), now);
@@ -595,8 +644,25 @@ public class PlanChanges {
                 ownTransaction.executeWithoutResult(s -> changes.refunded(paymentId, now()));
             }
         } catch (ApiException | RazorpayGateway.UnknownToRazorpay e) {
-            log.warn("Couldn't refund payment {} now; will try again", paymentId);
+            // The alert: from its 3rd try on, an ERROR each time, and it is on the admin website's failing list
+            Integer tries = ownTransaction.execute(st -> changes.attempts(paymentId));
+            if (failures.get() > 0 || tries != null && tries >= REFUND_ALERT_TRIES) {
+                log.error("Refund of payment {} still isn't going through; see Admin > Payments > Refunds failing",
+                        paymentId);
+            } else {
+                log.warn("Couldn't refund payment {} now; will try again", paymentId);
+            }
         }
+    }
+
+    /** The payments of this salon kept to refund in full (refunded or not): "check payment again" compares them. */
+    java.util.Set<String> refundsOf(UUID shopId) {
+        return changes.refundsOf(shopId);
+    }
+
+    /** Why this payment is kept to refund (SAME_MONTH, LATE_DIFFERENCE, SHOP_CLOSED, AFTER_STOP), if it is. */
+    java.util.Optional<String> refundReason(String paymentId) {
+        return changes.refundReason(paymentId);
     }
 
     /** Whether this payment is one we refund in full (two charges for one month, a late difference). */
@@ -611,6 +677,12 @@ public class PlanChanges {
     @Transactional(propagation = Propagation.MANDATORY)
     public String onRefundFailed(String paymentId) {
         if (!changes.refundFailed(paymentId)) {
+            if (changes.settledByHand(paymentId)) {
+                // Paid back by hand meanwhile: never tried again (that would pay twice)
+                log.warn("Razorpay's refund of payment {} failed after a super admin settled it by hand: not tried "
+                        + "again", paymentId);
+                return "SETTLED_BY_HAND";
+            }
             return null;
         }
         log.error("Razorpay's refund of payment {} failed: it is tried again; check it in the dashboard", paymentId);
@@ -650,6 +722,28 @@ public class PlanChanges {
     }
 
     /** The salon's waiting change, for its view (null when none). */
+    /**
+     * A plan change that was dropped with money on it, for this month's Subscription screen.
+     * @param plan       the plan it was a change to
+     * @param paidRupees what was paid (the difference)
+     * @param money      KEPT: paid in time, so the higher plan runs to {@code until} and nothing is refunded (the
+     *                   new AutoPay wasn't approved in time, so the old plan goes on from then); REFUNDING: paid after
+     *                   the change was over, so it goes back in full (LATE_DIFFERENCE); REFUNDED: it went back
+     * @param until      the end of the month it was for
+     */
+    public record Dropped(String plan, int paidRupees, Instant paidAt, String money, Instant until) {
+    }
+
+    /** See {@link Dropped}; null when there is none this month. */
+    public Dropped dropped(UUID shopId, Instant now) {
+        return changes.droppedWithMoney(shopId, now).map(c -> {
+            Optional<PlanChangeStore.Refund> refund = changes.refund(c.paymentId());
+            long paise = refund.map(PlanChangeStore.Refund::amountPaise).orElse(c.amountPaise());
+            String money = refund.isEmpty() ? "KEPT" : refund.get().refundedAt() == null ? "REFUNDING" : "REFUNDED";
+            return new Dropped(c.toPlan(), (int) (paise / 100), c.paidAt(), money, c.periodEnd());
+        }).orElse(null);
+    }
+
     public Waiting waiting(UUID shopId) {
         return changes.waiting(shopId).map(c -> new Waiting(c.id(), c.toPlan(), c.status(),
                 (int) (c.amountPaise() / 100), c.daysLeft(), c.cycleDays(), c.periodEnd(),
@@ -694,6 +788,10 @@ public class PlanChanges {
             Change fresh = changes.find(c.id()).orElseThrow();
             if (fresh.waiting() && liveSubscription.equals(r.subscriptionId())) {
                 store.setAutoPayPlan(r.shopId(), to.name(), liveSubscription, now());
+                // Made in the Play Store app: the card's AutoPay is the app's from now on, with this change's token,
+                // so its later charges are reported naming the change's report (as a promoted one's are)
+                changes.appToken(c.id()).ifPresent(t -> store.saveAppBillingToken(r.shopId(), liveSubscription, t,
+                        now()));
                 changes.end(c.id(), "DONE", now());
                 tellAutoPay(r.shopId(), to);
             }
@@ -859,7 +957,7 @@ public class PlanChanges {
                 ownTransaction.executeWithoutResult(s -> store.cancelled(subscriptionId));
             }
         } catch (RuntimeException e) {
-            log.warn("Couldn't cancel Razorpay subscription {} now; will try again", subscriptionId);
+            SubscriptionService.cancelNotDone(store, ownTransaction, subscriptionId, now());
         }
     }
 
@@ -874,9 +972,10 @@ public class PlanChanges {
 
     /** "AutoPay is on: Clozest Pro, ₹1999 a month" to the owner (the plan named, as every plan message). */
     private void tellAutoPay(UUID shopId, Plan plan) {
-        tell(shopId, "SUBSCRIPTION_AUTOPAY", "AutoPay is on", label(plan) + ": ₹" + plan.priceRupees()
+        String price = in.apnidukan.common.notify.IndianRupees.format(plan.priceRupees());
+        tell(shopId, "SUBSCRIPTION_AUTOPAY", "AutoPay is on", label(plan) + ": ₹" + price
                         + " will be paid each month by itself, until you stop it.", now(),
-                SubscriptionService.text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", plan.priceRupees())));
+                SubscriptionService.text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", price)));
     }
 
     private void tell(UUID shopId, String type, String title, String body, Instant now, Notifications.Text text) {
@@ -921,10 +1020,6 @@ public class PlanChanges {
         return new ApiException(HttpStatus.CONFLICT, "PLAN_CHANGE_WAITING",
                 "A change to your plan was made on another phone and is still being confirmed. Wait a few minutes, "
                         + "then try again.", details);
-    }
-
-    private static ApiException plansOff() {
-        return new ApiException(HttpStatus.NOT_FOUND, "PLANS_OFF", "Plans aren't available yet.");
     }
 
     private static ApiException notStarted() {

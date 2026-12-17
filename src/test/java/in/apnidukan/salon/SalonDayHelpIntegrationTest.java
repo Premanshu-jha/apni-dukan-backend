@@ -227,9 +227,13 @@ class SalonDayHelpIntegrationTest {
     void someoneWhoSwitchedASummaryOffDoesntGetItAndOnlyPeopleOfASalonCanChangeTheirs() {
         book(at("10:30"), raju);
         Reply mine = get("/salon/summaries", rajuLogin);
-        assertThat(mine.body()).isEqualTo(Map.of("morning", true, "evening", true));
+        // A barber: the two day summaries (the Monday one is a Pro owner's: null)
+        java.util.Map<String, Object> both = new java.util.HashMap<>(Map.of("morning", true, "evening", true));
+        both.put("weekly", null);
+        assertThat(mine.body()).isEqualTo(both);
         Reply off = put("/salon/summaries", Map.of("morning", false), rajuLogin);
-        assertThat(off.body()).isEqualTo(Map.of("morning", false, "evening", true));
+        both.put("morning", false);
+        assertThat(off.body()).isEqualTo(both);
         // Someone with no salon: 404 NO_SHOP
         assertThat(field(put("/salon/summaries", Map.of("morning", false), person()).body(), "code"))
                 .isEqualTo("NO_SHOP");

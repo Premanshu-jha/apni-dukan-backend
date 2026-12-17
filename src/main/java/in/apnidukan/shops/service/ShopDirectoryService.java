@@ -1,11 +1,11 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.common.context.PaymentsReady;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.shops.domain.Shop;
 import in.apnidukan.shops.domain.ShopDetails;
 import in.apnidukan.shops.repo.ShopRepository;
 import in.apnidukan.common.config.ReadCopy;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -39,13 +39,18 @@ public class ShopDirectoryService implements ShopDirectory {
             + "FROM shops s, p "
             + "WHERE s.status = 'APPROVED' AND s.type = ? AND ST_DWithin(s.location, p.g, ?, false)";
 
+    /** Deepak 7: shops whose owner is a test account (the Play review salon), for real customers. */
+    private static final String NOT_TEST_SALON = " AND NOT EXISTS (SELECT 1 FROM shop_members o JOIN users ou "
+            + "ON ou.id = o.user_id WHERE o.shop_id = s.id AND o.role = 'OWNER' AND ou.test_account)";
+
     /** Salons that paused online bookings (a salon-module table, read here so a page is never cut short by them). */
     private static final String NOT_PAUSED = " AND NOT EXISTS (SELECT 1 FROM salon_pauses sp "
             + "WHERE sp.shop_id = s.id AND sp.paused_until > ?)";
 
  /**
      * Salons whose subscription lapsed (trial or paid month over, and the 3 days' grace too: salon_subscriptions,
-     * V65), while SUBSCRIPTIONS_ENFORCED is on. A salon without a row is never left out by it.
+     * V65), only while payments are set up (PaymentsReady: a salon that couldn't pay is never hidden for it). A salon
+     * without a row is never left out by it.
      */
     private static final String NOT_LAPSED = " AND NOT EXISTS (SELECT 1 FROM salon_subscriptions ss "
             + "WHERE ss.shop_id = s.id AND ss.bookable_until <= ?)";
@@ -77,15 +82,15 @@ public class ShopDirectoryService implements ShopDirectory {
     /** The salon list's reads (nearby): the read copy when READ_DB_URL is set, else the main database. */
     private final ReadCopy listReads;
     private final Clock clock;
-    private final boolean subscriptionsEnforced;
+    private final PaymentsReady payments;
 
     public ShopDirectoryService(ShopRepository shops, JdbcTemplate jdbc, ReadCopy readCopy, Clock clock,
-                                @Value("${app.subscriptions.enforce:false}") boolean subscriptionsEnforced) {
+                                PaymentsReady payments) {
+        this.payments = payments;
         this.shops = shops;
         this.jdbc = jdbc;
         this.listReads = readCopy;
         this.clock = clock;
-        this.subscriptionsEnforced = subscriptionsEnforced;
     }
 
     @Override
@@ -105,6 +110,12 @@ public class ShopDirectoryService implements ShopDirectory {
     @Transactional(readOnly = true)
     public Optional<ShopCard> find(UUID shopId) {
         return shops.findById(shopId).map(ShopDirectoryService::card);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<ShopCard> findByCode(long shopCode) {
+        return shops.findByShopCode(shopCode).map(ShopDirectoryService::card);
     }
 
     @Override
@@ -139,17 +150,20 @@ public class ShopDirectoryService implements ShopDirectory {
     @Override
     public List<ShopCard> nearby(String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
                                  int radiusMetres, int limit, Cursor after, boolean skipPausedSalons,
-                                 Search search) {
+                                 Search search, boolean withTestSalons) {
         StringBuilder sql = new StringBuilder(NEARBY_SQL);
         List<Object> args = new ArrayList<>(List.of(longitude.doubleValue(), latitude.doubleValue(), type,
                 (double) radiusMetres));
         if (skipPausedSalons) {
             sql.append(NOT_PAUSED);
             args.add(Timestamp.from(Instant.now(clock)));
-            if (subscriptionsEnforced) {
+            if (payments.ready()) {
                 sql.append(NOT_LAPSED);
                 args.add(Timestamp.from(Instant.now(clock)));
             }
+        }
+        if (!withTestSalons) {
+            sql.append(NOT_TEST_SALON);
         }
         if (search != null) {
             sql.append(" AND (").append(search.textMatches("lower(s.name)"));

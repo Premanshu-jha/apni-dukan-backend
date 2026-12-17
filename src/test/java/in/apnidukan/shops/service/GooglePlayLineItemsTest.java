@@ -13,8 +13,8 @@ class GooglePlayLineItemsTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Instant ASKED = Instant.parse("2026-12-16T06:00:00Z");
-    private final PlanCatalog catalog = new PlanCatalog(true, 500, "", "plan_s", "plan_g", "plan_p", "", "c_start",
-            "c_grow", "c_pro", false);
+    private final PlanCatalog catalog = new PlanCatalog("plan_s", "plan_g", "plan_p", "c_start", "c_grow",
+            "c_pro");
 
     private static String item(String product, String expiry, boolean renews, String deferredTo, String order) {
         return "{\"productId\":\"" + product + "\",\"expiryTime\":\"" + expiry + "\",\"latestSuccessfulOrderId\":\""

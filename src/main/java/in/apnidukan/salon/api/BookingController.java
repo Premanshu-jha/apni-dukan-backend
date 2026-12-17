@@ -83,6 +83,16 @@ public class BookingController {
         return bookings.salon(me(), id);
     }
 
+    /** The salon a shop number names (clozest.in/?from=1001): {"id": "…"}. 400 VALIDATION_FAILED, 404 SALON_NOT_FOUND. */
+    @GetMapping("/api/v1/salons/by-code/{code}")
+    public SalonByCode salonByCode(@PathVariable String code) {
+        return new SalonByCode(bookings.salonIdByCode(me(), code));
+    }
+
+    /** The salon's id, to open its page. */
+    public record SalonByCode(UUID id) {
+    }
+
     @GetMapping("/api/v1/salons/{id}/services")
     public List<SalonService> services(@PathVariable UUID id) {
         return bookings.salonServices(me(), id);
