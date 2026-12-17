@@ -1,6 +1,5 @@
 package in.apnidukan.salon.service;
 
-import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.domain.Availability;
@@ -113,7 +112,8 @@ public class BarbersWeek {
     private final LeaveRequestStore blocks;
     private final LeaveRequests requests;
     private final Clock clock;
-    private final Cache<BusyKey, Optional<Busiest>> busiest;
+    /** Read once per key at a time, never holding back another salon's (OneLoad). */
+    private final OneLoad<BusyKey, Optional<Busiest>> busiest;
 
     public BarbersWeek(SalonAccess access, SalonFeatures features, SalonSetups setups, DashboardStore dashboard,
                        LeaveRequestStore blocks, LeaveRequests requests, Clock clock,
@@ -125,8 +125,8 @@ public class BarbersWeek {
         this.blocks = blocks;
         this.requests = requests;
         this.clock = clock;
-        this.busiest = Caffeine.newBuilder().maximumSize(Math.max(1, cacheSalons)).expireAfterWrite(KEPT)
-                .ticker(() -> TimeUnit.MILLISECONDS.toNanos(clock.millis())).build();
+        this.busiest = new OneLoad<>(Caffeine.newBuilder().maximumSize(Math.max(1, cacheSalons)).expireAfterWrite(KEPT)
+                .ticker(() -> TimeUnit.MILLISECONDS.toNanos(clock.millis())).<BusyKey, Optional<Busiest>>build());
     }
 
     /**
@@ -227,7 +227,7 @@ public class BarbersWeek {
      * {@link SalonDashboard#BUSY_MIN_VISITS} visits counted, hours set).
      */
     private Optional<Busiest> busiest(UUID shopId, LocalDate thisMonday) {
-        return busiest.get(new BusyKey(shopId, thisMonday), k -> readBusiest(shopId, thisMonday));
+        return busiest.get(new BusyKey(shopId, thisMonday), () -> readBusiest(shopId, thisMonday));
     }
 
     private Optional<Busiest> readBusiest(UUID shopId, LocalDate thisMonday) {
