@@ -4214,12 +4214,15 @@ app has its own policy, with a version (the date it last changed): `app.policy.c
 partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
 with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
 the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
-**`POST /auth/me/consent`** `{"version": "2026-12-11", "adult": true}` records it (who, which app, which version,
+**`POST /auth/me/consent`** `{"version": "2026-12-17", "adult": true}` records it (who, which app, which version,
 when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
 being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
 app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
 Changing a version makes everyone agree again on their next open. **Change the version together with the policy's
 text in the app** (`src/lib/business.ts`, `policiesUpdated`, in both the customer and partner apps).
+**Release notes, Grow/Pro round:** both versions are `2026-12-17` (the walk-in WhatsApp, birthdays, loyalty and the
+customers' numbers shown to salons). If the release day moves, the backend's two versions and both apps' policy dates
+move together, in the same release.
 **Deploy order for a new policy version** (as for 2026-12-09, when the operator became Clozest Network Private
 Limited):
 

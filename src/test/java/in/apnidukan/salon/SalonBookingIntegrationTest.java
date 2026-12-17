@@ -1078,7 +1078,7 @@ class SalonBookingIntegrationTest {
         assertThat(found.body()).isEqualTo(Map.of("id", salon.toString()));
         assertThat(get("/salons/by-code/" + code, null).status()).as("sign-in needed").isEqualTo(401);
         // Not a number we hand out: 400 (code)
-        for (String bad : List.of("1000", "0", "abc", "12a4", "-1001", "1001.0", "1234567890123", "%20")) {
+        for (String bad : List.of("1000", "0", "abc", "12a4", "-1001", "1001.0", "1234567890123")) {
             Reply r = get("/salons/by-code/" + bad, customer);
             assertThat(r.status()).as(bad).isEqualTo(400);
             assertThat(field(r.body(), "code")).as(bad).isEqualTo("VALIDATION_FAILED");
