@@ -31,8 +31,9 @@ import java.util.UUID;
  *   <li>{@link #runOnce}, every minute (on any server: each round claims its own rows): sends what is due, the first
  *       before the charges that name it; Google's 409 (it has it already) counts as done; a refusal that won't change
  *       is kept as REFUSED and logged as an ERROR (to report by hand in Play Console), and so are the charges naming a
- *       refused first (Google can't take them either); anything else is tried again after 1, 2, 4 ... minutes (at
- *       most an hour apart). A round stops after {@link #ROUND} so it never runs into the next. Reports still waiting
+ *       refused first (Google can't take them either); a refused first also takes the app's billing off the salon (its
+ *       token cleared), so no later charge is queued against it; anything else is tried again after 1, 2, 4 ...
+ *       minutes (at most an hour apart). A round stops after {@link #ROUND} so it never runs into the next. Reports still waiting
  *       after 20 hours are logged as an ERROR. Google is asked outside any database transaction.</li>
  * </ul>
  * Payments made on the website are never reported: the token exists only for subscriptions the app opened.
@@ -89,18 +90,35 @@ public class PlayReports {
             return;
         }
         int amount = (int) Math.max(0, Math.min(amountPaise, Integer.MAX_VALUE));
-        // A plan change's new subscription goes on from the first report of the same token (a new id each payment)
-        Optional<String> initial = reports.initialOf(subscriptionId).or(() -> changes.promoted(subscriptionId)
-                ? reports.initialOfToken(token.get()) : Optional.empty());
+        Optional<String> initial = initialFor(shopId, subscriptionId, token.get());
         if (initial.isEmpty()) {
-            // Its first charge: the first transaction, with Google's token
-            reports.queue("s-" + subscriptionId, paymentId, shopId, subscriptionId, null, token.get(), amount, at,
-                    state, now);
+            // Its first charge with this token: the first transaction, with Google's token. A card changed in place
+            // in the app already has its own "s-" (with the old token): this one gets its own id
+            String id = reports.ownFirst(subscriptionId).isEmpty() ? "s-" + subscriptionId : "d-" + paymentId;
+            reports.queue(id, paymentId, shopId, subscriptionId, null, token.get(), amount, at, state, now);
         } else {
             // Its first charge again (a replayed webhook) adds nothing: one report per payment
             reports.queue("p-" + paymentId, paymentId, shopId, subscriptionId, initial.get(), null, amount, at, state,
                     now);
         }
+    }
+
+    /**
+     * The first report the subscription's payments name (Google's originalExternalTransactionId), if it was made yet:
+     * for a subscription carrying a plan change's token (a promoted one, or a card changed in place in the app), the
+     * salon's first report with that token (the change's "d-" when its difference was paid); for any other, its own
+     * "s-" only (never a "d-" of a change dropped unfinished, kept under the same subscription). Empty for a
+     * subscription the app didn't open.
+     */
+    public Optional<String> initialFor(UUID shopId, String subscriptionId) {
+        return subscriptions.appBillingToken(subscriptionId).flatMap(t -> initialFor(shopId, subscriptionId, t));
+    }
+
+    private Optional<String> initialFor(UUID shopId, String subscriptionId, String token) {
+        if (changes.promoted(subscriptionId) || changes.cardChangedWithToken(shopId, token)) {
+            return reports.initialOfToken(shopId, token);
+        }
+        return reports.ownFirst(subscriptionId);
     }
 
     /**
@@ -166,7 +184,15 @@ public class PlayReports {
                     done++;
                 }
                 case REFUSED -> {
-                    transactions.executeWithoutResult(s -> reports.refused(p.id(), after));
+                    transactions.executeWithoutResult(s -> {
+                        reports.refused(p.id(), after);
+                        if (p.initialId() == null) {
+                            // A first ("s-" or "d-") refused: its token is no good, so the salon's subscription is no
+                            // longer the app's, and its later charges aren't queued against a refused first
+                            subscriptions.forgetAppBilling(p.shopId(), p.token(), after);
+                            changes.forgetAppToken(p.shopId(), p.token());
+                        }
+                    });
                     log.error("Google refused in-app payment report {}: report it by hand in Play Console", p.id());
                 }
                 default -> {

@@ -94,8 +94,12 @@ public class VisitFollowUpStore {
 
     private final JdbcTemplate jdbc;
 
-    public VisitFollowUpStore(JdbcTemplate jdbc) {
+    /** A lapsed salon takes no new bookings, so isn't suggested either: while payments are set up (PaymentsReady). */
+    private final in.apnidukan.common.context.PaymentsReady payments;
+
+    public VisitFollowUpStore(JdbcTemplate jdbc, in.apnidukan.common.context.PaymentsReady payments) {
         this.jdbc = jdbc;
+        this.payments = payments;
     }
 
     /**
@@ -219,8 +223,8 @@ public class VisitFollowUpStore {
                                     AND b.status IN ('CONFIRMED', 'IN_SERVICE') AND b.ends_at > ?) AS has_upcoming,
                             s.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM salon_pauses sp
                                 WHERE sp.shop_id = t.shop_id AND sp.paused_until > ?)
-                                AND NOT EXISTS (SELECT 1 FROM salon_subscriptions sub
-                                    WHERE sub.shop_id = t.shop_id AND sub.bookable_until <= ?) AS salon_approved,
+                                AND (NOT ? OR NOT EXISTS (SELECT 1 FROM salon_subscriptions sub
+                                    WHERE sub.shop_id = t.shop_id AND sub.bookable_until <= ?)) AS salon_approved,
                             EXISTS (SELECT 1 FROM visit_follow_ups n WHERE n.customer_id = t.customer_id
                                     AND n.completed_at > t.completed_at) AS visited_since,
                             ARRAY(SELECT aps.service_id FROM appointment_services aps
@@ -248,7 +252,7 @@ public class VisitFollowUpStore {
                         instantOrNull(rs, "was_due"), instantOrNull(rs, "was_own"),
                         rs.getObject("visit_day", java.time.LocalDate.class)}),
                 AppointmentStore.at(now), limit, AppointmentStore.at(now), limit, limit, AppointmentStore.at(now),
-                AppointmentStore.at(now), AppointmentStore.at(now));
+                AppointmentStore.at(now), payments.ready(), AppointmentStore.at(now));
         List<Reminder> out = new ArrayList<>();
         for (Object[] r : rows) {
             UUID id = (UUID) r[0];

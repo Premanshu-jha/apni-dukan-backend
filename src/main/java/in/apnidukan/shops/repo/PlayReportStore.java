@@ -42,21 +42,32 @@ public class PlayReportStore {
                 ts(now), ts(now)) == 1;
     }
 
-    /** The first report of this Razorpay subscription, if it has one. */
-    public Optional<String> initialOf(String subscriptionId) {
-        // The latest first: a card's plan change made in the app is a new purchase on the same subscription
-        return jdbc.queryForList("SELECT id FROM play_external_transactions WHERE razorpay_subscription_id = ? "
-                + "AND initial_id IS NULL ORDER BY created_at DESC LIMIT 1", String.class, subscriptionId)
-                .stream().findFirst();
+    /**
+     * The subscription's own first report ("s-&lt;subscription&gt;"), if it has one. Never a plan change's "d-" one,
+     * though that is kept under the same subscription: a change dropped unfinished leaves the old AutoPay's charges
+     * naming its own first.
+     */
+    public Optional<String> ownFirst(String subscriptionId) {
+        return jdbc.queryForList("SELECT id FROM play_external_transactions WHERE id = ? AND initial_id IS NULL",
+                String.class, "s-" + subscriptionId).stream().findFirst();
     }
 
     /**
-     * The first report made with Google's token {@code token}: a plan change's new Razorpay subscription carries on
-     * with the same token, so its payments name that first one (each with its own new id).
+     * The salon's first report made with Google's token {@code token}: a plan change's subscription carries on with
+     * the change's token (a promoted subscription, or a card's changed in place), so its payments name that first
+     * one (each with its own new id). Only this salon's: a token another salon reported never names its payments.
      */
-    public Optional<String> initialOfToken(String token) {
-        return jdbc.queryForList("SELECT id FROM play_external_transactions WHERE token = ? AND initial_id IS NULL "
-                + "ORDER BY created_at LIMIT 1", String.class, token).stream().findFirst();
+    public Optional<String> initialOfToken(UUID shopId, String token) {
+        return jdbc.queryForList("SELECT id FROM play_external_transactions WHERE token = ? AND shop_id = ? "
+                + "AND initial_id IS NULL ORDER BY created_at LIMIT 1", String.class, token, shopId).stream()
+                .findFirst();
+    }
+
+    /** Whether any report (any salon's) was made with this token: Google takes each token for one purchase only. */
+    public boolean tokenReported(String token) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM play_external_transactions WHERE token = ?)",
+                Boolean.class, token);
+        return Boolean.TRUE.equals(yes);
     }
 
     /**
