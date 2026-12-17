@@ -269,7 +269,8 @@ public class SalonDaySummaryJob {
     }
 
     /**
-     * "Last week: 23 visits" (one visit: the _ONE text, "Last week: 1 visit"), "The week before: 18. ₹12,450 recorded,
+     * "Last week: 23 visits" (one visit: the _ONE text, "Last week: 1 visit"; one new customer: _NEWONE, "1 new
+     * customer"), "The week before: 18. ₹12,450 recorded,
      * 4 new customers." (the rupees with Indian grouping). Opens the Dashboard
      * (/salon/dashboard: the partner app opens only /salon/... links). Values for the app's
      * notifications.weekSummaryBody: visits, before, income (rupees), newCustomers.
@@ -277,16 +278,17 @@ public class SalonDaySummaryJob {
     static Notice weekNotice(UUID to, SalonSummaryStore.Week week, Instant now) {
         String rupees = IndianRupees.format(week.incomePaise() / 100);
         boolean one = week.visits() == 1;
+        boolean oneNew = week.newCustomers() == 1;
         String title = one ? "Last week: 1 visit" : "Last week: " + week.visits() + " visits";
-        String body = "The week before: " + week.before() + ". ₹" + rupees + " recorded, " + week.newCustomers()
-                + " new customers.";
+        String body = "The week before: " + week.before() + ". ₹" + rupees + " recorded, "
+                + (oneNew ? "1 new customer." : week.newCustomers() + " new customers.");
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("visits", week.visits());
         values.put("before", week.before());
         values.put("income", rupees);
         values.put("newCustomers", week.newCustomers());
         return new Notice(to, WEEK_TYPE, null, now, title, body, WEEK_URL, Map.of())
-                .in(WEEK_TYPE + (one ? "_ONE" : ""), values);
+                .in(WEEK_TYPE + (one ? "_ONE" : "") + (oneNew ? "_NEWONE" : ""), values);
     }
 
     private static Instant dayStart(LocalDate day) {
