@@ -568,12 +568,19 @@ class SubscriptionIntegrationTest {
         CLOCK.set(HIDDEN.minusSeconds(60));
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "GRACE");
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody()).hasSize(1);
+        String byCode = "/salons/by-code/" + jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?",
+                Long.class, salon);
+        assertThat(get(byCode, customer).body()).isEqualTo(Map.of("id", salon.toString()));
         // Midnight: hidden
         CLOCK.set(HIDDEN.plusSeconds(1));
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "HIDDEN");
         List<?> near = (List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody();
         assertThat(near).isEmpty();
         assertThat(get("/salons/" + salon, customer).body()).containsEntry("notTakingBookings", true);
+        // Its number (clozest.in/?from=) finds nothing while hidden, as the list
+        Reply hiddenCode = get(byCode, customer);
+        assertThat(hiddenCode.status()).isEqualTo(404);
+        assertThat(hiddenCode.code()).isEqualTo("SALON_NOT_FOUND");
         Reply refused = book(at(LocalDate.of(2026, 12, 15), "12:00"), haircut);
         assertThat(refused.status()).isEqualTo(409);
         assertThat(refused.code()).isEqualTo("SALON_NOT_BOOKABLE");
@@ -594,6 +601,7 @@ class SubscriptionIntegrationTest {
         webhook(charged, sign(charged), "evt_pay");
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody()).hasSize(1);
         assertThat(get("/salons/" + salon, customer).body()).containsEntry("notTakingBookings", false);
+        assertThat(get(byCode, customer).body()).isEqualTo(Map.of("id", salon.toString()));
         assertThat(book(at(LocalDate.of(2026, 12, 15), "12:00"), haircut).status()).isEqualTo(201);
     }
 

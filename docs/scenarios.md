@@ -1049,7 +1049,7 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 The backend panel's findings A7, A10–A12, P11 and the service names' "and". English final; hi, te, kn, mr, ta are
 drafts for Lakshmi (language reviewer), marked in each file. Tests: `PNT` = `PanelNoticeTextsTest`, `SWNT` =
 `SalonWeekNoticeTest`, `VRT` = `VisitRulesTest`, `SIT` = `SubscriptionIntegrationTest`, `PCIT` =
-`PlanChangeIntegrationTest`, `WWIT` = `WalkInWhatsAppIntegrationTest`, `BWIT`, `PIIT`.
+`PlanChangeIntegrationTest`, `WWIT` = `WalkInWhatsAppIntegrationTest`, `BIT` = `SalonBookingIntegrationTest`, `BWIT`, `PIIT`.
 
 | # | Scenario | Message | Test | Verdict |
 |---|---|---|---|---|
@@ -1062,3 +1062,8 @@ drafts for Lakshmi (language reviewer), marked in each file. Tests: `PNT` = `Pan
 | P.7 | A week before a trial ends, no plan picked (no Razorpay AutoPay made, no Google Play) (A12) | `SUBSCRIPTION_ENDING` with the words of `SUBSCRIPTION_ENDING_PICK`: "Pick your plan and set up AutoPay in Clozest so customers can keep booking you. Nothing is taken before {day}." A salon with a plan's AutoPay made keeps "Set up AutoPay (Clozest Grow, ₹999 a month)…" | PNT, SIT `ownersAreToldAWeekBefore…` | OK-tested (the picked case: OK-untested) |
 | P.8 | Prices over ₹999 (P11) | Indian grouping everywhere a message names a price or takings: ₹1,999; ₹12,450; ₹1,00,000 (AutoPay on, paid, failed, ended, hidden, the approval's trial line, the Monday summary) | PNT `rupeesAreGrouped…`, PCIT (₹1,999) | OK-tested |
 | P.9 | A walk-in's WhatsApp come-back with several services | The names joined with the walk-in's language's "and" (list.and: hi "और", te ", "), not the English "and" | VRT | OK-tested |
+| P.10 | A customer opens clozest.in/?from=1001 (a walk-in's first WhatsApp message) | `GET /salons/by-code/1001` → `{"id": …}`, then the salon's page; the link itself carries the numeric shop_code, never the UUID (Kiran's `fix/panel-kiran`, WWIT checks the exact URL) | BIT `aSalonsNumberFindsItsIdForTheCustomerApp` | OK-tested |
+| P.11 | A wrong number in the link (letters, 1000 or below, 13+ digits) | 400 `VALIDATION_FAILED` (`code`) | BIT same | OK-tested |
+| P.12 | An unknown number, a kirana's, a suspended salon's | 404 `SALON_NOT_FOUND` | BIT same | OK-tested |
+| P.13 | The salon is hidden for not paying, then pays | 404 `SALON_NOT_FOUND` while hidden; found again once paid | SIT `aLapsedSalonIsHidden…` | OK-tested |
+| P.14 | Signed out; a script trying numbers | 401; counted with the salon page reads (429 past 60 a minute) | BIT `aSalonsNumberCountsAsASalonRead` | OK-tested |
