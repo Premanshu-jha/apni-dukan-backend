@@ -4988,6 +4988,12 @@ wa_words IS NULL`), don't deploy it as one statement: replace it before merging 
 repeated `UPDATE ... WHERE ctid = ANY (ARRAY(SELECT ctid ... LIMIT 10000))` slices), so no long transaction holds those
 rows against the counter.
 
+**V184 and V38 (note for Siddharth).** V184's `ix_appointments_customer_done` (shop, customer, start; completed visits
+with a customer) can also serve what V38's `ix_appointments_completed_customers` (shop, customer; completed online
+bookings) was built for: the offer messages' recipients. Both are kept for now (each write of a completed booking
+updates both); whether to drop V38's in a later migration, after checking `SalonOfferStore.RECIPIENTS`' plan on
+production data, is Siddharth's call.
+
 **V170 (re-check round, Siddharth's F1)** adds the new, empty `job_marks` table (one row per job: how far it has got).
 `WalkInRetentionJob`'s 12-month delete keeps its mark there (`walk-in-keep`), so each hour it reads only the walk-in rows
 that crossed 12 months since its last finished round (from a day before that line); the first round after the deploy

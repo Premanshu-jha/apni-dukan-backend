@@ -75,7 +75,8 @@ public class TicketAdminController {
     /**
      * M13 (N1), a ticket made by hand only: sends a one-time code by SMS to the phone of the account the ticket names,
      * for the person to read out: 202 {userId, sentTo: "ending 45"}. 409 CODE_NOT_NEEDED (not made by hand), 404
-     * ACCOUNT_NOT_FOUND, 429 as the login code (3 an account's phone in 10 minutes), 503 SMS_BUDGET.
+     * ACCOUNT_NOT_FOUND, 429 TOO_MANY_CODES (3 an account's phone in 10 minutes) and TOO_MANY_REQUESTS, 503
+     * SMS_PAUSED (the SMS budget), SMS_FAILED, SERVICE_BUSY.
      */
     @PostMapping("/{id}/account-deletion/send-code")
     public ResponseEntity<in.apnidukan.helpdesk.service.SupportAccountDeletion.CodeSent> sendAccountDeletionCode(
@@ -85,8 +86,9 @@ public class TicketAdminController {
 
     /**
      * M13 (N1): the code the person read out, for the account send-code named: 200 {userId, verifiedUntil}; then step
-     * 1 and 2 work on this ticket for that account for 30 minutes. 400 WRONG_CODE, TOO_MANY_ATTEMPTS (send a new one),
-     * CODE_EXPIRED; 409 ACCOUNT_CHANGED (the ticket now names another account), CODE_NOT_NEEDED.
+     * 1 and 2 work on this ticket for that account for 30 minutes. 400 WRONG_CODE, CODE_EXPIRED; 429 TOO_MANY_ATTEMPTS
+     * (send a new one), TRY_LATER, LOCKED_FOR_TODAY, TOO_MANY_REQUESTS; 409 ACCOUNT_CHANGED (the ticket now names
+     * another account), CODE_NOT_NEEDED.
      */
     @PostMapping("/{id}/account-deletion/verify-code")
     public in.apnidukan.helpdesk.service.SupportAccountDeletion.CodeVerified verifyAccountDeletionCode(
