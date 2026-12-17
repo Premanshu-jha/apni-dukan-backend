@@ -142,7 +142,7 @@ class SalonCustomersIntegrationTest {
     // ---------- the list ----------
 
     @Test
-    void customersAreGroupedCountedAndFilteredWithoutOnlineCustomersPhones() {
+    void customersAreGroupedCountedAndFilteredWithEveryonesPhone() {
         UUID srinivas = person("Srinivas Reddy");
         visit(srinivas, null, null, daysAgo(2), ravi, haircut, beard);
         visit(srinivas, null, null, daysAgo(30), imran, haircut);
@@ -193,7 +193,9 @@ class SalonCustomersIntegrationTest {
         assertThat(raju.get("usual")).isEqualTo(List.of("Haircut", "Beard trim"));
         Map<?, ?> srini = (Map<?, ?>) items.get(1);
         assertThat(srini.get("kind")).isEqualTo("ONLINE");
-        assertThat(srini.get("phone")).as("an online customer's number stays hidden by default").isNull();
+        assertThat(srini.get("phone")).as("an online customer's number is shown to the salon they booked")
+                .isEqualTo(jdbc.queryForObject("SELECT phone FROM users WHERE name = 'Srinivas Reddy'", String.class))
+                .isNotNull();
         assertThat(srini.get("firstVisitAt")).isEqualTo(daysAgo(60).toString());
         assertThat(srini.get("lastVisitAt")).isEqualTo(daysAgo(2).toString());
         assertThat(srini.get("away")).isEqualTo(false);
@@ -209,7 +211,8 @@ class SalonCustomersIntegrationTest {
         assertThat(((Map<?, ?>) items.get(4)).get("away")).isEqualTo(true);
         assertThat(((Map<?, ?>) items.get(5)).get("away")).as("59 days, no come-back interval: not yet").isEqualTo(false);
         // The no-show customer and the other salon's visit are nowhere
-        assertThat(all.text()).doesNotContain("Never Came").doesNotContain("9200000");
+        assertThat(all.text()).doesNotContain("Never Came").doesNotContain(
+                jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, noShow));
 
         assertThat(names(get("/salon/customers?filter=REGULAR", owner))).containsExactly("RAJU", "Srinivas Reddy");
         // Venu's first visit was 5 days ago
@@ -572,20 +575,15 @@ class SalonCustomersIntegrationTest {
     }
 
     @Test
-    void theStoreReadsOnlineNumbersOnlyWhenAskedTo() {
+    void theStoreReadsAnOnlineCustomersNumberInTheListAndForOne() {
         UUID srinivas = person("Srinivas Reddy");
         visit(srinivas, null, null, daysAgo(2), ravi, haircut);
         String phone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, srinivas);
-        CustomerStore.Customer shown = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31, true)
+        CustomerStore.Customer shown = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31)
                 .items().get(0);
         assertThat(shown.userPhone()).isEqualTo(phone);
-        CustomerStore.Customer hidden = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31, false)
-                .items().get(0);
-        assertThat(hidden.userPhone()).isNull();
-        UUID ref = hidden.id();
-        CustomerStore.Key key = customerStore.key(salon, ref).orElseThrow();
-        assertThat(customerStore.one(salon, key, NOW, true).orElseThrow().userPhone()).isEqualTo(phone);
-        assertThat(customerStore.one(salon, key, NOW, false).orElseThrow().userPhone()).isNull();
+        CustomerStore.Key key = customerStore.key(salon, shown.id()).orElseThrow();
+        assertThat(customerStore.one(salon, key, NOW).orElseThrow().userPhone()).isEqualTo(phone);
     }
 
     // ---------- helpers ----------

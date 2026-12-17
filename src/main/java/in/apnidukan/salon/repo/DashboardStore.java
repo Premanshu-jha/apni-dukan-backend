@@ -260,7 +260,7 @@ public class DashboardStore {
 
     // ---------- customers (CustomerStore's people: VISITS_WITH_KEYS, CUSTOMERS) ----------
 
-    /** Parameters: now, shop, shop (its services), false (no phones are read). */
+    /** Parameters: now, shop, shop (its services). */
     private static final String RING = "WITH " + CustomerStore.VISITS_WITH_KEYS + CustomerStore.CUSTOMERS + """
             SELECT count(*) FILTER (WHERE fresh) AS fresh,
                    count(*) FILTER (WHERE NOT fresh AND away) AS away,
@@ -342,7 +342,7 @@ public class DashboardStore {
     public Ring ring(UUID shopId, Instant now) {
         return reads.read(jdbc -> jdbc.query(RING, rs -> rs.next()
                 ? new Ring(rs.getInt("fresh"), rs.getInt("away"), rs.getInt("regular"), rs.getInt("other"))
-                : new Ring(0, 0, 0, 0), at(now), shopId, shopId, false));
+                : new Ring(0, 0, 0, 0), at(now), shopId, shopId));
     }
 
     /** The customers due from {@code from} to {@code to} (India dates), soonest first; {@code size} of them listed. */

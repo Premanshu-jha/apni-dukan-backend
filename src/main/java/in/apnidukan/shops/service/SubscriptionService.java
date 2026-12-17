@@ -58,8 +58,8 @@ import java.util.UUID;
  *       cancelled AutoPay is told to the owner.</li>
  *   <li>Without a payment, until midnight (India time) ending the third day after the trial or the paid month ends, the
  *       salon is then hidden from customers' search and takes no new online bookings (bookings already made stay and
- *       may move), until it pays: only while SUBSCRIPTIONS_ENFORCED is on, so nothing is hidden before live payments
- *       work. The day it is switched on, every salon's trial is counted from then ({@link #beginEnforcement}).
+ *       may move), until it pays. The first time a server
+ *       with hiding starts, every salon's trial is counted from then ({@link #beginEnforcement}).
  *       SubscriptionNoticeJob tells the owner before and after.</li>
  *   <li>A salon never has two live subscriptions: a new checkout cancels the old one at Razorpay first, and closing
  *       the salon or handing it over cancels the owner's AutoPay ({@link #stopAutoPay}).</li>
@@ -99,7 +99,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
      *                      third day after accessUntil
      * @param autoPayFailed the last AutoPay charge failed or is overdue (the app says so, and the owner may pay)
      * @param testSalon     admin view: its owner is an OTP test account (its trial may be ended for Razorpay's review)
-     * @param enforced      whether the salon is really hidden then (SUBSCRIPTIONS_ENFORCED)
+     * @param enforced      whether the salon is really hidden then: always true (kept for the apps)
      * @param canPay        the caller is the owner and payments are set up
      * @param paymentsReady Razorpay's keys and plan are set (else the Pay button says "not available yet")
      * @param testMode      Razorpay test keys: nothing real is charged
@@ -164,7 +164,6 @@ public class SubscriptionService implements SmartInitializingSingleton {
     /** Its own transaction always: also usable right after another committed (afterCommit), where REQUIRED isn't. */
     private final TransactionTemplate ownTransaction;
     private final Clock clock;
-    private final boolean enforced;
     private final String logoUrl;
     private final PlanCatalog catalog;
     private final PlanChanges planChanges;
@@ -173,7 +172,6 @@ public class SubscriptionService implements SmartInitializingSingleton {
     public SubscriptionService(SubscriptionStore store, ShopMemberRepository members, RazorpayGateway razorpay,
                                GooglePlay googlePlay, PlayReports reports, Notifications notifications,
                                PlatformTransactionManager transactions, Clock clock,
-                               @Value("${app.subscriptions.enforce:false}") boolean enforced,
                                @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}")
                                String logoUrl, java.util.List<RazorpayEvents> otherEvents, PaymentLedger ledger,
                                PlanCatalog catalog, PlanChanges planChanges, PlanCheck planCheck) {
@@ -192,13 +190,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         this.ownTransaction = new TransactionTemplate(transactions);
         this.ownTransaction.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
         this.clock = clock;
-        this.enforced = enforced;
         this.logoUrl = logoUrl;
-    }
-
-    /** Whether lapsed salons are really hidden (SUBSCRIPTIONS_ENFORCED). */
-    public boolean enforced() {
-        return enforced;
     }
 
     /**
@@ -216,8 +208,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /**
-     * Hiding unpaid salons starts (SUBSCRIPTIONS_ENFORCED on), on the first start of a server with it: every salon's
-     * free trial is counted from now if that is later than its own, so none is hidden without its reminders first.
+     * Hiding unpaid salons starts on the first start of a server that hides them (no switch since 17 Dec 2026):
+     * every salon's free trial is counted from now if that is later than its own, so none is hidden without its reminders first.
      * Once only (subscription_enforcement), whichever server starts first.
      */
     @Override
@@ -227,9 +219,6 @@ public class SubscriptionService implements SmartInitializingSingleton {
 
     /** See {@link #afterSingletonsInstantiated}; also called by the tests. */
     public void beginEnforcement() {
-        if (!enforced) {
-            return;
-        }
         Instant now = now();
         Integer changed = transactions.execute(s -> store.enforcementStarts(now) ? store.trialsFrom(now, TRIAL) : null);
         if (changed != null) {
@@ -905,7 +894,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         if (row == null) {
             PlansView plans = new PlansView(Plan.START.name(), Plan.TRIAL.name(), catalog.prices(), null, null, null,
                     catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null);
-            return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), enforced, false,
+            return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), true, false,
                     ready, test, false, false, inApp, false, null, plans);
         }
         String state;
@@ -920,7 +909,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
             state = "HIDDEN";
         }
         return new View(state, row.trialEndsAt(), row.paidUntil(), row.accessUntil(), row.bookableUntil(),
-                row.razorpayStatus(), priceFor(row), enforced, owner && ready && !autoPay, ready, test,
+                row.razorpayStatus(), priceFor(row), true, owner && ready && !autoPay, ready, test,
                 row.autoPayFailed(now), false, inApp, row.playRenewing(now),
                 inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now));
     }

@@ -26,20 +26,16 @@ public class SalonVersionStore {
      * @param pausedUntil null if online bookings were never paused (or resumed); may be in the past
      */
     /**
-     * @param bookableUntil while SUBSCRIPTIONS_ENFORCED is on: when the salon's subscription lapses (salon_subscriptions,
-     *                      V65; no new online bookings from then on); null otherwise, or without a subscription row
+     * @param bookableUntil when the salon's subscription lapses (salon_subscriptions, V65; no new online bookings from
+     *                      then on); null without a subscription row
      */
     public record Now(Versions versions, java.time.Instant pausedUntil, java.time.Instant bookableUntil) {
     }
 
     private final JdbcTemplate jdbc;
-    private final boolean subscriptionsEnforced;
 
-    public SalonVersionStore(JdbcTemplate jdbc,
-                             @org.springframework.beans.factory.annotation.Value("${app.subscriptions.enforce:false}")
-                             boolean subscriptionsEnforced) {
+    public SalonVersionStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
-        this.subscriptionsEnforced = subscriptionsEnforced;
     }
 
     /** The salon's counters; 0 and 0 if nothing of it changed since V17 (no row yet). */
@@ -64,7 +60,7 @@ public class SalonVersionStore {
                     java.sql.Timestamp bookable = rs.getTimestamp(4);
                     return new Now(new Versions(rs.getLong(1), rs.getLong(2)),
                             paused == null ? null : paused.toInstant(),
-                            bookable == null || !subscriptionsEnforced ? null : bookable.toInstant());
+                            bookable == null ? null : bookable.toInstant());
                 }, shopId);
     }
 
@@ -84,7 +80,7 @@ public class SalonVersionStore {
                     java.sql.Timestamp bookable = rs.getTimestamp(5);
                     out.put(rs.getObject(1, UUID.class), new Now(new Versions(rs.getLong(2), rs.getLong(3)),
                             paused == null ? null : paused.toInstant(),
-                            bookable == null || !subscriptionsEnforced ? null : bookable.toInstant()));
+                            bookable == null ? null : bookable.toInstant()));
                 });
         return out;
     }

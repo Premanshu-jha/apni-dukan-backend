@@ -41,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * The customer is at 17.466, 78.365; every salon is on that longitude, north of them, so a higher latitude is
  * further away. Each salon gets one barber with Monday hours, who does the services added with {@code done = true}.
- * Subscriptions are enforced (a lapsed salon is left out; one without a subscription row never is).
+ * A lapsed salon is left out (always, no switch); one without a subscription row never is.
  *
  * The Hindi cases need the database's character type to be UTF-8 (the postgis image's en_US.utf8): pg_trgm counts
  * letters of other scripts as parts of words only then.
@@ -54,7 +54,6 @@ class SalonSearchIntegrationTest {
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
         TestContainers.register(registry);
-        registry.add("app.subscriptions.enforce", () -> "true");
     }
 
     @Autowired Environment environment;

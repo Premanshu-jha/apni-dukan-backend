@@ -62,8 +62,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The salons' subscription end to end: real Postgres and Redis in Docker, the real sign-in tokens, a clock the test
- * moves by hand, and a local fake of Razorpay's API (nothing is sent to Razorpay). SUBSCRIPTIONS_ENFORCED is on here:
- * a lapsed salon is hidden and takes no new bookings.
+ * moves by hand, and a local fake of Razorpay's API (nothing is sent to Razorpay). A lapsed salon is hidden
+ * and takes no new bookings (always: no switch).
  *
  * "Now" starts at Tuesday 10 Nov 2026, 10:00 in India.
  */
@@ -161,7 +161,6 @@ class SubscriptionIntegrationTest {
         registry.add("app.razorpay.plan-id-pro", () -> "plan_p");
         registry.add("app.razorpay.webhook-secret", () -> WEBHOOK_SECRET);
         registry.add("app.razorpay.endpoint", () -> "http://127.0.0.1:" + RAZORPAY.getAddress().getPort());
-        registry.add("app.subscriptions.enforce", () -> "true");
     }
 
     @Autowired Environment environment;

@@ -354,7 +354,7 @@ public class SubscriptionStore {
     }
 
     /**
-     * Unpaid salons are hidden from now on (SUBSCRIPTIONS_ENFORCED switched on): remembered once
+     * Unpaid salons are hidden from now on (the first server that hides them started): remembered once
      * (subscription_enforcement). Returns whether this call did it; on every server at once, one does.
      */
     public boolean enforcementStarts(Instant now) {

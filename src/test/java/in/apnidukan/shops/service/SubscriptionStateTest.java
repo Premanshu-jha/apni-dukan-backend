@@ -27,7 +27,7 @@ class SubscriptionStateTest {
             mock(ShopMemberRepository.class),
             new RazorpayGateway("rzp_test_1", "s", "h", "plan_1", URI.create("http://127.0.0.1:1")),
             mock(GooglePlay.class), mock(PlayReports.class), mock(Notifications.class), mock(PlatformTransactionManager.class), Clock.fixed(NOW, ZoneOffset.UTC),
-            true, "https://partner.clozest.in/icon-512.png", java.util.List.of(), mock(in.apnidukan.shops.repo.PaymentLedger.class),
+            "https://partner.clozest.in/icon-512.png", java.util.List.of(), mock(in.apnidukan.shops.repo.PaymentLedger.class),
             new PlanCatalog("", "plan_1", "", "", "", ""), mock(PlanChanges.class),
             mock(PlanCheck.class));
 
