@@ -152,6 +152,9 @@ class SalonBookingIntegrationTest {
         // Slices of two rows, four rows a run: a deleted account's messages take several slices and runs
         registry.add("app.jobs.account-wipe-slice", () -> "2");
         registry.add("app.jobs.account-wipe-per-run", () -> "4");
+        // G1: the Play review number is on, so its booking rule is checked (every other customer books as before)
+        registry.add("app.auth.play-review.phone", () -> "9000000577");
+        registry.add("app.auth.play-review.code", () -> "482915");
     }
 
     @Autowired in.apnidukan.notifications.service.SalonMessagePurgeJob purges;
@@ -216,6 +219,25 @@ class SalonBookingIntegrationTest {
     }
 
     // ---------- booking ----------
+
+    @Test
+    void thePlayReviewAccountBooksOnlyAtATestSalon() {
+        UUID review = person("9000000577");
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", review);
+        // Our salon's owner is a real account: Google's reviewer must never book there
+        Reply refused = book(review, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(refused.status()).as(refused.text()).isEqualTo(409);
+        assertThat(field(refused.body(), "code")).isEqualTo("REVIEW_TEST_SALONS_ONLY");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE customer_id = ?", Integer.class,
+                review)).isZero();
+        // Everyone else books there as before
+        assertThat(book(customer, at("12:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
+
+        // A test salon (its owner a test account, as the review salon is): the reviewer can try booking
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", owner);
+        Reply booked = book(review, at("14:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isEqualTo(201);
+    }
 
     @Test
     void salonsWithin2KmComeNearestFirst30APageAndPausedOrFarOnesNeverCutAPageShort() {
@@ -1068,6 +1090,61 @@ class SalonBookingIntegrationTest {
         assertThat(post("/salon/closures", Map.of("date", "2026-11-12"), customer).status()).isEqualTo(404);
         assertThat(delete("/salon/closures/" + field(closed.body(), "closureId"), owner).status()).isEqualTo(204);
         assertThat(slots(haircut.toString(), "2026-11-12")).isNotEmpty();
+    }
+
+    @Test
+    void aSalonsNumberFindsItsIdForTheCustomerApp() {
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        Reply found = get("/salons/by-code/" + code, customer);
+        assertThat(found.status()).as(found.text()).isEqualTo(200);
+        assertThat(found.body()).isEqualTo(Map.of("id", salon.toString()));
+        assertThat(get("/salons/by-code/" + code, null).status()).as("sign-in needed").isEqualTo(401);
+        // Not a number we hand out: 400 (code)
+        for (String bad : List.of("1000", "0", "abc", "12a4", "-1001", "1001.0", "1234567890123")) {
+            Reply r = get("/salons/by-code/" + bad, customer);
+            assertThat(r.status()).as(bad).isEqualTo(400);
+            assertThat(field(r.body(), "code")).as(bad).isEqualTo("VALIDATION_FAILED");
+            assertThat(((Map<?, ?>) field(r.body(), "details")).containsKey("code")).as(bad).isTrue();
+        }
+        assertThat(get("/salons/by-code/123456789012", customer).status()).as("12 digits: unknown").isEqualTo(404);
+        // Unknown, not a salon, not approved: 404 SALON_NOT_FOUND
+        Reply unknown = get("/salons/by-code/" + (code + 500), customer);
+        assertThat(unknown.status()).isEqualTo(404);
+        assertThat(field(unknown.body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        UUID kirana = UUID.randomUUID();
+        TestData.shop(jdbc, kirana, person("9000000202"));
+        jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", kirana);
+        long kiranaCode = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, kirana);
+        assertThat(field(get("/salons/by-code/" + kiranaCode, customer).body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", salon);
+        assertThat(field(get("/salons/by-code/" + code, customer).body(), "code")).isEqualTo("SALON_NOT_FOUND");
+    }
+
+    @Test
+    void aSalonsNumberCountsAsASalonRead() {
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        for (int i = 0; i < 60; i++) {
+            assertThat(get(i % 2 == 0 ? "/salons/by-code/" + code : "/salons/" + salon, customer).status())
+                    .as("read " + (i + 1)).isEqualTo(200);
+        }
+        Reply over = get("/salons/by-code/" + code, customer);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_REQUESTS");
+        // A wrong number is refused before it counts
+        assertThat(get("/salons/by-code/12", customer2).status()).isEqualTo(400);
+    }
+
+    @Test
+    void whilePaymentsArentSetUpALapsedSalonIsStillFoundAndBooked() {
+        // No Razorpay settings here (PaymentsReady false): its subscription lapsed a day ago, yet nothing is hidden,
+        // as it couldn't have paid (with payments set up: SubscriptionIntegrationTest's aLapsedSalonIsHidden...)
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                + "VALUES (?, ?, ?, ?, ?)", salon, java.sql.Timestamp.from(CLOCK.instant().minus(Duration.ofDays(10))),
+                java.sql.Timestamp.from(CLOCK.instant().minus(Duration.ofDays(1))),
+                java.sql.Timestamp.from(CLOCK.instant()), java.sql.Timestamp.from(CLOCK.instant()));
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).hasSize(1);
+        Reply booked = book(customer, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isEqualTo(201);
     }
 
     @Test

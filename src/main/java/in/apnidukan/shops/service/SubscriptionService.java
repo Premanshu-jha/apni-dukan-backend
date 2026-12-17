@@ -2,6 +2,7 @@ package in.apnidukan.shops.service;
 
 import in.apnidukan.common.context.RazorpayEvents;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.notify.IndianRupees;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.shops.domain.Plan;
@@ -45,8 +46,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The salons' subscription, through Razorpay Subscriptions (UPI AutoPay, card or netbanking): the single price of
- * before (app.subscriptions.price-rupees, ₹500 a month), or with the plans on (PLANS_ENABLED) Clozest Start, Grow or
+ * The salons' subscription, through Razorpay Subscriptions (UPI AutoPay, card or netbanking): Clozest Start, Grow or
  * Pro (PlanCatalog; a plan change is PlanChanges'). Customers pay Clozest nothing; helpers and barbers pay nothing.
  * <ul>
  *   <li>The salon's first approval starts a {@value #TRIAL_DAYS}-day free trial ({@link #startTrial}).</li>
@@ -59,8 +59,8 @@ import java.util.UUID;
  *       cancelled AutoPay is told to the owner.</li>
  *   <li>Without a payment, until midnight (India time) ending the third day after the trial or the paid month ends, the
  *       salon is then hidden from customers' search and takes no new online bookings (bookings already made stay and
- *       may move), until it pays: only while SUBSCRIPTIONS_ENFORCED is on, so nothing is hidden before live payments
- *       work. The day it is switched on, every salon's trial is counted from then ({@link #beginEnforcement}).
+ *       may move), until it pays. The first time a server
+ *       with hiding starts, every salon's trial is counted from then ({@link #beginEnforcement}).
  *       SubscriptionNoticeJob tells the owner before and after.</li>
  *   <li>A salon never has two live subscriptions: a new checkout cancels the old one at Razorpay first, and closing
  *       the salon or handing it over cancels the owner's AutoPay ({@link #stopAutoPay}).</li>
@@ -100,7 +100,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
      *                      third day after accessUntil
      * @param autoPayFailed the last AutoPay charge failed or is overdue (the app says so, and the owner may pay)
      * @param testSalon     admin view: its owner is an OTP test account (its trial may be ended for Razorpay's review)
-     * @param enforced      whether the salon is really hidden then (SUBSCRIPTIONS_ENFORCED)
+     * @param enforced      whether the salon is really hidden then: while payments are set up (paymentsReady)
      * @param canPay        the caller is the owner and payments are set up
      * @param paymentsReady Razorpay's keys and plan are set (else the Pay button says "not available yet")
      * @param testMode      Razorpay test keys: nothing real is charged
@@ -110,13 +110,18 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * @param googlePlay    AutoPay runs through Google Play (bought in the app): changed or stopped in the Play Store
      * @param inAppPayFrom  from when the Play Store app offers paying (the free or paid time is then over: Google Play,
      *                      and Razorpay from the app, charge at once); null when the app can't take payments
-     * @param plans         the plans (null while they are off: PLANS_ENABLED)
+     * @param plans         the plans
      */
     public record View(String state, Instant trialEndsAt, Instant paidUntil, Instant accessUntil, Instant hiddenFrom,
                        String razorpayStatus, int pricePerMonth, boolean enforced, boolean canPay,
                        boolean paymentsReady, boolean testMode, boolean autoPayFailed, boolean testSalon,
-                       String inAppProductId, boolean googlePlay, Instant inAppPayFrom, PlansView plans) {
+                       String inAppProductId, boolean googlePlay, Instant inAppPayFrom, PlansView plans,
+                       boolean autoPayStopPending) {
     }
+
+    /** A cancel not confirmed by Razorpay after this many tries, or this long, is an ERROR and on the admin's alert. */
+    static final int CANCEL_ALERT_TRIES = 3;
+    static final Duration CANCEL_ALERT_AFTER = Duration.ofHours(1);
 
     /**
      * The plans, for the partner app's Subscription screen (never sent to customers).
@@ -132,13 +137,34 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * @param changeBlocked why no change can start now (PLAN_CHANGE_TOO_CLOSE, PLAN_CHANGE_UNPAID,
      *                      PLAN_CHANGE_NEEDS_AUTOPAY, PLAN_CHANGE_IN_GOOGLE_PLAY), or null
      * @param changesFrom   with PLAN_CHANGE_TOO_CLOSE: from when a change may start (after that payment)
+     * @param autoPayCard   the Razorpay AutoPay pays by card (a plan change is one step: changed in place, no new
+     *                      approval): true; another way (UPI, netbanking: two steps): false; null when there is no
+     *                      Razorpay AutoPay or Razorpay hasn't said yet (then the change finds out at the first tap)
+     * @param dropped       a change dropped this month with money on it (PlanChanges.Dropped); null when none
+     * @param upgradeBlocked why an upgrade can't start now: as changeBlocked, or PLAN_CHANGE_TOO_CLOSE also in the
+     *                      hour before the cutoff when the AutoPay isn't a card's (a two-step upgrade needs that hour
+     *                      for step 2; a downgrade may still start then); null when an upgrade can start
+     * @param upgradesUntil until when an upgrade can start (the cutoff, an hour earlier unless the AutoPay is a
+     *                      card's); null when there is nothing above the paid plan, in the trial (no difference to
+     *                      pay) or when no change can start
+     * @param originalExternalTransactionId only with ?app=play, for a Razorpay AutoPay the Play Store app opened (it
+     *                      carries Google's token): the external transaction id its payments name at Google (the
+     *                      first one reported: its own "s-", or for a promoted one or a card changed in place in the
+     *                      app the change's first, PlayReports.initialFor), which the app passes to Google when the
+     *                      owner changes plan there; null otherwise, or before its first payment was reported
+     * @param whatsAppCaps  each plan's WhatsApp messages to walk-ins a month: START 0, GROW 150, PRO 300 (the trial
+     *                      is GROW's), so the app shows them without a constant of its own
      */
     public record PlansView(String plan, String trialPlan, Map<String, Integer> prices, String autoPayPlan,
                             String scheduledPlan, Instant scheduledFrom, Map<String, String> inAppProducts,
-                            PlanChanges.Waiting change, String changeBlocked, Instant changesFrom) {
+                            PlanChanges.Waiting change, String changeBlocked, Instant changesFrom,
+                            Boolean autoPayCard, PlanChanges.Dropped dropped, String upgradeBlocked,
+                            Instant upgradesUntil, String originalExternalTransactionId,
+                            Map<String, Integer> whatsAppCaps) {
 
         public PlansView {
             prices = prices == null ? Map.of() : Map.copyOf(prices);
+            whatsAppCaps = whatsAppCaps == null ? Map.of() : Map.copyOf(whatsAppCaps);
             inAppProducts = inAppProducts == null ? Map.of() : Map.copyOf(inAppProducts);
         }
     }
@@ -165,7 +191,6 @@ public class SubscriptionService implements SmartInitializingSingleton {
     /** Its own transaction always: also usable right after another committed (afterCommit), where REQUIRED isn't. */
     private final TransactionTemplate ownTransaction;
     private final Clock clock;
-    private final boolean enforced;
     private final String logoUrl;
     private final PlanCatalog catalog;
     private final PlanChanges planChanges;
@@ -174,7 +199,6 @@ public class SubscriptionService implements SmartInitializingSingleton {
     public SubscriptionService(SubscriptionStore store, ShopMemberRepository members, RazorpayGateway razorpay,
                                GooglePlay googlePlay, PlayReports reports, Notifications notifications,
                                PlatformTransactionManager transactions, Clock clock,
-                               @Value("${app.subscriptions.enforce:false}") boolean enforced,
                                @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}")
                                String logoUrl, java.util.List<RazorpayEvents> otherEvents, PaymentLedger ledger,
                                PlanCatalog catalog, PlanChanges planChanges, PlanCheck planCheck) {
@@ -193,13 +217,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         this.ownTransaction = new TransactionTemplate(transactions);
         this.ownTransaction.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
         this.clock = clock;
-        this.enforced = enforced;
         this.logoUrl = logoUrl;
-    }
-
-    /** Whether lapsed salons are really hidden (SUBSCRIPTIONS_ENFORCED). */
-    public boolean enforced() {
-        return enforced;
     }
 
     /**
@@ -217,9 +235,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /**
-     * Hiding unpaid salons starts (SUBSCRIPTIONS_ENFORCED on), on the first start of a server with it: every salon's
-     * free trial is counted from now if that is later than its own, so none is hidden without its reminders first.
-     * Once only (subscription_enforcement), whichever server starts first.
+     * Hiding unpaid salons starts on the first start of a server that hides them (no switch since 17 Dec 2026; only
+     * where payments are set up, PaymentsReady): every salon's free trial is counted from now if that is later than
+     * its own, so none is hidden without its reminders first. Once only (subscription_enforcement), whichever server
+     * starts first.
      */
     @Override
     public void afterSingletonsInstantiated() {
@@ -228,8 +247,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
 
     /** See {@link #afterSingletonsInstantiated}; also called by the tests. */
     public void beginEnforcement() {
-        if (!enforced) {
-            return;
+        if (!paymentsReady()) {
+            return;   // nothing is hidden on this server: the trials are counted once a server with payments starts
         }
         Instant now = now();
         Integer changed = transactions.execute(s -> store.enforcementStarts(now) ? store.trialsFrom(now, TRIAL) : null);
@@ -241,24 +260,24 @@ public class SubscriptionService implements SmartInitializingSingleton {
     /** GET /shops/me/subscription: anyone in the salon sees it; only the owner can pay. */
     @Transactional(readOnly = true)
     public View mine(UUID userId) {
-        ShopMember member = membership(userId);
-        return view(store.find(member.getShopId()).orElse(null), member.getRole() == ShopRole.OWNER, now());
+        return mine(membership(userId), false);
+    }
+
+    private View mine(ShopMember member, boolean inPlayApp) {
+        return view(store.find(member.getShopId()).orElse(null), member.getRole() == ShopRole.OWNER, now(), inPlayApp);
     }
 
     /**
-     * As {@link #mine}, from the Play Store app ({@code ?app=play}) when {@code inPlayApp}: with the plans on, the
-     * owner's salon is remembered as paying there (it keeps the trial's Grow through the 3-day grace, as that app can
+     * As {@link #mine}, from the Play Store app ({@code ?app=play}) when {@code inPlayApp}: the owner's salon is remembered as paying there (it keeps the trial's Grow through the 3-day grace, as that app can
      * pay only once the trial is over).
      */
     public View mine(UUID userId, boolean inPlayApp) {
-        if (inPlayApp && catalog.enabled()) {
-            ShopMember member = membership(userId);
-            if (member.getRole() == ShopRole.OWNER) {
-                Instant now = now();
-                transactions.executeWithoutResult(s -> store.playAppSeen(member.getShopId(), now));
-            }
+        ShopMember member = membership(userId);
+        if (inPlayApp && member.getRole() == ShopRole.OWNER) {
+            Instant now = now();
+            transactions.executeWithoutResult(s -> store.playAppSeen(member.getShopId(), now));
         }
-        return transactions.execute(s -> mine(userId));
+        return transactions.execute(s -> mine(member, inPlayApp));
     }
 
     /**
@@ -277,8 +296,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /**
-     * As above, for {@code planName} (plans on: START, GROW or PRO; null: the plan the salon's AutoPay was set up for,
-     * else the trial's, GROW). With the plans off the plan is ignored. 409 PLAN_NOT_OFFERED for a plan whose Razorpay
+     * As above, for {@code planName} (START, GROW or PRO; null: the plan the salon's AutoPay was set up for, else the
+     * trial's, GROW). 409 PLAN_NOT_OFFERED for a plan whose Razorpay
      * plan isn't set up; 409 PLAN_CHANGE_WAITING while a plan change is in progress (PlanChanges). The same pick again
      * within the hour reopens the same checkout; a different pick makes a new one.
      */
@@ -290,14 +309,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
                     "Payments aren't set up yet. Please try again later.");
         }
         String keyId = razorpay.keyId();   // 503 SUBSCRIPTIONS_OFF before anything else
-        Plan asked = catalog.enabled() && planName != null ? Plan.of(planName).orElseThrow(() -> new ApiException(
+        Plan asked = planName != null ? Plan.of(planName).orElseThrow(() -> new ApiException(
                 HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                 Map.of("plan", "is not START, GROW or PRO"))) : null;
-        if (catalog.enabled()) {
-            // Its Razorpay plan checked (monthly, at its price) before anything is sold on it; asked outside any lock
-            planCheck.require(asked != null ? asked
-                    : store.find(shopId).flatMap(r -> Plan.of(r.plan())).orElse(Plan.TRIAL));
-        }
+        // Its Razorpay plan checked (monthly, at its price) before anything is sold on it; asked outside any lock
+        planCheck.require(asked != null ? asked
+                : store.find(shopId).flatMap(r -> Plan.of(r.plan())).orElse(Plan.TRIAL));
         if (appBillingToken != null && !googlePlay.configured()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "IN_APP_PAYMENTS_OFF",
                     "Paying in the app isn't available yet.");
@@ -326,16 +343,13 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 throw new ApiException(HttpStatus.CONFLICT, "PAY_IN_APP_LATER",
                         "You can pay here from " + day(r.accessUntil().minus(MIN_START_AHEAD)) + ".");
             }
-            Plan plan = !catalog.enabled() ? null : asked != null ? asked
-                    : Plan.of(r.plan()).orElse(Plan.TRIAL);
-            if (plan != null && !catalog.offered(plan)) {
+            Plan plan = asked != null ? asked : Plan.of(r.plan()).orElse(Plan.TRIAL);
+            if (!catalog.offered(plan)) {
                 throw new ApiException(HttpStatus.CONFLICT, "PLAN_NOT_OFFERED", "This plan isn't available yet.");
             }
-            if (catalog.enabled()) {
-                planChanges.beforeCheckout(shopId, now);   // one in progress refuses; an untouched one is replaced
-            }
+            planChanges.beforeCheckout(shopId, now);   // one in progress refuses; an untouched one is replaced
             if (reusable(r, now) && store.openedInApp(shopId, r.subscriptionId()) == fromApp
-                    && Objects.equals(r.plan(), plan == null ? null : plan.name())) {
+                    && Objects.equals(r.plan(), plan.name())) {
                 if (fromApp) {
                     store.saveAppBillingToken(shopId, r.subscriptionId(), appBillingToken, now);
                 }
@@ -363,8 +377,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 if (live(row) && !cancelNow(row.subscriptionId())) {
                     throw unavailable();   // never a second live subscription: the old one goes first
                 }
-                created = plan == null ? razorpay.createSubscription(shopId, firstCharge)
-                        : razorpay.createSubscription(shopId, firstCharge, catalog.razorpayPlan(plan), null, 0);
+                created = razorpay.createSubscription(shopId, firstCharge, catalog.razorpayPlan(plan), null);
             } catch (RuntimeException e) {
                 transactions.executeWithoutResult(s -> store.clearCreating(shopId, now, now()));
                 throw e;
@@ -372,7 +385,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
             String status = STATUSES.contains(created.status()) ? created.status() : "CREATED";
             Boolean saved = transactions.execute(s -> {
                 store.lock(shopId);
-                if (store.saveCreated(shopId, created.id(), plan == null ? null : plan.name(), status, now,
+                if (store.saveCreated(shopId, created.id(), plan.name(), status, now,
                         row.paidUntil(), now())) {
                     // Whose it is: the app's (its payments are reported to Google) or the website's
                     if (appBillingToken != null) {
@@ -397,7 +410,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 .map(c -> new Prefill(nz(c.name()), nz(c.email()), nz(c.phone())))
                 .orElse(new Prefill("", "", ""));
         String when = firstCharge == null ? "today" : "on " + day(firstCharge);
-        String what = plan == null ? "Salon subscription" : PlanChanges.label(plan);
+        String what = PlanChanges.label(plan);
         return new Checkout(keyId, subscriptionId, "Clozest",
                 what + ": ₹" + catalog.price(plan) + " a month, first payment " + when,
                 logoUrl, THEME_COLOR, prefill, firstCharge, razorpay.testMode());
@@ -437,6 +450,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
         } catch (JacksonException e) {
             throw ApiException.badRequest("NOT_JSON", "That isn't a webhook.");
         }
+        return apply(root, body, eventId);
+    }
+
+    /**
+     * A Razorpay event, signed already (the webhook), or read back from Razorpay itself (a super admin's "check the
+     * payment again": {@link #checkPayments}): applied once per event id.
+     */
+    private String apply(JsonNode root, byte[] body, String eventId) {
         String event = root.path("event").asString("");
         JsonNode sub = root.path("payload").path("subscription").path("entity");
         String subscriptionId = sub.path("id").asString("");
@@ -453,8 +474,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 return result;
             }
         }
-        // A plan change's own order (an upgrade's difference), before kirana's orders; known ones whatever
-        // PLANS_ENABLED says, so a change left waiting when the plans are switched off still finishes
+        // A plan change's own order (an upgrade's difference), before kirana's orders
         if (event.startsWith("order.") || event.startsWith("payment.")) {
             JsonNode payment = root.path("payload").path("payment").path("entity");
             String orderId = payment.path("order_id").asString(root.path("payload").path("order").path("entity")
@@ -533,6 +553,11 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 return "UNKNOWN";
             }
             Row row = found.get();
+            // How it pays (card: a plan change is one step), for the Subscription screen before the first tap
+            String method = sub.path("payment_method").asString("").strip().toLowerCase(Locale.ROOT);
+            if (!method.isEmpty() && method.length() <= 20 && method.matches("[a-z_]+")) {
+                store.saveMethod(subscriptionId, method, now);
+            }
             boolean kept = STATUSES.contains(status) && store.saveStatus(row.shopId(), status, at, now);
             Recorded recorded = Recorded.PAID;
             // Opened from the Play Store app after Razorpay was picked on Google's choice screen: every charge is
@@ -563,10 +588,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         Plan plan = planFor(sub, row);
                         int price = catalog.price(plan);
                         tell(row.shopId(), "SUBSCRIPTION_AUTOPAY", "AutoPay is on",
-                                plan == null ? "₹" + price + " will be paid each month by itself. You can stop it any "
-                                        + "time in your UPI app." : named(plan, ": ") + "₹" + price + " will be paid "
-                                        + "each month by itself, until you stop it.", now,
-                                text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", price)));
+                                named(plan, ": ") + "₹" + IndianRupees.format(price) + " will be paid each month by "
+                                        + "itself, until you stop it.", now,
+                                text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", IndianRupees.format(price))));
                     }
                 }
                 case "subscription.pending" -> {
@@ -574,18 +598,19 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         Plan plan = planFor(sub, row);
                         int price = catalog.price(plan);
                         tell(row.shopId(), "SUBSCRIPTION_FAILED", "Payment didn't go through",
-                                "This month's ₹" + price + " AutoPay" + (plan == null ? "" : " for "
-                                        + PlanChanges.label(plan)) + " failed. It will be tried again; check "
+                                "This month's ₹" + IndianRupees.format(price) + " AutoPay for " + PlanChanges.label(plan)
+                                        + " failed. It will be tried again; check "
                                         + "your UPI app or bank has money and the AutoPay is on.", now,
-                                text("SUBSCRIPTION_FAILED", plan, Map.of("price", price)));
+                                text("SUBSCRIPTION_FAILED", plan, Map.of("price", IndianRupees.format(price))));
                     }
                 }
                 case "subscription.halted", "subscription.cancelled" -> {
                     if (kept && !play) {
                         Row after = store.find(row.shopId()).orElseThrow();
                         tell(row.shopId(), "SUBSCRIPTION_STOPPED", "AutoPay stopped",
-                                "AutoPay for your salon has stopped. It stays on until " + day(after.accessUntil())
-                                        + "; open Clozest to pay and keep taking online bookings.", now,
+                                "AutoPay for your salon has stopped. Your salon stays on Clozest until "
+                                        + day(after.accessUntil()) + "; open Clozest to pay and keep taking online "
+                                        + "bookings.", now,
                                 Notifications.Text.of("SUBSCRIPTION_STOPPED",
                                         Map.of("day", dayValue(after.accessUntil()))));
                     }
@@ -639,7 +664,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
             // The same charge again (another event): still going back if it was one to refund
             return planChanges.refunding(paymentId) ? Recorded.REFUND_THIS : Recorded.PAID;
         }
-        if (!catalog.enabled() || periodEnd == null) {
+        if (periodEnd == null) {
             return Recorded.PAID;
         }
         Optional<PaymentLedger.OtherCharge> other = ledger.otherChargeForMonth(shopId, paymentId, periodEnd);
@@ -656,49 +681,34 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return Recorded.REFUND_THIS;
     }
 
-    /** The plan of a webhook's subscription entity (its Razorpay plan_id), or null (the single plan, plans off). */
+    /** The plan of a webhook's subscription entity (its Razorpay plan_id), or null (a plan id that isn't ours). */
     private String planOf(JsonNode sub) {
-        if (!catalog.enabled()) {
-            return null;
-        }
         return catalog.planOfRazorpay(sub.path("plan_id").asString("")).map(Plan::name).orElse(null);
     }
 
-    /**
-     * The plan a webhook's subscription is on (its plan_id), else the salon's own (messagePlan); null with the plans
-     * off.
-     */
+    /** The plan a webhook's subscription is on (its plan_id), else the salon's own (messagePlan). */
     private Plan planFor(JsonNode sub, Row row) {
         return Plan.of(planOf(sub)).orElseGet(() -> messagePlan(row));
     }
 
     /**
-     * The salon's own plan, for its messages and price (plans on): the one its AutoPay charges next (Razorpay's or
-     * Google Play's), else the trial's (Grow, preselected). Null with the plans off: the single price of before.
+     * The salon's own plan, for its messages and price: the one its AutoPay charges next (Razorpay's or Google Play's),
+     * else the trial's (Grow, preselected).
      */
     Plan messagePlan(Row row) {
-        if (!catalog.enabled()) {
-            return null;
-        }
         if (row.playToken() != null) {
             return Plan.of(row.playNextPlan()).or(() -> Plan.of(row.playPlan())).orElse(Plan.TRIAL);
         }
         return Plan.of(row.plan()).orElse(Plan.TRIAL);
     }
 
-    /** "Clozest Grow" + {@code after}, or nothing with the plans off (the English of a message). */
+    /** "Clozest Grow" + {@code after} (the English of a message). */
     static String named(Plan plan, String after) {
-        return plan == null ? "" : PlanChanges.label(plan) + after;
+        return PlanChanges.label(plan) + after;
     }
 
-    /**
-     * A message's text for other languages: {@code key} as before the plans, or with the plans on its _PLAN form,
-     * which names the plan ("Clozest Grow") with its price.
-     */
+    /** A message's text for other languages: {@code key}'s _PLAN form, which names the plan ("Clozest Grow"). */
     static Notifications.Text text(String key, Plan plan, Map<String, ?> values) {
-        if (plan == null) {
-            return Notifications.Text.of(key, values);
-        }
         Map<String, Object> withPlan = new java.util.HashMap<>(values);
         withPlan.put("plan", PlanChanges.label(plan));
         return Notifications.Text.of(key + "_PLAN", withPlan);
@@ -737,7 +747,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /**
-     * A charge moved paid-until (never back), the month paid on {@code plan} (null: the single price): the owner is
+     * A charge moved paid-until (never back), the month paid on {@code plan} (null: the salon's own, messagePlan): the owner is
      * told what was received, once (a replayed webhook changes nothing).
      */
     void paid(Row row, Instant paidUntil, String plan, int rupees, Instant now) {
@@ -746,13 +756,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
     }
 
-    /** "₹999 received… (Clozest Grow). Paid up to …" to the owner (the plan with the plans on). */
+    /** "₹999 received… (Clozest Grow). Paid up to …" to the owner. */
     private void tellPaid(Row row, Instant paidUntil, String planName, int rupees, Instant now) {
-        Plan plan = catalog.enabled() ? Plan.of(planName).orElseGet(() -> messagePlan(row)) : null;
+        Plan plan = Plan.of(planName).orElseGet(() -> messagePlan(row));
         tell(row.shopId(), "SUBSCRIPTION_PAID", "Payment received",
-                "₹" + rupees + " received for your salon" + (plan == null ? "" : " (" + PlanChanges.label(plan)
-                        + ")") + ". Paid up to " + day(paidUntil) + ". Customers can find and book it.", now,
-                text("SUBSCRIPTION_PAID", plan, Map.of("price", rupees, "day", dayValue(paidUntil))));
+                "₹" + IndianRupees.format(rupees) + " received for your salon (" + PlanChanges.label(plan)
+                        + "). Paid up to " + day(paidUntil) + ". Customers can find and book it.", now,
+                text("SUBSCRIPTION_PAID", plan, Map.of("price", IndianRupees.format(rupees), "day",
+                        dayValue(paidUntil))));
     }
 
     /** Google Play paid the salon up to {@code paidUntil}: as {@link #paid}, noted as Google Play's (the row locked). */
@@ -760,7 +771,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         paidByPlay(row, paidUntil, null, catalog.price(null), now);
     }
 
-    /** As above, the month on {@code plan} (null: the single price), {@code rupees} taken. */
+    /** As above, the month on {@code plan} (null: the salon's own, messagePlan), {@code rupees} taken. */
     void paidByPlay(Row row, Instant paidUntil, String plan, int rupees, Instant now) {
         if (store.paidByPlay(row, paidUntil, plan, now)) {
             tellPaid(row, paidUntil, plan, rupees, now);
@@ -772,15 +783,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return catalog.price(messagePlan(row));
     }
 
-    /**
-     * The plan a newly approved salon's message names (plans on: the trial's, Grow, which it keeps if it pays), or
-     * null with the plans off (the single price).
-     */
+    /** The plan a newly approved salon's message names: the trial's, Grow, which it keeps if it pays. */
     public Plan approvalPlan() {
-        return catalog.enabled() ? Plan.TRIAL : null;
+        return Plan.TRIAL;
     }
 
-    /** The monthly price of {@code plan} (null: the single price of before). */
+    /** The monthly price of {@code plan} (null: the trial's, Grow). */
     public int priceOf(Plan plan) {
         return catalog.price(plan);
     }
@@ -806,10 +814,25 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /**
+     * M13 (Neha's L1): the stop of the salon's AutoPay still waits for Razorpay's confirmation (its current
+     * subscription's cancel, or any when it has none now: SubscriptionStore.autoPayStopPending).
+     */
+    public boolean autoPayCancelWaiting(UUID shopId) {
+        return store.autoPayStopPending(shopId);
+    }
+
+    /** M13: whether the salon's Razorpay AutoPay is on, and its Google Play subscription renews, now. */
+    public boolean[] renewing(UUID shopId) {
+        Instant now = now();
+        return store.find(shopId).map(r -> new boolean[] {r.autoPayOn(now), r.playRenewing(now)})
+                .orElse(new boolean[] {false, false});
+    }
+
+    /**
      * The salon closes or gets a new owner: the owner's AutoPay is cancelled at Razorpay, so he is charged no more
      * (what was paid stays with the salon; a new owner sets up his own). In the caller's transaction, the salon's row
-     * locked; Razorpay is asked right after the commit, and SubscriptionNoticeJob tries again until it is done.
-     * Returns whether there was a subscription to stop.
+     * locked; Razorpay is asked right after the commit, and SubscriptionNoticeJob tries again until it is done (the
+     * view says autoPayStopPending meanwhile). Returns whether there was a subscription to stop.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean stopAutoPay(UUID shopId) {
@@ -879,9 +902,24 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 return true;
             }
         } catch (RuntimeException e) {
-            log.warn("Couldn't cancel Razorpay subscription {} now; will try again", subscriptionId);
+            cancelNotDone(store, ownTransaction, subscriptionId, now());
         }
         return false;
+    }
+
+    /**
+     * A cancel that didn't go through now: counted; after CANCEL_ALERT_TRIES tries or CANCEL_ALERT_AFTER an ERROR
+     * each time (and the admin's alert counts it), before that a warning. Also PlanChanges' cancels.
+     */
+    static void cancelNotDone(SubscriptionStore store, TransactionTemplate tx, String subscriptionId, Instant now) {
+        Optional<SubscriptionStore.CancelWaiting> w = tx.execute(s -> store.cancelFailed(subscriptionId, now));
+        if (w != null && w.isPresent() && (w.get().tries() >= CANCEL_ALERT_TRIES
+                || w.get().wantedAt().isBefore(now.minus(CANCEL_ALERT_AFTER)))) {
+            log.error("Razorpay subscription {} still isn't cancelled after {} tries; see Admin > Payments: it may "
+                    + "still charge", subscriptionId, w.get().tries());
+        } else {
+            log.warn("Couldn't cancel Razorpay subscription {} now; will try again", subscriptionId);
+        }
     }
 
     /** SubscriptionNoticeJob: the cancellations still to make; returns how many were done. */
@@ -891,6 +929,76 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
         List<String> due = store.cancellationsDue(limit);
         return (int) due.stream().filter(this::cancelNow).count();
+    }
+
+    /** One paid invoice read back from Razorpay, and what applying it did (as the webhook's answer: CREDITED...). */
+    public record Applied(String paymentId, Instant periodEnd, String result) {
+    }
+
+    /** "Check the payment again": the paid invoices read, those applied, and the subscription after. */
+    public record PaymentCheck(int paidInvoices, List<Applied> applied, View subscription) {
+
+        public PaymentCheck {
+            applied = List.copyOf(applied);
+        }
+    }
+
+    /**
+     * A super admin's "check the payment again" (the admin website, for a salon that paid but shows unpaid: a webhook
+     * lost): the salon's Razorpay subscription's paid invoices (the newest 100) are read from Razorpay, and each one
+     * paying for time after the salon's paid-up day is applied exactly as its subscription.charged webhook would be
+     * (the same code, once per payment: event id "check:<payment>"), oldest first. Outside any transaction (Razorpay
+     * is read first). 409 SUBSCRIPTION_NOT_STARTED, 409 NO_AUTOPAY (no Razorpay subscription), 503
+     * PAYMENTS_UNAVAILABLE.
+     */
+    public PaymentCheck checkPayments(UUID shopId) {
+        Row row = store.find(shopId).orElseThrow(SubscriptionService::notStarted);
+        if (row.subscriptionId() == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "NO_AUTOPAY", "This salon has no Razorpay AutoPay to check.");
+        }
+        String subscriptionId = row.subscriptionId();
+        List<RazorpayGateway.PaidInvoice> invoices = razorpay.paidInvoices(subscriptionId, 0);
+        // M2: every paid invoice whose payment isn't in the ledger, whatever month it paid for, so a lost second
+        // charge for a month already paid is found too (and refunded in full, as its webhook would have)
+        List<RazorpayGateway.PaidInvoice> missed = invoices.stream()
+                .filter(i -> i.periodEnd() != null && ledger.chargeAmount(i.paymentId()).isEmpty())
+                .sorted(java.util.Comparator.comparing(RazorpayGateway.PaidInvoice::periodEnd)).toList();
+        List<Applied> applied = new java.util.ArrayList<>();
+        if (!missed.isEmpty()) {
+            JsonNode sub = razorpay.subscriptionEntity(subscriptionId);
+            for (RazorpayGateway.PaidInvoice i : missed) {
+                JsonNode payment = razorpay.paymentEntity(i.paymentId());
+                tools.jackson.databind.node.ObjectNode subAtInvoice = (tools.jackson.databind.node.ObjectNode) sub.deepCopy();
+                subAtInvoice.put("current_end", i.periodEnd().getEpochSecond());
+                // L2: the plan this payment paid for, by its amount, never the subscription's plan of now (it may
+                // have changed since); none matching: no plan (credited as the salon's own)
+                Optional<Plan> paidFor = planOfAmount(payment.path("amount").asLong(-1));
+                if (paidFor.isPresent()) {
+                    subAtInvoice.put("plan_id", catalog.razorpayPlan(paidFor.get()));
+                } else {
+                    subAtInvoice.remove("plan_id");
+                }
+                tools.jackson.databind.node.ObjectNode root = JSON.createObjectNode();
+                root.put("event", "subscription.charged");
+                root.put("created_at", payment.path("created_at").asLong(now().getEpochSecond()));
+                tools.jackson.databind.node.ObjectNode payload = root.putObject("payload");
+                payload.putObject("subscription").set("entity", subAtInvoice);
+                payload.putObject("payment").set("entity", payment);
+                byte[] body = root.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                applied.add(new Applied(i.paymentId(), i.periodEnd(), apply(root, body, "check:" + i.paymentId())));
+            }
+        }
+        return new PaymentCheck(invoices.size(), applied, forAdmin(shopId));
+    }
+
+    /** The plan whose monthly price is exactly this many paise (a month's charge), if one is. */
+    static Optional<Plan> planOfAmount(long paise) {
+        for (Plan p : Plan.values()) {
+            if (p.priceRupees() * 100L == paise) {
+                return Optional.of(p);
+            }
+        }
+        return Optional.empty();
     }
 
     /** The salon's subscription for the admin website (anyone on the team who can see the salon). */
@@ -903,7 +1011,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     private static View withTestSalon(View v, boolean test) {
         return new View(v.state(), v.trialEndsAt(), v.paidUntil(), v.accessUntil(), v.hiddenFrom(), v.razorpayStatus(),
                 v.pricePerMonth(), v.enforced(), v.canPay(), v.paymentsReady(), v.testMode(), v.autoPayFailed(), test,
-                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans());
+                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans(), v.autoPayStopPending());
     }
 
     /**
@@ -927,16 +1035,21 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     View view(Row row, boolean owner, Instant now) {
+        return view(row, owner, now, false);
+    }
+
+    /** As above; {@code inPlayApp}: asked from the Play Store app (?app=play). */
+    View view(Row row, boolean owner, Instant now, boolean inPlayApp) {
         boolean ready = paymentsReady();
         boolean test = ready && razorpay.testMode();
-        String inApp = !googlePlay.configured() ? null : catalog.enabled()
-                ? catalog.playProducts().getOrDefault(Plan.TRIAL.name(), null) : googlePlay.productId();
+        String inApp = !googlePlay.configured() ? null
+                : catalog.playProducts().getOrDefault(Plan.TRIAL.name(), null);
         if (row == null) {
-            PlansView plans = catalog.enabled() ? new PlansView(Plan.START.name(), Plan.TRIAL.name(),
-                    catalog.prices(), null, null, null, catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY",
-                    null) : null;
-            return new View("NONE", null, null, null, null, null, catalog.enabled() ? catalog.cheapest().priceRupees()
-                    : catalog.price(null), enforced, false, ready, test, false, false, inApp, false, null, plans);
+            PlansView plans = new PlansView(Plan.START.name(), Plan.TRIAL.name(), catalog.prices(), null, null, null,
+                    catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null,
+                    "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps());
+            return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), ready, false,
+                    ready, test, false, false, inApp, false, null, plans, false);
         }
         String state;
         boolean autoPay = row.autoPayOn(now);
@@ -950,16 +1063,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
             state = "HIDDEN";
         }
         return new View(state, row.trialEndsAt(), row.paidUntil(), row.accessUntil(), row.bookableUntil(),
-                row.razorpayStatus(), priceFor(row), enforced, owner && ready && !autoPay, ready, test,
+                row.razorpayStatus(), priceFor(row), ready, owner && ready && !autoPay, ready, test,
                 row.autoPayFailed(now), false, inApp, row.playRenewing(now),
-                inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now));
+                inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now, inPlayApp),
+                store.autoPayStopPending(row.shopId()));
     }
 
-    /** The plans part of the view (null with the plans off). */
-    private PlansView plansView(Row row, Instant now) {
-        if (!catalog.enabled()) {
-            return null;
-        }
+    /** The plans part of the view. */
+    private PlansView plansView(Row row, Instant now, boolean inPlayApp) {
         Plan inEffect = PlanRules.inEffect(row, now);
         Plan autoPayPlan = null;
         if (row.playRenewing(now)) {
@@ -969,34 +1080,70 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
         boolean later = autoPayPlan != null && autoPayPlan != inEffect && now.isBefore(row.accessUntil());
         String blocked = PlanRules.blocked(row, now);
+        // Card or not, as Razorpay's webhooks said for the salon's Razorpay AutoPay (unknown: null)
+        Boolean card = row.subscriptionId() == null || !row.autoPaySetUp() || row.playRenewing(now) ? null
+                : store.method(row.subscriptionId()).map("card"::equals).orElse(null);
+        // An upgrade has a difference to pay (not in the trial, not from Pro); two steps (not a card's) need an hour
+        // more before the cutoff (PlanChanges.decide)
+        Instant upgradesUntil = blocked != null || PlanRules.inTrial(row) || PlanRules.paidPlan(row) == Plan.PRO
+                ? null : row.accessUntil().minus(PlanRules.CHANGE_CLOSES_BEFORE)
+                        .minus(Boolean.TRUE.equals(card) ? Duration.ZERO : PlanRules.TWO_STEPS_NEED);
+        String upgradeBlocked = blocked != null ? blocked
+                : upgradesUntil != null && !now.isBefore(upgradesUntil) ? "PLAN_CHANGE_TOO_CLOSE" : null;
         return new PlansView(inEffect.name(), Plan.TRIAL.name(), catalog.prices(),
                 autoPayPlan == null ? null : autoPayPlan.name(), later ? autoPayPlan.name() : null,
                 later ? row.accessUntil() : null, catalog.playProducts(), planChanges.waiting(row.shopId()), blocked,
-                "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null);
+                "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null, card,
+                planChanges.dropped(row.shopId(), now), upgradeBlocked, upgradesUntil,
+                inPlayApp ? originalExternalTransactionId(row) : null, whatsAppCaps());
+    }
+
+    /** See PlansView.whatsAppCaps. */
+    private static Map<String, Integer> whatsAppCaps() {
+        Map<String, Integer> caps = new java.util.LinkedHashMap<>();
+        for (Plan p : Plan.values()) {
+            caps.put(p.name(), p.whatsAppCap());
+        }
+        return caps;
+    }
+
+    /** See PlansView: for the salon's Razorpay AutoPay opened in the Play Store app, the id its payments name. */
+    private String originalExternalTransactionId(Row row) {
+        if (row.subscriptionId() == null || !store.openedInApp(row.shopId(), row.subscriptionId())) {
+            return null;
+        }
+        return reports.initialFor(row.shopId(), row.subscriptionId()).orElse(null);
     }
 
     /**
-     * The plan in effect now for a salon (plans on): what its Dashboard shows and every plan feature follows. Empty
-     * with the plans off or before approval (the salon module then uses its own default).
+     * The plan in effect now for a salon: what its Dashboard shows and every plan feature follows. Empty before
+     * approval (the salon module then uses its own default).
      */
     @Transactional(readOnly = true)
     public Optional<Plan> planInEffect(UUID shopId) {
-        if (!catalog.enabled()) {
-            return Optional.empty();
-        }
         return store.find(shopId).map(r -> PlanRules.inEffect(r, now()));
+    }
+
+    /** The plans in effect of several salons, in one read (those without a subscription row are left out). */
+    public java.util.Map<UUID, Plan> plansInEffect(java.util.Collection<UUID> shopIds) {
+        Instant now = now();
+        java.util.Map<UUID, Plan> out = new java.util.HashMap<>();
+        for (Row r : store.findAll(shopIds)) {
+            Plan plan = PlanRules.inEffect(r, now);
+            if (plan != null) {
+                out.put(r.shopId(), plan);
+            }
+        }
+        return out;
     }
 
     /** The salon's row as checkout found it (locked), whether its open checkout is offered again, and its plan. */
     private record Picked(Row row, boolean reuse, Plan plan) {
     }
 
-    /**
-     * Payments can be taken: Razorpay's keys and its plan (the single one; with the plans on, any of the three
-     * plans').
-     */
+    /** Payments can be taken: Razorpay's keys and any of the three plans' Razorpay plans are set. */
     boolean paymentsReady() {
-        return catalog.enabled() ? razorpay.keysSet() && catalog.anyOffered() : razorpay.configured();
+        return razorpay.keysSet() && catalog.anyOffered();
     }
 
     /** The first charge: the trial's or paid month's end, or null (at once) when that is (nearly) here. */

@@ -5,15 +5,17 @@ import in.apnidukan.salon.domain.SalonPlan;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Each salon's plan. With the plans on (PLANS_ENABLED), the one in effect from its subscription (the trial's Grow, the
- * plan paid for, Start when unpaid: SalonPlanSource, the shops module's); with them off, salon_plans (V120), and a
- * salon without a row has the default plan (app.dashboard.default-plan). The plan decides only which Dashboard
- * sections are sent.
+ * Each salon's plan: the one in effect from its subscription (the trial's Grow, the plan paid for, Start when unpaid:
+ * SalonPlanSource, the shops module's); for a salon without a subscription yet (not approved), salon_plans (V120),
+ * and without a row there Start (SalonDashboard). The plan decides only which Dashboard sections are sent.
  */
 @Repository
 public class SalonPlanStore {
@@ -26,7 +28,7 @@ public class SalonPlanStore {
         this.sources = List.copyOf(sources);
     }
 
-    /** The salon's plan: its subscription's (plans on), else its own row (read from the main database). */
+    /** The salon's plan: its subscription's, else its own row (read from the main database). */
     public Optional<SalonPlan> planOf(UUID shopId) {
         for (SalonPlanSource source : sources) {
             Optional<SalonPlan> plan = source.planOf(shopId).map(SalonPlan::valueOf);
@@ -37,5 +39,25 @@ public class SalonPlanStore {
         return jdbc.query("SELECT plan FROM salon_plans WHERE shop_id = ?",
                 rs -> rs.next() ? Optional.of(SalonPlan.valueOf(rs.getString("plan"))) : Optional.<SalonPlan>empty(),
                 shopId);
+    }
+
+    /** The plans of several salons as {@link #planOf} gives them, in one read per source and one of salon_plans. */
+    public Map<UUID, SalonPlan> plansOf(Collection<UUID> shopIds) {
+        Map<UUID, SalonPlan> out = new HashMap<>();
+        for (SalonPlanSource source : sources) {
+            List<UUID> left = shopIds.stream().filter(id -> !out.containsKey(id)).toList();
+            if (left.isEmpty()) {
+                return out;
+            }
+            source.plansOf(left).forEach((id, plan) -> out.put(id, SalonPlan.valueOf(plan)));
+        }
+        List<UUID> left = shopIds.stream().filter(id -> !out.containsKey(id)).toList();
+        if (!left.isEmpty()) {
+            jdbc.query("SELECT shop_id, plan FROM salon_plans WHERE shop_id = ANY(?)",
+                    ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", left.toArray())),
+                    (org.springframework.jdbc.core.RowCallbackHandler) rs -> out.put(rs.getObject("shop_id", UUID.class),
+                            SalonPlan.valueOf(rs.getString("plan"))));
+        }
+        return out;
     }
 }

@@ -103,7 +103,7 @@ public class SalonSetups {
      * @param shopId        the salon
      * @param version       the salon's change counter when this was read (salon_versions.version): the barbers' busy
      *                      time kept in memory (SalonCalendar) is used only while it is the same
-     * @param bookableUntil while SUBSCRIPTIONS_ENFORCED is on: when its subscription lapses; null otherwise
+     * @param bookableUntil when its subscription lapses; null without a subscription row
      */
     public record Current(Setup setup, Instant pausedUntil, UUID shopId, long version, Instant bookableUntil) {
 

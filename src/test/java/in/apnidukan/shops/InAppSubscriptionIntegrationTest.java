@@ -103,6 +103,13 @@ class InAppSubscriptionIntegrationTest {
                 answer(exchange, 200, "{\"id\":\"sub_APP" + NEXT_SUB.incrementAndGet()
                         + "\",\"entity\":\"subscription\",\"status\":\"created\"}");
             });
+            // Grow's Razorpay plan, as PlanCheck reads it before selling on it
+            server.createContext("/v1/plans", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                String id = exchange.getRequestURI().getPath().split("/")[3];
+                answer(exchange, "plan_g".equals(id) ? 200 : 400, "{\"id\":\"" + id + "\",\"period\":\"monthly\","
+                        + "\"interval\":1,\"item\":{\"amount\":99900,\"currency\":\"INR\"}}");
+            });
             server.createContext("/token", exchange -> {
                 exchange.getRequestBody().readAllBytes();
                 answer(exchange, 200, "{\"access_token\":\"play-access\",\"expires_in\":3599}");
@@ -169,11 +176,11 @@ class InAppSubscriptionIntegrationTest {
         String base = "http://localhost:" + FAKE.getAddress().getPort();
         registry.add("app.razorpay.key-id", () -> "rzp_test_abc");
         registry.add("app.razorpay.key-secret", () -> KEY_SECRET);
-        registry.add("app.razorpay.plan-id", () -> "plan_500");
+        registry.add("app.razorpay.plan-id-grow", () -> "plan_g");
         registry.add("app.razorpay.webhook-secret", () -> WEBHOOK_SECRET);
         registry.add("app.razorpay.endpoint", () -> base);
         registry.add("app.google-play.service-account", () -> KEY_FILE);
-        registry.add("app.google-play.product-id", () -> PRODUCT);
+        registry.add("app.google-play.product-id-grow", () -> PRODUCT);
         registry.add("app.google-play.endpoint", () -> base);
         registry.add("app.google-play.notification-secret", () -> PUSH_SECRET);
     }
@@ -256,7 +263,7 @@ class InAppSubscriptionIntegrationTest {
         webhook(event("subscription.charged", sub, "active", t + 60 * 86400, t + 30 * 86400, "pay_B"), "e2");
         assertThat(jdbc.queryForList("SELECT id || ' ' || payment_id || ' ' || amount_paise || ' ' || tax_state FROM "
                 + "play_external_transactions ORDER BY created_at, id", String.class))
-                .containsExactly("s-" + sub + " pay_A 50000 TELANGANA", "p-pay_B pay_B 50000 TELANGANA");
+                .containsExactly("s-" + sub + " pay_A 99900 TELANGANA", "p-pay_B pay_B 99900 TELANGANA");
 
         assertThat(reports.runOnce()).isEqualTo(2);
         List<String> sent = GOOGLE.stream().filter(g -> g.contains("/externalTransactions")).toList();
@@ -266,12 +273,12 @@ class InAppSubscriptionIntegrationTest {
         assertThat(first.path("recurringTransaction").path("externalTransactionToken").asString()).isEqualTo(APP_TOKEN);
         assertThat(first.path("recurringTransaction").path("externalSubscription").path("subscriptionType")
                 .asString()).isEqualTo("RECURRING");
-        assertThat(first.path("originalPreTaxAmount").path("priceMicros").asString()).isEqualTo("500000000");
+        assertThat(first.path("originalPreTaxAmount").path("priceMicros").asString()).isEqualTo("999000000");
         assertThat(first.path("userTaxAddress").path("administrativeArea").asString()).isEqualTo("TELANGANA");
         JsonNode charge = JSON.readTree(sent.get(1).substring(sent.get(1).indexOf(' ', 5) + 1));
         assertThat(charge.path("recurringTransaction").path("initialExternalTransactionId").asString())
                 .isEqualTo("s-" + sub);
-        assertThat(charge.path("originalPreTaxAmount").path("priceMicros").asString()).isEqualTo("500000000");
+        assertThat(charge.path("originalPreTaxAmount").path("priceMicros").asString()).isEqualTo("999000000");
         assertThat(jdbc.queryForList("SELECT DISTINCT status FROM play_external_transactions", String.class))
                 .containsExactly("DONE");
     }
@@ -320,14 +327,15 @@ class InAppSubscriptionIntegrationTest {
         reports.runOnce();
         assertThat(jdbc.queryForObject("SELECT status FROM play_external_transactions WHERE id = ?", String.class,
                 "s-" + second)).isEqualTo("REFUSED");
-        // Its next charge can't go either: kept as refused at once, Google not asked, never retried every minute
+        // A refused first takes the app's billing off the salon (its token is no good): its next charge isn't
+        // queued against it at all, Google not asked, never retried every minute
+        assertThat(count("salon_subscriptions WHERE app_billing_token IS NOT NULL")).isZero();
         webhook(event("subscription.charged", second, "active", t2 + 60 * 86400, t2 + 30 * 86400, "pay_3"), "x3");
         GOOGLE.clear();
         reportStatus = 200;
         reports.runOnce();
         assertThat(GOOGLE).isEmpty();
-        assertThat(jdbc.queryForObject("SELECT status FROM play_external_transactions WHERE id = 'p-pay_3'",
-                String.class)).isEqualTo("REFUSED");
+        assertThat(count("play_external_transactions WHERE payment_id = 'pay_3'")).isZero();
     }
 
     @Test
@@ -685,7 +693,7 @@ class InAppSubscriptionIntegrationTest {
                 + sub + "\",\"status\":\"" + status + "\",\"current_end\":"
                 + (currentEnd == 0 ? "null" : Long.toString(currentEnd)) + ",\"notes\":{}}}"
                 + (paymentId == null ? "" : ",\"payment\":{\"entity\":{\"id\":\"" + paymentId
-                + "\",\"amount\":50000}}") + "},\"created_at\":" + createdAt + "}";
+                + "\",\"amount\":99900}}") + "},\"created_at\":" + createdAt + "}";
     }
 
     private Reply webhook(String body, String eventId) {

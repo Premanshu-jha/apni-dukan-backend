@@ -17,19 +17,36 @@ import java.util.UUID;
  * @param phoneConfirmed  a ticket made by hand (EMAIL_MANUAL): support confirmed the phone typed in is the
  *                        sender's own (then linked to its account and answered on WhatsApp); false for every other
  * @param reopenedAt      when it was last opened again after a resolve (null: never); its "Due by" counts from here
+ * @param pro             it came from someone of a salon on Pro when it was made (priority support)
+ * @param callbackAt      a "Call me back" (the owner of a Pro salon): when they asked; null for any other ticket
+ * @param callbackDoneAt  when support marked it called (or it was resolved); null while it waits
+ * @param callbackDueAt   by when to call: the next 10 AM India time after it was asked; null for other tickets
  */
 public record Ticket(UUID id, long number, TicketSource source, TicketStatus status, String subject,
                      UUID requesterId, String requesterEmail, String requesterName, UUID assigneeId,
                      Instant createdAt, Instant lastMessageAt, Instant resolvedAt, long version,
                      boolean senderVerified, String requesterPhone,
-                     boolean notAcknowledged, boolean phoneConfirmed, Instant reopenedAt) {
+                     boolean notAcknowledged, boolean phoneConfirmed, Instant reopenedAt, boolean pro,
+                     Instant callbackAt, Instant callbackDoneAt, Instant callbackDueAt) {
 
     /** The prefix of every ticket number, in the apps and in email subjects. */
     public static final String PREFIX = "CLZ-";
 
+    /** A call-back not called yet. */
+    public boolean callbackWaiting() {
+        return callbackAt != null && callbackDoneAt == null;
+    }
+
     /** When the 15-day grievance promise counts from: the last reopen (a new complaint then), else when it came in. */
     public Instant dueFrom() {
         return reopenedAt != null ? reopenedAt : createdAt;
+    }
+
+    /** The same ticket, tagged as from a Pro salon. */
+    public Ticket withPro() {
+        return new Ticket(id, number, source, status, subject, requesterId, requesterEmail, requesterName, assigneeId,
+                createdAt, lastMessageAt, resolvedAt, version, senderVerified, requesterPhone, notAcknowledged,
+                phoneConfirmed, reopenedAt, true, callbackAt, callbackDoneAt, callbackDueAt);
     }
 
     public String label() {

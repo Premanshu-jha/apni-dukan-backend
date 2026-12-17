@@ -22,6 +22,11 @@ public interface ShopMemberRepository extends JpaRepository<ShopMember, UUID> {
     @Query("SELECT m.shopId, m.role, s.type FROM ShopMember m, Shop s WHERE s.id = m.shopId AND m.userId = :userId")
     List<Object[]> findMembershipWithType(@Param("userId") UUID userId);
 
+    /** findMembershipWithType for several people in one query: rows [userId, shopId, ShopRole, ShopType]. */
+    @Query("SELECT m.userId, m.shopId, m.role, s.type FROM ShopMember m, Shop s WHERE s.id = m.shopId "
+            + "AND m.userId IN :userIds")
+    List<Object[]> findMembershipsWithType(@Param("userIds") java.util.Collection<UUID> userIds);
+
     /** Everyone in the shop, by when they joined; the id breaks ties so the order never changes. */
     List<ShopMember> findByShopIdOrderByCreatedAtAscIdAsc(UUID shopId);
 

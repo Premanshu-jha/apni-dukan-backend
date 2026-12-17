@@ -155,10 +155,15 @@ public class BookingService {
     private final ShopMemberships memberships;
     private final SalonOfferStore offers;
     private final SalonLoads loads;
+    /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
+    private final Loyalty loyalty;
     private final int readsPerMinute;
     private final int searchesPerMinute;
 
     private static final Logger log = LoggerFactory.getLogger(BookingService.class);
+
+    /** G1: the Play review account books only at test salons. */
+    private final in.apnidukan.common.context.ReviewAccounts reviewAccounts;
 
     public BookingService(ShopDirectory shops, SalonCalendar calendar, AppointmentStore appointments,
                           StrikeStore strikes, SalonAccessStore salonAccess,
@@ -167,12 +172,14 @@ public class BookingService {
                           EarlierSlotAlertStore alerts, EarlierSlotAlerts earlierSlots, RatingStore ratings,
                           SalonCardStore cards, SalonOpenDayRepository openDays, VisitFollowUpStore followUps,
                           Notifications notifications, ShopMemberships memberships, SalonOfferStore offers,
-                          SalonLoads loads,
+                          SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
         this.memberships = memberships;
+        this.reviewAccounts = reviewAccounts;
         this.offers = offers;
         this.loads = loads;
+        this.loyalty = loyalty;
         this.ratings = ratings;
         this.cards = cards;
         this.openDays = openDays;
@@ -397,9 +404,18 @@ public class BookingService {
         List<SalonOffer> running = setup.offersFrom(date);   // from memory with the setup: no read
         // A booking being moved is priced as the move will price it: from the prices it was booked at
         List<BookedService> base = booked.isEmpty() ? chosen : listPrices(booked);
+        // The customer's earned loyalty reward, which a new booking here uses (a booking being moved keeps its own)
+        // (a booking being moved: the reward it holds, priced in again where still lower, as move() prices it)
+        Optional<in.apnidukan.salon.repo.LoyaltyStore.Reward> reward = starts.isEmpty() ? Optional.empty()
+                : except != null ? loyalty.heldToShow(except)
+                : loyalty.rewardToShow(salonId, Loyalty.online(customerId), now);
         return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(),
-                starts.stream().map(t -> Slot.of(t, t.minus(LATE_CANCEL), SalonOffer.price(base, running, t)))
-                        .toList(), days);
+                starts.stream().map(t -> {
+                    List<BookedService> priced = SalonOffer.price(base, running, t);
+                    return Slot.of(t, t.minus(LATE_CANCEL), priced,
+                            reward.map(r -> Loyalty.totalWith(priced, r)).orElse(null));
+                }).toList(), days,
+                reward.map(r -> new in.apnidukan.salon.api.BookingResponses.RewardShown(r.percent())).orElse(null));
     }
 
     /**
@@ -535,7 +551,8 @@ public class BookingService {
     /**
      * Books the chosen services at startAt. Checks, in order: the same Idempotency-Key (returns the booking already
      * made), strikes (403 BOOKING_BLOCKED), the 2-booking limit (409 TOO_MANY_BOOKINGS), the salon (409
-     * SALON_NOT_BOOKABLE), the services, the time (400 OUTSIDE_WINDOW), then tries the free barbers in order.
+     * SALON_NOT_BOOKABLE; 409 REVIEW_TEST_SALONS_ONLY for the Play review account at a salon whose owner isn't a test
+     * account), the services, the time (400 OUTSIDE_WINDOW), then tries the free barbers in order.
      * 201 with the booking, or 409 SLOT_TAKEN with the nearest free starts that day.
      */
     @Transactional
@@ -556,6 +573,11 @@ public class BookingService {
                     "You already have " + MAX_ACTIVE_BOOKINGS + " upcoming bookings. Cancel one to book another.");
         }
         requireChangesLeft(customerId);
+        if (!reviewAccounts.mayBookAt(customerId, in.salonId())) {
+            // G1: Google's reviewer never books at a real salon (whose owner isn't a test account)
+            throw new ApiException(HttpStatus.CONFLICT, "REVIEW_TEST_SALONS_ONLY",
+                    "This review account can book only at the review salon, Clozest Review Salon.");
+        }
         // The shop's row held until the booking is saved (see ShopDirectory.findForBooking); the setup from memory
         ShopCard salon = visibleSalon(shops.findForBooking(in.salonId()));
         SalonSetups.Current current = setups.current(salon.id());
@@ -571,8 +593,18 @@ public class BookingService {
         requireNoOverlap(customerId, slot, null);
         LocalDate date = LocalDate.ofInstant(start, SalonTime.ZONE);
         // Priced now, with the salon's offers as they stand: publishing or ending one waits for this booking (the shop's
-        // row, held above) and moves the setup's version, so the setup read after it has them. Kept as booked
-        List<BookedService> chosen = SalonOffer.price(listed, setup.offersFrom(date), start);
+        // row, held above) and moves the setup's version, so the setup read after it has them. Kept as booked. Then
+        // the customer's earned loyalty reward (Pro) when it gives the lower total (its row locked until saved)
+        Loyalty.Priced loyal = loyalty.price(salon.id(), Loyalty.online(customerId),
+                SalonOffer.price(listed, setup.offersFrom(date), start), now);
+        List<BookedService> chosen = loyal.lines();
+        long total = chosen.stream().mapToLong(BookedService::pricePaise).sum();
+        if (in.expectedPricePaise() != null && in.expectedPricePaise() != total) {
+            // An offer started or ended, or the reward changed, after the app showed the price: nothing is booked
+            throw new ApiException(HttpStatus.CONFLICT, "PRICE_CHANGED",
+                    "The price changed just now. Check the new price, then book again.",
+                    java.util.Map.of("pricePaise", total));
+        }
         List<BarberDay> days = calendar.setupDays(current, barbers, date);
         List<UUID> serviceIds = SalonDayService.ids(chosen);
         for (UUID barberId : Availability.barbersFor(days, slot)) {
@@ -591,6 +623,7 @@ public class BookingService {
                 Appointment a = saved.get();
                 countChange(customerId);
                 appointments.insertServices(a.id(), chosen);
+                loyalty.hold(loyal, a.id(), a.staffId());
                 // Only while it could be moved: within the last hour nothing could ever be offered
                 if (Boolean.TRUE.equals(in.earlierAlert())
                         && Duration.between(now, a.startsAt()).compareTo(LATE_CANCEL) >= 0) {
@@ -598,7 +631,7 @@ public class BookingService {
                 }
                 appointments.event(a.id(), now, customerId, "BOOKED", null);
                 notices.booked(a, salon, chosen, setup, now);
-                return view(a, now);
+                return view(a, now).withLoyalty(loyal.percent(), loyal.kept());
             }
         }
         throw slotTaken(days, length, start, window, date, now);
@@ -716,8 +749,10 @@ public class BookingService {
         }
         // Priced again for its new time, from the prices it was booked at before any offer: the salon's offer there if
         // one applies (moved into it), the price without one if not (moved out of it: an offer's days and hours can't
-        // be carried to any time by moving)
-        List<BookedService> repriced = SalonOffer.price(listPrices(booked), current.setup().offersFrom(date), newStart);
+        // be carried to any time by moving); a loyalty reward it holds stays when it still gives the lower total, else
+        // it is given back for the next visit (Loyalty.reprice)
+        List<BookedService> repriced = loyalty.reprice(a.id(),
+                SalonOffer.price(listPrices(booked), current.setup().offersFrom(date), newStart));
         if (!repriced.equals(booked)) {
             appointments.reprice(a.id(), repriced);
         }
@@ -864,6 +899,33 @@ public class BookingService {
         }
     }
 
+    /** The lowest shop number (shops.shop_code starts at 1001) and the most digits a code may have. */
+    static final long FIRST_SHOP_CODE = 1001;
+    static final int MAX_CODE_DIGITS = 12;
+
+    /**
+     * The salon a shop number names (clozest.in/?from=1001, the walk-in's first WhatsApp message), for the customer
+     * app to open its page: its id. Counts as a salon read (429 TOO_MANY_REQUESTS past 60 a minute, as the page). 400
+     * VALIDATION_FAILED (code) unless 1 to 12 digits and at least 1001; 404 SALON_NOT_FOUND for an unknown number,
+     * another kind of shop, one not approved, or one hidden for not paying (as the salon list leaves it out).
+     */
+    public UUID salonIdByCode(UUID customerId, String code) {
+        if (code == null || code.isEmpty() || code.length() > MAX_CODE_DIGITS || !code.chars().allMatch(
+                ch -> ch >= '0' && ch <= '9')) {
+            throw SalonCalendar.invalid("code", "digits only, at most " + MAX_CODE_DIGITS);
+        }
+        long number = Long.parseLong(code);
+        if (number < FIRST_SHOP_CODE) {
+            throw SalonCalendar.invalid("code", "at least " + FIRST_SHOP_CODE);
+        }
+        requireReadsLeft(customerId);
+        ShopCard card = visibleSalon(shops.findByCode(number));
+        if (setups.current(card.id()).lapsedAt(now())) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No such salon.");
+        }
+        return card.id();
+    }
+
     /** An approved salon; anything else (including other shop types and unknown ids) is 404. */
     private ShopCard visible(UUID salonId) {
         return visibleSalon(shops.find(salonId));
@@ -974,6 +1036,8 @@ public class BookingService {
             Instant until = pauses.get(id);
             pausedNow.put(id, until != null && until.isAfter(now));
         }
+        // A booking priced with a loyalty reward: its percent on those lines, on every read (Loyalty.percents)
+        Map<UUID, Integer> rewarded = loyalty.percents(booked);
         return list.stream().map(a -> {
             ShopCard s = salons.get(a.shopId());
             List<BookedService> lines = booked.getOrDefault(a.id(), List.of());
@@ -983,7 +1047,7 @@ public class BookingService {
             return new BookingView(a.id(), a.bookingNo(), s.id(), s.name(),
                     s.fullAddress(), SalonNotices.mapLink(s),
                     ServiceLine.from(lines), lines.stream().mapToLong(BookedService::pricePaise).sum(),
-                    lines.stream().noneMatch(l -> l.offerId() != null) ? null : lines.stream()
+                    lines.stream().noneMatch(l -> l.listPricePaise() != null) ? null : lines.stream()
                             .mapToLong(l -> l.listPricePaise() == null ? l.pricePaise() : l.listPricePaise()).sum(),
                     lines.stream().anyMatch(BookedService::priceIsFrom), a.startsAt(), a.endsAt(),
                     a.startsAt().plus(SalonDayService.LATE_ALLOWANCE), a.status(),
@@ -992,7 +1056,8 @@ public class BookingService {
                     a.status() == AppointmentStatus.CONFIRMED && alertOn.contains(a.id()),
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
-                            && !a.shopId().equals(worksAt) ? rateUntil(a) : null);
+                            && !a.shopId().equals(worksAt) ? rateUntil(a) : null, false)
+                    .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }
 

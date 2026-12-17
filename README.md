@@ -1624,6 +1624,107 @@ Settings (`application.properties`): `MAPBOX_TOKEN` (console.mapbox.com › Toke
 `app.leads.requests-at-once`, `app.leads.checks-per-minute`, `app.leads.refreshes-per-minute`.
 V98 adds an index of salons by pincode (built without locking writes).
 
+## Grow and Pro features: WhatsApp to walk-ins, birthdays, own-gap reminders (stream A, V123)
+
+Stream A of the Grow/Pro round (contract: `docs/grow-pro/api.md` §1, §2, §7; split: `docs/grow-pro/split.md`). On
+wherever the salon's plan in effect (`SalonFeatures`: its subscription's plan, the trial is Grow) is Grow or Pro; no
+switch. Scenario rows: `docs/scenarios.md` section 21.
+
+- **The tick** (`POST /salon/walk-ins`): `whatsappOk` true (a yes now, needs `phone`), false (the tick taken off: a
+  no) or left out (the number keeps its latest row at this salon). `waWords` is the version of the tick's words
+  (`2026-12-17`; left out `V1`, the first words, reminders only), stored with the yes and the saved app language of
+  whoever ticked (`walk_in_contacts.wa_words`, `wa_language`). `birthdayMonth`/`birthdayDay` only with a yes under the
+  current words. `POST /salon/walk-ins/number` tells the screen the number's state (`YES`, `YES_OLD_WORDS`,
+  `STOPPED`, `NO`, with `since`, `birthday`, `available`, `capUsedUp`).
+- **What is sent** (`WalkInWhatsApp`, every 30 s on one server): T1 an hour before a kept time (only kept more than
+  75 minutes ahead; cancelled with the walk-in), T2 come back at 10:00 India time, T3 birthday wishes
+  (`BirthdayJob`, from 10:00 on the day; 29 Feb on the 28th in other years; once per salon, person and year), T4 the
+  answer to START. Each message is queued (`whatsapp_messages`) and checked again just before it goes: not STOPPED,
+  the plan has WhatsApp, the salon's yes still there and its words cover it (`V1`: no wishes), the kept time
+  unchanged, the month's cap (Grow and trial 150, Pro 300; counted under the month row's lock, a failed send given
+  back). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
+  each message ends `SKIPPED`/`NOT_SET_UP` and every screen works. `whatsAppReminderAt` on a kept walk-in is shown
+  only while its reminder would go (not STOPPED, the yes still there, the month not used up); when that changes the
+  walk-in's row is written again so the day screens refresh. Each plan's cap is in the Subscription view
+  (`plans.whatsAppCaps`).
+- **STOP and START** come in on the helpdesk's WhatsApp number (`TicketService.receiveWhatsApp`, never a ticket):
+  STOP (any case, also in the apps' languages: `STOP_WORDS`) stops every salon's messages to that number, cancels
+  the waiting ones and deletes its walk-in birthdays; START brings back each salon's earlier yes and gets T4 once.
+- **Birthdays:** walk-ins' at a salon (`walk_in_birthdays`; set at the counter or on the customer's page,
+  `PUT/DELETE /salon/customers/{id}/birthday`, 409 `BIRTHDAY_NEEDS_YES`); app customers' own (`/me/birthday`,
+  `user_birthdays`, deleted with the account), wished in the app (`BOOKING_BIRTHDAY`) by each Grow/Pro salon with a
+  completed visit of theirs in the last 12 months.
+- **Own gap** (T2 and the app's `BOOKING_COME_BACK`): on Grow/Pro, a customer with 3 or more visit days at the salon
+  is reminded after their own usual gap (median of the last up to 5 gaps, 7 to 180 days) instead of the services'
+  days (`own_gap_at` next to `remind_at`, `VisitFollowUpStore.ownGapAt`); on Start the services' days. A service with
+  0 days sends none.
+- **Keeping (M5, M10, M11):** `WalkInRetentionJob` (hourly) deletes a number's walk-in rows, yes and birthday at a
+  salon 12 months after its last visit there, come-back rows older than 12 months, queue rows older than 90 days and
+  wishes from before last year; the walk-in's name goes from those visits in the same statement, and wish records of
+  numbers gone. A closed salon's numbers, names and birthdays go to its locked copy and are deleted, and its come-back
+  rows, messages (any status), wish records and loyalty rows go (`SalonShopChanges.retiring`). Support deletes one
+  number at one salon (`POST /admin/salon/walk-in-numbers/delete`, 30 an hour): the same. In all three, the number's
+  first-notice record (`whatsapp_noticed`) goes once no salon holds the number (found from the numbers deleted, not
+  from the messages, which go after 90 days), and a send that finishes after the delete writes none (it finds its row
+  ended; the delete holds the number's messages first). A suspended, sent-back or closed salon sends nothing
+  (`SALON_NOT_LIVE`) and queues nothing. Every hour the retention job also deletes, in batches, any first-notice record
+  whose number no salon holds. The STOP list is always kept (the number's own choice). The 12-month delete
+  reads only the rows that crossed the line since its last round (`job_marks`, V170).
+- **Who gets messages:** only a number with a completed walk-in at that salon (a first-time kept walk-in gets no
+  reminder); a wish's name is letters and spaces only, at most 30 letters as read (never a split conjunct). A STOP
+  shows as STOPPED only where the number has a completed walk-in at the salon. Number lookups at the counter: 120 an
+  hour per person, the WhatsApp state, the loyalty number and the walk-in form's prices for a number together; 503 `SERVICE_BUSY` while Redis doesn't answer. An online customer's birthday on their page: owner only. A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
+  support first finds the salons holding it: `POST /admin/salon/walk-in-numbers/lookup {phone}` (support people and
+  super admins only, 403 `SUPPORT_ONLY` for field agents and anyone else; +91 / 0 / spaces taken off, 400
+  `INVALID_PHONE`) answers `[{shopId, shopCode, salonName, walkIns, birthday, loyalty}]`, by name, at most 50, `[]` when
+  none (a salon holding only a birthday or loyalty for it shows `walkIns: 0`; `loyalty`: Pro loyalty visits or rewards). At most 30 lookups an hour per person (429
+  `TOO_MANY_REQUESTS`; while that count can't be checked, 503 `SERVICE_BUSY`, never let through). The number goes in
+  the body, never the URL, and is never logged. Each lookup and each delete is written to the team's change log
+  (`admin_events` `WALK_IN_NUMBER_LOOKUP` / `WALK_IN_NUMBER_DELETED`: who, when, how many salons found or rows
+  deleted; never the number or which salons). Index `ix_walk_in_contacts_phone` (V151).
+- **M13, account deletion by support:** for Google Play's "delete without the app", support deletes an account from
+  its ticket on a verified request: `POST /admin/tickets/{id}/account-deletion/check` names the account (and the shop
+  it owns, with its AutoPay and Google Play renewal), `POST /admin/tickets/{id}/account-deletion {userId}` closes that
+  shop by the owner's own close and deletes the account by the app's own deletion (`OwnedShops`,
+  `AccountDeletions`: one path each). Support people and super admins, 30 an hour each, logged in `admin_events`
+  (V154, validated in V155) without a phone or email, and every deletion emailed to the super admins (ids only). A
+  ticket made by hand from an email is verified only by an SMS code to the account's own phone that the person reads
+  out (`/send-code`, `/verify-code`; `support_deletion_codes`, V190), never by support's tick. The answer says
+  `autoPayStopPending` until Razorpay confirms the cancel. See `docs/grow-pro/api.md` §7b.
+- **STOP and START replies:** one a number an India day, held by a unique key (`answer_day`, V191, index V192) even
+  when two servers queue one at once. A 502 or 504 from 360dialog's gateway counts as no answer (`UNKNOWN`, never sent
+  again).
+- **Under load:** the send loop runs on one server (job lease), claims rows (`claimed_at`, taken again after 10
+  minutes) and asks the provider outside any transaction; the cap is one conditional UPDATE on the month row. A server
+  that dies between the provider's answer and the row's update can send that message twice (the row is taken again):
+  rare, accepted, not tested.
+
+## Barbers' week and leave requests (Grow and Pro, V130)
+
+Stream B of the Grow/Pro round (`docs/grow-pro/api.md` §3, `docs/grow-pro/split.md`). On wherever the salon's plan in
+effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
+
+- `GET /api/v1/salon/week?monday=` (`BarbersWeek`): owner and helpers. Seven days from a Monday (India time), this week
+  back 12 weeks and forward to the week of today + 90 days: each active barber's hours and `off` from his weekly hours
+  (both `null` in a past week: they keep no history), `leave` and `breaks` from the dated blocks, the weekly closed day (this and
+  later weeks) and holidays; the waiting leave requests; and the busy line: the Dashboard's busiest 2-hour window
+  (counted exactly as `SalonDashboard`'s busy hours, shown once those are ready), with how many listed barbers work all
+  of it in the week shown, only when fewer than all of them. The busy window is kept 5 minutes per salon and week.
+- Leave requests (`LeaveRequests`, `leave_requests`): the barber (own sign-in) asks for whole days (no reason), one at
+  a time (partial unique index), and may take it back while waiting. The owner approves, which makes exactly today's
+  leave through `SalonDayService.addLeaveForRequest` (409 `BLOCK_CONFLICTS` when bookings are in the way, nothing
+  saved), or says no. Every status change names the status it expects, so two at once can't both win.
+- `LeaveRequestJob` (every 5 minutes, one server at a time, `app.jobs.leave-requests-batch` 200): requests still
+  waiting after their last day lapse (the barber is told it wasn't answered in time); those of salons now on Start
+  close (told "Ask the owner").
+- Messages (push and inbox, no SMS), texts in `notices/*.properties` in all six languages: `SALON_LEAVE_REQUESTED` to
+  the owner (opens `/salon/week`); `SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`, `SALON_LEAVE_LAPSED` ("Leave
+  request not answered" / "{when}. Ask the owner.") and `SALON_LEAVE_CLOSED` ("Leave request closed" / "{when}. Ask the
+  owner.") to the barber (open `/salon/leave`); the owner's "{name} asked for leave" / "{when}. Open Barbers' week to
+  answer."; a declined one "Your leave request wasn't approved".
+- `GET /salon/leave-requests/mine` answers the JSON `null` before the barber's first request.
+- Scenarios: `docs/scenarios.md`, "Grow/Pro stream B".
+
 ## Run it on your laptop
 
 1. **Install:** JDK 21 (IntelliJ can download it). IntelliJ's bundled Maven is enough.
@@ -1775,7 +1876,10 @@ The customer picks services and a time; the backend picks the barber. Another pe
 
 On the salon's screens a booking shows the customer's name and, for the owner and helpers only (never barbers),
 `customerPhone`, to call someone who is running late, only while the booking is ahead or in progress (CONFIRMED,
-IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)").
+IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)"). This holds for online
+customers too, so a helper sees an online customer's number on that booking while it is ahead or in progress, even
+though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
+that customer; it was so before this round).
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 
@@ -1798,16 +1902,18 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
 
 **Phone numbers.**
 - A walk-in's number, typed at the counter, is shown to that salon's owner and helpers at once.
-- An online customer's number is shown to the salons they book (Premanshu, 16 Dec 2026) once
-  `CUSTOMERS_SHOW_PHONES=true` (`app.customers.show-phones`, **off by default**). Until the texts change, the partner
-  agreement (`auth.agreePoint2`) and the privacy policies promise a salon sees a number only until the booking is
-  over, so it is switched on in the same release as those texts and the customer app's booking-screen line.
+- An online customer's number is shown to the owner of each salon they book (Premanshu, 16 Dec 2026), always:
+  `CUSTOMERS_SHOW_PHONES` was removed (no switches, 17 Dec 2026). Helpers see walk-ins' typed numbers only, never an
+  online customer's (`phone` null for them; security review of #111, decided); barbers see no Customers at all. The
+  partner agreement (`auth.agreePoint2`), the privacy policies and the customer app's booking-screen line must say so
+  in the same release as this backend.
 - Walk-ins' numbers are stored as 10 digits, the same form as `users.phone` (same rule as `PhoneNumbers.normalize`),
   so a walk-in who later signs up with that number can be joined to their visits. The joining is not built.
 - `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it), one row per
-  walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`): a yes at one visit and no
-  tick at a later one is a no from then on. Nothing is sent on WhatsApp in this round, and a yes can't be taken back
-  from the app yet.
+  walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`). Since Grow/Pro (V123): a
+  walk-in that leaves `whatsappOk` out copies the number's latest row at that salon (its yes, words and language), so
+  the yes stays; `whatsappOk: false` (the tick taken off) is a no from then on. What is sent: see "Grow and Pro
+  features".
 - A walk-in that ends without becoming a visit takes its number with it: deleted when the salon cancels it, and by
   `WalkInContactPurgeJob` (hourly) once its day is over if it was a no-show or cancelled (one still in the chair past
   midnight is left: it will be completed). It looks only at rows added in the last 3 days.
@@ -1816,7 +1922,6 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
 - The same Idempotency-Key with another number or yes is 409 `IDEMPOTENCY_KEY_REUSED` (nothing recorded changes).
 - Numbers are never in a URL, an error message, a log line or analytics. A write the database refuses is logged with
   its SQL state and first line only, never "Failing row contains (...)" (`DatabaseErrors.withoutRowData`).
-- With `CUSTOMERS_SHOW_PHONES` off, online customers' numbers aren't even read from the database.
 - When a salon closes for good, its walk-ins' numbers go to the locked copy and are deleted
   (`SalonShopChanges.retiring`).
 
@@ -1849,13 +1954,13 @@ project's history retention), then it is gone.
 V119, built CONCURRENTLY; an index-only scan, each visit's services by their key). Measured warm on Postgres 16 with
 1.5 million other visits, 1.6 million service rows and 500,000 other walk-in numbers: the list in 7 ms for a salon with
 1,500 completed visits and 0.5–1.0 s for one with 60,000 (depends on the plan); one walk-in by number 0.5 ms (their visits 0.3 ms); an
-online customer 0.4 ms; a walk-in by name 6 ms. Nothing is written and no lock is taken. Each server runs at most 3
+online customer 0.4 ms; a walk-in by name 6 ms. Nothing is written and no lock is taken. Each server runs at most 2
 lists at once (`SALON_CUSTOMER_LISTS_AT_ONCE`); one more is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps
 wait out (never a sign-out). The app debounces the search and doesn't poll.
 
 **Decided (Premanshu, 16 Dec 2026, 14:09): the simple version.** No per-customer "let salons see my number" setting
-and no WhatsApp double opt-in. App customers' numbers are shown to the salons they book: `CUSTOMERS_SHOW_PHONES` is
-only the go-live switch, turned on in the same release as the customer app's booking-screen line ("Your number is
+and no WhatsApp double opt-in. App customers' numbers are shown to the salons they book (always, no switch since 17 Dec
+2026), released together with the customer app's booking-screen line ("Your number is
 shared with the salon you book."), the partner agreement (`auth.agreePoint2`) and both privacy policies. Walk-ins:
 the number and the barber's tick; every WhatsApp message will say "Reply STOP" (when sending is built).
 
@@ -1865,36 +1970,44 @@ who sees walk-in numbers (owner only, or helpers too: today both); how long walk
 **Deploy order.** Backend first: the new app sends `phone`/`whatsappOk`, which an older backend refuses (400
 `UNKNOWN_FIELD`).
 
-### Plans: Clozest Start, Grow and Pro (V121; `PLANS_ENABLED`, off until they launch)
+### Plans: Clozest Start, Grow and Pro (V121; always on, no switch)
 
 **What it is.** Premanshu's three plans, ₹499, ₹999 and ₹1999 a month, no barber limit on any, features by plan
 (only the Dashboard's sections read the plan today; every listed feature is to be built). The plan is never shown to
 customers and never read by search. Design: partner `design/plans` (`spec.md`). Scenario rows: `docs/scenarios.md`
 section 20.
 
-**Off by default.** `PLANS_ENABLED` (`app.plans.enabled`) is false: then nothing changes. The single price
-(`SUBSCRIPTION_PRICE_RUPEES`, 500, which replaces the old `PRICE_RUPEES` constant everywhere: checkout text, notices,
-the ledger's fallback, Google Play) and the single `RAZORPAY_PLAN_ID` / `GOOGLE_PLAY_PRODUCT_ID` stay in use, the view
-has `plans: null`, and `POST /plan` is 404 `PLANS_OFF`. `SUBSCRIPTIONS_ENFORCED` is unchanged (false by default).
+**Always on (Premanshu, 17 Dec 2026: no feature switches while the apps aren't public).** `PLANS_ENABLED` and the
+single ₹500 plan of before (`SUBSCRIPTION_PRICE_RUPEES`) are gone: everything is sold, priced and messaged on the
+three plans. `RAZORPAY_PLAN_ID` is never sold on any more (kirana's payments still wait for it to be set, and the
+payments import lists its old subscriptions); `GOOGLE_PLAY_PRODUCT_ID` is never sold either, only the product a stored
+purchase without one of its own is acknowledged or cancelled with. `SUBSCRIPTIONS_ENFORCED` is gone too (17 Dec 2026): unpaid salons
+are hidden after the 3-day grace whenever payments are set up (Razorpay's keys and a plan id: `PaymentsReady`, a
+safety guard and not a switch, so a server without Razorpay settings never hides a salon that couldn't pay; the view's
+`enforced` says which), so the plan ids must be set before this release.
 
-**Turning it on** (Premanshu, later): make three monthly Razorpay plans at exactly ₹499, ₹999 and ₹1999 and set
+**Setting it up** (Premanshu): make three monthly Razorpay plans at exactly ₹499, ₹999 and ₹1999 and set
 `RAZORPAY_PLAN_ID_START`, `_GROW`, `_PRO`; three Google Play subscription products (one monthly base plan each) and
-`GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO`; add `order.paid` and `payment.captured` to the Razorpay webhook's
-events; then `PLANS_ENABLED=true`. A plan whose id is empty is simply not offered. `PLANS_UPI_UPFRONT` stays false
-until Razorpay answers ticket #22411531.
+`GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO`; add `order.paid`, `payment.authorized`, `payment.captured`,
+`refund.processed` and `refund.failed` to the Razorpay webhook's events. A plan whose id is empty is simply not
+offered; with none set the payment screen says "not available yet"
+(503 `SUBSCRIPTIONS_OFF`).
+
+**UPI upgrades are two steps.** Razorpay's help says add-ons aren't available on UPI, so the one-step upgrade (the
+difference taken as an add-on with the new AutoPay's approval, `PLANS_UPI_UPFRONT`) was removed with its switch. If
+Razorpay's answer to ticket #22411531 says otherwise, it can be added back (see the commit that removed it).
 
 **The rules (`PlanRules`).** The 30-day trial gives Grow. A paid month has the plan it was paid for
 (`salon_subscriptions.paid_plan`). AutoPay's charge on its way: its plan. Unpaid after the trial: Start's features in the
 grace (data kept), except a salon that opened Subscription in the Play Store app (`?app=play`, `play_app_seen_at`),
 which keeps Grow through the 3-day grace; after a paid month, the month's plan through the grace; hidden: Start.
-Nothing is sold or priced at the single ₹500 once the plans are on (no salon ever paid it; Premanshu replaced it):
-only the three Razorpay plans and Play products are used, and a row without a plan counts as the trial's plan at its
-price. The single price is the plans-off fallback only.
+Nothing is sold or priced at the single ₹500 of before (no salon ever paid it; Premanshu replaced it): only the three
+Razorpay plans and Play products are used, and a row without a plan counts as the trial's plan at its price.
 
-**Messages.** With the plans on, the approval message and every subscription notice name the salon's own plan and its
+**Messages.** The approval message and every subscription notice name the salon's own plan and its
 price ("Clozest Grow, ₹999 a month": its AutoPay's plan, else the trial's), never a generic "from ₹499". Other
-languages use new `_PLAN` texts (`notices/*.properties`), English placeholders until Lakshmi (language reviewer)
-writes them; no policy text changed.
+languages use the `_PLAN` texts (`notices/*.properties`); the single-price texts they replaced were removed. No policy
+text changed.
 
 **Changing plan (`PlanChanges`, `salon_plan_changes`).**
 - Upgrade: the pro-rated difference for the days left, rounded down (`PlanQuote`; today in India counts, the month its
@@ -1919,7 +2032,7 @@ writes them; no policy text changed.
   progress (difference paid, or approved and not yet confirmed) refuses it: 409 `PLAN_CHANGE_WAITING` with `plan` and
   `startedAt`.
 
-**Google Play.** Any of the three products (and the single one of before) is accepted. Every line item is read (a
+**Google Play.** Any of the three products is accepted. Every line item is read (a
 DEFERRED downgrade shows two), so the plan now and the next one are known (`play_plan`, `play_next_plan`). An upgrade
 (CHARGE_PRORATED_PRICE) brings a new token naming the old (`linkedPurchaseToken`): the old one is retired, never
 cancelled at Google. The ledger takes Google's own order total (`orders.get`), never our formula. A Razorpay change
@@ -1937,36 +2050,82 @@ unfinished change is dropped (`PLAN_CHANGE_DROPPED`), and reminded once about 48
 price; the three ids different) before anything is sold on it (`PlanCheck`); a wrong one is never offered. Google
 Play's base-plan prices aren't checked (Google charges its own; the ledger records what it took).
 
-**Switching off, and rolling back.** The plan-change job runs whatever `PLANS_ENABLED` says, and known plan orders and
-subscriptions are handled either way, so a change left waiting still finishes. Even so, to switch the plans off: set
-`PLANS_ENABLED=false`, then wait until `SELECT count(*) FROM salon_plan_changes WHERE status IN ('OPEN', 'PAID',
-'APPROVED')` is 0 (at most 25 hours plus a month's cycle; changes close 25 hours before their charge). Rolling back
-to the jar before this round: at once while the plans have never been on; otherwise only after switching off and
-draining as above. V121 never needs rolling back (new tables and nullable or defaulted columns only; the old jar
-ignores them).
+**Rolling back.** The jar before the switches were removed defaults all four switches to off:
+deployed as it is, it sells the single ₹500 plan on `RAZORPAY_PLAN_ID` again and hides the Dashboard. So set
+`PLANS_ENABLED=true`, `DASHBOARD_ENABLED=true`, `SUBSCRIPTIONS_ENFORCED=true` and `CUSTOMERS_SHOW_PHONES=true` on
+Railway before rolling back (leave `PLANS_UPI_UPFRONT` unset,
+false), and it keeps handling the plans and any waiting plan changes. V121, V122 and V150 never need rolling back (new
+tables, nullable or defaulted columns and indexes only; the old jar ignores them). After V150 the old jar's plan change
+with a token already used by another change fails (500) instead of being taken: harmless, as no app sends one yet.
 
 **Follow-up (not in this round).** An index on `subscription_payments (charge_id)` for the same-month check's refund
 sum (Siddharth, database architect): small per salon today.
 
 **API for the partner app (the app work comes after).** See the PR description (#109).
 
-### Dashboard, and the salon's plan (V120; partner app "Dashboard", off until the plans launch)
+**For the plan screens (#111).** The view's `plans` also has:
+- `autoPayCard`: `true` when the salon's Razorpay AutoPay pays by card (a change is one step, made in place), `false`
+  for UPI or netbanking (two steps), `null` when there is no Razorpay AutoPay or Razorpay hasn't said yet (kept from
+  each subscription webhook's `payment_method`, `razorpay_payment_methods`, V122).
+- `dropped`: a change dropped this month with money on it, `{plan, paidRupees, paidAt, money, until}`. `money` is
+  `KEPT` (the difference was paid in time, so the higher plan runs to `until`, nothing goes back), `REFUNDING` (paid
+  after the change was over: refunded in full, `LATE_DIFFERENCE`) or `REFUNDED`. A replaced change's difference paid
+  after it was replaced shows here too (`REFUNDING`, then `REFUNDED`). `null` otherwise, and after `until`.
+
+- `upgradeBlocked`, `upgradesUntil`: an upgrade on a UPI or netbanking AutoPay is two steps and needs the hour
+  before the cutoff for step 2, so from `upgradesUntil` (the cutoff less an hour; the cutoff itself for a card's)
+  `upgradeBlocked` is `PLAN_CHANGE_TOO_CLOSE` while `changeBlocked` is still null (a downgrade may start). Otherwise
+  `upgradeBlocked` is `changeBlocked` (in the trial without AutoPay: `PLAN_CHANGE_NEEDS_AUTOPAY`). `upgradesUntil` is
+  null in the trial and on Pro (nothing to pay above it), and whenever `changeBlocked` is set.
+- `originalExternalTransactionId`: only with `?app=play`, and only for a Razorpay AutoPay the Play Store app opened (it
+  carries Google's token): the external transaction id its payments name at Google, which the app passes to Google
+  when the owner changes plan there. Its own first report (`s-<subscription>`); for a subscription made by a plan
+  change, or a card changed in place in the app, that change's first report (`d-<payment>`). `null` otherwise, and
+  until its first payment is reported.
+
+**Plan changes in the Play Store app (user choice billing).** `POST /plan`, `/plan/difference` and `/plan/confirm`
+take `?app=play` (the answers are then the Play Store app's view). `POST /plan` from there takes
+`externalTransactionToken`, the token Google gave the app for this upgrade or downgrade after Razorpay was picked on
+Google's choice screen; it is kept with the change (`salon_plan_changes.app_billing_token`, V122). Google's backend
+guidance says to report an upgrade or downgrade "sending the externalTransactionToken that was provided to the app for
+the upgrade or downgrade transaction", with a new external transaction id, and every transaction within 24 hours
+(developer.android.com/google/play/billing/alternative/backend). So the difference is reported as a new purchase
+(`d-<payment>`, with that token), and once the new AutoPay is the salon's its charges name it (`p-<payment>`). A
+change without a token (the website, or an older app) is reported as before. Security review of #111:
+- A token is refused with 503 `IN_APP_PAYMENTS_OFF` while Google Play isn't set up (as the checkout), and with 400
+  `VALIDATION_FAILED` (`details.externalTransactionToken`: "is not Google's token" or "was used already") when it was
+  used already: another change's (`ux_salon_plan_changes_app_token`, V150), a salon's subscription's, or in a report to
+  Google. The same token again on its own change (a tap again, step 2) is kept. A token sent without `?app=play` is
+  ignored.
+- A card's AutoPay changed in place in the app is the app's from then (the change's token on the subscription), so its
+  later charges name the change's `d-` (an upgrade) or start a new first with that token (a downgrade: `s-<sub>`, or
+  `d-<payment>` when the subscription already has its own `s-`).
+- Which first a charge names: a subscription made by a plan change, or a card changed in place in the app, goes on
+  from the salon's first report with its token; any other only from its own `s-` (a change dropped unfinished leaves
+  the old AutoPay's charges naming their own first). Another salon's report is never named.
+- Google refusing a first (`s-` or `d-`) takes the app's billing off the salon (its token cleared from the
+  subscription and its changes): later charges aren't queued against a refused first; the token is never taken again.
+- `POST /plan/difference` and `/plan/confirm`: at most 20 an hour per owner (each asks Razorpay about the payment),
+  then 429 `TOO_MANY_REQUESTS` with `Retry-After`.
+
+Errors keep the usual shape, `{code, message, details}`; the app shows its own words by `code`:
+`409 PAYMENT_STARTING` (details `{}`, `Retry-After: 5`), `429 TOO_MANY_REQUESTS` (more than 10 plan picks an hour;
+details `{}`, `Retry-After`: the seconds left), `409 PLAN_NOT_OFFERED` (details `{}`).
+
+### Dashboard, and the salon's plan (V120; partner app "Dashboard"; always on, no switch)
 
 **What it is.** The salon owner's Dashboard tab (second tab, the owner only): graphs of the salon's visits, busy
 hours, customers, income, services and barbers, as designed in round 2 (Riya, Fatima; approved by Premanshu 16 Dec
 2026, 15:45). Scenario rows: `docs/scenarios.md` section 19.
 
-**Off until the plans launch.** `DASHBOARD_ENABLED` (`app.dashboard.enabled`) is **false by default**: then
-`GET /salon/dashboard` is 404 `DASHBOARD_OFF` and `/salon/dashboard/status` says `enabled: false`, so the app shows no
-tab. The three plans (Start, Grow, Pro) launch together later with the Plan screen and their prices.
+**Always on (Premanshu, 17 Dec 2026).** `DASHBOARD_ENABLED` and `DASHBOARD_DEFAULT_PLAN` are gone: the owner always
+has the tab (`/salon/dashboard/status` says `enabled: true` for the owner, false for helpers and barbers; the field is
+kept for the app).
 
-**The salon's plan (`salon_plans`, V120).** One row per salon (`START`, `GROW` or `PRO`, when and by whom it changed).
-A salon without a row has `DASHBOARD_DEFAULT_PLAN` (`app.dashboard.default-plan`, `START`), which is every salon today:
-nothing writes a row yet. The plan decides only which sections are sent: Start = Visits and Busy hours; Grow adds Your
-customers, Due this week and Who comes back; Pro adds Recorded income, Best services and Each barber. It is not
-connected to the subscription's price, Razorpay or Google Play, which are unchanged. *Choice to confirm:* with the
-default at Start, turning the Dashboard on before the tiers launch shows every salon Start's graphs and the "More
-graphs" card; setting `DASHBOARD_DEFAULT_PLAN=PRO` instead would show everyone everything until then.
+**The salon's plan.** The salon's own plan, from its subscription (`PlanRules`: the trial's Grow, the plan paid for,
+Start when unpaid). A salon without a subscription yet (not approved) falls back to its `salon_plans` row (V120;
+nothing writes one), else Start. The plan decides only which sections are sent: Start = Visits and Busy hours; Grow
+adds Your customers, Due this week and Who comes back; Pro adds Recorded income, Best services and Each barber.
 
 | Call | Who | What it does |
 | --- | --- | --- |
@@ -2018,14 +2177,197 @@ Visits, changing the month only services and barbers.
 like the Customers list (7 ms for 1,500 visits, up to a second for 60,000), at most once in 5 minutes per salon. The
 rest read one salon's rows by `ix_appointments_shop_completed`, each visit's services by their key (a subquery per
 visit: a plain join over 6 months scanned every salon's service rows, 3.8 s cold; now 55 ms warm for 9,400 visits).
-Each server has two bulkheads, so the heavy reads never hold up the light ones: at most 2 core reads at once (busy
+Each server has two bulkheads, so the heavy reads never hold up the light ones: at most 1 core read at once (busy
 hours, customers, due, who comes back, income: `DASHBOARD_HEAVY_READS_AT_ONCE`) and at most 5 of the rest (this week,
 a past week, a month's services and barbers: `DASHBOARD_LIGHT_READS_AT_ONCE`, kept below the read copy's pool of 10,
 `READ_DB_POOL_SIZE`). A salon whose core is cached is never held up by other salons' core reads. One more of either
 is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps wait out. Two calls for the same salon at once wait for one read. Nothing is written.
 
-**Deploy.** Backend first (the app asks `/status` and shows no tab on 404 or `enabled: false`). Then, when the plans
-launch: `DASHBOARD_ENABLED=true`, and the plan rows written by the Plan screen's own work.
+**Deploy.** Backend first (the app asks `/status` and shows no tab on 404 or `enabled: false`). Before this release
+goes live (the Dashboard is on with it): Siddharth's (database architect) check, timing the RING and DUE queries on a
+Neon branch for the largest salon and confirming (Customers 3 + heavy 2) × replicas ≤ about 1.5 × Neon read vCPUs.
+
+### Grow and Pro, stream C: loyalty, offer results, the Monday summary, priority support, own-gap Due (V140–V141; always on, no switch)
+
+**What it is.** The Pro features and one Grow change of the Grow/Pro round (design: partner `design/plan-features`
+`7479d12`; contract: `docs/grow-pro/api.md` §2, §4–§6; split: `docs/grow-pro/split.md`, stream C). Everything
+follows the salon's plan in effect (`SalonFeatures`: the trial is Grow): no switch. Scenario rows:
+`docs/scenarios.md` section 22.
+
+**Loyalty (Pro).** Every 6th visit 50% off by default; the owner changes the two numbers (4–10 visits, 10–100%).
+A visit counts once it is done (`LoyaltyJob`, every minute, reads the completed visits from `visit_follow_ups` and
+`walk_in_follow_ups`, which get a row in the statement that completes a visit), with a priced service, one a day
+(India date of its start), walk-ins only by number, only while the salon is on Pro, from the first moment it is seen
+on Pro (`loyalty_settings.pro_from`). After `every − 1` counted visits the reward is earned; the next visit uses it.
+At the counter (`SalonDayService.addWalkIn`) and in the customer app's booking (`BookingService.book`) it is priced
+after the offers: a service's reward price is its list price less the reward's %, to the nearest rupee (half up),
+never below ₹1 unless 100%; each service takes the lower of offer and reward; the reward is used when it makes one
+cheaper (else `loyaltyKept: true`, the reward stays). The backend works the money out: the walk-in form's prices for
+a typed number come from `POST /salon/walk-ins/prices`. A reward
+priced into a visit is HELD by it under its row's lock (two walk-ins at once never share one), USED when the visit is
+done, given back when it is cancelled or missed. Leaving Pro (the hourly check): nothing new counts, earned rewards
+are given for 30 days. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
+
+**Pricing on service lines.** Every booking, walk-in and day answer's service line has `pricedAs` (`OFFER`,
+`LOYALTY`, `LIST`) and, on a `LOYALTY` line, `loyaltyPercent` (read from the reward the visit holds or used, on every
+read). A `LOYALTY` line keeps
+its list price with no offer, so V140 changes V37's check to "an offer always with its list price". The app never
+computes a reward price: it sums the prices `POST /salon/walk-ins/prices` gives for `expectedPricePaise`.
+
+**Did my offer work? (Pro).** On an ended offer: completed visits in the hours it actually ran (from publishing,
+until ended early), and `usual`: the same hours moved back by the number of days it ran; `usual` is null when the
+salon wasn't approved for the whole earlier period.
+
+**The Monday summary (Pro).** `SALON_WEEK_SUMMARY`, Mondays from 8:00 India time (the morning summary's window), to
+the owner unless switched off (`weekly`): last week's visits, the week before's, recorded income (rupees) and new
+customers, with the Dashboard's own definitions; not sent when there were no visits last week; once per salon per
+Monday. It opens `/salon/dashboard` (the partner app opens only `/salon/...` links).
+
+**Priority support (Pro).** Tickets from someone (owner, helper, barber) of a Pro salon are tagged `pro` when made
+(the helpdesk asks `common/context/ProSalons`); the admin list takes `?pro=true`. "Call me back": the owner of a Pro
+salon asks once (a ticket "Call me back" with their sign-in number), one waiting at a time, until support marks it
+called. `inCallHours`: asked from 10 AM to 7 PM India time (no hour is promised).
+
+**Due lists, own gap (Grow).** The Dashboard's "Due this week" and the Customers "Due" chip use the customer's own
+usual gap on Grow and Pro (3+ visit days: the median of the last up to 5 gaps, 7–180 days; `VisitFollowUpStore.ownGapAt`,
+as their come-back reminder), else the services' days (`CustomerStore.DUE_ON`, one rule for both lists). Due's
+`auto` also counts the walk-ins Clozest reminds on WhatsApp (the number's latest row has a yes, not STOPPED, that
+visit's reminder still to go).
+
+| Call | Who | What it does |
+| --- | --- | --- |
+| `GET /salon/loyalty` | owner, helpers | `{available, every, percent, proFrom, rewards, rewardsNext}`; not on Pro: `available: false`, the rest null |
+| `PUT /salon/loyalty` `{every, percent}` | owner, Pro | 400 `VALIDATION_FAILED` (`details.every` / `details.percent`), 403 `OWNER_ONLY`, 409 `PLAN_FEATURE`; answers as GET |
+| `GET /salon/loyalty/rewards?afterAt=&afterId=` | owner, helpers | the next 30 rewards given (`{rewards, rewardsNext}`) |
+| `POST /salon/loyalty/number` `{phone}` | walk-in access | `{available, count, every, percent, reward}`: `count` = counted visits since the last reward; within 30 days after Pro only `reward` |
+| `GET /salon/offers/{id}/result` | owner, helpers, Pro | `{visits, usual}`; 409 `WRONG_STATUS` while it runs, 404 `OFFER_NOT_FOUND` |
+| `GET /salon/offers/results?ids=a,b,…` | owner, helpers, Pro | up to 30 at once for the offers list: `{results: [{offerId, visits, usual}]}`, running or unknown ones left out |
+| `POST /salon/walk-ins/prices` `{phone, at}` | walk-in access | every service priced for the number, the reward where lower (`pricedAs`), and `reward` |
+| `GET /salon/customers/{id}/loyalty` | owner, helpers, Pro | `{countsForLoyalty, count, every, percent, reward, given}` (409 `PLAN_FEATURE`, 404 `CUSTOMER_NOT_FOUND`) |
+| `GET`/`PUT /salon/summaries` | any salon member | gains `weekly` (a Pro owner's; null otherwise; 403 `OWNER_ONLY`, 409 `PLAN_FEATURE`) |
+| `POST /help/callback` `{}` | owner, Pro | 201 `{askedAt, phone, inCallHours}`; 409 `CALLBACK_WAITING` (details: the waiting one), 403 `OWNER_ONLY`, 409 `PLAN_FEATURE` |
+| `GET /help/callback` | signed in | the waiting call-back, or empty |
+| `GET /admin/tickets?pro=true` | support | only tickets from Pro salons; every summary has `pro`, `callbackAt`, `callbackDoneAt` |
+| `POST /admin/tickets/{id}/called` | support who may open it | marks the call-back done (409 `WRONG_STATUS` if it isn't one waiting) |
+| `GET /admin/tickets` | support | Pro salons' tickets first on every page, then newest activity; next page `before`, `beforeId`, `beforePro` (the last one's `lastMessageAt`, `id`, `pro`; `beforePro` optional) |
+| `GET /admin/tickets/callbacks?afterDue=&afterId=` | support (their own), super admins | call-backs waiting, oldest due first, 200 a page (next: the last row's `dueAt` and `ticketId`): `[{ticketId, number, status, askedAt, dueAt, overdue, shopId, salonName, phone, requester, assigneeId, assigneeName}]` |
+| `POST /bookings` `{…, expectedPricePaise}` | customer | optional; a different total is 409 `PRICE_CHANGED` (`details.pricePaise`) |
+| `POST /admin/shops/{id}/subscription/stop-autopay` `{reason}` | super admins | stops AutoPay (Razorpay cancelled after the commit), timeline note; 409 `NO_AUTOPAY` / `SUBSCRIPTION_NOT_STARTED` |
+| `POST /admin/shops/{id}/subscription/check-payment` | super admins | `{paidInvoices, applied: [{paymentId, periodEnd, result}], subscription}`: a charge whose webhook was lost is applied |
+| `GET /admin/subscriptions/refunds/failing`, `GET /admin/subscriptions/waiting` | super admins | refunds not going through (failed, or 3 tries) and the alert's counts `{failingRefunds, cancelsStuck}` |
+| `POST /admin/subscriptions/refunds/{paymentId}/settled` `{note}` | super admins | 204: paid back by hand (a minus ledger row, `by_hand`); 409 `NOT_FAILING`, `REFUND_IN_PROGRESS`, `REFUND_AT_RAZORPAY` |
+
+**Under load.** The counter's lookup and pricing are a few indexed reads of one customer's rows; the reward's row is
+the only lock. `LoyaltyJob` runs on one server at a time (job lease), reads completed visits by an index on
+`completed_at` (V140, V141), 500 a batch keyset by (completed, id), up to a minute ago so a completion still
+committing is never passed by; the plan of each salon is read once a round. The hourly check reads only the salons on
+Pro. The Monday summary finds salons through the index of visits by start, once per Monday (then `salon_summary_done`).
+The Due lists' own gap is a few indexed reads per customer inside the bulkheads (2 Customers lists and 1 heavy
+Dashboard read at once per server: Siddharth, 17 Dec 2026).
+
+**Database (V140, V141).** New tables `loyalty_settings`, `loyalty_visits`, `loyalty_rewards`, `loyalty_marks`;
+`salon_summary_sent`/`done` kind gains `WEEKLY`, `salon_summary_settings.weekly` (default on); `tickets.pro`,
+`callback_at`, `callback_done_at`; V37's check relaxed (NOT VALID, then validated). V141 builds three indexes
+CONCURRENTLY. No new setting or secret.
+
+### Security alerts and JSON logs (H3 and M7 of the pre-launch audit; no migration, no app change)
+
+Before this, nothing would have told us about a break-in: every log line was plain text tagged `info`, and a copied
+sign-in or a support login misused went only to a log line or a table. Now:
+
+**JSON logs.** Every line the backend writes is one JSON object on one line (`JsonLogFormat`, set by
+`logging.structured.format.console`), the shape Railway reads as structured logs:
+`{"time":"…","level":"warn","logger":"in.apnidukan.auth.service.AuthService","message":"…","requestId":"3f9c0a7d12e4b6a1","thread":"…"}`.
+- `level` uses Railway's words (`debug`, `info`, `warn`, `error`), so Railway's log search and monitors can filter on
+  it: `@level:error`, `@level:warn`.
+- `requestId` is on every line written while serving one request (`RequestIdFilter`, right after the edge check); the
+  same id comes back in the reply's `X-Request-Id` header, so one failing call's lines can be found together. It is
+  made by the server, never taken from the caller. Jobs and background tasks have none.
+- `error` holds the exception and its stack trace, on the same line. Line breaks and quotes in a message are escaped,
+  so nothing inside a message can forge a line.
+- The messages themselves are unchanged. What a line may contain is decided where it is logged: never phone numbers,
+  tokens, secrets or request bodies (numbers are logged as user ids, or masked as `******2345` in the security log).
+
+**Emails to the super admins** (`SecurityAlerts`, through `TeamEmails`, the channel the licence AI check uses: every
+super admin with a verified email). Subjects start "Clozest security: ", so an inbox rule can file them.
+
+| What happens | Email | Where |
+|---|---|---|
+| An admin passes the admin website's email step (an admin sign-in) | "Prem (super admin) signed in to the admin website", with the time | `AuthService.verifyAdminCode` |
+| Someone is put on the team | "an admin was added": who did it, who, their role | `AdminTeamService.add` |
+| A member's role or designation, phone number or email changes | "an admin's access was changed": what changed (e.g. "role support → super admin", "phone number changed"), never the old or new values. A rename or pincodes alone send nothing | `AdminTeamService.edit` |
+| Someone is taken off the team | "an admin was removed", with the role they had | `AdminTeamService.remove` |
+| A copied refresh token comes back (stolen-sign-in detection; every session of that account was just ended) | "a team member's sign-in was copied" (name and role) or "a sign-in was copied" (an account not on the team: its account id only) | `AuthService.refresh` |
+| One support person passes 20 walk-in number lookups within an hour (the limit stays 30) | "many walk-in number lookups by …", once for that hour | `SalonSupportService.lookUpWalkInNumber` |
+| One support person deletes 3 walk-in numbers within an hour (a delete can't be undone) | "walk-in numbers deleted in a burst by …", once for that hour | `SalonSupportService.deleteWalkInNumber` |
+
+- **No phone numbers in any alert.** The texts name people by name and role; someone outside the team by account id.
+  As a second guard, any run of 10 or more digits standing alone (with spaces or a +91, however written) is replaced
+  by "(number hidden)" before sending; ids stay whole. No email addresses, salons or tokens either.
+- **A flood can't fill the inbox:** at most 20 emails an hour of an admin sign-in or a team change, and 10 of each other
+  kind, counted in Redis across servers (each server counts on its own while Redis doesn't answer). Each kind has its
+  own allowance, so a flood of one can't hide another. Past it, the alert is only the log line.
+- **Every alert is also a log line:** `Security alert KIND: emailing the super admins` (warn), or `…: not emailed,
+  over N emails an hour of this kind` (warn), or `…: the email reached no super admin` (error). Railway monitors can
+  watch these even when email fails.
+- **Sent after the change is saved** (none if it rolls back), in the background: a slow email provider never slows a
+  sign-in. The walk-in counts are kept in Redis (`rl:alert-walk-in-lookups:<id>`, `rl:alert-walk-in-deletes:<id>`, an
+  hour from the first); while Redis doesn't answer there is no lookup alert (lookups are refused then anyway) and no
+  delete alert (each delete is still in `admin_events`).
+- **Nobody gets them** when no super admin has a verified email: the licence checks' usage on the admin website already
+  counts the super admins the team's emails reach (`alertRecipients`), and the log line says so.
+
+**Health check for an outside uptime monitor:** the existing `GET /actuator/health` (no token; `{"status":"UP"}` only,
+no database or other details, cached 10 s). Through `https://api.clozest.in/actuator/health` it shows the backend and
+its database answering; pair it with `https://api.clozest.in/api/v1/auth/me` expecting 401, which also proves the
+Cloudflare edge check works (the health path skips it).
+
+**For DevOps on Railway (with the founder's OK; not done by this change):**
+1. Railway → the backend service: an alert on logs matching `@level:error` (for example more than 5 in 5 minutes) and
+   one on `"Security alert"` lines, each notifying by email or a webhook (if Railway's monitors can't match log lines
+   on the plan, a log drain to a service that can).
+2. Monitors for 5xx replies, CPU and memory, as the audit's H3 (b) says.
+3. An uptime check (Railway's, or UptimeRobot and the like) on the two addresses above, every minute or five.
+4. Keep logs past Railway's 7 days if the plan allows (DPDP breach reporting needs to look back).
+
+### The Play review number (G1 of the Play launch plan; V160–V161, no app change)
+
+Google's reviewer must be able to sign in for the whole review (the first can take a week), but OTP test mode lasts
+8 hours at most. So one **Play review number** signs in with a **fixed code**, no SMS (`PlayReviewNumber`):
+- **Off unless both are set** on the backend in Railway: `PLAY_REVIEW_PHONE` (a 10-digit number the company holds) and
+  `PLAY_REVIEW_CODE` (6 digits; a secret: the founder pastes it into Railway and into Play Console only). One without
+  the other, a code that isn't 6 digits, or an easy one (111111, 123456, 654321…): the server refuses to start; so
+  does a number that a real (not test) account already has (pick a spare SIM no one signed up with). Take
+  both off after approval: the number then gets no fixed code, and whoever is signed in with it is signed out at the
+  next refresh (within 15 minutes).
+- **No SMS** is ever sent to it. The fixed code works for sign-in and for the salon's edit code; never for account
+  recovery, deletion, an email or the admin website.
+- **Only its own test account:** the account is made as a test account (kept out of analytics; its salon may end its
+  own trial). The code is refused (400 `WRONG_CODE`) for an account that is a real one or an admin, or that is a member
+  of any salon whose owner isn't a test account, at sign-in and at every refresh (401 then). It stays signed in across
+  days without test mode.
+- **Bookings at test salons only:** in the customer app the review account can book only at a salon whose owner is a
+  test account (the review salon); anywhere else 409 `REVIEW_TEST_SALONS_ONLY`, nothing booked
+  (`ReviewAccounts`, checked in `BookingService.book`).
+- **Rate-limited:** 10 code tries an hour for the number, right or wrong (429 with Retry-After; 503 while Redis doesn't
+  answer), on top of the per-network limits. The 11th try emails the super admins ("the Play review code is being
+  guessed").
+- **Every sign-in** is in the security log, in `admin_events` (`PLAY_REVIEW_SIGN_IN`, with the device name: letters,
+  digits and spaces only, at most 40) and emailed to the super admins ("the Play review number signed in"; no number,
+  no code).
+- **No shop is ever handed over** to the review number, a test phone or a test account (409 `HANDOVER_NOT_ALLOWED`).
+
+**Setting it up before sending the apps for review (Karthik's 6a):**
+1. Founder: Railway → the backend → Variables: `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` (a code of his choice, not
+   easy), then Deploy.
+2. Sign in once in the partner app with that number and code, register "Clozest Review Salon", add services and hours,
+   and Submit; the field team or a super admin approves it (G7). Add a name and a verified email the company owns, so
+   the reviewer meets no sign-up step. The customer app uses the same account (any account can book).
+3. Play Console → App content → App access → "All or some functionality is restricted", for each app: phone
+   `+91 <PLAY_REVIEW_PHONE>`, and in "Any other instructions": "Sign in with this phone number and the code
+   <PLAY_REVIEW_CODE>. It is a review account: no SMS is sent, type the code on the code screen. The salon 'Clozest
+   Review Salon' is approved. Subscription: You › Subscription › Pay opens Google's choice screen."
+4. After approval: take both variables off and Deploy.
 
 ### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
 
@@ -2154,8 +2496,9 @@ Worker to `new` → Railway `EDGE_SECRET=new` → Deploy. Nothing is refused at 
 (`GOOGLE_PLAY_*`) and from 15 minutes before the trial ends, so a live test needs the app on a Play testing track and a
 test salon near its trial's end. Paying there sets up AutoPay; the money is taken at the plan's start (after the UPI
 pre-debit notice), so keep the subscription until `subscription.charged` arrives, then refund that payment and cancel.
-Until Google Play billing is live, don't set `SUBSCRIPTIONS_ENFORCED=true` (check it isn't set on Railway): nowhere else
-takes payment now.
+Hiding unpaid salons has no switch (`SUBSCRIPTIONS_ENFORCED` was removed, 17 Dec 2026) and applies wherever payments are
+set up (`PaymentsReady`), so owners must have a way to pay before any salon's trial (counted from the first start of
+this version with payments set up) and grace run out.
 
 ### App updates: screen updates and the update rules for the Play Store apps (V92; partner and customer apps, admin app)
 
@@ -2324,7 +2667,8 @@ own payment (Razorpay) next to it on Google's choice screen (**user choice billi
 payment to Google, which charges a reduced fee on it. The website is not affected: it opens Razorpay as before, and
 its payments are never reported.
 - **Is it on, and from when?** `GET /shops/me/subscription` now has `inAppProductId` (the Google Play product the app
-  buys; null while `GOOGLE_PLAY_SERVICE_ACCOUNT` or `GOOGLE_PLAY_PRODUCT_ID` isn't set: the app then says paying from
+  buys; null while `GOOGLE_PLAY_SERVICE_ACCOUNT` isn't set or none of `GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO`
+  is: the app then says paying from
   the app isn't open yet), `inAppPayFrom` (15 minutes before the free or paid time ends: the app offers paying from
   then, never earlier) and `googlePlay` (AutoPay runs through Google Play). Google Play has no free trial (one there
   would repeat the salon's own, once per Google account) and charges at once, so the app's Razorpay checkout does too:
@@ -2344,7 +2688,8 @@ its payments are never reported.
   claims the due rows (their next try moved in the same statement, so two servers never send one twice) and sends
   them to Google (`externaltransactions.createexternaltransaction`): the first before the charges naming it; Google's
   409 counts as done; a refusal that won't change is kept as `REFUSED` and logged as an ERROR (report it by hand in Play
-  Console), and so are the later charges naming a refused first; anything else is tried again after 1, 2, 4 ... minutes
+  Console), and so are the later charges already queued naming a refused first (which also takes the app's billing off
+  the salon: no later charge is queued against it); anything else is tried again after 1, 2, 4 ... minutes
   (at most an hour apart), with an ERROR once one is 20 hours old (Google wants them within 24). A round stops after 3
   minutes. The tax address is the salon's state, from its PIN code (`PincodeStates`; the areas that cross a state line
   are split by the full PIN code).
@@ -2376,8 +2721,9 @@ its payments are never reported.
   right after the commit, then by the recheck until Google takes it), and Google's later notices never bring it back.
 - **Setting it up** (Railway): `GOOGLE_PLAY_SERVICE_ACCOUNT` (a Google Cloud service account's key file, JSON or its
   base64, invited in Play Console › Users and permissions with "View financial data" and "Manage orders and
-  subscriptions"), `GOOGLE_PLAY_PRODUCT_ID` (the subscription product, with a ₹500 monthly base plan and **no**
-  free-trial offer), `GOOGLE_PLAY_NOTIFICATION_SECRET` (a long random string, also in the Pub/Sub push address), and
+  subscriptions"), `GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO` (one subscription product per plan, each with one
+  monthly base plan at ₹499, ₹999 and ₹1,999 and **no** free-trial offer; `GOOGLE_PLAY_PRODUCT_ID`, the single product
+  of before, is only used to cancel or acknowledge old purchases that have no product of their own), `GOOGLE_PLAY_NOTIFICATION_SECRET` (a long random string, also in the Pub/Sub push address), and
   `GOOGLE_PLAY_PACKAGE_NAME` if not `com.clozest.partner`. `GOOGLE_PLAY_ALLOW_TEST_PURCHASES=true` only while testing
   with licence testers (their purchases are free and renew every few minutes). In Play Console: enrol the app in
   alternative billing for India (user choice billing).
@@ -2592,12 +2938,13 @@ owner's language, and the team's own words as an **optional note** (the old `rea
 
 ### How the salon subscription works (V65; partner app 0.27.0, customer app 0.25.2, admin app 0.18.0)
 
-- **Price and trial.** A salon pays ₹500 a month (no GST added) after a **30-day free trial** that starts at its
+- **Price and trial.** A salon pays its plan's price a month (Clozest Start ₹499, Grow ₹999, Pro ₹1,999; no GST
+  added; see "Plans") after a **30-day free trial** (on Grow) that starts at its
   first approval by the field team (`ShopAdminService.approve` → `SubscriptionService.startTrial`, in the approval's
   transaction; the approval message says until when, and that nothing is due now). Approving it again later keeps the
   trial it had. Kiranas have none.
 - **Paying** (owner only, in the partner app): `POST /shops/me/subscription/checkout` creates a Razorpay subscription
-  (plan `RAZORPAY_PLAN_ID`, 120 months, `start_at` = the trial's or paid month's end, or at once when it has ended,
+  (the picked plan's `RAZORPAY_PLAN_ID_START`, `_GROW` or `_PRO`, else the salon's own or the trial's Grow; 120 months, `start_at` = the trial's or paid month's end, or at once when it has ended,
   `notes.shop_id`) and returns what the app opens Razorpay's checkout with: Clozest's name, logo
   (`app.subscriptions.logo-url`), navy `#0A1F44` (the new brand navy, 10 Dec 2026), the owner's details. The key secret never leaves the backend; the
   app gets only the public key id. Razorpay is called **outside any transaction**: a first transaction locks the
@@ -2624,11 +2971,11 @@ owner's language, and the team's own words as an **optional note** (the old `rea
   can pay another way instead of being hidden while the app says "AutoPay on".
 - **When it ends.** Access ends at the later of the trial end and paid-until. The salon stays visible until
   **midnight, India time, ending the third day after** (`SubscriptionStore.bookableAfter`), so "pay by 13 Dec" holds
-  for the whole of 13 Dec. Then, while `SUBSCRIPTIONS_ENFORCED=true`, it is left out of customer search, new online
+  for the whole of 13 Dec. Then it is left out of customer search, new online
   bookings are refused like a paused salon, its page says `notTakingBookings: true`, and customers aren't sent "come
-  back" reminders for it. **Bookings already made stay and may still be moved** (and offered earlier times). With the
-  flag off (the default, until live payments) nothing is hidden and no reminders are sent.
-- **Switching hiding on.** The first server to start with `SUBSCRIPTIONS_ENFORCED=true` (before it takes requests)
+  back" reminders for it. **Bookings already made stay and may still be moved** (and offered earlier times). Always
+  on (no switch since 17 Dec 2026).
+- **When hiding starts.** The first server to start a version that hides unpaid salons (before it takes requests)
   records the moment
   (`subscription_enforcement`, once) and, in the same transaction, counts every salon's trial from then if that is
   later than its own (keeping what it paid), restarts its reminders, and gives live salons without a row (approved by
@@ -3991,12 +4338,20 @@ app has its own policy, with a version (the date it last changed): `app.policy.c
 partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
 with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
 the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
-**`POST /auth/me/consent`** `{"version": "2026-12-11", "adult": true}` records it (who, which app, which version,
+**`POST /auth/me/consent`** `{"version": "2026-12-17", "adult": true}` records it (who, which app, which version,
 when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
 being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
 app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
 Changing a version makes everyone agree again on their next open. **Change the version together with the policy's
 text in the app** (`src/lib/business.ts`, `policiesUpdated`, in both the customer and partner apps).
+**Release notes, Grow/Pro round:** both versions are `2026-12-17` (the walk-in WhatsApp, birthdays, loyalty and the
+customers' numbers shown to salons). If the release day moves, the backend's two versions and both apps' policy dates
+move together, in the same release: the backend's are set without a new build by `POLICY_CUSTOMER_VERSION` and
+`POLICY_PARTNER_VERSION` in Railway (default `2026-12-17`; a value that isn't a date stops the server at start). **The
+backend's main and the customer and partner apps' mains go live in one window** (backend first and healthy, then both
+apps at once, the same hour): with the backend on the new version and an app still on the old screens, everyone on that
+app is asked to agree again and is shown the old policy text, and their agreeing to the old date answers 409
+`POLICY_CHANGED` until the new screens arrive (scenario 21R.17).
 **Deploy order for a new policy version** (as for 2026-12-09, when the operator became Clozest Network Private
 Limited):
 
@@ -4078,6 +4433,11 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   under memory pressure. If Redis stops answering, signed-in calls keep working; sign-in codes and start codes
   answer 503 `SERVICE_BUSY` until it is back (`Retry-After: 5`).
 - `APP_PRODUCTION=true`, own DLT templates, `SMS_ACCOUNT_MOVED_ENABLED=true`.
+- **Play review number (G1):** `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` only while Google reviews the apps; off
+  after approval (see "The Play review number").
+- **Alerts (H3):** every super admin has a verified email (else nobody gets the security alerts); Railway monitors on
+  `@level:error` and on "Security alert" lines; an uptime check on `/actuator/health` and `/api/v1/auth/me` (401). See
+  "Security alerts and JSON logs".
 - **WhatsApp tickets (optional):** follow "Support tickets on WhatsApp" (Meta Business verification, a BSP or Tech
   Provider, coexistence onboarding, the webhook, the `WHATSAPP_*` variables, the reply template). Off until then.
 - **Salon video:** the R2 bucket's CORS rule for the partner app's address (see "The salon video"); without it the
@@ -4092,12 +4452,18 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
 - **Database extensions:** the migrations create `postgis` (V12) and `pg_trgm` (V13), which needs the CREATE
   privilege on the database. On Neon the default owner role (the one in `DB_USER`) has it; a restricted role must have
   them created by the owner first.
-- **Salon subscription (Razorpay):** create the ₹500 monthly plan, then set `RAZORPAY_KEY_ID`,
-  `RAZORPAY_KEY_SECRET`, `RAZORPAY_PLAN_ID` and `RAZORPAY_WEBHOOK_SECRET` on Railway, and a webhook in Razorpay to
-  `https://api.clozest.in/api/v1/payments/razorpay/webhook` for the `subscription.*` events (never the Railway
+- **Salon subscription (Razorpay):** create three monthly plans in INR at exactly ₹499, ₹999 and ₹1,999 (three
+  different plan ids, in the same mode as the keys), then set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`,
+  `RAZORPAY_PLAN_ID_START`, `RAZORPAY_PLAN_ID_GROW`, `RAZORPAY_PLAN_ID_PRO` and `RAZORPAY_WEBHOOK_SECRET` on Railway
+  (with none of the three set, checkout answers 503 `SUBSCRIPTIONS_OFF`; a plan whose id is missing is not offered,
+  409 `PLAN_NOT_OFFERED`). `RAZORPAY_PLAN_ID` is now only for kirana's
+  payments and the payments import, never sold on. Add a webhook in Razorpay to
+  `https://api.clozest.in/api/v1/payments/razorpay/webhook` for the `subscription.*` events plus `order.paid`,
+  `payment.authorized`, `payment.captured`, `refund.processed` and `refund.failed` (never the Railway
   address: behind Cloudflare it answers 503). Test keys (`rzp_test_…`) first; live keys once the website is approved.
-  `SUBSCRIPTIONS_ENFORCED=true` (hides unpaid salons) only once owners can pay in the Play Store app (Google Play
-  billing live): the website no longer takes payments.
+  Unpaid salons are hidden after the grace once these are set (no `SUBSCRIPTIONS_ENFORCED` any more; `PaymentsReady`
+  is only a safety guard), and the website no longer
+  takes payments: owners must be able to pay in the Play Store app (Google Play billing live) before trials run out.
 - **Kirana stays off:** leave `KIRANA_ENABLED` unset (or `false`) until kirana launches (see "Kirana switch"); salons
   don't need it.
 - **Alerts:** on the log lines "80% of the daily SMS limit used", "SMS for new numbers paused", "Daily SMS limit",
@@ -4122,7 +4488,8 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   `VAPID_SUBJECT`, e.g. `mailto:` your support address) on Railway. The real server refuses to start without them.
   Keep the pair: a new one silences every saved device until it subscribes again.
 - **Google Play (paying in the Play Store app):** see "Paying the subscription in the Play Store app" for
-  `GOOGLE_PLAY_SERVICE_ACCOUNT`, `GOOGLE_PLAY_PRODUCT_ID` and `GOOGLE_PLAY_NOTIFICATION_SECRET`. Optional: without them
+  `GOOGLE_PLAY_SERVICE_ACCOUNT`, `GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO` and `GOOGLE_PLAY_NOTIFICATION_SECRET`
+  (`GOOGLE_PLAY_PRODUCT_ID` only for purchases stored before the plans). Optional: without them
   the app says paying from the app isn't open yet (the website is unaffected).
 - **Firebase (the Android apps' notifications):** set `FIREBASE_SERVICE_ACCOUNT` to the Firebase project's
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the
@@ -4140,7 +4507,8 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
 ## Housekeeping
 
 - **Health check:** `GET /actuator/health` answers `{"status":"UP"}` (no details; nothing else of the actuator is
-  open). Set it as Railway's Healthcheck Path. It checks the database only: the app keeps serving while Redis is down.
+  open). Set it as Railway's Healthcheck Path, and point an outside uptime monitor at it (see "Security alerts and
+  JSON logs"). It checks the database only: the app keeps serving while Redis is down.
 - **Cleanup, every night (India time)**, on one server at a time (`job_leases`). Sign-ins and messages have weekly
   parts (below): an old week goes whole; rows still deleted one by one go in slices of 10,000 (each its own short
   transaction, allowed 60 s per statement instead of a request's 5 s):
@@ -4612,3 +4980,29 @@ columns, `shops`' added `NOT VALID`), and widens `lead_events`' field check (a s
 partial indexes concurrently (V24's rules). V105 validates the `shops` check (no row is retired yet). **Before merging,
 set `PRIVACY_VAULT_KEY` on Railway** if `APP_PRODUCTION=true` there, or the new version won't start. During a rolling
 deploy an old copy closing a shop doesn't retire it; `ClosedShopRetirementJob` does within 10 minutes.
+
+**V124 (release note, Siddharth's F5).** V124 gives every walk-in yes from before V123 its words (`UPDATE
+walk_in_contacts SET wa_words = 'V1' WHERE whatsapp_ok AND wa_words IS NULL`) in one statement: row locks only, and at
+today's volume (thousands of rows) it takes well under a second, so it is accepted as it is. **If production has more
+than 1 million such "yes" rows when it is deployed** (`SELECT count(*) FROM walk_in_contacts WHERE whatsapp_ok AND
+wa_words IS NULL`), don't deploy it as one statement: replace it before merging with a batched backfill (a job, or
+repeated `UPDATE ... WHERE ctid = ANY (ARRAY(SELECT ctid ... LIMIT 10000))` slices), so no long transaction holds those
+rows against the counter.
+
+**admin_events' allowed list (release note, Sneha's R2: decided, no migration).** The re-check asked for one more
+migration setting the whole list again, in case a database had run an older V160 that dropped V154's M13 events. None
+did: production is at V121, and the performance test branch got V122–V152 only, so every database that runs V160 runs
+the merged one, which keeps them. Nothing to do; if a database is ever found with V160 applied from before
+`49818b2`, set the list again there (V160's list) before going on.
+
+**V184 and V38 (note for Siddharth).** V184's `ix_appointments_customer_done` (shop, customer, start; completed visits
+with a customer) can also serve what V38's `ix_appointments_completed_customers` (shop, customer; completed online
+bookings) was built for: the offer messages' recipients. Both are kept for now (each write of a completed booking
+updates both); whether to drop V38's in a later migration, after checking `SalonOfferStore.RECIPIENTS`' plan on
+production data, is Siddharth's call.
+
+**V170 (re-check round, Siddharth's F1)** adds the new, empty `job_marks` table (one row per job: how far it has got).
+`WalkInRetentionJob`'s 12-month delete keeps its mark there (`walk-in-keep`), so each hour it reads only the walk-in rows
+that crossed 12 months since its last finished round (from 4 days before that line: the unfinished-walk-in purge's
+3-day look-back and a day); the first round after the deploy
+reads every old row once, as every round did before. Quick; nothing existing is locked.

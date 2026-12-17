@@ -103,13 +103,21 @@ public class TicketService {
     private final WhatsAppSettings whatsappSettings;
     private final ShopMemberships memberships;
     private final PrivacyVault vault;
+    /** The salon module's walk-in side, told of STOP and START. */
+    private final List<in.apnidukan.common.context.WhatsAppReplies> replies;
+    /** Whether a salon is on Pro (the salon module's plans): its people's tickets are tagged Pro when made. */
+    private final List<in.apnidukan.common.context.ProSalons> proSalons;
 
     public TicketService(TicketStore store, TicketAssigner assigner, UserDirectory users, List<ProfileFacts> facts,
                          Notifications notifications, FileRefs files,
                          Clock clock, @Value("${app.helpdesk.new-per-hour}") int newPerHour,
                          @Value("${app.helpdesk.emails-per-hour}") int emailsPerHour, WhatsAppStore whatsapp,
-                         WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault) {
+                         WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault,
+                         List<in.apnidukan.common.context.WhatsAppReplies> replies,
+                         List<in.apnidukan.common.context.ProSalons> proSalons) {
         this.vault = vault;
+        this.replies = List.copyOf(replies);
+        this.proSalons = List.copyOf(proSalons);
         this.whatsapp = whatsapp;
         this.whatsappSettings = whatsappSettings;
         this.memberships = memberships;
@@ -319,7 +327,7 @@ public class TicketService {
     private Ticket open(TicketSource source, String subject, UUID requesterId, String email, String name, String text,
                         int attachments, String messageId, boolean verified, String about, Instant now) {
         UUID to = assigner.next(requesterId);
-        Ticket t = store.insert(source, subject, requesterId, email, name, to, verified, now);
+        Ticket t = tagged(store.insert(source, subject, requesterId, email, name, to, verified, now));
         store.addMessage(t.id(), "IN", requesterId, text, attachments, messageId, verified, about, now);
         store.addEvent(t.id(), null, "CREATED", switch (source) {
             case EMAIL -> "By email";
@@ -480,7 +488,7 @@ public class TicketService {
             // Made by the same form in another tab at this very moment
             return new FromEmail(false, again(adminId, store.findByRequest(requestId).orElseThrow(), hash));
         }
-        Ticket t = inserted.get();
+        Ticket t = tagged(inserted.get());
         // Written as the account's own only when the phone is confirmed theirs (then they see it in My requests)
         store.addMessage(t.id(), "IN", account, text, 0, null, true, arrived);
         attach(t, adminId, sent);
@@ -722,17 +730,36 @@ public class TicketService {
             return Received.DUPLICATE;   // the same message handled twice at once: the other one saved it first
         }
         whatsapp.connected();   // a message came through: the number is linked
-        if (overLimit(m.phone(), now)) {
-            log.warn("WhatsApp message dropped: over {} an hour from one number", WHATSAPP_PER_SENDER_HOUR);
-            return Received.IGNORED;
-        }
         UUID account = accountOf(m.phone());
+        // STOP and START before the hourly limit (P10): a number past it still stops (or starts) at once
         if (isStop(m.text())) {
             whatsapp.optOut(m.phone(), null, now);
             int cancelled = whatsapp.cancelFor(m.phone(), "OPTED_OUT");
             store.lockLatestOfPhone(account, m.phone()).ifPresent(t -> store.addEvent(t.id(), null,
                     "WHATSAPP_OPTED_OUT", "They wrote STOP: no more WhatsApp messages to them"
                             + (cancelled > 0 ? " (" + cancelled + " waiting cancelled)" : ""), now));
+            // One list for every salon too: its walk-in messages stop and its birthdays go (M4)
+            String mobile = tenDigits(m.phone());
+            if (mobile != null) {
+                replies.forEach(r -> r.stopped(mobile, now, true));
+            }
+            return Received.IGNORED;
+        }
+        if (isStart(m.text())) {
+            // START: the number asked for WhatsApp again (every salon's earlier yes counts again); never a ticket
+            if (whatsapp.optedOut(m.phone())) {
+                whatsapp.clearOptOut(m.phone());
+                store.lockLatestOfPhone(account, m.phone()).ifPresent(t -> store.addEvent(t.id(), null,
+                        "WHATSAPP_OPTED_IN", "They wrote START: WhatsApp messages to them again", now));
+                String mobile = tenDigits(m.phone());
+                if (mobile != null) {
+                    replies.forEach(r -> r.started(mobile, now));
+                }
+            }
+            return Received.IGNORED;
+        }
+        if (overLimit(m.phone(), now)) {
+            log.warn("WhatsApp message dropped: over {} an hour from one number", WHATSAPP_PER_SENDER_HOUR);
             return Received.IGNORED;
         }
         String text = m.text().length() <= MESSAGE_MAX ? m.text() : m.text().substring(0, MESSAGE_MAX - 1) + "…";
@@ -791,6 +818,21 @@ public class TicketService {
     /** What people write to stop WhatsApp messages from us, in the apps' languages (the whole message). */
     static final Set<String> STOP_WORDS = Set.of("stop", "रोकें", "रोको", "बंद करो", "ఆపు", "ఆపండి", "थांबवा",
             "थांबा", "நிறுத்து", "நிறுத்துங்கள்", "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "unsubscribe");
+
+    /** START (as STOP: any case, a full stop after it). */
+    static boolean isStart(String text) {
+        String t = text == null ? "" : text.strip().replaceAll("[.!।]+$", "").strip().toLowerCase(Locale.ROOT);
+        return "start".equals(t);
+    }
+
+    /** The 10-digit Indian mobile of a WhatsApp number (91 and the 10 digits), or null (M6: one format). */
+    static String tenDigits(String waNumber) {
+        String d = waNumber == null ? "" : waNumber.replaceAll("[^0-9]", "");
+        if (d.length() == 12 && d.startsWith("91")) {
+            d = d.substring(2);
+        }
+        return d.matches("[6-9][0-9]{9}") ? d : null;
+    }
 
     static boolean isStop(String text) {
         String t = text == null ? "" : text.strip().replaceAll("[.!।]+$", "").strip().toLowerCase(Locale.ROOT);
@@ -955,9 +997,9 @@ public class TicketService {
         String subject = text.isBlank() ? "WhatsApp message" : MessageText.subjectFrom(text, SUBJECT_MAX);
         String name = account == null && m.name() != null && !m.name().isBlank()
                 ? MessageText.line("name", m.name(), 0, Integer.MAX_VALUE) : null;
-        Ticket t = store.insert(TicketSource.WHATSAPP, subject, account, null,
+        Ticket t = tagged(store.insert(TicketSource.WHATSAPP, subject, account, null,
                 name == null || name.isBlank() ? null : (name.length() <= 100 ? name : name.substring(0, 100)),
-                m.phone(), to, true, now);
+                m.phone(), to, true, now));
         store.addWhatsAppMessage(t.id(), "IN", account, text, m.id(), now);
         store.addEvent(t.id(), null, "CREATED", "By WhatsApp", now);
         store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
@@ -1032,6 +1074,12 @@ public class TicketService {
         if (optOut) {
             whatsapp.optOut(t.requesterPhone(), adminId, now);
             whatsapp.cancelFor(t.requesterPhone(), "OPTED_OUT");
+            // P10: the same as their own STOP for the salons' side (waiting messages, birthdays, reminder lines),
+            // without the STOP reply (they didn't write it)
+            String mobile = tenDigits(t.requesterPhone());
+            if (mobile != null) {
+                replies.forEach(r -> r.stopped(mobile, now, false));
+            }
         } else {
             whatsapp.clearOptOut(t.requesterPhone());
         }
@@ -1122,6 +1170,23 @@ public class TicketService {
      */
     @Transactional(readOnly = true)
     public List<Summary> list(UUID adminId, String view, UUID assignee, Instant before, UUID beforeId) {
+        return list(adminId, view, assignee, false, before, beforeId);
+    }
+
+    /** As above; {@code proOnly}: only tickets from Pro salons (priority support). */
+    @Transactional(readOnly = true)
+    public List<Summary> list(UUID adminId, String view, UUID assignee, boolean proOnly, Instant before,
+                              UUID beforeId) {
+        return list(adminId, view, assignee, proOnly, before, beforeId, null);
+    }
+
+    /**
+     * As above; Pro salons' tickets come first on every page, so the cursor is the last ticket's (pro, lastMessageAt,
+     * id): {@code beforePro} its pro (null: read from the ticket beforeId).
+     */
+    @Transactional(readOnly = true)
+    public List<Summary> list(UUID adminId, String view, UUID assignee, boolean proOnly, Instant before,
+                              UUID beforeId, Boolean beforePro) {
         TeamRole role = requireHandles(adminId);
         String v = view == null || view.isBlank() ? "ACTIVE" : view.toUpperCase(Locale.ROOT);
         Set<TicketStatus> statuses = switch (v) {
@@ -1149,9 +1214,12 @@ public class TicketService {
         if (v.equals("TO_TELL") && before != null) {
             return List.of();
         }
+        boolean dueViews = v.equals("OVERDUE") || v.equals("DUE_SOON");
         List<Ticket> tickets = store.list(unassigned ? null : assignee, statuses, unassigned, v.equals("TO_TELL"),
+                proOnly,
                 v.equals("OVERDUE") ? overdue : v.equals("DUE_SOON") ? dueSoon : null,
-                v.equals("DUE_SOON") ? overdue : null, before, beforeId, PAGE);
+                v.equals("DUE_SOON") ? overdue : null, dueViews ? now : null, v.equals("OVERDUE"), before, beforeId,
+                beforePro, PAGE);
         Map<UUID, String> names = names(tickets);
         return summaries(tickets, names);
     }
@@ -1384,8 +1452,8 @@ public class TicketService {
                 ? messages.stream().filter(x -> x.seq() >= seq && theirs(t, x)).toList() : List.of(m);
         Instant now = clock.instant();
         String subject = m.body().isBlank() ? "(a file they sent)" : MessageText.subjectFrom(m.body(), SUBJECT_MAX);
-        Ticket made = store.insert(t.source(), subject, t.requesterId(), t.requesterEmail(), t.requesterName(),
-                t.requesterPhone(), t.assigneeId(), t.senderVerified(), now);
+        Ticket made = tagged(store.insert(t.source(), subject, t.requesterId(), t.requesterEmail(), t.requesterName(),
+                t.requesterPhone(), t.assigneeId(), t.senderVerified(), now));
         store.copyRouting(made.id(), t.id());
         for (TicketMessage x : moving) {
             if (!store.moveMessage(x.id(), t.id(), made.id())) {
@@ -1947,9 +2015,13 @@ public class TicketService {
         UUID whose = role == TeamRole.SUPER_ADMIN ? null : adminId;
         Instant overdue = now.minus(Duration.ofDays(DUE_DAYS));
         // Small index lookups (asked every 30 seconds by every open admin page), not a count over every ticket
+        Instant dueSoon = now.minus(Duration.ofDays(DUE_SOON_DAYS));
+        // Call-backs waiting count in Due soon / Overdue by their own due time (the next 10 AM after asking)
         return new Counts(store.openOf(adminId), role == TeamRole.SUPER_ADMIN ? store.unassignedCount() : 0,
-                store.unresolvedCreated(whose, now.minus(Duration.ofDays(DUE_SOON_DAYS)), overdue),
-                store.unresolvedCreated(whose, overdue, null), store.toTellOf(whose),
+                store.unresolvedCreated(whose, dueSoon, overdue)
+                        + store.callbacksWaiting(whose, now, false, dueSoon, overdue),
+                store.unresolvedCreated(whose, overdue, null) + store.callbacksWaiting(whose, now, true, overdue, null),
+                store.toTellOf(whose),
                 store.toTellLateOf(whose, now.minus(ACK_WITHIN)));
     }
 
@@ -2397,6 +2469,17 @@ public class TicketService {
 
     // ---------- helpers ----------
 
+    /** A ticket just made, tagged Pro when its requester is someone (owner, helper, barber) of a salon on Pro. */
+    private Ticket tagged(Ticket t) {
+        return t.requesterId() != null && fromProSalon(t.requesterId()) ? store.tagPro(t) : t;
+    }
+
+    /** Whether this person is someone of a salon on Pro now. */
+    public boolean fromProSalon(UUID userId) {
+        return memberships.find(userId).filter(m -> "SALON".equals(m.shopType()))
+                .map(m -> proSalons.stream().anyMatch(p -> p.pro(m.shopId()))).orElse(false);
+    }
+
     private TeamRole requireHandles(UUID adminId) {
         TeamRole role = users.teamRole(adminId);
         if (!role.handlesTickets()) {
@@ -2427,7 +2510,9 @@ public class TicketService {
         return new Summary(t.id(), t.label(), t.subject(), t.status(), t.source(), displayName(t, names),
                 t.assigneeId(), t.assigneeId() == null ? null : names.getOrDefault(t.assigneeId(), DELETED),
                 t.createdAt(), t.lastMessageAt(), t.requesterPhone() == null ? null : shownPhone(t.requesterPhone()),
-                t.status() == TicketStatus.RESOLVED ? null : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
+                t.status() == TicketStatus.RESOLVED ? null
+                        : t.callbackWaiting() && t.callbackDueAt() != null ? t.callbackDueAt()
+                        : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
                 t.notAcknowledged(), t.reopenedAt(), preview == null ? null : preview.body(),
                 preview == null || preview.body() == null ? null : preview.direction(),
                 preview != null && preview.unread(),
@@ -2436,7 +2521,7 @@ public class TicketService {
                 preview == null || !"OUT".equals(preview.direction()) ? null : preview.authorId(),
                 // "Tell them yourself": by when the acknowledgement is due (24 hours from when it came in or was
                 // opened again by them), while it isn't sent
-                t.notAcknowledged() ? t.dueFrom().plus(ACK_WITHIN) : null);
+                t.notAcknowledged() ? t.dueFrom().plus(ACK_WITHIN) : null, t.pro(), t.callbackAt(), t.callbackDoneAt());
     }
 
     /** Summaries for a list page, each with its newest message and unread mark (one query for the page). */
@@ -2560,12 +2645,15 @@ public class TicketService {
      *                     Unassigned one); nobody has yet
      * @param previewBy    who wrote support's newest message (their name); null when the newest isn't ours
      * @param previewById  that support person's id (the admin shows "You:" for one's own)
+     * @param pro          it came from someone of a salon on Pro (priority support: "We reply to Pro salons first")
+     * @param callbackAt   a "Call me back": when they asked (call their sign-in number); null for other tickets
+     * @param callbackDoneAt when support marked it called; null while it waits
      */
     public record Summary(UUID id, String number, String subject, TicketStatus status, TicketSource source,
                           String requester, UUID assigneeId, String assigneeName, Instant createdAt,
                           Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged,
                           Instant reopenedAt, String preview, String previewFrom, boolean unread, String previewBy,
-                          UUID previewById, Instant tellBy) {
+                          UUID previewById, Instant tellBy, boolean pro, Instant callbackAt, Instant callbackDoneAt) {
     }
 
     /**

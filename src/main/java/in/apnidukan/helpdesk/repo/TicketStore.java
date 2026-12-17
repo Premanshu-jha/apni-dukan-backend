@@ -30,7 +30,7 @@ public class TicketStore {
 
     private static final String COLUMNS = "id, number, source, status, subject, requester_id, requester_email, "
             + "requester_name, assignee_id, created_at, last_message_at, resolved_at, version, sender_verified, "
-            + "requester_phone, not_acknowledged, phone_confirmed, reopened_at";
+            + "requester_phone, not_acknowledged, phone_confirmed, reopened_at, pro, callback_at, callback_done_at, callback_due_at";
     private static final RowMapper<Ticket> TICKET = (rs, i) -> new Ticket(rs.getObject("id", UUID.class),
             rs.getLong("number"), source(rs.getString("source")),
             TicketStatus.valueOf(rs.getString("status")), rs.getString("subject"),
@@ -40,7 +40,10 @@ public class TicketStore {
             rs.getTimestamp("resolved_at") == null ? null : rs.getTimestamp("resolved_at").toInstant(),
             rs.getLong("version"), rs.getBoolean("sender_verified"), rs.getString("requester_phone"),
             rs.getBoolean("not_acknowledged"), rs.getBoolean("phone_confirmed"),
-            rs.getTimestamp("reopened_at") == null ? null : rs.getTimestamp("reopened_at").toInstant());
+            rs.getTimestamp("reopened_at") == null ? null : rs.getTimestamp("reopened_at").toInstant(),
+            rs.getBoolean("pro"), rs.getTimestamp("callback_at") == null ? null : rs.getTimestamp("callback_at").toInstant(),
+            rs.getTimestamp("callback_done_at") == null ? null : rs.getTimestamp("callback_done_at").toInstant(),
+            rs.getTimestamp("callback_due_at") == null ? null : rs.getTimestamp("callback_due_at").toInstant());
 
     private static final Logger log = LoggerFactory.getLogger(TicketStore.class);
     /** The unknown sources already warned about (once each, not on every row read). */
@@ -71,6 +74,12 @@ public class TicketStore {
 
     public TicketStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+    }
+
+    /** Tags the ticket as from a Pro salon (priority support), and returns it so. */
+    public Ticket tagPro(Ticket t) {
+        jdbc.update("UPDATE tickets SET pro = true WHERE id = ?", t.id());
+        return t.withPro();
     }
 
     /** Saves a new OPEN ticket and returns it with its number. */
@@ -754,53 +763,165 @@ public class TicketStore {
     /** As above; {@code toTell}: only tickets support must still tell something by hand (not_acknowledged). */
     public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
                              Instant createdBefore, Instant createdAfter, Instant before, UUID beforeId, int limit) {
-        StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM tickets WHERE status IN (");
-        List<Object> args = new ArrayList<>();
-        String sep = "";
-        for (TicketStatus s : statuses) {
-            sql.append(sep).append('?');
-            args.add(s.name());
-            sep = ", ";
-        }
-        sql.append(')');
+        return list(assigneeId, statuses, unassigned, toTell, false, createdBefore, createdAfter, before, beforeId,
+                limit);
+    }
+
+    /** As above; {@code proOnly}: only tickets from Pro salons (priority support, ix_tickets_pro). */
+    public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
+                             boolean proOnly, Instant createdBefore, Instant createdAfter, Instant before,
+                             UUID beforeId, int limit) {
+        return list(assigneeId, statuses, unassigned, toTell, proOnly, createdBefore, createdAfter, null, false,
+                before, beforeId, limit);
+    }
+
+    /**
+     * As above; with {@code callbacksAt} (now), the range also takes the call-backs waiting: due by then
+     * ({@code callbacksOverdue}: Overdue) or after it (Due soon), by their own due time (callback_due_at).
+     */
+    public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
+                             boolean proOnly, Instant createdBefore, Instant createdAfter, Instant callbacksAt,
+                             boolean callbacksOverdue, Instant before, UUID beforeId, int limit) {
+        return list(assigneeId, statuses, unassigned, toTell, proOnly, createdBefore, createdAfter, callbacksAt,
+                callbacksOverdue, before, beforeId, null, limit);
+    }
+
+    /**
+     * As above; Pro salons' tickets first on every page ("we reply to Pro salons first"), then newest activity: the
+     * cursor is (pro, lastMessageAt, id). {@code beforePro}: the previous page's last ticket's pro; null: read from
+     * that ticket ({@code beforeId}, its pro never changes), so a cursor of before still works.
+     */
+    public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
+                             boolean proOnly, Instant createdBefore, Instant createdAfter, Instant callbacksAt,
+                             boolean callbacksOverdue, Instant before, UUID beforeId, Boolean beforePro, int limit) {
+        Query q = listQuery(assigneeId, statuses, unassigned, toTell, proOnly, createdBefore, createdAfter, callbacksAt,
+                callbacksOverdue, before, beforeId, beforePro, limit);
+        return q == null ? List.of() : jdbc.query(q.sql(), TICKET, q.args().toArray());
+    }
+
+    /** A statement and its parameters. */
+    record Query(String sql, List<Object> args) {
+    }
+
+    /** list()'s statement (null: nothing to read); its plan is checked by TicketListPlanIntegrationTest. */
+    Query listQuery(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
+                    boolean proOnly, Instant createdBefore, Instant createdAfter, Instant callbacksAt,
+                    boolean callbacksOverdue, Instant before, UUID beforeId, Boolean beforePro, int limit) {
+        // The filters every branch shares (the status and the Pro group are each branch's own)
+        StringBuilder where = new StringBuilder();
+        List<Object> whereArgs = new ArrayList<>();
         if (assigneeId != null) {
-            sql.append(" AND assignee_id = ?");
-            args.add(assigneeId);
+            where.append(" AND assignee_id = ?");
+            whereArgs.add(assigneeId);
         }
         if (unassigned) {
-            sql.append(" AND assignee_id IS NULL");
+            where.append(" AND assignee_id IS NULL");
         }
         if (toTell) {
-            sql.append(" AND not_acknowledged");
+            where.append(" AND not_acknowledged");
         }
-        // The grievance promise counts from the last reopen (a new complaint then), else from when it came in
-        if (createdBefore != null) {
-            sql.append(" AND coalesce(reopened_at, created_at) < ?");
-            args.add(ts(createdBefore));
-        }
-        if (createdAfter != null) {
-            sql.append(" AND coalesce(reopened_at, created_at) >= ?");
-            args.add(ts(createdAfter));
+        // The grievance promise counts from the last reopen (a new complaint then), else from when it came in; a
+        // call-back waiting is due by its own time
+        if (createdBefore != null || createdAfter != null || callbacksAt != null) {
+            where.append(" AND ((true");
+            if (createdBefore != null) {
+                where.append(" AND coalesce(reopened_at, created_at) < ?");
+                whereArgs.add(ts(createdBefore));
+            }
+            if (createdAfter != null) {
+                where.append(" AND coalesce(reopened_at, created_at) >= ?");
+                whereArgs.add(ts(createdAfter));
+            }
+            where.append(')');
+            if (callbacksAt != null) {
+                where.append(callbacksOverdue ? " OR (callback_at IS NOT NULL AND callback_done_at IS NULL "
+                        + "AND callback_due_at <= ?)" : " OR (callback_at IS NOT NULL AND callback_done_at IS NULL "
+                        + "AND callback_due_at > ?)");
+                whereArgs.add(ts(callbacksAt));
+            }
+            where.append(')');
         }
         if (toTell) {
             // "Tell them yourself": one page, in the order their 24 hours run out (the earliest first)
-            sql.append(" ORDER BY coalesce(reopened_at, created_at), id LIMIT ?");
+            StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM tickets WHERE status IN (");
+            List<Object> args = new ArrayList<>();
+            String sep = "";
+            for (TicketStatus st : statuses) {
+                sql.append(sep).append('?');
+                args.add(st.name());
+                sep = ", ";
+            }
+            sql.append(')').append(where).append(proOnly ? " AND pro" : "")
+                    .append(" ORDER BY coalesce(reopened_at, created_at), id LIMIT ?");
+            args.addAll(whereArgs);
             args.add(limit);
-            return jdbc.query(sql.toString(), TICKET, args.toArray());
+            return new Query(sql.toString(), args);
         }
-        if (before != null && beforeId != null) {
-            // The first condition bounds the index scan; the second picks up after the cursor among equal times
-            sql.append(" AND last_message_at <= ? AND (last_message_at < ? OR id > ?)");
-            args.add(ts(before));
-            args.add(ts(before));
-            args.add(beforeId);
-        } else if (before != null) {
-            sql.append(" AND last_message_at < ?");
-            args.add(ts(before));
+        // F3: Pro salons' tickets first, then newest activity, read as one branch per status and Pro group, each in
+        // its index's order (ix_tickets_status_pro / ix_tickets_assignee_status_pro: V182, V183) and cut at the page:
+        // the cursor's own group from the cursor on, then (after a Pro cursor) the non-Pro group from its start
+        boolean cursorPro = before != null && (beforePro != null ? beforePro
+                : beforeId != null && proOf(beforeId));
+        List<Boolean> groups = new ArrayList<>();
+        if (before == null || cursorPro) {
+            groups.add(true);
         }
-        sql.append(" ORDER BY last_message_at DESC, id LIMIT ?");
+        if (!proOnly) {
+            groups.add(false);
+        }
+        StringBuilder sql = new StringBuilder("SELECT * FROM (");
+        List<Object> args = new ArrayList<>();
+        String union = "";
+        for (TicketStatus st : statuses) {
+            for (boolean group : groups) {
+                sql.append(union).append("(SELECT " + COLUMNS + " FROM tickets WHERE status = ? AND pro = ?")
+                        .append(where);
+                args.add(st.name());
+                args.add(group);
+                args.addAll(whereArgs);
+                if (before != null && group == cursorPro) {
+                    if (beforeId != null) {
+                        // The time bounds the index scan; the id picks up after the cursor among equal times
+                        sql.append(" AND last_message_at <= ? AND (last_message_at < ? OR id > ?)");
+                        args.add(ts(before));
+                        args.add(ts(before));
+                        args.add(beforeId);
+                    } else {
+                        sql.append(" AND last_message_at < ?");
+                        args.add(ts(before));
+                    }
+                }
+                sql.append(" ORDER BY last_message_at DESC, id LIMIT ?)");
+                args.add(limit);
+                union = " UNION ALL ";
+            }
+        }
+        if (union.isEmpty()) {
+            return null;
+        }
+        sql.append(") page ORDER BY pro DESC, last_message_at DESC, id LIMIT ?");
         args.add(limit);
-        return jdbc.query(sql.toString(), TICKET, args.toArray());
+        return new Query(sql.toString(), args);
+    }
+
+    /** The ticket's pro (set when made, never changed); false for one that is gone. */
+    private boolean proOf(UUID ticketId) {
+        return jdbc.queryForList("SELECT pro FROM tickets WHERE id = ?", Boolean.class, ticketId).stream()
+                .findFirst().map(Boolean.TRUE::equals).orElse(false);
+    }
+
+    /**
+     * The call-backs waiting (asked, not called yet), oldest due first (before V143 a call-back had no due time: its
+     * ask time), one person's or (null) everyone's, at most {@code limit}, after the previous page's last (due
+     * time, id) when {@code afterDue} is set (L7).
+     */
+    public List<Ticket> callbacksWaitingList(UUID assigneeId, Instant afterDue, UUID afterId, int limit) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE callback_at IS NOT NULL AND callback_done_at IS NULL "
+                        + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?) "
+                        + "AND (CAST(? AS timestamptz) IS NULL OR (coalesce(callback_due_at, callback_at), id) "
+                        + "> (CAST(? AS timestamptz), CAST(? AS uuid))) "
+                        + "ORDER BY coalesce(callback_due_at, callback_at), id LIMIT ?", TICKET, assigneeId, assigneeId,
+                ts(afterDue), ts(afterDue), afterId, limit);
     }
 
     /** This person's tickets not resolved (waiting on us or on them): what "move all" moves. */
@@ -821,6 +942,28 @@ public class TicketStore {
      * Not resolved tickets that came in the range (one person's, or everyone's when null): the grievance counts.
      * @param createdAfter null: any time before {@code createdBefore}
      */
+    /**
+     * Call-backs waiting, due by {@code now} ({@code overdue}) or after it, not already in
+     * {@link #unresolvedCreated}'s count for the same range (so the menu's count is the list's).
+     */
+    public long callbacksWaiting(UUID assigneeId, Instant now, boolean overdue, Instant createdBefore,
+                                 Instant createdAfter) {
+        Long n = jdbc.queryForObject(overdue ? CALLBACKS_OVERDUE : CALLBACKS_DUE_SOON, Long.class, ts(now),
+                ts(createdBefore), ts(createdAfter), ts(createdAfter), assigneeId, assigneeId);
+        return n == null ? 0 : n;
+    }
+
+    private static final String CALLBACKS_OVERDUE = "SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "
+            + "AND callback_at IS NOT NULL AND callback_done_at IS NULL AND callback_due_at <= ? "
+            + "AND NOT (coalesce(reopened_at, created_at) < ? "
+            + "AND (CAST(? AS timestamptz) IS NULL OR coalesce(reopened_at, created_at) >= ?)) "
+            + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)";
+    private static final String CALLBACKS_DUE_SOON = "SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "
+            + "AND callback_at IS NOT NULL AND callback_done_at IS NULL AND callback_due_at > ? "
+            + "AND NOT (coalesce(reopened_at, created_at) < ? "
+            + "AND (CAST(? AS timestamptz) IS NULL OR coalesce(reopened_at, created_at) >= ?)) "
+            + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)";
+
     public long unresolvedCreated(UUID assigneeId, Instant createdBefore, Instant createdAfter) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "
                 + "AND coalesce(reopened_at, created_at) < ? "

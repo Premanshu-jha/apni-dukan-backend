@@ -1,0 +1,414 @@
+package in.apnidukan.helpdesk;
+
+import in.apnidukan.common.security.AuthPrincipal;
+import in.apnidukan.common.security.JwtService;
+import in.apnidukan.common.security.SessionRevocations;
+import in.apnidukan.support.CapturingSenders;
+import in.apnidukan.support.TestClock;
+import in.apnidukan.support.TestContainers;
+import in.apnidukan.support.TestData;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.core.env.Environment;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.client.RestClient;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Priority support (Pro, api.md §6) end to end: tickets from someone of a Pro salon are tagged Pro when made and the
+ * admin lists filter by it; the owner's "Call me back" (one waiting at a time, call hours from 10 AM to 7 PM India
+ * time, no hour promised), and support marking it called.
+ *
+ * "Now" is Thursday 17 Dec 2026, 12:00 in India. Sharma Hair is on Pro (a salon_plans row), Verma Cuts on Grow.
+ */
+@EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import({CapturingSenders.class, PrioritySupportIntegrationTest.Clocked.class})
+class PrioritySupportIntegrationTest {
+
+    static final Instant NOW = Instant.parse("2026-12-17T06:30:00Z");
+    static final TestClock CLOCK = new TestClock(NOW);
+    static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
+
+    @TestConfiguration
+    static class Clocked {
+        @Bean
+        @Primary
+        TestClock testClock() {
+            return CLOCK;
+        }
+    }
+
+    @DynamicPropertySource
+    static void containers(DynamicPropertyRegistry registry) {
+        TestContainers.register(registry);
+        registry.add("app.helpdesk.new-per-hour", () -> 20);
+    }
+
+    @Autowired Environment environment;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired StringRedisTemplate redis;
+    @Autowired JwtService jwt;
+    @Autowired SessionRevocations sessions;
+
+    RestClient http;
+    UUID boss;
+    UUID owner;
+    UUID helper;
+    UUID growOwner;
+    UUID customer;
+    UUID pro;
+    UUID grow;
+
+    @BeforeEach
+    void setUp() {
+        http = RestClient.builder()
+                .requestFactory(new org.springframework.http.client.JdkClientHttpRequestFactory()).baseUrl(base())
+                .build();
+        TestData.clean(jdbc);
+        redis.execute((org.springframework.data.redis.core.RedisCallback<Object>) c -> {
+            c.serverCommands().flushAll();
+            return null;
+        });
+        CLOCK.set(NOW);
+        boss = person("9000000001", "Prem");
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
+        owner = person("9848012345", "Sharma");
+        helper = person("9000000004", "Helper");
+        growOwner = person("9000000005", "Verma");
+        customer = person("9000000006", "Asha");
+        pro = UUID.randomUUID();
+        TestData.salon(jdbc, pro, owner);
+        TestData.member(jdbc, pro, helper, "HELPER");
+        grow = UUID.randomUUID();
+        TestData.salon(jdbc, grow, growOwner);
+        jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id IN (?, ?)", pro, grow);
+        plan(pro, "PRO");
+        plan(grow, "GROW");
+    }
+
+    @Test
+    void ticketsFromAProSalonAreTaggedProWhenMadeAndTheAdminListFiltersThem() {
+        String fromOwner = ask(owner, "The walk-in screen shows the wrong price");
+        String fromHelper = ask(helper, "I can't see today's bookings at all");
+        String fromGrow = ask(growOwner, "How do I add a new barber to my salon");
+        String fromCustomer = ask(customer, "My booking didn't show up in the app", "CUSTOMER");
+        List<?> all = list(get("/admin/tickets", boss));
+        assertThat(all).hasSize(4);
+        assertThat(proOf(all, fromOwner)).isTrue();
+        assertThat(proOf(all, fromHelper)).isTrue();
+        assertThat(proOf(all, fromGrow)).isFalse();
+        assertThat(proOf(all, fromCustomer)).isFalse();
+        List<?> proOnly = list(get("/admin/tickets?pro=true", boss));
+        List<Object> proIds = proOnly.stream().map(t -> (Object) ((Map<?, ?>) t).get("id")).toList();
+        assertThat(proIds).containsExactlyInAnyOrder(fromOwner, fromHelper);
+        // Tagged when made: the salon dropping to Grow later doesn't untag it, and a new ticket isn't tagged
+        plan(pro, "GROW");
+        String after = ask(owner, "One more question about my salon");
+        List<?> again = list(get("/admin/tickets", boss));
+        assertThat(proOf(again, fromOwner)).isTrue();
+        assertThat(proOf(again, after)).isFalse();
+    }
+
+    @Test
+    void theOwnerAsksOnceSupportCallsAndTheyMayAskAgain() {
+        CLOCK.set(india("2026-12-17T18:59"));
+        Reply asked = post("/help/callback", Map.of(), owner);
+        assertThat(asked.status()).as(asked.text()).isEqualTo(201);
+        assertThat(map(asked.body())).containsEntry("phone", "98480 12345").containsEntry("inCallHours", true)
+                .containsEntry("askedAt", india("2026-12-17T18:59").toString());
+        // A second tap while it waits: the waiting one, nothing new
+        CLOCK.set(india("2026-12-17T19:01"));
+        Reply twice = post("/help/callback", Map.of(), owner);
+        assertThat(twice.status()).isEqualTo(409);
+        assertThat(twice.code()).isEqualTo("CALLBACK_WAITING");
+        assertThat(map(map(twice.body()).get("details"))).containsEntry("phone", "98480 12345")
+                .containsEntry("inCallHours", true);
+        assertThat(count("tickets WHERE callback_at IS NOT NULL")).isEqualTo(1);
+        assertThat(map(get("/help/callback", owner).body())).containsEntry("inCallHours", true);
+        // Support sees it, Pro and a call-back, with the number to call in its message
+        Map<?, ?> t = (Map<?, ?>) list(get("/admin/tickets?pro=true", boss)).get(0);
+        assertThat(t.get("subject")).isEqualTo("Call me back");
+        assertThat(t.get("callbackAt")).isNotNull();
+        assertThat(t.get("callbackDoneAt")).isNull();
+        Reply detail = get("/admin/tickets/" + t.get("id"), boss);
+        assertThat(detail.text()).contains("Please call me back on 98480 12345.");
+        Reply called = post("/admin/tickets/" + t.get("id") + "/called", null, boss);
+        assertThat(called.status()).as(called.text()).isEqualTo(200);
+        assertThat(post("/admin/tickets/" + t.get("id") + "/called", null, boss).code()).isEqualTo("WRONG_STATUS");
+        Reply none = get("/help/callback", owner);
+        assertThat(none.status()).isEqualTo(200);
+        assertThat(none.text()).isEqualTo("null");
+        assertThat(none.contentType()).startsWith("application/json");
+        // Asked again at 7:01 PM: "we call you after 10 AM"
+        Reply later = post("/help/callback", Map.of(), owner);
+        assertThat(later.status()).as(later.text()).isEqualTo(201);
+        assertThat(map(later.body())).containsEntry("inCallHours", false);
+    }
+
+    @Test
+    void callHoursAreTenToSevenIndiaTime() {
+        String[][] times = {{"2026-12-17T02:00", "false"}, {"2026-12-17T09:59", "false"}, {"2026-12-17T10:00", "true"},
+            {"2026-12-17T18:59", "true"}, {"2026-12-17T19:00", "false"}, {"2026-12-17T23:59", "false"},
+            {"2026-12-18T00:00", "false"}};
+        for (String[] t : times) {
+            jdbc.update("UPDATE tickets SET callback_done_at = callback_at WHERE callback_done_at IS NULL");
+            CLOCK.set(india(t[0]));
+            Reply r = post("/help/callback", Map.of(), owner);
+            assertThat(r.status()).as(t[0] + ": " + r.text()).isEqualTo(201);
+            assertThat(map(r.body())).as(t[0]).containsEntry("inCallHours", Boolean.parseBoolean(t[1]));
+        }
+    }
+
+    @Test
+    void onlyTheOwnerOfAProSalonMayAskAndTwoTapsAtOnceMakeOne() throws Exception {
+        assertThat(post("/help/callback", Map.of(), helper).code()).isEqualTo("OWNER_ONLY");
+        assertThat(post("/help/callback", Map.of(), growOwner).code()).isEqualTo("PLAN_FEATURE");
+        assertThat(post("/help/callback", Map.of(), customer).code()).isEqualTo("PLAN_FEATURE");
+        assertThat(post("/help/callback", Map.of("phone", "9999999999"), owner).code()).isEqualTo("UNKNOWN_FIELD");
+        // The Grow salon upgraded mid-month: from then on
+        plan(grow, "PRO");
+        assertThat(post("/help/callback", Map.of(), growOwner).status()).isEqualTo(201);
+        // Two taps at once
+        ExecutorService two = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<Reply>> taps = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                taps.add(two.submit(() -> post("/help/callback", Map.of(), owner)));
+            }
+            List<Integer> statuses = new ArrayList<>();
+            for (Future<Reply> f : taps) {
+                statuses.add(f.get().status());
+            }
+            assertThat(statuses).containsExactlyInAnyOrder(201, 409);
+        } finally {
+            two.shutdownNow();
+        }
+        assertThat(count("tickets WHERE callback_at IS NOT NULL AND requester_id = '" + owner + "'")).isEqualTo(1);
+    }
+
+    @Test
+    void aCallBackIsDueTheNextCallHoursMorningAndResolvingItCountsAsCalled() {
+        CLOCK.set(india("2026-12-17T14:00"));
+        assertThat(post("/help/callback", Map.of(), owner).status()).isEqualTo(201);
+        Map<?, ?> waiting = (Map<?, ?>) list(get("/admin/tickets?view=DUE_SOON", boss)).get(0);
+        assertThat(waiting.get("dueBy")).isEqualTo(india("2026-12-18T10:00").toString());
+        assertThat(list(get("/admin/tickets?view=OVERDUE", boss))).isEmpty();
+        assertThat(map(get("/admin/tickets/counts", boss).body())).containsEntry("dueSoon", 1).containsEntry("overdue", 0);
+        // 10:01 the next morning: overdue
+        CLOCK.set(india("2026-12-18T10:01"));
+        assertThat(list(get("/admin/tickets?view=OVERDUE", boss))).hasSize(1);
+        assertThat(list(get("/admin/tickets?view=DUE_SOON", boss))).isEmpty();
+        assertThat(map(get("/admin/tickets/counts", boss).body())).containsEntry("dueSoon", 0).containsEntry("overdue", 1);
+        // Closed without "Called": it counts as called, so the owner may ask again
+        Reply detail = get("/admin/tickets/" + waiting.get("id"), boss);
+        Reply closed = post("/admin/tickets/" + waiting.get("id") + "/close",
+                Map.of("seenSeq", map(detail.body()).get("lastIncomingSeq")), boss);
+        assertThat(closed.status()).as(closed.text()).isEqualTo(200);
+        assertThat(count("tickets WHERE callback_done_at IS NOT NULL")).isEqualTo(1);
+        assertThat(get("/help/callback", owner).text()).isEqualTo("null");
+        assertThat(list(get("/admin/tickets?view=OVERDUE", boss))).isEmpty();
+        // Asked before 10 AM: due at 10 the same day
+        CLOCK.set(india("2026-12-19T09:30"));
+        Reply early = post("/help/callback", Map.of(), owner);
+        assertThat(early.status()).as(early.text()).isEqualTo(201);
+        assertThat(jdbc.queryForObject("SELECT callback_due_at FROM tickets WHERE callback_done_at IS NULL",
+                java.sql.Timestamp.class).toInstant()).isEqualTo(india("2026-12-19T10:00"));
+    }
+
+    @Test
+    void proTicketsComeFirstOnEveryPageAndTheCursorCarriesPro() {
+        // One Pro ticket, older than 51 others: by activity alone it was on page 2
+        String fromPro = ask(owner, "The walk-in screen shows the wrong price");
+        jdbc.update("UPDATE tickets SET last_message_at = ? WHERE id = ?::uuid",
+                java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofDays(3))), fromPro);
+        List<String> others = new ArrayList<>();
+        for (int i = 0; i < 51; i++) {
+            UUID someone = person("93" + String.format("%08d", i), "Customer " + i);
+            others.add(ask(someone, "My booking number " + i + " didn't show up in the app", "CUSTOMER"));
+        }
+        List<?> first = list(get("/admin/tickets", boss));
+        assertThat(first).hasSize(50);
+        assertThat(((Map<?, ?>) first.get(0)).get("id")).isEqualTo(fromPro);
+        assertThat(((Map<?, ?>) first.get(0)).get("pro")).isEqualTo(true);
+        // The next page after the last item, with its pro sent or read from the ticket: the rest, nothing twice
+        Map<?, ?> last = (Map<?, ?>) first.get(49);
+        for (String cursor : new String[] {"&beforePro=" + last.get("pro"), ""}) {
+            List<?> second = list(get("/admin/tickets?before=" + last.get("lastMessageAt") + "&beforeId="
+                    + last.get("id") + cursor, boss));
+            List<Object> ids = new ArrayList<>();
+            first.forEach(t -> ids.add(((Map<?, ?>) t).get("id")));
+            second.forEach(t -> ids.add(((Map<?, ?>) t).get("id")));
+            assertThat(second).as(cursor).hasSize(2);
+            assertThat(ids).as(cursor).doesNotHaveDuplicates().hasSize(52).contains(fromPro)
+                    .containsAll(new ArrayList<Object>(others));
+        }
+        // A cursor inside the Pro group: the Pro ones after it, then every other ticket
+        Map<?, ?> proLast = (Map<?, ?>) first.get(0);
+        List<?> afterPro = list(get("/admin/tickets?before=" + proLast.get("lastMessageAt") + "&beforeId="
+                + proLast.get("id") + "&beforePro=true", boss));
+        assertThat(afterPro).hasSize(50).noneMatch(t -> fromPro.equals(((Map<?, ?>) t).get("id")));
+    }
+
+    @Test
+    void callBacksWaitingAreListedOldestDueFirstWithTheSalonAndTheNumberForSupportOnly() {
+        // Sharma asked at 8 PM (due 10 AM the next day), Verma's salon (on Pro now) at 9 AM the next day (due 10 AM)
+        CLOCK.set(india("2026-12-17T20:00"));
+        assertThat(post("/help/callback", Map.of(), owner).status()).isEqualTo(201);
+        plan(grow, "PRO");
+        CLOCK.set(india("2026-12-18T09:00"));
+        assertThat(post("/help/callback", Map.of(), growOwner).status()).isEqualTo(201);
+        // Both are due 10:00 on the 18th; Verma's moved a minute later so the order is plain
+        jdbc.update("UPDATE tickets SET callback_due_at = callback_due_at + interval '1 minute' WHERE requester_id = ?",
+                growOwner);
+        CLOCK.set(india("2026-12-18T10:00:30"));
+        Reply r = get("/admin/tickets/callbacks", boss);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        List<?> waiting = list(r);
+        assertThat(waiting).hasSize(2);
+        Map<Object, Object> first = new java.util.HashMap<>((Map<?, ?>) waiting.get(0));
+        assertThat(first).containsEntry("salonName", nameOf(pro)).containsEntry("shopId", pro.toString())
+                .containsEntry("phone", "98480 12345").containsEntry("requester", "Sharma")
+                .containsEntry("askedAt", india("2026-12-17T20:00").toString())
+                .containsEntry("dueAt", india("2026-12-18T10:00").toString()).containsEntry("overdue", true)
+                .containsKeys("ticketId", "number", "status", "assigneeId", "assigneeName");
+        assertThat((String) first.get("number")).startsWith("CLZ-");
+        Map<Object, Object> second = new java.util.HashMap<>((Map<?, ?>) waiting.get(1));
+        assertThat(second).containsEntry("salonName", nameOf(grow)).containsEntry("requester", "Verma")
+                .containsEntry("overdue", false);
+        // L7: the next page after the first item (its dueAt and ticketId): only Verma's; one of the two alone: 400
+        List<?> next = list(get("/admin/tickets/callbacks?afterDue=" + first.get("dueAt") + "&afterId="
+                + first.get("ticketId"), boss));
+        assertThat(next).hasSize(1);
+        assertThat(((Map<?, ?>) next.get(0)).get("requester")).isEqualTo("Verma");
+        assertThat(list(get("/admin/tickets/callbacks?afterDue=" + second.get("dueAt") + "&afterId="
+                + second.get("ticketId"), boss))).isEmpty();
+        assertThat(get("/admin/tickets/callbacks?afterDue=" + first.get("dueAt"), boss).status()).isEqualTo(400);
+        // Called: off the list
+        assertThat(post("/admin/tickets/" + first.get("ticketId") + "/called", null, boss).status()).isEqualTo(200);
+        assertThat(list(get("/admin/tickets/callbacks", boss))).hasSize(1);
+        // Not support: the owner gets no page
+        assertThat(get("/admin/tickets/callbacks", owner).status()).isIn(403, 404);
+    }
+
+    private String nameOf(UUID shop) {
+        return jdbc.queryForObject("SELECT name FROM shops WHERE id = ?", String.class, shop);
+    }
+
+    // ---------- helpers ----------
+
+    private String ask(UUID who, String message) {
+        return ask(who, message, "PARTNER");
+    }
+
+    private String ask(UUID who, String message, String app) {
+        Reply r = post("/helpdesk/tickets", Map.of("app", app, "message", message), who);
+        assertThat(r.status()).as(r.text()).isEqualTo(201);
+        return (String) map(r.body()).get("id");
+    }
+
+    private static boolean proOf(List<?> tickets, String id) {
+        return tickets.stream().map(t -> (Map<?, ?>) t).filter(t -> id.equals(t.get("id"))).findFirst()
+                .map(t -> Boolean.TRUE.equals(t.get("pro"))).orElseThrow();
+    }
+
+    private void plan(UUID shop, String plan) {
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, ?, now()) "
+                + "ON CONFLICT (shop_id) DO UPDATE SET plan = EXCLUDED.plan", shop, plan);
+    }
+
+    private static Instant india(String localTime) {
+        return LocalDateTime.parse(localTime).atZone(INDIA).toInstant();
+    }
+
+    private UUID person(String phone, String name) {
+        UUID id = UUID.randomUUID();
+        TestData.user(jdbc, id, phone);
+        jdbc.update("UPDATE users SET name = ? WHERE id = ?", name, id);
+        return id;
+    }
+
+    private int count(String tableAndWhere) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM " + tableAndWhere, Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    private String token(UUID who) {
+        Boolean isAdmin = jdbc.queryForObject("SELECT admin_role <> 'NONE' FROM users WHERE id = ?", Boolean.class,
+                who);
+        return jwt.issue(new AuthPrincipal(who, null, null, Boolean.TRUE.equals(isAdmin)),
+                sessions.currentGeneration(who)).token();
+    }
+
+    private Reply get(String path, UUID who) {
+        return call(HttpMethod.GET, path, null, who);
+    }
+
+    private Reply post(String path, Object body, UUID who) {
+        return call(HttpMethod.POST, path, body, who);
+    }
+
+    private Reply call(HttpMethod method, String path, Object body, UUID who) {
+        RestClient.RequestBodySpec spec = http.method(method).uri(java.net.URI.create(base() + path))
+                .headers(h -> h.setBearerAuth(token(who)));
+        if (body != null) {
+            spec = spec.contentType(MediaType.APPLICATION_JSON).body(body);
+        }
+        return spec.exchange((rq, res) -> read(res));
+    }
+
+    private String base() {
+        return "http://localhost:" + environment.getProperty("local.server.port") + "/api/v1";
+    }
+
+    private static Reply read(org.springframework.http.client.ClientHttpResponse res) throws java.io.IOException {
+        int status = res.getStatusCode().value();
+        String text = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
+        Object parsed = text.isBlank() || text.equals("null") ? Map.of() : JSON.readValue(text, Object.class);
+        return new Reply(status, parsed, text, String.valueOf(res.getHeaders().getContentType()));
+    }
+
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+
+    private static List<?> list(Reply r) {
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return (List<?>) r.body();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object json) {
+        return (Map<String, Object>) json;
+    }
+
+    private record Reply(int status, Object body, String text, String contentType) {
+
+        String code() {
+            return body instanceof Map<?, ?> m ? (String) m.get("code") : null;
+        }
+    }
+}

@@ -23,9 +23,49 @@ public class UserDirectoryService implements UserDirectory {
     private final UserRepository users;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
 
-    public UserDirectoryService(UserRepository users, org.springframework.jdbc.core.JdbcTemplate jdbc) {
+    /** The Play review number as set (PLAY_REVIEW_PHONE; normalised, null when off): see PlayReviewNumber. */
+    private final String reviewPhone;
+
+    public UserDirectoryService(UserRepository users, org.springframework.jdbc.core.JdbcTemplate jdbc,
+                                @org.springframework.beans.factory.annotation.Value(
+                                        "${app.auth.play-review.phone:}") String reviewPhoneSetting) {
+        this.reviewPhone = reviewPhone(reviewPhoneSetting);
         this.users = users;
         this.jdbc = jdbc;
+    }
+
+    /** PlayReviewNumber stops the server for a number that isn't a mobile number: null here then. */
+    private static String reviewPhone(String setting) {
+        String p = setting == null ? "" : setting.strip();
+        if (p.isEmpty()) {
+            return null;
+        }
+        try {
+            return PhoneNumbers.normalize(p);
+        } catch (in.apnidukan.common.error.ApiException e) {
+            return null;
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean testOrReviewPhone(String phone) {
+        if (phone == null) {
+            return false;
+        }
+        if (phone.equals(reviewPhone)) {
+            return true;
+        }
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM test_phones WHERE phone = ?) "
+                + "OR EXISTS (SELECT 1 FROM users WHERE phone = ? AND test_account AND deleted_at IS NULL)",
+                Boolean.class, phone, phone));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean isTestAccount(UUID userId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM users WHERE id = ? "
+                + "AND test_account)", Boolean.class, userId));
     }
 
     /** One statement for the whole batch (the primary key, by an array): a message to lakhs of people is one read. */

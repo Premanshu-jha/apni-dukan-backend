@@ -21,7 +21,12 @@ public enum OtpPurpose {
     /** Code to the person's own phone, to unlock editing a verified shop's details for a while (EditUnlockStore). */
     EDIT_UNLOCK(Duration.ofMinutes(10)),
     /** The admin website's second step: code to the admin's verified email (target: user id and the device session). */
-    ADMIN_SIGN_IN(Duration.ofMinutes(10));
+    ADMIN_SIGN_IN(Duration.ofMinutes(10)),
+    /**
+     * M13 (N1): support deleting an account on a request made by hand (EMAIL_MANUAL): code to the account's own phone,
+     * which the person reads out to support (target: the phone).
+     */
+    SUPPORT_DELETE(Duration.ofMinutes(10));
 
     private final Duration validFor;
 

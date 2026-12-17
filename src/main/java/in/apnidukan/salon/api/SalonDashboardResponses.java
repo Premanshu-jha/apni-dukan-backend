@@ -15,7 +15,7 @@ public final class SalonDashboardResponses {
     private SalonDashboardResponses() {
     }
 
-    /** Whether the app shows the Dashboard tab (app.dashboard.enabled, owner only), and the salon's plan. */
+    /** Whether the app shows the Dashboard tab (the owner only), and the salon's plan. */
     public record DashboardStatus(boolean enabled, String plan) {
     }
 

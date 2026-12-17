@@ -148,6 +148,15 @@ public class SubscriptionStore {
                 .stream().findFirst();
     }
 
+    /** The rows of these salons (those that have one), in one read. */
+    public List<Row> findAll(java.util.Collection<UUID> shopIds) {
+        if (shopIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE shop_id = ANY(?)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())), ROW);
+    }
+
     /** The row, locked until the transaction ends (one change at a time per salon). */
     public Optional<Row> lock(UUID shopId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE shop_id = ? FOR UPDATE", ROW, shopId)
@@ -187,6 +196,25 @@ public class SubscriptionStore {
         return saveCreated(shopId, subscriptionId, null, status, markedAt, paidUntilSeen, now);
     }
 
+    /**
+     * How this Razorpay subscription pays, as Razorpay's webhook says (card, upi, emandate...; lower case): kept, the
+     * latest wins.
+     */
+    public void saveMethod(String subscriptionId, String method, Instant now) {
+        jdbc.update("INSERT INTO razorpay_payment_methods (subscription_id, method, seen_at) VALUES (?, ?, ?) "
+                + "ON CONFLICT (subscription_id) DO UPDATE SET method = excluded.method, seen_at = excluded.seen_at",
+                subscriptionId, method, ts(now));
+    }
+
+    /** How this Razorpay subscription pays, if Razorpay said (empty: not yet, or none). */
+    public java.util.Optional<String> method(String subscriptionId) {
+        if (subscriptionId == null) {
+            return java.util.Optional.empty();
+        }
+        return jdbc.queryForList("SELECT method FROM razorpay_payment_methods WHERE subscription_id = ?",
+                String.class, subscriptionId).stream().findFirst();
+    }
+
     /** As above, with the plan it charges ({@code plan}: null for the single price of before). */
     public boolean saveCreated(UUID shopId, String subscriptionId, String plan, String status, Instant markedAt,
                                Instant paidUntilSeen, Instant now) {
@@ -203,11 +231,22 @@ public class SubscriptionStore {
      */
     public void promote(UUID shopId, String subscriptionId, String plan, Instant madeAt, String status,
                         Instant statusAt, boolean appBilling, Instant now) {
+        promote(shopId, subscriptionId, plan, madeAt, status, statusAt, appBilling, null, now);
+    }
+
+    /**
+     * As above; {@code appToken}: the change was made in the Play Store app with this new token from Google (user
+     * choice billing), which the new subscription's payments are reported with from now on.
+     */
+    public void promote(UUID shopId, String subscriptionId, String plan, Instant madeAt, String status,
+                        Instant statusAt, boolean appBilling, String appToken, Instant now) {
         jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = ?, subscription_made_at = ?, "
                         + "razorpay_status = ?, razorpay_status_at = ?, creating_since = NULL, plan = ?, "
                         + "app_billing_subscription_id = CASE WHEN ? THEN ? ELSE app_billing_subscription_id END, "
+                        + "app_billing_token = COALESCE(?, app_billing_token), "
                         + "notice_level = 0, notice_for = NULL, updated_at = ? WHERE shop_id = ?",
-                subscriptionId, ts(madeAt), status, ts(statusAt), plan, appBilling, subscriptionId, ts(now), shopId);
+                subscriptionId, ts(madeAt), status, ts(statusAt), plan, appBilling || appToken != null, subscriptionId,
+                appToken, ts(now), shopId);
     }
 
     /**
@@ -271,9 +310,44 @@ public class SubscriptionStore {
                 + "ON CONFLICT (subscription_id) DO NOTHING", subscriptionId, shopId, ts(now));
     }
 
+    /**
+     * Whether the salon's AutoPay stop still waits for Razorpay to confirm it (Neha's L1 and re-check): a cancel of
+     * its current subscription, or, when it has none now (its AutoPay was just stopped), any cancel of the salon's. A
+     * cancel of another of its subscriptions (a dropped plan change's new one) doesn't count: the AutoPay it pays with
+     * is on. The salon's row by its key, then a cancel by its key (or, with none current, the salon's few).
+     */
+    public boolean autoPayStopPending(UUID shopId) {
+        return jdbc.queryForList("""
+                        SELECT CASE WHEN s.razorpay_subscription_id IS NOT NULL
+                            THEN EXISTS (SELECT 1 FROM razorpay_cancellations c
+                                         WHERE c.subscription_id = s.razorpay_subscription_id)
+                            ELSE EXISTS (SELECT 1 FROM razorpay_cancellations c WHERE c.shop_id = s.shop_id) END
+                        FROM salon_subscriptions s WHERE s.shop_id = ?""", Boolean.class, shopId)
+                .stream().anyMatch(Boolean.TRUE::equals);
+    }
+
     /** Razorpay cancelled it (or it was over already). */
     public void cancelled(String subscriptionId) {
         jdbc.update("DELETE FROM razorpay_cancellations WHERE subscription_id = ?", subscriptionId);
+    }
+
+    /** A cancel not done yet: how many tries failed so far and when it was wanted. */
+    public record CancelWaiting(int tries, Instant wantedAt) {
+    }
+
+    /** A try to cancel failed: counted (V180). Empty when it isn't waiting any more. */
+    public Optional<CancelWaiting> cancelFailed(String subscriptionId, Instant now) {
+        return jdbc.query("UPDATE razorpay_cancellations SET tries = tries + 1, last_tried_at = ? "
+                        + "WHERE subscription_id = ? RETURNING tries, wanted_at",
+                (rs, i) -> new CancelWaiting(rs.getInt(1), rs.getTimestamp(2).toInstant()), ts(now), subscriptionId)
+                .stream().findFirst();
+    }
+
+    /** Cancels not going through: failed {@code tries} times or more, or wanted before {@code wantedBefore}. */
+    public long cancelsStuck(int tries, Instant wantedBefore) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM razorpay_cancellations WHERE tries >= ? OR wanted_at < ?",
+                Long.class, tries, ts(wantedBefore));
+        return n == null ? 0 : n;
     }
 
     /** Cancellations still to make, oldest first. */
@@ -325,7 +399,7 @@ public class SubscriptionStore {
                 + "WHERE shop_id = ?", ts(paidUntil), ts(bookableAfter(access)), plan, ts(now), row.shopId());
     }
 
-    /** As above, the month paid on {@code plan} (null: the single price of before, or the plans off). */
+    /** As above, the month paid on {@code plan} (null: not known, e.g. a plan id that isn't ours). */
     public boolean paid(Row row, Instant paidUntil, String plan, Instant now) {
         if (row.paidUntil() != null && !paidUntil.isAfter(row.paidUntil())) {
             return false;
@@ -354,7 +428,7 @@ public class SubscriptionStore {
     }
 
     /**
-     * Unpaid salons are hidden from now on (SUBSCRIPTIONS_ENFORCED switched on): remembered once
+     * Unpaid salons are hidden from now on (the first server that hides them started): remembered once
      * (subscription_enforcement). Returns whether this call did it; on every server at once, one does.
      */
     public boolean enforcementStarts(Instant now) {
@@ -419,6 +493,22 @@ public class SubscriptionStore {
     public void saveAppBillingToken(UUID shopId, String subscriptionId, String token, Instant now) {
         jdbc.update("UPDATE salon_subscriptions SET app_billing_token = ?, app_billing_subscription_id = ?, "
                 + "updated_at = ? WHERE shop_id = ?", token, subscriptionId, ts(now), shopId);
+    }
+
+    /** Whether any salon's subscription carries this token: Google takes each token for one purchase only. */
+    public boolean tokenOnASubscription(String token) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_subscriptions "
+                + "WHERE app_billing_token = ?)", Boolean.class, token);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * Google refused the first report made with this token: the salon's subscription is no longer the app's (its
+     * later charges aren't reported with a token Google won't take). Only while it still carries that token.
+     */
+    public void forgetAppBilling(UUID shopId, String token, Instant now) {
+        jdbc.update("UPDATE salon_subscriptions SET app_billing_token = NULL, app_billing_subscription_id = NULL, "
+                + "updated_at = ? WHERE shop_id = ? AND app_billing_token = ?", ts(now), shopId, token);
     }
 
     /** Whether the app opened this subscription (it has Google's token). */

@@ -71,14 +71,21 @@ public class DashboardStore {
     }
 
     /**
-     * The customers due in the days asked: how many, how many Clozest reminds by itself (an online customer with
-     * come-back reminders on and the reminder of that visit not sent yet), and the soonest few. Who in the list is
+     * The customers due in the days asked: how many, how many Clozest reminds by itself in the app (an online customer
+     * with come-back reminders on and the reminder of that visit not sent yet), the walk-ins' numbers it would remind
+     * on WhatsApp (their latest row at the salon has a yes and that visit's come-back reminder is still to go: the
+     * caller leaves out the numbers that replied STOP), and the soonest few. Who in the list is
      * reminded is never said: that would show that a customer turned the reminders off.
      */
-    public record DueList(int count, int auto, List<Due> items) {
+    public record DueList(int count, int auto, List<Due> items, List<String> walkInPhones) {
 
         public DueList {
             items = List.copyOf(items);
+            walkInPhones = List.copyOf(walkInPhones);
+        }
+
+        public DueList(int count, int auto, List<Due> items) {
+            this(count, auto, items, List.of());
         }
     }
 
@@ -260,7 +267,7 @@ public class DashboardStore {
 
     // ---------- customers (CustomerStore's people: VISITS_WITH_KEYS, CUSTOMERS) ----------
 
-    /** Parameters: now, shop, shop (its services), false (no phones are read). */
+    /** Parameters: now, shop, shop (its services). */
     private static final String RING = "WITH " + CustomerStore.VISITS_WITH_KEYS + CustomerStore.CUSTOMERS + """
             SELECT count(*) FILTER (WHERE fresh) AS fresh,
                    count(*) FILTER (WHERE NOT fresh AND away) AS away,
@@ -270,12 +277,16 @@ public class DashboardStore {
             """;
 
     /**
-     * Each customer's last visit, its due day by the reminder's own rule (VisitFollowUpStore.REMIND_AT: the visit's
-     * India end date plus the shortest non-zero come-back interval of its services), leaving out customers with a
-     * booking or a walk-in kept for later still to come (keyed as in VISITS_WITH_KEYS). Parameters: now, shop, shop
-     * (still to come), first day, last day, how many items.
+     * Each customer's last visit, its due day by the reminder's own rule (CustomerStore.DUE_ON: on Grow and Pro their
+     * own usual gap when they have one, else the visit's India end date plus the shortest non-zero come-back interval
+     * of its services), leaving out customers with a booking or a walk-in kept for later still to come (keyed as in
+     * VISITS_WITH_KEYS). "auto": an online customer whose come-back reminder of that visit is still to go (the
+     * services' time, or on Grow and Pro their own gap's); "wa_phone": a walk-in with a number whose latest row at the
+     * salon has a WhatsApp yes and whose come-back reminder of that visit is still to go (DashboardStore.due's
+     * walkInPhones). Parameters: now, shop, shop (still to come), own gap three times,
+     * first day, last day, how many items.
      */
-    private static final String DUE = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
+    static final String DUE = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
             ),
             """ + CustomerStore.UPCOMING_KEYS + """
             ,
@@ -290,11 +301,12 @@ public class DashboardStore {
                         FILTER (WHERE btrim(coalesce(guest_name, '')) <> ''))[1] AS guest_name
                 FROM v WHERE k IS NOT NULL GROUP BY k
             ),
-            d AS (
+            -- MATERIALIZED: the due day is worked out once per customer (inlined, the WHERE below pasted its subquery
+            -- into the filter and ran it three times per customer: Siddharth, 17 Dec 2026)
+            d AS MATERIALIZED (
                 SELECT l.k, l.ref_id, a.kind, a.customer_id, l.guest_name,
-                       (SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days)
-                        FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
-                        WHERE aps.appointment_id = a.id AND ss.return_after_days > 0) AS due_on,
+                       """ + CustomerStore.DUE_ON + """
+                           AS due_on,
                        (SELECT ss.name
                         FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
                         WHERE aps.appointment_id = a.id AND ss.return_after_days > 0
@@ -302,13 +314,23 @@ public class DashboardStore {
                        a.kind = 'BOOKING'
                            AND coalesce((SELECT p.come_back_reminders FROM salon_customer_prefs p
                                          WHERE p.user_id = a.customer_id), true)
-                           AND EXISTS (SELECT 1 FROM visit_follow_ups f
-                                       WHERE f.appointment_id = a.id AND f.remind_at IS NOT NULL) AS auto
+                           AND EXISTS (SELECT 1 FROM visit_follow_ups f WHERE f.appointment_id = a.id
+                                       AND (f.remind_at IS NOT NULL OR (?::boolean AND f.own_gap_at IS NOT NULL)))
+                           AS auto,
+                       CASE WHEN a.kind = 'WALK_IN' AND w.phone IS NOT NULL
+                                 AND coalesce((SELECT x.whatsapp_ok FROM walk_in_contacts x
+                                               WHERE x.shop_id = a.shop_id AND x.phone = w.phone
+                                               ORDER BY x.created_at DESC, x.appointment_id DESC LIMIT 1), false)
+                                 AND EXISTS (SELECT 1 FROM walk_in_follow_ups f WHERE f.appointment_id = a.id
+                                             AND (f.remind_at IS NOT NULL OR (?::boolean AND f.own_gap_at IS NOT NULL)))
+                            THEN w.phone END AS wa_phone
                 FROM lastv l JOIN appointments a ON a.id = l.id
+                LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = l.k)
             )
             SELECT d.ref_id, CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE d.guest_name END AS name, d.service, d.due_on,
-                   count(*) OVER () AS n_all, count(*) FILTER (WHERE d.auto) OVER () AS n_auto
+                   count(*) OVER () AS n_all, count(*) FILTER (WHERE d.auto) OVER () AS n_auto,
+                   array_agg(d.wa_phone) FILTER (WHERE d.wa_phone IS NOT NULL) OVER () AS wa_phones
             FROM d LEFT JOIN users u ON u.id = d.customer_id
             WHERE d.due_on BETWEEN ?::date AND ?::date
             ORDER BY d.due_on, name NULLS LAST, d.k
@@ -342,21 +364,30 @@ public class DashboardStore {
     public Ring ring(UUID shopId, Instant now) {
         return reads.read(jdbc -> jdbc.query(RING, rs -> rs.next()
                 ? new Ring(rs.getInt("fresh"), rs.getInt("away"), rs.getInt("regular"), rs.getInt("other"))
-                : new Ring(0, 0, 0, 0), at(now), shopId, shopId, false));
+                : new Ring(0, 0, 0, 0), at(now), shopId, shopId));
     }
 
-    /** The customers due from {@code from} to {@code to} (India dates), soonest first; {@code size} of them listed. */
+    /**
+     * The customers due from {@code from} to {@code to} (India dates), soonest first; {@code size} of them listed. The
+     * Dashboard's Due is a Grow section, so it always uses the customers' own usual gap (CustomerStore.DUE_ON).
+     */
     public DueList due(UUID shopId, Instant now, LocalDate from, LocalDate to, int size) {
         return reads.read(jdbc -> {
             List<Due> items = new ArrayList<>();
             int[] counts = new int[2];
+            List<String> phones = new ArrayList<>();
             jdbc.query(DUE, rs -> {
                 counts[0] = rs.getInt("n_all");
                 counts[1] = rs.getInt("n_auto");
+                if (phones.isEmpty() && rs.getArray("wa_phones") != null) {
+                    for (Object p : (Object[]) rs.getArray("wa_phones").getArray()) {
+                        phones.add((String) p);
+                    }
+                }
                 items.add(new Due(rs.getObject("ref_id", UUID.class), rs.getString("name"), rs.getString("service"),
                         rs.getObject("due_on", LocalDate.class)));
-            }, at(now), shopId, shopId, from, to, size);
-            return new DueList(counts[0], counts[1], items);
+            }, at(now), shopId, shopId, true, true, true, from, to, size);
+            return new DueList(counts[0], counts[1], items, phones);
         });
     }
 

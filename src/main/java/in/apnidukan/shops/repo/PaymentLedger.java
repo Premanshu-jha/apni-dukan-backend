@@ -30,7 +30,7 @@ public class PaymentLedger {
 
     /**
      * A charge as it is recorded.
-     * @param plan           the plan it paid for (null: the single price of before, or the plans off)
+     * @param plan           the plan it paid for (null: not known, e.g. a charge from before the plans)
      * @param purpose        CYCLE (a month) or DIFFERENCE (an upgrade's pro-rated difference)
      * @param subscriptionId the Razorpay subscription it came from (null: none, or Google Play's)
      */
@@ -109,6 +109,21 @@ public class PaymentLedger {
                         + "FROM subscription_payments WHERE kind = 'CHARGE' AND external_id = ? "
                         + "ON CONFLICT (kind, external_id) DO NOTHING",
                 UUID.randomUUID(), refundId, -Math.abs(amountPaise), Timestamp.from(at), imported,
+                Timestamp.from(now), chargeId) == 1;
+    }
+
+    /**
+     * A refund a super admin paid back by hand (not through Razorpay): a minus row for the charge, marked by_hand
+     * (external id "hand:" + the payment), so revenue and the salon's history show it. False when the charge isn't
+     * recorded (nothing to give back against) or it is there already.
+     */
+    public boolean refundByHand(String chargeId, long amountPaise, Instant at, Instant now) {
+        return jdbc.update("INSERT INTO subscription_payments (id, shop_id, source, kind, external_id, charge_id, "
+                        + "amount_paise, paid_at, test, imported, by_hand, created_at) "
+                        + "SELECT ?, shop_id, source, 'REFUND', ?, external_id, ?, ?, test, false, true, ? "
+                        + "FROM subscription_payments WHERE kind = 'CHARGE' AND external_id = ? "
+                        + "ON CONFLICT (kind, external_id) DO NOTHING",
+                UUID.randomUUID(), "hand:" + chargeId, -Math.abs(amountPaise), Timestamp.from(at),
                 Timestamp.from(now), chargeId) == 1;
     }
 

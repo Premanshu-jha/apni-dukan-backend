@@ -600,6 +600,20 @@ public class ShopService implements ShopMemberships {
 
     @Override
     @Transactional(readOnly = true)
+    public Map<UUID, Membership> findAll(java.util.Collection<UUID> userIds) {
+        Map<UUID, Membership> out = new java.util.HashMap<>();
+        if (userIds.isEmpty()) {
+            return out;
+        }
+        for (Object[] row : members.findMembershipsWithType(userIds)) {
+            out.put((UUID) row[0], new Membership((UUID) row[1], ((ShopRole) row[2]).name(),
+                    ((ShopType) row[3]).name()));
+        }
+        return out;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<Member> members(UUID shopId) {
         return members.findByShopIdOrderByCreatedAtAscIdAsc(shopId).stream()
                 .sorted(Comparator.comparing((ShopMember m) -> m.getRole() != ShopRole.OWNER))   // owner first
