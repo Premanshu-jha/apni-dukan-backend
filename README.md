@@ -2320,6 +2320,9 @@ Google's reviewer must be able to sign in for the whole review (the first can ta
   own trial). The code is refused (400 `WRONG_CODE`) for an account that is a real one or an admin, or that is a member
   of any salon whose owner isn't a test account, at sign-in and at every refresh (401 then). It stays signed in across
   days without test mode.
+- **Bookings at test salons only:** in the customer app the review account can book only at a salon whose owner is a
+  test account (the review salon); anywhere else 409 `REVIEW_TEST_SALONS_ONLY`, nothing booked
+  (`ReviewAccounts`, checked in `BookingService.book`).
 - **Rate-limited:** 10 code tries an hour for the number, right or wrong (429 with Retry-After; 503 while Redis doesn't
   answer), on top of the per-network limits. The 11th try emails the super admins ("the Play review code is being
   guessed").

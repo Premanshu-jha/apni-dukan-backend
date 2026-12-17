@@ -162,6 +162,9 @@ public class BookingService {
 
     private static final Logger log = LoggerFactory.getLogger(BookingService.class);
 
+    /** G1: the Play review account books only at test salons. */
+    private final in.apnidukan.common.context.ReviewAccounts reviewAccounts;
+
     public BookingService(ShopDirectory shops, SalonCalendar calendar, AppointmentStore appointments,
                           StrikeStore strikes, SalonAccessStore salonAccess,
                           StartCodes codes, SalonNotices notices, FileRefs files, UserDirectory users, Clock clock,
@@ -169,10 +172,11 @@ public class BookingService {
                           EarlierSlotAlertStore alerts, EarlierSlotAlerts earlierSlots, RatingStore ratings,
                           SalonCardStore cards, SalonOpenDayRepository openDays, VisitFollowUpStore followUps,
                           Notifications notifications, ShopMemberships memberships, SalonOfferStore offers,
-                          SalonLoads loads, Loyalty loyalty,
+                          SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
         this.memberships = memberships;
+        this.reviewAccounts = reviewAccounts;
         this.offers = offers;
         this.loads = loads;
         this.loyalty = loyalty;
@@ -545,7 +549,8 @@ public class BookingService {
     /**
      * Books the chosen services at startAt. Checks, in order: the same Idempotency-Key (returns the booking already
      * made), strikes (403 BOOKING_BLOCKED), the 2-booking limit (409 TOO_MANY_BOOKINGS), the salon (409
-     * SALON_NOT_BOOKABLE), the services, the time (400 OUTSIDE_WINDOW), then tries the free barbers in order.
+     * SALON_NOT_BOOKABLE; 409 REVIEW_TEST_SALONS_ONLY for the Play review account at a salon whose owner isn't a test
+     * account), the services, the time (400 OUTSIDE_WINDOW), then tries the free barbers in order.
      * 201 with the booking, or 409 SLOT_TAKEN with the nearest free starts that day.
      */
     @Transactional
@@ -566,6 +571,11 @@ public class BookingService {
                     "You already have " + MAX_ACTIVE_BOOKINGS + " upcoming bookings. Cancel one to book another.");
         }
         requireChangesLeft(customerId);
+        if (!reviewAccounts.mayBookAt(customerId, in.salonId())) {
+            // G1: Google's reviewer never books at a real salon (whose owner isn't a test account)
+            throw new ApiException(HttpStatus.CONFLICT, "REVIEW_TEST_SALONS_ONLY",
+                    "This review account can book only at the review salon, Clozest Review Salon.");
+        }
         // The shop's row held until the booking is saved (see ShopDirectory.findForBooking); the setup from memory
         ShopCard salon = visibleSalon(shops.findForBooking(in.salonId()));
         SalonSetups.Current current = setups.current(salon.id());

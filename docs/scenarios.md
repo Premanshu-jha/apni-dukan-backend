@@ -1124,7 +1124,7 @@ the scenario list.)
 
 ## 24. The Play review number (G1 of the Play launch plan; V160–V161: `admin_events` takes PLAY_REVIEW_SIGN_IN)
 
-Tests: `PRIT` = `PlayReviewIntegrationTest`, `PRNT` = `PlayReviewNumberTest`.
+Tests: `PRIT` = `PlayReviewIntegrationTest`, `PRNT` = `PlayReviewNumberTest`, `BIT` = `SalonBookingIntegrationTest`.
 
 | # | Scenario | API answer | Screen | Test | Verdict |
 |---|---|---|---|---|---|
@@ -1140,4 +1140,4 @@ Tests: `PRIT` = `PlayReviewIntegrationTest`, `PRNT` = `PlayReviewNumberTest`.
 | 24.10 | Another number typing the review code | 400 (the normal SMS code check); the SMS code works; a real account | As always | PRIT `everyOtherNumber…` | OK-tested |
 | 24.11 | The variables taken off after approval | Next refresh 401 `TEST_MODE_OFF` (within 15 minutes); the number gets SMS codes again | Signed out | code (`requireLive`) | OK-untested |
 | 24.12 | Redis down while the code is typed | 503 `SERVICE_BUSY`, never let through | "Try again" | code (`PlayReviewNumber.check`) | OK-untested |
-| 24.13 | The reviewer books at a real salon in the customer app | Allowed today: the instructions point to the review salon only | — | — | GAP (decision: refuse bookings by the review account at salons with a real owner?) |
+| 24.13 | The reviewer books at a salon whose owner isn't a test account (a real salon); at a test salon (the review salon) | 409 `REVIEW_TEST_SALONS_ONLY`, nothing booked; at a test salon 201 as usual; every other customer as before (no read while the number is off) | "This review account can book only at the review salon" | BIT `thePlayReviewAccountBooksOnlyAtATestSalon` | OK-tested |

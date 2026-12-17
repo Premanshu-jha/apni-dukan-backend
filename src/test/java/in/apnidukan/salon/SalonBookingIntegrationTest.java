@@ -152,6 +152,9 @@ class SalonBookingIntegrationTest {
         // Slices of two rows, four rows a run: a deleted account's messages take several slices and runs
         registry.add("app.jobs.account-wipe-slice", () -> "2");
         registry.add("app.jobs.account-wipe-per-run", () -> "4");
+        // G1: the Play review number is on, so its booking rule is checked (every other customer books as before)
+        registry.add("app.auth.play-review.phone", () -> "9000000577");
+        registry.add("app.auth.play-review.code", () -> "482915");
     }
 
     @Autowired in.apnidukan.notifications.service.SalonMessagePurgeJob purges;
@@ -216,6 +219,25 @@ class SalonBookingIntegrationTest {
     }
 
     // ---------- booking ----------
+
+    @Test
+    void thePlayReviewAccountBooksOnlyAtATestSalon() {
+        UUID review = person("9000000577");
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", review);
+        // Our salon's owner is a real account: Google's reviewer must never book there
+        Reply refused = book(review, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(refused.status()).as(refused.text()).isEqualTo(409);
+        assertThat(field(refused.body(), "code")).isEqualTo("REVIEW_TEST_SALONS_ONLY");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE customer_id = ?", Integer.class,
+                review)).isZero();
+        // Everyone else books there as before
+        assertThat(book(customer, at("12:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
+
+        // A test salon (its owner a test account, as the review salon is): the reviewer can try booking
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", owner);
+        Reply booked = book(review, at("14:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isEqualTo(201);
+    }
 
     @Test
     void salonsWithin2KmComeNearestFirst30APageAndPausedOrFarOnesNeverCutAPageShort() {

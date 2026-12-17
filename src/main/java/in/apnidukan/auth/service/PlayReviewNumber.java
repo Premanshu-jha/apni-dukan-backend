@@ -84,6 +84,11 @@ final class PlayReviewNumber {
         this.alerts = alerts;
     }
 
+    /** Whether the review number is on (both settings set). */
+    boolean on() {
+        return phone != null;
+    }
+
     /** Whether the review number is on and this (normalised) phone is it. */
     boolean isReviewPhone(String normalizedPhone) {
         return phone != null && phone.equals(normalizedPhone);
