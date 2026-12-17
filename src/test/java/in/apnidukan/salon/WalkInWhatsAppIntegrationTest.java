@@ -311,6 +311,44 @@ class WalkInWhatsAppIntegrationTest {
                 .isEqualTo("BIRTHDAY_NEEDS_YES");
     }
 
+    // ---------- come back: the customer's own gap (Grow) ----------
+
+    @Test
+    void aRegularIsRemindedAfterTheirOwnGapOnGrowAndOnTheServicesDaysOnStart() {
+        // Two earlier visits 10 days apart, then today's: their own gap is 10 days (the service says 21)
+        pastWalkIn(NOW.minus(Duration.ofDays(20)));
+        pastWalkIn(NOW.minus(Duration.ofDays(10)));
+        Reply today = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        assertThat(post("/salon/appointments/" + id(today) + "/finish", Map.of(), owner).status()).isEqualTo(200);
+        Map<String, Object> row = jdbc.queryForMap("SELECT remind_at, own_gap_at FROM walk_in_follow_ups "
+                + "WHERE appointment_id = ?", id(today));
+        Instant ownGap = Instant.parse("2026-12-26T04:30:00Z");   // 10:00 India time, 10 days on
+        assertThat(((Timestamp) row.get("own_gap_at")).toInstant()).isEqualTo(ownGap);
+        assertThat(((Timestamp) row.get("remind_at")).toInstant()).isEqualTo(Instant.parse("2027-01-06T04:30:00Z"));
+
+        CLOCK.set(ownGap.plus(Duration.ofMinutes(5)));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).containsExactly(new Sent(PHONE, WhatsAppTemplates.Kind.COME_BACK, true, "en",
+                List.of("Haircut", "Sharma Hair")));
+        assertThat(count("walk_in_follow_ups WHERE remind_at IS NOT NULL OR own_gap_at IS NOT NULL")).isZero();
+    }
+
+    @Test
+    void onStartTheOwnGapIsNotUsedAndNoWhatsAppGoes() {
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        pastWalkIn(NOW.minus(Duration.ofDays(20)));
+        pastWalkIn(NOW.minus(Duration.ofDays(10)));
+        Reply today = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        post("/salon/appointments/" + id(today) + "/finish", Map.of(), owner);
+        CLOCK.set(Instant.parse("2026-12-26T04:35:00Z"));
+        assertThat(whatsApp.runOnce()).isZero();
+        // The own-gap time is dropped on Start; the services' time stays for later
+        assertThat(count("walk_in_follow_ups WHERE own_gap_at IS NULL AND remind_at IS NOT NULL")).isEqualTo(1);
+        CLOCK.set(Instant.parse("2027-01-06T04:35:00Z"));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).isEmpty();
+    }
+
     // ---------- keeping (M5, M10, M11) ----------
 
     @Test
@@ -336,6 +374,21 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     // ---------- helpers ----------
+
+    /** A completed walk-in with the number at {@code at}, as the automatic end leaves it. */
+    private void pastWalkIn(Instant at) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, "
+                        + "created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', ?, ?, 'COMPLETED', ?, ?, ?)",
+                id, salon, ravi, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))), owner,
+                Timestamp.from(at), Timestamp.from(at));
+        jdbc.update("INSERT INTO appointment_services (appointment_id, position, service_id, name, duration_min, "
+                + "price_paise, price_is_from) VALUES (?, 0, ?, 'Haircut', 30, 15000, false)", id, haircut);
+        jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, whatsapp_ok_at, "
+                        + "whatsapp_ok_by, wa_words, wa_language, created_by, created_at) "
+                        + "VALUES (?, ?, ?, true, ?, ?, ?, 'en', ?, ?)",
+                id, salon, PHONE, Timestamp.from(at), owner, WORDS, owner, Timestamp.from(at));
+    }
 
     private void stopOrStart(String word) {
         tickets.receiveWhatsApp(new TicketService.WhatsAppIn("91" + PHONE, "Venu", "wamid." + UUID.randomUUID(),
