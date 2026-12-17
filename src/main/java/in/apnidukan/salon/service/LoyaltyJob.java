@@ -27,10 +27,11 @@ import java.util.UUID;
  * <ul>
  *   <li>every minute, the rewards held by visits that are over: used when the visit was done, given back when it was
  *       cancelled or missed;</li>
- *   <li>every minute, the visits completed since the last round (online bookings and walk-ins with a number, read in
- *       the order they were done from visit_follow_ups and walk_in_follow_ups, which get a row in the statement that
- *       completes the visit): each one at a salon on Pro, with a priced service, counted, and a reward earned at the
- *       count that earns it. It reads up to a minute ago, so a completion still committing is never passed by;</li>
+ *   <li>every minute, the visits completed and not read yet (online bookings and walk-ins with a number, from
+ *       visit_follow_ups and walk_in_follow_ups, which get a row in the statement that completes the visit, read from
+ *       30 minutes before the last one read, each once: loyalty_seen): each one at a salon on Pro, with a priced
+ *       service, counted, and a reward earned at the count that earns it. The re-read window covers completions that
+ *       commit late with an older stamp (a long automatic-end round stamps its batches with one moment);</li>
  *   <li>every hour, the salons loyalty thinks are on Pro, each checked against its plan in effect: one that left Pro
  *       gets the moment it was seen off (its earned rewards are given for 30 days from then);</li>
  *   <li>at night (3 AM India time), the rows of customers with no visit counted in 12 months are deleted.</li>
@@ -43,8 +44,13 @@ public class LoyaltyJob {
     private static final Logger log = LoggerFactory.getLogger(LoyaltyJob.class);
 
     static final int BATCH = 500;
-    /** Visits are read up to this long ago: a completion still committing is never passed by. */
+    /** Visits are read up to this long ago. */
     static final Duration LAG = Duration.ofMinutes(1);
+    /**
+     * And from this long before the last one read: the automatic end stamps every batch of a round (up to 5 minutes)
+     * with the round's start, so later batches commit with an older stamp; loyalty_seen keeps each visit read once.
+     */
+    static final Duration RESCAN = Duration.ofMinutes(30);
     private static final Duration MAX_ROUND = Duration.ofMinutes(5);
     private static final UUID FIRST = new UUID(0, 0);
 
@@ -103,7 +109,10 @@ public class LoyaltyJob {
         if (LocalTime.ofInstant(now, SalonTime.ZONE).getHour() == 3 && !today.equals(forgotOn)) {
             int gone;
             do {
-                gone = statements.run(() -> store.forgetOld(now.minus(Loyalty.KEEP), 5_000));
+                gone = statements.run(() -> store.forgetOld(now.minus(Loyalty.KEEP), now.minus(Duration.ofDays(7)), 5_000));
+            } while (gone >= 5_000);
+            do {
+                gone = statements.run(() -> store.forgetSeen(now.minus(Duration.ofDays(2)), 5_000));
             } while (gone >= 5_000);
             forgotOn = today;
         }
@@ -126,22 +135,27 @@ public class LoyaltyJob {
     }
 
     private int count(Instant now, Instant until, SalonFeatures.Cache plans) {
-        Position from = store.lockMark().orElse(null);
-        if (from == null) {
+        Position last = store.lockMark().orElse(null);
+        if (last == null) {
             // The first round ever: visits are counted from now on (Pro launches with this)
             store.saveMark(new Position(until, FIRST));
             return 0;
         }
-        List<Done> done = store.doneAfter(from.at(), from.id(), until, BATCH);
+        // From well before the last position: a completion that committed late with an older stamp is still read
+        List<Done> done = store.unread(last.at().minus(RESCAN), until, BATCH);
+        plans.load(done.stream().map(Done::shopId).toList());   // the batch's salons' plans in one read
         for (Done d : done) {
             // A reward visit is settled by itself (settle); a free visit or a salon not on Pro counts nothing
             if (!d.reward() && d.priced() && plans.pro(d.shopId())) {
                 loyalty.counted(d.shopId(), d.who(), d.appointmentId(), d.day(), now);
             }
         }
+        store.seen(done.stream().map(Done::appointmentId).toList(), now);
         if (!done.isEmpty()) {
-            Done last = done.get(done.size() - 1);
-            store.saveMark(new Position(last.completedAt(), last.appointmentId()));
+            Done newest = done.get(done.size() - 1);
+            if (newest.completedAt().isAfter(last.at())) {
+                store.saveMark(new Position(newest.completedAt(), newest.appointmentId()));
+            }
         }
         return done.size();
     }
@@ -154,8 +168,10 @@ public class LoyaltyJob {
         List<UUID> page;
         do {
             page = store.onProAfter(after, 200);
+            SalonFeatures.Cache plans = features.cache();
+            plans.load(page);   // the page's plans in one read, not one a salon
             for (UUID shop : page) {
-                if (!features.pro(shop)) {
+                if (!plans.pro(shop)) {
                     store.offPro(shop, now);
                     left++;
                 }

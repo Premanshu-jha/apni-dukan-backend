@@ -148,6 +148,15 @@ public class SubscriptionStore {
                 .stream().findFirst();
     }
 
+    /** The rows of these salons (those that have one), in one read. */
+    public List<Row> findAll(java.util.Collection<UUID> shopIds) {
+        if (shopIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE shop_id = ANY(?)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())), ROW);
+    }
+
     /** The row, locked until the transaction ends (one change at a time per salon). */
     public Optional<Row> lock(UUID shopId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE shop_id = ? FOR UPDATE", ROW, shopId)

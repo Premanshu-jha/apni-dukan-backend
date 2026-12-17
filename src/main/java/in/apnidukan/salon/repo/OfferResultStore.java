@@ -47,31 +47,61 @@ public class OfferResultStore {
                 .stream().findFirst());
     }
 
-    /**
-     * The salon's completed visits (by their start, as the Dashboard's Visits) inside these windows, which never
-     * overlap: one statement over the salon's completed visits from the first window to the last
-     * (ix_appointments_shop_completed).
-     */
-    public int visitsIn(UUID shopId, List<Window> windows) {
-        if (windows.isEmpty()) {
-            return 0;
+    /** Those of these offers that are this salon's, in one read (any order). */
+    public List<Ran> offers(UUID shopId, List<UUID> offerIds) {
+        if (offerIds.isEmpty()) {
+            return List.of();
         }
-        Instant first = windows.stream().map(Window::from).min(Instant::compareTo).orElseThrow();
-        Instant last = windows.stream().map(Window::to).max(Instant::compareTo).orElseThrow();
-        Integer n = reads.read(jdbc -> jdbc.query("""
-                SELECT count(*) FROM appointments a
-                JOIN unnest(?::timestamptz[], ?::timestamptz[]) AS w(f, t) ON a.starts_at >= w.f AND a.starts_at < w.t
-                WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.starts_at >= ? AND a.starts_at < ?
-                """, ps -> {
-            ps.setArray(1, ps.getConnection().createArrayOf("timestamptz",
-                    windows.stream().map(w -> AppointmentStore.at(w.from())).toArray()));
-            ps.setArray(2, ps.getConnection().createArrayOf("timestamptz",
-                    windows.stream().map(w -> AppointmentStore.at(w.to())).toArray()));
-            ps.setObject(3, shopId);
-            ps.setObject(4, AppointmentStore.at(first));
-            ps.setObject(5, AppointmentStore.at(last));
-        }, rs -> rs.next() ? rs.getInt(1) : 0));
-        return n == null ? 0 : n;
+        return reads.read(jdbc -> jdbc.query("SELECT id, starts_on, ends_on, from_min, to_min, ended_at, created_at "
+                        + "FROM salon_offers WHERE id = ANY(?) AND shop_id = ?", ps -> {
+                    ps.setArray(1, ps.getConnection().createArrayOf("uuid", offerIds.toArray()));
+                    ps.setObject(2, shopId);
+                }, (rs, n) -> new Ran(rs.getObject("id", UUID.class), rs.getObject("starts_on", LocalDate.class),
+                        rs.getObject("ends_on", LocalDate.class), (Integer) rs.getObject("from_min"),
+                        (Integer) rs.getObject("to_min"), instant(rs.getObject("ended_at", OffsetDateTime.class)),
+                        instant(rs.getObject("created_at", OffsetDateTime.class)))));
+    }
+
+    /**
+     * The salon's completed visits (by their start, as the Dashboard's Visits) in several sets of windows at once:
+     * {@code sets.get(i)} is one set, whose windows never overlap (windows of different sets may). One statement
+     * for all of them, each window carrying its set's number, grouped; returns the count of each set, in order.
+     */
+    public int[] visitsInEach(UUID shopId, List<List<Window>> sets) {
+        int[] out = new int[sets.size()];
+        List<Window> all = new java.util.ArrayList<>();
+        List<Integer> index = new java.util.ArrayList<>();
+        for (int i = 0; i < sets.size(); i++) {
+            for (Window w : sets.get(i)) {
+                all.add(w);
+                index.add(i);
+            }
+        }
+        if (all.isEmpty()) {
+            return out;
+        }
+        Instant first = all.stream().map(Window::from).min(Instant::compareTo).orElseThrow();
+        Instant last = all.stream().map(Window::to).max(Instant::compareTo).orElseThrow();
+        reads.read(jdbc -> {
+            jdbc.query("""
+                    SELECT w.i, count(*) AS n FROM appointments a
+                    JOIN unnest(?::timestamptz[], ?::timestamptz[], ?::int[]) AS w(f, t, i)
+                      ON a.starts_at >= w.f AND a.starts_at < w.t
+                    WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.starts_at >= ? AND a.starts_at < ?
+                    GROUP BY w.i
+                    """, ps -> {
+                ps.setArray(1, ps.getConnection().createArrayOf("timestamptz",
+                        all.stream().map(w -> AppointmentStore.at(w.from())).toArray()));
+                ps.setArray(2, ps.getConnection().createArrayOf("timestamptz",
+                        all.stream().map(w -> AppointmentStore.at(w.to())).toArray()));
+                ps.setArray(3, ps.getConnection().createArrayOf("int4", index.toArray()));
+                ps.setObject(4, shopId);
+                ps.setObject(5, AppointmentStore.at(first));
+                ps.setObject(6, AppointmentStore.at(last));
+            }, (org.springframework.jdbc.core.RowCallbackHandler) rs -> out[rs.getInt("i")] = rs.getInt("n"));
+            return null;
+        });
+        return out;
     }
 
     /** When the salon was first approved (its first APPROVED event): on Clozest from then. */

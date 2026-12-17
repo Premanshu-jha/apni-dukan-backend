@@ -479,6 +479,25 @@ public class RazorpayGateway {
         return out;
     }
 
+    /**
+     * A subscription and a payment exactly as Razorpay has them (their JSON entities), for a super admin's "check the
+     * payment again" (SubscriptionService.checkPayments), which applies them as the webhook would. 503
+     * PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
+     */
+    public JsonNode subscriptionEntity(String subscriptionId) {
+        if (!subscriptionId.matches("sub_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay subscription id");
+        }
+        return get("/v1/subscriptions/" + subscriptionId);
+    }
+
+    public JsonNode paymentEntity(String paymentId) {
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay payment id");
+        }
+        return get("/v1/payments/" + paymentId);
+    }
+
     /** One payment. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer. */
     public Payment payment(String paymentId) {
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {

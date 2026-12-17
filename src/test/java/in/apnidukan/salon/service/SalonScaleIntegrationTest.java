@@ -119,7 +119,11 @@ class SalonScaleIntegrationTest {
             return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
                     new Class<?>[] {Connection.class}, (proxy, method, args) -> {
                         String m = method.getName();
-                        if (m.equals("prepareStatement") || m.equals("createStatement") || m.equals("prepareCall")) {
+                        // The request's statements only: not those of Spring's scheduler threads. ActivityMarks.flush
+                        // writes the day's activity marks every 30 s whatever app.jobs.enabled says, and a flush that
+                        // fell inside a measured request made its count 4 higher (seen in CI, 17 Dec 2026)
+                        if ((m.equals("prepareStatement") || m.equals("createStatement") || m.equals("prepareCall"))
+                                && !Thread.currentThread().getName().startsWith("scheduling-")) {
                             STATEMENTS.incrementAndGet();
                         }
                         return call(c, method, args);
