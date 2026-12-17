@@ -46,18 +46,26 @@ public class SalonSupportService {
     private final in.apnidukan.salon.repo.SupportLog log;
     private final in.apnidukan.salon.repo.LoyaltyStore loyalty;
     private final Clock clock;
+    /** H3 and M7: the super admins are emailed when one person looks up or deletes many walk-in numbers. */
+    private final in.apnidukan.common.notify.SecurityAlerts alerts;
 
     /** Walk-in number lookups one support person may make in an hour (M11: a few a day are expected). */
     static final int LOOKUPS_PER_HOUR = 30;
     /** Salons a lookup lists at most (a number at more is a sign of misuse: support asks the team). */
     static final int LOOKUP_SALONS = 50;
+    /** M7: the super admins are told when one person goes past this many lookups in an hour (once per hour). */
+    static final int LOOKUP_ALERT_OVER = 20;
+    /** M7: and when one person deletes this many walk-in numbers within an hour (a delete can't be undone). */
+    static final int DELETE_ALERT_AT = 3;
 
     public SalonSupportService(UserDirectory users, StrikeStore strikes, AppointmentStore appointments,
                                ShopDirectory shops, in.apnidukan.salon.repo.CustomerStore customers,
                                in.apnidukan.salon.repo.BirthdayStore birthdays,
                                in.apnidukan.salon.repo.WalkInWhatsAppStore messages, RateLimiter limits,
                                in.apnidukan.salon.repo.SupportLog log,
-                               in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock) {
+                               in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock,
+                               in.apnidukan.common.notify.SecurityAlerts alerts) {
+        this.alerts = alerts;
         this.loyalty = loyalty;
         this.limits = limits;
         this.log = log;
@@ -143,6 +151,15 @@ public class SalonSupportService {
                 .toList();
         // Who looked and how many salons came back; never the number or which salons
         log.record(adminId, "WALK_IN_NUMBER_LOOKUP", "salons found: " + found.size(), clock.instant());
+        watch("alert-walk-in-lookups:" + adminId, LOOKUP_ALERT_OVER + 1, () -> alerts.send(
+                in.apnidukan.common.notify.SecurityAlerts.Kind.WALK_IN_LOOKUPS,
+                "many walk-in number lookups by " + nameOf(adminId),
+                nameOf(adminId) + " has looked up more than " + LOOKUP_ALERT_OVER + " walk-in numbers within an hour "
+                        + "(by " + alerts.now() + ", India time; the limit is " + LOOKUPS_PER_HOUR + " an hour). Each "
+                        + "lookup shows which salons hold a person's number, so this many is unusual: support "
+                        + "normally needs a few a day.\n\nAsk them what it was for. If it wasn't them, or it isn't "
+                        + "right, remove them from the team on the admin website's Team page. Each lookup is in the "
+                        + "team's change log (WALK_IN_NUMBER_LOOKUP), without the numbers."));
         return found;
     }
 
@@ -183,7 +200,40 @@ public class SalonSupportService {
         // In the same transaction: who deleted and how much; never the number or the salon
         log.record(adminId, "WALK_IN_NUMBER_DELETED",
                 "walk-in rows: " + rows + ", birthday: " + (birthday ? "yes" : "no"), clock.instant());
+        watch("alert-walk-in-deletes:" + adminId, DELETE_ALERT_AT, () -> alerts.send(
+                in.apnidukan.common.notify.SecurityAlerts.Kind.WALK_IN_DELETES,
+                "walk-in numbers deleted in a burst by " + nameOf(adminId),
+                nameOf(adminId) + " has deleted " + DELETE_ALERT_AT + " walk-in numbers from salons within an hour "
+                        + "(by " + alerts.now() + ", India time). A delete takes that walk-in's visits, birthday and "
+                        + "messages out of the salon for good, and the backups only reach a few hours back.\n\n"
+                        + "Ask them whether each was a walk-in's own request. If it wasn't them, remove them from "
+                        + "the team on the admin website's Team page at once. Each delete is in the team's change log "
+                        + "(WALK_IN_NUMBER_DELETED), without the numbers."));   // emailed once this delete commits
         return new NumberDeleted(rows, birthday);
+    }
+
+    /**
+     * Counts one more under {@code key} (an hour from the first) and runs {@code alert} when the count reaches
+     * {@code at}: once per hour per person, however many come after. Redis not answering: no alert (the lookup itself
+     * is refused then; a delete still goes through and is in the change log).
+     */
+    private void watch(String key, int at, Runnable alert) {
+        long count;
+        try {
+            count = limits.hit(key, java.time.Duration.ofHours(1));
+        } catch (DataAccessException redisDown) {
+            return;
+        }
+        if (count == at) {
+            alert.run();
+        }
+    }
+
+    /** A support person's name for the alerts (never their number). */
+    private String nameOf(UUID adminId) {
+        UserDirectory.Person person = users.find(List.of(adminId)).get(adminId);
+        return person == null || person.name() == null || person.name().isBlank() ? "A support person"
+                : person.name();
     }
 
     private static StrikeView view(Strike s, Map<UUID, ShopCard> salons) {
