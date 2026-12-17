@@ -1082,7 +1082,7 @@ class SalonBookingIntegrationTest {
             Reply r = get("/salons/by-code/" + bad, customer);
             assertThat(r.status()).as(bad).isEqualTo(400);
             assertThat(field(r.body(), "code")).as(bad).isEqualTo("VALIDATION_FAILED");
-            assertThat((Map<?, ?>) field(r.body(), "details")).as(bad).containsKey("code");
+            assertThat(((Map<?, ?>) field(r.body(), "details")).containsKey("code")).as(bad).isTrue();
         }
         assertThat(get("/salons/by-code/123456789012", customer).status()).as("12 digits: unknown").isEqualTo(404);
         // Unknown, not a salon, not approved: 404 SALON_NOT_FOUND
