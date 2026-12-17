@@ -140,10 +140,12 @@ public class LoyaltyStore {
 
     /** The customer's open reward (EARNED or HELD), if any; {@code lock}: under its row's lock (to use it). */
     public Optional<Reward> openReward(UUID shopId, String who, boolean lock) {
-        return jdbc.query("SELECT id, shop_id, who, percent, status, earned_at, appointment_id FROM loyalty_rewards "
-                        + "WHERE shop_id = ? AND who = ? AND status <> 'USED'" + (lock ? " FOR UPDATE" : ""),
-                LoyaltyStore::reward, shopId, who).stream().findFirst();
+        return jdbc.query(lock ? OPEN_LOCKED : OPEN, LoyaltyStore::reward, shopId, who).stream().findFirst();
     }
+
+    private static final String OPEN = "SELECT id, shop_id, who, percent, status, earned_at, appointment_id "
+            + "FROM loyalty_rewards WHERE shop_id = ? AND who = ? AND status <> 'USED'";
+    private static final String OPEN_LOCKED = OPEN + " FOR UPDATE";
 
     /** A new reward; false when the customer has one open already (the open one stays). */
     public boolean earn(UUID shopId, String who, int percent, Instant now) {
@@ -158,10 +160,10 @@ public class LoyaltyStore {
                 + "off_paise = ? WHERE id = ? AND status = 'EARNED'", appointmentId, staffId, offPaise, rewardId) == 1;
     }
 
-    /** The reward held by this visit, if any. */
-    public Optional<Reward> heldBy(UUID appointmentId, boolean lock) {
+    /** The reward held by this visit, if any, under its row's lock. */
+    public Optional<Reward> heldBy(UUID appointmentId) {
         return jdbc.query("SELECT id, shop_id, who, percent, status, earned_at, appointment_id FROM loyalty_rewards "
-                        + "WHERE appointment_id = ? AND status = 'HELD'" + (lock ? " FOR UPDATE" : ""),
+                        + "WHERE appointment_id = ? AND status = 'HELD' FOR UPDATE",
                 LoyaltyStore::reward, appointmentId).stream().findFirst();
     }
 

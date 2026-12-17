@@ -97,10 +97,18 @@ public class Loyalty {
      */
     public record Overview(boolean available, Integer every, Integer percent, Instant proFrom,
                            List<RewardItem> rewards, RewardsNext rewardsNext) {
+
+        public Overview {
+            rewards = rewards == null ? null : List.copyOf(rewards);
+        }
     }
 
     /** A page of rewards given. */
     public record RewardsPage(List<RewardItem> rewards, RewardsNext rewardsNext) {
+
+        public RewardsPage {
+            rewards = List.copyOf(rewards);
+        }
     }
 
     /** An earned reward waiting for the customer's next visit. */
@@ -289,7 +297,7 @@ public class Loyalty {
      * visit. Returns the lines to save.
      */
     public List<BookedService> reprice(UUID appointmentId, List<BookedService> offerPriced) {
-        Optional<Reward> held = store.heldBy(appointmentId, true);
+        Optional<Reward> held = store.heldBy(appointmentId);
         if (held.isEmpty()) {
             return offerPriced;
         }
