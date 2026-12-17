@@ -363,6 +363,15 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(count("walk_in_birthdays WHERE phone = '" + PHONE + "'")).isZero();
         assertThat(count("walk_in_birthdays WHERE phone = '9848099999'")).isEqualTo(1);
 
+        // The second number's come-back row and a message waiting for it (M11 takes them too)
+        UUID visit = UUID.randomUUID();
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, remind_at) "
+                + "VALUES (?, ?, '9848099999', ?, ?)", visit, salon, Timestamp.from(NOW),
+                Timestamp.from(NOW.plus(Duration.ofDays(21))));
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, "
+                + "status, created_at, updated_at) VALUES (?, ?, '9848099999', 'COME_BACK', ?, 'en', "
+                + "ARRAY['Haircut', 'Sharma Hair'], ?, 'WAITING', ?, ?)", UUID.randomUUID(), salon, visit,
+                Timestamp.from(NOW.plus(Duration.ofDays(21))), Timestamp.from(NOW), Timestamp.from(NOW));
         UUID support = person("Support");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", support);
         Reply gone = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(),
@@ -371,6 +380,9 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(map(gone.body())).containsEntry("walkIns", 1).containsEntry("birthday", true);
         assertThat(count("walk_in_contacts")).isZero();
         assertThat(count("walk_in_birthdays")).isZero();
+        assertThat(count("walk_in_follow_ups")).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'WAITING'")).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'CANCELLED' AND reason = 'DELETED'")).isEqualTo(1);
     }
 
     // ---------- helpers ----------
