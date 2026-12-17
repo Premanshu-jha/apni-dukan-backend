@@ -40,7 +40,7 @@ import java.util.concurrent.Semaphore;
  *
  * <p>Load: each call is one or two statements on the read copy (see CustomerStore for the measured times), and at most
  * {@code app.salon.customer-reads-per-minute} calls a minute per person (search as you type is debounced by the app).
- * Each server runs at most {@code app.salon.customer-lists-at-once} (3) lists at the same moment (a bulkhead): a list
+ * Each server runs at most {@code app.salon.customer-lists-at-once} (2) lists at the same moment (a bulkhead): a list
  * of a very big salon takes up to a second, and a burst of them must never take every database connection that
  * bookings need. One more is refused at once with 503 SERVICE_BUSY and Retry-After, which the apps wait out and try
  * again (never a sign-out).
@@ -65,7 +65,7 @@ public class SalonCustomers {
 
     public SalonCustomers(SalonAccess access, CustomerStore customers, RateLimiter limits, Clock clock,
                           @Value("${app.salon.customer-reads-per-minute:60}") int readsPerMinute,
-                          @Value("${app.salon.customer-lists-at-once:3}") int listsAtOnce) {
+                          @Value("${app.salon.customer-lists-at-once:2}") int listsAtOnce) {
         this.access = access;
         this.customers = customers;
         this.limits = limits;

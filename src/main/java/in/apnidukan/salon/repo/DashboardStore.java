@@ -290,7 +290,9 @@ public class DashboardStore {
                         FILTER (WHERE btrim(coalesce(guest_name, '')) <> ''))[1] AS guest_name
                 FROM v WHERE k IS NOT NULL GROUP BY k
             ),
-            d AS (
+            -- MATERIALIZED: the due day is worked out once per customer (inlined, the WHERE below pasted its subquery
+            -- into the filter and ran it three times per customer: Siddharth, 17 Dec 2026)
+            d AS MATERIALIZED (
                 SELECT l.k, l.ref_id, a.kind, a.customer_id, l.guest_name,
                        (SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days)
                         FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id

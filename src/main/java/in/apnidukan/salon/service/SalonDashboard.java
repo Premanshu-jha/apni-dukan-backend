@@ -71,7 +71,7 @@ import java.util.function.Supplier;
  * <p><b>Load:</b> the heavy part is the customers' statements (each one pass over the salon's completed visits, as the
  * Customers list: 7 ms for 1,500 visits, up to a second for 60,000), at most once in 5 minutes per salon and plan. Two
  * bulkheads per server, so the heavy reads can never hold up the light ones: at most
- * {@code app.dashboard.heavy-reads-at-once} (2) of those core reads at the same moment, and at most
+ * {@code app.dashboard.heavy-reads-at-once} (1) of those core reads at the same moment, and at most
  * {@code app.dashboard.light-reads-at-once} (5, well below the read copy's pool of 10) of the rest (this week, a past week,
  * a month's services and barbers). One more of either is 503 SERVICE_BUSY with Retry-After, which the apps wait out.
  * At most
@@ -142,7 +142,7 @@ public class SalonDashboard {
     public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans, RateLimiter limits,
                           Clock clock,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
-                          @Value("${app.dashboard.heavy-reads-at-once:2}") int heavyAtOnce,
+                          @Value("${app.dashboard.heavy-reads-at-once:1}") int heavyAtOnce,
                           @Value("${app.dashboard.light-reads-at-once:5}") int lightAtOnce,
                           @Value("${app.dashboard.cache-salons:5000}") long cacheSalons) {
         this.access = access;

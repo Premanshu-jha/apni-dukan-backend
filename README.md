@@ -1847,7 +1847,7 @@ project's history retention), then it is gone.
 V119, built CONCURRENTLY; an index-only scan, each visit's services by their key). Measured warm on Postgres 16 with
 1.5 million other visits, 1.6 million service rows and 500,000 other walk-in numbers: the list in 7 ms for a salon with
 1,500 completed visits and 0.5–1.0 s for one with 60,000 (depends on the plan); one walk-in by number 0.5 ms (their visits 0.3 ms); an
-online customer 0.4 ms; a walk-in by name 6 ms. Nothing is written and no lock is taken. Each server runs at most 3
+online customer 0.4 ms; a walk-in by name 6 ms. Nothing is written and no lock is taken. Each server runs at most 2
 lists at once (`SALON_CUSTOMER_LISTS_AT_ONCE`); one more is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps
 wait out (never a sign-out). The app debounces the search and doesn't poll.
 
@@ -2044,7 +2044,7 @@ Visits, changing the month only services and barbers.
 like the Customers list (7 ms for 1,500 visits, up to a second for 60,000), at most once in 5 minutes per salon. The
 rest read one salon's rows by `ix_appointments_shop_completed`, each visit's services by their key (a subquery per
 visit: a plain join over 6 months scanned every salon's service rows, 3.8 s cold; now 55 ms warm for 9,400 visits).
-Each server has two bulkheads, so the heavy reads never hold up the light ones: at most 2 core reads at once (busy
+Each server has two bulkheads, so the heavy reads never hold up the light ones: at most 1 core read at once (busy
 hours, customers, due, who comes back, income: `DASHBOARD_HEAVY_READS_AT_ONCE`) and at most 5 of the rest (this week,
 a past week, a month's services and barbers: `DASHBOARD_LIGHT_READS_AT_ONCE`, kept below the read copy's pool of 10,
 `READ_DB_POOL_SIZE`). A salon whose core is cached is never held up by other salons' core reads. One more of either
