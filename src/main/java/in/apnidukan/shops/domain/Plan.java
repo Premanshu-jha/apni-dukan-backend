@@ -8,21 +8,31 @@ import java.util.Optional;
  * own copy of the names (salon.domain.SalonPlan, for the Dashboard's sections): modules don't share classes.
  */
 public enum Plan {
-    START(499),
-    GROW(999),
-    PRO(1999);
+    START(499, 0),
+    GROW(999, 150),
+    PRO(1999, 300);
 
     /** The free trial's plan (30 days from approval). */
     public static final Plan TRIAL = GROW;
 
     private final int priceRupees;
+    private final int whatsAppCap;
 
-    Plan(int priceRupees) {
+    Plan(int priceRupees, int whatsAppCap) {
         this.priceRupees = priceRupees;
+        this.whatsAppCap = whatsAppCap;
     }
 
     public int priceRupees() {
         return priceRupees;
+    }
+
+    /**
+     * WhatsApp messages to walk-ins a month (India time) on this plan (decided 17 Dec 2026; the trial has Grow's).
+     * The salon module counts against its own copy (salon.service.SalonFeatures.cap); PlanCapsTest keeps them equal.
+     */
+    public int whatsAppCap() {
+        return whatsAppCap;
     }
 
     /** Whether this plan has everything the other has. */

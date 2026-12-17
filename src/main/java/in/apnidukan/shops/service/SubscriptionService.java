@@ -146,15 +146,19 @@ public class SubscriptionService implements SmartInitializingSingleton {
      *                      first one reported: its own "s-", or for a promoted one or a card changed in place in the
      *                      app the change's first, PlayReports.initialFor), which the app passes to Google when the
      *                      owner changes plan there; null otherwise, or before its first payment was reported
+     * @param whatsAppCaps  each plan's WhatsApp messages to walk-ins a month: START 0, GROW 150, PRO 300 (the trial
+     *                      is GROW's), so the app shows them without a constant of its own
      */
     public record PlansView(String plan, String trialPlan, Map<String, Integer> prices, String autoPayPlan,
                             String scheduledPlan, Instant scheduledFrom, Map<String, String> inAppProducts,
                             PlanChanges.Waiting change, String changeBlocked, Instant changesFrom,
                             Boolean autoPayCard, PlanChanges.Dropped dropped, String upgradeBlocked,
-                            Instant upgradesUntil, String originalExternalTransactionId) {
+                            Instant upgradesUntil, String originalExternalTransactionId,
+                            Map<String, Integer> whatsAppCaps) {
 
         public PlansView {
             prices = prices == null ? Map.of() : Map.copyOf(prices);
+            whatsAppCaps = whatsAppCaps == null ? Map.of() : Map.copyOf(whatsAppCaps);
             inAppProducts = inAppProducts == null ? Map.of() : Map.copyOf(inAppProducts);
         }
     }
@@ -926,7 +930,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         if (row == null) {
             PlansView plans = new PlansView(Plan.START.name(), Plan.TRIAL.name(), catalog.prices(), null, null, null,
                     catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null,
-                    "PLAN_CHANGE_NEEDS_AUTOPAY", null, null);
+                    "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps());
             return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), ready, false,
                     ready, test, false, false, inApp, false, null, plans);
         }
@@ -973,7 +977,16 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 later ? row.accessUntil() : null, catalog.playProducts(), planChanges.waiting(row.shopId()), blocked,
                 "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null, card,
                 planChanges.dropped(row.shopId(), now), upgradeBlocked, upgradesUntil,
-                inPlayApp ? originalExternalTransactionId(row) : null);
+                inPlayApp ? originalExternalTransactionId(row) : null, whatsAppCaps());
+    }
+
+    /** See PlansView.whatsAppCaps. */
+    private static Map<String, Integer> whatsAppCaps() {
+        Map<String, Integer> caps = new java.util.LinkedHashMap<>();
+        for (Plan p : Plan.values()) {
+            caps.put(p.name(), p.whatsAppCap());
+        }
+        return caps;
     }
 
     /** See PlansView: for the salon's Razorpay AutoPay opened in the Play Store app, the id its payments name. */

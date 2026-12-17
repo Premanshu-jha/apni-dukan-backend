@@ -926,6 +926,10 @@ Contract `docs/grow-pro/api.md` §1, §2, §7. Tests: `WWIT` = `WalkInWhatsAppIn
 | 21.16 | App customer deletes the account | Their birthday deleted at once | — | — | OK-untested |
 | 21.17 | Two servers at once / a server dies mid-send | One server sends (job lease); a row claimed by a stopped server is taken again after 10 minutes, so a message the provider took just before the stop can go twice | — | — | OK-untested |
 | 21.18 | STOP arrives while a message is being sent | Checked just before each send; one already past the check can still go | — | — | OK-untested |
+| 21.19 | The kept time's reminder line (`whatsAppReminderAt`) when it can't go: the month used up, STOP, the yes ended at a later walk-in; a new kept time for a STOPPED number | `null` on every screen while it couldn't go (back when the month's count allows again); STOP and the untick write the walk-in's row again (day ETag and deltas move); the 150th message of the month moves the salon's waiting reminders too; a STOPPED number's kept time queues nothing | W07's line only when it will go | WWIT `theReminderLineShowsOnlyWhileTheReminderWouldGo`, `theOneMessageThatUsesTheMonthUp…`, `untickingAtALaterWalkIn…` | OK-tested |
+| 21.20 | W13: a yes under the first words, the new tick left unticked | `whatsappOk` left out: the old reminders-only yes stays (`YES_OLD_WORDS`); `false` only when a yes is unticked | W13 | WWIT `aYesStaysUntilAnUntick…` | OK-tested |
+| 21.21 | `waWords` without `whatsappOk: true` | A known version: ignored (nothing stored); an unknown one: 400 `VALIDATION_FAILED` (`waWords`) | — | WWIT `aYesStaysUntilAnUntick…` (unknown with true) | OK-untested (the ignored case) |
+| 21.22 | The plans' WhatsApp caps for the app | Subscription view `plans.whatsAppCaps` `{START: 0, GROW: 150, PRO: 300}`, the same numbers the sending counts against | Plan cards | PCIT `aWebsiteAutoPayNever…`, `PlanCapsTest` | OK-tested |
 
 ## 22. Grow and Pro, stream C: loyalty, offer results, the Monday summary, priority support, own-gap Due (V140–V141)
 

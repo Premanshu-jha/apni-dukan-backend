@@ -232,6 +232,77 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void theReminderLineShowsOnlyWhileTheReminderWouldGo() {
+        Instant at = NOW.plus(Duration.ofHours(3));
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        assertThat(map(kept.body()).get("whatsAppReminderAt")).isNotNull();
+        String id = (String) map(kept.body()).get("id");
+        assertThat(reminderLine(id)).isNotNull();
+        long seq = changeSeq(id);
+        // The month used up by other messages: the line goes (it wouldn't be sent)
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        assertThat(reminderLine(id)).isNull();
+        jdbc.update("DELETE FROM whatsapp_month_counts");
+        assertThat(reminderLine(id)).isNotNull();
+        // STOP: cancelled, and the walk-in's row moved so the day screens' deltas show it again without the line
+        stopOrStart("STOP");
+        assertThat(reminderLine(id)).isNull();
+        assertThat(changeSeq(id)).isGreaterThan(seq);
+        // A new kept time for a STOPPED number: nothing queued, no line
+        Reply later = walkIn(Map.of("phone", PHONE, "startAt", at.plus(Duration.ofHours(1)).toString()));
+        assertThat(later.status()).as(later.text()).isBetween(200, 201);
+        assertThat(map(later.body()).get("whatsAppReminderAt")).isNull();
+        assertThat(count("whatsapp_messages WHERE status = 'WAITING'")).isZero();
+    }
+
+    @Test
+    void theOneMessageThatUsesTheMonthUpMovesTheSalonsWaitingReminders() {
+        Instant at = NOW.plus(Duration.ofHours(3));
+        Reply first = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        Reply second = walkIn(Map.of("phone", "9848099999", "whatsappOk", true, "waWords", WORDS,
+                "startAt", at.plus(Duration.ofHours(2)).toString()));
+        String waiting = (String) map(second.body()).get("id");
+        long seq = changeSeq(waiting);
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 149)",
+                salon);
+        CLOCK.set(at.minus(Duration.ofHours(1)));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);   // the first: the 150th of the month
+        assertThat(map(first.body()).get("whatsAppReminderAt")).isNotNull();
+        assertThat(changeSeq(waiting)).isGreaterThan(seq);
+        assertThat(reminderLine(waiting)).isNull();
+    }
+
+    @Test
+    void untickingAtALaterWalkInTakesTheKeptTimesReminderLineAway() {
+        Instant at = NOW.plus(Duration.ofHours(3));
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        String id = (String) map(kept.body()).get("id");
+        long seq = changeSeq(id);
+        walkIn(Map.of("phone", PHONE, "whatsappOk", false));
+        assertThat(reminderLine(id)).isNull();
+        assertThat(changeSeq(id)).isGreaterThan(seq);
+        CLOCK.set(at.minus(Duration.ofHours(1)));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NO_YES'")).isEqualTo(1);
+    }
+
+    /** The walk-in's whatsAppReminderAt as the salon's screens get it now. */
+    private Object reminderLine(String walkInId) {
+        Reply up = get("/salon/upcoming", owner);
+        assertThat(up.status()).as(up.text()).isEqualTo(200);
+        Object items = up.body() instanceof Map<?, ?> m ? m.get("items") : up.body();
+        return ((List<?>) items).stream().map(WalkInWhatsAppIntegrationTest::map)
+                .filter(a -> walkInId.equals(a.get("id"))).findFirst()
+                .orElseThrow(() -> new AssertionError("not on Upcoming: " + up.text())).get("whatsAppReminderAt");
+    }
+
+    private long changeSeq(String id) {
+        Long n = jdbc.queryForObject("SELECT change_seq FROM appointments WHERE id = ?::uuid", Long.class, id);
+        return n == null ? 0 : n;
+    }
+
+    @Test
     void notSetUpYetNothingIsSentAndNothingFails() {
         ready = false;
         Instant at = NOW.plus(Duration.ofHours(3));

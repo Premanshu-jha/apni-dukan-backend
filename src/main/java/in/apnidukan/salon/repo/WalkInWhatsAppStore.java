@@ -107,19 +107,38 @@ public class WalkInWhatsAppStore {
                 + "WHERE phone = ? AND status = 'WAITING'", at(now), phone);
     }
 
-    /** When each of these walk-ins' WhatsApp reminder is due to go (still waiting), by walk-in. */
-    public java.util.Map<UUID, Instant> remindersFor(Collection<UUID> walkInIds) {
-        java.util.Map<UUID, Instant> out = new java.util.HashMap<>();
+    /**
+     * Walk-ins whose waiting reminder won't go any more (the number sent STOP, the salon's month used up): their rows
+     * are written again (nothing in them changes), so the salons' counters move and the day screens and their deltas
+     * show them without the reminder line (as SalonVersionStore.bumpForCustomer). Locked in id order. A number, or
+     * a salon: null for the other. Only messages still waiting (ix_whatsapp_messages_due, or by the number's index).
+     */
+    public void touchWaitingReminders(UUID shopId, String phone) {
+        jdbc.update("""
+                WITH theirs AS MATERIALIZED (
+                    SELECT a.id FROM appointments a WHERE a.id IN (
+                        SELECT m.ref_id FROM whatsapp_messages m WHERE m.kind = 'REMINDER'
+                          AND m.status IN ('WAITING', 'SENDING')
+                          AND (?::uuid IS NULL OR m.shop_id = ?) AND (?::text IS NULL OR m.phone = ?))
+                    AND a.status = 'CONFIRMED' ORDER BY a.id FOR UPDATE)
+                UPDATE appointments SET change_seq = change_seq WHERE id IN (SELECT id FROM theirs)""",
+                shopId, shopId, phone, phone);
+    }
+
+    /** A walk-in's waiting reminder: when it is due, and the salon and number it is for. */
+    public record Waiting(UUID walkInId, UUID shopId, String phone, Instant sendAt) {
+    }
+
+    /** These walk-ins' WhatsApp reminders still waiting (or being sent). */
+    public List<Waiting> remindersFor(Collection<UUID> walkInIds) {
         if (walkInIds.isEmpty()) {
-            return out;
+            return List.of();
         }
-        jdbc.query("SELECT ref_id, send_at FROM whatsapp_messages WHERE kind = 'REMINDER' AND ref_id = ANY (?) "
-                        + "AND status IN ('WAITING', 'SENDING')",
+        return jdbc.query("SELECT ref_id, shop_id, phone, send_at FROM whatsapp_messages WHERE kind = 'REMINDER' "
+                        + "AND ref_id = ANY (?) AND status IN ('WAITING', 'SENDING')",
                 ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", walkInIds.toArray())),
-                rs -> {
-                    out.put(rs.getObject(1, UUID.class), rs.getObject(2, OffsetDateTime.class).toInstant());
-                });
-        return out;
+                (rs, i) -> new Waiting(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
+                        rs.getObject(4, OffsetDateTime.class).toInstant()));
     }
 
     /** Forgets sent and skipped messages older than {@code before}; returns how many. */
