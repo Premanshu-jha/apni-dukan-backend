@@ -25,7 +25,8 @@ import java.util.UUID;
  *   <li><b>Off unless both are set on Railway:</b> {@code PLAY_REVIEW_PHONE} (the number) and {@code PLAY_REVIEW_CODE}
  *       (6 digits, a secret pasted by the founder). Unset, that number is like any other (an SMS code). One set
  *       without the other, a code that isn't 6 digits, or an easy one (one digit repeated, 123456, 654321): the server
- *       refuses to start. Removing them signs the reviewer out at the next refresh (within 15 minutes).</li>
+ *       refuses to start. So does a number that a real (not test) account already has (N6): its owner would get the
+ *       fixed code's way in, or lose their account to the reviewer. Removing them signs the reviewer out at the next refresh (within 15 minutes).</li>
  *   <li><b>No SMS</b> is ever sent to it; the fixed code works for sign-in and the salon's edit code only (never
  *       account recovery, deletion, an email or the admin website).</li>
  *   <li><b>Only a test account:</b> the account is made as a test account (users.test_account: kept out of the
@@ -40,7 +41,7 @@ import java.util.UUID;
  * </ul>
  */
 @Component
-final class PlayReviewNumber {
+final class PlayReviewNumber implements org.springframework.beans.factory.SmartInitializingSingleton {
 
     private static final Logger log = LoggerFactory.getLogger(PlayReviewNumber.class);
 
@@ -82,6 +83,24 @@ final class PlayReviewNumber {
         this.jdbc = jdbc;
         this.events = events;
         this.alerts = alerts;
+    }
+
+    /**
+     * N6, once the database is migrated (every bean made): the review number must not be a real person's. A live
+     * account with it that isn't a test account stops the server, with what to do.
+     */
+    @Override
+    public void afterSingletonsInstantiated() {
+        if (phone == null) {
+            return;
+        }
+        Boolean real = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM users WHERE phone = ? AND NOT test_account "
+                + "AND deleted_at IS NULL)", Boolean.class, phone);
+        if (Boolean.TRUE.equals(real)) {
+            throw new IllegalStateException("PLAY_REVIEW_PHONE is the phone number of a real Clozest account (not a "
+                    + "test account). Choose a number no one uses (a spare SIM of ours) and set it on Railway, or take "
+                    + "PLAY_REVIEW_PHONE and PLAY_REVIEW_CODE off; the server won't start until then.");
+        }
     }
 
     /** Whether the review number is on (both settings set). */
@@ -128,7 +147,8 @@ final class PlayReviewNumber {
 
     /** Signed in with the fixed code (in the sign-in's transaction): the change log, and the super admins emailed. */
     void signedIn(UUID userId, String device) {
-        events.record(userId, "PLAY_REVIEW_SIGN_IN", phone, device == null ? null : "device: " + device);
+        events.record(userId, "PLAY_REVIEW_SIGN_IN", phone, device == null ? null
+                : "device: " + in.apnidukan.common.notify.SecurityAlerts.deviceName(device));   // N7
         alerts.playReviewSignedIn(device);
     }
 

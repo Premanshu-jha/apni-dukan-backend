@@ -21,4 +21,17 @@ public interface AccountDeletions {
      * they owned must be closed already in that transaction (409 SHOP_OWNER otherwise).
      */
     void deleteForSupport(UUID userId);
+
+    /**
+     * N1: a code by SMS to the account's own phone, which the person reads out to support (a request made by hand is
+     * verified only so). The sign-in codes' limits apply (3 in 10 minutes, 10 a day, per support person's network; the
+     * SMS budget). Returns the phone's last two digits, for "we sent a code to the number ending 45".
+     */
+    String sendSupportCode(UUID userId, String ip);
+
+    /**
+     * N1: the code the person read out. Wrong: 400 WRONG_CODE (attempts left), the 5th wrong one TOO_MANY_ATTEMPTS
+     * (send a new one); expired or used: CODE_EXPIRED. A right one works once.
+     */
+    void verifySupportCode(UUID userId, String code, String ip);
 }

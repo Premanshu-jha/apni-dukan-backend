@@ -49,6 +49,20 @@ class SecurityAlertsTest {
     }
 
     @Test
+    void aDeviceNameKeepsOnlyLettersDigitsAndSpacesAndAtMost40() {
+        // N7: what a phone says its name is goes into an email: no link, quote, markup or line of its own
+        assertThat(SecurityAlerts.deviceName("Pixel 9")).isEqualTo("Pixel 9");
+        assertThat(SecurityAlerts.deviceName("Pixel\"\n\nClick https://evil.example/x <b>now</b>"))
+                .isEqualTo("PixelClick httpsevilexamplex bnowb");
+        assertThat(SecurityAlerts.deviceName("रेडमी नोट 12")).as("other scripts' letters stay").isEqualTo("रेडमी नोट 12");
+        assertThat(SecurityAlerts.deviceName("a".repeat(100))).hasSize(40);
+        assertThat(SecurityAlerts.deviceName("x " + "b".repeat(38) + " tail")).hasSizeLessThanOrEqualTo(40)
+                .doesNotEndWith(" ");
+        assertThat(SecurityAlerts.deviceName("\"<>\"")).isEqualTo("unknown device");
+        assertThat(SecurityAlerts.deviceName(null)).isEqualTo("unknown device");
+    }
+
+    @Test
     void timesAreIndiasClock() {
         assertThat(SecurityAlerts.time(Instant.parse("2026-12-17T08:02:00Z"))).isEqualTo("17 Dec 2026, 1:32 PM");
     }
