@@ -957,6 +957,7 @@ Contract `docs/grow-pro/api.md` §1, §2, §7. Tests: `WWIT` = `WalkInWhatsAppIn
 | 21.48 | An account deleted | Its birthday and loyalty rows go at once | — | WWIT `aDeletedAccountsBirthdayAndLoyaltyGoAtOnce` | OK-tested |
 | 21.49 | 29 February in a common year; the next year; an app customer without a visit in 12 months | Wished on 28 February; wished again the next year; not wished | — | WWIT `aBirthdayOn29February…`, `aBirthdayIsWishedAgain…`, `anAppCustomerWithout…` | OK-tested |
 | 21.50 | S8: the month's count at midnight India time on the 1st | 11:59 PM on 31 Dec: December's (150 of 150); 12:01 AM: January's, 0 | Month line | WWIT `theMonthsCountStartsAgainAtMidnightIndiaTimeOnTheFirst` | OK-tested |
+| 21.51 | A salon's message whose salon row is gone (Rahul's review of #122) | `SKIPPED` `NO_SALON` right after the STOP check, not counted; never sent, so never a first message with `clozest.in/?from=0` | — | WWIT `aMessageWhoseSalonRowIsGoneIsSkippedNeverSentWithFromZero` | OK-tested |
 
 ## Grow/Pro stream B. Barbers' week and leave requests (V130; Grow and Pro; no switch)
 
@@ -1062,9 +1063,6 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 | 22.51 | Due's "Clozest reminds N" with walk-ins | Online customers whose reminder is still to go, plus walk-ins whose number's latest row has a WhatsApp yes, not STOPPED, with that visit's reminder still to go; a later "no" at the counter takes them out | Due | DQIT `walkInsClozestRemindsOnWhatsApp…`, DT `dueSaysClozestReminds…` | OK-tested |
 | 22.52 | `GET /help/callback` with none | JSON `null`, `application/json` | Card without "asked" | PSIT `theOwnerAsksOnce…` | OK-tested |
 | 22.53 | Deploying V140 on a busy database | V140 adds the checks NOT VALID; V142 validates them on its own (SHARE UPDATE EXCLUSIVE: bookings go on) | — | `MigrationLockTimeoutTest`; code | OK-untested (by reading) |
-| 21.23 | M11 and M10 with loyalty (stream C's rows keyed by the walk-in's number) | Support's delete and a closed salon remove the number's counted visits and unused rewards; rewards given stay without the number (`who` 'D' + id) | — | WWIT `aNumberGoes12Months…`, CIT `aClosedSalonsWalkInNumbersGoToTheLockedCopy` | OK-tested |
-| 21.24 | The customer app's free times with an earned reward / none / not on Pro | `reward {percent}`, each start's `rewardTotalPaise` (the booking costs that); null when none; nothing held or written | Struck price | LIT `theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing` | OK-tested |
-| 21.41 | A salon's message whose salon row is gone (Rahul's review of #122) | `SKIPPED` `NO_SALON` right after the STOP check, not counted; never sent, so never a first message with `clozest.in/?from=0` | — | WWIT `aMessageWhoseSalonRowIsGoneIsSkippedNeverSentWithFromZero` | OK-tested |
 
 ## Panel round: message words (`fix/panel-rahul`, from `feat/grow-pro` `7a3cd1c`)
 
