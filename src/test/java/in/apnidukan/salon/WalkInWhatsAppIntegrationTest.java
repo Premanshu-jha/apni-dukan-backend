@@ -616,6 +616,8 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(birthdayJob.runOnce()).as("once a year").isZero();
         assertThat(count("notification_jobs WHERE type = 'BOOKING_BIRTHDAY' AND user_id = '" + customer + "'"))
                 .isPositive();
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_BIRTHDAY' AND title = 'Happy birthday!' "
+                + "AND body = 'Wishes from Sharma Hair, on Clozest.'")).isPositive();
         assertThat(whatsApp.runOnce()).isEqualTo(1);
         assertThat(SENT).containsExactly(new Sent(PHONE, WhatsAppTemplates.Kind.BIRTHDAY, true, "en",
                 List.of("Venu", "Sharma Hair", "clozest.in/?from=" + shopCode(),

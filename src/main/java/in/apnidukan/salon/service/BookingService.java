@@ -880,6 +880,33 @@ public class BookingService {
         }
     }
 
+    /** The lowest shop number (shops.shop_code starts at 1001) and the most digits a code may have. */
+    static final long FIRST_SHOP_CODE = 1001;
+    static final int MAX_CODE_DIGITS = 12;
+
+    /**
+     * The salon a shop number names (clozest.in/?from=1001, the walk-in's first WhatsApp message), for the customer
+     * app to open its page: its id. Counts as a salon read (429 TOO_MANY_REQUESTS past 60 a minute, as the page). 400
+     * VALIDATION_FAILED (code) unless 1 to 12 digits and at least 1001; 404 SALON_NOT_FOUND for an unknown number,
+     * another kind of shop, one not approved, or one hidden for not paying (as the salon list leaves it out).
+     */
+    public UUID salonIdByCode(UUID customerId, String code) {
+        if (code == null || code.isEmpty() || code.length() > MAX_CODE_DIGITS || !code.chars().allMatch(
+                ch -> ch >= '0' && ch <= '9')) {
+            throw SalonCalendar.invalid("code", "digits only, at most " + MAX_CODE_DIGITS);
+        }
+        long number = Long.parseLong(code);
+        if (number < FIRST_SHOP_CODE) {
+            throw SalonCalendar.invalid("code", "at least " + FIRST_SHOP_CODE);
+        }
+        requireReadsLeft(customerId);
+        ShopCard card = visibleSalon(shops.findByCode(number));
+        if (setups.current(card.id()).lapsedAt(now())) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No such salon.");
+        }
+        return card.id();
+    }
+
     /** An approved salon; anything else (including other shop types and unknown ids) is 404. */
     private ShopCard visible(UUID salonId) {
         return visibleSalon(shops.find(salonId));
