@@ -44,11 +44,36 @@ public class CallbackStore {
      * before: waiting again).
      */
     public void asked(UUID ticketId, Instant at, Instant dueAt) {
-        jdbc.update("UPDATE tickets SET callback_at = ?, callback_done_at = NULL, callback_due_at = ? WHERE id = ?",
+        jdbc.update("UPDATE tickets SET callback_at = ?, callback_done_at = NULL, callback_due_at = ?, "
+                        + "callback_attempts = 0, callback_last_attempt_at = NULL WHERE id = ?",
                 Timestamp.from(at), Timestamp.from(dueAt), ticketId);
     }
 
     /** Support called them back; false when the ticket isn't a call-back waiting. */
+    /** Deepak's 6: support rang and nobody answered; false when the ticket isn't a call-back waiting. */
+    public boolean noAnswer(UUID ticketId, Instant at) {
+        return jdbc.update("UPDATE tickets SET callback_attempts = callback_attempts + 1, callback_last_attempt_at = ?, "
+                + "updated_at = ? WHERE id = ? AND callback_at IS NOT NULL AND callback_done_at IS NULL",
+                Timestamp.from(at), Timestamp.from(at), ticketId) == 1;
+    }
+
+    /** The tries that went unanswered: count and the last, per ticket (those with none are left out). */
+    public java.util.Map<UUID, Attempts> attempts(java.util.Collection<UUID> ticketIds) {
+        java.util.Map<UUID, Attempts> out = new java.util.HashMap<>();
+        if (ticketIds.isEmpty()) {
+            return out;
+        }
+        jdbc.query("SELECT id, callback_attempts, callback_last_attempt_at FROM tickets WHERE id = ANY(?) "
+                + "AND callback_attempts > 0", ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid",
+                ticketIds.toArray())), (org.springframework.jdbc.core.RowCallbackHandler) rs -> out.put(
+                rs.getObject(1, UUID.class), new Attempts(rs.getInt(2), rs.getTimestamp(3).toInstant())));
+        return out;
+    }
+
+    /** A call-back's unanswered tries. */
+    public record Attempts(int count, Instant lastAt) {
+    }
+
     public boolean called(UUID ticketId, Instant at) {
         return jdbc.update("UPDATE tickets SET callback_done_at = ?, updated_at = ? WHERE id = ? "
                 + "AND callback_at IS NOT NULL AND callback_done_at IS NULL", Timestamp.from(at), Timestamp.from(at),

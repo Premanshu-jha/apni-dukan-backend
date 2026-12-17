@@ -145,6 +145,21 @@ public class PaymentLedger {
                 Timestamp.from(periodEnd), Timestamp.from(periodEnd)).stream().findFirst();
     }
 
+    /** The salon's latest charge: when, refunded in full or not, going back now or not, made in test mode or not. */
+    public record LastCharge(Instant paidAt, boolean refunded, boolean refunding, boolean test) {
+    }
+
+    public Optional<LastCharge> lastCharge(UUID shopId) {
+        return jdbc.query("SELECT c.paid_at, c.amount_paise + COALESCE((SELECT sum(r.amount_paise) "
+                        + "FROM subscription_payments r WHERE r.kind = 'REFUND' AND r.charge_id = c.external_id), 0) <= 0, "
+                        + "EXISTS (SELECT 1 FROM subscription_refunds_due d WHERE d.payment_id = c.external_id "
+                        + "AND d.refunded_at IS NULL), c.test "
+                        + "FROM subscription_payments c WHERE c.shop_id = ? AND c.kind = 'CHARGE' "
+                        + "ORDER BY c.paid_at DESC LIMIT 1",
+                (rs, i) -> new LastCharge(rs.getTimestamp(1).toInstant(), rs.getBoolean(2), rs.getBoolean(3),
+                        rs.getBoolean(4)), shopId).stream().findFirst();
+    }
+
     /** A recorded charge's amount (to give it back in full: Google Play's refunds say no amount). */
     public Optional<Long> chargeAmount(String externalId) {
         return jdbc.queryForList("SELECT amount_paise FROM subscription_payments WHERE kind = 'CHARGE' "

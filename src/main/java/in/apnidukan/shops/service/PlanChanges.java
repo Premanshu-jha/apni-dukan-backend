@@ -655,6 +655,11 @@ public class PlanChanges {
         }
     }
 
+    /** The payments of this salon kept to refund in full (refunded or not): "check payment again" compares them. */
+    java.util.Set<String> refundsOf(UUID shopId) {
+        return changes.refundsOf(shopId);
+    }
+
     /** Whether this payment is one we refund in full (two charges for one month, a late difference). */
     boolean refunding(String paymentId) {
         return changes.refundKept(paymentId);

@@ -311,6 +311,51 @@ public class SubscriptionStore {
     }
 
     /**
+     * Takes the digest of this kind to send now: true when none went since {@code before} (one statement, so two
+     * servers never both send it).
+     */
+    public boolean claimDigest(String kind, Instant now, Instant before) {
+        return jdbc.update("INSERT INTO payment_digest_sent (kind, sent_at) VALUES (?, ?) ON CONFLICT (kind) "
+                + "DO UPDATE SET sent_at = EXCLUDED.sent_at WHERE payment_digest_sent.sent_at < ?", kind, ts(now),
+                ts(before)) == 1;
+    }
+
+    /**
+     * Deepak's 5: the shop is closed, or has no owner whose account is still there (deleted): a charge for it is
+     * never kept.
+     */
+    public boolean closedOrOwnerGone(UUID shopId) {
+        Boolean yes = jdbc.queryForObject("SELECT s.status = 'CLOSED' OR NOT EXISTS (SELECT 1 FROM shop_members m "
+                + "JOIN users u ON u.id = m.user_id WHERE m.shop_id = s.id AND m.role = 'OWNER' "
+                + "AND u.deleted_at IS NULL) FROM shops s WHERE s.id = ?", Boolean.class, shopId);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * A salon without a subscription yet: its own plan (salon_plans, V120: the salon module's SalonPlanStore reads it
+     * the same way), for support's summary. Empty: Start.
+     */
+    public Optional<String> ownPlan(UUID shopId) {
+        return jdbc.queryForList("SELECT plan FROM salon_plans WHERE shop_id = ?", String.class, shopId).stream()
+                .findFirst();
+    }
+
+    /** The shop's type (SALON, KIRANA), if it exists. */
+    public Optional<String> shopType(UUID shopId) {
+        return jdbc.queryForList("SELECT type FROM shops WHERE id = ?", String.class, shopId).stream().findFirst();
+    }
+
+    /**
+     * Neha's A2: whether a stop of the salon's Google Play subscription still waits for Google to confirm it (a dropped
+     * purchase not cancelled yet; one Google replaced is never cancelled and so never waits).
+     */
+    public boolean googlePlayStopPending(UUID shopId) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM play_dropped_purchases WHERE shop_id = ? "
+                + "AND NOT cancelled)", Boolean.class, shopId);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
      * Whether the salon's AutoPay stop still waits for Razorpay to confirm it (Neha's L1 and re-check): a cancel of
      * its current subscription, or, when it has none now (its AutoPay was just stopped), any cancel of the salon's. A
      * cancel of another of its subscriptions (a dropped plan change's new one) doesn't count: the AutoPay it pays with

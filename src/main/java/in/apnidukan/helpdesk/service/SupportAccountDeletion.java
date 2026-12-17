@@ -99,11 +99,13 @@ public class SupportAccountDeletion {
      * @param googlePlayStopped its Google Play subscription renewed and is stopped renewing
      * @param autoPayStopPending the AutoPay cancel was asked of Razorpay and it hasn't confirmed yet (tried again until
      *                           it does; Neha's L1): say "AutoPay stop pending", not "stopped". Nothing is refunded.
+     * @param googlePlayStopPending its Google Play stop was asked of Google and Google hasn't confirmed it yet (tried
+     *                           again until it does; Neha's A2): say "Google Play stop pending"
      * @param alreadyDeleted    deleted before (a second tap, another support person, or from another ticket of the
      *                          same person): nothing done now
      */
     public record AccountDeleted(UUID userId, UUID shopClosed, boolean autoPayStopped, boolean autoPayStopPending,
-                                 boolean googlePlayStopped, boolean alreadyDeleted) {
+                                 boolean googlePlayStopped, boolean googlePlayStopPending, boolean alreadyDeleted) {
     }
 
     /** @param sentTo the account's phone as support may say it: "ending 45" (never the number) */
@@ -188,7 +190,7 @@ public class SupportAccountDeletion {
             log.lock(userId);
             if (!users.isActive(userId)) {
                 if (log.deletedBySupport(userId)) {
-                    return new AccountDeleted(userId, null, false, false, false, true);
+                    return new AccountDeleted(userId, null, false, false, false, false, true);
                 }
                 throw accountNotFound();
             }
@@ -212,12 +214,16 @@ public class SupportAccountDeletion {
                             + "\nRequest came as: " + t.source()
                             + "\n\nIf nobody on the team should have done this, remove that person's access now.");
             return new AccountDeleted(userId, shopId, closed.map(OwnedShop::autoPay).orElse(false), false,
-                    closed.map(OwnedShop::googlePlay).orElse(false), false);
+                    closed.map(OwnedShop::googlePlay).orElse(false), false, false);
         });
-        if (done != null && done.autoPayStopped() && done.shopClosed() != null
-                && shops.autoPayStopPending(done.shopClosed())) {
-            // read after the commit: the cancel is tried at Razorpay right then (SubscriptionService.cancelAfterCommit)
-            return new AccountDeleted(done.userId(), done.shopClosed(), true, true, done.googlePlayStopped(), false);
+        if (done != null && done.shopClosed() != null && (done.autoPayStopped() || done.googlePlayStopped())) {
+            // read after the commit: the cancels are tried at Razorpay and Google right then (cancelAfterCommit)
+            boolean razorpayWaits = done.autoPayStopped() && shops.autoPayStopPending(done.shopClosed());
+            boolean playWaits = done.googlePlayStopped() && shops.googlePlayStopPending(done.shopClosed());
+            if (razorpayWaits || playWaits) {
+                return new AccountDeleted(done.userId(), done.shopClosed(), done.autoPayStopped(), razorpayWaits,
+                        done.googlePlayStopped(), playWaits, false);
+            }
         }
         return done;
     }

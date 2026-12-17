@@ -47,10 +47,12 @@ public class SubscriptionNoticeJob {
     private final TransactionTemplate transactions;
     private final Clock clock;
     private final boolean enabled;
+    private final SubscriptionAdmin admin;
 
     public SubscriptionNoticeJob(SubscriptionStore store, SubscriptionService subscriptions, JobLeases leases,
                                  PlatformTransactionManager transactions, Clock clock,
-                                 @Value("${app.jobs.enabled:true}") boolean enabled) {
+                                 @Value("${app.jobs.enabled:true}") boolean enabled, SubscriptionAdmin admin) {
+        this.admin = admin;
         this.store = store;
         this.subscriptions = subscriptions;
         this.leases = leases;
@@ -71,6 +73,7 @@ public class SubscriptionNoticeJob {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         transactions.executeWithoutResult(s -> store.forgetEvents(now.minus(KEEP_EVENTS), 1000));
         subscriptions.retryCancellations(BATCH);
+        admin.digestIfWaiting();   // Deepak's 2: refunds or cancels stuck, emailed at most every 6 hours
         LocalTime time = LocalTime.ofInstant(now, SubscriptionService.INDIA);
         // Only while salons can pay (PaymentsReady): without payments set up nobody is hidden, so nobody is told so
         if (!subscriptions.paymentsReady() || time.isBefore(FROM) || !time.isBefore(UNTIL)) {
