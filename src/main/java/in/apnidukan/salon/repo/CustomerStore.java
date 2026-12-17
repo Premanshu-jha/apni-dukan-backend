@@ -457,6 +457,17 @@ public class CustomerStore {
                 yes ? by : null, yes ? words : null, yes ? language : null, by, at(now));
     }
 
+    /**
+     * A6: the language of this number's latest yes at any salon (the ticker's, the templates'), for the answer to START
+     * (T4); empty when it never said yes. ix_walk_in_contacts_phone.
+     */
+    public Optional<String> latestYesLanguage(String phone) {
+        return main.queryForList("""
+                SELECT wa_language FROM walk_in_contacts WHERE phone = ? AND whatsapp_ok AND wa_language IS NOT NULL
+                ORDER BY whatsapp_ok_at DESC NULLS LAST, created_at DESC LIMIT 1""", String.class, phone).stream()
+                .findFirst();
+    }
+
     /** The salon's yes for this number, if its latest walk-in row has one (see {@link #whatsAppYes}). */
     public Optional<WhatsAppYes> whatsAppYesOf(UUID shopId, String phone) {
         return main.query("""
