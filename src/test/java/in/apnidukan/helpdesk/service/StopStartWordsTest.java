@@ -6,14 +6,15 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Deepak 9/10: START is understood in the same six languages as STOP (the words are drafts for Lakshmi to check). */
+/** Deepak 9/10: START is understood in the same six languages as STOP (the words checked by Lakshmi). */
 class StopStartWordsTest {
 
     @Test
     void startWorksInTheSameSixLanguagesAsStop() {
         // English, Hindi, Telugu, Marathi, Tamil, Kannada: one START word each, as typed (a full stop after it too)
         for (String start : List.of("START", "Start.", "शुरू करें", "शुरू।", "ప్రారంభించండి", "सुरू करा!",
-                "தொடங்கு", "ಪ್ರಾರಂಭಿಸಿ")) {
+                "தொடங்கு", "ಪ್ರಾರಂಭಿಸಿ",
+                "चालू करो", "మొదలుపెట్టండి", "चालू करा", "ஆரம்பி", "ಶುರು ಮಾಡಿ", "स्टार्ट")) {
             assertThat(TicketService.isStart(start)).as(start).isTrue();
             assertThat(TicketService.isStop(start)).as(start).isFalse();
         }

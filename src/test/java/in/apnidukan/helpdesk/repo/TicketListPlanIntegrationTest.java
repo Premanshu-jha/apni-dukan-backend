@@ -25,8 +25,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * F3 (Siddharth): the admin ticket list, Pro salons' tickets first, is read in index order. Each status and Pro group
  * is its own branch, cut at the page (LIMIT) on an index scan (V182, V183), and only the branches' few rows are sorted
- * at the top: never a sort of every open ticket (111 ms at 600k tickets). Checked on the plan Postgres picks, with
- * sequential scans off so the empty test table plans as a big one would.
+ * at the top: never a sort of every open ticket (111 ms at 600k tickets). Checked on the plan Postgres picks for a
+ * table of {@value #ROWS} tickets (mostly resolved, a tenth from Pro salons) with fresh statistics, written, analysed
+ * and explained in one transaction that is rolled back, the statistics then taken again from the real rows.
+ *
+ * <p>Why not on the shared test table as it is (seen failing once in CI, 17 Dec 2026): it holds a handful of rows
+ * left by other test classes, or none, and its statistics are whatever autovacuum last saw. Every index then costs
+ * the same (about 8, one row expected), so Postgres was free to read a branch by another index (the unresolved-due
+ * one) and sort its "one row": a tie decided by leftover state, not the plan a big table gets.
  */
 @EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
 @SpringBootTest
@@ -44,6 +50,9 @@ class TicketListPlanIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final EnumSet<TicketStatus> ACTIVE = EnumSet.of(TicketStatus.OPEN, TicketStatus.WAITING);
 
+    /** Tickets written for the plan (a few seconds; rolled back). */
+    static final int ROWS = 30_000;
+
     @Test
     void everyPageOfTheProFirstListIsIndexOrderedBranchesWithOneSmallSortOnTop() {
         Instant at = Instant.parse("2026-12-17T06:30:00Z");
@@ -59,8 +68,10 @@ class TicketListPlanIntegrationTest {
                         false, 50),
                 // Pro only
                 store.listQuery(null, ACTIVE, false, false, true, null, null, null, false, null, null, null, 50));
-        for (TicketStore.Query q : pages) {
-            JsonNode plan = plan(q);
+        List<JsonNode> plans = plans(pages, someone);
+        for (int i = 0; i < pages.size(); i++) {
+            TicketStore.Query q = pages.get(i);
+            JsonNode plan = plans.get(i);
             List<JsonNode> sorts = new ArrayList<>();
             List<JsonNode> appends = new ArrayList<>();
             walk(plan, sorts, appends);
@@ -73,13 +84,50 @@ class TicketListPlanIntegrationTest {
         }
     }
 
-    private JsonNode plan(TicketStore.Query q) {
-        String json = new TransactionTemplate(transactions).execute(s -> {
-            jdbc.execute("SET LOCAL enable_seqscan = off");
-            jdbc.execute("SET LOCAL enable_bitmapscan = off");
-            return jdbc.queryForObject("EXPLAIN (FORMAT JSON) " + q.sql(), String.class, q.args().toArray());
-        });
-        return JSON.readTree(json).get(0).path("Plan");
+    /**
+     * The plans of these statements over {@value #ROWS} tickets with their statistics, shared among five support
+     * people ({@code someone} one of them, as a support person with a long history); nothing is left behind.
+     */
+    private List<JsonNode> plans(List<TicketStore.Query> queries, UUID someone) {
+        List<JsonNode> out = new ArrayList<>();
+        try {
+            new TransactionTemplate(transactions).executeWithoutResult(s -> {
+                List<UUID> team = new ArrayList<>(List.of(someone));
+                for (int i = 1; i < 5; i++) {
+                    team.add(UUID.randomUUID());
+                }
+                for (int i = 0; i < team.size(); i++) {
+                    in.apnidukan.support.TestData.user(jdbc, team.get(i), "93999" + String.format("%05d", i));
+                }
+                jdbc.update("""
+                        INSERT INTO tickets (id, source, status, subject, assignee_id, created_at, updated_at,
+                                             last_message_at, resolved_at, pro)
+                        SELECT gen_random_uuid(), 'CUSTOMER',
+                               CASE WHEN g % 10 = 0 THEN 'OPEN' WHEN g % 10 = 1 THEN 'WAITING' ELSE 'RESOLVED' END,
+                               'Plan test', (?::uuid[])[1 + (g / 10) % 5], t, t, t, CASE WHEN g % 10 > 1 THEN t END,
+                               g % 10 = 3 OR g % 20 = 0
+                        FROM generate_series(1, ?) g,
+                             LATERAL (SELECT TIMESTAMPTZ '2026-01-01' + g * INTERVAL '10 minutes' AS t) x""",
+                        ps -> {
+                            ps.setArray(1, ps.getConnection().createArrayOf("uuid", team.toArray()));
+                            ps.setInt(2, ROWS);
+                        });
+                jdbc.execute("ANALYZE tickets");
+                // Kept as in the first version of this test: no sequential or bitmap scan, so only index paths and
+                // their order are compared
+                jdbc.execute("SET LOCAL enable_seqscan = off");
+                jdbc.execute("SET LOCAL enable_bitmapscan = off");
+                for (TicketStore.Query q : queries) {
+                    String json = jdbc.queryForObject("EXPLAIN (FORMAT JSON) " + q.sql(), String.class,
+                            q.args().toArray());
+                    out.add(JSON.readTree(json).get(0).path("Plan"));
+                }
+                s.setRollbackOnly();   // the rows go; pg_class's row count is put right below
+            });
+        } finally {
+            jdbc.execute("ANALYZE tickets");
+        }
+        return out;
     }
 
     private static void walk(JsonNode node, List<JsonNode> sorts, List<JsonNode> appends) {

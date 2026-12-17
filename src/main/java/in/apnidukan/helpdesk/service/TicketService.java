@@ -821,14 +821,16 @@ public class TicketService {
 
     /**
      * What people write to get WhatsApp messages from us again, in the same six languages as STOP (Deepak 9/10; the
-     * whole message). DRAFTS for Lakshmi to check: Hindi, Telugu, Marathi, Tamil, Kannada.
+     * whole message). Checked by Lakshmi: the everyday words, in the same two forms as STOP (familiar and polite), and
+     * "start" typed in each script.
      */
     static final Set<String> START_WORDS = Set.of("start",
-            "शुरू", "शुरू करें", "शुरू करो", "चालू करो",           // Hindi (draft)
-            "ప్రారంభించు", "ప్రారంభించండి", "మొదలు పెట్టు",       // Telugu (draft)
-            "सुरू करा", "सुरू",                                   // Marathi (draft)
-            "தொடங்கு", "தொடங்குங்கள்",                            // Tamil (draft)
-            "ಪ್ರಾರಂಭಿಸಿ", "ಶುರು ಮಾಡಿ");                           // Kannada (draft)
+            "शुरू", "शुरू करें", "शुरू करो", "चालू करो", "चालू करें", "चालू", "स्टार्ट", // Hindi (स्टार्ट: Marathi too)
+            "ప్రారంభించు", "ప్రారంభించండి", "మొదలు పెట్టు", "మొదలు పెట్టండి",
+            "మొదలుపెట్టు", "మొదలుపెట్టండి", "స్టార్ట్", "స్టార్ట్ చేయండి",   // Telugu
+            "सुरू करा", "सुरू", "चालू करा", "पुन्हा सुरू करा",   // Marathi
+            "தொடங்கு", "தொடங்குங்கள்", "ஆரம்பி", "ஆரம்பியுங்கள்", "ஸ்டார்ட்",   // Tamil
+            "ಪ್ರಾರಂಭಿಸಿ", "ಶುರು ಮಾಡಿ", "ಶುರು ಮಾಡು", "ಶುರು", "ಸ್ಟಾರ್ಟ್");   // Kannada
 
     /** START in any of the six languages (as STOP: any case, a full stop after it). */
     static boolean isStart(String text) {
