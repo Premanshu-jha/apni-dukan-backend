@@ -2,6 +2,8 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
+import in.apnidukan.common.notify.Language;
+import in.apnidukan.common.notify.NoticeTexts;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.domain.SalonTime;
@@ -190,6 +192,15 @@ public class VisitFollowUpJob {
             return names.get(0);
         }
         return String.join(", ", names.subList(0, names.size() - 1)) + " and " + names.get(names.size() - 1);
+    }
+
+    /**
+     * services() in a language (a WhatsApp message's value, sent in the walk-in's language): the names joined with
+     * that language's "and" (list.and: "Haircut और Beard trim", Telugu "Haircut, Beard trim").
+     */
+    static String services(List<String> names, Language language) {
+        return NoticeTexts.fill(language, "{services}", java.util.Map.of("services", servicesValue(names)))
+                .orElseGet(() -> services(names));
     }
 
     /** services() as a text's value: the names as they are, joined with the reader's "and". */

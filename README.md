@@ -1706,8 +1706,10 @@ effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
   waiting after their last day lapse (the barber is told it wasn't answered in time); those of salons now on Start
   close (told "Ask the owner").
 - Messages (push and inbox, no SMS), texts in `notices/*.properties` in all six languages: `SALON_LEAVE_REQUESTED` to
-  the owner (opens `/salon/week`); `SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`, `SALON_LEAVE_LAPSED` ("Your leave
-  request wasn't answered in time. Ask the owner.") and `SALON_LEAVE_CLOSED` to the barber (open `/salon/leave`).
+  the owner (opens `/salon/week`); `SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`, `SALON_LEAVE_LAPSED` ("Leave
+  request not answered" / "{when}. Ask the owner.") and `SALON_LEAVE_CLOSED` ("Leave request closed" / "{when}. Ask the
+  owner.") to the barber (open `/salon/leave`); the owner's "{name} asked for leave" / "{when}. Open Barbers' week to
+  answer."; a declined one "Your leave request wasn't approved".
 - `GET /salon/leave-requests/mine` answers the JSON `null` before the barber's first request.
 - Scenarios: `docs/scenarios.md`, "Grow/Pro stream B".
 
@@ -4218,12 +4220,15 @@ app has its own policy, with a version (the date it last changed): `app.policy.c
 partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
 with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
 the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
-**`POST /auth/me/consent`** `{"version": "2026-12-11", "adult": true}` records it (who, which app, which version,
+**`POST /auth/me/consent`** `{"version": "2026-12-17", "adult": true}` records it (who, which app, which version,
 when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
 being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
 app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
 Changing a version makes everyone agree again on their next open. **Change the version together with the policy's
 text in the app** (`src/lib/business.ts`, `policiesUpdated`, in both the customer and partner apps).
+**Release notes, Grow/Pro round:** both versions are `2026-12-17` (the walk-in WhatsApp, birthdays, loyalty and the
+customers' numbers shown to salons). If the release day moves, the backend's two versions and both apps' policy dates
+move together, in the same release.
 **Deploy order for a new policy version** (as for 2026-12-09, when the operator became Clozest Network Private
 Limited):
 

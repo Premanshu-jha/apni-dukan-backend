@@ -2,6 +2,7 @@ package in.apnidukan.shops.service;
 
 import in.apnidukan.common.context.RazorpayEvents;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.notify.IndianRupees;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.shops.domain.Plan;
@@ -574,9 +575,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         Plan plan = planFor(sub, row);
                         int price = catalog.price(plan);
                         tell(row.shopId(), "SUBSCRIPTION_AUTOPAY", "AutoPay is on",
-                                named(plan, ": ") + "₹" + price + " will be paid each month by itself, until you "
-                                        + "stop it.", now,
-                                text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", price)));
+                                named(plan, ": ") + "₹" + IndianRupees.format(price) + " will be paid each month by "
+                                        + "itself, until you stop it.", now,
+                                text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", IndianRupees.format(price))));
                     }
                 }
                 case "subscription.pending" -> {
@@ -584,18 +585,19 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         Plan plan = planFor(sub, row);
                         int price = catalog.price(plan);
                         tell(row.shopId(), "SUBSCRIPTION_FAILED", "Payment didn't go through",
-                                "This month's ₹" + price + " AutoPay for " + PlanChanges.label(plan)
+                                "This month's ₹" + IndianRupees.format(price) + " AutoPay for " + PlanChanges.label(plan)
                                         + " failed. It will be tried again; check "
                                         + "your UPI app or bank has money and the AutoPay is on.", now,
-                                text("SUBSCRIPTION_FAILED", plan, Map.of("price", price)));
+                                text("SUBSCRIPTION_FAILED", plan, Map.of("price", IndianRupees.format(price))));
                     }
                 }
                 case "subscription.halted", "subscription.cancelled" -> {
                     if (kept && !play) {
                         Row after = store.find(row.shopId()).orElseThrow();
                         tell(row.shopId(), "SUBSCRIPTION_STOPPED", "AutoPay stopped",
-                                "AutoPay for your salon has stopped. It stays on until " + day(after.accessUntil())
-                                        + "; open Clozest to pay and keep taking online bookings.", now,
+                                "AutoPay for your salon has stopped. Your salon stays on Clozest until "
+                                        + day(after.accessUntil()) + "; open Clozest to pay and keep taking online "
+                                        + "bookings.", now,
                                 Notifications.Text.of("SUBSCRIPTION_STOPPED",
                                         Map.of("day", dayValue(after.accessUntil()))));
                     }
@@ -745,8 +747,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
     private void tellPaid(Row row, Instant paidUntil, String planName, int rupees, Instant now) {
         Plan plan = Plan.of(planName).orElseGet(() -> messagePlan(row));
         tell(row.shopId(), "SUBSCRIPTION_PAID", "Payment received",
-                "₹" + rupees + " received for your salon (" + PlanChanges.label(plan) + "). Paid up to " + day(paidUntil) + ". Customers can find and book it.", now,
-                text("SUBSCRIPTION_PAID", plan, Map.of("price", rupees, "day", dayValue(paidUntil))));
+                "₹" + IndianRupees.format(rupees) + " received for your salon (" + PlanChanges.label(plan)
+                        + "). Paid up to " + day(paidUntil) + ". Customers can find and book it.", now,
+                text("SUBSCRIPTION_PAID", plan, Map.of("price", IndianRupees.format(rupees), "day",
+                        dayValue(paidUntil))));
     }
 
     /** Google Play paid the salon up to {@code paidUntil}: as {@link #paid}, noted as Google Play's (the row locked). */

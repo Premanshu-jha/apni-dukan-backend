@@ -426,6 +426,9 @@ class SubscriptionIntegrationTest {
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "PAID")
                 .containsEntry("canPay", true);
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_STOPPED'")).isPositive();
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_STOPPED' AND body LIKE 'AutoPay for your salon "
+                + "has stopped. Your salon stays on Clozest until %; open Clozest to pay and keep taking online "
+                + "bookings.'")).isPositive();
 
         // A subscription no salon has: answered, changes nothing
         String stranger = event("subscription.charged", "sub_NOBODY", "active", paidTo, t + 300);
@@ -565,12 +568,19 @@ class SubscriptionIntegrationTest {
         CLOCK.set(HIDDEN.minusSeconds(60));
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "GRACE");
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody()).hasSize(1);
+        String byCode = "/salons/by-code/" + jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?",
+                Long.class, salon);
+        assertThat(get(byCode, customer).body()).isEqualTo(Map.of("id", salon.toString()));
         // Midnight: hidden
         CLOCK.set(HIDDEN.plusSeconds(1));
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "HIDDEN");
         List<?> near = (List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody();
         assertThat(near).isEmpty();
         assertThat(get("/salons/" + salon, customer).body()).containsEntry("notTakingBookings", true);
+        // Its number (clozest.in/?from=) finds nothing while hidden, as the list
+        Reply hiddenCode = get(byCode, customer);
+        assertThat(hiddenCode.status()).isEqualTo(404);
+        assertThat(hiddenCode.code()).isEqualTo("SALON_NOT_FOUND");
         Reply refused = book(at(LocalDate.of(2026, 12, 15), "12:00"), haircut);
         assertThat(refused.status()).isEqualTo(409);
         assertThat(refused.code()).isEqualTo("SALON_NOT_BOOKABLE");
@@ -591,6 +601,7 @@ class SubscriptionIntegrationTest {
         webhook(charged, sign(charged), "evt_pay");
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody()).hasSize(1);
         assertThat(get("/salons/" + salon, customer).body()).containsEntry("notTakingBookings", false);
+        assertThat(get(byCode, customer).body()).isEqualTo(Map.of("id", salon.toString()));
         assertThat(book(at(LocalDate.of(2026, 12, 15), "12:00"), haircut).status()).isEqualTo(201);
     }
 
@@ -605,6 +616,11 @@ class SubscriptionIntegrationTest {
         assertThat(notices.runOnce()).isZero();
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDING' AND user_id = '" + owner + "'"))
                 .isEqualTo(1);
+        // A trial salon that hasn't picked a plan is asked to pick one (no price named)
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDING' AND body = 'Pick your plan and set up "
+                + "AutoPay in Clozest so customers can keep booking you. Nothing is taken before 10 Dec 2026.'"))
+                .as(String.valueOf(jdbc.queryForList("SELECT body FROM notification_jobs "
+                        + "WHERE type = 'SUBSCRIPTION_ENDING'"))).isEqualTo(1);
         CLOCK.set(end.plusSeconds(60));
         assertThat(notices.runOnce()).isEqualTo(1);
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDED'")).isEqualTo(1);
@@ -619,6 +635,9 @@ class SubscriptionIntegrationTest {
         assertThat(notices.runOnce()).isEqualTo(1);
         assertThat(notices.runOnce()).isZero();
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_HIDDEN'")).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_HIDDEN' AND body = 'Your salon is hidden on "
+                + "Clozest and takes no new online bookings. Pay for Clozest Grow (₹999 a month) in Clozest to show it "
+                + "again. Bookings already made stay.'")).isEqualTo(1);
         // The helper is never told: only the owner pays
         assertThat(count("notification_jobs WHERE type LIKE 'SUBSCRIPTION_%' AND user_id = '" + helper + "'"))
                 .isZero();

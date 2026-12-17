@@ -62,7 +62,11 @@ public class LeaveRequests {
     static final String BARBER_URL = "/salon/leave";
     private static final String DAY_PATTERN = "d MMM";
     /** A lapsed request: never "got a no" (nobody said no; decided 17 Dec 2026). */
-    static final String LAPSED_TITLE = "Your leave request wasn't answered in time. Ask the owner.";
+    static final String LAPSED_TITLE = "Leave request not answered";
+    static final String DECLINED_TITLE = "Your leave request wasn't approved";
+    static final String CLOSED_TITLE = "Leave request closed";
+    /** After the days in the body of a closed or lapsed request. */
+    private static final String ASK_THE_OWNER = ". Ask the owner.";
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern(DAY_PATTERN, Locale.ENGLISH);
 
     /** A request as the apps get it. */
@@ -126,7 +130,7 @@ public class LeaveRequests {
         // One whose last day ended while waiting lapses now, so it never stands in the way of a new one
         Optional<Row> old = store.waiting(barber.getId());
         if (old.isPresent() && old.get().to().isBefore(today) && store.end(old.get().id(), "LAPSED", null, now)) {
-            told(old.get(), "SALON_LEAVE_LAPSED", LAPSED_TITLE, barber.getUserId(), now);
+            told(old.get(), "SALON_LEAVE_LAPSED", LAPSED_TITLE, ASK_THE_OWNER, barber.getUserId(), now);
         }
         Row r = new Row(UUID.randomUUID(), c.shopId(), barber.getId(), from, to, "WAITING", userId, now, null, null,
                 null);
@@ -139,8 +143,9 @@ public class LeaveRequests {
         String when = english(from, to);
         for (var m : memberships.members(c.shopId())) {
             if ("OWNER".equals(m.role()) && !m.userId().equals(userId)) {
-                notifications.queue(new Notice(m.userId(), "SALON_LEAVE_REQUESTED", null, now, "Leave request",
-                        barber.getName() + ": " + when, OWNER_URL, Map.of())
+                notifications.queue(new Notice(m.userId(), "SALON_LEAVE_REQUESTED", null, now,
+                        barber.getName() + " asked for leave", when + ". Open Barbers' week to answer.", OWNER_URL,
+                        Map.of())
                         .in("SALON_LEAVE_REQUESTED", Map.of("name", barber.getName(), "when", when(from, to))));
             }
         }
@@ -191,7 +196,7 @@ public class LeaveRequests {
         AppointmentView block = day.addLeaveForRequest(userId, r.staffId(), r.from(), r.to());
         store.approve(r.id(), userId, block.id(), now);   // the row is locked and waiting: it changes
         Row done = store.find(r.id()).orElseThrow();
-        told(done, "SALON_LEAVE_APPROVED", "Your leave is approved", login(r.staffId()), now);
+        told(done, "SALON_LEAVE_APPROVED", "Your leave is approved", "", login(r.staffId()), now);
         return view(done, name(r.staffId()));
     }
 
@@ -204,7 +209,7 @@ public class LeaveRequests {
         Instant now = now();
         store.end(r.id(), "DECLINED", userId, now);
         Row done = store.find(r.id()).orElseThrow();
-        told(done, "SALON_LEAVE_DECLINED", "Your leave request got a no", login(r.staffId()), now);
+        told(done, "SALON_LEAVE_DECLINED", DECLINED_TITLE, "", login(r.staffId()), now);
         return view(done, name(r.staffId()));
     }
 
@@ -223,7 +228,7 @@ public class LeaveRequests {
         List<Row> lapsed = store.lapse(today(now), now, limit);
         Map<UUID, UUID> logins = logins(lapsed.stream().map(Row::staffId).toList());
         for (Row r : lapsed) {
-            told(r, "SALON_LEAVE_LAPSED", LAPSED_TITLE, logins.get(r.staffId()), now);
+            told(r, "SALON_LEAVE_LAPSED", LAPSED_TITLE, ASK_THE_OWNER, logins.get(r.staffId()), now);
         }
         return lapsed.size();
     }
@@ -234,8 +239,7 @@ public class LeaveRequests {
         List<Row> closed = store.close(shopId, now);
         Map<UUID, UUID> logins = logins(closed.stream().map(Row::staffId).toList());
         for (Row r : closed) {
-            told(r, "SALON_LEAVE_CLOSED", "Your leave request was closed. Ask the owner.", logins.get(r.staffId()),
-                    now);
+            told(r, "SALON_LEAVE_CLOSED", CLOSED_TITLE, ASK_THE_OWNER, logins.get(r.staffId()), now);
         }
         return closed.size();
     }
@@ -269,11 +273,12 @@ public class LeaveRequests {
         return r;
     }
 
-    private void told(Row r, String type, String title, UUID login, Instant now) {
+    /** @param after the English body's words after the days ("" or ". Ask the owner.") */
+    private void told(Row r, String type, String title, String after, UUID login, Instant now) {
         if (login == null) {
             return;   // no sign-in any more: nobody to tell
         }
-        notifications.queue(new Notice(login, type, r.id(), now, title, english(r.from(), r.to()), BARBER_URL,
+        notifications.queue(new Notice(login, type, r.id(), now, title, english(r.from(), r.to()) + after, BARBER_URL,
                 Map.of()).in(type, Map.of("when", when(r.from(), r.to()))));
     }
 
