@@ -39,7 +39,7 @@ class SupportAccountDeletionTest {
         UUID customer = UUID.randomUUID();
         Instant now = Instant.parse("2026-12-17T06:30:00Z");
         Ticket ticket = new Ticket(UUID.randomUUID(), 1043, TicketSource.CUSTOMER, TicketStatus.OPEN, "Delete me",
-                customer, null, null, null, now, now, null, 0, true, null, false, false, null, false, null, null);
+                customer, null, null, null, now, now, null, 0, true, null, false, false, null, false, null, null, null);
         TicketStore tickets = mock(TicketStore.class);
         when(tickets.find(ticket.id())).thenReturn(Optional.of(ticket));
         UserDirectory users = mock(UserDirectory.class);
