@@ -83,7 +83,8 @@ class PanelNoticeTextsTest {
         assertThat(NoticeTexts.body(Language.EN, pick)).contains("Pick your plan and set up AutoPay in Clozest so "
                 + "customers can keep booking you. Nothing is taken before 10 Dec 2026.");
         assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_AUTOPAY_PLAN", Map.of("plan", "Clozest Pro",
-                "price", IndianRupees.format(1999))))).contains("Clozest Pro: ₹1,999 will be paid each month");
+                "price", IndianRupees.format(1999)))))
+                .contains("Clozest Pro: ₹1,999 will be paid each month by itself, until you stop it.");
     }
 
     @Test
