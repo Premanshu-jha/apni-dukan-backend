@@ -1080,8 +1080,6 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 | 22.69 | Refunds that don't go through (D6) | Listed (failed, or 3 tries) newest first, counted for the alert, ERROR each try; settled by hand with a note; 409 `NOT_FAILING` | Admin payments | SIT `refundsThatDontGoThroughAreListedCountedForTheAlertAndSettledByHand` | OK-tested |
 | 22.70 | A Pro ticket older than a page of others | First on page 1 ("we reply to Pro salons first"); the cursor (pro, lastMessageAt, id) gives the rest, nothing twice, with or without `beforePro` | Admin ticket list | PSIT `proTicketsComeFirstOnEveryPageAndTheCursorCarriesPro` | OK-tested |
 | 22.71 | The admin "Call-backs waiting" view | Waiting ones, oldest due first, with salon name, the owner's number, due time and overdue; called ones leave; not support: no page | Admin helpdesk | PSIT `callBacksWaitingAreListedOldestDueFirstWithTheSalonAndTheNumberForSupportOnly` | OK-tested |
-| 21.23 | M11 and M10 with loyalty (stream C's rows keyed by the walk-in's number) | Support's delete and a closed salon remove the number's counted visits and unused rewards; rewards given stay without the number (`who` 'D' + id) | — | WWIT `aNumberGoes12Months…`, CIT `aClosedSalonsWalkInNumbersGoToTheLockedCopy` | OK-tested |
-| 21.24 | The customer app's free times with an earned reward / none / not on Pro | `reward {percent}`, each start's `rewardTotalPaise` (the booking costs that); null when none; nothing held or written | Struck price | LIT `theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing` | OK-tested |
 
 ## Panel round: message words (`fix/panel-rahul`, from `feat/grow-pro` `7a3cd1c`)
 
