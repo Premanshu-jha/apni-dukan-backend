@@ -30,8 +30,9 @@ public interface AccountDeletions {
     String sendSupportCode(UUID userId, String ip);
 
     /**
-     * N1: the code the person read out. Wrong: 400 WRONG_CODE (attempts left), the 5th wrong one TOO_MANY_ATTEMPTS
-     * (send a new one); expired or used: CODE_EXPIRED. A right one works once.
+     * N1: the code the person read out. Wrong: 400 WRONG_CODE (attempts left), the 5th wrong one 429
+     * TOO_MANY_ATTEMPTS (send a new one); 429 TRY_LATER, LOCKED_FOR_TODAY as the login code; expired or used: 400
+     * CODE_EXPIRED. A right one works once.
      */
     void verifySupportCode(UUID userId, String code, String ip);
 }

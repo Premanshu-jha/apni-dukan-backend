@@ -490,13 +490,16 @@ Support people (on tickets given to them) and super admins only. Two steps from 
 - `POST /api/v1/admin/tickets/{ticketId}/account-deletion/send-code` (no body) → 202
   `{"userId": "5b1e…", "sentTo": "ending 45"}`: an SMS code to the phone of the account the ticket names (never the
   number in the answer). Then ask the person to read it out. Errors: 409 `CODE_NOT_NEEDED` (not a ticket made by hand),
-  404 `ACCOUNT_NOT_FOUND`, 409 `TEAM_MEMBER` / the app's own refusals, 429 `TOO_MANY_REQUESTS` with `Retry-After`
-  (the login code's limits: 3 codes to a phone in 10 minutes, per network; and step 1's 30 an hour per person), 503
-  `SMS_BUDGET` / `SERVICE_BUSY`.
+  404 `ACCOUNT_NOT_FOUND`, 409 `TEAM_MEMBER` / the app's own refusals, 429 `TOO_MANY_CODES` (the login code's
+  limits: 3 codes to a phone in 10 minutes), 429 `TOO_MANY_REQUESTS` with `Retry-After` (codes sent from this network
+  in the hour, and step 1's 30 an hour per person), 503 `SMS_PAUSED` (the SMS budget: no code goes now), 503
+  `SMS_FAILED` (the SMS provider didn't take it: try again), 503 `SERVICE_BUSY` (the counts can't be checked).
 - `POST /api/v1/admin/tickets/{ticketId}/account-deletion/verify-code` `{"userId": "<send-code's userId>",
   "code": "123456"}` → 200 `{"userId": "5b1e…", "verifiedUntil": "2026-12-17T07:00:00Z"}`. Then steps 1 and 2 work on
-  this ticket for this account for 30 minutes. Errors: 400 `WRONG_CODE` (with attempts left), 400
-  `TOO_MANY_ATTEMPTS` (the 5th wrong: send a new code), 400 `CODE_EXPIRED` (10 minutes, or used), 400
+  this ticket for this account for 30 minutes. Errors: 400 `WRONG_CODE` (with attempts left), 429
+  `TOO_MANY_ATTEMPTS` (the 5th wrong: send a new code), 429 `TRY_LATER` with `Retry-After` (a wait after wrong codes
+  is running), 429 `LOCKED_FOR_TODAY` (10 wrong codes from this network today), 429 `TOO_MANY_REQUESTS` (checks from
+  this network in the hour), 400 `CODE_EXPIRED` (10 minutes, or used), 400
   `VALIDATION_FAILED` (not 6 digits), 409 `ACCOUNT_CHANGED` (the ticket now names another account), 409
   `CODE_NOT_NEEDED`.
 
