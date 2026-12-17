@@ -1670,8 +1670,8 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   Number lookups at the counter: 120 an hour per person. An online customer's birthday on their page: owner only. A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
   support first finds the salons holding it: `POST /admin/salon/walk-in-numbers/lookup {phone}` (support people and
   super admins only, 403 `SUPPORT_ONLY` for field agents and anyone else; +91 / 0 / spaces taken off, 400
-  `INVALID_PHONE`) answers `[{shopId, shopCode, salonName, walkIns, birthday}]`, by name, at most 50, `[]` when none
-  (a salon holding only a birthday for it shows `walkIns: 0`). At most 30 lookups an hour per person (429
+  `INVALID_PHONE`) answers `[{shopId, shopCode, salonName, walkIns, birthday, loyalty}]`, by name, at most 50, `[]` when
+  none (a salon holding only a birthday or loyalty for it shows `walkIns: 0`; `loyalty`: Pro loyalty visits or rewards). At most 30 lookups an hour per person (429
   `TOO_MANY_REQUESTS`; while that count can't be checked, 503 `SERVICE_BUSY`, never let through). The number goes in
   the body, never the URL, and is never logged. Each lookup and each delete is written to the team's change log
   (`admin_events` `WALK_IN_NUMBER_LOOKUP` / `WALK_IN_NUMBER_DELETED`: who, when, how many salons found or rows

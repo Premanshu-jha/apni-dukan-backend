@@ -895,17 +895,25 @@ class WalkInWhatsAppIntegrationTest {
                 + "VALUES (?, ?, 1, 2, ?, now())", other, PHONE, otherOwner);
         UUID third = UUID.randomUUID();
         TestData.salon(jdbc, third, person("Third Owner"));
+        // A Pro salon holding the number only in its loyalty (a counted visit and a reward given)
+        UUID zed = UUID.randomUUID();
+        TestData.salon(jdbc, zed, person("Zed Owner"));
+        jdbc.update("UPDATE shops SET name = 'Zed Barbers' WHERE id = ?", zed);
+        jdbc.update("INSERT INTO loyalty_visits (appointment_id, shop_id, who, day, counted_at) "
+                + "VALUES (?, ?, ?, DATE '2026-12-01', now())", UUID.randomUUID(), zed, "P" + PHONE);
         UUID support = supportPerson();
 
         Reply found = adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", "+91 98480 12345"), support);
         assertThat(found.status()).as(found.text()).isEqualTo(200);
         List<?> salons = (List<?>) found.body();
-        assertThat(salons).hasSize(2);
-        // By name: Anand Salon, then Sharma Hair
+        assertThat(salons).hasSize(3);
+        // By name: Anand Salon, Sharma Hair, Zed Barbers
         Map<String, Object> anand = map(salons.get(0));
-        assertThat(anand).containsOnlyKeys("shopId", "shopCode", "salonName", "walkIns", "birthday")
+        assertThat(anand).containsOnlyKeys("shopId", "shopCode", "salonName", "walkIns", "birthday", "loyalty")
                 .containsEntry("shopId", other.toString()).containsEntry("salonName", "Anand Salon")
-                .containsEntry("walkIns", 0).containsEntry("birthday", true);
+                .containsEntry("walkIns", 0).containsEntry("birthday", true).containsEntry("loyalty", false);
+        assertThat(map(salons.get(2))).containsEntry("shopId", zed.toString()).containsEntry("walkIns", 0)
+                .containsEntry("birthday", false).containsEntry("loyalty", true);
         assertThat(anand.get("shopCode")).isEqualTo(jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?",
                 Integer.class, other));
         assertThat(map(salons.get(1))).containsEntry("shopId", salon.toString())
@@ -919,8 +927,9 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(map(gone.body())).as(gone.text()).containsEntry("walkIns", 2).containsEntry("birthday", true);
         List<?> after = (List<?>) adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", PHONE), support)
                 .body();
-        assertThat(after).hasSize(1);
+        assertThat(after).hasSize(2);
         assertThat(map(after.get(0))).containsEntry("shopId", other.toString());
+        assertThat(map(after.get(1))).containsEntry("shopId", zed.toString());
         // A number no salon holds: an empty list
         Reply none = adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", "9876500000"), support);
         assertThat(none.status()).isEqualTo(200);
@@ -930,9 +939,9 @@ class WalkInWhatsAppIntegrationTest {
         // names no salon; a delete names the salon it was at (Nikhil's F5a: support can be asked which)
         assertThat(jdbc.queryForList("SELECT event || ' ' || detail FROM admin_events WHERE by_user = ? "
                 + "ORDER BY at, event", String.class, support)).containsExactlyInAnyOrder(
-                "WALK_IN_NUMBER_LOOKUP salons found: 2",
+                "WALK_IN_NUMBER_LOOKUP salons found: 3",
                 "WALK_IN_NUMBER_DELETED salon: " + salon + ", walk-in rows: 2, birthday: yes",
-                "WALK_IN_NUMBER_LOOKUP salons found: 1", "WALK_IN_NUMBER_LOOKUP salons found: 0");
+                "WALK_IN_NUMBER_LOOKUP salons found: 2", "WALK_IN_NUMBER_LOOKUP salons found: 0");
         String logged = String.join(" ", jdbc.queryForList("SELECT event || coalesce(phone, '') || "
                 + "coalesce(detail, '') FROM admin_events", String.class));
         assertThat(logged).doesNotContain(PHONE).doesNotContain("9876500000").doesNotContain("Sharma")

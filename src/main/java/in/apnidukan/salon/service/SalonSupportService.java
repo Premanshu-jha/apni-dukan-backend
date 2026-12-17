@@ -128,7 +128,8 @@ public class SalonSupportService {
         requireLeft("walk-in-lookup:" + adminId, "Too many number lookups in the last hour. Please try again a little "
                 + "later.");
         List<SalonWithNumber> found = customers.salonsWithNumber(phone, LOOKUP_SALONS).stream()
-                .map(h -> new SalonWithNumber(h.shopId(), h.shopCode(), h.salonName(), h.walkIns(), h.birthday()))
+                .map(h -> new SalonWithNumber(h.shopId(), h.shopCode(), h.salonName(), h.walkIns(), h.birthday(),
+                        h.loyalty()))
                 .toList();
         // Who looked and how many salons came back; never the number or which salons
         log.record(adminId, "WALK_IN_NUMBER_LOOKUP", "salons found: " + found.size(), clock.instant());
@@ -137,10 +138,12 @@ public class SalonSupportService {
 
     /**
      * M11: a salon holding the walk-in number looked up.
-     * @param walkIns  its walk-in rows for the number (0 when only a birthday is kept)
+     * @param walkIns  its walk-in rows for the number (0 when only a birthday or loyalty is kept)
      * @param birthday whether a birthday is kept for the number there
+     * @param loyalty  whether loyalty visits or rewards are kept for the number there (Pro; the delete takes them)
      */
-    public record SalonWithNumber(UUID shopId, long shopCode, String salonName, int walkIns, boolean birthday) {
+    public record SalonWithNumber(UUID shopId, long shopCode, String salonName, int walkIns, boolean birthday,
+                                  boolean loyalty) {
     }
 
     /**
