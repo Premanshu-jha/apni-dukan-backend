@@ -1197,10 +1197,12 @@ public class TicketService {
         if (v.equals("TO_TELL") && before != null) {
             return List.of();
         }
+        boolean dueViews = v.equals("OVERDUE") || v.equals("DUE_SOON");
         List<Ticket> tickets = store.list(unassigned ? null : assignee, statuses, unassigned, v.equals("TO_TELL"),
                 proOnly,
                 v.equals("OVERDUE") ? overdue : v.equals("DUE_SOON") ? dueSoon : null,
-                v.equals("DUE_SOON") ? overdue : null, before, beforeId, PAGE);
+                v.equals("DUE_SOON") ? overdue : null, dueViews ? now : null, v.equals("OVERDUE"), before, beforeId,
+                PAGE);
         Map<UUID, String> names = names(tickets);
         return summaries(tickets, names);
     }
@@ -1996,9 +1998,13 @@ public class TicketService {
         UUID whose = role == TeamRole.SUPER_ADMIN ? null : adminId;
         Instant overdue = now.minus(Duration.ofDays(DUE_DAYS));
         // Small index lookups (asked every 30 seconds by every open admin page), not a count over every ticket
+        Instant dueSoon = now.minus(Duration.ofDays(DUE_SOON_DAYS));
+        // Call-backs waiting count in Due soon / Overdue by their own due time (the next 10 AM after asking)
         return new Counts(store.openOf(adminId), role == TeamRole.SUPER_ADMIN ? store.unassignedCount() : 0,
-                store.unresolvedCreated(whose, now.minus(Duration.ofDays(DUE_SOON_DAYS)), overdue),
-                store.unresolvedCreated(whose, overdue, null), store.toTellOf(whose),
+                store.unresolvedCreated(whose, dueSoon, overdue)
+                        + store.callbacksWaiting(whose, now, false, dueSoon, overdue),
+                store.unresolvedCreated(whose, overdue, null) + store.callbacksWaiting(whose, now, true, overdue, null),
+                store.toTellOf(whose),
                 store.toTellLateOf(whose, now.minus(ACK_WITHIN)));
     }
 
@@ -2487,7 +2493,9 @@ public class TicketService {
         return new Summary(t.id(), t.label(), t.subject(), t.status(), t.source(), displayName(t, names),
                 t.assigneeId(), t.assigneeId() == null ? null : names.getOrDefault(t.assigneeId(), DELETED),
                 t.createdAt(), t.lastMessageAt(), t.requesterPhone() == null ? null : shownPhone(t.requesterPhone()),
-                t.status() == TicketStatus.RESOLVED ? null : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
+                t.status() == TicketStatus.RESOLVED ? null
+                        : t.callbackWaiting() && t.callbackDueAt() != null ? t.callbackDueAt()
+                        : t.dueFrom().plus(Duration.ofDays(DUE_DAYS)),
                 t.notAcknowledged(), t.reopenedAt(), preview == null ? null : preview.body(),
                 preview == null || preview.body() == null ? null : preview.direction(),
                 preview != null && preview.unread(),

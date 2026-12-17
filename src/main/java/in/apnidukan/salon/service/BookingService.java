@@ -401,8 +401,10 @@ public class BookingService {
         // A booking being moved is priced as the move will price it: from the prices it was booked at
         List<BookedService> base = booked.isEmpty() ? chosen : listPrices(booked);
         // The customer's earned loyalty reward, which a new booking here uses (a booking being moved keeps its own)
-        Optional<in.apnidukan.salon.repo.LoyaltyStore.Reward> reward = moving != null || starts.isEmpty()
-                ? Optional.empty() : loyalty.rewardToShow(salonId, Loyalty.online(customerId), now);
+        // (a booking being moved: the reward it holds, priced in again where still lower, as move() prices it)
+        Optional<in.apnidukan.salon.repo.LoyaltyStore.Reward> reward = starts.isEmpty() ? Optional.empty()
+                : except != null ? loyalty.heldToShow(except)
+                : loyalty.rewardToShow(salonId, Loyalty.online(customerId), now);
         return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(),
                 starts.stream().map(t -> {
                     List<BookedService> priced = SalonOffer.price(base, running, t);
@@ -586,6 +588,13 @@ public class BookingService {
         Loyalty.Priced loyal = loyalty.price(salon.id(), Loyalty.online(customerId),
                 SalonOffer.price(listed, setup.offersFrom(date), start), now);
         List<BookedService> chosen = loyal.lines();
+        long total = chosen.stream().mapToLong(BookedService::pricePaise).sum();
+        if (in.expectedPricePaise() != null && in.expectedPricePaise() != total) {
+            // An offer started or ended, or the reward changed, after the app showed the price: nothing is booked
+            throw new ApiException(HttpStatus.CONFLICT, "PRICE_CHANGED",
+                    "The price changed just now. Check the new price, then book again.",
+                    java.util.Map.of("pricePaise", total));
+        }
         List<BarberDay> days = calendar.setupDays(current, barbers, date);
         List<UUID> serviceIds = SalonDayService.ids(chosen);
         for (UUID barberId : Availability.barbersFor(days, slot)) {

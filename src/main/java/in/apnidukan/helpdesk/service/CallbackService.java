@@ -94,7 +94,7 @@ public class CallbackService {
         Instant now = clock.instant();
         TicketService.Created made = tickets.ask(userId, TicketSource.PARTNER, SUBJECT,
                 "Please call me back on " + phone + ".", List.of());
-        store.asked(made.id(), now);
+        store.asked(made.id(), now, dueBy(now));
         return callback(now, phone);
     }
 
@@ -117,6 +117,13 @@ public class CallbackService {
         }
         ticketStore.addEvent(ticketId, adminId, "CALLED_BACK", null, now);
         return tickets.get(adminId, ticketId);
+    }
+
+    /** By when support should call: the next 10 AM India time after it was asked (the next call-hours morning). */
+    static Instant dueBy(Instant asked) {
+        java.time.ZonedDateTime t = asked.atZone(INDIA);
+        java.time.ZonedDateTime ten = t.toLocalDate().atTime(CALLS_FROM).atZone(INDIA);
+        return (t.isBefore(ten) ? ten : ten.plusDays(1)).toInstant();
     }
 
     static boolean inCallHours(Instant at) {

@@ -160,6 +160,13 @@ public class LoyaltyStore {
                 + "off_paise = ? WHERE id = ? AND status = 'EARNED'", appointmentId, staffId, offPaise, rewardId) == 1;
     }
 
+    /** The reward held by this visit, if any, read only (no lock). */
+    public Optional<Reward> heldReadOnly(UUID appointmentId) {
+        return jdbc.query("SELECT id, shop_id, who, percent, status, earned_at, appointment_id FROM loyalty_rewards "
+                + "WHERE appointment_id = ? AND status = 'HELD'", LoyaltyStore::reward, appointmentId).stream()
+                .findFirst();
+    }
+
     /** The reward held by this visit, if any, under its row's lock. */
     public Optional<Reward> heldBy(UUID appointmentId) {
         return jdbc.query("SELECT id, shop_id, who, percent, status, earned_at, appointment_id FROM loyalty_rewards "
@@ -202,10 +209,13 @@ public class LoyaltyStore {
     }
 
     /**
-     * The completed visits LoyaltyJob hasn't read: online bookings and walk-ins with a number completed after
-     * ({@code afterAt}, {@code afterId}) and at or before {@code until}, in that order, at most {@code limit}.
+     * The completed visits LoyaltyJob hasn't read yet: online bookings and walk-ins with a number completed from
+     * {@code from} to {@code until} (both included) and not in loyalty_seen, oldest first, at most {@code limit}. The
+     * caller reads from well before its last position (LoyaltyJob.RESCAN), so a visit whose completion committed late
+     * (a long automatic-end round stamps all its batches with one moment) is still found; loyalty_seen keeps each
+     * visit read once.
      */
-    public List<Done> doneAfter(Instant afterAt, UUID afterId, Instant until, int limit) {
+    public List<Done> unread(Instant from, Instant until, int limit) {
         return jdbc.query("""
                 SELECT x.appointment_id, x.shop_id, x.who, x.completed_at,
                        (a.starts_at AT TIME ZONE 'Asia/Kolkata')::date AS day,
@@ -215,19 +225,41 @@ public class LoyaltyStore {
                 FROM (
                     (SELECT f.appointment_id, f.shop_id, 'U' || f.customer_id::text AS who, f.completed_at
                      FROM visit_follow_ups f
-                     WHERE (f.completed_at, f.appointment_id) > (?::timestamptz, ?::uuid) AND f.completed_at <= ?
+                     WHERE f.completed_at >= ? AND f.completed_at <= ?
+                       AND NOT EXISTS (SELECT 1 FROM loyalty_seen n WHERE n.appointment_id = f.appointment_id)
                      ORDER BY f.completed_at, f.appointment_id LIMIT ?)
                     UNION ALL
                     (SELECT w.appointment_id, w.shop_id, 'P' || w.phone AS who, w.completed_at
                      FROM walk_in_follow_ups w
-                     WHERE (w.completed_at, w.appointment_id) > (?::timestamptz, ?::uuid) AND w.completed_at <= ?
+                     WHERE w.completed_at >= ? AND w.completed_at <= ?
+                       AND NOT EXISTS (SELECT 1 FROM loyalty_seen n WHERE n.appointment_id = w.appointment_id)
                      ORDER BY w.completed_at, w.appointment_id LIMIT ?)
                 ) x JOIN appointments a ON a.id = x.appointment_id
                 ORDER BY x.completed_at, x.appointment_id LIMIT ?
                 """, (rs, n) -> new Done(rs.getObject("appointment_id", UUID.class), rs.getObject("shop_id", UUID.class),
                 rs.getString("who"), instant(rs, "completed_at"), rs.getObject("day", LocalDate.class),
                 rs.getBoolean("priced"), rs.getBoolean("reward")),
-                at(afterAt), afterId, at(until), limit, at(afterAt), afterId, at(until), limit, limit);
+                at(from), at(until), limit, at(from), at(until), limit, limit);
+    }
+
+    /** These completed visits were read (counted or not): never read again. */
+    public void seen(java.util.Collection<UUID> appointmentIds, Instant now) {
+        if (appointmentIds.isEmpty()) {
+            return;
+        }
+        jdbc.update(con -> {
+            java.sql.PreparedStatement ps = con.prepareStatement("INSERT INTO loyalty_seen (appointment_id, seen_at) "
+                    + "SELECT x, ? FROM unnest(?) AS x ON CONFLICT DO NOTHING");
+            ps.setObject(1, at(now));
+            ps.setArray(2, con.createArrayOf("uuid", appointmentIds.toArray()));
+            return ps;
+        });
+    }
+
+    /** Read marks older than this are of no use (far behind the re-read window): at most {@code limit} go. */
+    public int forgetSeen(Instant before, int limit) {
+        return jdbc.update("DELETE FROM loyalty_seen WHERE ctid IN (SELECT ctid FROM loyalty_seen WHERE seen_at < ? "
+                + "LIMIT ?)", at(before), limit);
     }
 
     /** The read position, under its row's lock (one round at a time even without the job lease). */
@@ -334,18 +366,53 @@ public class LoyaltyStore {
     }
 
     /**
-     * The customer app's free times: the percent of the customer's reward earned at this salon that their next booking
-     * would use, in one indexed read (ux_loyalty_rewards_open, the salon's settings by key): an EARNED reward while the
-     * salon is on Pro as loyalty knows it, or within the 30 days after it left (Loyalty.HONOUR), as Loyalty.price
-     * gives it. Empty when none.
+     * The customer's EARNED reward at the salon for the customer app's free times, in one indexed read with the salon's
+     * loyalty_settings: its percent, and whether loyalty already knows the salon is on Pro or within the 30 days after
+     * it left (Loyalty.HONOUR). When it doesn't (it left Pro over 30 days ago as far as loyalty saw), the caller asks
+     * the plan: a salon back on Pro uses the reward at the booking. Empty without an EARNED reward.
      */
-    public java.util.OptionalInt earnedPercent(UUID shopId, String who, Instant now) {
-        List<Integer> p = jdbc.queryForList("""
-                SELECT r.percent FROM loyalty_rewards r JOIN loyalty_settings s ON s.shop_id = r.shop_id
-                WHERE r.shop_id = ? AND r.who = ? AND r.status = 'EARNED' AND s.pro_from IS NOT NULL
-                  AND (s.pro_until IS NULL OR s.pro_until > ?)""", Integer.class, shopId, who,
-                at(now.minus(java.time.Duration.ofDays(30))));
-        return p.isEmpty() ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(p.get(0));
+    public Optional<int[]> earnedReward(UUID shopId, String who, Instant now) {
+        return jdbc.query("""
+                SELECT r.percent, s.pro_from IS NOT NULL AND (s.pro_until IS NULL OR s.pro_until > ?) AS honoured
+                FROM loyalty_rewards r LEFT JOIN loyalty_settings s ON s.shop_id = r.shop_id
+                WHERE r.shop_id = ? AND r.who = ? AND r.status = 'EARNED'""",
+                (rs, n) -> new int[] {rs.getInt(1), rs.getBoolean(2) ? 1 : 0},
+                at(now.minus(java.time.Duration.ofDays(30))), shopId, who).stream().findFirst();
+    }
+
+    /**
+     * After the owner saved the rule: every customer of the salon with at least {@code every - 1} counted visits since
+     * their last reward (within 12 months of each other and of now, as Loyalty.count) and no reward open gets theirs
+     * now, at {@code percent}, so what the free times show is what the booking charges. One statement; returns how
+     * many rewards it made.
+     */
+    public int earnDue(UUID shopId, int every, int percent, Instant now) {
+        return jdbc.update("""
+                INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at)
+                SELECT gen_random_uuid(), ?, c.who, ?, 'EARNED', ? FROM (
+                    SELECT x.who FROM (
+                        SELECT v.who, v.reward,
+                               sum(CASE WHEN coalesce(v.newer, ?::timestamptz) - v.counted_at > interval '365 days'
+                                        THEN 1 ELSE 0 END)
+                                   OVER (PARTITION BY v.who ORDER BY v.counted_at DESC ROWS UNBOUNDED PRECEDING) AS gaps
+                        FROM (
+                            SELECT lv.who, lv.reward, lv.counted_at,
+                                   lag(lv.counted_at) OVER (PARTITION BY lv.who ORDER BY lv.counted_at DESC) AS newer
+                            FROM loyalty_visits lv
+                            WHERE lv.shop_id = ?
+                              AND lv.counted_at > coalesce((SELECT max(r.earned_at) FROM loyalty_rewards r
+                                                            WHERE r.shop_id = lv.shop_id AND r.who = lv.who),
+                                                           '-infinity'::timestamptz)
+                        ) v
+                    ) x
+                    WHERE x.gaps = 0
+                    GROUP BY x.who
+                    HAVING count(*) FILTER (WHERE NOT x.reward) >= ?
+                ) c
+                WHERE NOT EXISTS (SELECT 1 FROM loyalty_rewards o WHERE o.shop_id = ? AND o.who = c.who
+                                  AND o.status <> 'USED')
+                ON CONFLICT DO NOTHING
+                """, shopId, percent, at(now), at(now), shopId, every - 1, shopId);
     }
 
     /**

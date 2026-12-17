@@ -212,6 +212,35 @@ class PrioritySupportIntegrationTest {
         assertThat(count("tickets WHERE callback_at IS NOT NULL AND requester_id = '" + owner + "'")).isEqualTo(1);
     }
 
+    @Test
+    void aCallBackIsDueTheNextCallHoursMorningAndResolvingItCountsAsCalled() {
+        CLOCK.set(india("2026-12-17T14:00"));
+        assertThat(post("/help/callback", Map.of(), owner).status()).isEqualTo(201);
+        Map<?, ?> waiting = (Map<?, ?>) list(get("/admin/tickets?view=DUE_SOON", boss)).get(0);
+        assertThat(waiting.get("dueBy")).isEqualTo(india("2026-12-18T10:00").toString());
+        assertThat(list(get("/admin/tickets?view=OVERDUE", boss))).isEmpty();
+        assertThat(map(get("/admin/tickets/counts", boss).body())).containsEntry("dueSoon", 1).containsEntry("overdue", 0);
+        // 10:01 the next morning: overdue
+        CLOCK.set(india("2026-12-18T10:01"));
+        assertThat(list(get("/admin/tickets?view=OVERDUE", boss))).hasSize(1);
+        assertThat(list(get("/admin/tickets?view=DUE_SOON", boss))).isEmpty();
+        assertThat(map(get("/admin/tickets/counts", boss).body())).containsEntry("dueSoon", 0).containsEntry("overdue", 1);
+        // Closed without "Called": it counts as called, so the owner may ask again
+        Reply detail = get("/admin/tickets/" + waiting.get("id"), boss);
+        Reply closed = post("/admin/tickets/" + waiting.get("id") + "/close",
+                Map.of("seenSeq", map(detail.body()).get("lastIncomingSeq")), boss);
+        assertThat(closed.status()).as(closed.text()).isEqualTo(200);
+        assertThat(count("tickets WHERE callback_done_at IS NOT NULL")).isEqualTo(1);
+        assertThat(get("/help/callback", owner).text()).isEqualTo("null");
+        assertThat(list(get("/admin/tickets?view=OVERDUE", boss))).isEmpty();
+        // Asked before 10 AM: due at 10 the same day
+        CLOCK.set(india("2026-12-19T09:30"));
+        Reply early = post("/help/callback", Map.of(), owner);
+        assertThat(early.status()).as(early.text()).isEqualTo(201);
+        assertThat(jdbc.queryForObject("SELECT callback_due_at FROM tickets WHERE callback_done_at IS NULL",
+                java.sql.Timestamp.class).toInstant()).isEqualTo(india("2026-12-19T10:00"));
+    }
+
     // ---------- helpers ----------
 
     private String ask(UUID who, String message) {

@@ -85,6 +85,8 @@ class LoyaltyIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired AutoEndJob autoEnd;
     @Autowired LoyaltyJob loyaltyJob;
+    @Autowired List<in.apnidukan.common.context.AccountDeletionListener> listeners;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
 
     RestClient http;
     UUID owner;
@@ -465,6 +467,187 @@ class LoyaltyIntegrationTest {
         assertThat(get("/salon/customers/" + ids.get("Venu") + "/loyalty", owner).code()).isEqualTo("PLAN_FEATURE");
     }
 
+    // ---------- review panel round ----------
+
+    @Test
+    void cancelAndAddAgainAtOnceUsesTheRewardWithoutWaitingForTheJob() {
+        earnedReward(PHONE, 50);
+        Reply kept = walkIn(PHONE, ravi, List.of(haircut), NOW.plus(Duration.ofHours(3)));
+        assertThat(count("loyalty_rewards WHERE status = 'HELD'")).isEqualTo(1);
+        assertThat(post("/salon/appointments/" + id(kept) + "/cancel", Map.of("reason", "Not coming"), owner).status())
+                .isEqualTo(200);
+        // Back in the same transaction as the cancel: no LoyaltyJob round in between
+        assertThat(count("loyalty_rewards WHERE status = 'EARNED' AND appointment_id IS NULL")).isEqualTo(1);
+        Reply again = walkIn(PHONE, imran, List.of(haircut), null);
+        assertThat(map(((List<?>) map(again.body()).get("services")).get(0))).containsEntry("pricedAs", "LOYALTY");
+        // The customer's own cancel, and booking again at once
+        UUID venu = person("Venu");
+        jdbc.update("UPDATE loyalty_rewards SET status = 'EARNED', appointment_id = NULL, staff_id = NULL, "
+                + "off_paise = NULL, who = ?", "U" + venu);
+        Reply booked = book(venu, india("2026-12-18T11:00"), null);
+        assertThat(post("/bookings/" + id(booked) + "/cancel", null, venu).status()).isEqualTo(200);
+        assertThat(count("loyalty_rewards WHERE status = 'EARNED'")).isEqualTo(1);
+        Reply rebooked = book(venu, india("2026-12-18T12:00"), null);
+        assertThat(map(rebooked.body())).containsEntry("totalPricePaise", 7500);
+        // The automatic no-show gives it back in its own statement too
+        CLOCK.set(india("2026-12-18T12:11"));
+        autoEnd.runOnce();
+        assertThat(count("loyalty_rewards WHERE status = 'EARNED' AND appointment_id IS NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void theFreeTimesShowARewardDueAtOnceAfterTheRuleIsLoweredAndTheBookingChargesIt() {
+        UUID venu = person("Venu");
+        for (int i = 0; i < 3; i++) {
+            counted("U" + venu, NOW.minus(Duration.ofDays(10 - i)));
+        }
+        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-18";
+        assertThat(map(get(times, venu).body()).get("reward")).as("3 of 6: not yet").isNull();
+        // 6 -> 4: 3 counted visits make the reward due now
+        assertThat(put("/salon/loyalty", Map.of("every", 4, "percent", 30), owner).status()).isEqualTo(200);
+        Map<String, Object> shown = map(get(times, venu).body());
+        assertThat(shown).containsEntry("reward", Map.of("percent", 30));
+        Map<String, Object> slot = map(list(shown.get("starts")).get(0));
+        assertThat(slot).containsEntry("rewardTotalPaise", 10500);
+        // What was shown is what the booking charges (and a different total is refused)
+        Instant start = Instant.parse((String) slot.get("startAt"));
+        Reply wrong = book(venu, start, 15_000L);
+        assertThat(wrong.status()).isEqualTo(409);
+        assertThat(wrong.code()).isEqualTo("PRICE_CHANGED");
+        assertThat(map(map(wrong.body()).get("details"))).containsEntry("pricePaise", 10500);
+        Reply right = book(venu, start, 10_500L);
+        assertThat(right.status()).as(right.text()).isBetween(200, 201);
+        assertThat(map(right.body())).containsEntry("totalPricePaise", 10500);
+    }
+
+    @Test
+    void aSalonBackOnProLongAfterItLeftShowsAndChargesTheEarnedReward() {
+        UUID venu = person("Venu");
+        earnedReward(PHONE, 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ?", "U" + venu);
+        jdbc.update("UPDATE loyalty_settings SET pro_until = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.minus(Duration.ofDays(40))), salon);   // left 40 days ago, as loyalty saw it
+        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-18";
+        // Its plan is Pro again (setUp): shown, and charged
+        Map<String, Object> slot = map(list(map(get(times, venu).body()).get("starts")).get(0));
+        assertThat(slot).containsEntry("rewardTotalPaise", 7500);
+        Reply booked = book(venu, Instant.parse((String) slot.get("startAt")), 7_500L);
+        assertThat(booked.status()).as(booked.text()).isBetween(200, 201);
+        // On Grow (not back): neither
+        plan("GROW");
+        jdbc.update("UPDATE loyalty_rewards SET status = 'EARNED', appointment_id = NULL, staff_id = NULL, off_paise = NULL");
+        jdbc.update("UPDATE loyalty_settings SET pro_from = ?, pro_until = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.minus(Duration.ofDays(90))), Timestamp.from(NOW.minus(Duration.ofDays(40))), salon);
+        assertThat(map(get(times, venu).body()).get("reward")).isNull();
+    }
+
+    @Test
+    void aMovedBookingKeepsTheRewardWhenStillLowerElseGivesItBack() {
+        UUID venu = person("Venu");
+        earnedReward(PHONE, 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ?", "U" + venu);
+        Reply booked = book(venu, india("2026-12-18T11:00"), 7_500L);
+        UUID id = id(booked);
+        // The free times for a move show the held reward's price
+        Map<String, Object> moving = map(get("/salons/" + salon + "/availability?services=" + haircut
+                + "&date=2026-12-19&moving=" + id, venu).body());
+        assertThat(moving).containsEntry("reward", Map.of("percent", 50));
+        assertThat(map(list(moving.get("starts")).get(0))).containsEntry("rewardTotalPaise", 7500);
+        // Moved to another day without an offer: the reward stays
+        Reply moved = post("/bookings/" + id + "/reschedule", Map.of("startAt", india("2026-12-19T11:00").toString()),
+                venu);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        assertThat(map(moved.body())).containsEntry("totalPricePaise", 7500);
+        assertThat(count("loyalty_rewards WHERE status = 'HELD'")).isEqualTo(1);
+        // Moved into a 50% offer (₹75 too: not lower): the offer's price, and the reward is back for the next visit
+        assertThat(post("/salon/offers", Map.of("percentOff", 50, "serviceIds", List.of(), "startsOn", "2026-12-20",
+                "endsOn", "2026-12-21"), owner).status()).isBetween(200, 201);
+        Reply intoOffer = post("/bookings/" + id + "/reschedule", Map.of("startAt", india("2026-12-20T11:00").toString()),
+                venu);
+        assertThat(intoOffer.status()).as(intoOffer.text()).isEqualTo(200);
+        assertThat(map(((List<?>) map(intoOffer.body()).get("services")).get(0))).containsEntry("pricedAs", "OFFER");
+        assertThat(count("loyalty_rewards WHERE status = 'EARNED' AND appointment_id IS NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void aVisitCompletedLateInALongAutoEndRoundIsStillCounted() {
+        CLOCK.set(india("2026-12-17T12:30"));
+        loyaltyJob.runOnce();   // its position is now about 12:29
+        // A walk-in completed by a round that started at 12:20 (its stamp) and committed only now, after the read
+        UUID late = UUID.randomUUID();
+        Instant stamp = india("2026-12-17T12:20");
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, guest_name, starts_at, ends_at, status, "
+                        + "created_by, created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', 'Venu', ?, ?, 'COMPLETED', ?, ?, ?)",
+                late, salon, ravi, Timestamp.from(stamp.minus(Duration.ofMinutes(30))), Timestamp.from(stamp), owner,
+                Timestamp.from(stamp), Timestamp.from(stamp));
+        jdbc.update("INSERT INTO appointment_services (appointment_id, position, service_id, name, duration_min, "
+                + "price_paise, price_is_from) VALUES (?, 0, ?, 'Haircut', 30, 15000, false)", late, haircut);
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at) VALUES (?, ?, ?, ?)",
+                late, salon, PHONE, Timestamp.from(stamp));
+        CLOCK.set(india("2026-12-17T12:32"));
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_visits WHERE appointment_id = '" + late + "'")).isEqualTo(1);
+        // Read once: another round counts nothing again
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_visits")).isEqualTo(1);
+    }
+
+    @Test
+    void aFreeServiceOnlyVisitCountsNothing() {
+        UUID free = id(post("/salon/services", service("Head massage", 15, 0), owner));
+        completedWithNumber(india("2026-12-17T12:00"), free, 0);       // ₹0 only: nothing to count
+        completedWithNumber(india("2026-12-18T12:00"), haircut, 15000);
+        CLOCK.set(india("2026-12-18T13:00"));
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_visits")).as("only the priced visit").isEqualTo(1);
+        assertThat(count("loyalty_visits WHERE day = DATE '2026-12-18'")).isEqualTo(1);
+    }
+
+    /** A completed walk-in with the number and one service, as the automatic end leaves it (its come-back row too). */
+    private void completedWithNumber(Instant start, UUID service, long paise) {
+        UUID v = UUID.randomUUID();
+        Instant end = start.plus(Duration.ofMinutes(30));
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, "
+                + "created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', ?, ?, 'COMPLETED', ?, ?, ?)", v, salon, ravi,
+                Timestamp.from(start), Timestamp.from(end), owner, Timestamp.from(start), Timestamp.from(end));
+        jdbc.update("INSERT INTO appointment_services (appointment_id, position, service_id, name, duration_min, "
+                + "price_paise, price_is_from) VALUES (?, 0, ?, 'A service', 30, ?, false)", v, service, paise);
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at) VALUES (?, ?, ?, ?)",
+                v, salon, PHONE, Timestamp.from(end));
+    }
+
+    @Test
+    void aCustomerWithNoVisitFor12MonthsLosesTheirLoyaltyAndARegularKeepsOldVisits() {
+        String gone = "9848012346";
+        counted(gone, NOW.minus(Duration.ofDays(400)));
+        counted(gone, NOW.minus(Duration.ofDays(380)));
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at) VALUES (?, ?, ?, 50, "
+                + "'EARNED', ?)", UUID.randomUUID(), salon, "P" + gone, Timestamp.from(NOW.minus(Duration.ofDays(380))));
+        counted(PHONE, NOW.minus(Duration.ofDays(400)));   // a regular: an old visit and a recent one
+        counted(PHONE, NOW.minus(Duration.ofDays(10)));
+        CLOCK.set(india("2026-12-18T03:05"));   // the nightly delete runs at 3 AM India time
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_visits WHERE who = 'P" + gone + "'")).isZero();
+        assertThat(count("loyalty_rewards WHERE who = 'P" + gone + "'")).isZero();
+        assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).as("still coming: kept").isEqualTo(2);
+    }
+
+    @Test
+    void aDeletedAccountsBirthdayAndLoyaltyGoAtOnce() {
+        UUID venu = person("Venu");
+        counted("U" + venu, NOW.minus(Duration.ofDays(5)));
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at) VALUES (?, ?, ?, 50, "
+                + "'EARNED', now())", UUID.randomUUID(), salon, "U" + venu);
+        jdbc.update("INSERT INTO user_birthdays (user_id, month, day, updated_at) VALUES (?, 7, 14, now())", venu);
+        // The salon module's two listeners (its own rows and loyalty), in one transaction as auth calls them
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(s ->
+                listeners.stream().filter(l -> l.getClass().getName().startsWith("in.apnidukan.salon."))
+                        .forEach(l -> l.accountDeleted(venu, CLOCK.instant())));
+        assertThat(count("loyalty_visits WHERE who = 'U" + venu + "'")).isZero();
+        assertThat(count("loyalty_rewards WHERE who = 'U" + venu + "'")).isZero();
+        assertThat(count("user_birthdays WHERE user_id = '" + venu + "'")).isZero();
+    }
+
     // ---------- helpers ----------
 
     /** A walk-in with the number, started at {@code at}, completed by the automatic end and read by LoyaltyJob. */
@@ -483,12 +666,24 @@ class LoyaltyIntegrationTest {
         loyaltyJob.runOnce();
     }
 
-    /** A visit counted for the number on that day, written directly. */
+    private Reply book(UUID who, Instant start, Long expected) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("salonId", salon.toString());
+        body.put("serviceIds", List.of(haircut));
+        body.put("startAt", start.toString());
+        if (expected != null) {
+            body.put("expectedPricePaise", expected);
+        }
+        return call(HttpMethod.POST, "/bookings", body, who, UUID.randomUUID());
+    }
+
+    /** A visit counted for the number (or a 'U' + id customer) on that day, written directly. */
     private void counted(String phone, Instant at) {
         jdbc.update("INSERT INTO loyalty_settings (shop_id, pro_from, updated_at) VALUES (?, ?, now()) "
                 + "ON CONFLICT (shop_id) DO NOTHING", salon, Timestamp.from(NOW.minus(Duration.ofDays(60))));
         jdbc.update("INSERT INTO loyalty_visits (appointment_id, shop_id, who, day, counted_at) VALUES (?, ?, ?, ?, ?)",
-                UUID.randomUUID(), salon, "P" + phone, LocalDateTime.ofInstant(at, INDIA).toLocalDate(),
+                UUID.randomUUID(), salon, phone.startsWith("U") ? phone : "P" + phone,
+                LocalDateTime.ofInstant(at, INDIA).toLocalDate(),
                 Timestamp.from(at));
     }
 
