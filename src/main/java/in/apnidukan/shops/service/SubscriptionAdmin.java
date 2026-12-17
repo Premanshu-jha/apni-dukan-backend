@@ -50,11 +50,14 @@ public class SubscriptionAdmin {
     private final RazorpayGateway razorpay;
     private final in.apnidukan.shops.repo.PaymentLedger ledger;
     private final in.apnidukan.shops.repo.SubscriptionStore subscriptionStore;
+    private final in.apnidukan.common.notify.SecurityAlerts alerts;
 
     public SubscriptionAdmin(ShopAssignments assignments, SubscriptionService subscriptions, PlanChangeStore changes,
                              ShopReviewStore review, PlatformTransactionManager transactions, Clock clock,
                              RazorpayGateway razorpay, in.apnidukan.shops.repo.PaymentLedger ledger,
-                             in.apnidukan.shops.repo.SubscriptionStore subscriptionStore) {
+                             in.apnidukan.shops.repo.SubscriptionStore subscriptionStore,
+                             in.apnidukan.common.notify.SecurityAlerts alerts) {
+        this.alerts = alerts;
         this.subscriptionStore = subscriptionStore;
         this.razorpay = razorpay;
         this.ledger = ledger;
@@ -84,6 +87,7 @@ public class SubscriptionAdmin {
             }
             review.addEvent(shopId, clock.instant(), adminId, true, ShopEventType.NOTE, null,
                     "AutoPay stopped by a super admin: " + why, List.of());
+            subscriptions.tellStoppedByClozest(shopId, clock.instant());   // Deepak's 4: the owner is told in the app
         });
         return subscriptions.forAdmin(shopId);
     }
@@ -111,6 +115,38 @@ public class SubscriptionAdmin {
         return transactions.execute(s -> changes.failing(PlanChanges.REFUND_ALERT_TRIES, LIST_MAX)).stream()
                 .map(f -> new FailingRefund(f.paymentId(), f.shopId(), f.shopName(), f.amountPaise(), f.reason(),
                         f.attempts(), f.failures(), f.createdAt(), f.triedAt())).toList();
+    }
+
+    /** Deepak's 2: the digest goes at most this often while anything waits. */
+    static final java.time.Duration DIGEST_EVERY = java.time.Duration.ofHours(6);
+
+    /**
+     * Deepak's 2 (SubscriptionNoticeJob, hourly): while refunds don't go through or AutoPay cancels aren't confirmed,
+     * the super admins are emailed how many, at most once every 6 hours, pointing to More → Payments. No phone, email
+     * or id in it. Returns whether it went.
+     */
+    public boolean digestIfWaiting() {
+        Instant now = clock.instant();
+        Long refunds = transactions.execute(s -> changes.failingCount(PlanChanges.REFUND_ALERT_TRIES));
+        Long cancels = transactions.execute(s -> subscriptionStore.cancelsStuck(SubscriptionService.CANCEL_ALERT_TRIES,
+                now.minus(SubscriptionService.CANCEL_ALERT_AFTER)));
+        long r = refunds == null ? 0 : refunds;
+        long c = cancels == null ? 0 : cancels;
+        if (r == 0 && c == 0) {
+            return false;
+        }
+        if (!Boolean.TRUE.equals(transactions.execute(s -> subscriptionStore.claimDigest("PAYMENTS", now,
+                now.minus(DIGEST_EVERY))))) {
+            return false;
+        }
+        alerts.send(in.apnidukan.common.notify.SecurityAlerts.Kind.PAYMENTS_WAITING, "payments need a look",
+                "As of " + alerts.now() + ":\n\n"
+                        + r + (r == 1 ? " refund isn't" : " refunds aren't") + " going through.\n"
+                        + c + (c == 1 ? " AutoPay cancel isn't" : " AutoPay cancels aren't")
+                        + " confirmed by Razorpay yet (it may still charge).\n\n"
+                        + "See More → Payments on the admin website. This email comes at most every 6 hours while "
+                        + "anything waits.");
+        return true;
     }
 
     /** The menu's alert (super admins). */

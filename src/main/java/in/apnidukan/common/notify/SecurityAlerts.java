@@ -56,7 +56,9 @@ public final class SecurityAlerts {
     /** What happened, and how many emails of it may go out an hour. */
     public enum Kind {
         ADMIN_SIGN_IN(20), ADMIN_CHANGED(20), TOKEN_REUSED(10), WALK_IN_LOOKUPS(10), WALK_IN_DELETES(10),
-        PLAY_REVIEW(10), SUPPORT_ACCOUNT_DELETION(30);
+        PLAY_REVIEW(10), SUPPORT_ACCOUNT_DELETION(30),
+        /** Deepak's 2: refunds or AutoPay cancels stuck (a digest, itself at most once every 6 hours). */
+        PAYMENTS_WAITING(2);
 
         private final int perHour;
 

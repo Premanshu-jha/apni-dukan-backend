@@ -116,7 +116,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                        String razorpayStatus, int pricePerMonth, boolean enforced, boolean canPay,
                        boolean paymentsReady, boolean testMode, boolean autoPayFailed, boolean testSalon,
                        String inAppProductId, boolean googlePlay, Instant inAppPayFrom, PlansView plans,
-                       boolean autoPayStopPending) {
+                       boolean autoPayStopPending, boolean googlePlayStopPending) {
     }
 
     /** A cancel not confirmed by Razorpay after this many tries, or this long, is an ERROR and on the admin's alert. */
@@ -543,6 +543,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         if (rec == Recorded.REFUND_THIS) {
                             return "REFUNDING";   // a second charge for a month already paid: going back
                         }
+                        if (refundIfClosed(salon.get().shopId(), root, now)) {
+                            return "REFUNDING_CLOSED";
+                        }
                         credit(salon.get(), rec, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
                                 now);
                         return "CREDITED";
@@ -578,6 +581,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
             }
             switch (event) {
                 case "subscription.charged" -> {
+                    if (recorded != Recorded.REFUND_THIS && refundIfClosed(row.shopId(), root, now)) {
+                        return "REFUNDING_CLOSED";
+                    }
                     if (currentEnd > 0 && recorded != Recorded.REFUND_THIS) {
                         credit(row, recorded, Instant.ofEpochSecond(currentEnd), planOf(sub), paidRupees(root, sub),
                                 now);
@@ -630,6 +636,26 @@ public class SubscriptionService implements SmartInitializingSingleton {
      */
     /** What a charge came to: it pays (as usual), it is refunded, or it pays and the other charge of its month is. */
     enum Recorded { PAID, REFUND_THIS, REFUNDED_OTHER }
+
+    /**
+     * Deepak's 5: a charge for a shop that is closed, or whose owner deleted their account, is never kept: given back
+     * in full (SHOP_CLOSED, an ERROR to look into how it still charged), and it pays for nothing. In the webhook's
+     * transaction, the charge recorded already. Returns whether it is going back.
+     */
+    private boolean refundIfClosed(UUID shopId, JsonNode root, Instant now) {
+        if (!store.closedOrOwnerGone(shopId)) {
+            return false;
+        }
+        JsonNode payment = root.path("payload").path("payment").path("entity");
+        String paymentId = payment.path("id").asString("");
+        long amount = payment.path("amount").asLong(0);
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}") || amount <= 0) {
+            log.error("Razorpay charged closed shop {} without a usable payment: refund it in the dashboard", shopId);
+            return true;
+        }
+        planChanges.refundAndAlert(shopId, paymentId, amount, "SHOP_CLOSED", now);
+        return true;
+    }
 
     /** A charge that pays: as usual, or (the other charge of its month refunded) the month is exactly this one's. */
     private void credit(Row row, Recorded recorded, Instant paidUntil, String plan, int rupees, Instant now) {
@@ -821,6 +847,38 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return store.autoPayStopPending(shopId);
     }
 
+    /**
+     * Deepak's 1: the salon's plan and payments for support on a ticket (ShopPlanSummaries): read only, the plan's
+     * price and nothing else of money, no ids. Empty for a shop that isn't a salon.
+     */
+    @Transactional(readOnly = true)
+    public Optional<in.apnidukan.common.context.ShopPlanSummaries.PlanSummary> supportSummary(UUID shopId) {
+        if (!store.shopType(shopId).map("SALON"::equals).orElse(false)) {
+            return Optional.empty();
+        }
+        Instant now = now();
+        Row row = store.find(shopId).orElse(null);
+        View v = view(row, false, now);
+        Plan plan = row == null ? store.ownPlan(shopId).flatMap(Plan::of).orElse(Plan.START)
+                : PlanRules.inEffect(row, now);
+        boolean play = row != null && row.playRenewing(now);
+        boolean razorpay = row != null && row.autoPayOn(now);
+        String autoPay = v.autoPayStopPending() || v.googlePlayStopPending() ? "STOP_PENDING"
+                : play || razorpay ? "ON" : "OFF";
+        String paysWith = play ? "GOOGLE_PLAY" : razorpay ? "RAZORPAY" : null;
+        in.apnidukan.common.context.ShopPlanSummaries.LastPayment last = ledger.lastCharge(shopId)
+                .map(c -> new in.apnidukan.common.context.ShopPlanSummaries.LastPayment(c.paidAt(),
+                        c.refunded() ? "REFUNDED" : c.refunding() ? "REFUNDING" : "PAID", c.test()))
+                .orElse(null);
+        return Optional.of(new in.apnidukan.common.context.ShopPlanSummaries.PlanSummary(plan.name(),
+                catalog.price(plan), v.state(), v.trialEndsAt(), v.paidUntil(), autoPay, paysWith, last));
+    }
+
+    /** Neha's A2: the stop of the salon's Google Play subscription still waits for Google's confirmation. */
+    public boolean googlePlayStopWaiting(UUID shopId) {
+        return store.googlePlayStopPending(shopId);
+    }
+
     /** M13: whether the salon's Razorpay AutoPay is on, and its Google Play subscription renews, now. */
     public boolean[] renewing(UUID shopId) {
         Instant now = now();
@@ -935,6 +993,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
     public record Applied(String paymentId, Instant periodEnd, String result) {
     }
 
+    /** What a charge found by "check payment again" did (Applied.result). */
+    public static final String APPLIED_CREDITED = "CREDITED";
+    public static final String APPLIED_REFUNDING_DOUBLE = "REFUNDING_DOUBLE";
+    public static final String APPLIED_NOTHING = "NOTHING";
+    public static final String APPLIED_REFUNDING_CLOSED = "REFUNDING_CLOSED";
+
     /** "Check the payment again": the paid invoices read, those applied, and the subscription after. */
     public record PaymentCheck(int paidInvoices, List<Applied> applied, View subscription) {
 
@@ -985,7 +1049,25 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 payload.putObject("subscription").set("entity", subAtInvoice);
                 payload.putObject("payment").set("entity", payment);
                 byte[] body = root.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                applied.add(new Applied(i.paymentId(), i.periodEnd(), apply(root, body, "check:" + i.paymentId())));
+                // A1: answered from what the charge did, not the webhook's word (its event is older than the
+                // subscription's last status, so the webhook would say OLD even when it credited the month)
+                Instant paidBefore = store.find(shopId).map(Row::paidUntil).orElse(null);
+                java.util.Set<String> refundsBefore = planChanges.refundsOf(shopId);
+                apply(root, body, "check:" + i.paymentId());
+                Instant paidAfter = store.find(shopId).map(Row::paidUntil).orElse(null);
+                java.util.Set<String> refundsNew = new java.util.HashSet<>(planChanges.refundsOf(shopId));
+                refundsNew.removeAll(refundsBefore);
+                String did;
+                if (refundsNew.contains(i.paymentId())) {
+                    // going back in full: the shop is closed (Deepak's 5), else a second charge for a month paid
+                    did = store.closedOrOwnerGone(shopId) ? APPLIED_REFUNDING_CLOSED : APPLIED_REFUNDING_DOUBLE;
+                } else if (!refundsNew.isEmpty() || paidAfter != null
+                        && (paidBefore == null || paidAfter.isAfter(paidBefore))) {
+                    did = APPLIED_CREDITED;   // it pays the month (another charge of it going back, if any)
+                } else {
+                    did = APPLIED_NOTHING;
+                }
+                applied.add(new Applied(i.paymentId(), i.periodEnd(), did));
             }
         }
         return new PaymentCheck(invoices.size(), applied, forAdmin(shopId));
@@ -1011,7 +1093,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     private static View withTestSalon(View v, boolean test) {
         return new View(v.state(), v.trialEndsAt(), v.paidUntil(), v.accessUntil(), v.hiddenFrom(), v.razorpayStatus(),
                 v.pricePerMonth(), v.enforced(), v.canPay(), v.paymentsReady(), v.testMode(), v.autoPayFailed(), test,
-                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans(), v.autoPayStopPending());
+                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans(), v.autoPayStopPending(), v.googlePlayStopPending());
     }
 
     /**
@@ -1049,7 +1131,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                     catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null,
                     "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps());
             return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), ready, false,
-                    ready, test, false, false, inApp, false, null, plans, false);
+                    ready, test, false, false, inApp, false, null, plans, false, false);
         }
         String state;
         boolean autoPay = row.autoPayOn(now);
@@ -1066,7 +1148,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 row.razorpayStatus(), priceFor(row), ready, owner && ready && !autoPay, ready, test,
                 row.autoPayFailed(now), false, inApp, row.playRenewing(now),
                 inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now, inPlayApp),
-                store.autoPayStopPending(row.shopId()));
+                store.autoPayStopPending(row.shopId()), store.googlePlayStopPending(row.shopId()));
     }
 
     /** The plans part of the view. */
@@ -1167,6 +1249,18 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /** To the salon's owner, in English here and as {@code text} for an owner who reads another language. */
+    /**
+     * Deepak's 4: a super admin stopped the salon's AutoPay (SubscriptionAdmin.stopAutoPay, in its transaction): the
+     * owners are told in the app who stopped it, that nothing more is charged, and until when the salon stays on.
+     */
+    void tellStoppedByClozest(UUID shopId, Instant now) {
+        store.find(shopId).ifPresent(after -> tell(shopId, "SUBSCRIPTION_STOPPED_BY_CLOZEST",
+                "AutoPay stopped by Clozest", "Clozest support stopped your salon's AutoPay, so nothing more is "
+                        + "charged. Your salon stays on Clozest until " + day(after.accessUntil()) + "; open Clozest to "
+                        + "set up AutoPay again.", now,
+                Notifications.Text.of("SUBSCRIPTION_STOPPED_BY_CLOZEST", Map.of("day", dayValue(after.accessUntil())))));
+    }
+
     void tell(UUID shopId, String type, String title, String body, Instant now, Notifications.Text text) {
         for (UUID owner : store.owners(shopId)) {
             notifications.queue(new Notice(owner, type, shopId, now, title, body, PAY_URL, Map.of())

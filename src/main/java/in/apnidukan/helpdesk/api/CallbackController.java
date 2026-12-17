@@ -30,7 +30,11 @@ public class CallbackController {
     private final CallbackService callbacks;
     private final CurrentUserProvider currentUser;
 
-    public CallbackController(CallbackService callbacks, CurrentUserProvider currentUser) {
+    private final in.apnidukan.helpdesk.service.TicketShopPlan shopPlan;
+
+    public CallbackController(CallbackService callbacks, CurrentUserProvider currentUser,
+                              in.apnidukan.helpdesk.service.TicketShopPlan shopPlan) {
+        this.shopPlan = shopPlan;
         this.callbacks = callbacks;
         this.currentUser = currentUser;
     }
@@ -61,6 +65,21 @@ public class CallbackController {
             @org.springframework.web.bind.annotation.RequestParam(required = false) java.time.Instant afterDue,
             @org.springframework.web.bind.annotation.RequestParam(required = false) UUID afterId) {
         return callbacks.waitingList(currentUser.get().userId(), afterDue, afterId);
+    }
+
+    /**
+     * Deepak's 1: the plan and payments of the salon behind the ticket (TicketShopPlan): support on the tickets they
+     * hold, super admins on any. 404 otherwise; 404 SALON_NOT_FOUND when the person works in no salon.
+     */
+    @GetMapping("/api/v1/admin/tickets/{id}/shop-plan")
+    public in.apnidukan.helpdesk.service.TicketShopPlan.ShopPlan shopPlan(@PathVariable UUID id) {
+        return shopPlan.of(currentUser.get().userId(), id);
+    }
+
+    /** Deepak's 6: rang, nobody answered: counted, still waiting. The ticket; 404; 409 WRONG_STATUS. */
+    @PostMapping("/api/v1/admin/tickets/{id}/no-answer")
+    public TicketService.Detail noAnswer(@PathVariable UUID id) {
+        return callbacks.noAnswer(currentUser.get().userId(), id);
     }
 
     /** Support called them back: the ticket. 404 for a ticket the person can't open; 409 WRONG_STATUS. */

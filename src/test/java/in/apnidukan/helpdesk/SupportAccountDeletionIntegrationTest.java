@@ -119,7 +119,7 @@ class SupportAccountDeletionIntegrationTest {
         Reply deleted = post("/admin/tickets/" + ticket + "/account-deletion", Map.of("userId", customer), boss);
         assertThat(deleted.status()).as(deleted.text()).isEqualTo(200);
         assertThat(map(deleted.body())).containsOnlyKeys("userId", "shopClosed", "autoPayStopped",
-                "autoPayStopPending", "googlePlayStopped", "alreadyDeleted").containsEntry("userId", customer.toString())
+                "autoPayStopPending", "googlePlayStopped", "googlePlayStopPending", "alreadyDeleted").containsEntry("userId", customer.toString())
                 .containsEntry("shopClosed", null).containsEntry("alreadyDeleted", false);
         assertThat(count("users WHERE id = '" + customer + "' AND deleted_at IS NOT NULL")).isEqualTo(1);
         // The same tap again, and the check again: nothing more, the same answer
@@ -165,7 +165,9 @@ class SupportAccountDeletionIntegrationTest {
         // Neha's L1: Razorpay hasn't confirmed the cancel (it can't be reached here): "AutoPay stop pending"
         assertThat(map(deleted.body())).containsEntry("shopClosed", salon.toString())
                 .containsEntry("autoPayStopped", true).containsEntry("autoPayStopPending", true)
-                .containsEntry("googlePlayStopped", true);
+                .containsEntry("googlePlayStopped", true)
+                // Neha's A2: nor has Google confirmed the stop (Google Play isn't set up here): "stop pending"
+                .containsEntry("googlePlayStopPending", true);
         assertThat(count("subscription_refunds_due")).as("no refund queued").isZero();
         assertThat(count("subscription_refunds_waiting")).as("no refund waiting").isZero();
         // The owner's own closing: closed, AutoPay to be cancelled at Razorpay, Google Play to stop renewing
