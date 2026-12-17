@@ -68,8 +68,23 @@ public class WalkInWhatsApp implements WhatsAppReplies {
     /** Come-back and birthday messages go only in these hours (India time). */
     static final LocalTime FROM = LocalTime.of(9, 0);
     static final LocalTime UNTIL = LocalTime.of(21, 0);
-    /** A claimed message not finished within this (its server stopped) is taken again. */
+    /**
+     * A claimed message not finished within this (its server stopped): taken again if its provider was never asked,
+     * else UNKNOWN, never sent again (N4). Each message is claimed on its own, just before it is decided and sent
+     * (S1), so a claim is held for one provider call (at most 20 seconds), never for a batch.
+     */
     static final Duration CLAIM = Duration.ofMinutes(10);
+    /** Messages claimed at a time (as the helpdesk's WhatsAppSendJob): one. */
+    static final int PER_CLAIM = 1;
+    /** A round sends for at most this long: well inside CLAIM and the job's lease. */
+    static final Duration ROUND = Duration.ofMinutes(4);
+    /** F3: T1 to T3 from one salon to one number: at most this many an India day... */
+    static final int PER_NUMBER_DAY = 1;
+    /** ...and this many an India month. */
+    static final int PER_NUMBER_MONTH = 4;
+    /** A3: the plain reply to STOP (Pooja's T5, design/policy-plans d9937c9 §3.6). */
+    static final String STOP_REPLY = "Done. You won't get WhatsApp messages from Clozest any more. To get them again, "
+            + "send START to this number.";
     /** Tries before a message the provider keeps refusing for now is given up. */
     static final int MAX_TRIES = 5;
     static final int BATCH = 50;
@@ -173,20 +188,35 @@ public class WalkInWhatsApp implements WhatsAppReplies {
     // ---------- STOP and START (WhatsAppReplies) ----------
 
     @Override
-    public void stopped(String phone, Instant at) {
+    public void stopped(String phone, Instant at, boolean theyWrote) {
         Instant now = clock.instant();
         store.touchWaitingReminders(null, phone);   // the day screens drop those reminder lines
         int cancelled = store.cancelForPhone(phone, now);
         int gone = birthdays.deleteForPhone(phone);   // M4: a STOP deletes the number's birthdays
-        log.info("A number replied STOP: {} waiting WhatsApp messages cancelled, {} birthdays deleted", cancelled,
-                gone);
+        // A3: the plain reply, only to their own STOP (support's "Don't WhatsApp" sends nothing), once per STOP and
+        // at most one an India day (a run of STOPs gets one); never counted against any salon's month
+        if (theyWrote && !store.queuedSince(phone, "STOPPED", dayStart(now))) {
+            store.queue(UUID.randomUUID(), null, phone, "STOPPED", null, "en", List.of(), now, now);
+        }
+        log.info("A number {} STOP: {} waiting WhatsApp messages cancelled, {} birthdays deleted",
+                theyWrote ? "replied" : "was marked", cancelled, gone);
     }
 
     @Override
     public void started(String phone, Instant at) {
         Instant now = clock.instant();
-        // T4: "You'll get WhatsApp messages from Clozest again", once per START that ended a STOP
-        store.queue(UUID.randomUUID(), null, phone, "STARTED", null, "en", List.of(), now, now);
+        // N5: at most one T4 a number an India day (STOP and START again and again get one)
+        if (store.queuedSince(phone, "STARTED", dayStart(now))) {
+            return;
+        }
+        // T4: "You'll get WhatsApp messages from Clozest again", in the language of the number's latest yes (A6)
+        String language = customers.latestYesLanguage(phone).orElse("en");
+        store.queue(UUID.randomUUID(), null, phone, "STARTED", null, language, List.of(), now, now);
+    }
+
+    /** The start of the India day {@code now} is in. */
+    static Instant dayStart(Instant now) {
+        return LocalDate.ofInstant(now, SalonTime.ZONE).atStartOfDay(SalonTime.ZONE).toInstant();
     }
 
     // ---------- sending ----------
@@ -208,14 +238,24 @@ public class WalkInWhatsApp implements WhatsAppReplies {
                 taken = statements.run(() -> queueComeBacks(now, plans));
             } while (taken == BATCH);
         }
+        // N4: claims that ran out: back to waiting if never asked, else UNKNOWN (never sent again)
+        Integer unknown = transactions.execute(s -> store.claimsRunOut(now.minus(CLAIM), now));
+        if (unknown != null && unknown > 0) {
+            log.warn("{} walk-in WhatsApp messages had no answer before their claim ran out: not sent again", unknown);
+        }
         int sent = 0;
-        List<Message> due;
-        do {
-            due = statements.run(() -> store.claimDue(now, now.minus(CLAIM), BATCH));
-            for (Message m : due) {
-                sent += send(m, now, plans) ? 1 : 0;
+        long stopAt = System.nanoTime() + ROUND.toNanos();
+        while (System.nanoTime() - stopAt < 0) {
+            // S1: one at a time, each claimed at its own moment, so a claim covers one provider call
+            Instant claimedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
+            List<Message> due = statements.run(() -> store.claimDue(claimedAt, PER_CLAIM));
+            if (due.isEmpty()) {
+                break;
             }
-        } while (due.size() == BATCH);
+            for (Message m : due) {
+                sent += send(m, claimedAt, plans) ? 1 : 0;
+            }
+        }
         if (sent > 0) {
             log.info("Sent {} WhatsApp messages to walk-ins", sent);
         }
@@ -249,18 +289,33 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         return taken.size();
     }
 
-    /** What happened to a message, decided in its own transaction just before it goes. */
+    /**
+     * What happened to a message, decided in its own transaction just before it goes.
+     * @param values the template's values (the first message's two links added: A1); null for the STOP reply
+     */
     private record Decision(String status, String reason, Kind kind, boolean first, String language,
-                            LocalDate month, Instant retryAt) {
+                            LocalDate month, Instant retryAt, List<String> values) {
 
         static Decision skip(String reason) {
-            return new Decision("SKIPPED", reason, null, false, null, null, null);
+            return new Decision("SKIPPED", reason, null, false, null, null, null, null);
         }
     }
 
-    /** Checks one claimed message and sends it (the provider asked outside any transaction). True when it went. */
+    /**
+     * Checks one claimed message and sends it (the provider asked outside any transaction). True when it went.
+     * {@code now}: the moment it was claimed.
+     */
     private boolean send(Message m, Instant now, SalonFeatures.Cache plans) {
-        Decision d = transactions.execute(s -> decide(m, now, plans));
+        Decision d = transactions.execute(s -> {
+            Decision decided = decide(m, now, plans);
+            // About to ask the provider: marked in the same transaction, so a claim running out after this point
+            // makes the message UNKNOWN (never sent twice), and one running out before it lets it go once later
+            if (decided != null && "SEND".equals(decided.status()) && !store.asking(m.id(), now, now)) {
+                s.setRollbackOnly();   // the claim isn't this server's any more (a STOP, say): nothing taken
+                return null;
+            }
+            return decided;
+        });
         if (d == null) {
             return false;
         }
@@ -273,7 +328,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             return false;
         }
         try {
-            String id = templates.send(m.phone(), d.kind(), d.first(), d.language(), m.params());
+            String id = d.values() == null ? templates.sendText(m.phone(), STOP_REPLY)
+                    : templates.send(m.phone(), d.kind(), d.first(), d.language(), d.values());
             transactions.executeWithoutResult(s -> {
                 store.finish(m.id(), "SENT", null, id, now);
                 if (d.first()) {
@@ -283,8 +339,13 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             return true;
         } catch (WhatsAppTemplates.Failed e) {
             transactions.executeWithoutResult(s -> {
+                if (e.unknown()) {
+                    // N4: no clear answer, so it may have gone: never sent again, and its month count stays
+                    store.finish(m.id(), "UNKNOWN", e.reason(), null, now);
+                    return;
+                }
                 if (m.shopId() != null && d.month() != null) {
-                    store.giveBack(m.shopId(), d.month());   // it didn't go: not counted
+                    store.giveBack(m.shopId(), d.month());   // a clear refusal: it didn't go, not counted
                 }
                 if (e.retryable() && m.tries() + 1 < MAX_TRIES) {
                     store.retryAt(m.id(), now.plus(Duration.ofMinutes(5L << Math.min(m.tries(), 4))), e.reason(),
@@ -300,6 +361,18 @@ public class WalkInWhatsApp implements WhatsAppReplies {
 
     /** Every check before a message goes; takes one of the salon's month when it is to go. */
     private Decision decide(Message m, Instant now, SalonFeatures.Cache plans) {
+        if (!store.stillClaimed(m.id(), now)) {
+            return null;   // moved meanwhile (cancelled): nothing to do
+        }
+        if ("STOPPED".equals(m.kind())) {
+            // A3: the reply to their STOP goes only while they are still stopped (a START since makes it wrong)
+            if (!optOuts.stopped(m.phone())) {
+                return Decision.skip("STARTED");
+            }
+            return templates.textReady() ? new Decision("SEND", null, null, false, "en", null, null, null)
+                    : Decision.skip("NOT_SET_UP");
+        }
+        // The STOP check first, before anything else (S2: a STOP after the claim still stops it)
         if (optOuts.stopped(m.phone())) {
             return Decision.skip("STOPPED");
         }
@@ -331,7 +404,7 @@ public class WalkInWhatsApp implements WhatsAppReplies {
                 }
                 case "COME_BACK" -> {
                     if (!sendingHours(now)) {
-                        return new Decision("WAIT", "HOURS", null, false, null, null, nextMorning(now));
+                        return new Decision("WAIT", "HOURS", null, false, null, null, nextMorning(now), null);
                     }
                     kind = Kind.COME_BACK;
                 }
@@ -350,11 +423,26 @@ public class WalkInWhatsApp implements WhatsAppReplies {
                     return Decision.skip("UNKNOWN");
                 }
             }
+            // F3: at most 1 an India day and 4 an India month from this salon to this number, T1 to T3 together
+            LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
+            if (store.sentToNumberSince(m.shopId(), m.phone(), dayStart(now)) >= PER_NUMBER_DAY
+                    || store.sentToNumberSince(m.shopId(), m.phone(),
+                    month.atStartOfDay(SalonTime.ZONE).toInstant()) >= PER_NUMBER_MONTH) {
+                return Decision.skip("LIMIT");
+            }
             boolean first = !store.noticed(m.phone());
             if (!templates.ready(kind, first)) {
                 return Decision.skip("NOT_SET_UP");
             }
-            LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
+            List<String> values = m.params();
+            if (first) {
+                // A1: the first message names where the salon is on Clozest and our walk-in privacy notice
+                long code = store.shopCode(m.shopId()).orElse(0L);
+                values = new java.util.ArrayList<>(values);
+                values.add("clozest.in/?from=" + code);
+                values.add("clozest.in/privacy?lang=" + language + "#walk-in");
+                values = List.copyOf(values);
+            }
             if (!store.takeOne(m.shopId(), month, SalonFeatures.cap(plan))) {
                 return Decision.skip("CAP");
             }
@@ -363,13 +451,13 @@ public class WalkInWhatsApp implements WhatsAppReplies {
                 // drop their reminder lines
                 store.touchWaitingReminders(m.shopId(), null);
             }
-            return new Decision("SEND", null, kind, first, language, month, null);
+            return new Decision("SEND", null, kind, first, language, month, null, values);
         }
         boolean first = !store.noticed(m.phone());
         if (!templates.ready(kind, first)) {
             return Decision.skip("NOT_SET_UP");
         }
-        return new Decision("SEND", null, kind, first, language, null, null);
+        return new Decision("SEND", null, kind, first, language, null, null, m.params());
     }
 
     /** This month's count and cap for the salon (Subscription's line; India time). */

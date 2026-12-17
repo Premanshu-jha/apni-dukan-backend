@@ -31,7 +31,7 @@ Who: anyone who may add walk-ins (as today). New optional fields (the rest as to
 | Field | Type | Meaning |
 |---|---|---|
 | `whatsappOk` | boolean, optional | `true`: the customer said yes now (needs `phone`). `false`: they said no (the salon's yes for this number ends). **Left out**: the number keeps what it had at this salon (its latest row is copied: a yes under the first words stays a reminders-only yes). Send `true` when the tick is ticked (W01, W13), `false` only when the person unticks a yes they had (the salon's yes ends); leave it out on W01 left unticked, on W13 left unticked (the old reminders-only yes stays, as the design says), on W12/W14 and on Start. |
-| `waWords` | string, optional | With `whatsappOk: true`: the version of the tick's words on screen; new screens send `"2026-12-17"`. Left out = `"V1"` (the first words: reminders only). Another value: 400 `VALIDATION_FAILED` (`waWords`). Sent without `whatsappOk: true` (left out or false): checked to be a known version (else the same 400), then ignored: nothing is stored from it. |
+| `waWords` | string, optional | With `whatsappOk: true`: required, `"2026-12-17"` (the current words). Left out, `"V1"` or another value with `whatsappOk: true`: 400 `VALIDATION_FAILED` (`waWords`), nothing added (P5: a new yes is only given under the current words). Yeses kept earlier under `V1` keep working (reminders only), also carried by a later walk-in that leaves `whatsappOk` out. Sent without `whatsappOk: true` (left out or false): checked to be a known version (else the same 400), then ignored: nothing is stored from it. |
 | `birthdayMonth`, `birthdayDay` | int, optional, both or neither | 1–12 and 1–31 (29 Feb allowed). Only with `phone` and a yes under `"2026-12-17"` (ticked now, or the number's yes: W14). Else 400 `VALIDATION_FAILED` (`birthdayMonth` / `birthdayDay`). |
 
 The messages' language is the saved app language of whoever ticked, stored with the yes. A kept time (`startAt` later
@@ -115,6 +115,28 @@ theirs in the last 12 months.
   birthdays; START brings back every salon's earlier yes and gets one reply (T4). Never SMS instead.
 - Not set up yet (360dialog comes at the end of development): nothing is sent, nothing fails, every screen works.
 - Old words (`V1`) cover the kept-time and come-back reminders, never birthday wishes.
+- Review panel (Arjun's department, `fix/panel-kiran`):
+  - N4: a send that got no clear answer (no answer in time, or taken without an id; or a claim that ran out after the
+    provider was asked) is `UNKNOWN`: never sent again, and it stays in the month's count. A clear refusal (busy, an
+    error code) is tried again as before and isn't counted.
+  - S1: messages are claimed one at a time, just before each is sent (a round at most 4 minutes), so a slow provider
+    never lets another server take a message being sent; a claim from a stopped server that never asked the provider
+    goes once after 10 minutes.
+  - F3: from one salon to one number, T1 to T3 together: at most 1 an India day and 4 an India month; more are
+    skipped (`LIMIT`), not counted. The STOP check comes first, always.
+  - N5: at most one T4 (the START answer) per number per India day; A6: in the language of the number's latest yes
+    (any salon), English without one.
+  - A3: their own STOP gets one plain reply (Pooja's T5): "Done. You won't get WhatsApp messages from Clozest any
+    more. To get them again, send START to this number." Once per STOP, at most one an India day, never counted
+    against any salon's month, not sent if they wrote START since. STOP and START are handled before the hourly
+    limit on messages from one number.
+  - P10: support's "Don't WhatsApp" on a ticket does what STOP does for the salons (waiting messages cancelled,
+    birthdays deleted, reminder lines dropped), without the STOP reply.
+  - A1: the first message to a number (its template's `_FIRST` form) gets two more values, after its own:
+    `clozest.in/?from=<salon code>` and `clozest.in/privacy?lang=<lang>#walk-in`. The salon code is
+    `shops.shop_code` (the `shopCode` the APIs give, 1001 and up; there is no `shops.code` column), the code the
+    customer site reads from `?from=`; `<lang>` the yes's language (`en`, `hi`, `te`, ...). The `_FIRST` templates
+    need these two extra variables when they are registered.
 
 ## 2. Own-gap come-back reminders (Grow) — built (stream A)
 
