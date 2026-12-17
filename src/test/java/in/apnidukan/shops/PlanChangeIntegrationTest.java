@@ -417,7 +417,8 @@ class PlanChangeIntegrationTest {
         assertThat(plans().get("change")).isNull();
         // The difference was paid in time: kept (Pro runs to the old next charge), nothing goes back, and the
         // Subscription screen can say so this month
-        Map<?, ?> dropped = (Map<?, ?>) plans().get("dropped");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> dropped = (Map<String, Object>) plans().get("dropped");
         assertThat(dropped).containsEntry("plan", "PRO").containsEntry("paidRupees", 419).containsEntry("money", "KEPT");
         assertThat(Instant.parse((String) dropped.get("until"))).isEqualTo(NEXT);
         // An approval that comes now is too late: cancelled, the salon stays on its Grow AutoPay
@@ -712,9 +713,14 @@ class PlanChangeIntegrationTest {
         Reply down = post("/shops/me/subscription/plan", Map.of("plan", "START"), owner);
         String startSub = (String) ((Map<?, ?>) down.body().get("autoPay")).get("subscriptionId");
 
+        // Before that hour: an upgrade may start, until the cutoff less an hour (the AutoPay isn't a card's)
+        CLOCK.set(NEXT.minus(Duration.ofHours(26)).minusSeconds(60));
+        assertThat(plans()).containsEntry("upgradeBlocked", null);
+        assertThat(Instant.parse((String) plans().get("upgradesUntil"))).isEqualTo(NEXT.minus(Duration.ofHours(26)));
         CLOCK.set(NEXT.minus(Duration.ofHours(25)).minusSeconds(60));
         assertThat(plans().get("changeBlocked")).isNull();
-        // ...but a two-step upgrade needs an hour before the cutoff for step 2
+        // ...but a two-step upgrade needs an hour before the cutoff for step 2: the view says so before the tap
+        assertThat(plans()).containsEntry("upgradeBlocked", "PLAN_CHANGE_TOO_CLOSE");
         assertThat(post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner).code())
                 .isEqualTo("PLAN_CHANGE_TOO_CLOSE");
         assertThat(((Map<?, ?>) plans().get("change")).get("plan")).isEqualTo("START");   // the downgrade kept
@@ -796,6 +802,53 @@ class PlanChangeIntegrationTest {
         assertThat(plans()).containsEntry("plan", "PRO").containsEntry("autoPayPlan", "PRO");
         assertThat(plans().get("change")).isNull();
         assertThat(CANCELLED).isEmpty();
+    }
+
+    @Test
+    void aChangeMadeInThePlayStoreAppIsReportedToGoogleAsANewPurchaseWithItsToken() {
+        paidGrowMonth();   // set up on the website: none of its payments go to Google
+        String token = "ext-upgrade-TOKEN-1234";
+        // Not Google's token: refused before anything is made
+        assertThat(post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", "has spaces"), owner).code()).isEqualTo("VALIDATION_FAILED");
+        Reply up = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", token), owner);
+        assertThat(up.body()).as(up.text()).containsEntry("step", "PAY_DIFFERENCE");
+        String orderId = (String) ((Map<?, ?>) up.body().get("difference")).get("orderId");
+        PAYMENTS.put("pay_A1", orderId + " 41900 captured");
+        Reply paid = post("/shops/me/subscription/plan/difference?app=play", Map.of("changeId",
+                up.body().get("changeId"), "razorpayPaymentId", "pay_A1", "razorpayOrderId", orderId,
+                "razorpaySignature", hmac(KEY_SECRET, orderId + "|pay_A1")), owner);
+        assertThat(paid.status()).as(paid.text()).isEqualTo(200);
+        // The answer is the Play Store app's view (the app was seen there)
+        assertThat(count("salon_subscriptions WHERE play_app_seen_at IS NOT NULL")).isEqualTo(1);
+        // The difference: a new purchase at Google, with the token Google gave the app for this upgrade
+        assertThat(jdbc.queryForMap("SELECT id, initial_id, token, amount_paise FROM play_external_transactions "
+                + "WHERE payment_id = 'pay_A1'")).containsEntry("id", "d-pay_A1").containsEntry("initial_id", null)
+                .containsEntry("token", token).containsEntry("amount_paise", 41900);
+
+        // Step 2 in the app: the new AutoPay, approved and authenticated, becomes the salon's
+        Reply step2 = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", token), owner);
+        String proSub = (String) ((Map<?, ?>) step2.body().get("autoPay")).get("subscriptionId");
+        Reply approved = post("/shops/me/subscription/plan/confirm?app=play", Map.of("changeId",
+                step2.body().get("changeId"), "razorpayPaymentId", "pay_A2", "razorpaySubscriptionId", proSub,
+                "razorpaySignature", hmac(KEY_SECRET, "pay_A2|" + proSub)), owner);
+        assertThat(approved.status()).as(approved.text()).isEqualTo(200);
+        Reply promoted = webhook(event("subscription.authenticated", proSub, "authenticated", "plan_p", 0, now()),
+                "evt_app1");
+        assertThat(promoted.status()).as(promoted.text()).isEqualTo(200);
+        assertThat(salonSubscription()).isEqualTo(proSub);
+        // Its first charge names the difference's report (a new id for each payment, no token)
+        CLOCK.set(NEXT.plusSeconds(300));
+        Reply charged = webhook(withPayment(event("subscription.charged", proSub, "active", "plan_p",
+                NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_P1", 199900), "evt_app2");
+        assertThat(charged.status()).as(charged.text()).isEqualTo(200);
+        assertThat(jdbc.queryForMap("SELECT id, initial_id, token, amount_paise FROM play_external_transactions "
+                + "WHERE payment_id = 'pay_P1'")).containsEntry("id", "p-pay_P1")
+                .containsEntry("initial_id", "d-pay_A1").containsEntry("token", null)
+                .containsEntry("amount_paise", 199900);
+        assertThat(count("play_external_transactions")).isEqualTo(2);
     }
 
     // ---------- helpers ----------

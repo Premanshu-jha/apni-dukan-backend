@@ -135,11 +135,18 @@ public class SubscriptionService implements SmartInitializingSingleton {
      *                      approval): true; another way (UPI, netbanking: two steps): false; null when there is no
      *                      Razorpay AutoPay or Razorpay hasn't said yet (then the change finds out at the first tap)
      * @param dropped       a change dropped this month with money on it (PlanChanges.Dropped); null when none
+     * @param upgradeBlocked why an upgrade can't start now: as changeBlocked, or PLAN_CHANGE_TOO_CLOSE also in the
+     *                      hour before the cutoff when the AutoPay isn't a card's (a two-step upgrade needs that hour
+     *                      for step 2; a downgrade may still start then); null when an upgrade can start
+     * @param upgradesUntil until when an upgrade can start (the cutoff, an hour earlier unless the AutoPay is a
+     *                      card's); null when there is nothing above the paid plan, in the trial (no difference to
+     *                      pay) or when no change can start
      */
     public record PlansView(String plan, String trialPlan, Map<String, Integer> prices, String autoPayPlan,
                             String scheduledPlan, Instant scheduledFrom, Map<String, String> inAppProducts,
                             PlanChanges.Waiting change, String changeBlocked, Instant changesFrom,
-                            Boolean autoPayCard, PlanChanges.Dropped dropped) {
+                            Boolean autoPayCard, PlanChanges.Dropped dropped, String upgradeBlocked,
+                            Instant upgradesUntil) {
 
         public PlansView {
             prices = prices == null ? Map.of() : Map.copyOf(prices);
@@ -903,7 +910,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 : catalog.playProducts().getOrDefault(Plan.TRIAL.name(), null);
         if (row == null) {
             PlansView plans = new PlansView(Plan.START.name(), Plan.TRIAL.name(), catalog.prices(), null, null, null,
-                    catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null);
+                    catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null,
+                    "PLAN_CHANGE_NEEDS_AUTOPAY", null);
             return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), true, false,
                     ready, test, false, false, inApp, false, null, plans);
         }
@@ -938,11 +946,18 @@ public class SubscriptionService implements SmartInitializingSingleton {
         // Card or not, as Razorpay's webhooks said for the salon's Razorpay AutoPay (unknown: null)
         Boolean card = row.subscriptionId() == null || !row.autoPaySetUp() || row.playRenewing(now) ? null
                 : store.method(row.subscriptionId()).map("card"::equals).orElse(null);
+        // An upgrade has a difference to pay (not in the trial, not from Pro); two steps (not a card's) need an hour
+        // more before the cutoff (PlanChanges.decide)
+        Instant upgradesUntil = blocked != null || PlanRules.inTrial(row) || PlanRules.paidPlan(row) == Plan.PRO
+                ? null : row.accessUntil().minus(PlanRules.CHANGE_CLOSES_BEFORE)
+                        .minus(Boolean.TRUE.equals(card) ? Duration.ZERO : PlanRules.TWO_STEPS_NEED);
+        String upgradeBlocked = blocked != null ? blocked
+                : upgradesUntil != null && !now.isBefore(upgradesUntil) ? "PLAN_CHANGE_TOO_CLOSE" : null;
         return new PlansView(inEffect.name(), Plan.TRIAL.name(), catalog.prices(),
                 autoPayPlan == null ? null : autoPayPlan.name(), later ? autoPayPlan.name() : null,
                 later ? row.accessUntil() : null, catalog.playProducts(), planChanges.waiting(row.shopId()), blocked,
                 "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null, card,
-                planChanges.dropped(row.shopId(), now));
+                planChanges.dropped(row.shopId(), now), upgradeBlocked, upgradesUntil);
     }
 
     /**

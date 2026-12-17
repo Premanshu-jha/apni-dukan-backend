@@ -176,6 +176,20 @@ public class PlanChanges {
      * SUBSCRIPTION_NOT_STARTED; 503 SUBSCRIPTIONS_OFF, PAYMENTS_UNAVAILABLE.
      */
     public PlanCheckout change(UUID userId, String planName) {
+        return change(userId, planName, null);
+    }
+
+    /**
+     * As above, from the Play Store app after the owner picked Razorpay on Google's choice screen (user choice
+     * billing): {@code appToken} is the externalTransactionToken Google gave the app for this upgrade or downgrade;
+     * the change's payments are reported to Google with it (PlayReports). Null from the website. 400
+     * VALIDATION_FAILED when it isn't Google's token.
+     */
+    public PlanCheckout change(UUID userId, String planName, String appToken) {
+        if (appToken != null && !GooglePlay.externalToken(appToken)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("externalTransactionToken", "is not Google's token"));
+        }
         ShopMember owner = owner(userId);
         UUID shopId = owner.getShopId();
         Plan to = Plan.of(planName).orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED",
@@ -190,7 +204,13 @@ public class PlanChanges {
         boolean card = before.subscriptionId() != null && before.autoPaySetUp()
                 && razorpay.subscription(before.subscriptionId()).card();
         Instant now = now();
-        Decided d = transactions.execute(s -> decide(shopId, to, card, now));
+        Decided d = transactions.execute(s -> {
+            Decided decided = decide(shopId, to, card, now);
+            if (appToken != null) {
+                changes.saveAppToken(decided.change().id(), appToken);   // the latest choice screen's token
+            }
+            return decided;
+        });
         if (d == null) {
             throw unavailable();
         }
@@ -427,7 +447,12 @@ public class PlanChanges {
         }
         changes.paid(c.id(), paymentId, at, now);
         store.upgradePaidMonth(r.shopId(), to.name(), c.periodEnd(), now);
-        if (r.subscriptionId() != null) {
+        Optional<String> appToken = changes.appToken(c.id());
+        if (appToken.isPresent()) {
+            // Paid inside the Play Store app (user choice billing): a new purchase at Google, with this change's token
+            reports.recordChangeFromApp(r.shopId(), r.subscriptionId(), appToken.get(), paymentId, amountPaise, at,
+                    now);
+        } else if (r.subscriptionId() != null) {
             // A Play Store app's Razorpay (user choice billing): this payment is reported to Google too
             reports.recordFromApp(r.shopId(), r.subscriptionId(), paymentId, amountPaise, at, now);
         }
@@ -500,7 +525,9 @@ public class PlanChanges {
         String old = r.subscriptionId();
         boolean oldLive = old != null && !old.equals(c.subscriptionId()) && !OVER.contains(r.razorpayStatus());
         boolean app = old != null && store.openedInApp(r.shopId(), old);
-        store.promote(r.shopId(), c.subscriptionId(), c.toPlan(), c.subscriptionMadeAt(), status, at, app, now);
+        // Made in the Play Store app with its own token: the new subscription's charges are reported with it
+        store.promote(r.shopId(), c.subscriptionId(), c.toPlan(), c.subscriptionMadeAt(), status, at, app,
+                changes.appToken(c.id()).orElse(null), now);
         changes.end(c.id(), "DONE", now);
         if (oldLive) {
             cancelAfterCommit(old, r.shopId(), now);

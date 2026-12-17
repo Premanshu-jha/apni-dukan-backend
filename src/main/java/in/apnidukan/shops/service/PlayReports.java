@@ -103,6 +103,29 @@ public class PlayReports {
         }
     }
 
+    /**
+     * A plan change's difference paid with Razorpay inside the Play Store app (user choice billing): reported to
+     * Google as a new purchase with the token Google gave the app for this upgrade (Google: report an upgrade "sending
+     * the externalTransactionToken that was provided to the app for the upgrade or downgrade transaction", with a new
+     * external transaction id), so the new AutoPay's charges name it. In the payment's transaction; the same payment
+     * again adds nothing.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordChangeFromApp(UUID shopId, String subscriptionId, String token, String paymentId,
+                                    long amountPaise, Instant at, Instant now) {
+        if (token == null || paymentId == null || paymentId.isBlank() || subscriptionId == null) {
+            return;
+        }
+        String state = subscriptions.pincode(shopId).flatMap(PincodeStates::of).orElse(null);
+        if (state == null) {
+            log.error("Salon {} has a PIN code with no known state: report its in-app payment to Google by hand",
+                    shopId);
+            return;
+        }
+        int amount = (int) Math.max(0, Math.min(amountPaise, Integer.MAX_VALUE));
+        reports.queue("d-" + paymentId, paymentId, shopId, subscriptionId, null, token, amount, at, state, now);
+    }
+
     @Scheduled(fixedDelay = 60_000, initialDelay = 90_000)
     public void scheduled() {
         if (enabled && googlePlay.configured()) {

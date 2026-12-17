@@ -1960,6 +1960,21 @@ sum (Siddharth, database architect): small per salon today.
   `KEPT` (the difference was paid in time, so the higher plan runs to `until`, nothing goes back), `REFUNDING` (paid
   after the change was over: refunded in full, `LATE_DIFFERENCE`) or `REFUNDED`. `null` otherwise, and after `until`.
 
+- `upgradeBlocked`, `upgradesUntil`: an upgrade on a UPI or netbanking AutoPay is two steps and needs the hour
+  before the cutoff for step 2, so from `upgradesUntil` (the cutoff less an hour; the cutoff itself for a card's)
+  `upgradeBlocked` is `PLAN_CHANGE_TOO_CLOSE` while `changeBlocked` is still null (a downgrade may start). Null in the
+  trial and on Pro (nothing to pay above it).
+
+**Plan changes in the Play Store app (user choice billing).** `POST /plan`, `/plan/difference` and `/plan/confirm`
+take `?app=play` (the answers are then the Play Store app's view). `POST /plan` from there takes
+`externalTransactionToken`, the token Google gave the app for this upgrade or downgrade after Razorpay was picked on
+Google's choice screen; it is kept with the change (`salon_plan_changes.app_billing_token`, V122). Google's backend
+guidance says to report an upgrade or downgrade "sending the externalTransactionToken that was provided to the app for
+the upgrade or downgrade transaction", with a new external transaction id, and every transaction within 24 hours
+(developer.android.com/google/play/billing/alternative/backend). So the difference is reported as a new purchase
+(`d-<payment>`, with that token), and once the new AutoPay is the salon's its charges name it (`p-<payment>`). A
+change without a token (the website, or an older app) is reported as before.
+
 Errors keep the usual shape, `{code, message, details}`; the app shows its own words by `code`:
 `409 PAYMENT_STARTING` (details `{}`, `Retry-After: 5`), `429 TOO_MANY_REQUESTS` (more than 10 plan picks an hour;
 details `{}`, `Retry-After`: the seconds left), `409 PLAN_NOT_OFFERED` (details `{}`).

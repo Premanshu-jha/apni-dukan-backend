@@ -222,11 +222,22 @@ public class SubscriptionStore {
      */
     public void promote(UUID shopId, String subscriptionId, String plan, Instant madeAt, String status,
                         Instant statusAt, boolean appBilling, Instant now) {
+        promote(shopId, subscriptionId, plan, madeAt, status, statusAt, appBilling, null, now);
+    }
+
+    /**
+     * As above; {@code appToken}: the change was made in the Play Store app with this new token from Google (user
+     * choice billing), which the new subscription's payments are reported with from now on.
+     */
+    public void promote(UUID shopId, String subscriptionId, String plan, Instant madeAt, String status,
+                        Instant statusAt, boolean appBilling, String appToken, Instant now) {
         jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = ?, subscription_made_at = ?, "
                         + "razorpay_status = ?, razorpay_status_at = ?, creating_since = NULL, plan = ?, "
                         + "app_billing_subscription_id = CASE WHEN ? THEN ? ELSE app_billing_subscription_id END, "
+                        + "app_billing_token = COALESCE(?, app_billing_token), "
                         + "notice_level = 0, notice_for = NULL, updated_at = ? WHERE shop_id = ?",
-                subscriptionId, ts(madeAt), status, ts(statusAt), plan, appBilling, subscriptionId, ts(now), shopId);
+                subscriptionId, ts(madeAt), status, ts(statusAt), plan, appBilling || appToken != null, subscriptionId,
+                appToken, ts(now), shopId);
     }
 
     /**

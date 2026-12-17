@@ -8,3 +8,8 @@ CREATE TABLE razorpay_payment_methods (
     method           VARCHAR(20)  NOT NULL,
     seen_at          TIMESTAMPTZ  NOT NULL
 );
+
+-- A plan change made in the Play Store app after Razorpay was picked on Google's choice screen (user choice
+-- billing): the externalTransactionToken Google gave the app for this upgrade or downgrade. Its payments (the
+-- difference, then the new AutoPay's charges) are reported to Google with it, as a new purchase (PlayReports).
+ALTER TABLE salon_plan_changes ADD COLUMN app_billing_token VARCHAR(1000);

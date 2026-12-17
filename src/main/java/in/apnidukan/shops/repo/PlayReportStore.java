@@ -44,8 +44,10 @@ public class PlayReportStore {
 
     /** The first report of this Razorpay subscription, if it has one. */
     public Optional<String> initialOf(String subscriptionId) {
+        // The latest first: a card's plan change made in the app is a new purchase on the same subscription
         return jdbc.queryForList("SELECT id FROM play_external_transactions WHERE razorpay_subscription_id = ? "
-                + "AND initial_id IS NULL", String.class, subscriptionId).stream().findFirst();
+                + "AND initial_id IS NULL ORDER BY created_at DESC LIMIT 1", String.class, subscriptionId)
+                .stream().findFirst();
     }
 
     /**

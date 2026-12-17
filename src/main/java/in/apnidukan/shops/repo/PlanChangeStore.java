@@ -164,6 +164,17 @@ public class PlanChangeStore {
                 + "WHERE id = ? AND status IN ('OPEN', 'PAID', 'APPROVED')", status, ts(now), id) == 1;
     }
 
+    /** The Play Store app's token for this change (user choice billing), latest kept; see V122. */
+    public void saveAppToken(UUID id, String token) {
+        jdbc.update("UPDATE salon_plan_changes SET app_billing_token = ? WHERE id = ?", token, id);
+    }
+
+    /** The change's Play Store app token, if it was made there after Razorpay was picked on Google's screen. */
+    public Optional<String> appToken(UUID id) {
+        return jdbc.queryForList("SELECT app_billing_token FROM salon_plan_changes WHERE id = ? "
+                + "AND app_billing_token IS NOT NULL", String.class, id).stream().findFirst();
+    }
+
     /**
      * The salon's latest dropped change with money on it (its difference paid, in time or too late) whose month isn't
      * over yet ({@code period_end} after {@code now}), if any: what the Subscription screen says about that money.

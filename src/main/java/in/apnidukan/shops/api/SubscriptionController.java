@@ -45,8 +45,11 @@ public class SubscriptionController {
     public record CheckoutRequest(@Size(max = 1000) String externalTransactionToken, @Size(max = 5) String plan) {
     }
 
-    /** A plan change: START, GROW or PRO. */
-    public record PlanRequest(@NotBlank @Size(max = 5) String plan) {
+    /**
+     * A plan change: START, GROW or PRO. From the Play Store app after Razorpay was picked on Google's choice screen,
+     * with the externalTransactionToken Google gave the app for this change (none from the website).
+     */
+    public record PlanRequest(@NotBlank @Size(max = 5) String plan, @Size(max = 1000) String externalTransactionToken) {
     }
 
     /** The difference's order checkout answer, as Razorpay gives it to the app. */
@@ -123,9 +126,13 @@ public class SubscriptionController {
      * (the difference's order, or the new AutoPay), or nothing (a card's AutoPay changed in place).
      */
     @PostMapping("/plan")
-    public PlanChanges.PlanCheckout changePlan(@Valid @RequestBody PlanRequest body) {
+    public PlanChanges.PlanCheckout changePlan(@Valid @RequestBody PlanRequest body,
+                                               @RequestParam(name = "app", required = false) String app) {
         requirePlanPicksLeft(currentUser.get().userId());
-        return planChanges.change(currentUser.get().userId(), body.plan().strip());
+        String token = body.externalTransactionToken() == null || body.externalTransactionToken().isBlank() ? null
+                : body.externalTransactionToken().strip();
+        // Google's token comes only from the Play Store app (?app=play)
+        return planChanges.change(currentUser.get().userId(), body.plan().strip(), "play".equals(app) ? token : null);
     }
 
     /**
@@ -147,10 +154,11 @@ public class SubscriptionController {
 
     /** Owner: the difference's checkout answer; the higher plan starts at once. 400 PAYMENT_NOT_CONFIRMED. */
     @PostMapping("/plan/difference")
-    public View differencePaid(@Valid @RequestBody DifferencePaid body) {
+    public View differencePaid(@Valid @RequestBody DifferencePaid body,
+                               @RequestParam(name = "app", required = false) String app) {
         planChanges.differencePaid(currentUser.get().userId(), body.changeId(), body.razorpayOrderId(),
                 body.razorpayPaymentId(), body.razorpaySignature());
-        return subscriptions.mine(currentUser.get().userId());
+        return subscriptions.mine(currentUser.get().userId(), "play".equals(app));   // the Play app's options too
     }
 
     /**
@@ -158,10 +166,11 @@ public class SubscriptionController {
      * makes the new AutoPay the salon's. 400 PAYMENT_NOT_CONFIRMED.
      */
     @PostMapping("/plan/confirm")
-    public View planApproved(@Valid @RequestBody PlanConfirm body) {
+    public View planApproved(@Valid @RequestBody PlanConfirm body,
+                             @RequestParam(name = "app", required = false) String app) {
         planChanges.approved(currentUser.get().userId(), body.changeId(), body.razorpayPaymentId(),
                 body.razorpaySubscriptionId(), body.razorpaySignature());
-        return subscriptions.mine(currentUser.get().userId());
+        return subscriptions.mine(currentUser.get().userId(), "play".equals(app));   // the Play app's options too
     }
 
     /** Owner: the checkout's answer; AutoPay shows as on at once. 400 PAYMENT_NOT_CONFIRMED if it doesn't check out. */
