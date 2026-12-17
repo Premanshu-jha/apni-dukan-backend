@@ -2144,16 +2144,18 @@ A visit counts once it is done (`LoyaltyJob`, every minute, reads the completed 
 (India date of its start), walk-ins only by number, only while the salon is on Pro, from the first moment it is seen
 on Pro (`loyalty_settings.pro_from`). After `every − 1` counted visits the reward is earned; the next visit uses it.
 At the counter (`SalonDayService.addWalkIn`) and in the customer app's booking (`BookingService.book`) it is priced
-after the offers: each service at its list price less the reward's %, to the nearest rupee (half up), never below ₹1
-unless 100%; used only when its total is lower than the offer's (else `loyaltyKept: true`, the reward stays). A reward
+after the offers: a service's reward price is its list price less the reward's %, to the nearest rupee (half up),
+never below ₹1 unless 100%; each service takes the lower of offer and reward; the reward is used when it makes one
+cheaper (else `loyaltyKept: true`, the reward stays). The backend works the money out: the walk-in form's prices for
+a typed number come from `POST /salon/walk-ins/prices`. A reward
 priced into a visit is HELD by it under its row's lock (two walk-ins at once never share one), USED when the visit is
 done, given back when it is cancelled or missed. Leaving Pro (the hourly check): nothing new counts, earned rewards
 are given for 30 days. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
 
 **Pricing on service lines.** Every booking, walk-in and day answer's service line has `pricedAs` (`OFFER`,
 `LOYALTY`, `LIST`); the walk-in or booking answer that used a reward also has `loyaltyPercent`. A `LOYALTY` line keeps
-its list price with no offer, so V140 changes V37's check to "an offer always with its list price". The app works out
-the reward total for `expectedPricePaise` the same way (from `POST /salon/loyalty/number`'s `reward.percent`).
+its list price with no offer, so V140 changes V37's check to "an offer always with its list price". The app never
+computes a reward price: it sums the prices `POST /salon/walk-ins/prices` gives for `expectedPricePaise`.
 
 **Did my offer work? (Pro).** On an ended offer: completed visits in the hours it actually ran (from publishing,
 until ended early), and `usual`: the same hours moved back by the number of days it ran; `usual` is null when the
@@ -2180,6 +2182,9 @@ as their come-back reminder), else the services' days (`CustomerStore.DUE_ON`, o
 | `GET /salon/loyalty/rewards?afterAt=&afterId=` | owner, helpers | the next 30 rewards given (`{rewards, rewardsNext}`) |
 | `POST /salon/loyalty/number` `{phone}` | walk-in access | `{available, count, every, percent, reward}`: `count` = counted visits since the last reward; within 30 days after Pro only `reward` |
 | `GET /salon/offers/{id}/result` | owner, helpers, Pro | `{visits, usual}`; 409 `WRONG_STATUS` while it runs, 404 `OFFER_NOT_FOUND` |
+| `GET /salon/offers/results?ids=a,b,…` | owner, helpers, Pro | up to 30 at once for the offers list: `{results: [{offerId, visits, usual}]}`, running or unknown ones left out |
+| `POST /salon/walk-ins/prices` `{phone, at}` | walk-in access | every service priced for the number, the reward where lower (`pricedAs`), and `reward` |
+| `GET /salon/customers/{id}/loyalty` | owner, helpers, Pro | `{countsForLoyalty, count, every, percent, reward, given}` (409 `PLAN_FEATURE`, 404 `CUSTOMER_NOT_FOUND`) |
 | `GET`/`PUT /salon/summaries` | any salon member | gains `weekly` (a Pro owner's; null otherwise; 403 `OWNER_ONLY`, 409 `PLAN_FEATURE`) |
 | `POST /help/callback` `{}` | owner, Pro | 201 `{askedAt, phone, inCallHours}`; 409 `CALLBACK_WAITING` (details: the waiting one), 403 `OWNER_ONLY`, 409 `PLAN_FEATURE` |
 | `GET /help/callback` | signed in | the waiting call-back, or empty |

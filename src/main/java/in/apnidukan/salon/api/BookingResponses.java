@@ -438,12 +438,29 @@ public final class BookingResponses {
 
     /**
      * What a service costs for a walk-in starting now: {@code pricePaise} is what the customer pays (the salon's offer
-     * price when one applies now, as for a booking starting now), {@code listPricePaise} its own price when an offer
-     * applies (null otherwise), and {@code offerUntil} the India time today the offer's hours end ("14:00"; null when
-     * no offer applies or it runs all day).
+     * price when one applies now, as for a booking starting now; with the number's loyalty reward, the lower of the
+     * two), {@code listPricePaise} its own price when an offer or the reward applies (null otherwise), and
+     * {@code offerUntil} the India time today the offer's hours end ("14:00"; null when no offer applies or it runs
+     * all day). {@code pricedAs}: OFFER, LOYALTY or LIST (as the walk-in's service lines).
      */
     public record WalkInPrice(UUID serviceId, long pricePaise, boolean priceIsFrom, Long listPricePaise,
-                              String offerUntil) {
+                              String offerUntil, String pricedAs) {
+    }
+
+    /**
+     * Every service's price for a walk-in with this number (POST /salon/walk-ins/prices): each service the lower of
+     * the offer and the number's earned loyalty reward (Pro, or within 30 days after Pro).
+     * @param reward the earned reward this visit uses on every service it makes cheaper; null when there is none
+     */
+    public record WalkInPrices(List<WalkInPrice> prices, RewardPercent reward) {
+
+        public WalkInPrices {
+            prices = List.copyOf(prices);
+        }
+    }
+
+    /** A loyalty reward's percent. */
+    public record RewardPercent(int percent) {
     }
 
     /**

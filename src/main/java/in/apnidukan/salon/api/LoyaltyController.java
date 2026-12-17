@@ -2,10 +2,12 @@ package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.salon.service.Loyalty;
+import in.apnidukan.salon.service.SalonDayService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -30,11 +32,17 @@ public class LoyaltyController {
     public record NumberRequest(@NotBlank @Size(max = 20) String phone) {
     }
 
+    /** The walk-in form's prices for a typed number; {@code at}: a walk-in kept for later today (as GET's ?at=). */
+    public record PricesRequest(@NotBlank @Size(max = 20) String phone, Instant at) {
+    }
+
     private final Loyalty loyalty;
+    private final SalonDayService day;
     private final CurrentUserProvider currentUser;
 
-    public LoyaltyController(Loyalty loyalty, CurrentUserProvider currentUser) {
+    public LoyaltyController(Loyalty loyalty, SalonDayService day, CurrentUserProvider currentUser) {
         this.loyalty = loyalty;
+        this.day = day;
         this.currentUser = currentUser;
     }
 
@@ -59,5 +67,20 @@ public class LoyaltyController {
     @PostMapping("/api/v1/salon/loyalty/number")
     public Loyalty.NumberState number(@Valid @RequestBody NumberRequest in) {
         return loyalty.number(currentUser.get().userId(), in.phone());
+    }
+
+    /**
+     * The walk-in form's prices once a number is typed: every service with the number's loyalty reward where it is
+     * lower than the offer ({@code reward} set when there is one), worked out here. 400 INVALID_PHONE.
+     */
+    @PostMapping("/api/v1/salon/walk-ins/prices")
+    public BookingResponses.WalkInPrices walkInPrices(@Valid @RequestBody PricesRequest in) {
+        return day.walkInPrices(currentUser.get().userId(), in.at(), in.phone());
+    }
+
+    /** A customer's loyalty on their page: 403 NOT_ALLOWED, 404 CUSTOMER_NOT_FOUND, 409 PLAN_FEATURE. */
+    @GetMapping("/api/v1/salon/customers/{id}/loyalty")
+    public Loyalty.CustomerLoyalty customer(@PathVariable UUID id) {
+        return loyalty.customer(currentUser.get().userId(), id);
     }
 }

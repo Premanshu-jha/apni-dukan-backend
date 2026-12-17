@@ -26,6 +26,8 @@ import in.apnidukan.salon.api.BookingResponses.PauseView;
 import in.apnidukan.salon.api.BookingResponses.UpcomingChanges;
 import in.apnidukan.salon.api.BookingResponses.WalkInOption;
 import in.apnidukan.salon.api.BookingResponses.WalkInPrice;
+import in.apnidukan.salon.api.BookingResponses.WalkInPrices;
+import in.apnidukan.salon.api.BookingResponses.RewardPercent;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.AppointmentKind;
@@ -550,9 +552,37 @@ public class SalonDayService {
         Map<UUID, SalonOffer> byId = offers.stream().collect(Collectors.toMap(SalonOffer::id, o -> o));
         return SalonOffer.price(setup.services(), offers, start)
                 .stream()
-                .map(s -> new WalkInPrice(s.serviceId(), s.pricePaise(),
-                        s.priceIsFrom(), s.listPricePaise(), s.offerId() == null ? null : until(byId.get(s.offerId()))))
+                .map(s -> walkInPrice(s, byId))
                 .toList();
+    }
+
+    private static WalkInPrice walkInPrice(BookedService s, Map<UUID, SalonOffer> offers) {
+        return new WalkInPrice(s.serviceId(), s.pricePaise(), s.priceIsFrom(), s.listPricePaise(),
+                s.offerId() == null ? null : until(offers.get(s.offerId())),
+                s.offerId() != null ? "OFFER" : s.listPricePaise() != null ? "LOYALTY" : "LIST");
+    }
+
+    /**
+     * As {@link #walkInPrices(UUID, Instant)}, for a walk-in with this number (400 INVALID_PHONE): each service also
+     * with the number's earned loyalty reward when that is lower (Loyalty.price, the same rule and rounding as
+     * {@link #addWalkIn}, so the sum of the chosen services is the total addWalkIn checks). The money is worked out
+     * here, never by the app.
+     */
+    @Transactional
+    public WalkInPrices walkInPrices(UUID userId, Instant at, String typedPhone) {
+        Caller c = access.walkIns(userId);
+        String phone = walkInPhone(typedPhone);
+        Instant now = now().truncatedTo(ChronoUnit.MINUTES);
+        Instant start = at != null && at.isAfter(now) && today(at).equals(today(now))
+                ? at.truncatedTo(ChronoUnit.MINUTES) : now;
+        SalonSetups.Setup setup = setups.of(c.shopId());
+        List<SalonOffer> offers = setup.offersFrom(today(start));
+        Map<UUID, SalonOffer> byId = offers.stream().collect(Collectors.toMap(SalonOffer::id, o -> o));
+        Loyalty.Priced priced = loyalty.price(c.shopId(), Loyalty.walkIn(phone),
+                SalonOffer.price(setup.services(), offers, start), now());
+        return new WalkInPrices(priced.lines().stream().map(s -> walkInPrice(s, byId)).toList(),
+                priced.reward() == null ? null
+                        : new RewardPercent(priced.reward().percent()));
     }
 
     /** When the offer's hours end today, as "14:00" (India time); null when it runs all day. */

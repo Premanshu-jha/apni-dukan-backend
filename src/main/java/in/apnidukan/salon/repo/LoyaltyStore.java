@@ -247,6 +247,13 @@ public class LoyaltyStore {
                 at(p.at()), p.id());
     }
 
+    /** How many rewards the customer was given at the salon. */
+    public int given(UUID shopId, String who) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM loyalty_rewards WHERE shop_id = ? AND who = ? "
+                + "AND status = 'USED'", Integer.class, shopId, who);
+        return n == null ? 0 : n;
+    }
+
     // ---------- the owner's list ----------
 
     /**

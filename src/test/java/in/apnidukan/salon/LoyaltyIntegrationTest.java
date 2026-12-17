@@ -365,6 +365,68 @@ class LoyaltyIntegrationTest {
         }
     }
 
+    @Test
+    void theWalkInFormsPricesForANumberAreWorkedOutByTheBackendAndAddUpToTheWalkInsTotal() {
+        // No reward yet: every service at its own price
+        Reply none = post("/salon/walk-ins/prices", Map.of("phone", PHONE), owner);
+        assertThat(none.status()).as(none.text()).isEqualTo(200);
+        assertThat(map(none.body())).containsEntry("reward", null);
+        assertThat(list(map(none.body()).get("prices"))).allSatisfy(p -> assertThat(map(p)).containsEntry("pricedAs",
+                "LIST"));
+        // An earned 50% reward and a 50% offer on the haircut only
+        earnedReward(PHONE, 50);
+        Reply offer = post("/salon/offers", Map.of("percentOff", 50, "serviceIds", List.of(haircut), "startsOn",
+                "2026-12-17", "endsOn", "2026-12-24"), owner);
+        assertThat(offer.status()).as(offer.text()).isBetween(200, 201);
+        Reply priced = post("/salon/walk-ins/prices", Map.of("phone", "+91 98480 12345"), owner);
+        assertThat(priced.status()).as(priced.text()).isEqualTo(200);
+        assertThat(map(priced.body())).containsEntry("reward", Map.of("percent", 50));
+        Map<String, Map<String, Object>> byService = new HashMap<>();
+        for (Object p : list(map(priced.body()).get("prices"))) {
+            byService.put((String) map(p).get("serviceId"), map(p));
+        }
+        // 50% offer ₹75 = the reward's ₹75: the offer stays on the haircut (not lower); the beard ₹40 with the reward
+        assertThat(byService.get(haircut.toString())).containsEntry("pricePaise", 7500).containsEntry("pricedAs", "OFFER");
+        assertThat(byService.get(beard.toString())).containsEntry("pricePaise", 4000).containsEntry("pricedAs", "LOYALTY")
+                .containsEntry("listPricePaise", 8000);
+        // The sum of the chosen services is the total the walk-in is checked against
+        Reply added = walkIn(PHONE, ravi, List.of(haircut, beard), null, 7500L + 4000L);
+        assertThat(added.status()).as(added.text()).isBetween(200, 201);
+        assertThat(count("loyalty_rewards WHERE status = 'HELD' AND off_paise = 4000")).isEqualTo(1);
+        // The number is in the body, never the URL; a wrong one is said so
+        assertThat(post("/salon/walk-ins/prices", Map.of("phone", "12345"), owner).code()).isEqualTo("INVALID_PHONE");
+    }
+
+    @Test
+    void aCustomersPageShowsTheirLoyaltyOnProForOwnerAndHelpers() {
+        done(PHONE, india("2026-12-17T12:00"));
+        done(PHONE, india("2026-12-18T12:00"));
+        UUID nameOnly = UUID.randomUUID();
+        Instant past = NOW.minus(Duration.ofDays(3));
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, guest_name, starts_at, ends_at, status, "
+                        + "created_by, created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', 'Raghu', ?, ?, 'COMPLETED', ?, ?, ?)",
+                nameOnly, salon, ravi, Timestamp.from(past), Timestamp.from(past.plus(Duration.ofMinutes(30))), owner,
+                Timestamp.from(past), Timestamp.from(past));
+        Map<String, String> ids = new HashMap<>();
+        for (Object c : list(map(get("/salon/customers", owner).body()).get("items"))) {
+            ids.put((String) map(c).get("name"), (String) map(c).get("id"));
+        }
+        Reply venu = get("/salon/customers/" + ids.get("Venu") + "/loyalty", owner);
+        assertThat(venu.status()).as(venu.text()).isEqualTo(200);
+        assertThat(map(venu.body())).containsEntry("countsForLoyalty", true).containsEntry("count", 2)
+                .containsEntry("every", 6).containsEntry("percent", 50).containsEntry("reward", null)
+                .containsEntry("given", 0);
+        assertThat(map(get("/salon/customers/" + ids.get("Raghu") + "/loyalty", owner).body()))
+                .containsEntry("countsForLoyalty", false).containsEntry("count", null);
+        UUID helper = person("Helper");
+        TestData.member(jdbc, salon, helper, "HELPER");
+        assertThat(get("/salon/customers/" + ids.get("Venu") + "/loyalty", helper).status()).isEqualTo(200);
+        assertThat(get("/salon/customers/" + UUID.randomUUID() + "/loyalty", owner).code())
+                .isEqualTo("CUSTOMER_NOT_FOUND");
+        plan("GROW");
+        assertThat(get("/salon/customers/" + ids.get("Venu") + "/loyalty", owner).code()).isEqualTo("PLAN_FEATURE");
+    }
+
     // ---------- helpers ----------
 
     /** A walk-in with the number, started at {@code at}, completed by the automatic end and read by LoyaltyJob. */

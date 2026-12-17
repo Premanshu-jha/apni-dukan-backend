@@ -193,6 +193,35 @@ class ProInsightsIntegrationTest {
         assertThat(get("/salon/offers/" + over + "/result", owner).code()).isEqualTo("PLAN_FEATURE");
     }
 
+    @Test
+    void theOffersListAsksForItsEndedOffersInOneCall() {
+        UUID first = offer(LocalDate.of(2026, 12, 7), LocalDate.of(2026, 12, 9), 14 * 60, 17 * 60, null,
+                india("2026-12-01T09:00"));
+        UUID second = offer(LocalDate.of(2026, 12, 14), LocalDate.of(2026, 12, 20), null, null,
+                india("2026-12-15T12:00"), india("2026-12-10T09:00"));
+        UUID running = offer(LocalDate.of(2026, 12, 16), LocalDate.of(2026, 12, 20), null, null, null,
+                india("2026-12-10T09:00"));
+        visit("Venu", india("2026-12-08T15:00"));
+        visit("Venu", india("2026-12-14T10:00"));
+        Reply r = get("/salon/offers/results?ids=" + second + "," + running + "," + UUID.randomUUID() + "," + first,
+                owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        assertThat((List<?>) map(r.body()).get("results")).hasSize(2);
+        assertThat(map(((List<?>) map(r.body()).get("results")).get(0))).containsEntry("offerId", second.toString())
+                .containsEntry("visits", 1).containsEntry("usual", 0);
+        assertThat(map(((List<?>) map(r.body()).get("results")).get(1))).containsEntry("offerId", first.toString())
+                .containsEntry("visits", 1).containsEntry("usual", 0);
+        // The same numbers as one at a time
+        assertThat(result(first, owner)).isEqualTo(Map.of("visits", 1, "usual", 0));
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 31; i++) {
+            many.append(i == 0 ? "" : ",").append(UUID.randomUUID());
+        }
+        assertThat(get("/salon/offers/results?ids=" + many, owner).code()).isEqualTo("VALIDATION_FAILED");
+        plan(salon, "GROW");
+        assertThat(get("/salon/offers/results?ids=" + first, owner).code()).isEqualTo("PLAN_FEATURE");
+    }
+
     // ---------- the Monday summary ----------
 
     @Test

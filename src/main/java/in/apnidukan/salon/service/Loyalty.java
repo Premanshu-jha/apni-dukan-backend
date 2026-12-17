@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.SalonOffer;
+import in.apnidukan.salon.repo.CustomerStore;
 import in.apnidukan.salon.repo.LoyaltyStore;
 import in.apnidukan.salon.repo.LoyaltyStore.Counted;
 import in.apnidukan.salon.repo.LoyaltyStore.Reward;
@@ -32,11 +33,13 @@ import java.util.UUID;
  *       on Pro: from the day it is on Pro (F2), never visits from before. After {@code every - 1} counted visits the
  *       customer has earned a reward, which the next visit uses: so every 6th visit is the one with the discount.
  *       Visits count for 12 months after the customer's last one (a longer gap starts again from none).</li>
- *   <li><b>Pricing</b> ({@link #price}): at the counter (the walk-in) and in the customer app's booking, as offers
- *       are: each service at its list price less the reward's percent, to the nearest rupee (half up), never below one
- *       rupee unless 100% (then free). Never with an offer: the visit gets whichever total is lower, and when the offer
- *       is lower the reward stays for the next visit ("loyaltyKept", W10). A reward priced into a visit is HELD by it:
- *       used when the visit is done, given back when it is cancelled or missed (LoyaltyJob).</li>
+ *   <li><b>Pricing</b> ({@link #price}): at the counter (the walk-in and its price list) and in the customer app's
+ *       booking, as offers are: the reward's price of a service is its list price less the reward's percent, to the
+ *       nearest rupee (half up), never below one rupee unless 100% (then free). Never with an offer on the same
+ *       service: each service takes the lower of the two. The reward is used when it makes at least one service
+ *       cheaper; when the offer is lower on every service the reward stays for the next visit ("loyaltyKept", W10).
+ *       The backend works the money out; the app shows it. A reward priced into a visit is HELD by it: used when the
+ *       visit is done, given back when it is cancelled or missed (LoyaltyJob).</li>
  *   <li><b>Leaving Pro.</b> No new visits count; an earned reward is still given for 30 days after the salon left Pro
  *       (the terms: "if this reward ends at the salon, a reward you've earned stays for 30 days").</li>
  *   <li><b>A change of the rule</b> counts for new visits: visits already counted stay, a reward already earned keeps
@@ -116,8 +119,11 @@ public class Loyalty {
     }
 
     /**
-     * A walk-in's number at the counter (W08-W11): on Pro how many visits counted since their last reward, the rule,
-     * and their earned reward; within 30 days after Pro only an earned reward (available false).
+     * A walk-in's number at the counter (W08-W11). {@code count}: the visits already counted for this number since its
+     * last reward, not this visit (done visits only, one a day, within 12 months of each other): this visit is number
+     * {@code count + 1} of {@code every}. With an earned reward ({@code reward} set) this visit is the reward visit and
+     * {@code count} is 0 (the reward's own visits were counted before it). Within 30 days after Pro: only an earned
+     * {@code reward} (available false, the rest null).
      */
     public record NumberState(boolean available, Integer count, Integer every, Integer percent, RewardDue reward) {
     }
@@ -147,12 +153,16 @@ public class Loyalty {
 
     private final SalonAccess access;
     private final LoyaltyStore store;
+    /** Who a customer of the Customers list is (their key). */
+    private final CustomerStore customers;
     private final SalonFeatures features;
     private final Clock clock;
 
-    public Loyalty(SalonAccess access, LoyaltyStore store, SalonFeatures features, Clock clock) {
+    public Loyalty(SalonAccess access, LoyaltyStore store, CustomerStore customers, SalonFeatures features,
+                   Clock clock) {
         this.access = access;
         this.store = store;
+        this.customers = customers;
         this.features = features;
         this.clock = clock;
     }
@@ -255,6 +265,43 @@ public class Loyalty {
         return new NumberState(true, count(c.shopId(), who, now), s.every(), s.percent(), due);
     }
 
+    /**
+     * A customer's loyalty on their page (C08, C09).
+     * @param countsForLoyalty false for a walk-in known only by name (walk-ins count only by number): the rest null
+     * @param count  visits already counted since their last reward (as {@link NumberState})
+     * @param reward their earned reward waiting for their next visit; null when none
+     * @param given  rewards they were given at this salon
+     */
+    public record CustomerLoyalty(boolean countsForLoyalty, Integer count, Integer every, Integer percent,
+                                  RewardDue reward, Integer given) {
+    }
+
+    /**
+     * A customer's loyalty, by their id as on Customers: owner and helpers (barbers: 403 NOT_ALLOWED), 404
+     * CUSTOMER_NOT_FOUND, on Pro (409 PLAN_FEATURE otherwise).
+     */
+    @Transactional
+    public CustomerLoyalty customer(UUID userId, UUID customerRef) {
+        Caller c = access.ownerOrHelper(userId);
+        CustomerStore.Key key = customers.key(c.shopId(), customerRef).orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "CUSTOMER_NOT_FOUND", "No visits to show for this customer."));
+        Instant now = clock.instant();
+        Standing s = standing(c.shopId(), now);
+        if (s.state() != State.PRO) {
+            throw planFeature();
+        }
+        String who = key.customerId() != null ? online(key.customerId())
+                : key.phone() != null ? walkIn(key.phone()) : null;
+        if (who == null) {
+            return new CustomerLoyalty(false, null, null, null, null, null);
+        }
+        earnIfDue(c.shopId(), who, s, now);
+        RewardDue due = store.openReward(c.shopId(), who, false).filter(r -> "EARNED".equals(r.status()))
+                .map(r -> new RewardDue(r.percent())).orElse(null);
+        return new CustomerLoyalty(true, count(c.shopId(), who, now), s.every(), s.percent(), due,
+                store.given(c.shopId(), who));
+    }
+
     // ---------- pricing (the walk-in and the booking) ----------
 
     /**
@@ -310,19 +357,28 @@ public class Loyalty {
         return p.lines();
     }
 
+    /**
+     * Each service at the lower of its price now (the offer's, or its own) and the reward's price; the reward is used
+     * when it makes at least one service cheaper, else it is kept for the next visit.
+     */
     private static Priced better(List<BookedService> offerPriced, Reward reward) {
-        List<BookedService> rewarded = offerPriced.stream().map(s -> {
+        List<BookedService> lines = new java.util.ArrayList<>();
+        boolean used = false;
+        long off = 0;
+        for (BookedService s : offerPriced) {
             long list = s.listPricePaise() == null ? s.pricePaise() : s.listPricePaise();
-            return new BookedService(s.serviceId(), s.name(), s.durationMin(), rewardPrice(list, reward.percent()),
-                    s.priceIsFrom(), null, list);
-        }).toList();
-        long withReward = rewarded.stream().mapToLong(BookedService::pricePaise).sum();
-        long withOffer = offerPriced.stream().mapToLong(BookedService::pricePaise).sum();
-        if (withReward >= withOffer) {
-            return new Priced(offerPriced, reward, null, true, 0);
+            long withReward = rewardPrice(list, reward.percent());
+            if (withReward < s.pricePaise()) {
+                lines.add(new BookedService(s.serviceId(), s.name(), s.durationMin(), withReward, s.priceIsFrom(), null,
+                        list));
+                used = true;
+                off += list - withReward;
+            } else {
+                lines.add(s);
+            }
         }
-        long listTotal = rewarded.stream().mapToLong(BookedService::listPricePaise).sum();
-        return new Priced(rewarded, reward, reward.percent(), false, listTotal - withReward);
+        return used ? new Priced(lines, reward, reward.percent(), false, off)
+                : new Priced(offerPriced, reward, null, true, 0);
     }
 
     /**

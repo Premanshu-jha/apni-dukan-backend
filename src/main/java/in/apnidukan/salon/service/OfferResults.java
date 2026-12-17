@@ -39,6 +39,21 @@ public class OfferResults {
     public record Result(int visits, Integer usual) {
     }
 
+    /** One offer's result in a batch. */
+    public record Item(UUID offerId, int visits, Integer usual) {
+    }
+
+    /** The results of the ended offers asked for, in the order asked (running or unknown ones are left out). */
+    public record Batch(List<Item> results) {
+
+        public Batch {
+            results = List.copyOf(results);
+        }
+    }
+
+    /** At most this many offers in one batch (the offers list's page). */
+    static final int BATCH_MAX = 30;
+
     private final SalonAccess access;
     private final OfferResultStore store;
     private final SalonFeatures features;
@@ -67,15 +82,46 @@ public class OfferResults {
         if (offer.endedAt() == null && !offer.endsOn().isBefore(today)) {
             throw new ApiException(HttpStatus.CONFLICT, "WRONG_STATUS", "This offer is still running.");
         }
+        return result(c.shopId(), offer, store.firstApproved(c.shopId()));
+    }
+
+    /**
+     * The results of several offers at once (the offers list asks once for its ended offers, never once per offer):
+     * owner and helpers, on Pro (409 PLAN_FEATURE); 1 to 30 ids (400 VALIDATION_FAILED, details.ids). An offer still
+     * running, or not this salon's, is left out (never an error for the whole list).
+     */
+    public Batch results(UUID userId, List<UUID> offerIds) {
+        if (offerIds == null || offerIds.isEmpty() || offerIds.size() > BATCH_MAX) {
+            throw SalonCalendar.invalid("ids", "1 to " + BATCH_MAX + " offer ids");
+        }
+        Caller c = access.ownerOrHelper(userId);
+        if (!features.pro(c.shopId())) {
+            throw Loyalty.planFeature();
+        }
+        Instant now = clock.instant();
+        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        Optional<Instant> approved = store.firstApproved(c.shopId());
+        List<Item> out = new ArrayList<>();
+        for (UUID id : new java.util.LinkedHashSet<>(offerIds)) {
+            Optional<Ran> offer = store.offer(c.shopId(), id);
+            if (offer.isEmpty() || offer.get().endedAt() == null && !offer.get().endsOn().isBefore(today)) {
+                continue;
+            }
+            Result r = result(c.shopId(), offer.get(), approved);
+            out.add(new Item(id, r.visits(), r.usual()));
+        }
+        return new Batch(out);
+    }
+
+    private Result result(UUID shopId, Ran offer, Optional<Instant> approved) {
         List<Window> ran = windows(offer);
-        int visits = store.visitsIn(c.shopId(), ran);
+        int visits = store.visitsIn(shopId, ran);
         long days = ran.isEmpty() ? 0 : ChronoUnit.DAYS.between(offer.startsOn(), lastDay(offer)) + 1;
         List<Window> before = ran.stream().map(w -> new Window(w.from().minus(days, ChronoUnit.DAYS),
                 w.to().minus(days, ChronoUnit.DAYS))).toList();
-        Optional<Instant> approved = store.firstApproved(c.shopId());
         boolean onClozest = !before.isEmpty() && approved.isPresent()
                 && !approved.get().isAfter(before.get(0).from());
-        return new Result(visits, onClozest ? store.visitsIn(c.shopId(), before) : null);
+        return new Result(visits, onClozest ? store.visitsIn(shopId, before) : null);
     }
 
     /** The windows the offer ran in, one a day at most, in order. India days, so a day is always 24 hours. */

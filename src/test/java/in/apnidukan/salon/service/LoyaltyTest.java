@@ -49,7 +49,8 @@ class LoyaltyTest {
         features = mock(SalonFeatures.class);
         access = mock(SalonAccess.class);
         when(access.owner(OWNER)).thenReturn(new SalonAccess.Caller(OWNER, SHOP, "OWNER", null, true));
-        loyalty = new Loyalty(access, store, features, new TestClock(NOW));
+        loyalty = new Loyalty(access, store, mock(in.apnidukan.salon.repo.CustomerStore.class), features,
+                new TestClock(NOW));
     }
 
     @Test
@@ -63,7 +64,7 @@ class LoyaltyTest {
     }
 
     @Test
-    void aRewardIsUsedOnlyWhenItsTotalIsLowerThanTheOffersElseItIsKept() {
+    void eachServiceTakesTheLowerOfOfferAndRewardAndTheRewardIsKeptWhenItLowersNone() {
         onPro(6, 50);
         when(store.openReward(SHOP, WHO, true)).thenReturn(Optional.of(earned(50)));
         // No offer: haircut ₹150 and beard ₹80 at list prices; with the reward ₹75 + ₹40
@@ -77,14 +78,21 @@ class LoyaltyTest {
             assertThat(l.offerId()).isNull();
             assertThat(l.listPricePaise()).isNotNull();
         });
-        // A 60% offer on the haircut (₹60) and none on the beard (₹80): ₹140 against ₹115: the reward still
+        // A 60% offer on the haircut (₹60) and none on the beard (₹80): the haircut keeps the offer (₹60 < ₹75),
+        // the beard takes the reward (₹40): ₹100, ₹40 off
         List<BookedService> offer = List.of(line("Haircut", 6_000, 15_000L), line("Beard", 8_000, null));
-        assertThat(loyalty.price(SHOP, WHO, offer, NOW).kept()).isFalse();
-        // A reward of 10%: ₹135 + ₹72 = ₹207, more than the offer's ₹140: the offer, and the reward stays
+        Loyalty.Priced mixed = loyalty.price(SHOP, WHO, offer, NOW);
+        assertThat(mixed.kept()).isFalse();
+        assertThat(mixed.total()).isEqualTo(10_000);
+        assertThat(mixed.offPaise()).isEqualTo(4_000);
+        assertThat(mixed.lines().get(0)).isEqualTo(offer.get(0));
+        assertThat(mixed.lines().get(1).listPricePaise()).isEqualTo(8_000L);
+        // A reward of 10% against offers on both (₹60, ₹32): it lowers neither, so the offers, and the reward stays
         when(store.openReward(SHOP, WHO, true)).thenReturn(Optional.of(earned(10)));
-        Loyalty.Priced kept = loyalty.price(SHOP, WHO, offer, NOW);
+        List<BookedService> both = List.of(line("Haircut", 6_000, 15_000L), line("Beard", 3_200, 8_000L));
+        Loyalty.Priced kept = loyalty.price(SHOP, WHO, both, NOW);
         assertThat(kept.kept()).isTrue();
-        assertThat(kept.lines()).isEqualTo(offer);
+        assertThat(kept.lines()).isEqualTo(both);
         assertThat(kept.percent()).isNull();
         loyalty.hold(kept, UUID.randomUUID(), UUID.randomUUID());
         verify(store, never()).hold(any(), any(), any(), org.mockito.ArgumentMatchers.anyLong());
