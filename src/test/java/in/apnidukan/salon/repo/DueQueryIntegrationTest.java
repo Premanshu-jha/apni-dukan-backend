@@ -135,6 +135,28 @@ class DueQueryIntegrationTest {
     }
 
     @Test
+    void theCustomersDueListKeptFromPullingUpTheLastVisitGivesTheSameRows() {
+        // OFFSET 0 on the LATERAL only stops Postgres from turning it into a hash join over every completed visit
+        // (16.9 s on a 60k-visit salon on Pro); the rows, their order and the count are the same with and without it
+        assertThat(CustomerStore.LIST_DUE.split("OFFSET 0", -1)).as("one OFFSET 0, on the last visit's LATERAL")
+                .hasSize(2);
+        String pulledUp = CustomerStore.LIST_DUE.replace("OFFSET 0", "");
+        for (boolean ownGap : new boolean[] {true, false}) {
+            for (int size : new int[] {1, 3, 100}) {
+                List<String> kept = customerRows(CustomerStore.LIST_DUE, ownGap, size);
+                assertThat(kept).as("own gap " + ownGap + ", page " + size).isNotEmpty()
+                        .isEqualTo(customerRows(pulledUp, ownGap, size));
+            }
+        }
+        // The next page after the first row, the same both ways too
+        String first = customerRows(CustomerStore.LIST_DUE, true, 1).get(0);
+        String[] cursor = first.split("\\|");
+        assertThat(customerRows(CustomerStore.LIST_DUE, true, Instant.parse(cursor[2]), UUID.fromString(cursor[1]), 100))
+                .isEqualTo(customerRows(pulledUp, true, Instant.parse(cursor[2]), UUID.fromString(cursor[1]), 100))
+                .doesNotContain(first).hasSize(7);
+    }
+
+    @Test
     void growAndProUseTheCustomersOwnGapAndStartTheServicesDays() {
         // Anil, Bala, Chandu, Esh, Venu, Raghu and the walk-in Anil are due either way; not Dev (before the range),
         // Farid (0 days), Gopi (booked), Kiran (24 Dec, from the India end date), nor the walk-in with neither a
@@ -224,6 +246,20 @@ class DueQueryIntegrationTest {
                         + "|" + rs.getObject("ref_id", UUID.class),
                 java.time.OffsetDateTime.ofInstant(now, java.time.ZoneOffset.UTC), salon, salon, ownGap, ownGap, ownGap, from,
                 to, size);
+    }
+
+    private List<String> customerRows(String sql, boolean ownGap, int size) {
+        return customerRows(sql, ownGap, null, null, size);
+    }
+
+    /** The Customers DUE statement's rows as "name|ref id|last visit|due count", with CustomerStore.page's parameters. */
+    private List<String> customerRows(String sql, boolean ownGap, Instant afterAt, UUID afterId, int size) {
+        java.time.OffsetDateTime after = afterAt == null ? null
+                : java.time.OffsetDateTime.ofInstant(afterAt, java.time.ZoneOffset.UTC);
+        return jdbc.query(sql, (rs, n) -> rs.getString("name") + "|" + rs.getObject("ref_id", UUID.class) + "|"
+                        + rs.getObject("last_at", java.time.OffsetDateTime.class).toInstant() + "|" + rs.getLong("n_due"),
+                java.time.OffsetDateTime.ofInstant(NOW, java.time.ZoneOffset.UTC), salon, salon, null, null, salon,
+                ownGap, FROM, FROM.plusDays(CustomerFilter.DUE_DAYS - 1L), after, after, afterId, size);
     }
 
     private static List<String> names(List<String> rows) {

@@ -331,11 +331,22 @@ public class LoyaltyStore {
     /**
      * Everything of customers with no visit counted at that salon since {@code before} (12 months: "visits count for 12
      * months after your last visit"): their visits, unused rewards and rewards used before then, at most {@code limit}
-     * rows of each per call. A customer still coming keeps it all (a reward's place in the count stays), and a
-     * walk-in's number is kept no longer than the walk-in's own rows (M5).
+     * rows of each per call. A customer still coming keeps their rewards (a reward's place in the count stays), and a
+     * walk-in's number is kept no longer than the walk-in's own rows (M5). A regular's visits counted before their
+     * latest reward also go once {@code settledBefore} (a week ago) is past them: the count reads only the visits after
+     * the latest reward (Loyalty.count), and the week keeps the "once a day" and "once a visit" rows while a visit of
+     * that day can still be read again.
      */
-    public int forgetOld(Instant before, int limit) {
+    public int forgetOld(Instant before, Instant settledBefore, int limit) {
         int n = jdbc.update("""
+                DELETE FROM loyalty_visits WHERE ctid IN (
+                    SELECT v.ctid FROM (SELECT shop_id, who, max(earned_at) AS last_at FROM loyalty_rewards
+                                        GROUP BY shop_id, who) r
+                    JOIN loyalty_visits v ON v.shop_id = r.shop_id AND v.who = r.who
+                     AND v.counted_at < r.last_at AND v.counted_at < ?
+                    LIMIT ?)
+                """, at(settledBefore), limit);
+        n += jdbc.update("""
                 DELETE FROM loyalty_visits WHERE ctid IN (
                     SELECT v.ctid FROM loyalty_visits v WHERE v.counted_at < ?
                       AND NOT EXISTS (SELECT 1 FROM loyalty_visits x WHERE x.shop_id = v.shop_id AND x.who = v.who

@@ -293,6 +293,46 @@ public class PlanChangeStore {
         return Boolean.TRUE.equals(yes);
     }
 
+    /**
+     * A refund that isn't going through: not refunded, and Razorpay failed it at least once or it was tried
+     * {@code tries} times or more (the admin website's list, newest first).
+     */
+    public record Failing(String paymentId, UUID shopId, String shopName, long amountPaise, String reason, int attempts,
+                          int failures, Instant createdAt, Instant triedAt) {
+    }
+
+    private static final String FAILING = "FROM subscription_refunds_due d LEFT JOIN shops s ON s.id = d.shop_id "
+            + "WHERE d.refunded_at IS NULL AND (d.failures > 0 OR d.attempts >= ?)";
+
+    public List<Failing> failing(int tries, int limit) {
+        return jdbc.query("SELECT d.payment_id, d.shop_id, s.name, d.amount_paise, d.reason, d.attempts, d.failures, "
+                        + "d.created_at, d.tried_at " + FAILING + " ORDER BY d.created_at DESC LIMIT ?",
+                (rs, i) -> new Failing(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3), rs.getLong(4),
+                        rs.getString(5), rs.getInt(6), rs.getInt(7), instant(rs.getTimestamp(8)),
+                        instant(rs.getTimestamp(9))), tries, limit);
+    }
+
+    public long failingCount(int tries) {
+        Long n = jdbc.queryForObject("SELECT count(*) " + FAILING, Long.class, tries);
+        return n == null ? 0 : n;
+    }
+
+    /** How many times this refund was tried so far. */
+    public int attempts(String paymentId) {
+        Integer n = jdbc.queryForList("SELECT attempts FROM subscription_refunds_due WHERE payment_id = ?",
+                Integer.class, paymentId).stream().findFirst().orElse(0);
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * A super admin paid a failing refund back by hand ({@code note}: how): done, no more tries. False when it isn't
+     * one still to refund.
+     */
+    public boolean settledByHand(String paymentId, UUID by, String note, Instant now) {
+        return jdbc.update("UPDATE subscription_refunds_due SET refunded_at = ?, settled_by = ?, settled_note = ? "
+                + "WHERE payment_id = ? AND refunded_at IS NULL", ts(now), by, note, paymentId) == 1;
+    }
+
     /** Razorpay says our refund failed (refund.failed): due again, at once. Returns whether it is one of ours. */
     public boolean refundFailed(String paymentId) {
         return jdbc.update("UPDATE subscription_refunds_due SET refunded_at = NULL, tried_at = NULL, "

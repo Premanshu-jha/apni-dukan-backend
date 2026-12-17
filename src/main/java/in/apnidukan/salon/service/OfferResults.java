@@ -100,28 +100,55 @@ public class OfferResults {
         }
         Instant now = clock.instant();
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
-        Optional<Instant> approved = store.firstApproved(c.shopId());
-        List<Item> out = new ArrayList<>();
-        for (UUID id : new java.util.LinkedHashSet<>(offerIds)) {
-            Optional<Ran> offer = store.offer(c.shopId(), id);
-            if (offer.isEmpty() || offer.get().endedAt() == null && !offer.get().endsOn().isBefore(today)) {
-                continue;
+        List<UUID> ids = List.copyOf(new java.util.LinkedHashSet<>(offerIds));
+        java.util.Map<UUID, Ran> found = new java.util.HashMap<>();
+        for (Ran r : store.offers(c.shopId(), ids)) {
+            found.put(r.id(), r);
+        }
+        List<Ran> ended = new ArrayList<>();
+        for (UUID id : ids) {
+            Ran offer = found.get(id);
+            if (offer != null && (offer.endedAt() != null || offer.endsOn().isBefore(today))) {
+                ended.add(offer);
             }
-            Result r = result(c.shopId(), offer.get(), approved);
-            out.add(new Item(id, r.visits(), r.usual()));
+        }
+        List<Result> results = results(c.shopId(), ended, ended.isEmpty() ? Optional.empty()
+                : store.firstApproved(c.shopId()));
+        List<Item> out = new ArrayList<>();
+        for (int i = 0; i < ended.size(); i++) {
+            out.add(new Item(ended.get(i).id(), results.get(i).visits(), results.get(i).usual()));
         }
         return new Batch(out);
     }
 
     private Result result(UUID shopId, Ran offer, Optional<Instant> approved) {
-        List<Window> ran = windows(offer);
-        int visits = store.visitsIn(shopId, ran);
-        long days = ran.isEmpty() ? 0 : ChronoUnit.DAYS.between(offer.startsOn(), lastDay(offer)) + 1;
-        List<Window> before = ran.stream().map(w -> new Window(w.from().minus(days, ChronoUnit.DAYS),
-                w.to().minus(days, ChronoUnit.DAYS))).toList();
-        boolean onClozest = !before.isEmpty() && approved.isPresent()
-                && !approved.get().isAfter(before.get(0).from());
-        return new Result(visits, onClozest ? store.visitsIn(shopId, before) : null);
+        return results(shopId, List.of(offer), approved).get(0);
+    }
+
+    /**
+     * The offers' results in one read of the visits (OfferResultStore.visitsInEach): set 2k is offer k's hours, set
+     * 2k + 1 its "usually" (empty when not on Clozest for the whole period before: null, never counted).
+     */
+    private List<Result> results(UUID shopId, List<Ran> offers, Optional<Instant> approved) {
+        List<List<Window>> sets = new ArrayList<>();
+        boolean[] onClozest = new boolean[offers.size()];
+        for (int k = 0; k < offers.size(); k++) {
+            Ran offer = offers.get(k);
+            List<Window> ran = windows(offer);
+            long days = ran.isEmpty() ? 0 : ChronoUnit.DAYS.between(offer.startsOn(), lastDay(offer)) + 1;
+            List<Window> before = ran.stream().map(w -> new Window(w.from().minus(days, ChronoUnit.DAYS),
+                    w.to().minus(days, ChronoUnit.DAYS))).toList();
+            onClozest[k] = !before.isEmpty() && approved.isPresent()
+                    && !approved.get().isAfter(before.get(0).from());
+            sets.add(ran);
+            sets.add(onClozest[k] ? before : List.of());
+        }
+        int[] counts = store.visitsInEach(shopId, sets);
+        List<Result> out = new ArrayList<>();
+        for (int k = 0; k < offers.size(); k++) {
+            out.add(new Result(counts[2 * k], onClozest[k] ? counts[2 * k + 1] : null));
+        }
+        return out;
     }
 
     /** The windows the offer ran in, one a day at most, in order. India days, so a day is always 24 hours. */

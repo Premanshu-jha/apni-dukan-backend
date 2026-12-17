@@ -85,6 +85,7 @@ class LoyaltyIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired AutoEndJob autoEnd;
     @Autowired LoyaltyJob loyaltyJob;
+    @Autowired in.apnidukan.salon.repo.LoyaltyStore loyaltyStore;
     @Autowired List<in.apnidukan.common.context.AccountDeletionListener> listeners;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
 
@@ -633,6 +634,36 @@ class LoyaltyIntegrationTest {
     }
 
     @Test
+    void aRegularsVisitsBeforeTheirLatestRewardGoOnceAWeekOldAndTheCountIsTheSame() {
+        // Six visits, the reward earned 30 days ago and used; two visits since. The count reads only those two
+        for (int d = 60; d >= 35; d -= 5) {
+            counted(PHONE, NOW.minus(Duration.ofDays(d)));
+        }
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at, used_at) VALUES (?, ?, "
+                + "?, 50, 'USED', ?, ?)", UUID.randomUUID(), salon, "P" + PHONE,
+                Timestamp.from(NOW.minus(Duration.ofDays(30))), Timestamp.from(NOW.minus(Duration.ofDays(29))));
+        counted(PHONE, NOW.minus(Duration.ofDays(20)));
+        counted(PHONE, NOW.minus(Duration.ofDays(10)));
+        // Another regular whose reward was earned yesterday: the visits before it are less than a week old, kept
+        String recent = "9848012347";
+        counted(recent, NOW.minus(Duration.ofDays(3)));
+        counted(recent, NOW.minus(Duration.ofDays(2)));
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at) VALUES (?, ?, ?, 50, "
+                + "'EARNED', ?)", UUID.randomUUID(), salon, "P" + recent, Timestamp.from(NOW.minus(Duration.ofDays(1))));
+        int before = sinceLastReward("P" + PHONE);
+        assertThat(before).isEqualTo(2);
+        CLOCK.set(india("2026-12-18T03:05"));   // the nightly delete runs at 3 AM India time
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).as("only the two after the reward")
+                .isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM loyalty_visits WHERE who = ? AND counted_at < ?",
+                Long.class, "P" + PHONE, Timestamp.from(NOW.minus(Duration.ofDays(30))))).isZero();
+        assertThat(sinceLastReward("P" + PHONE)).isEqualTo(before);
+        assertThat(count("loyalty_rewards WHERE who = 'P" + PHONE + "'")).as("the reward given stays").isEqualTo(1);
+        assertThat(count("loyalty_visits WHERE who = 'P" + recent + "'")).as("less than a week old").isEqualTo(2);
+    }
+
+    @Test
     void aDeletedAccountsBirthdayAndLoyaltyGoAtOnce() {
         UUID venu = person("Venu");
         counted("U" + venu, NOW.minus(Duration.ofDays(5)));
@@ -649,6 +680,11 @@ class LoyaltyIntegrationTest {
     }
 
     // ---------- helpers ----------
+
+    /** The visits the count reads (Loyalty.count: those after the latest reward). */
+    private int sinceLastReward(String who) {
+        return loyaltyStore.visitsAfter(salon, who, loyaltyStore.lastEarned(salon, who), 50).size();
+    }
 
     /** A walk-in with the number, started at {@code at}, completed by the automatic end and read by LoyaltyJob. */
     private void done(String phone, Instant at) {

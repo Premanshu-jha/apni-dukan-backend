@@ -78,6 +78,8 @@ public class PlanChanges {
     static final int BATCH = 50;
     /** A refund taken by a server is left to it this long before another try. */
     static final Duration REFUND_RETRY = Duration.ofMinutes(10);
+    /** A refund tried this many times (or failed by Razorpay once) is on the admin website's failing list. */
+    public static final int REFUND_ALERT_TRIES = 3;
     /** The owner is reminded to finish a change this long before it closes (25 hours before the next charge). */
     static final Duration REMIND_BEFORE = Duration.ofHours(48);
     /** A round stops after this, well inside its 4-minute lease. */
@@ -642,7 +644,14 @@ public class PlanChanges {
                 ownTransaction.executeWithoutResult(s -> changes.refunded(paymentId, now()));
             }
         } catch (ApiException | RazorpayGateway.UnknownToRazorpay e) {
-            log.warn("Couldn't refund payment {} now; will try again", paymentId);
+            // The alert: from its 3rd try on, an ERROR each time, and it is on the admin website's failing list
+            Integer tries = ownTransaction.execute(st -> changes.attempts(paymentId));
+            if (failures.get() > 0 || tries != null && tries >= REFUND_ALERT_TRIES) {
+                log.error("Refund of payment {} still isn't going through; see Admin > Payments > Refunds failing",
+                        paymentId);
+            } else {
+                log.warn("Couldn't refund payment {} now; will try again", paymentId);
+            }
         }
     }
 

@@ -444,6 +444,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
         } catch (JacksonException e) {
             throw ApiException.badRequest("NOT_JSON", "That isn't a webhook.");
         }
+        return apply(root, body, eventId);
+    }
+
+    /**
+     * A Razorpay event, signed already (the webhook), or read back from Razorpay itself (a super admin's "check the
+     * payment again": {@link #checkPayments}): applied once per event id.
+     */
+    private String apply(JsonNode root, byte[] body, String eventId) {
         String event = root.path("event").asString("");
         JsonNode sub = root.path("payload").path("subscription").path("entity");
         String subscriptionId = sub.path("id").asString("");
@@ -884,6 +892,56 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return (int) due.stream().filter(this::cancelNow).count();
     }
 
+    /** One paid invoice read back from Razorpay, and what applying it did (as the webhook's answer: CREDITED...). */
+    public record Applied(String paymentId, Instant periodEnd, String result) {
+    }
+
+    /** "Check the payment again": the paid invoices read, those applied, and the subscription after. */
+    public record PaymentCheck(int paidInvoices, List<Applied> applied, View subscription) {
+
+        public PaymentCheck {
+            applied = List.copyOf(applied);
+        }
+    }
+
+    /**
+     * A super admin's "check the payment again" (the admin website, for a salon that paid but shows unpaid: a webhook
+     * lost): the salon's Razorpay subscription's paid invoices (the newest 100) are read from Razorpay, and each one
+     * paying for time after the salon's paid-up day is applied exactly as its subscription.charged webhook would be
+     * (the same code, once per payment: event id "check:<payment>"), oldest first. Outside any transaction (Razorpay
+     * is read first). 409 SUBSCRIPTION_NOT_STARTED, 409 NO_AUTOPAY (no Razorpay subscription), 503
+     * PAYMENTS_UNAVAILABLE.
+     */
+    public PaymentCheck checkPayments(UUID shopId) {
+        Row row = store.find(shopId).orElseThrow(SubscriptionService::notStarted);
+        if (row.subscriptionId() == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "NO_AUTOPAY", "This salon has no Razorpay AutoPay to check.");
+        }
+        String subscriptionId = row.subscriptionId();
+        List<RazorpayGateway.PaidInvoice> invoices = razorpay.paidInvoices(subscriptionId, 0);
+        List<RazorpayGateway.PaidInvoice> missed = invoices.stream()
+                .filter(i -> i.periodEnd() != null && (row.paidUntil() == null || i.periodEnd().isAfter(row.paidUntil())))
+                .sorted(java.util.Comparator.comparing(RazorpayGateway.PaidInvoice::periodEnd)).toList();
+        List<Applied> applied = new ArrayList<>();
+        if (!missed.isEmpty()) {
+            JsonNode sub = razorpay.subscriptionEntity(subscriptionId);
+            for (RazorpayGateway.PaidInvoice i : missed) {
+                JsonNode payment = razorpay.paymentEntity(i.paymentId());
+                tools.jackson.databind.node.ObjectNode subAtInvoice = (tools.jackson.databind.node.ObjectNode) sub.deepCopy();
+                subAtInvoice.put("current_end", i.periodEnd().getEpochSecond());
+                tools.jackson.databind.node.ObjectNode root = JSON.createObjectNode();
+                root.put("event", "subscription.charged");
+                root.put("created_at", payment.path("created_at").asLong(now().getEpochSecond()));
+                tools.jackson.databind.node.ObjectNode payload = root.putObject("payload");
+                payload.putObject("subscription").set("entity", subAtInvoice);
+                payload.putObject("payment").set("entity", payment);
+                byte[] body = root.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                applied.add(new Applied(i.paymentId(), i.periodEnd(), apply(root, body, "check:" + i.paymentId())));
+            }
+        }
+        return new PaymentCheck(invoices.size(), applied, forAdmin(shopId));
+    }
+
     /** The salon's subscription for the admin website (anyone on the team who can see the salon). */
     @Transactional(readOnly = true)
     public View forAdmin(UUID shopId) {
@@ -1004,6 +1062,19 @@ public class SubscriptionService implements SmartInitializingSingleton {
     @Transactional(readOnly = true)
     public Optional<Plan> planInEffect(UUID shopId) {
         return store.find(shopId).map(r -> PlanRules.inEffect(r, now()));
+    }
+
+    /** The plans in effect of several salons, in one read (those without a subscription row are left out). */
+    public java.util.Map<UUID, Plan> plansInEffect(java.util.Collection<UUID> shopIds) {
+        Instant now = now();
+        java.util.Map<UUID, Plan> out = new java.util.HashMap<>();
+        for (Row r : store.findAll(shopIds)) {
+            Plan plan = PlanRules.inEffect(r, now);
+            if (plan != null) {
+                out.put(r.shopId(), plan);
+            }
+        }
+        return out;
     }
 
     /** The salon's row as checkout found it (locked), whether its open checkout is offered again, and its plan. */

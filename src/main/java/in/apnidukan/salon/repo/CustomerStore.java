@@ -222,11 +222,12 @@ public class CustomerStore {
     /**
      * The DUE list (CustomerFilter.DUE): as LIST, with the chips' counts the same, but the page holds only those due
      * in the days given, and their count. The due day ({@link #DUE_ON}) is worked out once per customer (a LATERAL on
-     * their last visit, by key); a customer whose last visit has no come-back interval is never due.
+     * their last visit, by key; its OFFSET 0 keeps Postgres from pulling it up into a hash join over every completed
+     * visit, which ran the own-gap subplan once per visit: 16.9 s against 1.06 s on a 60k-visit salon); a customer whose last visit has no come-back interval is never due.
      * Parameters: now, shop, shop (its services), search twice, shop (still to come), own gap (Grow and Pro), first
      * day, last day, after last visit twice and after id (null on the first page), page size.
      */
-    private static final String LIST_DUE = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
+    static final String LIST_DUE = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
             , f AS (
                 SELECT * FROM c WHERE ?::text IS NULL OR strpos(lower(name), lower(?::text)) > 0
             ),
@@ -240,6 +241,7 @@ public class CustomerStore {
                     FROM appointments a
                     LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
                     WHERE a.id = f.last_id
+                    OFFSET 0
                 ) d
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = f.k)
                   AND d.due_on BETWEEN ?::date AND ?::date

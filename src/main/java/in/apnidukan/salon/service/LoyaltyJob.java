@@ -109,7 +109,7 @@ public class LoyaltyJob {
         if (LocalTime.ofInstant(now, SalonTime.ZONE).getHour() == 3 && !today.equals(forgotOn)) {
             int gone;
             do {
-                gone = statements.run(() -> store.forgetOld(now.minus(Loyalty.KEEP), 5_000));
+                gone = statements.run(() -> store.forgetOld(now.minus(Loyalty.KEEP), now.minus(Duration.ofDays(7)), 5_000));
             } while (gone >= 5_000);
             do {
                 gone = statements.run(() -> store.forgetSeen(now.minus(Duration.ofDays(2)), 5_000));
@@ -143,6 +143,7 @@ public class LoyaltyJob {
         }
         // From well before the last position: a completion that committed late with an older stamp is still read
         List<Done> done = store.unread(last.at().minus(RESCAN), until, BATCH);
+        plans.load(done.stream().map(Done::shopId).toList());   // the batch's salons' plans in one read
         for (Done d : done) {
             // A reward visit is settled by itself (settle); a free visit or a salon not on Pro counts nothing
             if (!d.reward() && d.priced() && plans.pro(d.shopId())) {
@@ -167,8 +168,10 @@ public class LoyaltyJob {
         List<UUID> page;
         do {
             page = store.onProAfter(after, 200);
+            SalonFeatures.Cache plans = features.cache();
+            plans.load(page);   // the page's plans in one read, not one a salon
             for (UUID shop : page) {
-                if (!features.pro(shop)) {
+                if (!plans.pro(shop)) {
                     store.offPro(shop, now);
                     left++;
                 }
