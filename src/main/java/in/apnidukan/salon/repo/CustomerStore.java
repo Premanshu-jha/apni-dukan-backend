@@ -578,20 +578,31 @@ public class CustomerStore {
      * M5: every walk-in row of a number at a salon whose latest walk-in there is older than {@code before} (12 months
      * after the last visit): deleted, up to {@code limit} numbers at a time. All of a number's rows go together, so
      * no older yes can come back. Found from the old rows (ix_walk_in_contacts_created) with an anti-join, never by
-     * grouping the whole table (Siddharth's D2). Returns how many rows went.
+     * grouping the whole table (Siddharth's D2), and only from rows added since {@code from} (Siddharth's F1: the
+     * job's mark, so its last round each hour reads about an hour of rows, not every old row a regular still has;
+     * a number whose latest row is older than {@code from} went in an earlier round). Returns how many rows went.
+     * In the same statement: the walk-in's name on those visits (P1), and the number's first-notice record where no
+     * other salon holds the number any more (Nikhil's N4; the 90-day-old messages can't be asked which numbers had
+     * one).
      */
-    public int purgeOld(Instant before, int limit) {
-        // ...with the walk-in's name on those visits (P1), in the same statement
+    public int purgeOld(Instant from, Instant before, int limit) {
         Integer n = main.queryForObject("""
-                WITH doomed AS (SELECT DISTINCT x.shop_id, x.phone FROM walk_in_contacts x WHERE x.created_at < ?
-                                  AND NOT EXISTS (SELECT 1 FROM walk_in_contacts n WHERE n.shop_id = x.shop_id
-                                                  AND n.phone = x.phone AND n.created_at >= ?)
-                                LIMIT ?),
+                WITH doomed AS MATERIALIZED (
+                    SELECT DISTINCT x.shop_id, x.phone FROM walk_in_contacts x
+                    WHERE x.created_at >= ? AND x.created_at < ?
+                      AND NOT EXISTS (SELECT 1 FROM walk_in_contacts n WHERE n.shop_id = x.shop_id
+                                      AND n.phone = x.phone AND n.created_at >= ?)
+                    LIMIT ?),
                 gone AS (DELETE FROM walk_in_contacts w USING doomed d
                          WHERE w.shop_id = d.shop_id AND w.phone = d.phone RETURNING w.appointment_id),
                 cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
-                            AND guest_name IS NOT NULL RETURNING id)
-                SELECT count(*) FROM gone""", Integer.class, at(before), at(before), limit);
+                            AND guest_name IS NOT NULL RETURNING id),
+                noticed AS (DELETE FROM whatsapp_noticed t WHERE t.phone IN (SELECT phone FROM doomed)
+                            AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = t.phone
+                                            AND NOT EXISTS (SELECT 1 FROM doomed d WHERE d.shop_id = w.shop_id
+                                                            AND d.phone = w.phone))
+                            RETURNING 1)
+                SELECT count(*) FROM gone""", Integer.class, at(from), at(before), at(before), limit);
         return n == null ? 0 : n;
     }
 
@@ -648,12 +659,6 @@ public class CustomerStore {
                 SELECT EXISTS (SELECT 1 FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
                                WHERE w.shop_id = ? AND w.phone = ? AND a.status = 'COMPLETED')""", Boolean.class,
                 shopId, phone));
-    }
-
-    /** Whether this salon holds any walk-in row for the number (its STOP shows only there: Nikhil's F4). */
-    public boolean heldBy(UUID shopId, String phone) {
-        return Boolean.TRUE.equals(main.queryForObject("SELECT EXISTS (SELECT 1 FROM walk_in_contacts "
-                + "WHERE shop_id = ? AND phone = ?)", Boolean.class, shopId, phone));
     }
 
     /** Whether any salon still holds a walk-in row for the number (the first-notice record goes with the last). */

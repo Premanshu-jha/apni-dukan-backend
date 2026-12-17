@@ -132,18 +132,27 @@ public class WalkInWhatsAppStore {
                 Boolean.class, phone, kind, at(since)));
     }
 
-    /** A1: the salon's code (shops.shop_code, as in clozest.in/?from=), if the salon is there. */
-    public java.util.Optional<Long> shopCode(UUID shopId) {
-        return jdbc.queryForList("SELECT shop_code FROM shops WHERE id = ?", Long.class, shopId).stream().findFirst();
+    /**
+     * A salon as a message needs it: its code (shops.shop_code, as in clozest.in/?from=: A1) and whether it is live
+     * (APPROVED: not suspended, sent back for a check or closed; Nikhil's N2).
+     */
+    public record Salon(long code, boolean live) {
+    }
+
+    /** The salon, if its row is there (one read by the primary key). */
+    public java.util.Optional<Salon> salon(UUID shopId) {
+        return jdbc.query("SELECT shop_code, status = 'APPROVED' FROM shops WHERE id = ?",
+                (rs, i) -> new Salon(rs.getLong(1), rs.getBoolean(2)), shopId).stream().findFirst();
     }
 
     /**
      * The message is done: SENT, SKIPPED, FAILED, UNKNOWN or CANCELLED, with why (never a text or a number). Only
-     * while it is SENDING (a STOP meanwhile, say, has the last word).
+     * while it is SENDING (a STOP meanwhile, or support's delete or the salon's closing, has the last word). Returns
+     * whether it was still SENDING: false when something else ended it first.
      */
-    public void finish(UUID id, String status, String reason, String providerId, Instant now) {
-        jdbc.update("UPDATE whatsapp_messages SET status = ?, reason = ?, provider_id = ?, claimed_at = NULL, "
-                + "updated_at = ? WHERE id = ? AND status = 'SENDING'", status, reason, providerId, at(now), id);
+    public boolean finish(UUID id, String status, String reason, String providerId, Instant now) {
+        return jdbc.update("UPDATE whatsapp_messages SET status = ?, reason = ?, provider_id = ?, claimed_at = NULL, "
+                + "updated_at = ? WHERE id = ? AND status = 'SENDING'", status, reason, providerId, at(now), id) == 1;
     }
 
     /** Tried again later (the provider gave a clear answer: busy, or down). */
@@ -217,6 +226,11 @@ public class WalkInWhatsAppStore {
      * CANCELLED with its values emptied, so nothing of it is kept.
      */
     public void deleteNumber(UUID shopId, String phone, Instant now) {
+        // First, the number's messages still to go or going here, held to the end of the transaction: a send that is
+        // finishing waits for this delete (and then finds its row CANCELLED: no first-notice record), or this waits
+        // for it (and then deletes what it wrote); a waiting one can't be claimed meanwhile (SKIP LOCKED)
+        jdbc.query("SELECT id FROM whatsapp_messages WHERE shop_id = ? AND phone = ? AND status IN ('WAITING', "
+                + "'SENDING') ORDER BY id FOR UPDATE", (rs, i) -> rs.getObject(1, UUID.class), shopId, phone);
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ? AND phone = ?", shopId, phone);
         jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND phone = ? AND status <> 'SENDING'", shopId,
                 phone);
@@ -232,13 +246,21 @@ public class WalkInWhatsAppStore {
     /**
      * M10: a salon closed or handed over (its walk-in numbers go to the locked copy and are deleted): the come-back rows
      * holding those numbers go too, and so do its messages and the first-notice records only it needed.
+     * @param phones the numbers the salon held (its walk-in rows and birthdays, just deleted by the caller in this
+     *               transaction): their first-notice records go where no other salon holds the number. Not found
+     *               through its messages: those are gone after 90 days, the record isn't (Nikhil's N4)
      */
-    public void retire(UUID shopId, Instant now) {
+    public void retire(UUID shopId, Collection<String> phones, Instant now) {
+        // As deleteNumber: its messages still to go or going are held first, so a send finishing now can't write a
+        // first-notice record after this
+        jdbc.query("SELECT id FROM whatsapp_messages WHERE shop_id = ? AND status IN ('WAITING', 'SENDING') "
+                + "ORDER BY id FOR UPDATE", (rs, i) -> rs.getObject(1, UUID.class), shopId);
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ?", shopId);
-        // The first-notice records of its numbers no other salon holds (called after its walk-in rows went)
-        jdbc.update("DELETE FROM whatsapp_noticed n WHERE n.phone IN (SELECT m.phone FROM whatsapp_messages m "
-                + "WHERE m.shop_id = ?) AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = n.phone)",
-                shopId);
+        if (!phones.isEmpty()) {
+            jdbc.update("DELETE FROM whatsapp_noticed n WHERE n.phone = ANY (?) "
+                            + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = n.phone)",
+                    ps -> ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray())));
+        }
         // Its messages, whatever their status (their values hold names: P2, F1); one being sent is emptied
         jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND status <> 'SENDING'", shopId);
         jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', params = '{}', "
@@ -253,9 +275,13 @@ public class WalkInWhatsAppStore {
                 "SELECT EXISTS (SELECT 1 FROM whatsapp_noticed WHERE phone = ?)", Boolean.class, phone));
     }
 
+    /**
+     * The number got its first message: recorded only while a salon still holds it (a walk-in row), so a send that
+     * finishes after the 12-month delete took its last row leaves no record behind (Nikhil's N4).
+     */
     public void markNoticed(String phone, Instant at) {
-        jdbc.update("INSERT INTO whatsapp_noticed (phone, noticed_at) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                phone, at(at));
+        jdbc.update("INSERT INTO whatsapp_noticed (phone, noticed_at) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM "
+                + "walk_in_contacts WHERE phone = ?) ON CONFLICT DO NOTHING", phone, at(at), phone);
     }
 
     // ---------- the monthly cap ----------
