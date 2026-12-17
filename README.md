@@ -1624,6 +1624,28 @@ Settings (`application.properties`): `MAPBOX_TOKEN` (console.mapbox.com › Toke
 `app.leads.requests-at-once`, `app.leads.checks-per-minute`, `app.leads.refreshes-per-minute`.
 V98 adds an index of salons by pincode (built without locking writes).
 
+## Barbers' week and leave requests (Grow and Pro, V130)
+
+Stream B of the Grow/Pro round (`docs/grow-pro/api.md` §3, `docs/grow-pro/split.md`). On wherever the salon's plan in
+effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
+
+- `GET /api/v1/salon/week?monday=` (`BarbersWeek`): owner and helpers. Seven days from a Monday (India time), this week
+  back 12 weeks and forward to the week of today + 90 days: each active barber's hours from his weekly hours (`null` in
+  a past week: they keep no history), `off`, `leave` and `breaks` from the dated blocks, the weekly closed day (this and
+  later weeks) and holidays; the waiting leave requests; and the busy line: the Dashboard's busiest 2-hour window
+  (counted exactly as `SalonDashboard`'s busy hours, shown once those are ready), with how many listed barbers work all
+  of it in the week shown, only when fewer than all of them. The busy window is kept 5 minutes per salon and week.
+- Leave requests (`LeaveRequests`, `leave_requests`): the barber (own sign-in) asks for whole days (no reason), one at
+  a time (partial unique index), and may take it back while waiting. The owner approves, which makes exactly today's
+  leave through `SalonDayService.addLeaveForRequest` (409 `BLOCK_CONFLICTS` when bookings are in the way, nothing
+  saved), or says no. Every status change names the status it expects, so two at once can't both win.
+- `LeaveRequestJob` (every 5 minutes, one server at a time, `app.jobs.leave-requests-batch` 200): requests still
+  waiting after their last day lapse (the barber is told no); those of salons now on Start close (told "Ask the owner").
+- Messages (push and inbox, no SMS), texts in `notices/*.properties` in all six languages: `SALON_LEAVE_REQUESTED` to
+  the owner (opens `/salon/week`); `SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED` (also for a lapsed request) and
+  `SALON_LEAVE_CLOSED` to the barber (open `/salon/leave`).
+- Scenarios: `docs/scenarios.md`, "Grow/Pro stream B".
+
 ## Run it on your laptop
 
 1. **Install:** JDK 21 (IntelliJ can download it). IntelliJ's bundled Maven is enough.
