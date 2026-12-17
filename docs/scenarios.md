@@ -931,6 +931,47 @@ Contract `docs/grow-pro/api.md` §1, §2, §7. Tests: `WWIT` = `WalkInWhatsAppIn
 | 21.21 | `waWords` without `whatsappOk: true` | A known version: ignored (nothing stored); an unknown one: 400 `VALIDATION_FAILED` (`waWords`) | — | WWIT `aYesStaysUntilAnUntick…` (unknown with true) | OK-untested (the ignored case) |
 | 21.22 | The plans' WhatsApp caps for the app | Subscription view `plans.whatsAppCaps` `{START: 0, GROW: 150, PRO: 300}`, the same numbers the sending counts against | Plan cards | PCIT `aWebsiteAutoPayNever…`, `PlanCapsTest` | OK-tested |
 
+## Grow/Pro stream B. Barbers' week and leave requests (V130; Grow and Pro; no switch)
+
+Checked on `feat/grow-pro-b` (with `feat/grow-pro` `d12b872` merged in). Contract: `docs/grow-pro/api.md` §3. Design: partner
+`design/plan-features` `7479d12`, `design/features/spec.md` rows 21–32, 31a, 48, 50 (numbers below in brackets). Tests:
+`BWIT` = `BarbersWeekIntegrationTest` (real Postgres and Redis, the real sign-in tokens, a clock the test moves).
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| B.1 | Open Barbers' week (owner or helper) | `GET /salon/week`: this week from Monday 00:00 India time, a card per day, a line per active barber (hours, `off`, `leave`, `breaks`), `closedReason` `WEEKLY_OFF` / `HOLIDAY` | R01 | BWIT `theWeekShowsEachBarbersHoursOffLeaveBreaksAndTheClosedDays`, `ownerAndHelpersSee…` | OK-tested |
+| B.2 | A barber or Start opens it | 403 `NOT_ALLOWED` (barber); 409 `PLAN_FEATURE` (Start); 401 signed out | No Salon tab; no row on Start | BWIT `ownerAndHelpersSeeTheWeekBarbersAndStartDont` | OK-tested |
+| B.3 | ‹ back many weeks (21) | 12 weeks back (`earliestMonday`); further 400 `VALIDATION_FAILED` (`monday`) | Arrow greyed | BWIT `weeksGoBack12…` | OK-tested |
+| B.4 | › forward (22) | Up to the week of today + 90 days (`latestMonday`); further, a day that isn't Monday or not a date: 400 (`monday`) | Arrow greyed | BWIT `weeksGoBack12…` | OK-tested |
+| B.5 | A past week (R05) | `past: true`, `hours` and `off` `null` (not known); `leave`, `breaks` from the dated blocks; holidays closed; the weekly closed day not put on it (weekly hours keep no history); no busy line | Off, Leave, breaks only | BWIT `aPastWeekShowsOnlyOffLeaveAndBreaks…` | OK-tested |
+| B.6 | A week across the year (24) | `monday` 2026-12-28, `sunday` 2027-01-03 | "28 Dec – 3 Jan" | BWIT `weeksGoBack12…` | OK-tested |
+| B.7 | Sunday 11:59 PM, then Monday 12:01 AM IST (24a) | This week moves at Monday 00:00 India time; the old week is `past` | "This week" is the new one | BWIT `thisWeekStartsAtMondayMidnightIndiaTime` | OK-tested |
+| B.8 | No barbers / a barber switched off "Working here" (25, 26) | Not listed; none: every `barbers` `[]`, `busy` null | Today's empty state | BWIT `aBarberWhoSwitchedOffWorkingHere…` | OK-tested |
+| B.9 | Two shifts a day (27) | `hours` two entries, earliest first | Times wrap under the name | BWIT `theWeekShows…` (Raju) | OK-tested |
+| B.10 | A removed break or leave | Not counted | — | BWIT `theWeekShows…` (removed break) | OK-tested |
+| B.11 | Leave ending at midnight | Shown on its days only (a block ending at 00:00 doesn't touch the next day) | — | BWIT `theWeekShows…` (Sunday), `approvingMakesTodaysLeave…` | OK-tested |
+| B.12 | The busy line | The Dashboard's busiest 2-hour window (same counting and "ready" rule), on its weekday of the week shown: `working` of `total` listed barbers whose hours cover it with no leave in it; only when fewer than all | One line, plural by `working` | BWIT `theBusyLineShowsWhenFewerThanAllBarbersWork…` | OK-tested |
+| B.13 | Busy hours not ready yet / everyone works then / that day closed / a past week | `busy: null` | No line | BWIT `noBusyLineBeforeTheDashboardsBusyHoursAreReady`, `theBusyLine…` | OK-tested |
+| B.14 | A barber asks (L02, L04) | 201 `WAITING`; the owner gets `SALON_LEAVE_REQUESTED` (push and inbox, no SMS) opening `/salon/week`; the request at the top of the week (oldest first) and in `GET …/mine` | Waiting card | BWIT `aBarberAsksTheOwnerIsTold…` | OK-tested |
+| B.15 | Asks 31+ days (28, L03) | 409 `LEAVE_TOO_LONG`; 30 days is fine | `day.leaveTooLong` | BWIT `askingChecksTheDaysAndTheLength` | OK-tested |
+| B.16 | Last day before the first, first day past, more than 90 days ahead, a reason sent | 400 `VALIDATION_FAILED` (`to` / `from` / `to`); a `reason` field 400 `UNKNOWN_FIELD` (no reason asked, legal D6) | Field errors | BWIT `askingChecksTheDaysAndTheLength` | OK-tested |
+| B.17 | Asks twice; double tap (29) | 409 `LEAVE_REQUEST_WAITING` with `details.id`; at the same moment exactly one waits (partial unique index, `ON CONFLICT DO NOTHING`) | `askLeaveOne` | BWIT `oneRequestAtATimeEvenWhenAskedTwiceAtOnce` | OK-tested |
+| B.18 | The owner or a helper asks; Start | 403 `NOT_ALLOWED`; 409 `PLAN_FEATURE` | No button | BWIT `onlyABarberWithHisOwnSignInAsks…` | OK-tested |
+| B.19 | Takes it back | 204; `TAKEN_BACK`; another barber's 404; not waiting 409 `WRONG_STATUS` | Card goes | BWIT `theBarberTakesItBack…` | OK-tested |
+| B.20 | The owner approves after it was taken back (30, R06) | 409 `WRONG_STATUS` `details.status: TAKEN_BACK`; nothing saved | R06 line | BWIT `theBarberTakesItBack…` | OK-tested |
+| B.21 | Approve (R02, R04) | Today's leave, whole days: `from` 00:00 to the day after `to` 00:00 India time, made by the owner; `APPROVED`; the barber gets `SALON_LEAVE_APPROVED` opening `/salon/leave`; helpers and barbers 403 `OWNER_ONLY` | Leave on its days | BWIT `approvingMakesTodaysLeaveForThoseWholeDays…` | OK-tested |
+| B.22 | Customers booked those days while it waited (32, R03) | 409 `BLOCK_CONFLICTS`, `details.appointments` as today's leave; nothing saved, still `WAITING`; approve again after moving them | Today's in-the-way words | BWIT `bookingsInTheWayStopTheApproval…` | OK-tested |
+| B.23 | Say no | `DECLINED`; the barber gets `SALON_LEAVE_DECLINED` opening `/salon/leave`; answered once (`WRONG_STATUS`) | — | BWIT `decliningTellsTheBarber…` | OK-tested |
+| B.24 | Another salon's owner answers it | 404 `NOT_FOUND` | — | BWIT `decliningTellsTheBarber…` | OK-tested |
+| B.25 | Its days passed while waiting (31) | Lapses at the end of its last day (job every 5 minutes); the barber gets `SALON_LEAVE_LAPSED` "wasn't answered in time. Ask the owner." (once, never "got a no"), opening `/salon/leave`; before the job it already answers as `LAPSED` (mine; approve/decline/take back 409 `WRONG_STATUS` `LAPSED`) and isn't on the week | "Wasn't answered in time" | BWIT `aRequestStillWaitingAfterItsLastDayLapses…` | OK-tested |
+| B.26 | Asks again while a lapsed one still says waiting | The old one lapses there and then (told once); the new one waits | — | BWIT `askingAgainLapsesOne…` | OK-tested |
+| B.27 | The salon drops to Start while it waits (31a, 48) | The job closes it (`CLOSED`), the barber gets `SALON_LEAVE_CLOSED` "Ask the owner." (once); mine still shows it; answering 409 `PLAN_FEATURE` | Card goes | BWIT `waitingRequestsCloseWhenTheSalonDropsToStart…` | OK-tested |
+| B.28 | Many salons with requests waiting (many at once) | The job reads the salons a page at a time (200), each plan once a round, each change its own short transaction; one server at a time (job lease) | — | BWIT `theJobGoesThroughManySalonsAPageAtATime` | OK-tested |
+| B.29 | His first time on the leave screen | `GET …/mine`: 200, `application/json` body `null` (no request yet) | Ask for leave | BWIT `mineIsNullBeforeTheFirstRequest` | OK-tested |
+| B.30 | The barber left or lost his sign-in while it waited | Approve: today's leave refuses a barber who isn't active (404 `STAFF_NOT_FOUND`); messages only to a sign-in he still has | — | — | OK-untested (today's rule) |
+| B.31 | Many owners open the week at once | Four small reads by salon and date range (indexes: `ix_appointments_shop_time`, `ix_leave_requests_shop`), the setup from memory; the busy window's 8-week read kept 5 minutes per salon and week | — | — | OK-untested (load reasoning) |
+| B.32 | Approved on its first day, a break or walk-in earlier that day (decided 17 Dec: as the owner's own Add leave) | The leave starts at 00:00 of its first day, so what was earlier that day is in the way: 409 `BLOCK_CONFLICTS` listing it, nothing saved, still `WAITING` | Today's in-the-way words | BWIT `approvingOnItsFirstDayIsTodaysLeaveFromMidnight…` | OK-tested |
+
 ## 22. Grow and Pro, stream C: loyalty, offer results, the Monday summary, priority support, own-gap Due (V140–V141)
 
 Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/plan-features` `7479d12`,

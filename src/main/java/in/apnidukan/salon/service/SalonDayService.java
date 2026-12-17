@@ -1144,6 +1144,17 @@ public class SalonDayService {
         return salonView(c, block);
     }
 
+    /**
+     * An approved leave request's leave (LeaveRequests.approve): exactly addBlock's leave, as the owner adds it, for
+     * whole days, from {@code from} 00:00 to the day after {@code to} 00:00, India time. The same rules and answers:
+     * OWNER_ONLY, at most 30 days, 409 BLOCK_CONFLICTS listing what is in the way (nothing saved).
+     */
+    @Transactional
+    AppointmentView addLeaveForRequest(UUID userId, UUID staffId, LocalDate from, LocalDate to) {
+        return addBlock(userId, staffId, new AddBlock(BlockType.LEAVE, Availability.dayStart(from),
+                Availability.dayStart(to.plusDays(1))));
+    }
+
     /** Removes a break (owner, helper, the barber himself) or leave (owner): his time is free again. */
     @Transactional
     public void removeBlock(UUID userId, UUID staffId, UUID blockId) {
