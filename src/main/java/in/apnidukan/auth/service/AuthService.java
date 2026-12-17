@@ -114,6 +114,8 @@ public class AuthService {
     private final Duration adminCodeWindow;
     private final SecurityLog securityLog;
     private final PrivacyVault vault;
+    /** H3: the super admins are emailed on an admin sign-in and on a copied refresh token. */
+    private final TeamAlerts teamAlerts;
     private final SecureRandom random = new SecureRandom();
 
     public AuthService(UserRepository users, RefreshTokenRepository refreshTokens, OtpService otp,
@@ -127,7 +129,7 @@ public class AuthService {
                        RefreshTokenStore tokenStore, TestAccountShops testAccountShops, AdminTeamService team,
                        List<PhoneChangeListener> phoneListeners, EditUnlockStore editUnlocks,
                        List<LanguageChangeListener> languageListeners, AdminSessionStore adminSessions,
-                       SecurityLog securityLog, PrivacyVault vault,
+                       SecurityLog securityLog, PrivacyVault vault, TeamAlerts teamAlerts,
                        @Value("${app.auth.refresh-grace-seconds:30}") long refreshGraceSeconds,
                        @Value("${app.auth.admin-code-hours:12}") long adminCodeHours) {
         if (refreshGraceSeconds < 0 || refreshGraceSeconds > RETRY_GRACE.toSeconds()) {
@@ -142,6 +144,7 @@ public class AuthService {
         this.adminSessions = adminSessions;
         this.securityLog = securityLog;
         this.vault = vault;
+        this.teamAlerts = teamAlerts;
         this.adminCodeWindow = Duration.ofHours(adminCodeHours);
         this.phoneListeners = phoneListeners;
         this.editUnlocks = editUnlocks;
@@ -342,6 +345,7 @@ public class AuthService {
                 // The database's sign-out stands even if Redis doesn't answer (an error here would undo it)
                 revocations.revokeAllOrWarn(user.getId(), "A copied refresh token came back: signed out everywhere");
                 log.warn("Refresh token reused for user {}: all sessions ended", user.getId());
+                teamAlerts.tokenReused(user);   // emailed once this sign-out has committed
                 throw unauthorized("REFRESH_TOKEN_REUSED",
                         "For your safety you were signed out everywhere. Sign in again.");
             }
@@ -885,6 +889,7 @@ public class AuthService {
         }
         adminSessions.record(sessionId, userId, adminCodeWindow);
         securityLog.record(SecurityLog.Kind.ADMIN_ACCESS, userId, Map.of("session", sessionId.toString()));
+        teamAlerts.adminSignedIn(user);
         JwtService.IssuedToken access = accessToken(user, sessionId, true);
         return new AdminAccess(access.token(), access.expiresAt(), user);
     }
