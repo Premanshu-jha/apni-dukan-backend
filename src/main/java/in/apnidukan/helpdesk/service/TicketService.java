@@ -1170,6 +1170,16 @@ public class TicketService {
     @Transactional(readOnly = true)
     public List<Summary> list(UUID adminId, String view, UUID assignee, boolean proOnly, Instant before,
                               UUID beforeId) {
+        return list(adminId, view, assignee, proOnly, before, beforeId, null);
+    }
+
+    /**
+     * As above; Pro salons' tickets come first on every page, so the cursor is the last ticket's (pro, lastMessageAt,
+     * id): {@code beforePro} its pro (null: read from the ticket beforeId).
+     */
+    @Transactional(readOnly = true)
+    public List<Summary> list(UUID adminId, String view, UUID assignee, boolean proOnly, Instant before,
+                              UUID beforeId, Boolean beforePro) {
         TeamRole role = requireHandles(adminId);
         String v = view == null || view.isBlank() ? "ACTIVE" : view.toUpperCase(Locale.ROOT);
         Set<TicketStatus> statuses = switch (v) {
@@ -1202,7 +1212,7 @@ public class TicketService {
                 proOnly,
                 v.equals("OVERDUE") ? overdue : v.equals("DUE_SOON") ? dueSoon : null,
                 v.equals("DUE_SOON") ? overdue : null, dueViews ? now : null, v.equals("OVERDUE"), before, beforeId,
-                PAGE);
+                beforePro, PAGE);
         Map<UUID, String> names = names(tickets);
         return summaries(tickets, names);
     }

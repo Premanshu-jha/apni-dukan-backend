@@ -241,6 +241,77 @@ class PrioritySupportIntegrationTest {
                 java.sql.Timestamp.class).toInstant()).isEqualTo(india("2026-12-19T10:00"));
     }
 
+    @Test
+    void proTicketsComeFirstOnEveryPageAndTheCursorCarriesPro() {
+        // One Pro ticket, older than 51 others: by activity alone it was on page 2
+        String fromPro = ask(owner, "The walk-in screen shows the wrong price");
+        jdbc.update("UPDATE tickets SET last_message_at = ? WHERE id = ?::uuid",
+                java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofDays(3))), fromPro);
+        List<String> others = new ArrayList<>();
+        for (int i = 0; i < 51; i++) {
+            UUID someone = person("93" + String.format("%08d", i), "Customer " + i);
+            others.add(ask(someone, "My booking number " + i + " didn't show up in the app", "CUSTOMER"));
+        }
+        List<?> first = list(get("/admin/tickets", boss));
+        assertThat(first).hasSize(50);
+        assertThat(((Map<?, ?>) first.get(0)).get("id")).isEqualTo(fromPro);
+        assertThat(((Map<?, ?>) first.get(0)).get("pro")).isEqualTo(true);
+        // The next page after the last item, with its pro sent or read from the ticket: the rest, nothing twice
+        Map<?, ?> last = (Map<?, ?>) first.get(49);
+        for (String cursor : new String[] {"&beforePro=" + last.get("pro"), ""}) {
+            List<?> second = list(get("/admin/tickets?before=" + last.get("lastMessageAt") + "&beforeId="
+                    + last.get("id") + cursor, boss));
+            List<Object> ids = new ArrayList<>();
+            first.forEach(t -> ids.add(((Map<?, ?>) t).get("id")));
+            second.forEach(t -> ids.add(((Map<?, ?>) t).get("id")));
+            assertThat(second).as(cursor).hasSize(2);
+            assertThat(ids).as(cursor).doesNotHaveDuplicates().hasSize(52).contains(fromPro)
+                    .containsAll(new ArrayList<Object>(others));
+        }
+        // A cursor inside the Pro group: the Pro ones after it, then every other ticket
+        Map<?, ?> proLast = (Map<?, ?>) first.get(0);
+        List<?> afterPro = list(get("/admin/tickets?before=" + proLast.get("lastMessageAt") + "&beforeId="
+                + proLast.get("id") + "&beforePro=true", boss));
+        assertThat(afterPro).hasSize(50).noneMatch(t -> fromPro.equals(((Map<?, ?>) t).get("id")));
+    }
+
+    @Test
+    void callBacksWaitingAreListedOldestDueFirstWithTheSalonAndTheNumberForSupportOnly() {
+        // Sharma asked at 8 PM (due 10 AM the next day), Verma's salon (on Pro now) at 9 AM the next day (due 10 AM)
+        CLOCK.set(india("2026-12-17T20:00"));
+        assertThat(post("/help/callback", Map.of(), owner).status()).isEqualTo(201);
+        plan(grow, "PRO");
+        CLOCK.set(india("2026-12-18T09:00"));
+        assertThat(post("/help/callback", Map.of(), growOwner).status()).isEqualTo(201);
+        // Both are due 10:00 on the 18th; Verma's moved a minute later so the order is plain
+        jdbc.update("UPDATE tickets SET callback_due_at = callback_due_at + interval '1 minute' WHERE requester_id = ?",
+                growOwner);
+        CLOCK.set(india("2026-12-18T10:00:30"));
+        Reply r = get("/admin/tickets/callbacks", boss);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        List<?> waiting = list(r);
+        assertThat(waiting).hasSize(2);
+        Map<?, ?> first = (Map<?, ?>) waiting.get(0);
+        assertThat(first).containsEntry("salonName", nameOf(pro)).containsEntry("shopId", pro.toString())
+                .containsEntry("phone", "98480 12345").containsEntry("requester", "Sharma")
+                .containsEntry("askedAt", india("2026-12-17T20:00").toString())
+                .containsEntry("dueAt", india("2026-12-18T10:00").toString()).containsEntry("overdue", true)
+                .containsKeys("ticketId", "number", "status", "assigneeId", "assigneeName");
+        assertThat((String) first.get("number")).startsWith("CLZ-");
+        Map<?, ?> second = (Map<?, ?>) waiting.get(1);
+        assertThat(second).containsEntry("salonName", nameOf(grow)).containsEntry("requester", "Verma")
+                .containsEntry("overdue", false);
+        // Called: off the list
+        assertThat(post("/admin/tickets/" + first.get("ticketId") + "/called", null, boss).status()).isEqualTo(200);
+        assertThat(list(get("/admin/tickets/callbacks", boss))).hasSize(1);
+        // Not support: the owner gets no page
+        assertThat(get("/admin/tickets/callbacks", owner).status()).isIn(403, 404);
+    }
+
+    private String nameOf(UUID shop) {
+        return jdbc.queryForObject("SELECT name FROM shops WHERE id = ?", String.class, shop);
+    }
+
     // ---------- helpers ----------
 
     private String ask(UUID who, String message) {

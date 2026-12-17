@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -50,6 +51,15 @@ public class CallbackController {
 
     /** The JSON for "none": the word null, as GET /salon/leave-requests/mine answers it. */
     private static final String JSON_NULL = "null";
+
+    /**
+     * The admin "Call-backs waiting" view: waiting call-backs, oldest due first, at most 200, with the salon and the
+     * number to call. Support people (their own) and super admins (all); 404 for anyone else.
+     */
+    @GetMapping("/api/v1/admin/tickets/callbacks")
+    public List<CallbackService.Waiting> waitingList() {
+        return callbacks.waitingList(currentUser.get().userId());
+    }
 
     /** Support called them back: the ticket. 404 for a ticket the person can't open; 409 WRONG_STATUS. */
     @PostMapping("/api/v1/admin/tickets/{id}/called")

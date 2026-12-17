@@ -782,6 +782,18 @@ public class TicketStore {
     public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
                              boolean proOnly, Instant createdBefore, Instant createdAfter, Instant callbacksAt,
                              boolean callbacksOverdue, Instant before, UUID beforeId, int limit) {
+        return list(assigneeId, statuses, unassigned, toTell, proOnly, createdBefore, createdAfter, callbacksAt,
+                callbacksOverdue, before, beforeId, null, limit);
+    }
+
+    /**
+     * As above; Pro salons' tickets first on every page ("we reply to Pro salons first"), then newest activity: the
+     * cursor is (pro, lastMessageAt, id). {@code beforePro}: the previous page's last ticket's pro; null: read from
+     * that ticket ({@code beforeId}, its pro never changes), so a cursor of before still works.
+     */
+    public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
+                             boolean proOnly, Instant createdBefore, Instant createdAfter, Instant callbacksAt,
+                             boolean callbacksOverdue, Instant before, UUID beforeId, Boolean beforePro, int limit) {
         StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM tickets WHERE status IN (");
         List<Object> args = new ArrayList<>();
         String sep = "";
@@ -832,18 +844,42 @@ public class TicketStore {
             return jdbc.query(sql.toString(), TICKET, args.toArray());
         }
         if (before != null && beforeId != null) {
-            // The first condition bounds the index scan; the second picks up after the cursor among equal times
-            sql.append(" AND last_message_at <= ? AND (last_message_at < ? OR id > ?)");
+            // After the cursor in (pro DESC, last_message_at DESC, id): the same group further on (the time bounds
+            // the scan, the id picks up among equal times), or the non-Pro group when the cursor was in the Pro one
+            sql.append(" AND ((pro = " + CURSOR_PRO + " AND last_message_at <= ? AND (last_message_at < ? OR id > ?)) "
+                    + "OR (" + CURSOR_PRO + " AND NOT pro))");
+            args.add(beforePro);
+            args.add(beforeId);
             args.add(ts(before));
             args.add(ts(before));
             args.add(beforeId);
+            args.add(beforePro);
+            args.add(beforeId);
         } else if (before != null) {
-            sql.append(" AND last_message_at < ?");
+            sql.append(" AND ((pro = coalesce(CAST(? AS boolean), false) AND last_message_at < ?) "
+                    + "OR (coalesce(CAST(? AS boolean), false) AND NOT pro))");
+            args.add(beforePro);
             args.add(ts(before));
+            args.add(beforePro);
         }
-        sql.append(" ORDER BY last_message_at DESC, id LIMIT ?");
+        sql.append(" ORDER BY pro DESC, last_message_at DESC, id LIMIT ?");
         args.add(limit);
         return jdbc.query(sql.toString(), TICKET, args.toArray());
+    }
+
+    /** The cursor's pro: as sent, else the cursor ticket's own (it never changes), else false. Parameters: pro, id. */
+    private static final String CURSOR_PRO = "coalesce(CAST(? AS boolean), (SELECT x.pro FROM tickets x WHERE x.id = ?), "
+            + "false)";
+
+    /**
+     * The call-backs waiting (asked, not called yet), oldest due first (before V143 a call-back had no due time: its
+     * ask time), one person's or (null) everyone's, at most {@code limit}.
+     */
+    public List<Ticket> callbacksWaitingList(UUID assigneeId, int limit) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE callback_at IS NOT NULL AND callback_done_at IS NULL "
+                        + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?) "
+                        + "ORDER BY coalesce(callback_due_at, callback_at), id LIMIT ?", TICKET, assigneeId, assigneeId,
+                limit);
     }
 
     /** This person's tickets not resolved (waiting on us or on them): what "move all" moves. */

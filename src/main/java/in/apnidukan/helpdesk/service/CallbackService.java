@@ -1,9 +1,13 @@
 package in.apnidukan.helpdesk.service;
 
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.ShopMemberships.Membership;
 import in.apnidukan.common.context.UserDirectory;
+import in.apnidukan.common.context.TeamRole;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.helpdesk.domain.Ticket;
+import in.apnidukan.helpdesk.domain.TicketStatus;
 import in.apnidukan.helpdesk.domain.TicketSource;
 import in.apnidukan.helpdesk.repo.CallbackStore;
 import in.apnidukan.helpdesk.repo.TicketStore;
@@ -45,21 +49,87 @@ public class CallbackService {
     public record Callback(Instant askedAt, String phone, boolean inCallHours) {
     }
 
+    /**
+     * A call-back waiting, as the admin "Call-backs waiting" view lists it.
+     * @param dueAt     by when to call (the next 10 AM after asking; before V143 its ask time)
+     * @param overdue   due by now
+     * @param salonName the salon the person owns now (null when they no longer own one)
+     * @param phone     their sign-in number, as "98480 12345" (null for a deleted account)
+     * @param requester their name (or "Deleted account")
+     */
+    public record Waiting(UUID ticketId, String number, TicketStatus status, Instant askedAt, Instant dueAt,
+                          boolean overdue, UUID shopId, String salonName, String phone, String requester,
+                          UUID assigneeId, String assigneeName) {
+    }
+
+    /** The waiting list's length at most (the oldest due first). */
+    static final int WAITING_MAX = 200;
+
     private final TicketService tickets;
     private final CallbackStore store;
     private final TicketStore ticketStore;
     private final ShopMemberships memberships;
     private final UserDirectory users;
+    private final ShopDirectory shops;
     private final Clock clock;
 
     public CallbackService(TicketService tickets, CallbackStore store, TicketStore ticketStore,
-                           ShopMemberships memberships, UserDirectory users, Clock clock) {
+                           ShopMemberships memberships, UserDirectory users, ShopDirectory shops, Clock clock) {
         this.tickets = tickets;
         this.store = store;
         this.ticketStore = ticketStore;
         this.memberships = memberships;
         this.users = users;
+        this.shops = shops;
         this.clock = clock;
+    }
+
+    /**
+     * The admin "Call-backs waiting" view: call-backs asked and not called yet, oldest due first, at most 200, with
+     * the salon's name and the number to call. Support people and super admins (404 for anyone else); a support
+     * person sees the ones they hold, as in the ticket list. Four reads however many: the tickets, the people, their
+     * salons, the salons' names.
+     */
+    @Transactional(readOnly = true)
+    public List<Waiting> waitingList(UUID adminId) {
+        TeamRole role = users.teamRole(adminId);
+        if (!role.handlesTickets()) {
+            throw ApiException.notFound("Page");
+        }
+        List<Ticket> waiting = ticketStore.callbacksWaitingList(role == TeamRole.SUPPORT ? adminId : null,
+                WAITING_MAX);
+        if (waiting.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<UUID> people = new java.util.HashSet<>();
+        for (Ticket t : waiting) {
+            if (t.requesterId() != null) {
+                people.add(t.requesterId());
+            }
+            if (t.assigneeId() != null) {
+                people.add(t.assigneeId());
+            }
+        }
+        Map<UUID, UserDirectory.Person> persons = users.find(people);
+        Map<UUID, ShopMemberships.Membership> owned = memberships.findAll(waiting.stream()
+                .map(Ticket::requesterId).filter(java.util.Objects::nonNull).distinct().toList());
+        Map<UUID, ShopDirectory.ShopCard> cards = shops.findAll(owned.values().stream()
+                .map(ShopMemberships.Membership::shopId).distinct().toList());
+        Instant now = clock.instant();
+        List<Waiting> out = new java.util.ArrayList<>();
+        for (Ticket t : waiting) {
+            UserDirectory.Person p = t.requesterId() == null ? null : persons.get(t.requesterId());
+            ShopMemberships.Membership m = t.requesterId() == null ? null : owned.get(t.requesterId());
+            UUID shopId = m != null && "OWNER".equals(m.role()) ? m.shopId() : null;
+            ShopDirectory.ShopCard card = shopId == null ? null : cards.get(shopId);
+            Instant due = t.callbackDueAt() != null ? t.callbackDueAt() : t.callbackAt();
+            UserDirectory.Person a = t.assigneeId() == null ? null : persons.get(t.assigneeId());
+            out.add(new Waiting(t.id(), t.label(), t.status(), t.callbackAt(), due, !due.isAfter(now), shopId,
+                    card == null ? null : card.name(), p == null || p.phone() == null ? null : spaced(p.phone()),
+                    p == null ? "Deleted account" : p.name() != null ? p.name() : spaced(p.phone()), t.assigneeId(),
+                    a == null ? null : a.name() != null ? a.name() : a.phone()));
+        }
+        return out;
     }
 
     /**
@@ -138,8 +208,12 @@ public class CallbackService {
     /** Their sign-in number as "98480 12345". */
     private String phone(UUID userId) {
         UserDirectory.Person p = users.find(List.of(userId)).get(userId);
-        String digits = p == null || p.phone() == null ? "" : p.phone();
-        return digits.length() == 10 ? digits.substring(0, 5) + " " + digits.substring(5) : digits;
+        return spaced(p == null || p.phone() == null ? "" : p.phone());
+    }
+
+    /** A 10-digit number as "98480 12345"; anything else as it is. */
+    private static String spaced(String digits) {
+        return digits != null && digits.length() == 10 ? digits.substring(0, 5) + " " + digits.substring(5) : digits;
     }
 
     private static ApiException planFeature() {

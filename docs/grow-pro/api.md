@@ -234,7 +234,8 @@ GET: owner and helpers (barbers 403 `NOT_ALLOWED`); PUT: owner (helpers 403 `OWN
 ```
 PUT body `{"every": 8, "percent": 50}` (both required): 400 `VALIDATION_FAILED` with `details.every` (4–10) and/or
 `details.percent` (10–100); answers as GET. A change counts for new visits: visits already counted stay, an earned
-reward keeps its percent; a customer who already has `every − 1` under the new rule gets the reward at once.
+reward keeps its percent; a customer who already has `every − 1` under the new rule gets the reward at once — made in
+the same save (N2), so the customer app's free times show it at once and the booking charges it.
 `rewards` (rewards given): 30 a page, newest first; `rewardsNext` `{"afterAt": "…", "afterId": "…"}` or null; more with
 `GET /api/v1/salon/loyalty/rewards?afterAt=…&afterId=…` → `{"rewards": […], "rewardsNext": …}` (not on Pro: `[]`).
 `offPaise`: what the reward took off the list prices; `day`: the visit's India date; `name`: an online customer's name,
@@ -276,14 +277,21 @@ visit.
   `totalListPricePaise` is set when an offer or the reward lowered a line. A different `expectedPricePaise`: 409
   `PRICE_CHANGED`, `details.pricePaise` the total now.
 - A reward priced into a visit is held by it (two walk-ins at once never share one): used when the visit is done,
-  given back when it is cancelled or a no-show. A booking moved to another time is priced again (the reward stays
-  where it is still lower, else it is given back).
+  given back when it is cancelled or a no-show — in the same transaction as the cancel or no-show, by every path
+  (customer, salon, support, the automatic no-show), so a booking made again at once uses it (N1). A booking moved to
+  another time is priced again (the reward stays where it is still lower, else it is given back).
+- `POST /bookings` takes an optional `expectedPricePaise` (the total the app showed: `rewardTotalPaise` when set, else
+  `pricePaise`); a different total is 409 `PRICE_CHANGED` with `details.pricePaise` (N3). Leaving it out books at the
+  price of now, as before.
 - **The customer app's free times** (`GET /api/v1/salons/{id}/availability`, signed in): `"reward": {"percent": 50}`
   when the customer has a reward earned at this salon (on Pro, or within the 30 days after), else `null`; each start
   gets `"rewardTotalPaise"`: what the booking will cost there with the reward (priced exactly as the booking: each
   service the lower of offer and reward), `null` when there's no reward or it lowers nothing at that start (the reward
-  is then kept). Show `pricePaise` struck and `rewardTotalPaise` beside it. Nothing is held by looking; while moving a
-  booking (`moving=`) both are `null` (the booking keeps its own reward).
+  is then kept). Show `pricePaise` struck and `rewardTotalPaise` beside it. Nothing is held by looking. While moving a
+  booking (`moving=`) they show the reward that booking holds, priced at each start as the move charges it (N2c).
+  Shown is charged (N2): both read the same earned reward. A salon back on Pro shows and charges a reward earned
+  before it left, however long ago. A visit completed in the last minute or two is counted by LoyaltyJob for both at
+  once (it reads completions about a minute late, `LAG`): neither the free times nor the booking use it before then.
 
 ### 4.4 `GET /api/v1/salon/customers/{id}/loyalty` (the customer's page, C08/C09)
 
@@ -294,7 +302,8 @@ Owner and helpers (barbers 403 `NOT_ALLOWED`), `{id}` as in the Customers list (
 {"countsForLoyalty": true, "count": 4, "every": 6, "percent": 50, "reward": null, "given": 2}
 ```
 `count` and `reward` as §4.2 ("{count} of {every} visits", "Next visit is {percent}% off"); `given`: rewards given to
-them at this salon ("{given} rewards given"). A walk-in known only by name: `{"countsForLoyalty": false}` and the rest
+them at this salon ("{given} rewards given"). A regular's visits before their latest reward are deleted after a week
+(nothing reads them); `count` and `given` are unchanged by that. A walk-in known only by name: `{"countsForLoyalty": false}` and the rest
 null ("Walk-ins count for loyalty only with their number").
 
 ## 5. Pro insights — built (stream C)
@@ -308,7 +317,8 @@ null ("Walk-ins count for loyalty only with their number").
 - **Batch, for the offers list** (no call per offer): `GET /api/v1/salon/offers/results?ids=<id>,<id>,…` (1–30 ids,
   else 400 `VALIDATION_FAILED` `details.ids`; same access and plan rule) → `{"results": [{"offerId", "visits",
   "usual"}]}` in the order asked; offers still running or not this salon's are left out. The app sends the ids of the
-  ended offers on the page it shows.
+  ended offers on the page it shows. Three reads however many ids (the offers, the first approval, all their windows'
+  visits grouped), D3.
 - **Monday summary.** `GET` and `PUT /api/v1/salon/summaries` gain `"weekly": true|false` (a Pro salon's owner; null
   for helpers, barbers and below Pro). PUT with `weekly` by a helper or barber: 403 `OWNER_ONLY`; by the owner of a
   salon not on Pro: 409 `PLAN_FEATURE` (the morning and evening choices stay anyone's). `SALON_WEEK_SUMMARY` goes
@@ -320,6 +330,14 @@ null ("Walk-ins count for loyalty only with their number").
 
 - Tickets from someone (owner, helper, barber) of a Pro salon get `"pro": true` when made (kept if the salon drops
   later); admin list items have `pro`, `callbackAt`, `callbackDoneAt`; `GET /api/v1/admin/tickets?pro=true`.
+- "We reply to Pro salons first": `GET /api/v1/admin/tickets` (every view but `TO_TELL`) lists Pro tickets first on
+  every page, then newest activity. The next page: `before`, `beforeId` and `beforePro` — the last item's
+  `lastMessageAt`, `id` and `pro` (`beforePro` may be left out: read from that ticket).
+- **Call-backs waiting** (the admin view): `GET /api/v1/admin/tickets/callbacks` → `[{"ticketId", "number"
+  ("CLZ-1042"), "status", "askedAt", "dueAt", "overdue", "shopId", "salonName", "phone" ("98480 12345", the owner's
+  sign-in number), "requester", "assigneeId", "assigneeName"}]`: asked and not called yet, oldest due first, at most
+  200. Support people see the ones they hold, super admins all; 404 for anyone else. `shopId`/`salonName` null when
+  they no longer own a salon; `phone` null for a deleted account. Mark one called with `POST …/{id}/called`.
 - `POST /api/v1/help/callback` — owner of a Pro salon, body `{}`. Answer 201
   `{"askedAt": "…", "phone": "98480 12345", "inCallHours": true}` (`inCallHours`: asked from 10:00 to 18:59 India time;
   false from 19:00 to 09:59). 409 `CALLBACK_WAITING` (`details` = the waiting one's body) while one waits; 403
@@ -327,6 +345,37 @@ null ("Walk-ins count for loyalty only with their number").
   403 `PROFILE_INCOMPLETE` (no verified email) and 429 `TOO_MANY_TICKETS`.
 - `GET /api/v1/help/callback` → the waiting request, or JSON `null` (200, `application/json`) when none.
 - Admin: `POST /api/v1/admin/tickets/{id}/called` → the ticket; 409 `WRONG_STATUS` when it isn't a call-back waiting.
+- A call-back is **due** the next call-hours morning: 10:00 India time after it was asked (asked before 10:00: that
+  day's 10:00). Admin list items and the ticket gain `callbackDueAt`; the Due-soon / Overdue views and their counts
+  include call-backs still waiting by that time (`dueBy` = `callbackDueAt`). Resolving the ticket, or its auto-close,
+  sets `callbackDoneAt` when it wasn't set (D2).
+
+## 6a. Super admins' payment tools — built (panel D5–D7, D6)
+
+All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for anyone not on the team. Each change is a
+`NOTE` on the salon's timeline.
+
+- **Stop AutoPay** (D5): `POST /api/v1/admin/shops/{id}/subscription/stop-autopay`, body `{"reason": "…"}` (3–300
+  characters, else 400 `VALIDATION_FAILED` `details.reason`) → 200, the subscription as `GET
+  /api/v1/admin/shops/{id}/subscription` answers it. Razorpay's subscription (and a Google Play renewal) is cancelled
+  right after the commit, retried by the hourly job until Razorpay confirms; paid time stays, nothing more is charged;
+  the owner can set AutoPay up again. 409 `SUBSCRIPTION_NOT_STARTED` (no subscription yet), 409 `NO_AUTOPAY` (none to
+  stop). Timeline: "AutoPay stopped by a super admin: {reason}".
+- **Check a payment again** (D7): `POST /api/v1/admin/shops/{id}/subscription/check-payment`, no body → 200
+  `{"paidInvoices": 2, "applied": [{"paymentId": "pay_…", "periodEnd": "…", "result": "UPDATED"}], "subscription":
+  {…as above}}`. Reads the subscription's paid invoices back from Razorpay (the latest 100); each paid for a period
+  ending after `paidUntil` is applied exactly as its `subscription.charged` webhook would have been (paid time, the
+  owner's message, the ledger), once (`applied` empty when nothing was missed; a late webhook then changes nothing).
+  `result` is the webhook's (`UPDATED`, `CREDITED`, `REFUNDING`, `DUPLICATE`…). 409 `SUBSCRIPTION_NOT_STARTED`, 409
+  `NO_AUTOPAY` (no Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer; nothing applied).
+- **Refunds that don't go through** (D6): `GET /api/v1/admin/subscriptions/refunds/failing` → `[{"paymentId",
+  "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE"), "attempts", "failures",
+  "createdAt", "lastTriedAt"}]`, newest first, at most 200: not refunded yet, and Razorpay failed it at least once or
+  it was tried 3 times. `GET /api/v1/admin/subscriptions/waiting` → `{"failingRefunds": 2}` for the menu's alert. The
+  server also logs an ERROR on each try from then ("see Admin > Payments > Refunds failing"), as kirana's.
+  `POST /api/v1/admin/subscriptions/refunds/{paymentId}/settled`, body `{"note": "…"}` (3–200 characters, else 400
+  `VALIDATION_FAILED` `details.note`) → 204: paid back by hand, never tried again, off the list; 409 `NOT_FAILING` when
+  it isn't a refund still to make.
 
 ## 7. Support deletes one walk-in number (M11) — stream A
 
