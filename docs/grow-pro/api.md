@@ -364,11 +364,14 @@ null ("Walk-ins count for loyalty only with their number").
   later); admin list items have `pro`, `callbackAt`, `callbackDoneAt`; `GET /api/v1/admin/tickets?pro=true`.
 - "We reply to Pro salons first": `GET /api/v1/admin/tickets` (every view but `TO_TELL`) lists Pro tickets first on
   every page, then newest activity. The next page: `before`, `beforeId` and `beforePro` — the last item's
-  `lastMessageAt`, `id` and `pro` (`beforePro` may be left out: read from that ticket).
+  `lastMessageAt`, `id` and `pro` (`beforePro` may be left out: read from that ticket). Read in index order, one
+  branch per status and Pro group (V182, V183; F3).
 - **Call-backs waiting** (the admin view): `GET /api/v1/admin/tickets/callbacks` → `[{"ticketId", "number"
   ("CLZ-1042"), "status", "askedAt", "dueAt", "overdue", "shopId", "salonName", "phone" ("98480 12345", the owner's
-  sign-in number), "requester", "assigneeId", "assigneeName"}]`: asked and not called yet, oldest due first, at most
-  200. Support people see the ones they hold, super admins all; 404 for anyone else. `shopId`/`salonName` null when
+  sign-in number), "requester", "assigneeId", "assigneeName"}]`: asked and not called yet, oldest due first, 200 a
+  page. The next page (L7): `?afterDue=<the last row's dueAt>&afterId=<its ticketId>` (both or neither, else 400
+  `VALIDATION_FAILED` `details.afterId`); a page of fewer than 200 is the last. Support people see the ones they hold,
+  super admins all; 404 for anyone else. `shopId`/`salonName` null when
   they no longer own a salon; `phone` null for a deleted account. Mark one called with `POST …/{id}/called`.
 - `POST /api/v1/help/callback` — owner of a Pro salon, body `{}`. Answer 201
   `{"askedAt": "…", "phone": "98480 12345", "inCallHours": true}` (`inCallHours`: asked from 10:00 to 18:59 India time;
@@ -393,22 +396,31 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   /api/v1/admin/shops/{id}/subscription` answers it. Razorpay's subscription (and a Google Play renewal) is cancelled
   right after the commit, retried by the hourly job until Razorpay confirms; paid time stays, nothing more is charged;
   the owner can set AutoPay up again. 409 `SUBSCRIPTION_NOT_STARTED` (no subscription yet), 409 `NO_AUTOPAY` (none to
-  stop). Timeline: "AutoPay stopped by a super admin: {reason}".
+  stop). Timeline: "AutoPay stopped by a super admin: {reason}". The subscription (here, and the owner's and the
+  admin's `GET …/subscription`) has `"autoPayStopPending": true` until Razorpay confirms the cancel (M3; also after a
+  closing, M13). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
+  other refusal is tried again.
 - **Check a payment again** (D7): `POST /api/v1/admin/shops/{id}/subscription/check-payment`, no body → 200
   `{"paidInvoices": 2, "applied": [{"paymentId": "pay_…", "periodEnd": "…", "result": "UPDATED"}], "subscription":
-  {…as above}}`. Reads the subscription's paid invoices back from Razorpay (the latest 100); each paid for a period
-  ending after `paidUntil` is applied exactly as its `subscription.charged` webhook would have been (paid time, the
-  owner's message, the ledger), once (`applied` empty when nothing was missed; a late webhook then changes nothing).
+  {…as above}}`. Reads the subscription's paid invoices back from Razorpay (the latest 100); each whose payment isn't
+  in the payments ledger (M2: whatever month it paid for, so a lost second charge for a month paid already is found
+  and refunded in full as a same-month double charge) is applied exactly as its `subscription.charged` webhook would
+  have been (paid time, the owner's message, the ledger), with the plan its amount paid for, not the subscription's
+  plan of now (L2), once (`applied` empty when nothing was missed; a late webhook then changes nothing).
   `result` is the webhook's (`UPDATED`, `CREDITED`, `REFUNDING`, `DUPLICATE`…). 409 `SUBSCRIPTION_NOT_STARTED`, 409
   `NO_AUTOPAY` (no Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer; nothing applied).
 - **Refunds that don't go through** (D6): `GET /api/v1/admin/subscriptions/refunds/failing` → `[{"paymentId",
   "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE"), "attempts", "failures",
   "createdAt", "lastTriedAt"}]`, newest first, at most 200: not refunded yet, and Razorpay failed it at least once or
-  it was tried 3 times. `GET /api/v1/admin/subscriptions/waiting` → `{"failingRefunds": 2}` for the menu's alert. The
-  server also logs an ERROR on each try from then ("see Admin > Payments > Refunds failing"), as kirana's.
+  it was tried 3 times. `GET /api/v1/admin/subscriptions/waiting` → `{"failingRefunds": 2, "cancelsStuck": 1}` for
+  the menu's alert (`cancelsStuck`, M3: AutoPay cancels Razorpay hasn't confirmed after 3 tries or an hour: they may
+  still charge). The server also logs an ERROR on each try from then ("see Admin > Payments"), as kirana's.
   `POST /api/v1/admin/subscriptions/refunds/{paymentId}/settled`, body `{"note": "…"}` (3–200 characters, else 400
-  `VALIDATION_FAILED` `details.note`) → 204: paid back by hand, never tried again, off the list; 409 `NOT_FAILING` when
-  it isn't a refund still to make.
+  `VALIDATION_FAILED` `details.note`) → 204: paid back by hand, never tried again (a `refund.failed` arriving later
+  changes nothing), off the list, and a minus row in the payments ledger marked by hand (M1). 409 `NOT_FAILING` when
+  it isn't a refund still to make; 409 `REFUND_IN_PROGRESS` while a try may be on its way to Razorpay (taken in the
+  last 10 minutes: check again then); 409 `REFUND_AT_RAZORPAY` (`details.refundId`, `details.status`) when Razorpay
+  has a refund of the payment processed, pending or created (H1).
 
 ## 7. Support deletes one walk-in number (M11) — stream A
 

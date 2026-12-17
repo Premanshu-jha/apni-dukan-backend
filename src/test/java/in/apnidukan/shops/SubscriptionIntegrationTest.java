@@ -91,6 +91,9 @@ class SubscriptionIntegrationTest {
     static volatile String subscriptionEntity = "{}";
     static volatile String invoices = "{\"items\":[]}";
     static final Map<String, String> PAYMENTS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** GET /v1/payments/{id}/refunds per payment (none: no refunds), and the body of a cancel that isn't 200. */
+    static final Map<String, String> REFUNDS = new java.util.concurrent.ConcurrentHashMap<>();
+    static volatile String cancelBody = "{\"error\":{\"code\":\"SERVER_ERROR\"}}";
     private static final HttpServer RAZORPAY = fakeRazorpay();
 
     private static HttpServer fakeRazorpay() {
@@ -100,12 +103,10 @@ class SubscriptionIntegrationTest {
             server.createContext("/v1/subscriptions", exchange -> {
                 String path = exchange.getRequestURI().getPath();
                 if (path.endsWith("/cancel")) {
-                    exchange.getRequestBody().readAllBytes();
                     if (cancelStatus == 200) {
                         CANCELLED.add(path.split("/")[3]);
                     }
-                    exchange.sendResponseHeaders(cancelStatus, -1);
-                    exchange.close();
+                    answer(exchange, cancelStatus, cancelStatus == 200 ? "{}" : cancelBody);
                     return;
                 }
                 if ("GET".equals(exchange.getRequestMethod())) {
@@ -129,7 +130,17 @@ class SubscriptionIntegrationTest {
             });
             server.createContext("/v1/invoices", exchange -> answer(exchange, 200, invoices));
             server.createContext("/v1/payments", exchange -> {
-                String body = PAYMENTS.get(exchange.getRequestURI().getPath().split("/")[3]);
+                String path = exchange.getRequestURI().getPath();
+                String id = path.split("/")[3];
+                if (path.endsWith("/refunds")) {
+                    answer(exchange, 200, REFUNDS.getOrDefault(id, "{\"items\":[]}"));
+                    return;
+                }
+                if (path.endsWith("/refund")) {
+                    answer(exchange, 503, "{\"error\":{\"code\":\"SERVER_ERROR\"}}");   // refunds wait in these tests
+                    return;
+                }
+                String body = PAYMENTS.get(id);
                 answer(exchange, body == null ? 404 : 200, body == null ? "{\"error\":{\"code\":\"BAD_REQUEST_ERROR\"}}"
                         : body);
             });
@@ -223,6 +234,8 @@ class SubscriptionIntegrationTest {
         subscriptionEntity = "{}";
         invoices = "{\"items\":[]}";
         PAYMENTS.clear();
+        REFUNDS.clear();
+        cancelBody = "{\"error\":{\"code\":\"SERVER_ERROR\"}}";
         boss = person("9000000009");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', name = 'Prem' WHERE id = ?", boss);
         owner = person("9000000001");
@@ -486,9 +499,10 @@ class SubscriptionIntegrationTest {
         long t = TUESDAY_10_00.getEpochSecond();
         String authenticated = event("subscription.authenticated", sub, "authenticated", 0, t + 10);
         assertThat(webhook(authenticated, sign(authenticated), "evt_c1").body()).containsEntry("result", "UPDATED");
-        // Razorpay charged the first month, but its webhook never came: paid until is still not set
+        // Razorpay charged the first month (Grow's ₹999), but its webhook never came: paid until is still not set.
+        // The subscription is on Pro's plan now (changed since): the charge is still Grow's (L2: by its amount)
         long paidTo = TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond();
-        subscriptionEntity = "{\"id\":\"" + sub + "\",\"entity\":\"subscription\",\"plan_id\":\"plan_g\","
+        subscriptionEntity = "{\"id\":\"" + sub + "\",\"entity\":\"subscription\",\"plan_id\":\"plan_p\","
                 + "\"status\":\"active\",\"current_end\":" + paidTo + ",\"notes\":{}}";
         invoices = "{\"items\":[{\"id\":\"inv_1\",\"status\":\"paid\",\"payment_id\":\"pay_LOST\","
                 + "\"billing_start\":" + (paidTo - 86_400L * 30) + ",\"billing_end\":" + paidTo + "},"
@@ -518,6 +532,8 @@ class SubscriptionIntegrationTest {
         // As the webhook would have: the owner is told once, the payment is in the ledger once
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_PAID'")).isEqualTo(1);
         assertThat(count("subscription_payments WHERE external_id = 'pay_LOST'")).isEqualTo(1);
+        assertThat(count("subscription_payments WHERE external_id = 'pay_LOST' AND plan = 'GROW'"))
+                .as("the plan the amount paid for, not the subscription's of now").isEqualTo(1);
         assertThat(count("shop_events WHERE event = 'NOTE' AND note LIKE 'Payment checked again%pay_LOST: UPDATED%'"))
                 .isEqualTo(1);
 
@@ -620,6 +636,166 @@ class SubscriptionIntegrationTest {
                 .isEqualTo("NOT_FAILING");
         assertThat(post("/admin/subscriptions/refunds/pay_NOBODY/settled", Map.of("note", "again"), boss).code())
                 .isEqualTo("NOT_FAILING");
+    }
+
+    @Test
+    void aLostSecondChargeForAMonthPaidAlreadyIsFoundByTheLedgerAndRefundedAsADoubleCharge() {
+        // M2: the first charge's webhook came (paid until set); a second charge for the same month was lost
+        approve();
+        String sub = (String) post("/shops/me/subscription/checkout", null, owner).body().get("subscriptionId");
+        long t = TUESDAY_10_00.getEpochSecond();
+        String authenticated = event("subscription.authenticated", sub, "authenticated", 0, t + 10);
+        webhook(authenticated, sign(authenticated), "evt_m1");
+        long paidTo = TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond();
+        String charged = withPayment(event("subscription.charged", sub, "active", paidTo, t + 100), "pay_FIRST",
+                99_900, 1_180, t + 90);
+        assertThat(webhook(charged, sign(charged), "evt_m2").body()).containsEntry("result", "UPDATED");
+        subscriptionEntity = "{\"id\":\"" + sub + "\",\"entity\":\"subscription\",\"plan_id\":\"plan_g\","
+                + "\"status\":\"active\",\"current_end\":" + paidTo + ",\"notes\":{}}";
+        invoices = "{\"items\":[{\"id\":\"inv_1\",\"status\":\"paid\",\"payment_id\":\"pay_FIRST\",\"billing_end\":"
+                + paidTo + "},{\"id\":\"inv_2\",\"status\":\"paid\",\"payment_id\":\"pay_SECOND\",\"billing_end\":"
+                + paidTo + "}]}";
+        PAYMENTS.put("pay_SECOND", "{\"id\":\"pay_SECOND\",\"entity\":\"payment\",\"amount\":99900,"
+                + "\"currency\":\"INR\",\"status\":\"captured\",\"fee\":1180,\"tax\":180,\"created_at\":" + (t + 200) + "}");
+
+        Reply r = post("/admin/shops/" + salon + "/subscription/check-payment", null, boss);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("paidInvoices", 2);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> applied = (List<Map<String, Object>>) r.body().get("applied");
+        assertThat(applied).hasSize(1);
+        assertThat(applied.get(0)).containsEntry("paymentId", "pay_SECOND");
+        // Two charges for one month: one is given back in full, the month stays paid once
+        assertThat(count("subscription_refunds_due WHERE reason = 'SAME_MONTH' AND amount_paise = 99900")).isEqualTo(1);
+        assertThat(count("subscription_payments WHERE kind = 'CHARGE'")).isEqualTo(2);
+        assertThat(Instant.parse((String) get("/shops/me/subscription", owner).body().get("paidUntil")))
+                .isEqualTo(Instant.ofEpochSecond(paidTo));
+        // Checked again: both are in the ledger now, nothing more
+        assertThat((List<?>) post("/admin/shops/" + salon + "/subscription/check-payment", null, boss).body()
+                .get("applied")).isEmpty();
+    }
+
+    @Test
+    void aRefundIsNeverSettledByHandWhileATryIsOnItsWayOrRazorpayHasOne() {
+        // H1a: a try claimed a minute ago (tried_at newer than REFUND_RETRY) may still pay it back
+        approve();
+        refundDue("pay_CLAIMED", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        jdbc.update("UPDATE subscription_refunds_due SET tried_at = ? WHERE payment_id = 'pay_CLAIMED'",
+                java.sql.Timestamp.from(TUESDAY_10_00.minus(Duration.ofMinutes(1))));
+        assertThat(post("/admin/subscriptions/refunds/pay_CLAIMED/settled", Map.of("note", "Sent by UPI"), boss).code())
+                .isEqualTo("REFUND_IN_PROGRESS");
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_CLAIMED' AND refunded_at IS NULL "
+                + "AND settled_by IS NULL")).isEqualTo(1);
+        // Razorpay has a refund of it (pending, processed or created): never paid back by hand as well
+        refundDue("pay_ATRZP", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        for (String status : new String[] {"pending", "processed", "created"}) {
+            REFUNDS.put("pay_ATRZP", "{\"items\":[{\"id\":\"rfnd_A1\",\"amount\":99900,\"status\":\"" + status
+                    + "\",\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"pay_ATRZP-2\"}]}");
+            Reply r = post("/admin/subscriptions/refunds/pay_ATRZP/settled", Map.of("note", "Sent by UPI"), boss);
+            assertThat(r.code()).as(status).isEqualTo("REFUND_AT_RAZORPAY");
+            assertThat(r.text()).contains("rfnd_A1");
+        }
+        // A failed one at Razorpay doesn't stop it
+        REFUNDS.put("pay_ATRZP", "{\"items\":[{\"id\":\"rfnd_A1\",\"amount\":99900,\"status\":\"failed\","
+                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"pay_ATRZP-1\"}]}");
+        assertThat(post("/admin/subscriptions/refunds/pay_ATRZP/settled", Map.of("note", "Sent by UPI"), boss)
+                .status()).isEqualTo(204);
+        // The claimed one, its try over (10 minutes on): settled; the job never takes it after
+        CLOCK.advance(Duration.ofMinutes(10));
+        assertThat(post("/admin/subscriptions/refunds/pay_CLAIMED/settled", Map.of("note", "Sent by UPI"), boss)
+                .status()).isEqualTo(204);
+        assertThat(jdbc.queryForObject("SELECT tried_at FROM subscription_refunds_due WHERE payment_id = "
+                + "'pay_CLAIMED'", java.sql.Timestamp.class).toInstant())
+                .isEqualTo(TUESDAY_10_00.minus(Duration.ofMinutes(1)));
+    }
+
+    @Test
+    void aRefundFailedArrivingAfterItWasSettledByHandNeverMakesItDueAgain() {
+        // H1b: settled by hand, then Razorpay's refund.failed for an old try comes in
+        approve();
+        refundDue("pay_HAND", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        assertThat(post("/admin/subscriptions/refunds/pay_HAND/settled", Map.of("note", "Sent by UPI"), boss)
+                .status()).isEqualTo(204);
+        long t = TUESDAY_10_00.getEpochSecond();
+        String failed = "{\"entity\":\"event\",\"account_id\":\"acc_1\",\"event\":\"refund.failed\",\"contains\":"
+                + "[\"refund\",\"payment\"],\"payload\":{\"refund\":{\"entity\":{\"id\":\"rfnd_OLD\",\"entity\":"
+                + "\"refund\",\"amount\":99900,\"currency\":\"INR\",\"payment_id\":\"pay_HAND\",\"status\":\"failed\","
+                + "\"created_at\":" + t + "}}},\"created_at\":" + t + "}";
+        assertThat(webhook(failed, sign(failed), "evt_h1").body()).containsEntry("result", "SETTLED_BY_HAND");
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_HAND' AND refunded_at IS NOT NULL "
+                + "AND settled_by IS NOT NULL AND failures = 1")).isEqualTo(1);
+        // Nor does the job pick it up
+        CLOCK.advance(Duration.ofHours(1));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM subscription_refunds_due WHERE refunded_at IS NULL",
+                Long.class)).isZero();
+    }
+
+    @Test
+    void aRefundSettledByHandIsAMinusRowOfTheLedgerMarkedByHand() {
+        // M1: revenue and the salon's history show the money given back
+        approve();
+        jdbc.update("INSERT INTO subscription_payments (id, shop_id, source, kind, external_id, amount_paise, paid_at, "
+                        + "period_end, test, imported, created_at) VALUES (?, ?, 'WEBSITE', 'CHARGE', 'pay_TWICE', 99900, ?, ?, "
+                        + "false, false, ?)", UUID.randomUUID(), salon, java.sql.Timestamp.from(TUESDAY_10_00),
+                java.sql.Timestamp.from(TUESDAY_10_00.plus(Duration.ofDays(30))), java.sql.Timestamp.from(TUESDAY_10_00));
+        refundDue("pay_TWICE", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        assertThat(post("/admin/subscriptions/refunds/pay_TWICE/settled", Map.of("note", "Sent by UPI"), boss)
+                .status()).isEqualTo(204);
+        Map<String, Object> row = jdbc.queryForMap("SELECT shop_id, kind, charge_id, amount_paise, by_hand, external_id "
+                + "FROM subscription_payments WHERE kind = 'REFUND'");
+        assertThat(row).containsEntry("shop_id", salon).containsEntry("charge_id", "pay_TWICE")
+                .containsEntry("amount_paise", -99_900L).containsEntry("by_hand", true)
+                .containsEntry("external_id", "hand:pay_TWICE");
+        assertThat(jdbc.queryForObject("SELECT sum(amount_paise) FROM subscription_payments WHERE shop_id = ?",
+                Long.class, salon)).isZero();
+    }
+
+    @Test
+    void aStoppedAutoPayIsStopPendingUntilRazorpayConfirmsAndAStuckCancelIsOnTheAlert() {
+        // M3: Razorpay down at Stop AutoPay: the answer says the cancel is pending
+        approve();
+        String sub = (String) post("/shops/me/subscription/checkout", null, owner).body().get("subscriptionId");
+        long t = TUESDAY_10_00.getEpochSecond();
+        String authenticated = event("subscription.authenticated", sub, "authenticated", 0, t + 10);
+        webhook(authenticated, sign(authenticated), "evt_p1");
+        cancelStatus = 500;
+        Reply r = post("/admin/shops/" + salon + "/subscription/stop-autopay", Map.of("reason", "Owner asked"), boss);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("autoPayStopPending", true);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("autoPayStopPending", true);
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("cancelsStuck", 0);
+        // Razorpay's other 400s (another operation in progress) are not a cancel: tried again
+        cancelStatus = 400;
+        cancelBody = "{\"error\":{\"code\":\"BAD_REQUEST_ERROR\",\"description\":\"Request failed because another "
+                + "subscription operation is in progress.\"}}";
+        subscriptions.retryCancellations(10);
+        subscriptions.retryCancellations(10);
+        // 3 tries failed: on the alert (and an ERROR each try from now)
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("cancelsStuck", 1);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("autoPayStopPending", true);
+        // Razorpay says it is cancelled already: done
+        cancelBody = "{\"error\":{\"code\":\"BAD_REQUEST_ERROR\",\"description\":\"Subscription is not cancellable "
+                + "in cancelled status.\"}}";
+        assertThat(subscriptions.retryCancellations(10)).isEqualTo(1);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("autoPayStopPending", false);
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("cancelsStuck", 0);
+    }
+
+    @Test
+    void aCancelWaitingAnHourIsOnTheAlertEvenAfterOneTry() {
+        approve();
+        String sub = (String) post("/shops/me/subscription/checkout", null, owner).body().get("subscriptionId");
+        long t = TUESDAY_10_00.getEpochSecond();
+        String authenticated = event("subscription.authenticated", sub, "authenticated", 0, t + 10);
+        webhook(authenticated, sign(authenticated), "evt_p2");
+        cancelStatus = 503;
+        post("/admin/shops/" + salon + "/subscription/stop-autopay", Map.of("reason", "Owner asked"), boss);
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("cancelsStuck", 0);
+        CLOCK.advance(Duration.ofMinutes(61));
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("cancelsStuck", 1);
+        cancelStatus = 200;
+        assertThat(subscriptions.retryCancellations(10)).isEqualTo(1);
+        assertThat(CANCELLED).containsExactly(sub);
     }
 
     private void refundDue(String paymentId, long amount, String reason, int attempts, int failures, Instant created,

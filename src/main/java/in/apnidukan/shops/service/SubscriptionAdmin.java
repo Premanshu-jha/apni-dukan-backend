@@ -12,6 +12,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -37,7 +38,7 @@ public class SubscriptionAdmin {
     }
 
     /** The menu's alert: how many refunds aren't going through. */
-    public record Waiting(long failingRefunds) {
+    public record Waiting(long failingRefunds, long cancelsStuck) {
     }
 
     private final ShopAssignments assignments;
@@ -46,9 +47,17 @@ public class SubscriptionAdmin {
     private final ShopReviewStore review;
     private final TransactionTemplate transactions;
     private final Clock clock;
+    private final RazorpayGateway razorpay;
+    private final in.apnidukan.shops.repo.PaymentLedger ledger;
+    private final in.apnidukan.shops.repo.SubscriptionStore subscriptionStore;
 
     public SubscriptionAdmin(ShopAssignments assignments, SubscriptionService subscriptions, PlanChangeStore changes,
-                             ShopReviewStore review, PlatformTransactionManager transactions, Clock clock) {
+                             ShopReviewStore review, PlatformTransactionManager transactions, Clock clock,
+                             RazorpayGateway razorpay, in.apnidukan.shops.repo.PaymentLedger ledger,
+                             in.apnidukan.shops.repo.SubscriptionStore subscriptionStore) {
+        this.subscriptionStore = subscriptionStore;
+        this.razorpay = razorpay;
+        this.ledger = ledger;
         this.assignments = assignments;
         this.subscriptions = subscriptions;
         this.changes = changes;
@@ -108,7 +117,10 @@ public class SubscriptionAdmin {
     public Waiting waiting(UUID adminId) {
         assignments.requireSuperAdmin(adminId);
         Long n = transactions.execute(s -> changes.failingCount(PlanChanges.REFUND_ALERT_TRIES));
-        return new Waiting(n == null ? 0 : n);
+        Instant now = clock.instant();
+        Long stuck = transactions.execute(s -> subscriptionStore.cancelsStuck(SubscriptionService.CANCEL_ALERT_TRIES,
+                now.minus(SubscriptionService.CANCEL_ALERT_AFTER)));
+        return new Waiting(n == null ? 0 : n, stuck == null ? 0 : stuck);
     }
 
     /**
@@ -122,10 +134,50 @@ public class SubscriptionAdmin {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                     java.util.Map.of("note", "3 to 200 characters"));
         }
-        Boolean done = transactions.execute(s -> changes.settledByHand(paymentId, adminId, how, clock.instant()));
-        if (!Boolean.TRUE.equals(done)) {
-            throw new ApiException(HttpStatus.CONFLICT, "NOT_FAILING", "This refund isn't one still to make.");
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")
+                || transactions.execute(s -> changes.due(paymentId)).isEmpty()) {
+            throw notFailing();
         }
+        // Razorpay first: a refund it has (processed, or still on its way) means the money went or is going back
+        List<RazorpayGateway.Refund> atRazorpay;
+        try {
+            atRazorpay = razorpay.refunds(paymentId);
+        } catch (RazorpayGateway.UnknownToRazorpay e) {
+            atRazorpay = List.of();   // a payment Razorpay doesn't know (made with other keys) has no refund there
+        }
+        for (RazorpayGateway.Refund r : atRazorpay) {
+            if (RAZORPAY_REFUNDING.contains(r.status())) {
+                throw new ApiException(HttpStatus.CONFLICT, "REFUND_AT_RAZORPAY",
+                        "Razorpay has a refund of this payment (" + r.status() + "): don't pay it back by hand.",
+                        java.util.Map.of("refundId", r.id(), "status", r.status()));
+            }
+        }
+        Instant now = clock.instant();
+        PlanChangeStore.Settled done = transactions.execute(s -> {
+            Optional<PlanChangeStore.Due> due = changes.due(paymentId);
+            PlanChangeStore.Settled settled = changes.settledByHand(paymentId, adminId, how, now,
+                    now.minus(PlanChanges.REFUND_RETRY));
+            if (settled == PlanChangeStore.Settled.DONE && due.isPresent()) {
+                // M1: the money given back, in revenue and the salon's payments, marked by hand
+                ledger.refundByHand(paymentId, due.get().amountPaise(), now, now);
+            }
+            return settled;
+        });
+        if (done == PlanChangeStore.Settled.TRYING) {
+            throw new ApiException(HttpStatus.CONFLICT, "REFUND_IN_PROGRESS",
+                    "A try of this refund is on its way to Razorpay. Check again in 10 minutes.");
+        }
+        if (done != PlanChangeStore.Settled.DONE) {
+            throw notFailing();
+        }
+    }
+
+    /** Razorpay's refund statuses that mean the money went or is going back. */
+    private static final java.util.Set<String> RAZORPAY_REFUNDING = java.util.Set.of("processed", "pending",
+            "created");
+
+    private static ApiException notFailing() {
+        return new ApiException(HttpStatus.CONFLICT, "NOT_FAILING", "This refund isn't one still to make.");
     }
 
     private static String reason(String reason) {

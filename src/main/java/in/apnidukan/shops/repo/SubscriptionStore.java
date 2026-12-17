@@ -321,6 +321,25 @@ public class SubscriptionStore {
         jdbc.update("DELETE FROM razorpay_cancellations WHERE subscription_id = ?", subscriptionId);
     }
 
+    /** A cancel not done yet: how many tries failed so far and when it was wanted. */
+    public record CancelWaiting(int tries, Instant wantedAt) {
+    }
+
+    /** A try to cancel failed: counted (V180). Empty when it isn't waiting any more. */
+    public Optional<CancelWaiting> cancelFailed(String subscriptionId, Instant now) {
+        return jdbc.query("UPDATE razorpay_cancellations SET tries = tries + 1, last_tried_at = ? "
+                        + "WHERE subscription_id = ? RETURNING tries, wanted_at",
+                (rs, i) -> new CancelWaiting(rs.getInt(1), rs.getTimestamp(2).toInstant()), ts(now), subscriptionId)
+                .stream().findFirst();
+    }
+
+    /** Cancels not going through: failed {@code tries} times or more, or wanted before {@code wantedBefore}. */
+    public long cancelsStuck(int tries, Instant wantedBefore) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM razorpay_cancellations WHERE tries >= ? OR wanted_at < ?",
+                Long.class, tries, ts(wantedBefore));
+        return n == null ? 0 : n;
+    }
+
     /** Cancellations still to make, oldest first. */
     public List<String> cancellationsDue(int limit) {
         return jdbc.queryForList("SELECT subscription_id FROM razorpay_cancellations ORDER BY wanted_at LIMIT ?",

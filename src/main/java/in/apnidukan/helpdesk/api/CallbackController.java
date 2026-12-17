@@ -57,8 +57,10 @@ public class CallbackController {
      * number to call. Support people (their own) and super admins (all); 404 for anyone else.
      */
     @GetMapping("/api/v1/admin/tickets/callbacks")
-    public List<CallbackService.Waiting> waitingList() {
-        return callbacks.waitingList(currentUser.get().userId());
+    public List<CallbackService.Waiting> waitingList(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) java.time.Instant afterDue,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) UUID afterId) {
+        return callbacks.waitingList(currentUser.get().userId(), afterDue, afterId);
     }
 
     /** Support called them back: the ticket. 404 for a ticket the person can't open; 409 WRONG_STATUS. */

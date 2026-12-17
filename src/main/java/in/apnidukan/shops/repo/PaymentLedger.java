@@ -113,6 +113,21 @@ public class PaymentLedger {
     }
 
     /**
+     * A refund a super admin paid back by hand (not through Razorpay): a minus row for the charge, marked by_hand
+     * (external id "hand:" + the payment), so revenue and the salon's history show it. False when the charge isn't
+     * recorded (nothing to give back against) or it is there already.
+     */
+    public boolean refundByHand(String chargeId, long amountPaise, Instant at, Instant now) {
+        return jdbc.update("INSERT INTO subscription_payments (id, shop_id, source, kind, external_id, charge_id, "
+                        + "amount_paise, paid_at, test, imported, by_hand, created_at) "
+                        + "SELECT ?, shop_id, source, 'REFUND', ?, external_id, ?, ?, test, false, true, ? "
+                        + "FROM subscription_payments WHERE kind = 'CHARGE' AND external_id = ? "
+                        + "ON CONFLICT (kind, external_id) DO NOTHING",
+                UUID.randomUUID(), "hand:" + chargeId, -Math.abs(amountPaise), Timestamp.from(at),
+                Timestamp.from(now), chargeId) == 1;
+    }
+
+    /**
      * Another Razorpay month's charge of the salon (not {@code paymentId}, not an upgrade's difference, not refunded
      * in full) paying for a month ending within a day of {@code periodEnd}: two charges for the same month. Test-mode
      * charges count too (they are the same mistake, only with nothing real taken).
