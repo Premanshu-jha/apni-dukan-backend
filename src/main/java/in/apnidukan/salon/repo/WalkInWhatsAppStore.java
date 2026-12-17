@@ -159,10 +159,10 @@ public class WalkInWhatsAppStore {
                 + "WHERE kind = ? AND ref_id = ? AND status = 'WAITING'", at(now), kind, refId);
     }
 
-    /** Cancels every waiting message to this number (it replied STOP). */
+    /** Cancels every waiting message to this number (it replied STOP), but the reply to a STOP itself (A3). */
     public int cancelForPhone(String phone, Instant now) {
         return jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'STOPPED', updated_at = ? "
-                + "WHERE phone = ? AND status = 'WAITING'", at(now), phone);
+                + "WHERE phone = ? AND status = 'WAITING' AND kind <> 'STOPPED'", at(now), phone);
     }
 
     /**
