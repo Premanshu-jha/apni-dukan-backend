@@ -18,7 +18,8 @@ class StopStartWordsTest {
             assertThat(TicketService.isStart(start)).as(start).isTrue();
             assertThat(TicketService.isStop(start)).as(start).isFalse();
         }
-        for (String stop : List.of("STOP", "रोकें", "ఆపు", "थांबवा", "நிறுத்து", "ನಿಲ್ಲಿಸಿ")) {
+        for (String stop : List.of("STOP", "रोकें", "ఆపు", "थांबवा", "நிறுத்து", "ನಿಲ್ಲಿಸಿ",
+                "स्टॉप", "స్టాప్.", "ஸ்டாப்", "ಸ್ಟಾಪ್")) {
             assertThat(TicketService.isStop(stop)).as(stop).isTrue();
             assertThat(TicketService.isStart(stop)).as(stop).isFalse();
         }
