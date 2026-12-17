@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The backend panel's message words (17 Dec 2026): rupees with Indian grouping, the Monday summary, the leave
  * requests, the subscription's hidden / stopped / pick-a-plan messages and the app birthday wish, as notices/*.properties
- * write them. English is final; the other languages are drafts for the language reviewer, checked here only for
+ * write them. English is final; the other languages are checked by the language reviewer, and here only for
  * having the same blanks (NoticeTextsTest) and for filling in.
  */
 class PanelNoticeTextsTest {
