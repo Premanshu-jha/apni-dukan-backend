@@ -217,9 +217,11 @@ class BarbersWeekIntegrationTest {
         Map<String, Object> week = map(get("/salon/week?monday=2026-12-07", owner).body());
         assertThat(week).containsEntry("past", true).containsEntry("busy", null);
         List<Map<String, Object>> days = list(week.get("days"));
-        assertThat(line(days.get(2), "Raju")).containsEntry("hours", null).containsEntry("leave", true);
+        assertThat(line(days.get(2), "Raju")).containsEntry("hours", null).containsEntry("off", null)
+                .containsEntry("leave", true);
         assertThat(line(days.get(2), "Suresh")).containsEntry("breaks", 2).containsEntry("leave", false);
-        assertThat(line(days.get(0), "Imran")).containsEntry("hours", null).containsEntry("off", true);
+        // Monday is Imran's day off today, but nobody knows what it was then: not worked out from today's hours
+        assertThat(line(days.get(0), "Imran")).containsEntry("hours", null).containsEntry("off", null);
         assertThat(days.get(4)).as("a dated holiday").containsEntry("closedReason", "HOLIDAY");
         assertThat(days.get(6)).as("today's weekly hours aren't put on a past week").containsEntry("closed", false);
     }
@@ -327,7 +329,8 @@ class BarbersWeekIntegrationTest {
     void mineIsNullBeforeTheFirstRequest() {
         Reply mine = get("/salon/leave-requests/mine", rajuLogin);
         assertThat(mine.status()).isEqualTo(200);
-        assertThat(mine.text()).isIn("", "null");
+        assertThat(mine.text()).isEqualTo("null");
+        assertThat(mine.contentType()).startsWith("application/json");
     }
 
     @Test
@@ -499,10 +502,30 @@ class BarbersWeekIntegrationTest {
         assertThat(theirs.code()).isEqualTo("NOT_FOUND");
     }
 
+    @Test
+    void approvingOnItsFirstDayIsTodaysLeaveFromMidnightSoABreakEarlierThatDayIsInTheWay() {
+        // Decided: as the owner's own Add leave, the leave starts at 00:00 of its first day
+        UUID breakEarlier = UUID.randomUUID();
+        Instant nine = ist(TODAY, 9);
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, block_type, starts_at, ends_at, status, "
+                        + "created_by, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, 'BLOCK', 'BREAK', ?, ?, 'BLOCKED', ?, ?, ?)",
+                breakEarlier, salon, raju, Timestamp.from(nine), Timestamp.from(nine.plusSeconds(1800)), rajuLogin,
+                Timestamp.from(ist(TODAY, 8)), Timestamp.from(ist(TODAY, 8)));
+        UUID id = id(ask(rajuLogin, TODAY.toString(), "2026-12-18"));
+        Reply r = post("/salon/leave-requests/" + id + "/approve", null, owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(409);
+        assertThat(r.code()).isEqualTo("BLOCK_CONFLICTS");
+        assertThat(list(map(map(r.body()).get("details")).get("appointments"))).singleElement()
+                .satisfies(a -> assertThat(a.get("id")).isEqualTo(breakEarlier.toString()));
+        assertThat(map(get("/salon/leave-requests/mine", rajuLogin).body())).containsEntry("status", "WAITING");
+        assertThat(count("appointments WHERE kind = 'BLOCK' AND block_type = 'LEAVE'")).isZero();
+    }
+
     // ---------- lapsing and closing ----------
 
     @Test
-    void aRequestStillWaitingAfterItsLastDayLapsesAndTheBarberIsToldNo() {
+    void aRequestStillWaitingAfterItsLastDayLapsesAndTheBarberIsToldItWasntAnswered() {
         UUID id = id(ask(rajuLogin, TODAY.toString(), TODAY.toString()));
         CLOCK.set(TODAY.atTime(23, 59).atZone(IST).toInstant());
         assertThat(job.runOnce()).as("its last day hasn't ended").isZero();
@@ -518,14 +541,16 @@ class BarbersWeekIntegrationTest {
         assertThat(job.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT status FROM leave_requests WHERE id = ?", String.class, id))
                 .isEqualTo("LAPSED");
-        assertThat(jdbc.queryForList("SELECT user_id, url, body FROM notification_jobs "
-                + "WHERE type = 'SALON_LEAVE_DECLINED'")).singleElement().satisfies(n -> {
+        assertThat(jdbc.queryForList("SELECT user_id, url, title, body FROM notification_jobs "
+                + "WHERE type = 'SALON_LEAVE_LAPSED'")).singleElement().satisfies(n -> {
                     assertThat(n.get("user_id")).isEqualTo(rajuLogin);
                     assertThat(n.get("url")).isEqualTo("/salon/leave");
+                    assertThat(n.get("title")).isEqualTo("Your leave request wasn't answered in time. Ask the owner.");
                     assertThat(n.get("body")).isEqualTo("17 Dec");
                 });
+        assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_DECLINED'")).as("never a no").isZero();
         assertThat(job.runOnce()).as("told once").isZero();
-        assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_DECLINED'")).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_LAPSED'")).isEqualTo(1);
     }
 
     @Test
@@ -536,7 +561,8 @@ class BarbersWeekIntegrationTest {
         assertThat(ask.status()).as(ask.text()).isEqualTo(201);
         assertThat(jdbc.queryForObject("SELECT status FROM leave_requests WHERE id = ?", String.class, old))
                 .isEqualTo("LAPSED");
-        assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_DECLINED'")).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_LAPSED' AND user_id = '" + rajuLogin + "'"))
+                .isEqualTo(1);
         assertThat(job.runOnce()).isZero();
     }
 
@@ -750,7 +776,8 @@ class BarbersWeekIntegrationTest {
         int status = res.getStatusCode().value();
         String text = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
         Object parsed = text.isBlank() || "null".equals(text.trim()) ? Map.of() : JSON.readValue(text, Object.class);
-        return new Reply(status, parsed, text);
+        String type = res.getHeaders().getContentType() == null ? "" : res.getHeaders().getContentType().toString();
+        return new Reply(status, parsed, text, type);
     }
 
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
@@ -770,7 +797,7 @@ class BarbersWeekIntegrationTest {
         return UUID.fromString((String) map(r.body()).get("id"));
     }
 
-    private record Reply(int status, Object body, String text) {
+    private record Reply(int status, Object body, String text, String contentType) {
 
         String code() {
             return body instanceof Map<?, ?> m ? (String) m.get("code") : null;

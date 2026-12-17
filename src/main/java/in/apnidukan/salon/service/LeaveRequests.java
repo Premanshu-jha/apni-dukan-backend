@@ -38,7 +38,8 @@ import java.util.UUID;
  * through SalonDayService.addLeaveForRequest (409 BLOCK_CONFLICTS when bookings are in the way, nothing saved), or says
  * no. Customers can still book him while it waits.
  *
- * <p>A request still waiting after its last day ended (India time) LAPSES and the barber is told no; one waiting when
+ * <p>A request still waiting after its last day ended (India time) LAPSES and the barber is told it wasn't answered in
+ * time; one waiting when
  * the salon drops to Start is CLOSED and he is told (LeaveRequestJob, every few minutes). Until the job gets to it, one
  * past its last day is answered as LAPSED (approve, decline, take back: 409 WRONG_STATUS; his own: status LAPSED), is
  * not listed on Barbers' week, and lapses at once when he asks again, so it never blocks a new request.
@@ -47,7 +48,7 @@ import java.util.UUID;
  * at the same moment can't both win; approve, decline and take back also lock the row first.
  *
  * <p>Messages (inbox and push, no SMS): SALON_LEAVE_REQUESTED to the owner (opens /salon/week), SALON_LEAVE_APPROVED,
- * SALON_LEAVE_DECLINED (also for a lapsed one) and SALON_LEAVE_CLOSED to the barber (open /salon/leave).
+ * SALON_LEAVE_DECLINED, SALON_LEAVE_LAPSED and SALON_LEAVE_CLOSED to the barber (open /salon/leave).
  */
 @Service
 public class LeaveRequests {
@@ -60,6 +61,8 @@ public class LeaveRequests {
     static final String OWNER_URL = "/salon/week";
     static final String BARBER_URL = "/salon/leave";
     private static final String DAY_PATTERN = "d MMM";
+    /** A lapsed request: never "got a no" (nobody said no; decided 17 Dec 2026). */
+    static final String LAPSED_TITLE = "Your leave request wasn't answered in time. Ask the owner.";
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern(DAY_PATTERN, Locale.ENGLISH);
 
     /** A request as the apps get it. */
@@ -123,7 +126,7 @@ public class LeaveRequests {
         // One whose last day ended while waiting lapses now, so it never stands in the way of a new one
         Optional<Row> old = store.waiting(barber.getId());
         if (old.isPresent() && old.get().to().isBefore(today) && store.end(old.get().id(), "LAPSED", null, now)) {
-            told(old.get(), "SALON_LEAVE_DECLINED", "Your leave request got a no", barber.getUserId(), now);
+            told(old.get(), "SALON_LEAVE_LAPSED", LAPSED_TITLE, barber.getUserId(), now);
         }
         Row r = new Row(UUID.randomUUID(), c.shopId(), barber.getId(), from, to, "WAITING", userId, now, null, null,
                 null);
@@ -214,13 +217,13 @@ public class LeaveRequests {
 
     // ---------- the job's part (LeaveRequestJob) ----------
 
-    /** Requests whose last day ended while waiting lapse, up to {@code limit}; each barber is told no. */
+    /** Requests whose last day ended while waiting lapse, up to {@code limit}; each barber is told. */
     @Transactional
     public int lapseEnded(Instant now, int limit) {
         List<Row> lapsed = store.lapse(today(now), now, limit);
         Map<UUID, UUID> logins = logins(lapsed.stream().map(Row::staffId).toList());
         for (Row r : lapsed) {
-            told(r, "SALON_LEAVE_DECLINED", "Your leave request got a no", logins.get(r.staffId()), now);
+            told(r, "SALON_LEAVE_LAPSED", LAPSED_TITLE, logins.get(r.staffId()), now);
         }
         return lapsed.size();
     }

@@ -40,9 +40,9 @@ import java.util.concurrent.TimeUnit;
  *
  * <ul>
  *   <li>Weeks: this week (from Monday 00:00 India time) back 12 weeks and forward to the week of today + 90 days.</li>
- *   <li>Hours come from the barbers' weekly hours, which keep no history: a past week shows {@code hours: null} (only
- *       off, leave and breaks), and its days are closed only by dated holidays, never by today's weekly closed day
- *       (as the Dashboard's Visits).</li>
+ *   <li>Hours come from the barbers' weekly hours, which keep no history: a past week shows {@code hours} and
+ *       {@code off} null (only leave, breaks and holidays, all dated), and its days are closed only by dated holidays,
+ *       never by today's weekly closed day (as the Dashboard's Visits).</li>
  *   <li>Leave and breaks are the dated blocks (BREAK, LEAVE) overlapping each day; a removed one isn't shown.</li>
  *   <li>The busy line: the Dashboard's busiest 2-hour window (the same counting: SalonDashboard's busy hours, from
  *       the weeks before this one, shown once they are ready), on its weekday in the week shown, with how many of the
@@ -81,8 +81,11 @@ public class BarbersWeek {
         }
     }
 
-    /** @param hours his hours that day ([] when off); null in a past week */
-    public record BarberLine(UUID staffId, String name, List<Hours> hours, boolean off, boolean leave, int breaks) {
+    /**
+     * @param hours his hours that day ([] when off); null in a past week
+     * @param off   no hours that day; null in a past week (weekly hours keep no history: not known)
+     */
+    public record BarberLine(UUID staffId, String name, List<Hours> hours, Boolean off, boolean leave, int breaks) {
 
         public BarberLine {
             hours = hours == null ? null : List.copyOf(hours);
@@ -175,7 +178,8 @@ public class BarbersWeek {
                 boolean leave = mine.stream().anyMatch(x -> "LEAVE".equals(x.type()) && overlaps(x, dayFrom, dayTo));
                 int breaks = (int) mine.stream().filter(x -> "BREAK".equals(x.type()) && overlaps(x, dayFrom, dayTo))
                         .count();
-                lines.add(new BarberLine(b.id(), b.name(), past ? null : hours, hours.isEmpty(), leave, breaks));
+                lines.add(new BarberLine(b.id(), b.name(), past ? null : hours, past ? null : hours.isEmpty(), leave,
+                        breaks));
             }
             days.add(new DayView(d, reason != null, reason, lines));
         }

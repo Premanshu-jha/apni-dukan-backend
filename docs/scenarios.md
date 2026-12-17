@@ -904,7 +904,7 @@ is about the backend's answer.
 
 ## Grow/Pro stream B. Barbers' week and leave requests (V130; Grow and Pro; no switch)
 
-Checked on `feat/grow-pro-b` (from `feat/grow-pro` `fd60680`). Contract: `docs/grow-pro/api.md` §3. Design: partner
+Checked on `feat/grow-pro-b` (with `feat/grow-pro` `d12b872` merged in). Contract: `docs/grow-pro/api.md` §3. Design: partner
 `design/plan-features` `7479d12`, `design/features/spec.md` rows 21–32, 31a, 48, 50 (numbers below in brackets). Tests:
 `BWIT` = `BarbersWeekIntegrationTest` (real Postgres and Redis, the real sign-in tokens, a clock the test moves).
 
@@ -914,7 +914,7 @@ Checked on `feat/grow-pro-b` (from `feat/grow-pro` `fd60680`). Contract: `docs/g
 | B.2 | A barber or Start opens it | 403 `NOT_ALLOWED` (barber); 409 `PLAN_FEATURE` (Start); 401 signed out | No Salon tab; no row on Start | BWIT `ownerAndHelpersSeeTheWeekBarbersAndStartDont` | OK-tested |
 | B.3 | ‹ back many weeks (21) | 12 weeks back (`earliestMonday`); further 400 `VALIDATION_FAILED` (`monday`) | Arrow greyed | BWIT `weeksGoBack12…` | OK-tested |
 | B.4 | › forward (22) | Up to the week of today + 90 days (`latestMonday`); further, a day that isn't Monday or not a date: 400 (`monday`) | Arrow greyed | BWIT `weeksGoBack12…` | OK-tested |
-| B.5 | A past week (R05) | `past: true`, `hours: null`; `off`, `leave`, `breaks` from the dated blocks; holidays closed; the weekly closed day not put on it (weekly hours keep no history); no busy line | Off, Leave, breaks only | BWIT `aPastWeekShowsOnlyOffLeaveAndBreaks…` | OK-tested |
+| B.5 | A past week (R05) | `past: true`, `hours` and `off` `null` (not known); `leave`, `breaks` from the dated blocks; holidays closed; the weekly closed day not put on it (weekly hours keep no history); no busy line | Off, Leave, breaks only | BWIT `aPastWeekShowsOnlyOffLeaveAndBreaks…` | OK-tested |
 | B.6 | A week across the year (24) | `monday` 2026-12-28, `sunday` 2027-01-03 | "28 Dec – 3 Jan" | BWIT `weeksGoBack12…` | OK-tested |
 | B.7 | Sunday 11:59 PM, then Monday 12:01 AM IST (24a) | This week moves at Monday 00:00 India time; the old week is `past` | "This week" is the new one | BWIT `thisWeekStartsAtMondayMidnightIndiaTime` | OK-tested |
 | B.8 | No barbers / a barber switched off "Working here" (25, 26) | Not listed; none: every `barbers` `[]`, `busy` null | Today's empty state | BWIT `aBarberWhoSwitchedOffWorkingHere…` | OK-tested |
@@ -934,10 +934,11 @@ Checked on `feat/grow-pro-b` (from `feat/grow-pro` `fd60680`). Contract: `docs/g
 | B.22 | Customers booked those days while it waited (32, R03) | 409 `BLOCK_CONFLICTS`, `details.appointments` as today's leave; nothing saved, still `WAITING`; approve again after moving them | Today's in-the-way words | BWIT `bookingsInTheWayStopTheApproval…` | OK-tested |
 | B.23 | Say no | `DECLINED`; the barber gets `SALON_LEAVE_DECLINED` opening `/salon/leave`; answered once (`WRONG_STATUS`) | — | BWIT `decliningTellsTheBarber…` | OK-tested |
 | B.24 | Another salon's owner answers it | 404 `NOT_FOUND` | — | BWIT `decliningTellsTheBarber…` | OK-tested |
-| B.25 | Its days passed while waiting (31) | Lapses at the end of its last day (job every 5 minutes); the barber is told no (`SALON_LEAVE_DECLINED`, once); before the job it already answers as `LAPSED` (mine; approve/decline/take back 409 `WRONG_STATUS` `LAPSED`) and isn't on the week | "Got a no" | BWIT `aRequestStillWaitingAfterItsLastDayLapses…` | OK-tested |
+| B.25 | Its days passed while waiting (31) | Lapses at the end of its last day (job every 5 minutes); the barber gets `SALON_LEAVE_LAPSED` "wasn't answered in time. Ask the owner." (once, never "got a no"), opening `/salon/leave`; before the job it already answers as `LAPSED` (mine; approve/decline/take back 409 `WRONG_STATUS` `LAPSED`) and isn't on the week | "Wasn't answered in time" | BWIT `aRequestStillWaitingAfterItsLastDayLapses…` | OK-tested |
 | B.26 | Asks again while a lapsed one still says waiting | The old one lapses there and then (told once); the new one waits | — | BWIT `askingAgainLapsesOne…` | OK-tested |
 | B.27 | The salon drops to Start while it waits (31a, 48) | The job closes it (`CLOSED`), the barber gets `SALON_LEAVE_CLOSED` "Ask the owner." (once); mine still shows it; answering 409 `PLAN_FEATURE` | Card goes | BWIT `waitingRequestsCloseWhenTheSalonDropsToStart…` | OK-tested |
 | B.28 | Many salons with requests waiting (many at once) | The job reads the salons a page at a time (200), each plan once a round, each change its own short transaction; one server at a time (job lease) | — | BWIT `theJobGoesThroughManySalonsAPageAtATime` | OK-tested |
-| B.29 | His first time on the leave screen | `GET …/mine`: 200 with an empty body (no request yet) | Ask for leave | BWIT `mineIsNullBeforeTheFirstRequest` | OK-tested |
+| B.29 | His first time on the leave screen | `GET …/mine`: 200, `application/json` body `null` (no request yet) | Ask for leave | BWIT `mineIsNullBeforeTheFirstRequest` | OK-tested |
 | B.30 | The barber left or lost his sign-in while it waited | Approve: today's leave refuses a barber who isn't active (404 `STAFF_NOT_FOUND`); messages only to a sign-in he still has | — | — | OK-untested (today's rule) |
 | B.31 | Many owners open the week at once | Four small reads by salon and date range (indexes: `ix_appointments_shop_time`, `ix_leave_requests_shop`), the setup from memory; the busy window's 8-week read kept 5 minutes per salon and week | — | — | OK-untested (load reasoning) |
+| B.32 | Approved on its first day, a break or walk-in earlier that day (decided 17 Dec: as the owner's own Add leave) | The leave starts at 00:00 of its first day, so what was earlier that day is in the way: 409 `BLOCK_CONFLICTS` listing it, nothing saved, still `WAITING` | Today's in-the-way words | BWIT `approvingOnItsFirstDayIsTodaysLeaveFromMidnight…` | OK-tested |
