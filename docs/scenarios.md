@@ -884,3 +884,59 @@ is about the backend's answer.
 | 20.58 | Google Play: an answer with no new order | The month keeps its plan (raised only for a new order Google charged now, total above 0) | — | PPIT `aDeferredDowngrade…` (same order again) | OK-tested |
 | 20.59 | Eleven plan picks in an hour (change, or checkout for a plan) | 429 `TOO_MANY_REQUESTS`, Retry-After, plain words; Redis down lets it through | The usual "wait" message | PCIT `elevenPlanPicksInAnHour…` | OK-tested |
 | 20.60 | Messages' words (Lakshmi's review) | AutoPay on: "…will be paid each month by itself, until you stop it." (UPI and card alike); dropped: "…wasn't finished. Your plan and payments go on as before…" (with or without AutoPay); Google Play: `PLAN_CHANGE_DROPPED_PLAY`; reminder with or without AutoPay (`PLAN_CHANGE_REMIND_NOAUTOPAY`) | Notifications | PCIT | OK-tested (English); 2 new texts to translate |
+
+## 22. Grow and Pro, stream C: loyalty, offer results, the Monday summary, priority support, own-gap Due (V140–V141)
+
+Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/plan-features` `7479d12`,
+`design/features/spec.md` §4 rows 33–47; contract `docs/grow-pro/api.md` §2, §4–§6. Tests: `LIT` =
+`LoyaltyIntegrationTest`, `LT` = `LoyaltyTest`, `PIIT` = `ProInsightsIntegrationTest`, `PSIT` =
+`PrioritySupportIntegrationTest`, `DQIT` = `DueQueryIntegrationTest`, `SCT` = `SalonCustomersTest`, `RLDT` =
+`ReadLimitDefaultsTest`. (The section number may change when stream A merges the scenario list.)
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 22.1 | Every 6th visit 50% off (the default) | 5 counted visits earn the reward; the 6th visit is priced with it: `pricedAs: LOYALTY`, `loyaltyPercent: 50`, ₹150 → ₹75 | W08–W11 | LIT `everySixthVisitIsHalfOff…` | OK-tested |
+| 22.2 | A visit counts once it is done | Counted by LoyaltyJob after the visit completes (up to ~2 minutes later); a visit in the chair, kept for later, cancelled or missed counts nothing | "visit {count} of {every}" | LIT `everySixth…` (counted only after `finish`), `aRewardVisitCancelled…` | OK-tested |
+| 22.3 | Visits before Pro (F2), Grow → Pro on the 18th | A visit while on Grow never counts; counting from the first moment the salon is seen on Pro (`proFrom`) | Y01 "Visits count from the day your salon is on Pro" | LIT `everySixth…` (17th on Grow, 18th on Pro) | OK-tested |
+| 22.4 | Spec 35: two visits the same day; across midnight IST | One counts per India day of the visit's start; 11:40 PM and the next 12:50 AM are two days | — | LIT `everySixth…` (18th 10:00 + 23:40 = one; 19th 00:50 = next) | OK-tested |
+| 22.5 | Spec 36: reward visit cancelled or no-show | The reward goes back to EARNED (LoyaltyJob); kept walk-in cancelled, booking no-show, booking cancelled by the customer | — | LIT `aRewardVisitCancelledOrMissedGivesTheRewardBack` | OK-tested |
+| 22.6 | Spec 37: 100% reward | Every line ₹0 (`pricedAs: LOYALTY`); "free" only at 100% (other percents never below ₹1) | "That visit is free" | LIT `theOfferWins…A100PercentRewardIsFree`, LT `theRewardPriceIs…` | OK-tested |
+| 22.7 | Spec 38: offer and reward the same day | The lower total wins; offer lower → offer lines, `loyaltyKept: true`, the reward stays EARNED; equal → kept | W10 | LIT `theOfferWins…`, LT `aRewardIsUsedOnlyWhen…`, `theSameTotalKeeps…` | OK-tested |
+| 22.8 | The screen's total without the reward | 409 `PRICE_CHANGED`, `details.pricePaise` = the reward total; nothing saved, the reward stays | Today's PRICE_CHANGED | LIT `theOfferWins…` (stale total) | OK-tested |
+| 22.9 | Spec 34: change 6 → 8 with customers at 5; % changed | Visits stay; the earned reward keeps its % (50); the other customer now needs 7; 8 → 4 with 3 counted: reward due at once at the new % | Y06 `changeNote` | LIT `aChangeOfTheRule…` | OK-tested |
+| 22.10 | Spec 33: 3, 12, 5 %, 120 % | 400 `VALIDATION_FAILED`, `details.every` / `details.percent` (both when both); unknown field 400 `UNKNOWN_FIELD` | `badEvery`, `badPercent` | LIT `theOwnerChangesTheRule…`, LT `theOwnersRuleIs…` | OK-tested |
+| 22.11 | Spec 39: salon leaves Pro (Pro → Grow on 10 Jan, a new year) | The hourly check writes `pro_until`; no new counting; `number` → `available: false`, the earned `reward` still shown and used for 30 days, then list price; Loyalty screen `available: false`; PUT 409 `PLAN_FEATURE` | Loyalty row goes | LIT `leavingProGives…`, LT `onProTheRowSaysSo…` | OK-tested |
+| 22.12 | Back on Pro later | A new `proFrom` (now); earned rewards and visits kept | — | LIT `leavingProGives…` (end) | OK-tested |
+| 22.13 | Helper / barber | Helper reads (200), PUT 403 `OWNER_ONLY`; barber GET 403 `NOT_ALLOWED`; the counter's number lookup: anyone with walk-in access | Y-screens read-only for helpers | LIT `theOwnerChangesTheRule…` | OK-tested |
+| 22.14 | Rewards given: more than one page | 30 a page, newest first, `rewardsNext` → `GET /salon/loyalty/rewards?afterAt&afterId`; who, %, ₹ off, the visit's day, barber | Y05 | LIT `rewardsGivenComeThirtyAPage…` (31) | OK-tested |
+| 22.15 | Two walk-ins at once with the same number (many at once) | The reward's row is locked while priced: one visit gets it, the other list/offer price | — | LIT `twoWalkInsAtOnce…` | OK-tested |
+| 22.16 | Visits count for 12 months after the last | A gap of more than 365 days starts the count again; exactly 365 still counts | Y01 terms | LT `visitsCountForTwelveMonths…` | OK-tested |
+| 22.17 | A walk-in without a number / name only (C09) | Never counted, never a reward | "count only with their number" | Code (`who` null; follow-up rows only with a number) | OK-untested |
+| 22.18 | A free service only (₹0 list) | Not counted (no priced service) | — | Code (`LoyaltyStore.doneAfter` `priced`) | OK-untested |
+| 22.19 | An online customer's booking | Priced with their reward in the booking's answer (`totalListPricePaise` shows the struck total); a booking moved to another time keeps the reward when still lower, else gives it back | Customer app (not drawn) | LIT `aRewardVisitCancelled…` (booking); move: code (`Loyalty.reprice`) | OK-tested (book); OK-untested (move) |
+| 22.20 | The customer deletes their account | Their counted visits and unused rewards go; rewards given stay in the salon's list (nameless) | — | Code (`LoyaltyAccountDeletion`) | OK-untested |
+| 22.21 | A customer with no visit for 12 months (M5) | Nightly at 3 AM India time their loyalty rows go (walk-ins' numbers kept no longer than the walk-in rows) | — | Code (`LoyaltyStore.forgetOld`) | OK-untested |
+| 22.22 | Support deletes one walk-in number (M11) | GAP: stream A's delete doesn't remove `loyalty_visits`/`loyalty_rewards` of `'P' + phone` yet | — | — | GAP (told Arjun) |
+| 22.23 | Spec 40: offer from the salon's first weeks (O02) | `usual: null` when the salon was approved after the comparison period began; approved exactly at its start: a number | `resultTooNew` | PIIT `noUsuallyWhenTheSalonWasnt…` | OK-tested |
+| 22.24 | Spec 41: offer ended early | Counted for the hours it ran (to the end moment); usually: the same hours moved back by the days it ran | O01 | PIIT `anOfferEndedEarly…` | OK-tested |
+| 22.25 | Offer with hours (2–5 PM) over 3 days | Visits whose start is in [2 PM, 5 PM) those days; usually the 3 days before, same hours; cancelled ones never | O01 `resultCount` | PIIT `anEndedOffersVisitsInItsHours…` | OK-tested |
+| 22.26 | Offer across the new year (1–2 Jan) | Usually 30–31 Dec | — | PIIT `acrossTheNewYear…` | OK-tested |
+| 22.27 | A running offer / another salon's / barber / Grow | 409 `WRONG_STATUS` (last day not over, not ended); 404 `OFFER_NOT_FOUND`; 403 `NOT_ALLOWED`; 409 `PLAN_FEATURE` | Line shown only on ended offers | PIIT `onlyEndedOffers…` | OK-tested |
+| 22.28 | Monday summary, Monday 8:00 IST | Once per Pro salon per Monday (`salon_summary_sent` WEEKLY), to the owner (not helpers): "Last week" / "{visits} visits (the week before: {before}), ₹{income} recorded, {newCustomers} new customers.", opens `/salon/dashboard`; values `visits`, `before`, `income`, `newCustomers` | N01 | PIIT `mondayAtEight…` | OK-tested |
+| 22.29 | Midnight Sunday → Monday; the week across the new year | A visit at 00:05 Monday is that week; 23:50 Sunday is last week; 00:10 this Monday is not; 28 Dec–3 Jan counts both years | — | PIIT `mondayAtEight…`, `aWeekAcrossTheNewYear…` | OK-tested |
+| 22.30 | Spec 42: salon closed all last week | Not sent; Grow salons not sent; owner switched it off: not sent; then the search stops for the day (`salon_summary_done`) | — | PIIT `notSentWithoutVisits…` | OK-tested |
+| 22.31 | Before 8 / on a Tuesday | Nothing | — | PIIT `mondayAtEight…` | OK-tested |
+| 22.32 | The Monday choice | `weekly` in `GET/PUT /salon/summaries`: a Pro owner's true/false; null for helpers, barbers and below Pro; helper PUT 403 `OWNER_ONLY`; Grow owner PUT 409 `PLAN_FEATURE` | N02 `summaryWeekly` | PIIT `theMondayChoiceIs…`, `SalonDayHelpIntegrationTest` (barber: null) | OK-tested |
+| 22.33 | The summary's numbers match the Dashboard | Visits = completed by start, income = booked prices, new customers keyed as on Customers | — | PIIT (counts by hand); code (same predicates as DashboardStore) | OK-tested |
+| 22.34 | Tickets from a Pro salon | `pro: true` when made (owner, helper, barber), not for Grow or customers; stays when the salon drops later; new tickets then aren't; `GET /admin/tickets?pro=true` | Admin (not read here) | PSIT `ticketsFromAProSalon…` | OK-tested |
+| 22.35 | Spec 43: Call me back twice | 409 `CALLBACK_WAITING` with the waiting one's `askedAt`, `phone`, `inCallHours`; one ticket | P02 | PSIT `theOwnerAsksOnce…`, `onlyTheOwner…TwoTapsAtOnce…` | OK-tested |
+| 22.36 | Spec 44: 6:59 PM / 7:01 PM / 2 AM | `inCallHours` true from 10:00 to 18:59, false from 19:00 to 09:59 (India) | P02/P03 | PSIT `callHoursAreTenToSeven…` | OK-tested |
+| 22.37 | Support marks it called | `POST /admin/tickets/{id}/called` → `callbackDoneAt`; again: 409 `WRONG_STATUS`; the owner may ask again | Button back | PSIT `theOwnerAsksOnce…` | OK-tested |
+| 22.38 | Helper / Grow owner / a customer asks | 403 `OWNER_ONLY` / 409 `PLAN_FEATURE` / 409 `PLAN_FEATURE`; Grow → Pro mid-month: allowed from then | Card only on Pro | PSIT `onlyTheOwner…` | OK-tested |
+| 22.39 | Owner without a verified email asks | 403 `PROFILE_INCOMPLETE` (as Need help) | Today's Help text | Code (`TicketService.ask`) | OK-untested |
+| 22.40 | Due this week / Customers Due on Grow and Pro (own gap) | A customer with 3+ visit days is due after their own usual gap (median of the last up to 5 gaps, 7–180 days), as their come-back reminder; Start: the services' days; both lists the same people and count | Due | DQIT `growAndProUseTheCustomersOwnGap…`, SCT `theDueChipUsesTheOwnGap…` | OK-tested |
+| 22.41 | Spec 20a: a service with 0 days | Never due, own gap included | V01 | DQIT (Farid) | OK-tested |
+| 22.42 | Due across midnight IST | The week moves at 00:00 India time; a visit ending after midnight counts from its India end date | — | DQIT `theOwnGapMovesWithMidnightInIndia` | OK-tested |
+| 22.43 | Siddharth: Due's due day once per customer | `d AS MATERIALIZED`: the same rows, counts and order as inlined (pages 1, 3, 100; own gap on and off; an empty range) | — | DQIT `theMaterializedDueDayGivesTheSameRows…` | OK-tested |
+| 22.44 | Siddharth: read limits | 2 Customers lists and 1 heavy Dashboard read at once per server (properties and code defaults); the 3rd list is 503 `SERVICE_BUSY` | The usual wait | RLDT | OK-tested |
+| 22.45 | Many at once: LoyaltyJob on two servers, a burst of completions | One server at a time (job lease) and the read position under its row lock; 500 visits a batch, keyset by (completed, id) so visits completed by one statement are never skipped | — | Code | OK-untested |

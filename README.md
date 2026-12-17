@@ -2054,6 +2054,74 @@ is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps wait out. Two calls 
 goes live (the Dashboard is on with it): Siddharth's (database architect) check, timing the RING and DUE queries on a
 Neon branch for the largest salon and confirming (Customers 3 + heavy 2) × replicas ≤ about 1.5 × Neon read vCPUs.
 
+### Grow and Pro, stream C: loyalty, offer results, the Monday summary, priority support, own-gap Due (V140–V141; always on, no switch)
+
+**What it is.** The Pro features and one Grow change of the Grow/Pro round (design: partner `design/plan-features`
+`7479d12`; contract: `docs/grow-pro/api.md` §2, §4–§6; split: `docs/grow-pro/split.md`, stream C). Everything
+follows the salon's plan in effect (`SalonFeatures`: the trial is Grow): no switch. Scenario rows:
+`docs/scenarios.md` section 22.
+
+**Loyalty (Pro).** Every 6th visit 50% off by default; the owner changes the two numbers (4–10 visits, 10–100%).
+A visit counts once it is done (`LoyaltyJob`, every minute, reads the completed visits from `visit_follow_ups` and
+`walk_in_follow_ups`, which get a row in the statement that completes a visit), with a priced service, one a day
+(India date of its start), walk-ins only by number, only while the salon is on Pro, from the first moment it is seen
+on Pro (`loyalty_settings.pro_from`). After `every − 1` counted visits the reward is earned; the next visit uses it.
+At the counter (`SalonDayService.addWalkIn`) and in the customer app's booking (`BookingService.book`) it is priced
+after the offers: each service at its list price less the reward's %, to the nearest rupee (half up), never below ₹1
+unless 100%; used only when its total is lower than the offer's (else `loyaltyKept: true`, the reward stays). A reward
+priced into a visit is HELD by it under its row's lock (two walk-ins at once never share one), USED when the visit is
+done, given back when it is cancelled or missed. Leaving Pro (the hourly check): nothing new counts, earned rewards
+are given for 30 days. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
+
+**Pricing on service lines.** Every booking, walk-in and day answer's service line has `pricedAs` (`OFFER`,
+`LOYALTY`, `LIST`); the walk-in or booking answer that used a reward also has `loyaltyPercent`. A `LOYALTY` line keeps
+its list price with no offer, so V140 changes V37's check to "an offer always with its list price". The app works out
+the reward total for `expectedPricePaise` the same way (from `POST /salon/loyalty/number`'s `reward.percent`).
+
+**Did my offer work? (Pro).** On an ended offer: completed visits in the hours it actually ran (from publishing,
+until ended early), and `usual`: the same hours moved back by the number of days it ran; `usual` is null when the
+salon wasn't approved for the whole earlier period.
+
+**The Monday summary (Pro).** `SALON_WEEK_SUMMARY`, Mondays from 8:00 India time (the morning summary's window), to
+the owner unless switched off (`weekly`): last week's visits, the week before's, recorded income (rupees) and new
+customers, with the Dashboard's own definitions; not sent when there were no visits last week; once per salon per
+Monday. It opens `/salon/dashboard` (the partner app opens only `/salon/...` links).
+
+**Priority support (Pro).** Tickets from someone (owner, helper, barber) of a Pro salon are tagged `pro` when made
+(the helpdesk asks `common/context/ProSalons`); the admin list takes `?pro=true`. "Call me back": the owner of a Pro
+salon asks once (a ticket "Call me back" with their sign-in number), one waiting at a time, until support marks it
+called. `inCallHours`: asked from 10 AM to 7 PM India time (no hour is promised).
+
+**Due lists, own gap (Grow).** The Dashboard's "Due this week" and the Customers "Due" chip use the customer's own
+usual gap on Grow and Pro (3+ visit days: the median of the last up to 5 gaps, 7–180 days; `VisitFollowUpStore.ownGapAt`,
+as their come-back reminder), else the services' days (`CustomerStore.DUE_ON`, one rule for both lists).
+
+| Call | Who | What it does |
+| --- | --- | --- |
+| `GET /salon/loyalty` | owner, helpers | `{available, every, percent, proFrom, rewards, rewardsNext}`; not on Pro: `available: false`, the rest null |
+| `PUT /salon/loyalty` `{every, percent}` | owner, Pro | 400 `VALIDATION_FAILED` (`details.every` / `details.percent`), 403 `OWNER_ONLY`, 409 `PLAN_FEATURE`; answers as GET |
+| `GET /salon/loyalty/rewards?afterAt=&afterId=` | owner, helpers | the next 30 rewards given (`{rewards, rewardsNext}`) |
+| `POST /salon/loyalty/number` `{phone}` | walk-in access | `{available, count, every, percent, reward}`: `count` = counted visits since the last reward; within 30 days after Pro only `reward` |
+| `GET /salon/offers/{id}/result` | owner, helpers, Pro | `{visits, usual}`; 409 `WRONG_STATUS` while it runs, 404 `OFFER_NOT_FOUND` |
+| `GET`/`PUT /salon/summaries` | any salon member | gains `weekly` (a Pro owner's; null otherwise; 403 `OWNER_ONLY`, 409 `PLAN_FEATURE`) |
+| `POST /help/callback` `{}` | owner, Pro | 201 `{askedAt, phone, inCallHours}`; 409 `CALLBACK_WAITING` (details: the waiting one), 403 `OWNER_ONLY`, 409 `PLAN_FEATURE` |
+| `GET /help/callback` | signed in | the waiting call-back, or empty |
+| `GET /admin/tickets?pro=true` | support | only tickets from Pro salons; every summary has `pro`, `callbackAt`, `callbackDoneAt` |
+| `POST /admin/tickets/{id}/called` | support who may open it | marks the call-back done (409 `WRONG_STATUS` if it isn't one waiting) |
+
+**Under load.** The counter's lookup and pricing are a few indexed reads of one customer's rows; the reward's row is
+the only lock. `LoyaltyJob` runs on one server at a time (job lease), reads completed visits by an index on
+`completed_at` (V140, V141), 500 a batch keyset by (completed, id), up to a minute ago so a completion still
+committing is never passed by; the plan of each salon is read once a round. The hourly check reads only the salons on
+Pro. The Monday summary finds salons through the index of visits by start, once per Monday (then `salon_summary_done`).
+The Due lists' own gap is a few indexed reads per customer inside the bulkheads (2 Customers lists and 1 heavy
+Dashboard read at once per server: Siddharth, 17 Dec 2026).
+
+**Database (V140, V141).** New tables `loyalty_settings`, `loyalty_visits`, `loyalty_rewards`, `loyalty_marks`;
+`salon_summary_sent`/`done` kind gains `WEEKLY`, `salon_summary_settings.weekly` (default on); `tickets.pro`,
+`callback_at`, `callback_done_at`; V37's check relaxed (NOT VALID, then validated). V141 builds three indexes
+CONCURRENTLY. No new setting or secret.
+
 ### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
 
 **The apps' own addresses.** The Play Store apps' screens are files inside the app, shown under an address of their
