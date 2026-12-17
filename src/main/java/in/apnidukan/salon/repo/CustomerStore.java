@@ -387,18 +387,85 @@ public class CustomerStore {
 
     // ---------- walk-ins' numbers ----------
 
+    /** The first words of the tick ("OK with WhatsApp reminders"): they cover visit reminders only (M2). */
+    public static final String WORDS_REMINDERS_ONLY = "V1";
     /**
-     * Keeps the number typed for this walk-in, in the transaction that adds it, and the customer's yes to WhatsApp
-     * reminders (when and who recorded it) if given.
+     * The words of 17 Dec 2026 ("18 or older and OK with WhatsApp messages from Clozest for this salon: visit
+     * reminders and birthday wishes"): reminders and birthday wishes. The app sends this version with the tick.
      */
-    public void addWalkInContact(UUID appointmentId, UUID shopId, String phone, boolean whatsappOk, UUID by,
-                                 Instant now) {
+    public static final String WORDS_CURRENT = "2026-12-17";
+    /** The versions an app may send (an app without the new screens sends none: the first words). */
+    public static final java.util.Set<String> WORDS = java.util.Set.of(WORDS_REMINDERS_ONLY, WORDS_CURRENT);
+
+    /**
+     * A salon's yes for a number (its latest walk-in row): the words' version, the language of whoever ticked (the
+     * templates'), and when.
+     */
+    public record WhatsAppYes(String words, String language, Instant at) {
+
+        /** The words cover birthday wishes (only the current ones do). */
+        public boolean birthdays() {
+            return WORDS_CURRENT.equals(words);
+        }
+    }
+
+    /**
+     * Keeps the number typed for this walk-in, in the transaction that adds it, and the customer's WhatsApp yes:
+     * {@code whatsappOk} true is a new yes under {@code words} (when, who, the ticker's language), false a no, and
+     * null keeps what the number's latest walk-in at this salon had (the tick isn't shown for a number that said yes:
+     * a yes ends only with STOP, or an explicit untick).
+     */
+    public void addWalkInContact(UUID appointmentId, UUID shopId, String phone, Boolean whatsappOk, String words,
+                                 String language, UUID by, Instant now) {
+        if (whatsappOk == null) {
+            int carried = main.update("""
+                    INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, whatsapp_ok_at,
+                                                  whatsapp_ok_by, wa_words, wa_language, created_by, created_at)
+                    SELECT ?, ?, ?, l.whatsapp_ok, l.whatsapp_ok_at, l.whatsapp_ok_by, l.wa_words, l.wa_language, ?, ?
+                    FROM (SELECT whatsapp_ok, whatsapp_ok_at, whatsapp_ok_by, wa_words, wa_language
+                          FROM walk_in_contacts WHERE shop_id = ? AND phone = ?
+                          ORDER BY created_at DESC, appointment_id DESC LIMIT 1) l
+                    """, appointmentId, shopId, phone, by, at(now), shopId, phone);
+            if (carried == 1) {
+                return;
+            }
+        }
+        boolean yes = Boolean.TRUE.equals(whatsappOk);
         main.update("""
                         INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, whatsapp_ok_at,
-                                                      whatsapp_ok_by, created_by, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """, appointmentId, shopId, phone, whatsappOk, whatsappOk ? at(now) : null,
-                whatsappOk ? by : null, by, at(now));
+                                                      whatsapp_ok_by, wa_words, wa_language, created_by, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """, appointmentId, shopId, phone, yes, yes ? at(now) : null,
+                yes ? by : null, yes ? words : null, yes ? language : null, by, at(now));
+    }
+
+    /** The salon's yes for this number, if its latest walk-in row has one (see {@link #whatsAppYes}). */
+    public Optional<WhatsAppYes> whatsAppYesOf(UUID shopId, String phone) {
+        return main.query("""
+                        SELECT whatsapp_ok, wa_words, wa_language, whatsapp_ok_at FROM walk_in_contacts
+                        WHERE shop_id = ? AND phone = ? ORDER BY created_at DESC, appointment_id DESC LIMIT 1
+                        """, rs -> rs.next() && rs.getBoolean(1)
+                        ? Optional.of(new WhatsAppYes(rs.getString(2) == null ? WORDS_REMINDERS_ONLY : rs.getString(2),
+                                rs.getString(3) == null ? "en" : rs.getString(3), instant(rs, "whatsapp_ok_at")))
+                        : Optional.<WhatsAppYes>empty(), shopId, phone);
+    }
+
+    /** Whether this online customer completed a visit at the salon since {@code since}. */
+    public boolean visitedSince(UUID shopId, UUID customerId, Instant since) {
+        return Boolean.TRUE.equals(main.queryForObject("SELECT EXISTS (SELECT 1 FROM appointments WHERE "
+                + "customer_id = ? AND shop_id = ? AND status = 'COMPLETED' AND ends_at >= ?)", Boolean.class,
+                customerId, shopId, at(since)));
+    }
+
+    /**
+     * The walk-ins' latest typed name for this number at this salon (the birthday wish's {name}), or null.
+     */
+    public String walkInName(UUID shopId, String phone) {
+        return main.query("""
+                        SELECT a.guest_name FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
+                        WHERE w.shop_id = ? AND w.phone = ? AND a.guest_name IS NOT NULL
+                        ORDER BY w.created_at DESC LIMIT 1
+                        """, rs -> rs.next() ? rs.getString(1) : null, shopId, phone);
     }
 
     /** The number and WhatsApp yes kept with this walk-in, if any (a retried request is compared with them). */
@@ -435,7 +502,8 @@ public class CustomerStore {
                 RETURNING appointment_id, shop_id, phone, whatsapp_ok, created_at
             ),
             withdrawn AS (
-                UPDATE walk_in_contacts w SET whatsapp_ok = false, whatsapp_ok_at = NULL, whatsapp_ok_by = NULL
+                UPDATE walk_in_contacts w SET whatsapp_ok = false, whatsapp_ok_at = NULL, whatsapp_ok_by = NULL,
+                    wa_words = NULL, wa_language = NULL
                 FROM gone g
                 WHERE NOT g.whatsapp_ok AND w.whatsapp_ok AND w.shop_id = g.shop_id AND w.phone = g.phone
                   AND (w.created_at, w.appointment_id) < (g.created_at, g.appointment_id)

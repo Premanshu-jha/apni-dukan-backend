@@ -33,10 +33,51 @@ public class VisitFollowUpStore {
             + "FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id "
             + "WHERE aps.appointment_id = a.id AND ss.return_after_days > 0)";
 
+    /**
+     * The customer's own usual gap (Grow and Pro use it instead of the services' time): 10:00 India time, the median of
+     * the gaps between their last up to 6 visit days at this salon (so up to 5 gaps), kept within 7 to 180 days, after
+     * the visit's day; null with fewer than 3 visit days, or when every service has 0 (no reminder for anyone). The
+     * visit being completed counts (the statement completing it reads it as it was). {@code visits} is a subquery of
+     * the customer's other completed visits' {@code ends_at} at this salon (by {@code a}).
+     */
+    static String ownGapAt(String visits) {
+        return "(CASE WHEN " + REMIND_AT + " IS NULL THEN NULL ELSE (SELECT CASE WHEN count(*) >= 2 THEN "
+                + "(date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + LEAST(180, GREATEST(7, round("
+                + "percentile_cont(0.5) WITHIN GROUP (ORDER BY g.gap))::int)) + time '10:00') AT TIME ZONE "
+                + "'Asia/Kolkata' END FROM (SELECT d.day - lag(d.day) OVER (ORDER BY d.day) AS gap FROM ("
+                + "SELECT DISTINCT date(v.ends_at AT TIME ZONE 'Asia/Kolkata') AS day FROM (" + visits
+                + " UNION ALL SELECT a.ends_at) v ORDER BY 1 DESC LIMIT 6) d) g WHERE g.gap IS NOT NULL) END)";
+    }
+
+    /** An online customer's other completed visits at the salon (ix_appointments_customer). */
+    static final String BOOKING_VISITS = "SELECT x.ends_at FROM appointments x WHERE x.customer_id = a.customer_id "
+            + "AND x.shop_id = a.shop_id AND x.status = 'COMPLETED' AND x.id <> a.id";
+
+    /** A walk-in's other completed visits at the salon with the same number (ix_walk_in_contacts_shop_phone). */
+    static final String WALK_IN_VISITS = "SELECT x.ends_at FROM walk_in_contacts wx JOIN appointments x "
+            + "ON x.id = wx.appointment_id WHERE wx.shop_id = a.shop_id AND wx.phone = w.phone "
+            + "AND x.status = 'COMPLETED' AND x.id <> a.id";
+
     /** The columns written and the values read from appointment {@code a}: two parameters, the completion twice. */
     private static final String INSERT_FROM_A = "INSERT INTO visit_follow_ups (appointment_id, customer_id, shop_id, "
-            + "completed_at, prompt_at, remind_at) SELECT a.id, a.customer_id, a.shop_id, ?, ?::timestamptz + interval '"
-            + PROMPT_DELAY + "', " + REMIND_AT + " FROM appointments a ";
+            + "completed_at, prompt_at, remind_at, own_gap_at) SELECT a.id, a.customer_id, a.shop_id, ?, "
+            + "?::timestamptz + interval '" + PROMPT_DELAY + "', " + REMIND_AT + ", " + ownGapAt(BOOKING_VISITS)
+            + " FROM appointments a ";
+
+    /**
+     * A completed walk-in with a number: its come-back reminder row (walk_in_follow_ups), whether or not it has a yes
+     * (that is checked when it is due). One parameter: the moment of completion.
+     */
+    private static final String INSERT_WALK_IN = "INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, "
+            + "completed_at, remind_at, own_gap_at) SELECT a.id, a.shop_id, w.phone, ?, " + REMIND_AT + ", "
+            + ownGapAt(WALK_IN_VISITS) + " FROM appointments a JOIN walk_in_contacts w ON w.appointment_id = a.id ";
+
+    /** As FOR_DONE, for the walk-ins among {@code done}: one parameter, the moment of completion. */
+    static final String WALK_INS_DONE = INSERT_WALK_IN + "WHERE a.id IN (SELECT id FROM done) AND a.kind = 'WALK_IN' "
+            + "ON CONFLICT (appointment_id) DO NOTHING";
+
+    private static final String WALK_IN_FINISHED = INSERT_WALK_IN + "WHERE a.id = ? AND a.kind = 'WALK_IN' "
+            + "AND a.status = 'COMPLETED' ON CONFLICT (appointment_id) DO NOTHING";
 
     /**
      * Rows for the completed online bookings among the ids of a CTE named {@code done} (written in the same statement
@@ -58,11 +99,12 @@ public class VisitFollowUpStore {
     }
 
     /**
-     * The row for one booking just finished early (Finish), after its status and end were written: nothing for a
-     * walk-in, or if it is already there.
+     * The row for one booking just finished early (Finish), after its status and end were written, or for a walk-in
+     * with a number its come-back row; nothing if it is already there.
      */
     public void addFinished(UUID appointmentId, Instant now) {
         jdbc.update(FOR_FINISHED, AppointmentStore.at(now), AppointmentStore.at(now), appointmentId);
+        jdbc.update(WALK_IN_FINISHED, AppointmentStore.at(now), appointmentId);
     }
 
     /**
@@ -135,22 +177,40 @@ public class VisitFollowUpStore {
         }
     }
 
+    /** Come-back reminders taken off the queue: how many rows were taken, and those to send now. */
+    public record Taken(int taken, List<Reminder> due) {
+
+        public Taken {
+            due = List.copyOf(due);
+        }
+    }
+
     /**
-     * Up to {@code limit} come-back reminders due by {@code now}, oldest first, each taken off the queue (remind_at
-     * set to NULL) in the caller's transaction, with what deciding and the message need. Rows another server holds
-     * are skipped.
+     * Up to {@code limit} come-back reminders due by {@code now}, each taken off the queue in the caller's
+     * transaction, with what deciding and the message need. Rows another server holds are skipped. A salon for which
+     * {@code ownGap} is true (Grow and Pro) uses the customer's own usual gap when they have one (own_gap_at), else
+     * the services' time (remind_at); the other time is dropped, and a time not come yet is put back.
      */
-    public List<Reminder> takeReminders(Instant now, int limit) {
-        return jdbc.query("""
-                        WITH due AS MATERIALIZED (
-                            SELECT appointment_id, remind_at FROM visit_follow_ups WHERE remind_at <= ?
-                            ORDER BY remind_at LIMIT ? FOR UPDATE SKIP LOCKED),
+    public Taken takeReminders(Instant now, int limit, java.util.function.Predicate<UUID> ownGap) {
+        List<Object[]> rows = new ArrayList<>();
+        jdbc.query("""
+                        WITH candidates AS MATERIALIZED (
+                            (SELECT appointment_id FROM visit_follow_ups WHERE remind_at <= ?
+                             ORDER BY remind_at LIMIT ?)
+                            UNION
+                            (SELECT appointment_id FROM visit_follow_ups WHERE own_gap_at <= ?
+                             ORDER BY own_gap_at LIMIT ?)),
+                        due AS MATERIALIZED (
+                            SELECT f.appointment_id, f.remind_at, f.own_gap_at FROM visit_follow_ups f
+                            WHERE f.appointment_id IN (SELECT appointment_id FROM candidates)
+                            ORDER BY least(f.remind_at, f.own_gap_at) LIMIT ? FOR UPDATE SKIP LOCKED),
                         taken AS (
-                            UPDATE visit_follow_ups f SET remind_at = NULL FROM due
+                            UPDATE visit_follow_ups f SET remind_at = NULL, own_gap_at = NULL FROM due
                             WHERE f.appointment_id = due.appointment_id
                             RETURNING f.appointment_id, f.customer_id, f.shop_id, f.completed_at,
-                                due.remind_at AS was_due)
+                                due.remind_at AS was_due, due.own_gap_at AS was_own)
                         SELECT t.appointment_id, t.customer_id, t.shop_id, t.completed_at, s.name AS salon_name,
+                            t.was_due, t.was_own, date(a.ends_at AT TIME ZONE 'Asia/Kolkata') AS visit_day,
                             COALESCE(p.come_back_reminders, true)
                                 AND EXISTS (SELECT 1 FROM users u WHERE u.id = t.customer_id AND u.deleted_at IS NULL)
                                 AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = t.customer_id
@@ -174,26 +234,55 @@ public class VisitFollowUpStore {
                             ARRAY(SELECT ss.return_after_days FROM appointment_services aps
                                   JOIN salon_services ss ON ss.id = aps.service_id AND ss.active
                                   WHERE aps.appointment_id = t.appointment_id AND ss.return_after_days > 0
-                                  ORDER BY aps.position) AS service_days,
-                            -- the interval the reminder was scheduled with (REMIND_AT: from the visit's day)
-                            date(t.was_due AT TIME ZONE 'Asia/Kolkata')
-                                - date(a.ends_at AT TIME ZONE 'Asia/Kolkata') AS scheduled_days
+                                  ORDER BY aps.position) AS service_days
                         FROM taken t JOIN shops s ON s.id = t.shop_id
                         JOIN appointments a ON a.id = t.appointment_id
                         LEFT JOIN salon_customer_prefs p ON p.user_id = t.customer_id""",
-                (rs, i) -> {
-                    List<Integer> due = dueAmong(ints(rs.getArray("service_days")), rs.getInt("scheduled_days"));
-                    List<UUID> ids = uuids(rs.getArray("service_ids"));
-                    List<String> names = strings(rs.getArray("service_names"));
-                    return new Reminder(rs.getObject("appointment_id", UUID.class),
-                            rs.getObject("customer_id", UUID.class), rs.getObject("shop_id", UUID.class),
-                            rs.getObject("completed_at", OffsetDateTime.class).toInstant(), rs.getString("salon_name"),
-                            rs.getBoolean("salon_approved"), rs.getBoolean("wants"), rs.getBoolean("has_upcoming"),
-                            rs.getBoolean("visited_since"), due.stream().map(ids::get).toList(),
-                            due.stream().map(names::get).toList());
-                },
-                AppointmentStore.at(now), limit, AppointmentStore.at(now), AppointmentStore.at(now),
-                AppointmentStore.at(now));
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> rows.add(new Object[] {
+                        rs.getObject("appointment_id", UUID.class), rs.getObject("customer_id", UUID.class),
+                        rs.getObject("shop_id", UUID.class),
+                        rs.getObject("completed_at", OffsetDateTime.class).toInstant(), rs.getString("salon_name"),
+                        rs.getBoolean("salon_approved"), rs.getBoolean("wants"), rs.getBoolean("has_upcoming"),
+                        rs.getBoolean("visited_since"), ints(rs.getArray("service_days")),
+                        uuids(rs.getArray("service_ids")), strings(rs.getArray("service_names")),
+                        instantOrNull(rs, "was_due"), instantOrNull(rs, "was_own"),
+                        rs.getObject("visit_day", java.time.LocalDate.class)}),
+                AppointmentStore.at(now), limit, AppointmentStore.at(now), limit, limit, AppointmentStore.at(now),
+                AppointmentStore.at(now), AppointmentStore.at(now));
+        List<Reminder> out = new ArrayList<>();
+        for (Object[] r : rows) {
+            UUID id = (UUID) r[0];
+            Instant remindAt = (Instant) r[12];
+            Instant ownGapAt = (Instant) r[13];
+            boolean own = ownGapAt != null && ownGap.test((UUID) r[2]);
+            Instant chosen = own ? ownGapAt : remindAt;
+            if (chosen == null) {
+                continue;   // only the other time was set, and this salon doesn't use it
+            }
+            if (chosen.isAfter(now)) {
+                jdbc.update("UPDATE visit_follow_ups SET remind_at = ?, own_gap_at = ? WHERE appointment_id = ?",
+                        own ? null : AppointmentStore.at(remindAt), own ? AppointmentStore.at(ownGapAt) : null, id);
+                continue;
+            }
+            int scheduledDays = (int) java.time.temporal.ChronoUnit.DAYS.between((java.time.LocalDate) r[14],
+                    java.time.LocalDate.ofInstant(chosen, java.time.ZoneId.of("Asia/Kolkata")));
+            @SuppressWarnings("unchecked")
+            List<Integer> days = (List<Integer>) r[9];
+            @SuppressWarnings("unchecked")
+            List<UUID> ids = (List<UUID>) r[10];
+            @SuppressWarnings("unchecked")
+            List<String> names = (List<String>) r[11];
+            List<Integer> due = dueAmong(days, scheduledDays);
+            out.add(new Reminder(id, (UUID) r[1], (UUID) r[2], (Instant) r[3], (String) r[4], (Boolean) r[5],
+                    (Boolean) r[6], (Boolean) r[7], (Boolean) r[8], due.stream().map(ids::get).toList(),
+                    due.stream().map(names::get).toList()));
+        }
+        return new Taken(rows.size(), out);
+    }
+
+    private static Instant instantOrNull(java.sql.ResultSet rs, String column) throws java.sql.SQLException {
+        OffsetDateTime t = rs.getObject(column, OffsetDateTime.class);
+        return t == null ? null : t.toInstant();
     }
 
     /**

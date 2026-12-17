@@ -195,7 +195,8 @@ class VisitRulesTest {
     @Test
     void aBatchSizeBelowOneIsRefusedAtStartup() {
         for (int size : new int[] {0, -1}) {
-            assertThatThrownBy(() -> new VisitFollowUpJob(null, null, null, null, Clock.systemUTC(), true, size))
+            assertThatThrownBy(() -> new VisitFollowUpJob(null, null, null, null, null, Clock.systemUTC(), true,
+                    size))
                     .isInstanceOf(IllegalStateException.class).hasMessageContaining("follow-up-batch");
         }
     }

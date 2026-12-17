@@ -141,6 +141,25 @@ public class SalonDayService {
         }
         return digits;
     }
+
+    /**
+     * A birthday as day and month (both or neither; 29 February is a birthday too): null for neither, 400
+     * VALIDATION_FAILED for one without the other or a day that month doesn't have.
+     */
+    static java.time.MonthDay birthday(Integer month, Integer day) {
+        if (month == null && day == null) {
+            return null;
+        }
+        if (month == null || day == null) {
+            throw SalonCalendar.invalid("birthdayMonth", "and birthdayDay go together (both or neither)");
+        }
+        try {
+            return java.time.MonthDay.of(month, day);
+        } catch (java.time.DateTimeException e) {
+            throw SalonCalendar.invalid("birthdayDay", "is not a day of that month");
+        }
+    }
+
     static final TextField REASON = new TextField("reason", 2, 200);
 
     private final SalonAccess access;
@@ -162,14 +181,22 @@ public class SalonDayService {
     private final Clock clock;
     /** Walk-ins' numbers (walk_in_contacts), written with the walk-in. */
     private final CustomerStore customers;
+    /** Grow: a kept time's WhatsApp reminder, and the walk-in's birthday. */
+    private final WalkInWhatsApp whatsApp;
+    private final in.apnidukan.salon.repo.BirthdayStore birthdays;
+    private final SalonFeatures features;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
                            SalonAccessStore salonAccess, StartCodes codes, SalonNotices notices, ShopDirectory shops,
                            ShopMemberships memberships, UserDirectory users, SalonEtags etags, SalonSetups setups,
                            SalonVersionStore versions, VisitFollowUpStore followUps, CustomerStore customers,
-                           Clock clock) {
+                           WalkInWhatsApp whatsApp, in.apnidukan.salon.repo.BirthdayStore birthdays,
+                           SalonFeatures features, Clock clock) {
         this.customers = customers;
+        this.whatsApp = whatsApp;
+        this.birthdays = birthdays;
+        this.features = features;
         this.followUps = followUps;
         this.etags = etags;
         this.setups = setups;
@@ -418,11 +445,15 @@ public class SalonDayService {
                 .filter(java.util.Objects::nonNull).collect(Collectors.toSet()));
         Map<UUID, List<StaffShift>> weeks = shifts.findByStaffIdIn(shown).stream()
                 .collect(Collectors.groupingBy(StaffShift::getStaffId));
+        List<UUID> kept = all.stream().filter(a -> a.kind() == AppointmentKind.WALK_IN
+                && a.status() == AppointmentStatus.CONFIRMED).map(Appointment::id).toList();
+        Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
         List<BarberColumn> columns = barbers.stream().map(b -> new BarberColumn(b.getId(), b.getName(),
                 Availability.working(weeks.getOrDefault(b.getId(), List.of()).stream().map(StaffShift::shift)
                         .toList(), day).stream().map(i -> hours(i, day)).toList(),
                 all.stream().filter(a -> a.staffId().equals(b.getId()))
-                        .map(a -> view(a, services.getOrDefault(a.id(), List.of()), customers, now, c))
+                        .map(a -> view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
+                                reminders.get(a.id())))
                         .toList()))
                 .toList();
         // Until when time alone can't change it: the first start still to come of a booking waiting on it
@@ -549,6 +580,16 @@ public class SalonDayService {
         if (whatsappOk && phone == null) {
             throw SalonCalendar.invalid("whatsappOk", "needs the customer's phone number");
         }
+        String words = in.waWords() == null || in.waWords().isBlank() ? CustomerStore.WORDS_REMINDERS_ONLY
+                : in.waWords().strip();
+        if (!CustomerStore.WORDS.contains(words)) {
+            throw SalonCalendar.invalid("waWords", "is not a version of the tick's words");
+        }
+        java.time.MonthDay birthday = birthday(in.birthdayMonth(), in.birthdayDay());
+        if (birthday != null && (phone == null || Boolean.FALSE.equals(in.whatsappOk())
+                || whatsappOk && !CustomerStore.WORDS_CURRENT.equals(words))) {
+            throw SalonCalendar.invalid("birthdayMonth", "needs the number and its WhatsApp yes (the current words)");
+        }
         Caller c = access.walkIns(userId);
         UUID requestId = requestId(idempotencyKey);
         appointments.lockCustomer(c.userId());   // the same person's retries run one after the other
@@ -561,7 +602,7 @@ public class SalonDayService {
             Optional<CustomerStore.Contact> hadContact = customers.walkInContact(e.id());
             boolean sameContact = phone == null ? hadContact.isEmpty()
                     : hadContact.isPresent() && hadContact.get().phone().equals(phone)
-                    && hadContact.get().whatsappOk() == whatsappOk;
+                    && (in.whatsappOk() == null || hadContact.get().whatsappOk() == whatsappOk);
             if (e.kind() != AppointmentKind.WALK_IN || !e.shopId().equals(c.shopId())
                     || !e.staffId().equals(in.staffId())
                     || !hadServices.equals(new ArrayList<>(new java.util.LinkedHashSet<>(in.serviceIds())))
@@ -636,7 +677,23 @@ public class SalonDayService {
         }
         appointments.insertServices(a.id(), chosen);
         if (phone != null) {
-            customers.addWalkInContact(a.id(), c.shopId(), phone, whatsappOk, c.userId(), now);
+            String language = users.language(c.userId());
+            customers.addWalkInContact(a.id(), c.shopId(), phone, in.whatsappOk(), words,
+                    language == null ? "en" : language, c.userId(), now);
+            Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(c.shopId(), phone);
+            if (birthday != null) {
+                if (yes.isEmpty() || !yes.get().birthdays()) {
+                    // A number whose yes is under the first words (or none): no birthday without the new yes
+                    throw SalonCalendar.invalid("birthdayMonth", "needs this number's WhatsApp yes (the current "
+                            + "words): tick it first");
+                }
+                birthdays.saveWalkIn(c.shopId(), phone, birthday, c.userId(), now);
+            }
+            // Grow: a kept time gets its WhatsApp reminder an hour before (if kept more than 75 minutes ahead)
+            if (later && yes.isPresent() && features.grow(c.shopId())) {
+                whatsApp.queueKeptTime(a, phone, salonCard(c.shopId()).name(), barber.name(), yes.get().language(),
+                        now);
+            }
         }
         appointments.event(a.id(), now, c.userId(), later ? "WALK_IN_KEPT" : "WALK_IN_STARTED", null);
         return salonView(c, a);
@@ -973,6 +1030,7 @@ public class SalonDayService {
         }
         if (a.kind() == AppointmentKind.WALK_IN) {
             customers.dropWalkInContact(a.id());   // never a visit: the number it came with goes too
+            whatsApp.cancelKeptTime(a.id(), now);   // and its WhatsApp reminder doesn't go
         }
         if (a.isBooking()) {
             notices.cancelledBySalon(a, salonCard(c.shopId()), reason, now);
@@ -1381,8 +1439,13 @@ public class SalonDayService {
         Set<UUID> customerIds = new HashSet<>();
         list.stream().map(Appointment::customerId).filter(java.util.Objects::nonNull).forEach(customerIds::add);
         Map<UUID, Person> customers = users.find(customerIds);
+        // Walk-ins kept for later: when their WhatsApp reminder goes (one indexed read, only when there are any)
+        List<UUID> kept = list.stream().filter(a -> a.kind() == AppointmentKind.WALK_IN
+                && a.status() == AppointmentStatus.CONFIRMED).map(Appointment::id).toList();
+        Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
         Instant now = now();
-        return list.stream().map(a -> view(a, services.getOrDefault(a.id(), List.of()), customers, now, c))
+        return list.stream().map(a -> view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
+                        reminders.get(a.id())))
                 .toList();
     }
 
@@ -1394,7 +1457,7 @@ public class SalonDayService {
      * never shows it after that.
      */
     private static AppointmentView view(Appointment a, List<BookedService> services, Map<UUID, Person> customers,
-                                        Instant now, Caller c) {
+                                        Instant now, Caller c, Instant whatsAppReminderAt) {
         boolean showPhone = c.ownerOrHelper() && (a.status() == AppointmentStatus.CONFIRMED
                 || a.status() == AppointmentStatus.IN_SERVICE);
         String name = null;
@@ -1407,7 +1470,7 @@ public class SalonDayService {
         // A walk-in he added counts as his (to fix) only while he may still add walk-ins; a break he added, always
         boolean hisToFix = a.kind() == AppointmentKind.BLOCK || c.ownerOrHelper() || c.walkIns();
         return AppointmentView.of(a, services, name, phone, now, a.startsAt().plus(LATE_ALLOWANCE),
-                hisToFix ? c.userId() : null);
+                hisToFix ? c.userId() : null, whatsAppReminderAt);
     }
 
     private ShopCard salonCard(UUID shopId) {

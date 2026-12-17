@@ -138,7 +138,7 @@ class ClaimedRowsTest {
     private static WhatsAppInbox inbox(WhatsAppStore store) {
         return new WhatsAppInbox(store, mock(TicketService.class), mock(WhatsAppProvider.class),
                 mock(EmailedFiles.class), mock(WhatsAppSettings.class), TransactionOperations.withoutTransaction(),
-                CLOCK, false);
+                CLOCK, false, java.util.List.of());
     }
 
     @Test

@@ -74,8 +74,16 @@ public final class BookingRequests {
      * @param phone   optional: the customer's mobile number, if they give it at the counter (as the apps' phone
      *                inputs take it: "+91 98480 12345" is fine; 400 INVALID_PHONE otherwise). Kept in
      *                walk_in_contacts and shown to the salon on Customers; never sent anything yet
-     * @param whatsappOk optional: true when the customer said it is OK to remind them on WhatsApp (needs the phone:
-     *                400 VALIDATION_FAILED otherwise); recorded with the time and who ticked it
+     * @param whatsappOk optional: true when the customer said yes to WhatsApp from Clozest for this salon (needs the
+     *                phone: 400 VALIDATION_FAILED otherwise), recorded with the time, who ticked it and their language;
+     *                false: they said no (a yes this salon had for the number ends); left out: the number keeps the yes
+     *                (or no) it had at this salon (the tick isn't shown for a number that said yes)
+     * @param waWords optional, with whatsappOk true: the version of the tick's words on the screen
+     *                ("2026-12-17": visit reminders and birthday wishes); left out: the first words ("V1"), which
+     *                cover visit reminders only. Another value: 400 VALIDATION_FAILED
+     * @param birthdayMonth optional, with birthdayDay (both or neither): the customer's birthday, kept only with a
+     *                yes under the current words (ticked now, or the number's yes); never the year. 29 February is
+     *                fine. 400 VALIDATION_FAILED otherwise
      */
     public record WalkIn(@NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                          @NotNull UUID staffId,
@@ -83,11 +91,14 @@ public final class BookingRequests {
                          @PositiveOrZero Long expectedPricePaise,
                          Instant startAt,
                          @Size(max = 20) String phone,
-                         Boolean whatsappOk) {
+                         Boolean whatsappOk,
+                         @Size(max = 20) String waWords,
+                         Integer birthdayMonth,
+                         Integer birthdayDay) {
 
         /** A walk-in starting now, as before (tests and older callers). */
         public WalkIn(List<UUID> serviceIds, UUID staffId, String name, Long expectedPricePaise) {
-            this(serviceIds, staffId, name, expectedPricePaise, null, null, null);
+            this(serviceIds, staffId, name, expectedPricePaise, null, null, null, null, null, null);
         }
     }
 

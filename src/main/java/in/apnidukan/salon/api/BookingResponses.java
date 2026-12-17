@@ -323,22 +323,30 @@ public final class BookingResponses {
      *                     press Start or No-show
      * @param noShowFrom   bookings and walk-ins: No-show is allowed from this moment
      * @param addedByMe    whether the person asking added it (a barber may remove only the breaks he added)
+     * @param whatsAppReminderAt a walk-in kept for later (Grow): when its WhatsApp reminder is due to go (W07's line);
+     *                     null when none is waiting
      */
     public record AppointmentView(UUID id, AppointmentKind kind, BlockType blockType, UUID staffId,
                                   AppointmentStatus status, Instant startsAt, Instant endsAt, Instant startedAt,
                                   Boolean startedWithCode, List<ServiceLine> services, String bookingNo,
                                   String customerName, String customerPhone, String guestName,
                                   String cancelReason, UUID closureId, boolean notStarted, Instant noShowFrom,
-                                  boolean addedByMe) {
+                                  boolean addedByMe, Instant whatsAppReminderAt) {
 
         public static AppointmentView of(Appointment a, List<BookedService> services, String customerName,
                                          String customerPhone, Instant now, Instant noShowFrom, UUID viewer) {
+            return of(a, services, customerName, customerPhone, now, noShowFrom, viewer, null);
+        }
+
+        public static AppointmentView of(Appointment a, List<BookedService> services, String customerName,
+                                         String customerPhone, Instant now, Instant noShowFrom, UUID viewer,
+                                         Instant whatsAppReminderAt) {
             boolean notStarted = a.status() == AppointmentStatus.CONFIRMED && !now.isBefore(a.startsAt());
             return new AppointmentView(a.id(), a.kind(), a.blockType(), a.staffId(), a.status(), a.startsAt(),
                     a.endsAt(), a.startedAt(), a.startedWithCode(), ServiceLine.from(services), a.bookingNo(),
                     customerName, customerPhone, a.guestName(), a.cancelReason(), a.closureId(),
                     notStarted, a.kind() == AppointmentKind.BLOCK ? null : noShowFrom,
-                    viewer != null && viewer.equals(a.createdBy()));
+                    viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt);
         }
     }
 

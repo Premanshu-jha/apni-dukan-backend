@@ -329,9 +329,12 @@ public class AppointmentStore {
                             SELECT id, ?, NULL, 'COMPLETED' FROM done),
                         followed AS (
                             """ + VisitFollowUpStore.FOR_DONE + """
+                        ),
+                        walked AS (
+                            """ + VisitFollowUpStore.WALK_INS_DONE + """
                         )
                         SELECT count(*) FROM done""",
-                Integer.class, at(now), limit, at(now), at(now), at(now), at(now));
+                Integer.class, at(now), limit, at(now), at(now), at(now), at(now), at(now));
         return count == null ? 0 : count;
     }
 
