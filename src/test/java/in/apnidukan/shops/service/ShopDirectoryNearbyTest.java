@@ -1,6 +1,7 @@
 package in.apnidukan.shops.service;
 
 import in.apnidukan.common.config.ReadCopy;
+import in.apnidukan.common.context.PaymentsReady;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.shops.repo.ShopRepository;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The statement nearby() sends for the salon search, without a database (what it finds is checked against real
@@ -40,8 +42,10 @@ class ShopDirectoryNearbyTest {
     }
 
     private final Recording jdbc = new Recording();
+    private final PaymentsReady payments = mock(PaymentsReady.class);
     private final ShopDirectoryService directory = new ShopDirectoryService(mock(ShopRepository.class), jdbc,
-            new ReadCopy(jdbc, "", "", "", 10, "5s"), Clock.fixed(Instant.parse("2026-11-10T04:30:00Z"), ZoneOffset.UTC));
+            new ReadCopy(jdbc, "", "", "", 10, "5s"),
+            Clock.fixed(Instant.parse("2026-11-10T04:30:00Z"), ZoneOffset.UTC), payments);
 
     private String nearby(ShopDirectory.Search search, ShopDirectory.Cursor after) {
         directory.nearby("SALON", new BigDecimal("17.466"), new BigDecimal("78.365"), 2000, 30, after, true, search);
@@ -53,11 +57,21 @@ class ShopDirectoryNearbyTest {
 
     @Test
     void withoutASearchTheStatementIsTheListAsBefore() {
+        when(payments.ready()).thenReturn(true);
         String sql = nearby(null, null);
         assertThat(sql).doesNotContain("salon_services", "LIKE", "similarity");
         // The point (2), type, radius, the pause's now, the lapsed subscriptions' now, limit
         assertThat(jdbc.args.get(0)).hasSize(7);
         assertThat(sql).contains("salon_subscriptions");
+    }
+
+    @Test
+    void whilePaymentsArentSetUpNoSalonIsLeftOutForNotPaying() {
+        when(payments.ready()).thenReturn(false);
+        String sql = nearby(null, null);
+        assertThat(sql).doesNotContain("salon_subscriptions");
+        // The point (2), type, radius, the pause's now, limit
+        assertThat(jdbc.args.get(0)).hasSize(6);
     }
 
     @Test
