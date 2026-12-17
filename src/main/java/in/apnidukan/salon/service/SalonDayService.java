@@ -453,12 +453,16 @@ public class SalonDayService {
         List<UUID> kept = all.stream().filter(a -> a.kind() == AppointmentKind.WALK_IN
                 && a.status() == AppointmentStatus.CONFIRMED).map(Appointment::id).toList();
         Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
+        Map<UUID, Integer> rewarded = loyalty.percents(services);   // loyalty lines' percent (Loyalty.percents)
         List<BarberColumn> columns = barbers.stream().map(b -> new BarberColumn(b.getId(), b.getName(),
                 Availability.working(weeks.getOrDefault(b.getId(), List.of()).stream().map(StaffShift::shift)
                         .toList(), day).stream().map(i -> hours(i, day)).toList(),
                 all.stream().filter(a -> a.staffId().equals(b.getId()))
-                        .map(a -> view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
-                                reminders.get(a.id())))
+                        .map(a -> {
+                            AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
+                                    reminders.get(a.id()));
+                            return rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v;
+                        })
                         .toList()))
                 .toList();
         // Until when time alone can't change it: the first start still to come of a booking waiting on it
