@@ -73,6 +73,8 @@ class WalkInWhatsAppIntegrationTest {
     static volatile WhatsAppTemplates.Failed failWith = null;
     /** Run once while the fake provider is being asked (something happening during the call), then cleared. */
     static volatile Runnable duringSend = null;
+    /** Run once when the sender next asks whether a template is ready (after its claim check, before it asks). */
+    static volatile Runnable onReady = null;
 
     @TestConfiguration
     static class Fakes {
@@ -88,6 +90,11 @@ class WalkInWhatsAppIntegrationTest {
             return new WhatsAppTemplates() {
                 @Override
                 public boolean ready(Kind kind, boolean first) {
+                    Runnable hook = onReady;
+                    if (hook != null) {
+                        onReady = null;
+                        hook.run();
+                    }
                     return ready;
                 }
 
@@ -130,6 +137,7 @@ class WalkInWhatsAppIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired SessionRevocations sessions;
     @Autowired WalkInWhatsApp whatsApp;
+    @Autowired in.apnidukan.salon.repo.WalkInWhatsAppStore store;
     @Autowired BirthdayJob birthdayJob;
     @Autowired WalkInRetentionJob retention;
     @Autowired TicketService tickets;
@@ -159,6 +167,7 @@ class WalkInWhatsAppIntegrationTest {
         ready = true;
         failWith = null;
         duringSend = null;
+        onReady = null;
         phones = 0;
         owner = person("Owner");
         salon = UUID.randomUUID();
@@ -425,6 +434,85 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE status = 'WAITING' AND tries = 1")).isEqualTo(1);
         assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("used", 0);
+    }
+
+    @Test
+    void aServerWhoseClaimWasTakenOverCarriesOnButNeverSends() {
+        // Sneha's S1: this server claimed the reminder and checked its claim; then (a long pause) the claim ran out
+        // and another server took the message over. Carrying on, this server must not send it, nor count it.
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
+        CLOCK.set(keptTime());
+        Instant otherServersClaim = CLOCK.instant().plusSeconds(7);
+        onReady = () -> {
+            // the other server, in its own transaction (its own thread), as on another machine
+            Thread other = new Thread(() -> jdbc.update("UPDATE whatsapp_messages SET claimed_at = ? "
+                    + "WHERE status = 'SENDING'", Timestamp.from(otherServersClaim)));
+            other.start();
+            try {
+                other.join(10_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(onReady).as("the sender got as far as the hook").isNull();
+        assertThat(SENT).as("asking() saw the claim wasn't ours any more").isEmpty();
+        assertThat(jdbc.queryForObject("SELECT status || ' ' || (claimed_at = ?) || ' ' || (asked_at IS NULL) "
+                + "FROM whatsapp_messages", String.class, Timestamp.from(otherServersClaim)))
+                .as("left to the other server, untouched").isEqualTo("SENDING true true");
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("used", 0);
+
+        // And the claim check itself: a claim taken over is no longer this server's, to check or to ask with
+        jdbc.update("UPDATE whatsapp_messages SET status = 'WAITING', claimed_at = NULL, send_at = ?",
+                Timestamp.from(CLOCK.instant()));
+        List<in.apnidukan.salon.repo.WalkInWhatsAppStore.Message> mine = store.claimDue(CLOCK.instant(), 10);
+        assertThat(mine).hasSize(1);
+        UUID id = mine.get(0).id();
+        assertThat(store.stillClaimed(id, CLOCK.instant())).isTrue();
+        jdbc.update("UPDATE whatsapp_messages SET claimed_at = ? WHERE id = ?", Timestamp.from(otherServersClaim), id);
+        assertThat(store.stillClaimed(id, CLOCK.instant())).isFalse();
+        assertThat(store.asking(id, CLOCK.instant(), CLOCK.instant())).isFalse();
+        assertThat(SENT).isEmpty();
+    }
+
+    @Test
+    void theStartAndStopRepliesAreOneANumberADayEvenWhenTwoArriveAtOnce() {
+        // Neha's L3: both servers passed the "already today?" check; the day's unique key lets one in
+        java.time.LocalDate today = java.time.LocalDate.of(2026, 12, 17);
+        for (String kind : List.of("STARTED", "STOPPED")) {
+            assertThat(store.queueOncePerDay(UUID.randomUUID(), PHONE, kind, "en", today, NOW)).isTrue();
+            assertThat(store.queueOncePerDay(UUID.randomUUID(), PHONE, kind, "en", today, NOW)).as(kind).isFalse();
+            assertThat(store.queueOncePerDay(UUID.randomUUID(), PHONE, kind, "en", today.plusDays(1), NOW)).isTrue();
+        }
+        assertThat(count("whatsapp_messages WHERE kind = 'STARTED'")).isEqualTo(2);
+        // A cancelled one (a STOP cancelled the START's reply) doesn't hold the day
+        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED' WHERE kind = 'STARTED' AND answer_day = ?",
+                today);
+        assertThat(store.queueOncePerDay(UUID.randomUUID(), PHONE, "STARTED", "en", today, NOW)).isTrue();
+        // Two at once, really: one row
+        String other = "9848011111";
+        java.util.concurrent.ExecutorService two = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            List<java.util.concurrent.Future<Boolean>> both = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                both.add(two.submit(() -> {
+                    go.await();
+                    return store.queueOncePerDay(UUID.randomUUID(), other, "STARTED", "en", today, NOW);
+                }));
+            }
+            go.countDown();
+            List<Boolean> results = new ArrayList<>();
+            for (java.util.concurrent.Future<Boolean> f : both) {
+                results.add(f.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertThat(results).containsExactlyInAnyOrder(true, false);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        } finally {
+            two.shutdownNow();
+        }
+        assertThat(count("whatsapp_messages WHERE phone = '" + other + "'")).isEqualTo(1);
     }
 
     @Test
@@ -1123,6 +1211,29 @@ class WalkInWhatsAppIntegrationTest {
                 + "coalesce(detail, '') FROM admin_events", String.class));
         assertThat(logged).doesNotContain(PHONE).doesNotContain("9876500000").doesNotContain("Sharma")
                 .doesNotContain("Anand").doesNotContain(other.toString());
+    }
+
+    @Test
+    void aSupportPersonDeletesAtMost30WalkInNumbersAnHour() {
+        // Nikhil's F5a: deletes have their own hourly count, as lookups do; the 31st is refused and deletes nothing
+        UUID support = supportPerson();
+        for (int i = 0; i < 30; i++) {
+            Reply r = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(),
+                    "phone", "98765" + String.format("%05d", i)), support);
+            assertThat(r.status()).as(i + ": " + r.text()).isEqualTo(200);
+        }
+        walkIn(Map.of("phone", PHONE));
+        int before = count("walk_in_contacts WHERE phone = '" + PHONE + "'");
+        assertThat(before).isPositive();
+        Reply over = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(),
+                "phone", PHONE), support);
+        assertThat(over.status()).as(over.text()).isEqualTo(429);
+        assertThat(map(over.body())).containsEntry("code", "TOO_MANY_REQUESTS");
+        assertThat(count("walk_in_contacts WHERE phone = '" + PHONE + "'")).as("nothing deleted").isEqualTo(before);
+        assertThat(count("admin_events WHERE event = 'WALK_IN_NUMBER_DELETED'")).isEqualTo(30);
+        // Lookups are counted apart: still allowed
+        assertThat(adminPost("/admin/salon/walk-in-numbers/lookup", Map.of("phone", PHONE), support).status())
+                .isEqualTo(200);
     }
 
     @Test

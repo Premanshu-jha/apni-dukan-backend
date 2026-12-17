@@ -74,11 +74,16 @@ class TeamAlerts {
                                         + "once: then tell the security owner."));
     }
 
-    /** The Play review number signed in with its fixed code (PlayReviewNumber). */
+    /**
+     * The Play review number signed in with its fixed code (PlayReviewNumber). The device name is what the phone said:
+     * only its letters, digits and spaces, at most 40 (N7: no link, quote or line of its own in the email).
+     */
     void playReviewSignedIn(String device) {
         alerts.send(Kind.PLAY_REVIEW, "the Play review number signed in",
                 "The Play review number signed in to the apps at " + alerts.now() + " (India time)"
-                        + (device == null || device.isBlank() ? "" : ", on \"" + device.strip() + "\"") + ".\n\n"
+                        + (device == null || device.isBlank() ? ""
+                                : ", on \"" + in.apnidukan.common.notify.SecurityAlerts.deviceName(device) + "\"")
+                        + ".\n\n"
                         + "Expected while Google reviews the apps (the first review can take a week). If no review is "
                         + "waiting, take PLAY_REVIEW_PHONE and PLAY_REVIEW_CODE off the backend in Railway and deploy: "
                         + "the number then gets no fixed code, and whoever is signed in with it is signed out within "

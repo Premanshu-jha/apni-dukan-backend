@@ -4,6 +4,7 @@ import in.apnidukan.support.CapturingSenders;
 import in.apnidukan.support.CapturingSenders.Email;
 import in.apnidukan.support.TestContainers;
 import in.apnidukan.support.TestData;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -123,6 +124,31 @@ class PlayReviewIntegrationTest {
         assertThat(refused.status()).isEqualTo(400);
         assertThat(refused.body().get("code")).isEqualTo("WRONG_CODE");
         assertThat(ALERTS).isEmpty();
+    }
+
+    @Test
+    void neverAnAdminEvenOneMarkedAsATestAccount() {
+        // 24.7, the admin half: an admin's account with the review number gets no fixed code, test account or not
+        UUID admin = UUID.randomUUID();
+        TestData.user(jdbc, admin, REVIEW);
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT', test_account = true "
+                + "WHERE id = ?", admin);
+        Reply refused = post("/auth/otp/verify", Map.of("phone", REVIEW, "code", CODE), null);
+        assertThat(refused.status()).isEqualTo(400);
+        assertThat(refused.body().get("code")).isEqualTo("WRONG_CODE");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM admin_events WHERE event = 'PLAY_REVIEW_SIGN_IN'",
+                Integer.class)).isZero();
+        assertThat(ALERTS).isEmpty();
+    }
+
+    /**
+     * N6: a real account with the review number stops a server from starting; leave none behind for a context made
+     * later on the same database.
+     */
+    @AfterEach
+    void noRealAccountWithTheReviewNumberLeft() {
+        jdbc.update("UPDATE users SET deleted_at = now(), phone = NULL WHERE phone = ? AND NOT test_account",
+                REVIEW);
     }
 
     @Test

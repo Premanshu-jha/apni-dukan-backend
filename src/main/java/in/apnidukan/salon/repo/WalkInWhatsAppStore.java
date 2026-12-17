@@ -66,6 +66,21 @@ public class WalkInWhatsAppStore {
     }
 
     /**
+     * Neha's L3: a plain reply to a number's own STOP or START (kind STOPPED or STARTED), at most one a number an India
+     * {@code day}: the unique index on (phone, kind, answer_day) (V192) holds it even when two replies arrive at once
+     * on two servers (a cancelled or skipped one doesn't count). False when that day's is already there.
+     */
+    public boolean queueOncePerDay(UUID id, String phone, String kind, String language, java.time.LocalDate day,
+                                   Instant now) {
+        return jdbc.update("""
+                        INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at,
+                                                       status, answer_day, created_at, updated_at)
+                        VALUES (?, NULL, ?, ?, NULL, ?, '{}', ?, 'WAITING', ?, ?, ?)
+                        ON CONFLICT DO NOTHING""",
+                id, phone, kind, language, at(now), day, at(now), at(now)) == 1;
+    }
+
+    /**
      * Up to {@code limit} WAITING messages due by {@code now}, oldest first, each claimed (SENDING, claimed at
      * {@code now}: the moment of this claim, not the round's start) in the caller's transaction. Rows another server
      * holds are skipped. A claim that ran out is handled by {@link #claimsRunOut}, never taken here.

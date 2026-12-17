@@ -204,7 +204,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         // A3: the plain reply, only to their own STOP (support's "Don't WhatsApp" sends nothing), once per STOP and
         // at most one an India day (a run of STOPs gets one); never counted against any salon's month
         if (theyWrote && !store.queuedSince(phone, "STOPPED", dayStart(now))) {
-            store.queue(UUID.randomUUID(), null, phone, "STOPPED", null, "en", List.of(), now, now);
+            // two STOPs at once on two servers: the day's unique key lets one in (L3)
+            store.queueOncePerDay(UUID.randomUUID(), phone, "STOPPED", "en", indiaDay(now), now);
         }
         log.info("A number {} STOP: {} waiting WhatsApp messages cancelled, {} birthdays deleted",
                 theyWrote ? "replied" : "was marked", cancelled, gone);
@@ -219,12 +220,18 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         }
         // T4: "You'll get WhatsApp messages from Clozest again", in the language of the number's latest yes (A6)
         String language = customers.latestYesLanguage(phone).orElse("en");
-        store.queue(UUID.randomUUID(), null, phone, "STARTED", null, language, List.of(), now, now);
+        // Neha's L3: two STARTs at once on two servers both pass the check above; the day's unique key lets one in
+        store.queueOncePerDay(UUID.randomUUID(), phone, "STARTED", language, indiaDay(now), now);
     }
 
     /** The start of the India day {@code now} is in. */
     static Instant dayStart(Instant now) {
-        return LocalDate.ofInstant(now, SalonTime.ZONE).atStartOfDay(SalonTime.ZONE).toInstant();
+        return indiaDay(now).atStartOfDay(SalonTime.ZONE).toInstant();
+    }
+
+    /** The India day {@code now} is in. */
+    static LocalDate indiaDay(Instant now) {
+        return LocalDate.ofInstant(now, SalonTime.ZONE);
     }
 
     // ---------- sending ----------

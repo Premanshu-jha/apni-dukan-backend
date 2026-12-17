@@ -39,6 +39,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static in.apnidukan.support.CapturingSenders.ALERTS;
+import static in.apnidukan.support.CapturingSenders.LAST_SMS;
+import static in.apnidukan.support.CapturingSenders.codeSentTo;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -93,7 +96,10 @@ class SupportAccountDeletionIntegrationTest {
         });
         CLOCK.set(NOW);
         boss = person("9000000001", "Prem");
-        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', email = 'prem@example.com', "
+                + "email_verified_at = now() WHERE id = ?", boss);
+        ALERTS.clear();
+        LAST_SMS.clear();
         owner = person("9848012345", "Sharma");
         customer = person("9000000006", "Asha");
         salon = UUID.randomUUID();
@@ -113,7 +119,7 @@ class SupportAccountDeletionIntegrationTest {
         Reply deleted = post("/admin/tickets/" + ticket + "/account-deletion", Map.of("userId", customer), boss);
         assertThat(deleted.status()).as(deleted.text()).isEqualTo(200);
         assertThat(map(deleted.body())).containsOnlyKeys("userId", "shopClosed", "autoPayStopped",
-                "googlePlayStopped", "alreadyDeleted").containsEntry("userId", customer.toString())
+                "autoPayStopPending", "googlePlayStopped", "alreadyDeleted").containsEntry("userId", customer.toString())
                 .containsEntry("shopClosed", null).containsEntry("alreadyDeleted", false);
         assertThat(count("users WHERE id = '" + customer + "' AND deleted_at IS NOT NULL")).isEqualTo(1);
         // The same tap again, and the check again: nothing more, the same answer
@@ -156,8 +162,12 @@ class SupportAccountDeletionIntegrationTest {
 
         Reply deleted = post("/admin/tickets/" + ticket + "/account-deletion", Map.of("userId", owner), boss);
         assertThat(deleted.status()).as(deleted.text()).isEqualTo(200);
+        // Neha's L1: Razorpay hasn't confirmed the cancel (it can't be reached here): "AutoPay stop pending"
         assertThat(map(deleted.body())).containsEntry("shopClosed", salon.toString())
-                .containsEntry("autoPayStopped", true).containsEntry("googlePlayStopped", true);
+                .containsEntry("autoPayStopped", true).containsEntry("autoPayStopPending", true)
+                .containsEntry("googlePlayStopped", true);
+        assertThat(count("subscription_refunds_due")).as("no refund queued").isZero();
+        assertThat(count("subscription_refunds_waiting")).as("no refund waiting").isZero();
         // The owner's own closing: closed, AutoPay to be cancelled at Razorpay, Google Play to stop renewing
         assertThat(jdbc.queryForObject("SELECT status FROM shops WHERE id = ?", String.class, salon))
                 .isEqualTo("CLOSED");
@@ -277,6 +287,100 @@ class SupportAccountDeletionIntegrationTest {
             two.shutdownNow();
         }
         assertThat(count("admin_events WHERE event = 'ACCOUNT_DELETED_BY_SUPPORT'")).isEqualTo(1);
+    }
+
+    @Test
+    void aRequestMadeByHandIsVerifiedOnlyByTheCodeReadBackNeverBySupportsTick() {
+        // N1: a ticket made by hand from an email, support ticked "I've confirmed this is their own number"
+        String ticket = ask(customer, "Please delete my Clozest account", "CUSTOMER");
+        jdbc.update("UPDATE tickets SET source = 'EMAIL_MANUAL', phone_confirmed = true WHERE id = ?::uuid", ticket);
+        String path = "/admin/tickets/" + ticket + "/account-deletion";
+        for (Reply r : List.of(post(path + "/check", Map.of(), boss),
+                post(path, Map.of("userId", customer), boss))) {
+            assertThat(r.status()).as(r.text()).isEqualTo(409);
+            assertThat(r.code()).isEqualTo("CODE_NEEDED");
+        }
+        // The code goes by SMS to the account's own phone; support sees only its last two digits
+        Reply sent = post(path + "/send-code", Map.of(), boss);
+        assertThat(sent.status()).as(sent.text()).isEqualTo(202);
+        assertThat(map(sent.body())).containsOnlyKeys("userId", "sentTo").containsEntry("userId", customer.toString())
+                .containsEntry("sentTo", "ending 06");
+        String code = codeSentTo(LAST_SMS, "9000000006");
+        String wrong = code.equals("111111") ? "222222" : "111111";
+        Reply bad = post(path + "/verify-code", Map.of("userId", customer, "code", wrong), boss);
+        assertThat(bad.status()).as(bad.text()).isEqualTo(400);
+        assertThat(bad.code()).isEqualTo("WRONG_CODE");
+        assertThat(post(path + "/verify-code", Map.of("userId", owner, "code", code), boss).code())
+                .as("the code went to another account").isEqualTo("ACCOUNT_CHANGED");
+        assertThat(post(path + "/check", Map.of(), boss).code()).as("a wrong code verifies nothing")
+                .isEqualTo("CODE_NEEDED");
+        Reply right = post(path + "/verify-code", Map.of("userId", customer, "code", code), boss);
+        assertThat(right.status()).as(right.text()).isEqualTo(200);
+        assertThat(map(right.body())).containsOnlyKeys("userId", "verifiedUntil")
+                .containsEntry("userId", customer.toString());
+        assertThat(post(path + "/verify-code", Map.of("userId", customer, "code", code), boss).status())
+                .as("a code works once").isEqualTo(400);
+        // Verified for 30 minutes only
+        CLOCK.advance(Duration.ofMinutes(31));
+        assertThat(post(path + "/check", Map.of(), boss).code()).isEqualTo("CODE_NEEDED");
+        CLOCK.set(NOW.plus(Duration.ofMinutes(10)));
+        assertThat(post(path + "/check", Map.of(), boss).status()).isEqualTo(200);
+        assertThat(count("users WHERE deleted_at IS NOT NULL")).as("nothing deleted yet").isZero();
+        Reply deleted = post(path, Map.of("userId", customer), boss);
+        assertThat(deleted.status()).as(deleted.text()).isEqualTo(200);
+        assertThat(count("users WHERE id = '" + customer + "' AND deleted_at IS NOT NULL")).isEqualTo(1);
+        assertThat(jdbc.queryForList("SELECT event FROM ticket_events WHERE ticket_id = ?::uuid AND event LIKE "
+                + "'ACCOUNT_%' ORDER BY at, event", String.class, ticket))
+                .containsExactly("ACCOUNT_CODE_SENT", "ACCOUNT_CODE_VERIFIED", "ACCOUNT_DELETED");
+        assertThat(String.join(" ", jdbc.queryForList("SELECT coalesce(detail, '') FROM ticket_events WHERE "
+                + "ticket_id = ?::uuid", String.class, ticket))).doesNotContain("9000000006").doesNotContain(code);
+
+        // N1(b): the super admins are emailed: ids and the ticket's number only
+        String label = jdbc.queryForObject("SELECT 'CLZ-' || number FROM tickets WHERE id = ?::uuid", String.class,
+                ticket);
+        CapturingSenders.Email alert = waitForAlert();
+        assertThat(alert.to()).isEqualTo("prem@example.com");
+        assertThat(alert.subject()).isEqualTo("Clozest security: an account was deleted by support");
+        assertThat(alert.body()).contains("Ticket: " + label).contains(customer.toString()).contains(boss.toString())
+                .contains("EMAIL_MANUAL").doesNotContain("9000000006").doesNotContain("Asha")
+                .doesNotContainPattern("\\d{10}").doesNotContain("@");
+
+        // A request from the app needs no code
+        String fromApp = ask(owner, "Please delete my account", "PARTNER");
+        assertThat(post("/admin/tickets/" + fromApp + "/account-deletion/send-code", Map.of(), boss).code())
+                .isEqualTo("CODE_NOT_NEEDED");
+    }
+
+    @Test
+    void theSamePersonOnTwoTicketsIsDeletedOnceAndTheOtherTicketSaysAlreadyDeleted() {
+        // Sneha's L6: deleted from one ticket, the person's other ticket answers alreadyDeleted (not "not found")
+        String first = ask(customer, "Please delete my Clozest account", "CUSTOMER");
+        String second = ask(customer, "Delete my account please, I wrote before too", "CUSTOMER");
+        assertThat(second).isNotEqualTo(first);
+        assertThat(post("/admin/tickets/" + first + "/account-deletion", Map.of("userId", customer), boss).status())
+                .isEqualTo(200);
+        Reply again = post("/admin/tickets/" + second + "/account-deletion", Map.of("userId", customer), boss);
+        assertThat(again.status()).as(again.text()).isEqualTo(200);
+        assertThat(map(again.body())).containsEntry("alreadyDeleted", true).containsEntry("userId",
+                customer.toString());
+        Reply checked = post("/admin/tickets/" + second + "/account-deletion/check", Map.of(), boss);
+        assertThat(checked.status()).as(checked.text()).isEqualTo(200);
+        assertThat(map(checked.body())).containsEntry("deleted", true);
+        assertThat(count("admin_events WHERE event = 'ACCOUNT_DELETED_BY_SUPPORT'")).isEqualTo(1);
+    }
+
+    private static CapturingSenders.Email waitForAlert() {
+        long until = System.nanoTime() + 3_000_000_000L;
+        while (ALERTS.isEmpty() && System.nanoTime() < until) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        assertThat(ALERTS).as("alert sent").isNotEmpty();
+        return List.copyOf(ALERTS).get(0);
     }
 
     @Test

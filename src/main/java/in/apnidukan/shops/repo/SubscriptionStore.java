@@ -310,6 +310,12 @@ public class SubscriptionStore {
                 + "ON CONFLICT (subscription_id) DO NOTHING", subscriptionId, shopId, ts(now));
     }
 
+    /** Whether a cancel of one of this salon's subscriptions is still waiting for Razorpay (Neha's L1). */
+    public boolean cancelWaiting(UUID shopId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM razorpay_cancellations "
+                + "WHERE shop_id = ?)", Boolean.class, shopId));
+    }
+
     /** Razorpay cancelled it (or it was over already). */
     public void cancelled(String subscriptionId) {
         jdbc.update("DELETE FROM razorpay_cancellations WHERE subscription_id = ?", subscriptionId);
