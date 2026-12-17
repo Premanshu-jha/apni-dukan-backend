@@ -9,10 +9,12 @@ import java.time.Instant;
 public interface WhatsAppReplies {
 
     /**
-     * This number (10 digits) replied STOP: its waiting walk-in messages are cancelled and its walk-in birthdays at
-     * every salon deleted (M4). In the caller's transaction; safe to call twice.
+     * This number (10 digits) replied STOP ({@code theyWrote}), or support marked it "Don't WhatsApp" (P10): its
+     * waiting walk-in messages are cancelled, its walk-in birthdays at every salon deleted (M4) and the day screens'
+     * reminder lines dropped; to their own STOP only, the plain reply goes (A3). In the caller's transaction; safe to
+     * call twice.
      */
-    void stopped(String phone, Instant at);
+    void stopped(String phone, Instant at, boolean theyWrote);
 
     /** This number sent START and its opt-out was removed: the answer (T4) is queued. In the caller's transaction. */
     void started(String phone, Instant at);

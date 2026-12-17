@@ -422,7 +422,8 @@ class SalonCustomersIntegrationTest {
 
     @Test
     void aWalkInKeepsTheNumberAndTheWhatsAppYesWithWhenAndWho() {
-        Reply added = walkIn(Map.of("name", "Venu", "phone", "+91 98480 12345", "whatsappOk", true));
+        Reply added = walkIn(Map.of("name", "Venu", "phone", "+91 98480 12345", "whatsappOk", true,
+                "waWords", "2026-12-17"));
         UUID id = id(added);
         Map<String, Object> row = jdbc.queryForMap("SELECT * FROM walk_in_contacts WHERE appointment_id = ?", id);
         assertThat(row.get("phone")).isEqualTo("9848012345");
@@ -463,7 +464,8 @@ class SalonCustomersIntegrationTest {
     @Test
     void theSameWalkInSentTwiceKeepsOneNumber() {
         UUID key = UUID.randomUUID();
-        Map<String, Object> body = walkInBody(Map.of("phone", "9848012345", "whatsappOk", true));
+        Map<String, Object> body = walkInBody(Map.of("phone", "9848012345", "whatsappOk", true,
+                "waWords", "2026-12-17"));
         Reply first = call(HttpMethod.POST, "/salon/walk-ins", body, owner, key);
         Reply again = call(HttpMethod.POST, "/salon/walk-ins", body, owner, key);
         assertThat(id(again)).isEqualTo(id(first));
@@ -488,6 +490,8 @@ class SalonCustomersIntegrationTest {
         jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at, appointment_id, "
                 + "off_paise, used_at) VALUES (?, ?, 'P9848012345', 50, 'USED', ?, ?, 7500, ?)", UUID.randomUUID(),
                 salon, Timestamp.from(NOW), visit, Timestamp.from(NOW));
+        jdbc.update("INSERT INTO birthday_sent (shop_id, who, year, sent_at) VALUES (?, 'P9848012345', 2026, ?)",
+                salon, Timestamp.from(NOW));
         Map<String, Object> kept = new HashMap<>();
         tx.executeWithoutResult(s -> shopListeners.forEach(l -> kept.putAll(l.retiring(salon, NOW))));
         assertThat(kept.get("walkInPhones").toString()).contains("9848012345");
@@ -497,9 +501,17 @@ class SalonCustomersIntegrationTest {
         assertThat(count("walk_in_contacts")).isZero();
         assertThat(count("walk_in_birthdays")).isZero();
         assertThat(count("walk_in_follow_ups")).isZero();
-        assertThat(count("whatsapp_messages WHERE status = 'CANCELLED' AND reason = 'DELETED'")).isEqualTo(1);
-        Map<?, ?> row = (Map<?, ?>) ((List<?>) field(get("/salon/customers", owner).body(), "items")).get(0);
-        assertThat(row.get("phone")).isNull();
+        // Its messages go whatever their status (their values hold names), with when each number was wished (P2)
+        assertThat(count("whatsapp_messages")).isZero();
+        assertThat(count("birthday_sent")).isZero();
+        // The walk-in's name goes from the visit, kept in the locked copy with the number (P1)
+        assertThat(kept.get("walkInPhones").toString()).contains("Venu");
+        assertThat(jdbc.queryForObject("SELECT guest_name FROM appointments WHERE id = ?", String.class, visit))
+                .isNull();
+        // With neither number nor name the visit is only counted, as any walk-in without them
+        Object list = get("/salon/customers", owner).body();
+        assertThat((List<?>) field(list, "items")).isEmpty();
+        assertThat(field(list, "unnamedWalkInVisits")).isEqualTo(1);
     }
 
 
@@ -535,7 +547,7 @@ class SalonCustomersIntegrationTest {
     @Test
     void onlyTheLatestWalkInWithANumberSaysWhetherItMayBeRemindedOnWhatsApp() {
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
-        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
+        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true, "waWords", "2026-12-17")));
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isTrue();
         // A later visit that leaves the tick out (W12: not shown for a number with a yes) keeps the yes
         CLOCK.set(NOW.plus(Duration.ofMinutes(40)));
@@ -547,7 +559,7 @@ class SalonCustomersIntegrationTest {
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
         // Ticked again later: yes again
         CLOCK.set(NOW.plus(Duration.ofMinutes(80)));
-        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
+        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true, "waWords", "2026-12-17")));
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isTrue();
         // Another salon never sees this salon's yes
         assertThat(customerStore.whatsAppYes(UUID.randomUUID(), "9848012345")).isFalse();
@@ -555,7 +567,7 @@ class SalonCustomersIntegrationTest {
 
     @Test
     void aCancelledWalkInTakesItsNumberWithIt() {
-        UUID id = id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
+        UUID id = id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true, "waWords", "2026-12-17")));
         assertThat(count("walk_in_contacts")).isEqualTo(1);
         Reply cancelled = post("/salon/appointments/" + id + "/cancel", Map.of("reason", "Added by mistake"), owner);
         assertThat(cancelled.status()).as(cancelled.text()).isEqualTo(200);
@@ -586,7 +598,7 @@ class SalonCustomersIntegrationTest {
         Reply first = call(HttpMethod.POST, "/salon/walk-ins", walkInBody(Map.of("phone", "9848012345")), owner, key);
         id(first);
         for (Map<String, Object> other : List.<Map<String, Object>>of(Map.of("phone", "9848011111"),
-                Map.of("phone", "9848012345", "whatsappOk", true), Map.of())) {
+                Map.of("phone", "9848012345", "whatsappOk", true, "waWords", "2026-12-17"), Map.of())) {
             Reply again = call(HttpMethod.POST, "/salon/walk-ins", walkInBody(other), owner, key);
             assertThat(field(again.body(), "code")).as(other.toString()).isEqualTo("IDEMPOTENCY_KEY_REUSED");
         }
@@ -612,7 +624,7 @@ class SalonCustomersIntegrationTest {
     void deletingANoNeverBringsBackAnOlderYes() {
         // A yes at one visit, then a later visit with the number and the tick taken off (a no), which the salon
         // cancels
-        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
+        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true, "waWords", "2026-12-17")));
         CLOCK.set(NOW.plus(Duration.ofMinutes(40)));
         UUID no = id(walkIn(Map.of("phone", "9848012345", "whatsappOk", false)));
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();

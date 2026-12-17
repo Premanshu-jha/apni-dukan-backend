@@ -61,7 +61,29 @@ public class ClozestTemplates implements WhatsAppTemplates {
         try {
             return provider.sendTemplate("91" + phone, name, code, values, null);
         } catch (WhatsAppProvider.ProviderException e) {
-            throw new Failed(e.reason(), e.retryable());
+            throw failed(e);
         }
+    }
+
+    @Override
+    public boolean textReady() {
+        return settings.enabled();
+    }
+
+    @Override
+    public String sendText(String phone, String text) {
+        if (!settings.enabled()) {
+            throw new Failed("NOT_SET_UP", false);
+        }
+        try {
+            return provider.sendText("91" + phone, text);
+        } catch (WhatsAppProvider.ProviderException e) {
+            throw failed(e);
+        }
+    }
+
+    /** No answer (status 0) or taken without an id (200): unknown whether it went (N4); else a clear answer. */
+    private static Failed failed(WhatsAppProvider.ProviderException e) {
+        return new Failed(e.reason(), e.retryable(), e.status() == 0 || e.status() == 200);
     }
 }
