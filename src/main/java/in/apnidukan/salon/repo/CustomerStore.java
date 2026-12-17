@@ -573,6 +573,31 @@ public class CustomerStore {
                     HAVING max(created_at) < ? LIMIT ?)""", at(before), limit);
     }
 
+    /**
+     * M11: a salon holding one walk-in number (support finds where to delete it): how many walk-in rows it has for the
+     * number, and whether a birthday is kept for it there.
+     */
+    public record NumberHolder(UUID shopId, long shopCode, String salonName, int walkIns, boolean birthday) {
+    }
+
+    /**
+     * M11: every salon holding this walk-in number (walk-in rows or a birthday), by name, at most {@code limit}. Read
+     * from the main database (support deletes right after). Indexes: ix_walk_in_contacts_phone (V151),
+     * ix_walk_in_birthdays_phone.
+     */
+    public List<NumberHolder> salonsWithNumber(String phone, int limit) {
+        return main.query("""
+                WITH w AS (SELECT shop_id, count(*) AS walk_ins FROM walk_in_contacts WHERE phone = ? GROUP BY shop_id),
+                b AS (SELECT DISTINCT shop_id FROM walk_in_birthdays WHERE phone = ?),
+                held AS (SELECT shop_id FROM w UNION SELECT shop_id FROM b)
+                SELECT s.id, s.shop_code, s.name, coalesce(w.walk_ins, 0) AS walk_ins, b.shop_id IS NOT NULL AS birthday
+                FROM held h JOIN shops s ON s.id = h.shop_id
+                LEFT JOIN w ON w.shop_id = h.shop_id LEFT JOIN b ON b.shop_id = h.shop_id
+                ORDER BY lower(s.name), s.id
+                LIMIT ?""", (rs, n) -> new NumberHolder(rs.getObject("id", UUID.class), rs.getLong("shop_code"),
+                rs.getString("name"), rs.getInt("walk_ins"), rs.getBoolean("birthday")), phone, phone, limit);
+    }
+
     /** M11: one number's walk-in rows at one salon (support deletes them on request); returns how many went. */
     public int deleteNumber(UUID shopId, String phone) {
         return main.update("DELETE FROM walk_in_contacts WHERE shop_id = ? AND phone = ?", shopId, phone);

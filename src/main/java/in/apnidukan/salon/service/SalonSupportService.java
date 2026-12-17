@@ -5,11 +5,13 @@ import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.common.context.TeamRole;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.common.text.TextCleaner;
 import in.apnidukan.common.text.TextCleaner.TextField;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.StrikeStore;
 import in.apnidukan.salon.repo.StrikeStore.Strike;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,7 +27,8 @@ import java.util.stream.Collectors;
 /**
  * Apni Dukan support (users.admin) helping a customer who says a strike was unfair: see the customer's strikes
  * and whether booking is blocked, and take one back (logged in the booking's history with the reason).
- * Like the shop pages, the admin flag is checked again in the database (404 for anyone else).
+ * Like the shop pages, the admin flag is checked again in the database (404 for anyone else). And M11: support
+ * finds the salons holding a walk-in's number and deletes it there (support people and super admins only).
  */
 @Service
 public class SalonSupportService {
@@ -39,12 +42,22 @@ public class SalonSupportService {
     private final in.apnidukan.salon.repo.CustomerStore customers;
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore messages;
+    private final RateLimiter limits;
+    private final in.apnidukan.salon.repo.SupportLog log;
     private final Clock clock;
+
+    /** Walk-in number lookups one support person may make in an hour (M11: a few a day are expected). */
+    static final int LOOKUPS_PER_HOUR = 30;
+    /** Salons a lookup lists at most (a number at more is a sign of misuse: support asks the team). */
+    static final int LOOKUP_SALONS = 50;
 
     public SalonSupportService(UserDirectory users, StrikeStore strikes, AppointmentStore appointments,
                                ShopDirectory shops, in.apnidukan.salon.repo.CustomerStore customers,
                                in.apnidukan.salon.repo.BirthdayStore birthdays,
-                               in.apnidukan.salon.repo.WalkInWhatsAppStore messages, Clock clock) {
+                               in.apnidukan.salon.repo.WalkInWhatsAppStore messages, RateLimiter limits,
+                               in.apnidukan.salon.repo.SupportLog log, Clock clock) {
+        this.limits = limits;
+        this.log = log;
         this.customers = customers;
         this.birthdays = birthdays;
         this.messages = messages;
@@ -98,6 +111,52 @@ public class SalonSupportService {
         appointments.event(appointmentId, clock.instant(), adminId, "STRIKE_REMOVED", reason);
     }
 
+    /**
+     * M11: the salons holding one walk-in number, so support can delete it where a walk-in asks without knowing the
+     * salon (support people can't open salon pages). Support people and super admins (403 SUPPORT_ONLY otherwise,
+     * field agents too); 400 INVALID_PHONE; at most {@link #LOOKUPS_PER_HOUR} an hour per person (429
+     * TOO_MANY_REQUESTS; Redis not answering: 503 SERVICE_BUSY, never let through, as each lookup tells where a person
+     * goes). An empty list when no salon has it. The number is never logged; each lookup goes in the team's change log
+     * (admin_events WALK_IN_NUMBER_LOOKUP: who, when, how many salons), as each delete does (WALK_IN_NUMBER_DELETED).
+     */
+    public List<SalonWithNumber> lookUpWalkInNumber(UUID adminId, String typed) {
+        requireSupport(adminId);
+        String phone = SalonDayService.walkInPhone(typed);
+        String key = "walk-in-lookup:" + adminId;
+        boolean allowed;
+        try {
+            allowed = limits.tryHit(key, LOOKUPS_PER_HOUR, java.time.Duration.ofHours(1));
+        } catch (DataAccessException redisDown) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
+                    "We're having a short problem. Try again in a few seconds.").retryAfter(5);
+        }
+        if (!allowed) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
+                    "Too many number lookups in the last hour. Please try again a little later.")
+                    .retryAfter(limits.secondsLeft(key));
+        }
+        List<SalonWithNumber> found = customers.salonsWithNumber(phone, LOOKUP_SALONS).stream()
+                .map(h -> new SalonWithNumber(h.shopId(), h.shopCode(), h.salonName(), h.walkIns(), h.birthday()))
+                .toList();
+        // Who looked and how many salons came back; never the number or which salons
+        log.record(adminId, "WALK_IN_NUMBER_LOOKUP", "salons found: " + found.size(), clock.instant());
+        return found;
+    }
+
+    /**
+     * M11: a salon holding the walk-in number looked up.
+     * @param walkIns  its walk-in rows for the number (0 when only a birthday is kept)
+     * @param birthday whether a birthday is kept for the number there
+     */
+    public record SalonWithNumber(UUID shopId, long shopCode, String salonName, int walkIns, boolean birthday) {
+    }
+
+    private void requireSupport(UUID adminId) {
+        if (!users.teamRole(adminId).handlesTickets()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "SUPPORT_ONLY", "Only support can do this.");
+        }
+    }
+
     /** What support's delete of one walk-in number took (M11). */
     public record NumberDeleted(int walkIns, boolean birthday) {
     }
@@ -109,9 +168,7 @@ public class SalonSupportService {
      */
     @Transactional
     public NumberDeleted deleteWalkInNumber(UUID adminId, UUID shopId, String typed) {
-        if (!users.teamRole(adminId).handlesTickets()) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "SUPPORT_ONLY", "Only support can do this.");
-        }
+        requireSupport(adminId);
         String phone = SalonDayService.walkInPhone(typed);
         if (shops.find(shopId).isEmpty()) {
             throw new ApiException(HttpStatus.NOT_FOUND, "SHOP_NOT_FOUND", "No salon has this id.");
@@ -119,6 +176,9 @@ public class SalonSupportService {
         int rows = customers.deleteNumber(shopId, phone);
         boolean birthday = birthdays.deleteWalkIn(shopId, phone);
         messages.deleteNumber(shopId, phone, clock.instant());
+        // In the same transaction: who deleted and how much; never the number or the salon
+        log.record(adminId, "WALK_IN_NUMBER_DELETED",
+                "walk-in rows: " + rows + ", birthday: " + (birthday ? "yes" : "no"), clock.instant());
         return new NumberDeleted(rows, birthday);
     }
 
