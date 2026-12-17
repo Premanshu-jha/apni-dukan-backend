@@ -79,11 +79,15 @@ public class LoyaltyController {
 
     /**
      * The walk-in form's prices once a number is typed: every service with the number's loyalty reward where it is
-     * lower than the offer ({@code reward} set when there is one), worked out here. 400 INVALID_PHONE.
+     * lower than the offer ({@code reward} set when there is one), worked out here. 400 INVALID_PHONE. It tells
+     * whether the number has a reward here, so it counts on the same 120 an hour as the number's other lookups
+     * (Nikhil's R2): 429 TOO_MANY_REQUESTS, 503 SERVICE_BUSY (GET /salon/walk-ins/prices, without a number, doesn't).
      */
     @PostMapping("/api/v1/salon/walk-ins/prices")
-    public BookingResponses.WalkInPrices walkInPrices(@Valid @RequestBody PricesRequest in) {
-        return day.walkInPrices(currentUser.get().userId(), in.at(), in.phone());
+    public BookingResponses.WalkInPrices walkInPrices(@Valid @RequestBody PricesRequest body) {
+        UUID me = currentUser.get().userId();
+        SalonWhatsApp.requireNumberReadsLeft(limits, me);
+        return day.walkInPrices(me, body.at(), body.phone());
     }
 
     /** A customer's loyalty on their page: 403 NOT_ALLOWED, 404 CUSTOMER_NOT_FOUND, 409 PLAN_FEATURE. */
