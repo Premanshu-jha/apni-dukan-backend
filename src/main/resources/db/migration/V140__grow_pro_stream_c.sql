@@ -69,6 +69,14 @@ CREATE INDEX ix_loyalty_rewards_used ON loyalty_rewards (shop_id, used_at DESC, 
 CREATE INDEX ix_loyalty_rewards_held ON loyalty_rewards (earned_at) WHERE status = 'HELD';
 CREATE INDEX ix_loyalty_rewards_who ON loyalty_rewards (who);
 
+-- A service priced with a loyalty reward keeps its list price without an offer (BookedService: pricedAs LOYALTY),
+-- so the rule "a list price only with an offer" (V37) becomes "an offer always with its list price". NOT VALID,
+-- then validated: the scan takes no lock that stops bookings.
+ALTER TABLE appointment_services DROP CONSTRAINT ck_appointment_services_offer;
+ALTER TABLE appointment_services ADD CONSTRAINT ck_appointment_services_offer
+    CHECK (offer_id IS NULL OR list_price_paise IS NOT NULL) NOT VALID;
+ALTER TABLE appointment_services VALIDATE CONSTRAINT ck_appointment_services_offer;
+
 -- How far LoyaltyJob has read the completed visits (visit_follow_ups and walk_in_follow_ups by completed_at, then
 -- appointment id: many visits completed by one statement share a moment)
 CREATE TABLE loyalty_marks (
