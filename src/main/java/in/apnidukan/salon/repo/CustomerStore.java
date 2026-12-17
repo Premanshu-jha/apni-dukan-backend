@@ -204,11 +204,27 @@ public class CustomerStore {
             """;
 
     /**
+     * The day a customer whose last visit is {@code a} (its walk-in contact {@code w} joined LEFT) is due, as their
+     * come-back reminder works it out: on Grow and Pro (the one parameter, true) their own usual gap when they have one
+     * (VisitFollowUpStore.ownGapAt: 3+ visit days at the salon, the median of the last up to 5 gaps, kept within 7 to
+     * 180 days, after the visit's India date), else the services' (the visit's India end date plus the shortest
+     * non-zero come-back interval of its services); null when every service of it has 0 ("no reminder": nobody is
+     * due, own gap included). Online customers and walk-ins with a number have an own gap, as their reminders do; a
+     * walk-in known only by name keeps the services' days. Also read by DashboardStore's Due.
+     */
+    static final String DUE_ON = "coalesce(CASE WHEN ?::boolean THEN date((CASE WHEN a.kind = 'BOOKING' THEN "
+            + VisitFollowUpStore.ownGapAt(VisitFollowUpStore.BOOKING_VISITS) + " WHEN w.phone IS NOT NULL THEN "
+            + VisitFollowUpStore.ownGapAt(VisitFollowUpStore.WALK_IN_VISITS) + " END) AT TIME ZONE 'Asia/Kolkata') END, "
+            + "(SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days) "
+            + "FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id "
+            + "WHERE aps.appointment_id = a.id AND ss.return_after_days > 0))";
+
+    /**
      * The DUE list (CustomerFilter.DUE): as LIST, with the chips' counts the same, but the page holds only those due
-     * in the days given, and their count. The due day is worked out once per customer (a LATERAL on their last
-     * visit, by key); a customer whose last visit has no come-back interval has no row there, so is never due.
-     * Parameters: now, shop, shop (its services), search twice, shop (still to come), first day,
-     * last day, after last visit twice and after id (null on the first page), page size.
+     * in the days given, and their count. The due day ({@link #DUE_ON}) is worked out once per customer (a LATERAL on
+     * their last visit, by key); a customer whose last visit has no come-back interval is never due.
+     * Parameters: now, shop, shop (its services), search twice, shop (still to come), own gap (Grow and Pro), first
+     * day, last day, after last visit twice and after id (null on the first page), page size.
      */
     private static final String LIST_DUE = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
             , f AS (
@@ -218,12 +234,12 @@ public class CustomerStore {
             , fd AS (
                 SELECT f.* FROM f
                 CROSS JOIN LATERAL (
-                    SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days) AS due_on
+                    SELECT
+                    """ + DUE_ON + """
+                         AS due_on
                     FROM appointments a
-                    JOIN appointment_services aps ON aps.appointment_id = a.id
-                    JOIN salon_services ss ON ss.id = aps.service_id
-                    WHERE a.id = f.last_id AND ss.return_after_days > 0
-                    GROUP BY a.id, a.ends_at
+                    LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
+                    WHERE a.id = f.last_id
                 ) d
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = f.k)
                   AND d.due_on BETWEEN ?::date AND ?::date
@@ -286,9 +302,10 @@ public class CustomerStore {
      *
      * @param search   part of a name, any case (null: everyone)
      * @param afterAt  the last item's lastVisitAt (null on the first page), with afterId its id
+     * @param ownGap   the DUE list uses the customers' own usual gap (Grow and Pro: {@link #DUE_ON})
      */
     public Page page(UUID shopId, Instant now, String search, CustomerFilter filter, Instant afterAt, UUID afterId,
-                     int size) {
+                     int size, boolean ownGap) {
         return reads.read(jdbc -> {
             List<Customer> items = new ArrayList<>();
             Counts[] counts = new Counts[1];
@@ -303,6 +320,7 @@ public class CustomerStore {
                 ps.setString(++i, search);
                 if (due) {
                     ps.setObject(++i, shopId);   // still to come
+                    ps.setBoolean(++i, ownGap);
                     ps.setObject(++i, today);
                     ps.setObject(++i, today.plusDays(CustomerFilter.DUE_DAYS - 1L));
                 } else {

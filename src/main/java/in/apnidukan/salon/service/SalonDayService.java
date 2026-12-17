@@ -26,6 +26,8 @@ import in.apnidukan.salon.api.BookingResponses.PauseView;
 import in.apnidukan.salon.api.BookingResponses.UpcomingChanges;
 import in.apnidukan.salon.api.BookingResponses.WalkInOption;
 import in.apnidukan.salon.api.BookingResponses.WalkInPrice;
+import in.apnidukan.salon.api.BookingResponses.WalkInPrices;
+import in.apnidukan.salon.api.BookingResponses.RewardPercent;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.AppointmentKind;
@@ -185,6 +187,8 @@ public class SalonDayService {
     private final WalkInWhatsApp whatsApp;
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
     private final SalonFeatures features;
+    /** Pro loyalty: a walk-in's earned reward in its price (Loyalty.price). */
+    private final Loyalty loyalty;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
@@ -192,7 +196,8 @@ public class SalonDayService {
                            ShopMemberships memberships, UserDirectory users, SalonEtags etags, SalonSetups setups,
                            SalonVersionStore versions, VisitFollowUpStore followUps, CustomerStore customers,
                            WalkInWhatsApp whatsApp, in.apnidukan.salon.repo.BirthdayStore birthdays,
-                           SalonFeatures features, Clock clock) {
+                           SalonFeatures features, Loyalty loyalty, Clock clock) {
+        this.loyalty = loyalty;
         this.customers = customers;
         this.whatsApp = whatsApp;
         this.birthdays = birthdays;
@@ -448,12 +453,16 @@ public class SalonDayService {
         List<UUID> kept = all.stream().filter(a -> a.kind() == AppointmentKind.WALK_IN
                 && a.status() == AppointmentStatus.CONFIRMED).map(Appointment::id).toList();
         Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
+        Map<UUID, Integer> rewarded = loyalty.percents(services);   // loyalty lines' percent (Loyalty.percents)
         List<BarberColumn> columns = barbers.stream().map(b -> new BarberColumn(b.getId(), b.getName(),
                 Availability.working(weeks.getOrDefault(b.getId(), List.of()).stream().map(StaffShift::shift)
                         .toList(), day).stream().map(i -> hours(i, day)).toList(),
                 all.stream().filter(a -> a.staffId().equals(b.getId()))
-                        .map(a -> view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
-                                reminders.get(a.id())))
+                        .map(a -> {
+                            AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
+                                    reminders.get(a.id()));
+                            return rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v;
+                        })
                         .toList()))
                 .toList();
         // Until when time alone can't change it: the first start still to come of a booking waiting on it
@@ -547,9 +556,37 @@ public class SalonDayService {
         Map<UUID, SalonOffer> byId = offers.stream().collect(Collectors.toMap(SalonOffer::id, o -> o));
         return SalonOffer.price(setup.services(), offers, start)
                 .stream()
-                .map(s -> new WalkInPrice(s.serviceId(), s.pricePaise(),
-                        s.priceIsFrom(), s.listPricePaise(), s.offerId() == null ? null : until(byId.get(s.offerId()))))
+                .map(s -> walkInPrice(s, byId))
                 .toList();
+    }
+
+    private static WalkInPrice walkInPrice(BookedService s, Map<UUID, SalonOffer> offers) {
+        return new WalkInPrice(s.serviceId(), s.pricePaise(), s.priceIsFrom(), s.listPricePaise(),
+                s.offerId() == null ? null : until(offers.get(s.offerId())),
+                s.offerId() != null ? "OFFER" : s.listPricePaise() != null ? "LOYALTY" : "LIST");
+    }
+
+    /**
+     * As {@link #walkInPrices(UUID, Instant)}, for a walk-in with this number (400 INVALID_PHONE): each service also
+     * with the number's earned loyalty reward when that is lower (Loyalty.price, the same rule and rounding as
+     * {@link #addWalkIn}, so the sum of the chosen services is the total addWalkIn checks). The money is worked out
+     * here, never by the app.
+     */
+    @Transactional
+    public WalkInPrices walkInPrices(UUID userId, Instant at, String typedPhone) {
+        Caller c = access.walkIns(userId);
+        String phone = walkInPhone(typedPhone);
+        Instant now = now().truncatedTo(ChronoUnit.MINUTES);
+        Instant start = at != null && at.isAfter(now) && today(at).equals(today(now))
+                ? at.truncatedTo(ChronoUnit.MINUTES) : now;
+        SalonSetups.Setup setup = setups.of(c.shopId());
+        List<SalonOffer> offers = setup.offersFrom(today(start));
+        Map<UUID, SalonOffer> byId = offers.stream().collect(Collectors.toMap(SalonOffer::id, o -> o));
+        Loyalty.Priced priced = loyalty.price(c.shopId(), Loyalty.walkIn(phone),
+                SalonOffer.price(setup.services(), offers, start), now());
+        return new WalkInPrices(priced.lines().stream().map(s -> walkInPrice(s, byId)).toList(),
+                priced.reward() == null ? null
+                        : new RewardPercent(priced.reward().percent()));
     }
 
     /** When the offer's hours end today, as "14:00" (India time); null when it runs all day. */
@@ -633,8 +670,11 @@ public class SalonDayService {
             throw new ApiException(HttpStatus.CONFLICT, "WALK_IN_TIME_PASSED",
                     "That time has just passed. Pick another time.");
         }
-        List<BookedService> chosen = SalonOffer.price(
-                calendar.chosenServices(setup, in.serviceIds()), setup.offersFrom(today(start)), start);
+        // Then, with the number, its earned loyalty reward (Pro) when it gives the lower total (its row locked until
+        // the walk-in is saved, so two at once never use one reward)
+        Loyalty.Priced loyal = loyalty.price(c.shopId(), phone == null ? null : Loyalty.walkIn(phone), SalonOffer.price(
+                calendar.chosenServices(setup, in.serviceIds()), setup.offersFrom(today(start)), start), now);
+        List<BookedService> chosen = loyal.lines();
         long total = chosen.stream().mapToLong(BookedService::pricePaise).sum();
         if (in.expectedPricePaise() != null && in.expectedPricePaise() != total) {
             // An offer started or ended (or a price was edited) after the screen read the prices: nothing is added
@@ -676,6 +716,7 @@ public class SalonDayService {
                     : barber.name() + " isn't free right now. Pick a barber who is free now.", details);
         }
         appointments.insertServices(a.id(), chosen);
+        loyalty.hold(loyal, a.id(), barber.id());
         if (phone != null) {
             String language = users.language(c.userId());
             customers.addWalkInContact(a.id(), c.shopId(), phone, in.whatsappOk(), words,
@@ -699,7 +740,7 @@ public class SalonDayService {
             }
         }
         appointments.event(a.id(), now, c.userId(), later ? "WALK_IN_KEPT" : "WALK_IN_STARTED", null);
-        return salonView(c, a);
+        return salonView(c, a).withLoyalty(loyal.percent(), loyal.kept());
     }
 
     /**
@@ -1458,9 +1499,13 @@ public class SalonDayService {
                 && a.status() == AppointmentStatus.CONFIRMED).map(Appointment::id).toList();
         Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
         Instant now = now();
-        return list.stream().map(a -> view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
-                        reminders.get(a.id())))
-                .toList();
+        // A visit priced with a loyalty reward: its percent on those lines, on every read (Loyalty.percents)
+        Map<UUID, Integer> rewarded = loyalty.percents(services);
+        return list.stream().map(a -> {
+            AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
+                    reminders.get(a.id()));
+            return rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v;
+        }).toList();
     }
 
     /**

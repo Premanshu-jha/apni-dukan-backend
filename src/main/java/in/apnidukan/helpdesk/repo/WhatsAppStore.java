@@ -345,6 +345,16 @@ public class WhatsAppStore {
                 "SELECT EXISTS (SELECT 1 FROM whatsapp_opt_outs WHERE phone = ?)", Boolean.class, phone));
     }
 
+    /** Which of these numbers (WhatsApp's form) asked for no WhatsApp. */
+    public java.util.List<String> optedOutAmong(java.util.Collection<String> phones) {
+        if (phones.isEmpty()) {
+            return java.util.List.of();
+        }
+        return jdbc.query("SELECT phone FROM whatsapp_opt_outs WHERE phone = ANY(?)", ps -> {
+            ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray()));
+        }, (rs, i) -> rs.getString(1));
+    }
+
     /** When this number (WhatsApp's form) asked for no WhatsApp, if it did. */
     public Optional<Instant> optedOutSince(String phone) {
         return jdbc.query("SELECT since FROM whatsapp_opt_outs WHERE phone = ?",

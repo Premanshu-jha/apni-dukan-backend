@@ -120,8 +120,9 @@ theirs in the last 12 months.
 
 No API change. On Grow/Pro a customer with 3+ visit days at the salon is reminded after their own usual gap (median
 of the last up to 5 gaps, 7–180 days) instead of the services' days; a service with 0 days sends none to anyone.
-Online customers in the app (`BOOKING_COME_BACK`, as today), walk-ins with a yes on WhatsApp (T2). *Open (stream C):*
-the Dashboard's "Due this week" and the Customers "Due" filter still use the services' days.
+Online customers in the app (`BOOKING_COME_BACK`, as today), walk-ins with a yes on WhatsApp (T2). The Dashboard's "Due this week" and the Customers "Due" filter use the same rule on Grow/Pro (stream C); Due's
+`auto` ("Clozest reminds N of them") counts online customers whose reminder is still to go and walk-ins whose number's
+latest row at the salon has a WhatsApp yes, not STOPPED, with that visit's reminder still to go.
 
 ## 3. Barbers' week and leave requests (Grow) — contract (stream B)
 
@@ -207,11 +208,19 @@ Messages (inbox and push, no SMS), with the link each opens: `SALON_LEAVE_REQUES
 the owner.": never "got a no", decided 17 Dec 2026) and `SALON_LEAVE_CLOSED` (barber) open `/salon/leave`. The partner app shows only `SALON_`, `SHOP_`, `PARTNERHELP_` types, so its keys become
 `notifications.typeSALON_LEAVE_…`.
 
-## 4. Loyalty (Pro) — contract (stream C)
+## 4. Loyalty (Pro) — built (stream C, `feat/grow-pro-c`)
+
+Rule (Premanshu): every 6th visit 50% off by default; the owner changes the two numbers (4–10 visits, 10–100%). A
+visit counts once it is done (completed, with a priced service), one a day per customer (the India date of its start),
+online customers by their account, walk-ins only by their number, only while the salon is on Pro, from the day it is
+on Pro (`proFrom`). After `every − 1` counted visits the reward is earned; the next visit is the reward visit. Visits
+count for 12 months after the customer's last one. Leaving Pro: nothing new counts; an earned reward is still given for
+30 days. The backend works every price out; the app never computes money.
 
 ### 4.1 `GET /api/v1/salon/loyalty`, `PUT /api/v1/salon/loyalty`
 
-GET: owner and helpers; PUT: owner, Pro only (409 `PLAN_FEATURE`). Not on Pro: GET answers `"available": false`.
+GET: owner and helpers (barbers 403 `NOT_ALLOWED`); PUT: owner (helpers 403 `OWNER_ONLY`), Pro only (409
+`PLAN_FEATURE`). Not on Pro: GET answers `"available": false` and every other field null.
 
 ```json
 {
@@ -223,42 +232,95 @@ GET: owner and helpers; PUT: owner, Pro only (409 `PLAN_FEATURE`). Not on Pro: G
   "rewardsNext": null
 }
 ```
-PUT body `{"every": 8, "percent": 50}`: 400 `VALIDATION_FAILED` with `details.every` (4–10) or `details.percent`
-(10–100). `rewards`: 30 a page, newest first; `rewardsNext` `{"afterAt": "…", "afterId": "…"}` or null; more with
-`GET /api/v1/salon/loyalty/rewards?afterAt=…&afterId=…`.
+PUT body `{"every": 8, "percent": 50}` (both required): 400 `VALIDATION_FAILED` with `details.every` (4–10) and/or
+`details.percent` (10–100); answers as GET. A change counts for new visits: visits already counted stay, an earned
+reward keeps its percent; a customer who already has `every − 1` under the new rule gets the reward at once.
+`rewards` (rewards given): 30 a page, newest first; `rewardsNext` `{"afterAt": "…", "afterId": "…"}` or null; more with
+`GET /api/v1/salon/loyalty/rewards?afterAt=…&afterId=…` → `{"rewards": […], "rewardsNext": …}` (not on Pro: `[]`).
+`offPaise`: what the reward took off the list prices; `day`: the visit's India date; `name`: an online customer's name,
+a walk-in's typed name (null if none).
 
 ### 4.2 `POST /api/v1/salon/loyalty/number`
 
-Anyone who may add walk-ins. Body `{"phone": "…"}`. Answer
-`{"available": true, "count": 4, "every": 6, "percent": 50, "reward": null}`; `reward` `{"percent": 50}` when earned.
-`count`: counted visits since the last reward (W08). Not Pro (and over 30 days since Pro): `"available": false`, the
-rest null; within those 30 days an earned `reward` still shows.
+Anyone who may add walk-ins. Body `{"phone": "…"}` (400 `INVALID_PHONE`). Answer
+`{"available": true, "count": 4, "every": 6, "percent": 50, "reward": null}`.
 
-### 4.3 Pricing
+- `count`: the visits **already counted** for this number since its last reward, **not this visit** (done visits only,
+  one a day). So this visit is number `count + 1` of `every`: the counter shows "this is visit {count+1} of {every}".
+  It is never more than `every − 2` while `reward` is null.
+- `reward`: `{"percent": 50}` when a reward is earned and waiting: this visit is the reward visit ("Loyalty reward:
+  {percent}% off this visit"); `count` is then 0 (the visits that earned it are behind the reward). Null otherwise
+  (also while a reward is held by another visit of this number not done yet).
+- Not on Pro and more than 30 days after Pro: `"available": false`, the rest null. Within those 30 days:
+  `"available": false`, `count`/`every`/`percent` null, `reward` still shown (and used).
 
-The walk-in answer, the price check (`expectedPricePaise`) and the customer app's booking price use an earned reward
-when it gives a lower price than the offer: that service line gets `"pricedAs": "LOYALTY"` (new; else `"OFFER"` or
-`"LIST"`) and `"loyaltyPercent"`. When the offer is lower, the reward stays and the answer has `"loyaltyKept": true`
-(W10). A reward visit cancelled or a no-show gives the reward back.
+### 4.3 Pricing (the backend works it out)
 
-## 5. Pro insights — contract (stream C)
+The reward's price of a service: its list price less the reward's percent, to the nearest rupee (half a rupee up),
+never below ₹1 — as `SalonOffer.priceOf` — except 100% = ₹0 (and a ₹0 service stays ₹0). Not with an offer on the same
+service: **each service takes the lower of the offer price and the reward price** (equal: the offer). The reward is
+used on a visit when it makes at least one chosen service cheaper; when it makes none cheaper it stays for the next
+visit.
 
-- **Did my offer work?** `GET /api/v1/salon/offers/{id}/result` (owner and helpers; Pro; ended offers only, else 409
-  `WRONG_STATUS`): `{"visits": 23, "usual": 14}`; `usual` null when the salon wasn't on Clozest for the whole
-  comparison period (O02). Counted for the hours the offer actually ran.
-- **Monday summary.** `GET` and `PUT /api/v1/salon/summaries` gain `"weekly": true|false` (owner; null when not Pro).
-  `SALON_WEEK_SUMMARY` goes Mondays 8:00 India time to Pro owners who left it on, opening `/salon/dashboard`, with the values
-  `visits`, `before`, `income` (rupees), `newCustomers` for `notifications.weekSummaryBody`. Not sent when the salon had
-  no visits last week.
+- **Walk-in form**: `POST /api/v1/salon/walk-ins/prices` (anyone who may add walk-ins), body `{"phone": "…", "at":
+  "<instant>"}` (`at` optional, as GET's `?at=`; the number in the body, never the URL; 400 `INVALID_PHONE`). Answer
+  `{"prices": [{"serviceId", "pricePaise", "priceIsFrom", "listPricePaise", "offerUntil", "pricedAs"}], "reward":
+  {"percent": 50} | null}`: every active service priced for this number, `pricedAs` `OFFER`, `LOYALTY` or `LIST`. The
+  sum of the chosen services is exactly the total `POST /salon/walk-ins` checks (`expectedPricePaise`). The screen
+  reads it when a number is typed (and again with the minute's refresh); without a number, `GET /walk-ins/prices`
+  as today (its items now also carry `pricedAs`).
+- **The walk-in** (`POST /salon/walk-ins`) and **the customer app's booking** (`POST /bookings`) price the same way;
+  each service line has `"pricedAs"` (`OFFER` / `LOYALTY` / `LIST`) and, on its `LOYALTY` lines, `"loyaltyPercent"`
+  (on every read of the visit: the day, upcoming, history, my bookings), and the answer of the walk-in or booking
+  just made has `"loyaltyKept": true` when there was an earned reward that made no service cheaper (W10). A booking's
+  `totalListPricePaise` is set when an offer or the reward lowered a line. A different `expectedPricePaise`: 409
+  `PRICE_CHANGED`, `details.pricePaise` the total now.
+- A reward priced into a visit is held by it (two walk-ins at once never share one): used when the visit is done,
+  given back when it is cancelled or a no-show. A booking moved to another time is priced again (the reward stays
+  where it is still lower, else it is given back). Customer app slot prices don't show the reward.
 
-## 6. Priority support (Pro) — contract (stream C)
+### 4.4 `GET /api/v1/salon/customers/{id}/loyalty` (the customer's page, C08/C09)
 
-- Tickets from someone of a Pro salon get `"pro": true` when made; admin lists show it and take `?pro=true`.
+Owner and helpers (barbers 403 `NOT_ALLOWED`), `{id}` as in the Customers list (404 `CUSTOMER_NOT_FOUND`), Pro only
+(409 `PLAN_FEATURE`, also within the 30 days after Pro). Online and walk-in customers:
+
+```json
+{"countsForLoyalty": true, "count": 4, "every": 6, "percent": 50, "reward": null, "given": 2}
+```
+`count` and `reward` as §4.2 ("{count} of {every} visits", "Next visit is {percent}% off"); `given`: rewards given to
+them at this salon ("{given} rewards given"). A walk-in known only by name: `{"countsForLoyalty": false}` and the rest
+null ("Walk-ins count for loyalty only with their number").
+
+## 5. Pro insights — built (stream C)
+
+- **Did my offer work?** `GET /api/v1/salon/offers/{id}/result` (owner and helpers; Pro, else 409 `PLAN_FEATURE`;
+  ended offers only — ended early, or its last day over — else 409 `WRONG_STATUS`; 404 `OFFER_NOT_FOUND`):
+  `{"visits": 23, "usual": 14}`. `visits`: completed visits (by their start) in the hours the offer actually ran (each
+  day from its first to its last or the day it was ended, within its hours, from when it was published, until it was
+  ended). `usual`: the same windows moved back by the number of days it ran. `usual` null when the salon wasn't
+  approved for the whole comparison period (O02).
+- **Batch, for the offers list** (no call per offer): `GET /api/v1/salon/offers/results?ids=<id>,<id>,…` (1–30 ids,
+  else 400 `VALIDATION_FAILED` `details.ids`; same access and plan rule) → `{"results": [{"offerId", "visits",
+  "usual"}]}` in the order asked; offers still running or not this salon's are left out. The app sends the ids of the
+  ended offers on the page it shows.
+- **Monday summary.** `GET` and `PUT /api/v1/salon/summaries` gain `"weekly": true|false` (a Pro salon's owner; null
+  for helpers, barbers and below Pro). PUT with `weekly` by a helper or barber: 403 `OWNER_ONLY`; by the owner of a
+  salon not on Pro: 409 `PLAN_FEATURE` (the morning and evening choices stay anyone's). `SALON_WEEK_SUMMARY` goes
+  Mondays from 8:00 India time to Pro owners who left it on, opening `/salon/dashboard`, title "Last week", with the
+  values `visits`, `before`, `income` (rupees), `newCustomers` for `notifications.weekSummaryBody`. Not sent when the
+  salon had no visits last week (Monday 00:00 to Sunday 23:59 India time).
+
+## 6. Priority support (Pro) — built (stream C)
+
+- Tickets from someone (owner, helper, barber) of a Pro salon get `"pro": true` when made (kept if the salon drops
+  later); admin list items have `pro`, `callbackAt`, `callbackDoneAt`; `GET /api/v1/admin/tickets?pro=true`.
 - `POST /api/v1/help/callback` — owner of a Pro salon, body `{}`. Answer 201
-  `{"askedAt": "…", "phone": "98480 12345", "inCallHours": true}` (`inCallHours` false from 7 PM to 10 AM India time).
-  409 `CALLBACK_WAITING` (`details` = the same body) while one waits; 409 `PLAN_FEATURE`.
-- `GET /api/v1/help/callback` → the waiting request or `null`.
-- Admin: `POST /api/v1/admin/tickets/{id}/called`.
+  `{"askedAt": "…", "phone": "98480 12345", "inCallHours": true}` (`inCallHours`: asked from 10:00 to 18:59 India time;
+  false from 19:00 to 09:59). 409 `CALLBACK_WAITING` (`details` = the waiting one's body) while one waits; 403
+  `OWNER_ONLY` (helpers, barbers); 409 `PLAN_FEATURE` (not Pro, no salon). Made as Need help makes a ticket, so also
+  403 `PROFILE_INCOMPLETE` (no verified email) and 429 `TOO_MANY_TICKETS`.
+- `GET /api/v1/help/callback` → the waiting request, or JSON `null` (200, `application/json`) when none.
+- Admin: `POST /api/v1/admin/tickets/{id}/called` → the ticket; 409 `WRONG_STATUS` when it isn't a call-back waiting.
 
 ## 7. Support deletes one walk-in number (M11) — stream A
 

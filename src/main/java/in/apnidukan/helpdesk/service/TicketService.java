@@ -105,15 +105,19 @@ public class TicketService {
     private final PrivacyVault vault;
     /** The salon module's walk-in side, told of STOP and START. */
     private final List<in.apnidukan.common.context.WhatsAppReplies> replies;
+    /** Whether a salon is on Pro (the salon module's plans): its people's tickets are tagged Pro when made. */
+    private final List<in.apnidukan.common.context.ProSalons> proSalons;
 
     public TicketService(TicketStore store, TicketAssigner assigner, UserDirectory users, List<ProfileFacts> facts,
                          Notifications notifications, FileRefs files,
                          Clock clock, @Value("${app.helpdesk.new-per-hour}") int newPerHour,
                          @Value("${app.helpdesk.emails-per-hour}") int emailsPerHour, WhatsAppStore whatsapp,
                          WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault,
-                         List<in.apnidukan.common.context.WhatsAppReplies> replies) {
+                         List<in.apnidukan.common.context.WhatsAppReplies> replies,
+                         List<in.apnidukan.common.context.ProSalons> proSalons) {
         this.vault = vault;
         this.replies = List.copyOf(replies);
+        this.proSalons = List.copyOf(proSalons);
         this.whatsapp = whatsapp;
         this.whatsappSettings = whatsappSettings;
         this.memberships = memberships;
@@ -323,7 +327,7 @@ public class TicketService {
     private Ticket open(TicketSource source, String subject, UUID requesterId, String email, String name, String text,
                         int attachments, String messageId, boolean verified, String about, Instant now) {
         UUID to = assigner.next(requesterId);
-        Ticket t = store.insert(source, subject, requesterId, email, name, to, verified, now);
+        Ticket t = tagged(store.insert(source, subject, requesterId, email, name, to, verified, now));
         store.addMessage(t.id(), "IN", requesterId, text, attachments, messageId, verified, about, now);
         store.addEvent(t.id(), null, "CREATED", switch (source) {
             case EMAIL -> "By email";
@@ -484,7 +488,7 @@ public class TicketService {
             // Made by the same form in another tab at this very moment
             return new FromEmail(false, again(adminId, store.findByRequest(requestId).orElseThrow(), hash));
         }
-        Ticket t = inserted.get();
+        Ticket t = tagged(inserted.get());
         // Written as the account's own only when the phone is confirmed theirs (then they see it in My requests)
         store.addMessage(t.id(), "IN", account, text, 0, null, true, arrived);
         attach(t, adminId, sent);
@@ -992,9 +996,9 @@ public class TicketService {
         String subject = text.isBlank() ? "WhatsApp message" : MessageText.subjectFrom(text, SUBJECT_MAX);
         String name = account == null && m.name() != null && !m.name().isBlank()
                 ? MessageText.line("name", m.name(), 0, Integer.MAX_VALUE) : null;
-        Ticket t = store.insert(TicketSource.WHATSAPP, subject, account, null,
+        Ticket t = tagged(store.insert(TicketSource.WHATSAPP, subject, account, null,
                 name == null || name.isBlank() ? null : (name.length() <= 100 ? name : name.substring(0, 100)),
-                m.phone(), to, true, now);
+                m.phone(), to, true, now));
         store.addWhatsAppMessage(t.id(), "IN", account, text, m.id(), now);
         store.addEvent(t.id(), null, "CREATED", "By WhatsApp", now);
         store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
@@ -1159,6 +1163,13 @@ public class TicketService {
      */
     @Transactional(readOnly = true)
     public List<Summary> list(UUID adminId, String view, UUID assignee, Instant before, UUID beforeId) {
+        return list(adminId, view, assignee, false, before, beforeId);
+    }
+
+    /** As above; {@code proOnly}: only tickets from Pro salons (priority support). */
+    @Transactional(readOnly = true)
+    public List<Summary> list(UUID adminId, String view, UUID assignee, boolean proOnly, Instant before,
+                              UUID beforeId) {
         TeamRole role = requireHandles(adminId);
         String v = view == null || view.isBlank() ? "ACTIVE" : view.toUpperCase(Locale.ROOT);
         Set<TicketStatus> statuses = switch (v) {
@@ -1187,6 +1198,7 @@ public class TicketService {
             return List.of();
         }
         List<Ticket> tickets = store.list(unassigned ? null : assignee, statuses, unassigned, v.equals("TO_TELL"),
+                proOnly,
                 v.equals("OVERDUE") ? overdue : v.equals("DUE_SOON") ? dueSoon : null,
                 v.equals("DUE_SOON") ? overdue : null, before, beforeId, PAGE);
         Map<UUID, String> names = names(tickets);
@@ -1421,8 +1433,8 @@ public class TicketService {
                 ? messages.stream().filter(x -> x.seq() >= seq && theirs(t, x)).toList() : List.of(m);
         Instant now = clock.instant();
         String subject = m.body().isBlank() ? "(a file they sent)" : MessageText.subjectFrom(m.body(), SUBJECT_MAX);
-        Ticket made = store.insert(t.source(), subject, t.requesterId(), t.requesterEmail(), t.requesterName(),
-                t.requesterPhone(), t.assigneeId(), t.senderVerified(), now);
+        Ticket made = tagged(store.insert(t.source(), subject, t.requesterId(), t.requesterEmail(), t.requesterName(),
+                t.requesterPhone(), t.assigneeId(), t.senderVerified(), now));
         store.copyRouting(made.id(), t.id());
         for (TicketMessage x : moving) {
             if (!store.moveMessage(x.id(), t.id(), made.id())) {
@@ -2434,6 +2446,17 @@ public class TicketService {
 
     // ---------- helpers ----------
 
+    /** A ticket just made, tagged Pro when its requester is someone (owner, helper, barber) of a salon on Pro. */
+    private Ticket tagged(Ticket t) {
+        return t.requesterId() != null && fromProSalon(t.requesterId()) ? store.tagPro(t) : t;
+    }
+
+    /** Whether this person is someone of a salon on Pro now. */
+    public boolean fromProSalon(UUID userId) {
+        return memberships.find(userId).filter(m -> "SALON".equals(m.shopType()))
+                .map(m -> proSalons.stream().anyMatch(p -> p.pro(m.shopId()))).orElse(false);
+    }
+
     private TeamRole requireHandles(UUID adminId) {
         TeamRole role = users.teamRole(adminId);
         if (!role.handlesTickets()) {
@@ -2473,7 +2496,7 @@ public class TicketService {
                 preview == null || !"OUT".equals(preview.direction()) ? null : preview.authorId(),
                 // "Tell them yourself": by when the acknowledgement is due (24 hours from when it came in or was
                 // opened again by them), while it isn't sent
-                t.notAcknowledged() ? t.dueFrom().plus(ACK_WITHIN) : null);
+                t.notAcknowledged() ? t.dueFrom().plus(ACK_WITHIN) : null, t.pro(), t.callbackAt(), t.callbackDoneAt());
     }
 
     /** Summaries for a list page, each with its newest message and unread mark (one query for the page). */
@@ -2597,12 +2620,15 @@ public class TicketService {
      *                     Unassigned one); nobody has yet
      * @param previewBy    who wrote support's newest message (their name); null when the newest isn't ours
      * @param previewById  that support person's id (the admin shows "You:" for one's own)
+     * @param pro          it came from someone of a salon on Pro (priority support: "We reply to Pro salons first")
+     * @param callbackAt   a "Call me back": when they asked (call their sign-in number); null for other tickets
+     * @param callbackDoneAt when support marked it called; null while it waits
      */
     public record Summary(UUID id, String number, String subject, TicketStatus status, TicketSource source,
                           String requester, UUID assigneeId, String assigneeName, Instant createdAt,
                           Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged,
                           Instant reopenedAt, String preview, String previewFrom, boolean unread, String previewBy,
-                          UUID previewById, Instant tellBy) {
+                          UUID previewById, Instant tellBy, boolean pro, Instant callbackAt, Instant callbackDoneAt) {
     }
 
     /**

@@ -635,7 +635,7 @@ class SalonCustomersIntegrationTest {
         UUID srinivas = person("Srinivas Reddy");
         visit(srinivas, null, null, daysAgo(2), ravi, haircut);
         String phone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, srinivas);
-        CustomerStore.Customer shown = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31)
+        CustomerStore.Customer shown = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31, false)
                 .items().get(0);
         assertThat(shown.userPhone()).isEqualTo(phone);
         CustomerStore.Key key = customerStore.key(salon, shown.id()).orElseThrow();

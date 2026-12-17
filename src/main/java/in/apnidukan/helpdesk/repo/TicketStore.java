@@ -30,7 +30,7 @@ public class TicketStore {
 
     private static final String COLUMNS = "id, number, source, status, subject, requester_id, requester_email, "
             + "requester_name, assignee_id, created_at, last_message_at, resolved_at, version, sender_verified, "
-            + "requester_phone, not_acknowledged, phone_confirmed, reopened_at";
+            + "requester_phone, not_acknowledged, phone_confirmed, reopened_at, pro, callback_at, callback_done_at";
     private static final RowMapper<Ticket> TICKET = (rs, i) -> new Ticket(rs.getObject("id", UUID.class),
             rs.getLong("number"), source(rs.getString("source")),
             TicketStatus.valueOf(rs.getString("status")), rs.getString("subject"),
@@ -40,7 +40,9 @@ public class TicketStore {
             rs.getTimestamp("resolved_at") == null ? null : rs.getTimestamp("resolved_at").toInstant(),
             rs.getLong("version"), rs.getBoolean("sender_verified"), rs.getString("requester_phone"),
             rs.getBoolean("not_acknowledged"), rs.getBoolean("phone_confirmed"),
-            rs.getTimestamp("reopened_at") == null ? null : rs.getTimestamp("reopened_at").toInstant());
+            rs.getTimestamp("reopened_at") == null ? null : rs.getTimestamp("reopened_at").toInstant(),
+            rs.getBoolean("pro"), rs.getTimestamp("callback_at") == null ? null : rs.getTimestamp("callback_at").toInstant(),
+            rs.getTimestamp("callback_done_at") == null ? null : rs.getTimestamp("callback_done_at").toInstant());
 
     private static final Logger log = LoggerFactory.getLogger(TicketStore.class);
     /** The unknown sources already warned about (once each, not on every row read). */
@@ -71,6 +73,12 @@ public class TicketStore {
 
     public TicketStore(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
+    }
+
+    /** Tags the ticket as from a Pro salon (priority support), and returns it so. */
+    public Ticket tagPro(Ticket t) {
+        jdbc.update("UPDATE tickets SET pro = true WHERE id = ?", t.id());
+        return t.withPro();
     }
 
     /** Saves a new OPEN ticket and returns it with its number. */
@@ -754,6 +762,14 @@ public class TicketStore {
     /** As above; {@code toTell}: only tickets support must still tell something by hand (not_acknowledged). */
     public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
                              Instant createdBefore, Instant createdAfter, Instant before, UUID beforeId, int limit) {
+        return list(assigneeId, statuses, unassigned, toTell, false, createdBefore, createdAfter, before, beforeId,
+                limit);
+    }
+
+    /** As above; {@code proOnly}: only tickets from Pro salons (priority support, ix_tickets_pro). */
+    public List<Ticket> list(UUID assigneeId, Collection<TicketStatus> statuses, boolean unassigned, boolean toTell,
+                             boolean proOnly, Instant createdBefore, Instant createdAfter, Instant before,
+                             UUID beforeId, int limit) {
         StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM tickets WHERE status IN (");
         List<Object> args = new ArrayList<>();
         String sep = "";
@@ -772,6 +788,9 @@ public class TicketStore {
         }
         if (toTell) {
             sql.append(" AND not_acknowledged");
+        }
+        if (proOnly) {
+            sql.append(" AND pro");
         }
         // The grievance promise counts from the last reopen (a new complaint then), else from when it came in
         if (createdBefore != null) {

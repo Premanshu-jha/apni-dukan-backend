@@ -70,7 +70,7 @@ import java.util.function.Supplier;
  * <p><b>Load:</b> the heavy part is the customers' statements (each one pass over the salon's completed visits, as the
  * Customers list: 7 ms for 1,500 visits, up to a second for 60,000), at most once in 5 minutes per salon and plan. Two
  * bulkheads per server, so the heavy reads can never hold up the light ones: at most
- * {@code app.dashboard.heavy-reads-at-once} (2) of those core reads at the same moment, and at most
+ * {@code app.dashboard.heavy-reads-at-once} (1) of those core reads at the same moment, and at most
  * {@code app.dashboard.light-reads-at-once} (5, well below the read copy's pool of 10) of the rest (this week, a past week,
  * a month's services and barbers). One more of either is 503 SERVICE_BUSY with Retry-After, which the apps wait out.
  * At most
@@ -107,6 +107,8 @@ public class SalonDashboard {
     private final SalonAccess access;
     private final DashboardStore store;
     private final SalonPlanStore plans;
+    /** The numbers that replied STOP: not reminded on WhatsApp (Due's "Clozest reminds" count). */
+    private final in.apnidukan.common.context.WhatsAppOptOuts optOuts;
     private final RateLimiter limits;
     private final Clock clock;
     private final int readsPerMinute;
@@ -139,15 +141,16 @@ public class SalonDashboard {
         }
     }
 
-    public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans, RateLimiter limits,
-                          Clock clock,
+    public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans,
+                          in.apnidukan.common.context.WhatsAppOptOuts optOuts, RateLimiter limits, Clock clock,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
-                          @Value("${app.dashboard.heavy-reads-at-once:2}") int heavyAtOnce,
+                          @Value("${app.dashboard.heavy-reads-at-once:1}") int heavyAtOnce,
                           @Value("${app.dashboard.light-reads-at-once:5}") int lightAtOnce,
                           @Value("${app.dashboard.cache-salons:5000}") long cacheSalons) {
         this.access = access;
         this.store = store;
         this.plans = plans;
+        this.optOuts = optOuts;
         this.limits = limits;
         this.clock = clock;
         this.readsPerMinute = readsPerMinute;
@@ -255,7 +258,9 @@ public class SalonDashboard {
             DashboardStore.Ring r = store.ring(shopId, now);
             ring = new RingView(r.total() >= MIN_CUSTOMERS, r.total(), r.fresh(), r.away(), r.regular(), r.other());
             DashboardStore.DueList d = store.due(shopId, now, today, today.plusDays(DUE_DAYS - 1L), DUE_SHOWN);
-            due = new DueView(d.count(), d.auto(), d.items().stream()
+            // Walk-ins Clozest reminds on WhatsApp too (Grow and Pro), less the numbers that replied STOP
+            int onWhatsApp = d.walkInPhones().size() - optOuts.stoppedAmong(d.walkInPhones()).size();
+            due = new DueView(d.count(), d.auto() + onWhatsApp, d.items().stream()
                     .map(i -> new DueItem(i.id(), i.name(), i.service(), i.dueOn())).toList());
             List<DashboardStore.Cohort> cohorts = store.back(shopId, now, today);
             int newOnes = cohorts.stream().mapToInt(DashboardStore.Cohort::total).sum();

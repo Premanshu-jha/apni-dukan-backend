@@ -26,17 +26,33 @@ public final class BookingResponses {
 
     /**
      * A service of a booking or walk-in, as booked.
-     * @param pricePaise     what the customer pays (with an offer: the offer price)
-     * @param listPricePaise the price before the salon's offer; null if it was booked without one
+     * @param pricePaise     what the customer pays (with an offer: the offer price; with a loyalty reward: the
+     *                       reward price)
+     * @param listPricePaise the price before the salon's offer or the loyalty reward; null if it was booked at its
+     *                       own price
+     * @param pricedAs       OFFER (the salon's offer), LOYALTY (a Pro loyalty reward: Loyalty) or LIST (its own price)
+     * @param loyaltyPercent the reward's percent on a line priced with a loyalty reward (every read); null otherwise
      */
     public record ServiceLine(UUID serviceId, String name, int durationMinutes, long pricePaise,
-                              boolean priceIsFrom, Long listPricePaise) {
+                              boolean priceIsFrom, Long listPricePaise, String pricedAs, Integer loyaltyPercent) {
 
         public static List<ServiceLine> from(List<BookedService> services) {
             return services.stream()
                     .map(s -> new ServiceLine(s.serviceId(), s.name(), s.durationMin(), s.pricePaise(),
-                            s.priceIsFrom(), s.listPricePaise()))
+                            s.priceIsFrom(), s.listPricePaise(), pricedAs(s), null))
                     .toList();
+        }
+
+        /** OFFER, LOYALTY or LIST: a list price kept without an offer is a loyalty reward's (Loyalty.price). */
+        static String pricedAs(BookedService s) {
+            return s.offerId() != null ? "OFFER" : s.listPricePaise() != null ? "LOYALTY" : "LIST";
+        }
+
+        /** The same lines with the reward's percent on those priced with it. */
+        static List<ServiceLine> withLoyalty(List<ServiceLine> lines, Integer percent) {
+            return percent == null ? lines : lines.stream().map(l -> "LOYALTY".equals(l.pricedAs())
+                    ? new ServiceLine(l.serviceId(), l.name(), l.durationMinutes(), l.pricePaise(), l.priceIsFrom(),
+                    l.listPricePaise(), l.pricedAs(), percent) : l).toList();
         }
     }
 
@@ -237,7 +253,9 @@ public final class BookingResponses {
      * @param rating       the customer's rating of this visit; null if not rated
      * @param rateUntil    while set, the customer can rate the visit (or change the rating) until this moment:
      *                     completed online bookings, for 14 days after the visit; null otherwise
-     * @param totalListPricePaise the total before the salon's offer; null if booked without one
+     * @param totalListPricePaise the total before the salon's offer or loyalty reward; null if booked without one
+     * @param loyaltyKept  the answer of a new booking only: the customer had an earned loyalty reward, but the offer
+     *                     gave the lower price, so the reward stays for their next visit (W10); false otherwise
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -245,7 +263,15 @@ public final class BookingResponses {
                               Instant startsAt, Instant endsAt, Instant heldUntil, AppointmentStatus status,
                               String startCode, String cancelReason, boolean canChange,
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
-                              MyRating rating, Instant rateUntil) {
+                              MyRating rating, Instant rateUntil, boolean loyaltyKept) {
+
+        /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
+        public BookingView withLoyalty(Integer percent, boolean kept) {
+            return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink,
+                    ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
+                    startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
+                    lateCancelFrom, earlierAlert, rating, rateUntil, kept);
+        }
     }
 
     /**
@@ -325,13 +351,23 @@ public final class BookingResponses {
      * @param addedByMe    whether the person asking added it (a barber may remove only the breaks he added)
      * @param whatsAppReminderAt a walk-in kept for later (Grow): when its WhatsApp reminder is due to go (W07's line);
      *                     null when none is waiting
+     * @param loyaltyKept  the answer of a walk-in just added only: the number had an earned loyalty reward, but the
+     *                     offer gave the lower price, so the reward stays for the next visit (W10); false otherwise
      */
     public record AppointmentView(UUID id, AppointmentKind kind, BlockType blockType, UUID staffId,
                                   AppointmentStatus status, Instant startsAt, Instant endsAt, Instant startedAt,
                                   Boolean startedWithCode, List<ServiceLine> services, String bookingNo,
                                   String customerName, String customerPhone, String guestName,
                                   String cancelReason, UUID closureId, boolean notStarted, Instant noShowFrom,
-                                  boolean addedByMe, Instant whatsAppReminderAt) {
+                                  boolean addedByMe, Instant whatsAppReminderAt, boolean loyaltyKept) {
+
+        /** The answer of the walk-in just added: the reward's percent on its lines, and whether it was kept. */
+        public AppointmentView withLoyalty(Integer percent, boolean kept) {
+            return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
+                    startedWithCode, ServiceLine.withLoyalty(services, percent), bookingNo, customerName,
+                    customerPhone, guestName, cancelReason, closureId, notStarted, noShowFrom, addedByMe,
+                    whatsAppReminderAt, kept);
+        }
 
         public static AppointmentView of(Appointment a, List<BookedService> services, String customerName,
                                          String customerPhone, Instant now, Instant noShowFrom, UUID viewer) {
@@ -346,7 +382,7 @@ public final class BookingResponses {
                     a.endsAt(), a.startedAt(), a.startedWithCode(), ServiceLine.from(services), a.bookingNo(),
                     customerName, customerPhone, a.guestName(), a.cancelReason(), a.closureId(),
                     notStarted, a.kind() == AppointmentKind.BLOCK ? null : noShowFrom,
-                    viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt);
+                    viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt, false);
         }
     }
 
@@ -401,12 +437,29 @@ public final class BookingResponses {
 
     /**
      * What a service costs for a walk-in starting now: {@code pricePaise} is what the customer pays (the salon's offer
-     * price when one applies now, as for a booking starting now), {@code listPricePaise} its own price when an offer
-     * applies (null otherwise), and {@code offerUntil} the India time today the offer's hours end ("14:00"; null when
-     * no offer applies or it runs all day).
+     * price when one applies now, as for a booking starting now; with the number's loyalty reward, the lower of the
+     * two), {@code listPricePaise} its own price when an offer or the reward applies (null otherwise), and
+     * {@code offerUntil} the India time today the offer's hours end ("14:00"; null when no offer applies or it runs
+     * all day). {@code pricedAs}: OFFER, LOYALTY or LIST (as the walk-in's service lines).
      */
     public record WalkInPrice(UUID serviceId, long pricePaise, boolean priceIsFrom, Long listPricePaise,
-                              String offerUntil) {
+                              String offerUntil, String pricedAs) {
+    }
+
+    /**
+     * Every service's price for a walk-in with this number (POST /salon/walk-ins/prices): each service the lower of
+     * the offer and the number's earned loyalty reward (Pro, or within 30 days after Pro).
+     * @param reward the earned reward this visit uses on every service it makes cheaper; null when there is none
+     */
+    public record WalkInPrices(List<WalkInPrice> prices, RewardPercent reward) {
+
+        public WalkInPrices {
+            prices = List.copyOf(prices);
+        }
+    }
+
+    /** A loyalty reward's percent. */
+    public record RewardPercent(int percent) {
     }
 
     /**
