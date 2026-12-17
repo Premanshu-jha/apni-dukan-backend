@@ -16,4 +16,15 @@ public interface WhatsAppOptOuts {
     default boolean stopped(String phone) {
         return stoppedAt(phone).isPresent();
     }
+
+    /** Which of these numbers asked for no WhatsApp (still so). */
+    default java.util.Set<String> stoppedAmong(java.util.Collection<String> phones) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (String p : phones) {
+            if (stopped(p)) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
 }

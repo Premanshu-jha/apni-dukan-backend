@@ -70,12 +70,11 @@ CREATE INDEX ix_loyalty_rewards_held ON loyalty_rewards (earned_at) WHERE status
 CREATE INDEX ix_loyalty_rewards_who ON loyalty_rewards (who);
 
 -- A service priced with a loyalty reward keeps its list price without an offer (BookedService: pricedAs LOYALTY),
--- so the rule "a list price only with an offer" (V37) becomes "an offer always with its list price". NOT VALID,
--- then validated: the scan takes no lock that stops bookings.
+-- so the rule "a list price only with an offer" (V37) becomes "an offer always with its list price". NOT VALID
+-- here; V142 validates it (VALIDATE in this file would scan under this transaction's ACCESS EXCLUSIVE lock).
 ALTER TABLE appointment_services DROP CONSTRAINT ck_appointment_services_offer;
 ALTER TABLE appointment_services ADD CONSTRAINT ck_appointment_services_offer
     CHECK (offer_id IS NULL OR list_price_paise IS NOT NULL) NOT VALID;
-ALTER TABLE appointment_services VALIDATE CONSTRAINT ck_appointment_services_offer;
 
 -- How far LoyaltyJob has read the completed visits (visit_follow_ups and walk_in_follow_ups by completed_at, then
 -- appointment id: many visits completed by one statement share a moment)
@@ -94,10 +93,8 @@ CREATE INDEX ix_walk_in_follow_ups_completed ON walk_in_follow_ups (completed_at
 -- per salon per Monday (salon_summary_sent's day = that Monday), and one more choice (on until switched off).
 ALTER TABLE salon_summary_sent DROP CONSTRAINT salon_summary_sent_kind_check,
     ADD CONSTRAINT salon_summary_sent_kind_check CHECK (kind IN ('MORNING', 'EVENING', 'WEEKLY')) NOT VALID;
-ALTER TABLE salon_summary_sent VALIDATE CONSTRAINT salon_summary_sent_kind_check;
 ALTER TABLE salon_summary_done DROP CONSTRAINT salon_summary_done_kind_check,
     ADD CONSTRAINT salon_summary_done_kind_check CHECK (kind IN ('MORNING', 'EVENING', 'WEEKLY')) NOT VALID;
-ALTER TABLE salon_summary_done VALIDATE CONSTRAINT salon_summary_done_kind_check;
 ALTER TABLE salon_summary_settings ADD COLUMN weekly BOOLEAN NOT NULL DEFAULT true;
 
 -- ============ 3. Priority support (Pro) ============
@@ -111,4 +108,3 @@ ALTER TABLE tickets
     ADD COLUMN callback_done_at TIMESTAMPTZ;
 ALTER TABLE tickets ADD CONSTRAINT ck_tickets_callback CHECK (callback_done_at IS NULL OR callback_at IS NOT NULL)
     NOT VALID;
-ALTER TABLE tickets VALIDATE CONSTRAINT ck_tickets_callback;

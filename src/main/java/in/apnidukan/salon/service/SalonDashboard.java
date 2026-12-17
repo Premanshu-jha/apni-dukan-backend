@@ -108,6 +108,8 @@ public class SalonDashboard {
     private final SalonAccess access;
     private final DashboardStore store;
     private final SalonPlanStore plans;
+    /** The numbers that replied STOP: not reminded on WhatsApp (Due's "Clozest reminds" count). */
+    private final in.apnidukan.common.context.WhatsAppOptOuts optOuts;
     private final RateLimiter limits;
     private final Clock clock;
     private final int readsPerMinute;
@@ -139,8 +141,8 @@ public class SalonDashboard {
         }
     }
 
-    public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans, RateLimiter limits,
-                          Clock clock,
+    public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans,
+                          in.apnidukan.common.context.WhatsAppOptOuts optOuts, RateLimiter limits, Clock clock,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.dashboard.heavy-reads-at-once:1}") int heavyAtOnce,
                           @Value("${app.dashboard.light-reads-at-once:5}") int lightAtOnce,
@@ -148,6 +150,7 @@ public class SalonDashboard {
         this.access = access;
         this.store = store;
         this.plans = plans;
+        this.optOuts = optOuts;
         this.limits = limits;
         this.clock = clock;
         this.readsPerMinute = readsPerMinute;
@@ -252,7 +255,9 @@ public class SalonDashboard {
             DashboardStore.Ring r = store.ring(shopId, now);
             ring = new RingView(r.total() >= MIN_CUSTOMERS, r.total(), r.fresh(), r.away(), r.regular(), r.other());
             DashboardStore.DueList d = store.due(shopId, now, today, today.plusDays(DUE_DAYS - 1L), DUE_SHOWN);
-            due = new DueView(d.count(), d.auto(), d.items().stream()
+            // Walk-ins Clozest reminds on WhatsApp too (Grow and Pro), less the numbers that replied STOP
+            int onWhatsApp = d.walkInPhones().size() - optOuts.stoppedAmong(d.walkInPhones()).size();
+            due = new DueView(d.count(), d.auto() + onWhatsApp, d.items().stream()
                     .map(i -> new DueItem(i.id(), i.name(), i.service(), i.dueOn())).toList());
             List<DashboardStore.Cohort> cohorts = store.back(shopId, now, today);
             int newOnes = cohorts.stream().mapToInt(DashboardStore.Cohort::total).sum();

@@ -983,6 +983,8 @@ public class BookingService {
             Instant until = pauses.get(id);
             pausedNow.put(id, until != null && until.isAfter(now));
         }
+        // A booking priced with a loyalty reward: its percent on those lines, on every read (Loyalty.percents)
+        Map<UUID, Integer> rewarded = loyalty.percents(booked);
         return list.stream().map(a -> {
             ShopCard s = salons.get(a.shopId());
             List<BookedService> lines = booked.getOrDefault(a.id(), List.of());
@@ -1001,7 +1003,8 @@ public class BookingService {
                     a.status() == AppointmentStatus.CONFIRMED && alertOn.contains(a.id()),
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
-                            && !a.shopId().equals(worksAt) ? rateUntil(a) : null, false);
+                            && !a.shopId().equals(worksAt) ? rateUntil(a) : null, false)
+                    .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }
 

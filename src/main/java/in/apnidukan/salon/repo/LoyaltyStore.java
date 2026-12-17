@@ -247,6 +247,20 @@ public class LoyaltyStore {
                 at(p.at()), p.id());
     }
 
+    /** The percent of the reward each of these visits holds or used (visits without one aren't in the map). */
+    public java.util.Map<UUID, Integer> percents(java.util.Collection<UUID> appointmentIds) {
+        java.util.Map<UUID, Integer> out = new java.util.HashMap<>();
+        if (appointmentIds.isEmpty()) {
+            return out;
+        }
+        jdbc.query("SELECT appointment_id, percent FROM loyalty_rewards WHERE appointment_id = ANY(?)", ps -> {
+            ps.setArray(1, ps.getConnection().createArrayOf("uuid", appointmentIds.toArray()));
+        }, rs -> {
+            out.put(rs.getObject(1, UUID.class), rs.getInt(2));
+        });
+        return out;
+    }
+
     /** How many rewards the customer was given at the salon. */
     public int given(UUID shopId, String who) {
         Integer n = jdbc.queryForObject("SELECT count(*) FROM loyalty_rewards WHERE shop_id = ? AND who = ? "

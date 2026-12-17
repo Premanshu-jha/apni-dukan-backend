@@ -2177,7 +2177,8 @@ done, given back when it is cancelled or missed. Leaving Pro (the hourly check):
 are given for 30 days. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
 
 **Pricing on service lines.** Every booking, walk-in and day answer's service line has `pricedAs` (`OFFER`,
-`LOYALTY`, `LIST`); the walk-in or booking answer that used a reward also has `loyaltyPercent`. A `LOYALTY` line keeps
+`LOYALTY`, `LIST`) and, on a `LOYALTY` line, `loyaltyPercent` (read from the reward the visit holds or used, on every
+read). A `LOYALTY` line keeps
 its list price with no offer, so V140 changes V37's check to "an offer always with its list price". The app never
 computes a reward price: it sums the prices `POST /salon/walk-ins/prices` gives for `expectedPricePaise`.
 
@@ -2197,7 +2198,9 @@ called. `inCallHours`: asked from 10 AM to 7 PM India time (no hour is promised)
 
 **Due lists, own gap (Grow).** The Dashboard's "Due this week" and the Customers "Due" chip use the customer's own
 usual gap on Grow and Pro (3+ visit days: the median of the last up to 5 gaps, 7–180 days; `VisitFollowUpStore.ownGapAt`,
-as their come-back reminder), else the services' days (`CustomerStore.DUE_ON`, one rule for both lists).
+as their come-back reminder), else the services' days (`CustomerStore.DUE_ON`, one rule for both lists). Due's
+`auto` also counts the walk-ins Clozest reminds on WhatsApp (the number's latest row has a yes, not STOPPED, that
+visit's reminder still to go).
 
 | Call | Who | What it does |
 | --- | --- | --- |

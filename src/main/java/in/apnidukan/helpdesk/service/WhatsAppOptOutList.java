@@ -21,4 +21,14 @@ public class WhatsAppOptOutList implements WhatsAppOptOuts {
     public Optional<Instant> stoppedAt(String phone) {
         return store.optedOutSince("91" + phone);
     }
+
+    /** One query for many numbers (the Dashboard's Due: who Clozest reminds on WhatsApp). */
+    @Override
+    public java.util.Set<String> stoppedAmong(java.util.Collection<String> phones) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (String p : store.optedOutAmong(phones.stream().map(x -> "91" + x).toList())) {
+            out.add(p.startsWith("91") ? p.substring(2) : p);
+        }
+        return out;
+    }
 }

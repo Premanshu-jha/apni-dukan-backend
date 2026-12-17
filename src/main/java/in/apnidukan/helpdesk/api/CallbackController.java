@@ -4,6 +4,8 @@ import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.helpdesk.service.CallbackService;
 import in.apnidukan.helpdesk.service.TicketService;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -39,11 +41,15 @@ public class CallbackController {
         return callbacks.ask(currentUser.get().userId());
     }
 
-    /** The waiting call-back, or null. */
+    /** The waiting call-back, or JSON null (application/json) when none. */
     @GetMapping("/api/v1/help/callback")
-    public CallbackService.Callback waiting() {
-        return callbacks.waiting(currentUser.get().userId()).orElse(null);
+    public ResponseEntity<?> waiting() {
+        return callbacks.waiting(currentUser.get().userId()).<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(JSON_NULL));
     }
+
+    /** The JSON for "none": the word null, as GET /salon/leave-requests/mine answers it. */
+    private static final String JSON_NULL = "null";
 
     /** Support called them back: the ticket. 404 for a ticket the person can't open; 409 WRONG_STATUS. */
     @PostMapping("/api/v1/admin/tickets/{id}/called")

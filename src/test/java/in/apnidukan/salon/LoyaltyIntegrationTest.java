@@ -167,7 +167,7 @@ class LoyaltyIntegrationTest {
         // Later reads of the visit still say how it was priced
         Reply history = get("/salon/history?from=2026-12-23&to=2026-12-23", owner);
         assertThat(history.status()).as(history.text()).isEqualTo(200);
-        assertThat(history.text()).contains("\"pricedAs\":\"LOYALTY\"");
+        assertThat(history.text()).contains("\"pricedAs\":\"LOYALTY\"").contains("\"loyaltyPercent\":50");
     }
 
     @Test
@@ -194,6 +194,13 @@ class LoyaltyIntegrationTest {
                 .containsEntry("loyaltyKept", false);
         assertThat(map(((List<?>) map(booked.body()).get("services")).get(0))).containsEntry("pricedAs", "LOYALTY")
                 .containsEntry("loyaltyPercent", 50);
+        // Read again later (the customer's booking, the salon's day): the reward's percent is still on the line
+        Reply read = get("/bookings/" + id(booked), venu);
+        assertThat(map(((List<?>) map(read.body()).get("services")).get(0))).containsEntry("pricedAs", "LOYALTY")
+                .containsEntry("loyaltyPercent", 50);
+        Reply day = get("/salon/day?date=2026-12-18", owner);
+        assertThat(day.status()).as(day.text()).isEqualTo(200);
+        assertThat(day.text()).contains("\"loyaltyPercent\":50");
         CLOCK.set(at.plus(Duration.ofMinutes(11)));
         autoEnd.runOnce();   // not started 10 minutes after its time: a no-show
         loyaltyJob.runOnce();

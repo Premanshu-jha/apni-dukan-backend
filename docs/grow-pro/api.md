@@ -120,7 +120,9 @@ theirs in the last 12 months.
 
 No API change. On Grow/Pro a customer with 3+ visit days at the salon is reminded after their own usual gap (median
 of the last up to 5 gaps, 7–180 days) instead of the services' days; a service with 0 days sends none to anyone.
-Online customers in the app (`BOOKING_COME_BACK`, as today), walk-ins with a yes on WhatsApp (T2). The Dashboard's "Due this week" and the Customers "Due" filter use the same rule on Grow/Pro (stream C).
+Online customers in the app (`BOOKING_COME_BACK`, as today), walk-ins with a yes on WhatsApp (T2). The Dashboard's "Due this week" and the Customers "Due" filter use the same rule on Grow/Pro (stream C); Due's
+`auto` ("Clozest reminds N of them") counts online customers whose reminder is still to go and walk-ins whose number's
+latest row at the salon has a WhatsApp yes, not STOPPED, with that visit's reminder still to go.
 
 ## 3. Barbers' week and leave requests (Grow) — contract (stream B)
 
@@ -268,9 +270,9 @@ visit.
   reads it when a number is typed (and again with the minute's refresh); without a number, `GET /walk-ins/prices`
   as today (its items now also carry `pricedAs`).
 - **The walk-in** (`POST /salon/walk-ins`) and **the customer app's booking** (`POST /bookings`) price the same way;
-  each service line has `"pricedAs"` (`OFFER` / `LOYALTY` / `LIST`); the answer of the walk-in or booking that used a
-  reward also has `"loyaltyPercent"` on its `LOYALTY` lines (later reads: `pricedAs` stays, `loyaltyPercent` null),
-  and `"loyaltyKept": true` when there was an earned reward that made no service cheaper (W10). A booking's
+  each service line has `"pricedAs"` (`OFFER` / `LOYALTY` / `LIST`) and, on its `LOYALTY` lines, `"loyaltyPercent"`
+  (on every read of the visit: the day, upcoming, history, my bookings), and the answer of the walk-in or booking
+  just made has `"loyaltyKept": true` when there was an earned reward that made no service cheaper (W10). A booking's
   `totalListPricePaise` is set when an offer or the reward lowered a line. A different `expectedPricePaise`: 409
   `PRICE_CHANGED`, `details.pricePaise` the total now.
 - A reward priced into a visit is held by it (two walk-ins at once never share one): used when the visit is done,
@@ -317,7 +319,7 @@ null ("Walk-ins count for loyalty only with their number").
   false from 19:00 to 09:59). 409 `CALLBACK_WAITING` (`details` = the waiting one's body) while one waits; 403
   `OWNER_ONLY` (helpers, barbers); 409 `PLAN_FEATURE` (not Pro, no salon). Made as Need help makes a ticket, so also
   403 `PROFILE_INCOMPLETE` (no verified email) and 429 `TOO_MANY_TICKETS`.
-- `GET /api/v1/help/callback` → the waiting request, or an empty 200 body when none.
+- `GET /api/v1/help/callback` → the waiting request, or JSON `null` (200, `application/json`) when none.
 - Admin: `POST /api/v1/admin/tickets/{id}/called` → the ticket; 409 `WRONG_STATUS` when it isn't a call-back waiting.
 
 ## 7. Support deletes one walk-in number (M11) — stream A

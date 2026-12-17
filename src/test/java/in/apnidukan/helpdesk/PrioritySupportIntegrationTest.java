@@ -161,7 +161,10 @@ class PrioritySupportIntegrationTest {
         Reply called = post("/admin/tickets/" + t.get("id") + "/called", null, boss);
         assertThat(called.status()).as(called.text()).isEqualTo(200);
         assertThat(post("/admin/tickets/" + t.get("id") + "/called", null, boss).code()).isEqualTo("WRONG_STATUS");
-        assertThat(get("/help/callback", owner).text()).isIn("", "null");
+        Reply none = get("/help/callback", owner);
+        assertThat(none.status()).isEqualTo(200);
+        assertThat(none.text()).isEqualTo("null");
+        assertThat(none.contentType()).startsWith("application/json");
         // Asked again at 7:01 PM: "we call you after 10 AM"
         Reply later = post("/help/callback", Map.of(), owner);
         assertThat(later.status()).as(later.text()).isEqualTo(201);
@@ -279,7 +282,7 @@ class PrioritySupportIntegrationTest {
         int status = res.getStatusCode().value();
         String text = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
         Object parsed = text.isBlank() || text.equals("null") ? Map.of() : JSON.readValue(text, Object.class);
-        return new Reply(status, parsed, text);
+        return new Reply(status, parsed, text, String.valueOf(res.getHeaders().getContentType()));
     }
 
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
@@ -294,7 +297,7 @@ class PrioritySupportIntegrationTest {
         return (Map<String, Object>) json;
     }
 
-    private record Reply(int status, Object body, String text) {
+    private record Reply(int status, Object body, String text, String contentType) {
 
         String code() {
             return body instanceof Map<?, ?> m ? (String) m.get("code") : null;

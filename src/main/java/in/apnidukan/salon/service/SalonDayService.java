@@ -1495,9 +1495,13 @@ public class SalonDayService {
                 && a.status() == AppointmentStatus.CONFIRMED).map(Appointment::id).toList();
         Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
         Instant now = now();
-        return list.stream().map(a -> view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
-                        reminders.get(a.id())))
-                .toList();
+        // A visit priced with a loyalty reward: its percent on those lines, on every read (Loyalty.percents)
+        Map<UUID, Integer> rewarded = loyalty.percents(services);
+        return list.stream().map(a -> {
+            AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
+                    reminders.get(a.id()));
+            return rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v;
+        }).toList();
     }
 
     /**

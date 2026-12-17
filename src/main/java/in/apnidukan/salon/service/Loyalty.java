@@ -327,6 +327,17 @@ public class Loyalty {
         return better(offerPriced, open.get());
     }
 
+    /**
+     * The reward's percent of each of these visits that has a service priced with a loyalty reward (a list price kept
+     * without an offer), for every later read of them (one indexed read, only when there are such visits).
+     */
+    public java.util.Map<UUID, Integer> percents(java.util.Map<UUID, List<BookedService>> services) {
+        List<UUID> rewarded = services.entrySet().stream()
+                .filter(e -> e.getValue().stream().anyMatch(l -> l.offerId() == null && l.listPricePaise() != null))
+                .map(java.util.Map.Entry::getKey).toList();
+        return rewarded.isEmpty() ? java.util.Map.of() : store.percents(rewarded);
+    }
+
     /** The reward priced into this visit, now saved, is held by it (nothing when none was used). */
     public void hold(Priced priced, UUID appointmentId, UUID staffId) {
         if (priced.reward() == null || priced.kept()) {

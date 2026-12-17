@@ -31,8 +31,7 @@ public final class BookingResponses {
      * @param listPricePaise the price before the salon's offer or the loyalty reward; null if it was booked at its
      *                       own price
      * @param pricedAs       OFFER (the salon's offer), LOYALTY (a Pro loyalty reward: Loyalty) or LIST (its own price)
-     * @param loyaltyPercent the reward's percent, on the answer of the walk-in or booking that used it; null
-     *                       otherwise (pricedAs still says LOYALTY on later reads)
+     * @param loyaltyPercent the reward's percent on a line priced with a loyalty reward (every read); null otherwise
      */
     public record ServiceLine(UUID serviceId, String name, int durationMinutes, long pricePaise,
                               boolean priceIsFrom, Long listPricePaise, String pricedAs, Integer loyaltyPercent) {
