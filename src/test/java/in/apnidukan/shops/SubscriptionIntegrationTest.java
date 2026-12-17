@@ -751,7 +751,7 @@ class SubscriptionIntegrationTest {
     }
 
     @Test
-    void aStoppedAutoPayIsCancelPendingUntilRazorpayConfirmsAndAStuckCancelIsOnTheAlert() {
+    void aStoppedAutoPayIsStopPendingUntilRazorpayConfirmsAndAStuckCancelIsOnTheAlert() {
         // M3: Razorpay down at Stop AutoPay: the answer says the cancel is pending
         approve();
         String sub = (String) post("/shops/me/subscription/checkout", null, owner).body().get("subscriptionId");
@@ -761,8 +761,8 @@ class SubscriptionIntegrationTest {
         cancelStatus = 500;
         Reply r = post("/admin/shops/" + salon + "/subscription/stop-autopay", Map.of("reason", "Owner asked"), boss);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
-        assertThat(r.body()).containsEntry("cancelPending", true);
-        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("cancelPending", true);
+        assertThat(r.body()).containsEntry("autoPayStopPending", true);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("autoPayStopPending", true);
         assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("cancelsStuck", 0);
         // Razorpay's other 400s (another operation in progress) are not a cancel: tried again
         cancelStatus = 400;
@@ -772,12 +772,12 @@ class SubscriptionIntegrationTest {
         subscriptions.retryCancellations(10);
         // 3 tries failed: on the alert (and an ERROR each try from now)
         assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("cancelsStuck", 1);
-        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("cancelPending", true);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("autoPayStopPending", true);
         // Razorpay says it is cancelled already: done
         cancelBody = "{\"error\":{\"code\":\"BAD_REQUEST_ERROR\",\"description\":\"Subscription is not cancellable "
                 + "in cancelled status.\"}}";
         assertThat(subscriptions.retryCancellations(10)).isEqualTo(1);
-        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("cancelPending", false);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("autoPayStopPending", false);
         assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("cancelsStuck", 0);
     }
 

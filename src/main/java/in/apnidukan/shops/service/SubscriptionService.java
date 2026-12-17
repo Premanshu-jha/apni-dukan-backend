@@ -116,7 +116,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                        String razorpayStatus, int pricePerMonth, boolean enforced, boolean canPay,
                        boolean paymentsReady, boolean testMode, boolean autoPayFailed, boolean testSalon,
                        String inAppProductId, boolean googlePlay, Instant inAppPayFrom, PlansView plans,
-                       boolean cancelPending) {
+                       boolean autoPayStopPending) {
     }
 
     /** A cancel not confirmed by Razorpay after this many tries, or this long, is an ERROR and on the admin's alert. */
@@ -824,7 +824,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * The salon closes or gets a new owner: the owner's AutoPay is cancelled at Razorpay, so he is charged no more
      * (what was paid stays with the salon; a new owner sets up his own). In the caller's transaction, the salon's row
      * locked; Razorpay is asked right after the commit, and SubscriptionNoticeJob tries again until it is done (the
-     * view says cancelPending meanwhile). Returns whether there was a subscription to stop.
+     * view says autoPayStopPending meanwhile). Returns whether there was a subscription to stop.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean stopAutoPay(UUID shopId) {
@@ -1003,7 +1003,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     private static View withTestSalon(View v, boolean test) {
         return new View(v.state(), v.trialEndsAt(), v.paidUntil(), v.accessUntil(), v.hiddenFrom(), v.razorpayStatus(),
                 v.pricePerMonth(), v.enforced(), v.canPay(), v.paymentsReady(), v.testMode(), v.autoPayFailed(), test,
-                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans(), v.cancelPending());
+                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans(), v.autoPayStopPending());
     }
 
     /**
@@ -1058,7 +1058,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 row.razorpayStatus(), priceFor(row), ready, owner && ready && !autoPay, ready, test,
                 row.autoPayFailed(now), false, inApp, row.playRenewing(now),
                 inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now, inPlayApp),
-                store.cancelPending(row.shopId()));
+                store.autoPayStopPending(row.shopId()));
     }
 
     /** The plans part of the view. */

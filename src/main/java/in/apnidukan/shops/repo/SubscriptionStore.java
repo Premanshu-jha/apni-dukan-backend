@@ -328,7 +328,7 @@ public class SubscriptionStore {
     }
 
     /** Whether a cancel of this salon's Razorpay subscription is still waiting for Razorpay to confirm it. */
-    public boolean cancelPending(UUID shopId) {
+    public boolean autoPayStopPending(UUID shopId) {
         Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM razorpay_cancellations WHERE shop_id = ?)",
                 Boolean.class, shopId);
         return Boolean.TRUE.equals(yes);

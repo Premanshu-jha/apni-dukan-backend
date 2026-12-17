@@ -395,7 +395,7 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   right after the commit, retried by the hourly job until Razorpay confirms; paid time stays, nothing more is charged;
   the owner can set AutoPay up again. 409 `SUBSCRIPTION_NOT_STARTED` (no subscription yet), 409 `NO_AUTOPAY` (none to
   stop). Timeline: "AutoPay stopped by a super admin: {reason}". The subscription (here, and the owner's and the
-  admin's `GET …/subscription`) has `"cancelPending": true` until Razorpay confirms the cancel (M3; also after a
+  admin's `GET …/subscription`) has `"autoPayStopPending": true` until Razorpay confirms the cancel (M3; also after a
   closing, M13). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
   other refusal is tried again.
 - **Check a payment again** (D7): `POST /api/v1/admin/shops/{id}/subscription/check-payment`, no body → 200
