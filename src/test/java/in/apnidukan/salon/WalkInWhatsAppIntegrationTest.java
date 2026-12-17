@@ -674,15 +674,17 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(none.status()).isEqualTo(200);
         assertThat((List<?>) none.body()).isEmpty();
 
-        // Each lookup and the delete are in the team's change log: who, what, how many; never the number or salons
+        // Each lookup and the delete are in the team's change log: who, what, how many; never the number. A lookup
+        // names no salon; a delete names the salon it was at (Nikhil's F5a: support can be asked which)
         assertThat(jdbc.queryForList("SELECT event || ' ' || detail FROM admin_events WHERE by_user = ? "
                 + "ORDER BY at, event", String.class, support)).containsExactlyInAnyOrder(
-                "WALK_IN_NUMBER_LOOKUP salons found: 2", "WALK_IN_NUMBER_DELETED walk-in rows: 2, birthday: yes",
+                "WALK_IN_NUMBER_LOOKUP salons found: 2",
+                "WALK_IN_NUMBER_DELETED salon: " + salon + ", walk-in rows: 2, birthday: yes",
                 "WALK_IN_NUMBER_LOOKUP salons found: 1", "WALK_IN_NUMBER_LOOKUP salons found: 0");
         String logged = String.join(" ", jdbc.queryForList("SELECT event || coalesce(phone, '') || "
                 + "coalesce(detail, '') FROM admin_events", String.class));
         assertThat(logged).doesNotContain(PHONE).doesNotContain("9876500000").doesNotContain("Sharma")
-                .doesNotContain("Anand").doesNotContain(salon.toString()).doesNotContain(other.toString());
+                .doesNotContain("Anand").doesNotContain(other.toString());
     }
 
     @Test

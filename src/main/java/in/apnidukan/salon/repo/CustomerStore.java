@@ -564,18 +564,21 @@ public class CustomerStore {
     /**
      * M5: every walk-in row of a number at a salon whose latest walk-in there is older than {@code before} (12 months
      * after the last visit): deleted, up to {@code limit} numbers at a time. All of a number's rows go together, so
-     * no older yes can come back. Returns how many rows went.
+     * no older yes can come back. Found from the old rows (ix_walk_in_contacts_created) with an anti-join, never by
+     * grouping the whole table (Siddharth's D2). Returns how many rows went.
      */
     public int purgeOld(Instant before, int limit) {
         // ...with the walk-in's name on those visits (P1), in the same statement
         Integer n = main.queryForObject("""
-                WITH doomed AS (SELECT shop_id, phone FROM walk_in_contacts GROUP BY shop_id, phone
-                                HAVING max(created_at) < ? LIMIT ?),
+                WITH doomed AS (SELECT DISTINCT x.shop_id, x.phone FROM walk_in_contacts x WHERE x.created_at < ?
+                                  AND NOT EXISTS (SELECT 1 FROM walk_in_contacts n WHERE n.shop_id = x.shop_id
+                                                  AND n.phone = x.phone AND n.created_at >= ?)
+                                LIMIT ?),
                 gone AS (DELETE FROM walk_in_contacts w USING doomed d
                          WHERE w.shop_id = d.shop_id AND w.phone = d.phone RETURNING w.appointment_id),
                 cleared AS (UPDATE appointments SET guest_name = NULL WHERE id IN (SELECT appointment_id FROM gone)
                             AND guest_name IS NOT NULL RETURNING id)
-                SELECT count(*) FROM gone""", Integer.class, at(before), limit);
+                SELECT count(*) FROM gone""", Integer.class, at(before), at(before), limit);
         return n == null ? 0 : n;
     }
 

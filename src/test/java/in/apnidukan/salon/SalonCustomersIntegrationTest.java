@@ -506,8 +506,10 @@ class SalonCustomersIntegrationTest {
         assertThat(kept.get("walkInPhones").toString()).contains("Venu");
         assertThat(jdbc.queryForObject("SELECT guest_name FROM appointments WHERE id = ?", String.class, visit))
                 .isNull();
-        Map<?, ?> row = (Map<?, ?>) ((List<?>) field(get("/salon/customers", owner).body(), "items")).get(0);
-        assertThat(row.get("phone")).isNull();
+        // With neither number nor name the visit is only counted, as any walk-in without them
+        Object list = get("/salon/customers", owner).body();
+        assertThat((List<?>) field(list, "items")).isEmpty();
+        assertThat(field(list, "unnamedWalkInVisits")).isEqualTo(1);
     }
 
 
