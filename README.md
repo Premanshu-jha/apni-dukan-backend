@@ -1663,7 +1663,13 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   wishes from before last year. A closed salon's numbers and birthdays go to its locked copy and are deleted, its
   come-back rows are deleted and its waiting messages cancelled (`SalonShopChanges.retiring`). Support deletes one
   number at one salon: `POST /admin/salon/walk-in-numbers/delete`. The STOP list is always kept (the number's own
-  choice).
+  choice). A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
+  support first finds the salons holding it: `POST /admin/salon/walk-in-numbers/lookup {phone}` (support people and
+  super admins only, 403 `SUPPORT_ONLY` for field agents and anyone else; +91 / 0 / spaces taken off, 400
+  `INVALID_PHONE`) answers `[{shopId, shopCode, salonName, walkIns, birthday}]`, by name, at most 50, `[]` when none
+  (a salon holding only a birthday for it shows `walkIns: 0`). At most 30 lookups an hour per person (429
+  `TOO_MANY_REQUESTS`; while that count can't be checked, 503 `SERVICE_BUSY`, never let through). The number goes in
+  the body, never the URL, and is never logged. Index `ix_walk_in_contacts_phone` (V151).
 - **Under load:** the send loop runs on one server (job lease), claims rows (`claimed_at`, taken again after 10
   minutes) and asks the provider outside any transaction; the cap is one conditional UPDATE on the month row. A server
   that dies between the provider's answer and the row's update can send that message twice (the row is taken again):
