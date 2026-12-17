@@ -1,6 +1,5 @@
 package in.apnidukan.salon.service;
 
-import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.security.RateLimiter;
@@ -118,9 +117,10 @@ public class SalonDashboard {
     private final Semaphore heavy;
     /** This week, a past week, a month's services and barbers: small reads by key. */
     private final Semaphore light;
-    private final Cache<CoreKey, Core> cores;
-    private final Cache<MonthKey, MonthView> months;
-    private final Cache<WeekKey, List<VisitsDay>> pastWeeks;
+    /** Each read once per key at a time, never holding back another salon's (OneLoad). */
+    private final OneLoad<CoreKey, Core> cores;
+    private final OneLoad<MonthKey, MonthView> months;
+    private final OneLoad<WeekKey, List<VisitsDay>> pastWeeks;
 
     /** The cached sections are per salon, plan and India day (Due runs from today). */
     private record CoreKey(UUID shopId, SalonPlan plan, LocalDate today) {
@@ -159,9 +159,12 @@ public class SalonDashboard {
         this.light = new Semaphore(Math.max(1, lightAtOnce));
         long size = Math.max(1, cacheSalons);
         // Kept by the app's clock, so tests can move time on
-        this.cores = Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos).build();
-        this.months = Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos).build();
-        this.pastWeeks = Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos).build();
+        this.cores = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
+                .<CoreKey, Core>build());
+        this.months = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
+                .<MonthKey, MonthView>build());
+        this.pastWeeks = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT)
+                .ticker(this::nanos).<WeekKey, List<VisitsDay>>build());
     }
 
     private long nanos() {
@@ -212,7 +215,7 @@ public class SalonDashboard {
             throw invalid("month", "a month from " + earliestMonth + " to " + thisMonth);
         }
 
-        Core core = cores.get(new CoreKey(shopId, plan, today), k -> guarded(heavy, () -> core(shopId, plan, now, today)));
+        Core core = cores.get(new CoreKey(shopId, plan, today), () -> guarded(heavy, () -> core(shopId, plan, now, today)));
         LocalDate approvedOn = core.approvedOn();
         LocalDate earliestWeek = earliestWeek(thisMonday, approvedOn);
         if (shownWeek.isBefore(earliestWeek)) {
@@ -222,13 +225,13 @@ public class SalonDashboard {
         List<VisitsDay> days = shownWeek.equals(thisMonday)
                 ? guarded(light, () -> weekDays(shopId, shownWeek, true, now, approvedOn, core.hours()))
                 : pastWeeks.get(new WeekKey(shopId, shownWeek),
-                        k -> guarded(light, () -> weekDays(shopId, shownWeek, false, now, approvedOn, core.hours())));
+                        () -> guarded(light, () -> weekDays(shopId, shownWeek, false, now, approvedOn, core.hours())));
         // A first walk-in added a moment ago ends the empty state at once, even while the rest is cached
         boolean hasAny = core.hasAny()
                 || days.stream().anyMatch(d -> d.done() > 0 || d.booked() > 0);
         MonthView monthView = plan.includes(SalonPlan.PRO)
                 ? months.get(new MonthKey(shopId, shownMonth, today),
-                        k -> guarded(light, () -> month(shopId, shownMonth, thisMonth, earliestMonth, today)))
+                        () -> guarded(light, () -> month(shopId, shownMonth, thisMonth, earliestMonth, today)))
                 : null;
         return new DashboardView(plan.name(), now, approvedOn, hasAny, core.default14(),
                 new VisitsView(shownWeek, thisMonday, earliestWeek, days), core.busy(), core.customers(), core.due(),

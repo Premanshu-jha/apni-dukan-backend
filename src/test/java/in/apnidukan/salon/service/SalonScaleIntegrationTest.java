@@ -55,6 +55,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -777,7 +778,16 @@ class SalonScaleIntegrationTest {
             release.countDown();
             thread.shutdown();
         }
-        assertThat(watch.check()).isEmpty();
+        // Gone once it ended. Not at the very same instant: the test context's scheduled jobs (and those of the other
+        // cached test contexts, on the same database) may have queued behind the lock this test held on purpose, and
+        // their transactions, open since before the release, end a moment after it (seen once in CI on 17 Dec 2026)
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        Optional<in.apnidukan.common.jobs.OldSnapshotWatch.Oldest> left = watch.check();
+        while (left.isPresent() && System.nanoTime() < until) {
+            Thread.sleep(200);
+            left = watch.check();
+        }
+        assertThat(left).isEmpty();
     }
 
     @Test
