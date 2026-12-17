@@ -83,8 +83,8 @@ class PlanLaunchNoticeIntegrationTest {
 
     /** As the first server with payments set up does (SubscriptionService.beginEnforcement): the trials moved. */
     private void enforcementStarted() {
-        jdbc.update("INSERT INTO subscription_enforcement (id, started_at) VALUES (1, ?) ON CONFLICT (id) DO NOTHING",
-                Timestamp.from(NOW.minusSeconds(3600)));
+        jdbc.update("INSERT INTO subscription_enforcement (id, started_at) VALUES (1, now()) "
+                + "ON CONFLICT (id) DO NOTHING");
     }
 
     @Test
@@ -96,6 +96,11 @@ class PlanLaunchNoticeIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM subscription_enforcement", Integer.class)).isZero();
         assertThat(job.runOnce()).isZero();
         assertThat(count()).isZero();
+        // A row from before the release (an old switch-on) moved no trial in this release: still nothing
+        jdbc.update("INSERT INTO subscription_enforcement (id, started_at) SELECT 1, at - INTERVAL '1 day' "
+                + "FROM release_marks WHERE name = 'plans-launch'");
+        assertThat(job.runOnce()).isZero();
+        jdbc.update("DELETE FROM subscription_enforcement");
         // A server with payments set up starts: the trials count from then, and now the notice goes
         enforcementStarted();
         assertThat(job.runOnce()).isEqualTo(1);

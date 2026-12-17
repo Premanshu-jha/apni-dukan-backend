@@ -14,7 +14,8 @@ import java.util.UUID;
  * subscription row: a trial or a paid month) created before the release (release_marks 'plans-launch'), and only
  * once subscription_enforcement has its row: the first server with payments set up has counted every trial from then
  * (SubscriptionService.beginEnforcement), so "at least 30 days from {day}" is true. A server without payments set up
- * never writes that row, so it never sends the notice.
+ * never writes that row, so it never sends the notice. A row from before the release (an old switch-on) moved no
+ * trial in this release, so it doesn't count either.
  */
 @Repository
 public class PlanLaunchStore {
@@ -33,7 +34,7 @@ public class PlanLaunchStore {
                         SELECT s.id FROM shops s
                         JOIN release_marks r ON r.name = ?
                         JOIN salon_subscriptions ss ON ss.shop_id = s.id
-                        JOIN subscription_enforcement e ON e.id = 1
+                        JOIN subscription_enforcement e ON e.id = 1 AND e.started_at >= r.at
                         WHERE s.type = 'SALON' AND s.status = 'APPROVED' AND s.created_at < r.at
                           AND NOT EXISTS (SELECT 1 FROM plan_launch_notices n WHERE n.shop_id = s.id)
                         ORDER BY s.id LIMIT ?""", UUID.class, MARK, limit);
