@@ -661,6 +661,26 @@ class SalonCustomersIntegrationTest {
         assertThat(customerStore.one(salon, key, NOW).orElseThrow().userPhone()).isEqualTo(phone);
     }
 
+    @Test
+    void aClosedSalonsNumbersLoseTheirFirstNoticeRecordsThoughTheirMessagesAreLongGone() {
+        // N4 (re-check panel): two numbers that got their first message months ago (those messages went after 90
+        // days), one also held by another salon
+        visit(null, null, "9848055555", daysAgo(200), ravi, haircut);
+        visit(null, null, "9848066666", daysAgo(200), ravi, haircut);
+        jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, created_by, created_at) "
+                + "VALUES (?, ?, '9848066666', false, ?, ?)", UUID.randomUUID(), UUID.randomUUID(), owner,
+                Timestamp.from(daysAgo(5)));
+        for (String n : List.of("9848055555", "9848066666")) {
+            jdbc.update("INSERT INTO whatsapp_noticed (phone, noticed_at) VALUES (?, ?)", n,
+                    Timestamp.from(daysAgo(190)));
+        }
+        assertThat(count("whatsapp_messages")).isZero();
+        tx.executeWithoutResult(s -> shopListeners.forEach(l -> l.retiring(salon, NOW)));
+        // M10: found from the numbers the salon held, not from its messages
+        assertThat(count("whatsapp_noticed WHERE phone = '9848055555'")).isZero();
+        assertThat(count("whatsapp_noticed WHERE phone = '9848066666'")).as("another salon holds it").isEqualTo(1);
+    }
+
     // ---------- helpers ----------
 
     private static Instant daysAgo(int days) {
