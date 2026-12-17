@@ -909,11 +909,11 @@ class WalkInWhatsAppIntegrationTest {
         // Where the number really came (a completed walk-in here): STOPPED, since the STOP
         cameBefore("9848077777");
         assertThat(state("9848077777")).containsEntry("whatsApp", "STOPPED");
-        // 120 numbers an hour per person, then 429 with Retry-After
-        for (int i = 4; i < 120; i++) {
-            assertThat(post("/salon/walk-ins/number", Map.of("phone", PHONE), owner).status()).isEqualTo(200);
+        // 120 distinct numbers an hour per person (this one was the 1st), then 429 with Retry-After
+        for (int i = 1; i < 120; i++) {
+            assertThat(post("/salon/walk-ins/number", Map.of("phone", number(i)), owner).status()).isEqualTo(200);
         }
-        Reply over = post("/salon/walk-ins/number", Map.of("phone", PHONE), owner);
+        Reply over = post("/salon/walk-ins/number", Map.of("phone", number(120)), owner);
         assertThat(over.status()).isEqualTo(429);
         assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
     }
@@ -1033,34 +1033,39 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
-    void theWhatsAppStateAndTheLoyaltyNumberShareOneCountOf120AnHour() {
-        for (int i = 0; i < 60; i++) {
-            assertThat(post("/salon/walk-ins/number", Map.of("phone", PHONE), owner).status()).isEqualTo(200);
-            Reply loyal = post("/salon/loyalty/number", Map.of("phone", PHONE), owner);
-            assertThat(loyal.status()).as(loyal.text()).isEqualTo(200);
-        }
-        // The 121st, on either: 429 (two counts let a script read 240 numbers an hour)
-        for (String path : List.of("/salon/walk-ins/number", "/salon/loyalty/number")) {
-            Reply over = post(path, Map.of("phone", PHONE), owner);
-            assertThat(over.status()).as(path).isEqualTo(429);
-            assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
-        }
-    }
-
-    @Test
-    void theWalkInFormsPricesForANumberCountOnTheSameLookupsAndWithoutANumberDont() {
-        for (int i = 0; i < 60; i++) {
-            assertThat(post("/salon/walk-ins/number", Map.of("phone", PHONE), owner).status()).isEqualTo(200);
+    void theCountersLookupsCountDistinctNumbersSoReReadingOneNumberIsFree() {
+        // Sneha's F1: one typed number's state, loyalty and prices, and 60 minute refreshes of its prices: one number
+        assertThat(post("/salon/walk-ins/number", Map.of("phone", PHONE), owner).status()).isEqualTo(200);
+        assertThat(post("/salon/loyalty/number", Map.of("phone", "+91 98480 12345"), owner).status()).isEqualTo(200);
+        for (int i = 0; i < 61; i++) {
             Reply priced = post("/salon/walk-ins/prices", Map.of("phone", PHONE), owner);
             assertThat(priced.status()).as(priced.text()).isEqualTo(200);
         }
-        // Nikhil's R2: the prices tell whether the number has a reward here, so the 121st number is 429
-        Reply over = post("/salon/walk-ins/prices", Map.of("phone", PHONE), owner);
-        assertThat(over.status()).isEqualTo(429);
-        assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
-        // Without a number nothing is told, and nothing counted
+        // 119 more distinct numbers, spread over the three lookups: still fine (120 in all)
+        for (int i = 1; i < 120; i++) {
+            String path = List.of("/salon/walk-ins/number", "/salon/loyalty/number", "/salon/walk-ins/prices")
+                    .get(i % 3);
+            Reply r = post(path, Map.of("phone", number(i)), owner);
+            assertThat(r.status()).as(path + " " + r.text()).isEqualTo(200);
+        }
+        // The 121st distinct number, on any of them: 429 (Nikhil's F4 and R2: one count for all three)
+        for (String path : List.of("/salon/walk-ins/number", "/salon/loyalty/number", "/salon/walk-ins/prices")) {
+            Reply over = post(path, Map.of("phone", number(500)), owner);
+            assertThat(over.status()).as(path).isEqualTo(429);
+            assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
+        }
+        // A number already counted this hour is still free; the prices without a number never count
+        assertThat(post("/salon/walk-ins/number", Map.of("phone", number(7)), owner).status()).isEqualTo(200);
         Reply plain = get("/salon/walk-ins/prices", owner);
         assertThat(plain.status()).as(plain.text()).isEqualTo(200);
+        // Only keyed hashes are kept, never the number
+        java.util.Set<String> kept = redis.opsForSet().members("rl:number-set:" + owner);
+        assertThat(kept).hasSize(120).noneMatch(h -> h.contains("98480"));
+    }
+
+    /** A distinct valid mobile number for the n-th lookup (never PHONE). */
+    private static String number(int n) {
+        return "97000" + String.format("%05d", n);
     }
 
     @Test
@@ -1079,6 +1084,32 @@ class WalkInWhatsAppIntegrationTest {
         retention.runOnce();
         // Siddharth's re-check: the round reads 4 days back from its mark, so the last visit is still read
         assertThat(count("walk_in_contacts WHERE phone = '" + PHONE + "'")).isZero();
+    }
+
+    @Test
+    void aWalkInsNameWithoutANumberGoes12MonthsAfterTheVisitAndOneWithItsNumberStaysWithIt() {
+        // Pooja's G3: a walk-in with only a name 13 months ago, one 11 months ago, and the number's visit 13 months
+        // ago that its recent visit keeps
+        UUID old = UUID.randomUUID();
+        UUID recent = UUID.randomUUID();
+        for (UUID id : List.of(old, recent)) {
+            Instant at = NOW.minus(Duration.ofDays(id.equals(old) ? 395 : 335)).plus(Duration.ofHours(2));
+            jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, guest_name, starts_at, ends_at, status, "
+                            + "created_by, created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', 'Ramesh', ?, ?, ?, ?, ?, ?)",
+                    id, salon, ravi, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))),
+                    id.equals(old) ? "NO_SHOW" : "COMPLETED", owner, Timestamp.from(at), Timestamp.from(at));
+        }
+        pastWalkIn(PHONE, NOW.minus(Duration.ofDays(395)));
+        pastWalkIn(PHONE, NOW.minus(Duration.ofDays(10)));
+        jdbc.update("UPDATE appointments SET guest_name = 'Venu' WHERE id IN (SELECT appointment_id FROM "
+                + "walk_in_contacts)");
+        retention.runOnce();
+        assertThat(jdbc.queryForObject("SELECT guest_name FROM appointments WHERE id = ?", String.class, old)).isNull();
+        assertThat(jdbc.queryForObject("SELECT guest_name FROM appointments WHERE id = ?", String.class, recent))
+                .isEqualTo("Ramesh");
+        assertThat(count("appointments WHERE guest_name = 'Venu'")).as("the number's visits keep theirs").isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT mark FROM job_marks WHERE name = 'walk-in-names'", Timestamp.class)
+                .toInstant()).isEqualTo(NOW.minus(Duration.ofDays(365)));
     }
 
     @Test

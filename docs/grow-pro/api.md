@@ -56,8 +56,9 @@ Who: anyone who may add walk-ins. Body `{"phone": "98480 12345"}` (as typed; 400
   number has a completed walk-in, elsewhere a STOP is `NO` with `since` null, also after a walk-in with the number was
   added and cancelled), `NO` (W01; a yes at another salon is `NO` here).
 - `since`: when the yes (or the STOP) was given; null for `NO`.
-- At most 120 numbers an hour per person, this call and `POST /salon/loyalty/number` together (one count): 429
-  `TOO_MANY_REQUESTS` with `Retry-After`; while that count can't be checked (Redis down), 503 `SERVICE_BUSY` with
+- At most 120 **distinct** numbers an hour per person, this call, `POST /salon/loyalty/number` and `POST
+  /salon/walk-ins/prices` together (one count; looking at a number already counted this hour, on any of them, is free,
+  so the prices' minute refresh costs nothing): 429 `TOO_MANY_REQUESTS` with `Retry-After` for the 121st number; while that count can't be checked (Redis down), 503 `SERVICE_BUSY` with
   `Retry-After` (the screen waits and tries again), never let through.
 - Messages (T1–T3) go only to a number with a completed walk-in at this salon: a first-time walk-in kept for later
   gets no reminder (`whatsAppReminderAt` null), and a wish's `{name}` is the latest name of a completed visit, letters
@@ -301,11 +302,10 @@ visit.
   {"percent": 50} | null}`: every active service priced for this number, `pricedAs` `OFFER`, `LOYALTY` or `LIST`. The
   sum of the chosen services is exactly the total `POST /salon/walk-ins` checks (`expectedPricePaise`). The screen
   reads it when a number is typed (and again with the minute's refresh); without a number, `GET /walk-ins/prices`
-  as today (its items now also carry `pricedAs`). With a number it counts on the person's one count of 120 number
-  lookups an hour (with §1.2 and §4.2: Nikhil's R2): 429 `TOO_MANY_REQUESTS` with `Retry-After`, 503 `SERVICE_BUSY`
-  while the count can't be checked; the GET without a number doesn't count. **For the partner app:** a form left open
-  with a number typed and refreshing every minute uses 60 of the 120 an hour, so refresh it only while the form is on
-  screen, and keep the last prices on a 429.
+  as today (its items now also carry `pricedAs`). With a number it counts on the person's one count of 120 distinct
+  numbers an hour (with §1.2 and §4.2: Nikhil's R2): a number already counted is free (its minute refresh too); 429
+  `TOO_MANY_REQUESTS` with `Retry-After` for the 121st number, 503 `SERVICE_BUSY` while the count can't be checked;
+  the GET without a number doesn't count. On a 429 the screen keeps its last prices.
 - **The walk-in** (`POST /salon/walk-ins`) and **the customer app's booking** (`POST /bookings`) price the same way;
   each service line has `"pricedAs"` (`OFFER` / `LOYALTY` / `LIST`) and, on its `LOYALTY` lines, `"loyaltyPercent"`
   (on every read of the visit: the day, upcoming, history, my bookings), and the answer of the walk-in or booking
@@ -344,7 +344,8 @@ null ("Walk-ins count for loyalty only with their number").
 
 ## 5. Pro insights — built (stream C)
 
-- **Did my offer work?** `GET /api/v1/salon/offers/{id}/result` (owner and helpers; Pro, else 409 `PLAN_FEATURE`;
+- **Did my offer work?** `GET /api/v1/salon/offers/{id}/result` (not used by the apps: they ask the batch below for
+  the offers on screen; kept for one offer at a time; owner and helpers; Pro, else 409 `PLAN_FEATURE`;
   ended offers only — ended early, or its last day over — else 409 `WRONG_STATUS`; 404 `OFFER_NOT_FOUND`):
   `{"visits": 23, "usual": 14}`. `visits`: completed visits (by their start) in the hours the offer actually ran (each
   day from its first to its last or the day it was ended, within its hours, from when it was published, until it was
