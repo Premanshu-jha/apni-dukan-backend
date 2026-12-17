@@ -1085,7 +1085,8 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 ## Panel round: message words (`fix/panel-rahul`, from `feat/grow-pro` `7a3cd1c`)
 
 The backend panel's findings A7, A10–A12, P11 and the service names' "and". English final; hi, te, kn, mr, ta
-checked by Lakshmi (language reviewer, `lakshmi/grow-pro-notices`), draft markers removed. Tests: `PNT` = `PanelNoticeTextsTest`, `SWNT` =
+checked by Lakshmi (language reviewer, `lakshmi/grow-pro-notices`; the `_NEWONE` and `_ONE_NEWONE` keys in
+`lakshmi/grow-pro-notices-2` `c444f9d`), no draft markers left in any notices file. Tests: `PNT` = `PanelNoticeTextsTest`, `SWNT` =
 `SalonWeekNoticeTest`, `VRT` = `VisitRulesTest`, `SIT` = `SubscriptionIntegrationTest`, `PCIT` =
 `PlanChangeIntegrationTest`, `WWIT` = `WalkInWhatsAppIntegrationTest`, `BIT` = `SalonBookingIntegrationTest`, `BWIT`, `PIIT`.
 
