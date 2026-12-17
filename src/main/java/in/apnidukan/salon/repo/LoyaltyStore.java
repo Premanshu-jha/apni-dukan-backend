@@ -247,13 +247,11 @@ public class LoyaltyStore {
         if (appointmentIds.isEmpty()) {
             return;
         }
-        jdbc.update(con -> {
-            java.sql.PreparedStatement ps = con.prepareStatement("INSERT INTO loyalty_seen (appointment_id, seen_at) "
-                    + "SELECT x, ? FROM unnest(?) AS x ON CONFLICT DO NOTHING");
-            ps.setObject(1, at(now));
-            ps.setArray(2, con.createArrayOf("uuid", appointmentIds.toArray()));
-            return ps;
-        });
+        jdbc.update("INSERT INTO loyalty_seen (appointment_id, seen_at) SELECT x, ? FROM unnest(?::uuid[]) AS x "
+                + "ON CONFLICT DO NOTHING", ps -> {
+                    ps.setObject(1, at(now));
+                    ps.setArray(2, ps.getConnection().createArrayOf("uuid", appointmentIds.toArray()));
+                });
     }
 
     /** Read marks older than this are of no use (far behind the re-read window): at most {@code limit} go. */

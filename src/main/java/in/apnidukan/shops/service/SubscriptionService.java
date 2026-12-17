@@ -922,7 +922,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         List<RazorpayGateway.PaidInvoice> missed = invoices.stream()
                 .filter(i -> i.periodEnd() != null && (row.paidUntil() == null || i.periodEnd().isAfter(row.paidUntil())))
                 .sorted(java.util.Comparator.comparing(RazorpayGateway.PaidInvoice::periodEnd)).toList();
-        List<Applied> applied = new ArrayList<>();
+        List<Applied> applied = new java.util.ArrayList<>();
         if (!missed.isEmpty()) {
             JsonNode sub = razorpay.subscriptionEntity(subscriptionId);
             for (RazorpayGateway.PaidInvoice i : missed) {
