@@ -1,6 +1,6 @@
 SET LOCAL lock_timeout = '3s';
 
--- (The index for support's lookup by number is V153's, built CONCURRENTLY.)
+-- (The index for support's lookup by number is V153's, built without blocking writes.)
 
 -- M11: every lookup and delete of a walk-in number is logged in the team's change log (who, when, how many found or
 -- deleted; never the number nor which salons), so a support login used to track a person shows up.
