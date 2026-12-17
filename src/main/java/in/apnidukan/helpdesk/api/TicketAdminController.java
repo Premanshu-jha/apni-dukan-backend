@@ -43,15 +43,17 @@ public class TicketAdminController {
     /**
      * @param view     ACTIVE (default), OPEN, WAITING, RESOLVED or UNASSIGNED (super admins)
      * @param assignee super admins: one person's tickets
+     * @param pro      true: only tickets from Pro salons (priority support)
      * @param before   the next page: the previous page's last lastMessageAt, exactly as received
      * @param beforeId and its id
      */
     @GetMapping
     public List<Summary> list(@RequestParam(required = false) String view,
                               @RequestParam(required = false) UUID assignee,
+                              @RequestParam(required = false) Boolean pro,
                               @RequestParam(required = false) Instant before,
                               @RequestParam(required = false) UUID beforeId) {
-        return tickets.list(me(), view, assignee, before, beforeId);
+        return tickets.list(me(), view, assignee, Boolean.TRUE.equals(pro), before, beforeId);
     }
 
     /**
