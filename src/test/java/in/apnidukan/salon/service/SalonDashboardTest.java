@@ -22,6 +22,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -179,6 +180,97 @@ class SalonDashboardTest {
         assertThatThrownBy(() -> d.dashboard(OWNER, "2026-10-26", null)).isInstanceOf(ApiException.class);
         d.dashboard(OWNER, null, null);
         verify(store, times(1)).firstApproved(SHOP);
+    }
+
+    @Test
+    void theLightPoolHoldsFiveReadsAtOnce() throws Exception {
+        SalonDashboard d = dashboard(true, SalonPlan.START, 10);
+        d.dashboard(OWNER, null, null);   // the core is now kept: what follows are light reads (this week)
+        AtomicBoolean hold = new AtomicBoolean(true);
+        CountDownLatch inside = new CountDownLatch(5);
+        CountDownLatch finish = new CountDownLatch(1);
+        when(store.visitsPerDay(eq(SHOP), any(), any())).thenAnswer(i -> {
+            if (hold.get()) {
+                inside.countDown();
+                finish.await(10, TimeUnit.SECONDS);
+            }
+            return Map.of();
+        });
+        ExecutorService five = Executors.newFixedThreadPool(5);
+        try {
+            List<Future<DashboardView>> held = new java.util.ArrayList<>();
+            for (int n = 0; n < 5; n++) {
+                held.add(five.submit(() -> d.dashboard(OWNER, null, null)));
+            }
+            assertThat(inside.await(10, TimeUnit.SECONDS)).as("five light reads at once").isTrue();
+            assertThatThrownBy(() -> d.dashboard(OWNER, null, null)).as("the sixth")
+                    .isInstanceOfSatisfying(ApiException.class, e -> {
+                        assertThat(e.getStatus().value()).isEqualTo(503);
+                        assertThat(e.getCode()).isEqualTo("SERVICE_BUSY");
+                    });
+            hold.set(false);
+            finish.countDown();
+            for (Future<DashboardView> f : held) {
+                assertThat(f.get(10, TimeUnit.SECONDS).visits()).isNotNull();
+            }
+            assertThat(d.dashboard(OWNER, null, null).visits()).as("free again").isNotNull();
+        } finally {
+            finish.countDown();
+            five.shutdownNow();
+        }
+    }
+
+    @Test
+    void aLowerPlanOnAWarmCacheDropsTheHigherSectionsAtOnce() {
+        when(plans.planOf(SHOP)).thenReturn(Optional.of(SalonPlan.PRO));
+        SalonDashboard d = on();
+        DashboardView pro = d.dashboard(OWNER, null, null);
+        assertThat(pro.income()).isNotNull();
+        assertThat(pro.month()).isNotNull();
+        // Inside the 5 minutes: the plan is part of the kept core's key, so nothing of Pro's is sent
+        when(plans.planOf(SHOP)).thenReturn(Optional.of(SalonPlan.GROW));
+        DashboardView grow = d.dashboard(OWNER, null, null);
+        assertThat(grow.plan()).isEqualTo("GROW");
+        assertThat(grow.income()).isNull();
+        assertThat(grow.month()).isNull();
+        assertThat(grow.customers()).isNotNull();
+        when(plans.planOf(SHOP)).thenReturn(Optional.empty());
+        DashboardView start = d.dashboard(OWNER, null, null);
+        assertThat(start.customers()).isNull();
+        assertThat(start.due()).isNull();
+    }
+
+    @Test
+    void crossingMidnightInIndiaReadsDueFromTheNewDay() {
+        when(plans.planOf(SHOP)).thenReturn(Optional.of(SalonPlan.GROW));
+        clock.set(Instant.parse("2026-12-16T18:29:00Z"));   // 11:59 PM, Wednesday 16 Dec, in India
+        SalonDashboard d = on();
+        d.dashboard(OWNER, null, null);
+        verify(store).due(eq(SHOP), any(), eq(LocalDate.of(2026, 12, 16)), eq(LocalDate.of(2026, 12, 22)), anyInt());
+        clock.set(Instant.parse("2026-12-16T18:31:00Z"));   // 12:01 AM, Thursday 17 Dec: 2 minutes on, inside the 5
+        d.dashboard(OWNER, null, null);
+        verify(store).due(eq(SHOP), any(), eq(LocalDate.of(2026, 12, 17)), eq(LocalDate.of(2026, 12, 23)), anyInt());
+    }
+
+    @Test
+    void mondayMorningIsThisWeeksFirstDay() {
+        clock.set(Instant.parse("2026-12-14T03:30:00Z"));   // Monday 14 Dec, 9:00 AM in India
+        DashboardView v = on().dashboard(OWNER, null, null);
+        assertThat(v.visits().week()).isEqualTo(LocalDate.of(2026, 12, 14));
+        assertThat(v.visits().thisWeek()).isEqualTo(LocalDate.of(2026, 12, 14));
+        assertThat(v.visits().days()).hasSize(7);
+        verify(store).bookedPerDay(eq(SHOP), eq(Instant.parse("2026-12-14T03:30:00Z")),
+                eq(Instant.parse("2026-12-20T18:30:00Z")));
+    }
+
+    @Test
+    void theFirstOfAMonthComparesWithLastMonthsFirstAtTheSameTime() {
+        when(plans.planOf(SHOP)).thenReturn(Optional.of(SalonPlan.PRO));
+        clock.set(Instant.parse("2026-12-01T03:30:00Z"));   // 1 Dec, 9:00 AM in India
+        DashboardView v = on().dashboard(OWNER, null, null);
+        verify(store).incomeBetween(SHOP, Instant.parse("2026-10-31T18:30:00Z"), Instant.parse("2026-11-01T03:30:00Z"));
+        assertThat(v.month().month()).isEqualTo("2026-12");
+        assertThat(v.month().ready()).as("under 10 visits this month: the wait text").isFalse();
     }
 
     @Test

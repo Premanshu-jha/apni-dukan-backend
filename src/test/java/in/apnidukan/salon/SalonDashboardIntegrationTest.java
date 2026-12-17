@@ -521,6 +521,18 @@ class SalonDashboardIntegrationTest {
         assertThat(field(field(get("/salon/customers?filter=DUE", owner).body(), "counts"), "due")).isEqualTo(1);
     }
 
+    /** A walk-in known by number: Due names them as Customers does (the latest name typed), not by the last visit's. */
+    @Test
+    void aWalkInIsNamedOnDueAsOnCustomers() {
+        plan("GROW");
+        visit(null, "Ramu", "9848011111", daysAgo(30), ravi, haircut);
+        visit(null, " ", "9848011111", daysAgo(7), ravi, beard);                               // no name typed this time
+        Object due = field(dashboard("").body(), "due");
+        assertThat(((Map<?, ?>) ((List<?>) field(due, "items")).get(0)).get("name")).isEqualTo("Ramu");
+        Object listed = ((List<?>) field(get("/salon/customers?filter=DUE", owner).body(), "items")).get(0);
+        assertThat(((Map<?, ?>) listed).get("name")).isEqualTo("Ramu");
+    }
+
     /** The DUE list pages like the chips: 31 due, 30 on the first page, the 31st on the next, none twice. */
     @Test
     void theDueListIsPagedLikeTheChips() {

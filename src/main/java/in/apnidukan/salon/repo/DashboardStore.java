@@ -284,11 +284,14 @@ public class DashboardStore {
             -- visit's services)
             lastv AS (
                 SELECT k, (array_agg(id ORDER BY starts_at DESC, id DESC))[1] AS id,
-                       (array_agg(id ORDER BY starts_at, id))[1] AS ref_id
+                       (array_agg(id ORDER BY starts_at, id))[1] AS ref_id,
+                       -- A walk-in's name as Customers shows it (CUSTOMERS' guest_name: the latest one typed)
+                       (array_agg(btrim(guest_name) ORDER BY starts_at DESC, id DESC)
+                        FILTER (WHERE btrim(coalesce(guest_name, '')) <> ''))[1] AS guest_name
                 FROM v WHERE k IS NOT NULL GROUP BY k
             ),
             d AS (
-                SELECT l.k, l.ref_id, a.kind, a.customer_id, a.guest_name,
+                SELECT l.k, l.ref_id, a.kind, a.customer_id, l.guest_name,
                        (SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days)
                         FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
                         WHERE aps.appointment_id = a.id AND ss.return_after_days > 0) AS due_on,
@@ -304,7 +307,7 @@ public class DashboardStore {
                 FROM lastv l JOIN appointments a ON a.id = l.id
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = l.k)
             )
-            SELECT d.ref_id, CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE btrim(d.guest_name) END AS name, d.service, d.due_on,
+            SELECT d.ref_id, CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE d.guest_name END AS name, d.service, d.due_on,
                    count(*) OVER () AS n_all, count(*) FILTER (WHERE d.auto) OVER () AS n_auto
             FROM d LEFT JOIN users u ON u.id = d.customer_id
             WHERE d.due_on BETWEEN ?::date AND ?::date
