@@ -53,7 +53,7 @@ public class CustomerStore {
      * @param customerId    an online customer's user id; null for a walk-in
      * @param name          the account's name now (null once the account was deleted or never had one), or the
      *                      walk-in's latest typed name (null for a number without a name)
-     * @param userPhone     an online customer's phone number now (null once deleted); shown to the salon
+     * @param userPhone     an online customer's phone number now (null once deleted); shown to the owner only
      * @param walkInPhone   the latest number typed for this walk-in customer
      * @param usual         their usual services' names now, most frequent first (at most 2)
      */
@@ -162,8 +162,8 @@ public class CustomerStore {
             + ") ";
 
     /**
-     * A page of the list with the counts. Parameters: now, shop, shop (its services), show online phones, search
-     * (null: none) twice, filter four times, after last visit twice and after id (null on the first page), page size.
+     * A page of the list with the counts. Parameters: now, shop, shop (its services), search (null: none) twice,
+     * filter four times, after last visit twice and after id (null on the first page), page size.
      */
     private static final String LIST = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
             , f AS (
@@ -207,7 +207,7 @@ public class CustomerStore {
      * The DUE list (CustomerFilter.DUE): as LIST, with the chips' counts the same, but the page holds only those due
      * in the days given, and their count. The due day is worked out once per customer (a LATERAL on their last
      * visit, by key); a customer whose last visit has no come-back interval has no row there, so is never due.
-     * Parameters: now, shop, shop (its services), show online phones, search twice, shop (still to come), first day,
+     * Parameters: now, shop, shop (its services), search twice, shop (still to come), first day,
      * last day, after last visit twice and after id (null on the first page), page size.
      */
     private static final String LIST_DUE = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """

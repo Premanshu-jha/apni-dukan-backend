@@ -27,8 +27,8 @@ import java.util.Map;
  *   <li>3 days later: "your salon is hidden from customers until you pay".</li>
  * </ol>
  * A salon that passed several steps between two rounds gets only the latest. Every hour between 9:00 and 21:00 India
- * time, on one server at a time. Every round, at any hour, it also cancels at Razorpay the subscriptions still waiting
- * for it (razorpay_cancellations: a salon closed or handed over, a replaced checkout) and forgets Razorpay webhook ids
+ * time, on one server at a time, while payments are set up (PaymentsReady: a guard, not a switch). Every round, at
+ * any hour, it also cancels at Razorpay the subscriptions still waiting for it (razorpay_cancellations: a salon closed or handed over, a replaced checkout) and forgets Razorpay webhook ids
  * older than 30 days.
  */
 @Component
@@ -71,7 +71,8 @@ public class SubscriptionNoticeJob {
         transactions.executeWithoutResult(s -> store.forgetEvents(now.minus(KEEP_EVENTS), 1000));
         subscriptions.retryCancellations(BATCH);
         LocalTime time = LocalTime.ofInstant(now, SubscriptionService.INDIA);
-        if (time.isBefore(FROM) || !time.isBefore(UNTIL)) {
+        // Only while salons can pay (PaymentsReady): without payments set up nobody is hidden, so nobody is told so
+        if (!subscriptions.paymentsReady() || time.isBefore(FROM) || !time.isBefore(UNTIL)) {
             return 0;
         }
         int sent = 0;

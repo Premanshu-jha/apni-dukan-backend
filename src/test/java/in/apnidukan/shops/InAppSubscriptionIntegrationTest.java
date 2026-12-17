@@ -327,14 +327,15 @@ class InAppSubscriptionIntegrationTest {
         reports.runOnce();
         assertThat(jdbc.queryForObject("SELECT status FROM play_external_transactions WHERE id = ?", String.class,
                 "s-" + second)).isEqualTo("REFUSED");
-        // Its next charge can't go either: kept as refused at once, Google not asked, never retried every minute
+        // A refused first takes the app's billing off the salon (its token is no good): its next charge isn't
+        // queued against it at all, Google not asked, never retried every minute
+        assertThat(count("salon_subscriptions WHERE app_billing_token IS NOT NULL")).isZero();
         webhook(event("subscription.charged", second, "active", t2 + 60 * 86400, t2 + 30 * 86400, "pay_3"), "x3");
         GOOGLE.clear();
         reportStatus = 200;
         reports.runOnce();
         assertThat(GOOGLE).isEmpty();
-        assertThat(jdbc.queryForObject("SELECT status FROM play_external_transactions WHERE id = 'p-pay_3'",
-                String.class)).isEqualTo("REFUSED");
+        assertThat(count("play_external_transactions WHERE payment_id = 'pay_3'")).isZero();
     }
 
     @Test

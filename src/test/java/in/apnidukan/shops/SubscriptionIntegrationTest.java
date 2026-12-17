@@ -809,6 +809,64 @@ class SubscriptionIntegrationTest {
                 .isEqualTo(TUESDAY_10_00.plus(Duration.ofDays(30)));
     }
 
+    @Test
+    void twoServersStartingAtOnceMoveTheTrialsOnce() throws Exception {
+        approve();
+        jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, bookable_until = ?, notice_level = 2",
+                Timestamp.from(TUESDAY_10_00.minus(Duration.ofDays(60))),
+                Timestamp.from(TUESDAY_10_00.minus(Duration.ofDays(57))));
+        jdbc.update("DELETE FROM subscription_enforcement");
+        java.util.concurrent.ExecutorService two = java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        try {
+            List<java.util.concurrent.Future<?>> starts = new java.util.ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                starts.add(two.submit(() -> {
+                    go.await();
+                    subscriptions.beginEnforcement();
+                    return null;
+                }));
+            }
+            go.countDown();
+            for (java.util.concurrent.Future<?> f : starts) {
+                f.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } finally {
+            two.shutdown();
+        }
+        assertThat(count("subscription_enforcement")).isEqualTo(1);
+        assertThat(Instant.parse((String) get("/shops/me/subscription", owner).body().get("trialEndsAt")))
+                .isEqualTo(TUESDAY_10_00.plus(Duration.ofDays(30)));
+        // One move: the reminders start once from the beginning, and a later start changes nothing
+        assertThat(count("salon_subscriptions WHERE notice_level = 0")).isEqualTo(1);
+        CLOCK.advance(Duration.ofDays(5));
+        subscriptions.beginEnforcement();
+        assertThat(Instant.parse((String) get("/shops/me/subscription", owner).body().get("trialEndsAt")))
+                .isEqualTo(TUESDAY_10_00.plus(Duration.ofDays(30)));
+    }
+
+    @Test
+    void aPlanChangeFromThePlayStoreAppIsRefusedWhileGooglePlayIsntSetUp() {
+        approve();
+        // No Google Play settings here: nothing paid in the app could be reported to Google
+        Reply r = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", "ext-token-ABCDEFGHIJ"), owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(503);
+        assertThat(r.code()).isEqualTo("IN_APP_PAYMENTS_OFF");
+        assertThat(count("salon_plan_changes")).isZero();
+        // The website's change (no token) goes on as before (here: no AutoPay yet)
+        assertThat(post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner).code())
+                .isEqualTo("PLAN_CHANGE_NEEDS_AUTOPAY");
+    }
+
+    @Test
+    void withPaymentsSetUpTheViewSaysUnpaidSalonsAreHidden() {
+        approve();
+        // Razorpay's keys and plans are set here (PaymentsReady): hiding applies (see aLapsedSalonIsHidden...)
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("enforced", true)
+                .containsEntry("paymentsReady", true);
+    }
+
     // ---------- helpers ----------
 
     /** Hidden from (trial end Thu 10 Dec 10:00 + 3 days, to the next midnight in India). */

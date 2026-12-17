@@ -334,6 +334,43 @@ class SalonCustomersIntegrationTest {
     }
 
     @Test
+    void anOnlineCustomersNumberIsForTheOwnerOnlyWhileHelpersSeeWalkInsTypedNumbers() {
+        UUID customer = person("Srinivas Reddy");
+        visit(customer, null, null, daysAgo(2), ravi, haircut);
+        visit(null, "Venu Gopal", "9848012345", daysAgo(3), ravi, haircut);
+        String number = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, customer);
+        assertThat(number).isNotNull();
+        UUID helper = person("Helper");
+        TestData.member(jdbc, salon, helper, "HELPER");
+
+        List<?> ownerSees = (List<?>) field(get("/salon/customers", owner).body(), "items");
+        assertThat(field(ownerSees.get(0), "phone")).as("the owner: the online customer's number").isEqualTo(number);
+        assertThat(field(ownerSees.get(1), "phone")).isEqualTo("9848012345");
+        Reply helperList = get("/salon/customers", helper);
+        assertThat(helperList.status()).as(helperList.text()).isEqualTo(200);
+        List<?> helperSees = (List<?>) field(helperList.body(), "items");
+        assertThat(field(helperSees.get(0), "kind")).isEqualTo("ONLINE");
+        assertThat(field(helperSees.get(0), "phone")).as("a helper: no online customer's number").isNull();
+        assertThat(field(helperSees.get(1), "phone")).as("a walk-in's typed number, as today").isEqualTo("9848012345");
+        assertThat(helperList.text()).doesNotContain(number);
+        // The detail too
+        Object ref = field(helperSees.get(0), "id");
+        Reply detail = get("/salon/customers/" + ref + "/visits", helper);
+        assertThat(detail.status()).as(detail.text()).isEqualTo(200);
+        assertThat(field(field(detail.body(), "customer"), "phone")).isNull();
+        assertThat(detail.text()).doesNotContain(number);
+        assertThat(field(field(get("/salon/customers/" + ref + "/visits", owner).body(), "customer"), "phone"))
+                .isEqualTo(number);
+        // A barber: nothing
+        UUID barberLogin = person("Ravi");
+        jdbc.update("UPDATE salon_staff SET user_id = ? WHERE id = ?", barberLogin, ravi);
+        TestData.member(jdbc, salon, barberLogin, "BARBER");
+        Reply barberList = get("/salon/customers", barberLogin);
+        assertThat(field(barberList.body(), "code")).isEqualTo("NOT_ALLOWED");
+        assertThat(barberList.text()).doesNotContain(number).doesNotContain("9848012345");
+    }
+
+    @Test
     void onlyTheSalonsOwnerAndHelpersSeeCustomers() {
         UUID customer = person("Srinivas Reddy");
         visit(customer, null, null, daysAgo(2), ravi, haircut);
