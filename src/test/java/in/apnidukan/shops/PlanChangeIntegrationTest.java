@@ -140,6 +140,7 @@ class PlanChangeIntegrationTest {
                 String[] p = PAYMENTS.getOrDefault(id, "order_none 99900 captured").split(" ");
                 if (path.endsWith("/capture")) {
                     CAPTURES.add(id);
+                    PAYMENTS.computeIfPresent(id, (k, v) -> v.replace(" authorized", " captured"));
                     answer(exchange, 200, "{}");
                 } else if (path.endsWith("/refund")) {
                     REFUND_TRIES.add(id);
