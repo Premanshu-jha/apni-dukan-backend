@@ -47,8 +47,8 @@ import java.util.UUID;
  *   <li>At most {@value #PER_HOUR} checks and deletions an hour per support person (429; Redis not answering: 503
  *       SERVICE_BUSY, never let through). Each check and each deletion is written to the team's change log (who,
  *       when, the ticket, the account, the shop), and the deletion to the ticket's history; never a phone or an email.
- *       Every deletion also emails the super admins (SecurityAlerts SUPPORT_ACCOUNT_DELETION: ids and the ticket's
- *       number only).</li>
+ *       Every deletion also emails the super admins (SecurityAlerts SUPPORT_ACCOUNT_DELETION): the team member by
+ *       name and role (staff, Deepak 12), the ticket's number and ids; nothing about the customer.</li>
  * </ul>
  */
 @Service
@@ -209,7 +209,8 @@ public class SupportAccountDeletion {
                     : "Their account was deleted on their request", now);
             alerts.send(SecurityAlerts.Kind.SUPPORT_ACCOUNT_DELETION, "an account was deleted by support",
                     "Support deleted an account on a request, at " + alerts.now() + ".\n\nTicket: " + t.label()
-                            + "\nBy (team member id): " + adminId + "\nAccount (user id): " + userId
+                            + "\nBy: " + teamMember(adminId) + " (team member id " + adminId + ")"
+                            + "\nAccount (user id): " + userId
                             + (shopId == null ? "" : "\nShop closed first (shop id): " + shopId)
                             + "\nRequest came as: " + t.source()
                             + "\n\nIf nobody on the team should have done this, remove that person's access now.");
@@ -295,6 +296,19 @@ public class SupportAccountDeletion {
             return users.findByVerifiedEmail(t.requesterEmail()).filter(users::isActive);
         }
         return Optional.empty();
+    }
+
+    /** Deepak 12: the support person as the team knows them: "Neha (support)"; never anything of the customer's. */
+    private String teamMember(UUID adminId) {
+        UserDirectory.Person p = users.find(List.of(adminId)).get(adminId);
+        String name = p == null || p.name() == null || p.name().isBlank() ? "A team member" : p.name().strip();
+        String role = switch (users.teamRole(adminId)) {
+            case SUPER_ADMIN -> "super admin";
+            case SUPPORT -> "support";
+            case FIELD_AGENT -> "field agent";
+            case NONE -> "no longer on the team";
+        };
+        return name + " (" + role + ")";
     }
 
     private static ApiException accountChanged() {

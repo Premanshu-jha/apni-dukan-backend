@@ -59,7 +59,7 @@ import java.util.UUID;
  * notice line (Pooja's W4).
  */
 @Component
-public class WalkInWhatsApp implements WhatsAppReplies {
+public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.context.WalkInWhatsAppLive {
 
     private static final Logger log = LoggerFactory.getLogger(WalkInWhatsApp.class);
 
@@ -127,6 +127,16 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         this.jobs = jobs;
     }
 
+    /**
+     * Deepak 3: the provider is set up and the kept-time reminder's templates are named, both the first message's form
+     * and the later one's (application.properties' app.whatsapp.walk-in.templates). Until then nothing promises a
+     * WhatsApp message: no reminder is queued or shown, the tick isn't offered, Due counts no walk-in as reminded.
+     */
+    @Override
+    public boolean live() {
+        return templates.ready(Kind.REMINDER, true) && templates.ready(Kind.REMINDER, false);
+    }
+
     // ---------- queueing (in the caller's transaction) ----------
 
     /**
@@ -137,7 +147,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
      */
     public Instant queueKeptTime(Appointment walkIn, String phone, String salonName, String barberName,
                                  String language, Instant now) {
-        if (walkIn.status() != AppointmentStatus.CONFIRMED
+        if (!live()   // Deepak 3: WhatsApp isn't set up: no reminder is promised
+                || walkIn.status() != AppointmentStatus.CONFIRMED
                 || !walkIn.startsAt().isAfter(now.plus(REMIND_IF_AHEAD))
                 || !store.salon(walkIn.shopId()).map(WalkInWhatsAppStore.Salon::live).orElse(false)
                 || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.plan(walkIn.shopId()), now)
@@ -158,6 +169,9 @@ public class WalkInWhatsApp implements WhatsAppReplies {
      */
     public java.util.Map<UUID, Instant> remindersFor(java.util.Collection<UUID> walkInIds) {
         java.util.Map<UUID, Instant> out = new java.util.HashMap<>();
+        if (!live()) {
+            return out;   // Deepak 3: nothing would go, so no line says it will
+        }
         Instant now = clock.instant();
         SalonFeatures.Cache plans = features.cache();
         java.util.Map<UUID, Boolean> capLeft = new java.util.HashMap<>();
@@ -204,8 +218,10 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         // A3: the plain reply, only to their own STOP (support's "Don't WhatsApp" sends nothing), once per STOP and
         // at most one an India day (a run of STOPs gets one); never counted against any salon's month
         if (theyWrote && !store.queuedSince(phone, "STOPPED", dayStart(now))) {
-            // two STOPs at once on two servers: the day's unique key lets one in (L3)
-            store.queueOncePerDay(UUID.randomUUID(), phone, "STOPPED", "en", indiaDay(now), now);
+            // two STOPs at once on two servers: the day's unique key lets one in (L3); in the language of the
+            // number's latest yes (Deepak 9/10: used when T5's template is approved in it, else English)
+            String language = customers.latestYesLanguage(phone).orElse("en");
+            store.queueOncePerDay(UUID.randomUUID(), phone, "STOPPED", language, indiaDay(now), now);
         }
         log.info("A number {} STOP: {} waiting WhatsApp messages cancelled, {} birthdays deleted",
                 theyWrote ? "replied" : "was marked", cancelled, gone);
@@ -386,6 +402,11 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             if (!optOuts.stopped(m.phone())) {
                 return Decision.skip("STARTED");
             }
+            // Deepak 9/10: in the number's saved yes language when T5's template is approved in it; else the plain
+            // English reply, as before
+            if (!"en".equals(m.language()) && templates.ready(Kind.STOPPED, false, m.language())) {
+                return new Decision("SEND", null, Kind.STOPPED, false, m.language(), null, null, List.of());
+            }
             return templates.textReady() ? new Decision("SEND", null, null, false, "en", null, null, null)
                     : Decision.skip("NOT_SET_UP");
         }
@@ -491,13 +512,16 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         return new Decision("SEND", null, kind, first, language, null, null, m.params());
     }
 
-    /** This month's count and cap for the salon (Subscription's line; India time). */
-    public record MonthView(int used, int cap, LocalDate month) {
+    /**
+     * This month's count and cap for the salon (Subscription's line; India time).
+     * @param live WhatsApp is set up (Deepak 3): false, the line says messages aren't on yet, never that they go
+     */
+    public record MonthView(int used, int cap, LocalDate month, boolean live) {
     }
 
     public MonthView month(UUID shopId) {
         LocalDate month = LocalDate.ofInstant(clock.instant(), SalonTime.ZONE).withDayOfMonth(1);
-        return new MonthView(store.sentIn(shopId, month), SalonFeatures.cap(features.plan(shopId)), month);
+        return new MonthView(store.sentIn(shopId, month), SalonFeatures.cap(features.plan(shopId)), month, live());
     }
 
     static boolean sendingHours(Instant now) {

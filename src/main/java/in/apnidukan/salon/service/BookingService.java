@@ -229,8 +229,9 @@ public class BookingService {
         if (search != null) {
             requireSearchesLeft(customerId);
         }
+        // Deepak 7: test salons (the Play review salon) only for test accounts
         List<ShopCard> page = shops.nearby("SALON", latitude, longitude, RADIUS_METRES, SALONS_PAGE, after, true,
-                search);
+                search, reviewAccounts.seesTestSalons(customerId));
         Map<UUID, String> photos = files.links(page.stream().map(ShopCard::shopPhotoFileId)
                 .filter(java.util.Objects::nonNull).toList());
         Instant now = now();
@@ -291,7 +292,7 @@ public class BookingService {
     @Transactional(readOnly = true)
     public SalonDetails salon(UUID customerId, UUID salonId) {
         requireReadsLeft(customerId);
-        ShopCard card = visible(salonId);
+        ShopCard card = visible(customerId, salonId);
         SalonSetups.Current current = setups.current(salonId);
         List<DayHours> hours = openDays.findByShopIdOrderByWeekdayAsc(salonId).stream()
                 .map(d -> new DayHours(d.day().weekday(), SalonTime.format(d.day().startMin()),
@@ -333,7 +334,7 @@ public class BookingService {
     @Transactional(readOnly = true)
     public List<SalonService> salonServices(UUID customerId, UUID salonId) {
         requireReadsLeft(customerId);
-        visible(salonId);
+        visible(customerId, salonId);
         SalonSetups.Setup setup = setups.of(salonId);
         Set<UUID> offered = setup.barbers().stream().flatMap(b -> b.serviceIds().stream())
                 .collect(Collectors.toSet());
@@ -373,7 +374,7 @@ public class BookingService {
         UUID except = movingOne == null ? null : movingOne.id();
         // Three reads: the salon, its counters with its pause, and that day's busy time. The barbers, what they do,
         // their weeks and the booking settings come from memory while the salon's setup is unchanged
-        visible(salonId);
+        visible(customerId, salonId);
         SalonSetups.Current current = setups.current(salonId);
         // Moving a booking already made is allowed while the salon's subscription lapsed (only new ones aren't)
         requireNotPaused(current, now, movingOne != null);
@@ -541,7 +542,7 @@ public class BookingService {
     public OfferMessagesView setOfferMessages(UUID customerId, UUID salonId, boolean on) {
         appointments.lockCustomer(customerId);
         requireLiveAccount(customerId);
-        visible(salonId);
+        visible(customerId, salonId);
         offers.setMuted(customerId, salonId, !on, now());
         return new OfferMessagesView(on);
     }
@@ -580,6 +581,7 @@ public class BookingService {
         }
         // The shop's row held until the booking is saved (see ShopDirectory.findForBooking); the setup from memory
         ShopCard salon = visibleSalon(shops.findForBooking(in.salonId()));
+        requireNotHidden(customerId, salon.id());   // Deepak 7: a test salon books test accounts only
         SalonSetups.Current current = setups.current(salon.id());
         requireNotPaused(current, now);
         SalonSetups.Setup setup = current.setup();
@@ -920,6 +922,7 @@ public class BookingService {
         }
         requireReadsLeft(customerId);
         ShopCard card = visibleSalon(shops.findByCode(number));
+        requireNotHidden(customerId, card.id());   // Deepak 7
         if (setups.current(card.id()).lapsedAt(now())) {
             throw new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No such salon.");
         }
@@ -927,8 +930,20 @@ public class BookingService {
     }
 
     /** An approved salon; anything else (including other shop types and unknown ids) is 404. */
-    private ShopCard visible(UUID salonId) {
-        return visibleSalon(shops.find(salonId));
+    private ShopCard visible(UUID customerId, UUID salonId) {
+        ShopCard card = visibleSalon(shops.find(salonId));
+        requireNotHidden(customerId, card.id());
+        return card;
+    }
+
+    /**
+     * Deepak 7: a test salon (its owner a test account, as the Play review salon) is there for test accounts only;
+     * to a real customer it is an unknown salon (404 SALON_NOT_FOUND, the same answer as for any other).
+     */
+    private void requireNotHidden(UUID customerId, UUID salonId) {
+        if (reviewAccounts.hiddenFrom(customerId, salonId)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No such salon.");
+        }
     }
 
     private static ShopCard visibleSalon(Optional<ShopCard> found) {

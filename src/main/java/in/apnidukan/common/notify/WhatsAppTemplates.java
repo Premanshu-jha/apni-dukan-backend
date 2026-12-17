@@ -23,7 +23,12 @@ public interface WhatsAppTemplates {
         /** T3 without a name. Values: salon. */
         BIRTHDAY_NO_NAME,
         /** T4: the answer to START. No values. */
-        STARTED
+        STARTED,
+        /**
+         * T5 as a template, for a number whose saved yes is in another language than English (Deepak 9/10). No
+         * values. Not named (or not approved in that language): the plain English reply, as before.
+         */
+        STOPPED
     }
 
     /**
@@ -31,6 +36,13 @@ public interface WhatsAppTemplates {
      * first-message form too, which ends with the notice line instead of "Reply STOP").
      */
     boolean ready(Kind kind, boolean first);
+
+    /**
+     * As {@link #ready(Kind, boolean)}, and approved in this language (send would otherwise fall back to English).
+     */
+    default boolean ready(Kind kind, boolean first, String language) {
+        return ready(kind, first);
+    }
 
     /**
      * Sends the template to an Indian mobile number (10 digits) in the reader's language (en, hi, te, ...; English

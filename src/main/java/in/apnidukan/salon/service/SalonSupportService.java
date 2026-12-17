@@ -221,8 +221,10 @@ public class SalonSupportService {
                 in.apnidukan.common.notify.SecurityAlerts.Kind.WALK_IN_DELETES,
                 "walk-in numbers deleted in a burst by " + nameOf(adminId),
                 nameOf(adminId) + " has deleted " + DELETE_ALERT_AT + " walk-in numbers from salons within an hour "
-                        + "(by " + alerts.now() + ", India time). A delete takes that walk-in's visits, birthday and "
-                        + "messages out of the salon for good, and the backups only reach a few hours back.\n\n"
+                        + "(by " + alerts.now() + ", India time). A delete takes the walk-in's number out of that "
+                        + "salon for good, with the name on its visits, its birthday, loyalty and waiting messages; "
+                        + "the visits themselves stay in the salon's history and counts. The backups only reach a few "
+                        + "hours back.\n\n"
                         + "Ask them whether each was a walk-in's own request. If it wasn't them, remove them from "
                         + "the team on the admin website's Team page at once. Each delete is in the team's change log "
                         + "(WALK_IN_NUMBER_DELETED), without the numbers."));   // emailed once this delete commits

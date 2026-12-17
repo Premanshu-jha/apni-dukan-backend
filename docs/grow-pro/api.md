@@ -63,7 +63,8 @@ Who: anyone who may add walk-ins. Body `{"phone": "98480 12345"}` (as typed; 400
 - Messages (T1–T3) go only to a number with a completed walk-in at this salon: a first-time walk-in kept for later
   gets no reminder (`whatsAppReminderAt` null), and a wish's `{name}` is the latest name of a completed visit, letters
   and spaces only (no digits or signs), at most 30 characters.
-- `available`: the plan has WhatsApp (Grow, Pro). False on Start: show no tick.
+- `available`: the plan has WhatsApp (Grow, Pro) and WhatsApp is set up (Deepak 3: the provider and the reminder's
+  templates). False on Start, or before it is set up: show no tick and none of its WhatsApp lines.
 - `capUsedUp`: this month's messages are used up (W04); null on Start.
 
 ### 1.3 `GET /api/v1/salon/customers/{id}/whatsapp` (new)
@@ -85,7 +86,8 @@ Who: owner and helpers; `{id}` as in the Customers list; 404 `CUSTOMER_NOT_FOUND
   Grow/Pro, only if they completed a visit here in the last 12 months, and to the owner only: helpers get null, as
   for the online customer's number). Null when none.
 - `wishedOn`: this salon's last wish; null if never (show "Wished on" only when set).
-- `canAddBirthday`: a walk-in with `YES` and no birthday, on Grow/Pro.
+- `canAddBirthday`: a walk-in with `YES` and no birthday, on Grow/Pro, while WhatsApp is set up (the wish goes on
+  WhatsApp).
 
 ### 1.4 `PUT /api/v1/salon/customers/{id}/birthday`, `DELETE` the same (new)
 
@@ -95,7 +97,8 @@ doesn't have), 409 `BIRTHDAY_NEEDS_YES` (not a walk-in number with `YES`), 409 `
 
 ### 1.5 `GET /api/v1/salon/whatsapp/month` (new)
 
-Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01"}`. `cap`: Grow and trial 150, Pro 300, Start 0.
+Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01", "live": true}`. `cap`: Grow and trial 150, Pro
+300, Start 0. `live: false` (Deepak 3): WhatsApp isn't set up yet: say messages aren't on yet, never that they go.
 Restarts at 00:00 India time on the 1st. Messages not sent (STOP, cap, not set up) don't count. Every plan's cap is
 also in the Subscription view, `plans.whatsAppCaps`: `{"START": 0, "GROW": 150, "PRO": 300}` (the trial has Grow's),
 so the app keeps no constant of its own.
@@ -106,7 +109,7 @@ Every salon appointment view has it: the day screen (`GET /salon/day`, its colum
 (and its deltas), history, and the walk-in answers (`POST /salon/walk-ins` and the changes to it).
 `"whatsAppReminderAt": "<instant>"` for a walk-in kept for later whose WhatsApp reminder will go then (W07's line);
 `null` whenever none will: never queued (kept within 75 minutes, Start, no yes, the number sent STOP, this month's
-messages used up), and once it went, was cancelled, or stopped being able to go (STOP, the month used up, the yes
+messages used up, WhatsApp not set up: Deepak 3), and once it went, was cancelled, or stopped being able to go (STOP, the month used up, the yes
 ended). When it stops being able to go, the walk-in's row is written again, so the day screen's ETag and deltas bring
 the change.
 
@@ -571,3 +574,19 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
   is hidden for it).
 - Counts as a salon read, with the salon page: 429 `TOO_MANY_REQUESTS` with `Retry-After` past 60 a minute per person.
 - Then open the salon's page with `GET /api/v1/salons/{id}` as usual.
+
+## 10. App-side panel round (Kiran, `fix/panel2-kiran`)
+
+- **`GET /api/v1/admin/system/whatsapp`** (anyone on the team; others 403) → 200 `{"live": false}`. `live`: walk-ins'
+  WhatsApp is set up (the provider, and the reminder's templates in both forms: `REMINDER` and `REMINDER_FIRST` in
+  `WHATSAPP_WALK_IN_TEMPLATES`). While false the apps get no WhatsApp promise: `whatsAppReminderAt` null and nothing
+  queued, `available: false` on the number state (no tick), `canAddBirthday: false`, the dashboard's Due counts no
+  walk-in as reminded, and `GET /salon/whatsapp/month` says `live: false`.
+- **Test salons** (any salon whose owner is a test account, as the Play review salon): real customers never see them
+  in the list or search (`GET /salons`), and get 404 `SALON_NOT_FOUND` for the page, by-code, services, free times
+  and booking. Test accounts (the review account's included) see and book them as usual.
+- **START** is understood in the same six languages as STOP (the words are drafts until Lakshmi checks them). The
+  STOP reply goes as template T5 (`STOPPED` in `WHATSAPP_WALK_IN_TEMPLATES`) in the number's saved yes language when
+  it is approved there; otherwise the plain English reply, as before.
+- **M13 delete answer** gains `googlePlayStopPending` (the same name as Divya's M3): the Google Play renewal was asked
+  to stop and Google hasn't confirmed it yet. Nothing is refunded.

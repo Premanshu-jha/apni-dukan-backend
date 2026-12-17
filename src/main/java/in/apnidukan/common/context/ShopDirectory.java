@@ -56,8 +56,17 @@ public interface ShopDirectory {
      * @param search              only salons whose name or a service matches (see Search); null for all of them.
      *                            The same radius, order and pages either way: it only leaves shops out
      */
+    default List<ShopCard> nearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int limit,
+                                  Cursor after, boolean skipPausedSalons, Search search) {
+        return nearby(type, latitude, longitude, radiusMetres, limit, after, skipPausedSalons, search, true);
+    }
+
+    /**
+     * As above; {@code withTestSalons} false (Deepak 7, a real customer): shops whose owner is a test account (the
+     * Play review salon) are left out in the query, so a page is never cut short by them.
+     */
     List<ShopCard> nearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int limit,
-                          Cursor after, boolean skipPausedSalons, Search search);
+                          Cursor after, boolean skipPausedSalons, Search search, boolean withTestSalons);
 
     /** Where a page of nearby shops ended: the last card's exact distance and id. */
     record Cursor(double distanceMetres, UUID id) {
