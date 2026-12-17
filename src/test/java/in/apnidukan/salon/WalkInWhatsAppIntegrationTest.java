@@ -711,10 +711,10 @@ class WalkInWhatsAppIntegrationTest {
                 salon);
         CLOCK.set(Instant.parse("2026-12-31T18:29:00Z"));   // 11:59 PM on 31 Dec, India time
         assertThat(whatsApp.month(salon)).isEqualTo(new WalkInWhatsApp.MonthView(150, 150,
-                java.time.LocalDate.of(2026, 12, 1)));
+                java.time.LocalDate.of(2026, 12, 1), true));
         CLOCK.set(Instant.parse("2026-12-31T18:31:00Z"));   // 12:01 AM on 1 Jan
         assertThat(whatsApp.month(salon)).isEqualTo(new WalkInWhatsApp.MonthView(0, 150,
-                java.time.LocalDate.of(2027, 1, 1)));
+                java.time.LocalDate.of(2027, 1, 1), true));
     }
 
     @Test
