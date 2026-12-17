@@ -144,7 +144,8 @@ public class BirthdayJob {
                 continue;
             }
             out.add(new Notice(b.userId(), APP_TYPE, b.shopId(), now, "Happy birthday!",
-                    "Wishes from " + b.salonName() + ", on Clozest.", "/salons/" + b.shopId(), Map.of()));
+                    "Wishes from " + b.salonName() + ", on Clozest.", "/salons/" + b.shopId(), Map.of())
+                    .in(APP_TYPE, Map.of("salon", b.salonName() == null ? "" : b.salonName())));
         }
         if (!out.isEmpty()) {
             notifications.queueAll(out);

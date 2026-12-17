@@ -5,6 +5,7 @@ import in.apnidukan.common.context.WhatsAppOptOuts;
 import in.apnidukan.common.context.WhatsAppReplies;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
+import in.apnidukan.common.notify.Language;
 import in.apnidukan.common.notify.WhatsAppTemplates;
 import in.apnidukan.common.notify.WhatsAppTemplates.Kind;
 import in.apnidukan.salon.domain.Appointment;
@@ -244,7 +245,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             }
             String salon = shops.find(f.shopId()).map(ShopDirectory.ShopCard::name).orElse("");
             store.queue(UUID.randomUUID(), f.shopId(), f.phone(), "COME_BACK", f.appointmentId(),
-                    yes.get().language(), List.of(VisitFollowUpJob.services(f.serviceNames()), salon), now, now);
+                    yes.get().language(), List.of(VisitFollowUpJob.services(f.serviceNames(),
+                            Language.orEnglish(yes.get().language())), salon), now, now);
         }
         return taken.size();
     }

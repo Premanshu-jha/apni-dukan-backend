@@ -1696,8 +1696,10 @@ effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
   waiting after their last day lapse (the barber is told it wasn't answered in time); those of salons now on Start
   close (told "Ask the owner").
 - Messages (push and inbox, no SMS), texts in `notices/*.properties` in all six languages: `SALON_LEAVE_REQUESTED` to
-  the owner (opens `/salon/week`); `SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`, `SALON_LEAVE_LAPSED` ("Your leave
-  request wasn't answered in time. Ask the owner.") and `SALON_LEAVE_CLOSED` to the barber (open `/salon/leave`).
+  the owner (opens `/salon/week`); `SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`, `SALON_LEAVE_LAPSED` ("Leave
+  request not answered" / "{when}. Ask the owner.") and `SALON_LEAVE_CLOSED` ("Leave request closed" / "{when}. Ask the
+  owner.") to the barber (open `/salon/leave`); the owner's "{name} asked for leave" / "{when}. Open Barbers' week to
+  answer."; a declined one "Your leave request wasn't approved".
 - `GET /salon/leave-requests/mine` answers the JSON `null` before the barber's first request.
 - Scenarios: `docs/scenarios.md`, "Grow/Pro stream B".
 

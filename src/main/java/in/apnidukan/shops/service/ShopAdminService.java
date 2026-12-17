@@ -433,7 +433,7 @@ public class ShopAdminService {
         String name = shop.details().name();
         // The plan it has in the trial and keeps if it pays
         in.apnidukan.shops.domain.Plan plan = subscriptions.approvalPlan();
-        int price = subscriptions.priceOf(plan);
+        String price = in.apnidukan.common.notify.IndianRupees.format(subscriptions.priceOf(plan));
         String then = SubscriptionService.named(plan, ", ") + "₹" + price;
         if (wasLive) {
             tellOwner(shop, "SHOP_RECHECKED", "Your changes are checked",

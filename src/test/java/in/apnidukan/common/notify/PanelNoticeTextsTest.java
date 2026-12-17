@@ -1,0 +1,99 @@
+package in.apnidukan.common.notify;
+
+import in.apnidukan.common.notify.Notifications.Day;
+import in.apnidukan.common.notify.Notifications.Text;
+import org.junit.jupiter.api.Test;
+
+import java.time.LocalDate;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The backend panel's message words (17 Dec 2026): rupees with Indian grouping, the Monday summary, the leave
+ * requests, the subscription's hidden / stopped / pick-a-plan messages and the app birthday wish, as notices/*.properties
+ * write them. English is final; the other languages are drafts for the language reviewer, checked here only for
+ * having the same blanks (NoticeTextsTest) and for filling in.
+ */
+class PanelNoticeTextsTest {
+
+    @Test
+    void rupeesAreGroupedTheIndianWay() {
+        assertThat(IndianRupees.format(0)).isEqualTo("0");
+        assertThat(IndianRupees.format(499)).isEqualTo("499");
+        assertThat(IndianRupees.format(999)).isEqualTo("999");
+        assertThat(IndianRupees.format(1999)).isEqualTo("1,999");
+        assertThat(IndianRupees.format(12450)).isEqualTo("12,450");
+        assertThat(IndianRupees.format(100000)).isEqualTo("1,00,000");
+        assertThat(IndianRupees.format(1234567)).isEqualTo("12,34,567");
+        assertThat(IndianRupees.format(12345678)).isEqualTo("1,23,45,678");
+        assertThat(IndianRupees.format(-1999)).isEqualTo("-1,999");
+    }
+
+    @Test
+    void theMondaySummarySaysOneVisitAndManyVisits() {
+        Map<String, Object> values = Map.of("visits", 23, "before", 18, "income", IndianRupees.format(12450),
+                "newCustomers", 4);
+        assertThat(NoticeTexts.title(Language.EN, Text.of("SALON_WEEK_SUMMARY", values)))
+                .contains("Last week: 23 visits");
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SALON_WEEK_SUMMARY", values)))
+                .contains("The week before: 18. ₹12,450 recorded, 4 new customers.");
+        assertThat(NoticeTexts.title(Language.EN, Text.of("SALON_WEEK_SUMMARY_ONE", values)))
+                .contains("Last week: 1 visit");
+        for (Language l : Language.values()) {
+            assertThat(NoticeTexts.body(l, Text.of("SALON_WEEK_SUMMARY_ONE", values))).as(l.code())
+                    .hasValueSatisfying(b -> assertThat(b).contains("₹12,450"));
+        }
+    }
+
+    @Test
+    void leaveRequestsSayWhoAndWhatToDo() {
+        Object when = Text.of("offer.days", Map.of("from", new Day(LocalDate.of(2026, 12, 24), "d MMM"),
+                "to", new Day(LocalDate.of(2026, 12, 26), "d MMM")));
+        Text asked = Text.of("SALON_LEAVE_REQUESTED", Map.of("name", "Raju", "when", when));
+        assertThat(NoticeTexts.title(Language.EN, asked)).contains("Raju asked for leave");
+        assertThat(NoticeTexts.body(Language.EN, asked)).contains("24 Dec – 26 Dec. Open Barbers' week to answer.");
+        Text one = Text.of("x", Map.of("when", new Day(LocalDate.of(2026, 12, 24), "d MMM")));
+        assertThat(NoticeTexts.title(Language.EN, Text.of("SALON_LEAVE_DECLINED", one.values())))
+                .contains("Your leave request wasn't approved");
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SALON_LEAVE_DECLINED", one.values()))).contains("24 Dec");
+        assertThat(NoticeTexts.title(Language.EN, Text.of("SALON_LEAVE_CLOSED", one.values())))
+                .contains("Leave request closed");
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SALON_LEAVE_CLOSED", one.values())))
+                .contains("24 Dec. Ask the owner.");
+        assertThat(NoticeTexts.title(Language.EN, Text.of("SALON_LEAVE_LAPSED", one.values())))
+                .contains("Leave request not answered");
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SALON_LEAVE_LAPSED", one.values())))
+                .contains("24 Dec. Ask the owner.");
+        assertThat(NoticeTexts.title(Language.HI, asked)).hasValueSatisfying(t -> assertThat(t).startsWith("Raju "));
+    }
+
+    @Test
+    void theSubscriptionsMessagesNameThePlanAndItsPrice() {
+        Object day = new Day(LocalDate.of(2026, 12, 10), "d MMM yyyy");
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_HIDDEN", Map.of("plan", "Clozest Pro",
+                "price", IndianRupees.format(1999)))))
+                .contains("Your salon is hidden on Clozest and takes no new online bookings. Pay for Clozest Pro "
+                        + "(₹1,999 a month) in Clozest to show it again. Bookings already made stay.");
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_STOPPED", Map.of("day", day))))
+                .contains("AutoPay for your salon has stopped. Your salon stays on Clozest until 10 Dec 2026; open "
+                        + "Clozest to pay and keep taking online bookings.");
+        Text pick = Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("what", Text.of("sub.freeTrial"), "day", day));
+        assertThat(NoticeTexts.title(Language.EN, pick)).contains("Your free trial ends on 10 Dec 2026");
+        assertThat(NoticeTexts.body(Language.EN, pick)).contains("Pick your plan and set up AutoPay in Clozest so "
+                + "customers can keep booking you. Nothing is taken before 10 Dec 2026.");
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_AUTOPAY_PLAN", Map.of("plan", "Clozest Pro",
+                "price", IndianRupees.format(1999))))).contains("Clozest Pro: ₹1,999 will be paid each month");
+    }
+
+    @Test
+    void theAppBirthdayWishIsInTheReadersLanguage() {
+        Text wish = Text.of("BOOKING_BIRTHDAY", Map.of("salon", "Sharma Hair"));
+        assertThat(NoticeTexts.title(Language.EN, wish)).contains("Happy birthday!");
+        assertThat(NoticeTexts.body(Language.EN, wish)).contains("Wishes from Sharma Hair, on Clozest.");
+        for (Language l : Language.values()) {
+            assertThat(NoticeTexts.body(l, wish)).as(l.code())
+                    .hasValueSatisfying(b -> assertThat(b).contains("Sharma Hair").contains("Clozest"));
+        }
+    }
+}

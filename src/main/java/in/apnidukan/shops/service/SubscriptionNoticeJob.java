@@ -1,6 +1,7 @@
 package in.apnidukan.shops.service;
 
 import in.apnidukan.common.jobs.JobLeases;
+import in.apnidukan.common.notify.IndianRupees;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.shops.domain.Plan;
 import in.apnidukan.shops.repo.SubscriptionStore;
@@ -92,37 +93,51 @@ public class SubscriptionNoticeJob {
                     String day = SubscriptionService.day(r.accessUntil());
                     // Hidden from midnight starting bookableUntil's day: paying any time the day before is in time
                     String payBy = SubscriptionService.day(r.bookableUntil().minusSeconds(1));
-                    // The salon's own plan and its price
+                    // The salon's own plan and its price (Indian grouping: ₹1,999)
                     Plan plan = subscriptions.messagePlan(r);
                     int rupees = subscriptions.priceFor(r);
-                    String price = SubscriptionService.named(plan, ", ") + "₹" + rupees + " a month";
+                    String shown = IndianRupees.format(rupees);
+                    String price = SubscriptionService.named(plan, ", ") + "₹" + shown + " a month";
                     String forPlan = " for " + PlanChanges.label(plan);
+                    // A trial salon that hasn't picked a plan (no AutoPay made on Razorpay or Google Play): no price
+                    boolean noPlanPicked = trial && r.plan() == null && r.subscriptionId() == null
+                            && r.playToken() == null;
                     // The same words for an owner who reads another language (notices/*.properties)
                     Text whatText = Text.of(trial ? "sub.freeTrial" : "sub.paidMonth");
                     Object dayValue = SubscriptionService.dayValue(r.accessUntil());
-                    Text priceText = Text.of("sub.planPerMonth", Map.of("price", rupees, "plan",
+                    Text priceText = Text.of("sub.planPerMonth", Map.of("price", shown, "plan",
                             PlanChanges.label(plan)));
                     switch (level) {
-                        case 1 -> subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING",
-                                "Your " + what + " ends on " + day,
-                                "Set up AutoPay (" + price + ") in Clozest so customers can keep booking you. "
-                                        + "Nothing is taken before " + day + ".", now,
-                                Text.of("SUBSCRIPTION_ENDING", Map.of("what", whatText, "day", dayValue,
-                                        "price", priceText)));
+                        case 1 -> {
+                            if (noPlanPicked) {
+                                subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING", "Your " + what + " ends on " + day,
+                                        "Pick your plan and set up AutoPay in Clozest so customers can keep booking "
+                                                + "you. Nothing is taken before " + day + ".", now,
+                                        Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("what", whatText, "day", dayValue)));
+                            } else {
+                                subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING", "Your " + what + " ends on " + day,
+                                        "Set up AutoPay (" + price + ") in Clozest so customers can keep booking you. "
+                                                + "Nothing is taken before " + day + ".", now,
+                                        Text.of("SUBSCRIPTION_ENDING", Map.of("what", whatText, "day", dayValue,
+                                                "price", priceText)));
+                            }
+                        }
                         case 2 -> subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDED",
                                 r.autoPayFailed(now) ? "Your AutoPay payment didn't go through"
                                         : "Your " + what + " has ended",
-                                "Pay ₹" + rupees + forPlan + " in Clozest by " + payBy
+                                "Pay ₹" + shown + forPlan + " in Clozest by " + payBy
                                         + ", or customers won't find your salon from the next day.", now,
                                 SubscriptionService.text(r.autoPayFailed(now) ? "SUBSCRIPTION_ENDED_AUTOPAY"
-                                        : "SUBSCRIPTION_ENDED", plan, Map.of("what", whatText, "price", rupees,
+                                        : "SUBSCRIPTION_ENDED", plan, Map.of("what", whatText, "price", shown,
                                                 "payBy", SubscriptionService.dayValue(
                                                         r.bookableUntil().minusSeconds(1)))));
                         default -> subscriptions.tell(r.shopId(), "SUBSCRIPTION_HIDDEN",
                                 "Customers can't find your salon",
-                                "Your salon is hidden on Clozest and takes no new online bookings until you pay "
-                                        + price + ". Bookings already made stay.", now,
-                                Text.of("SUBSCRIPTION_HIDDEN", Map.of("price", priceText)));
+                                "Your salon is hidden on Clozest and takes no new online bookings. Pay for "
+                                        + PlanChanges.label(plan) + " (₹" + shown + " a month) in Clozest to show it "
+                                        + "again. Bookings already made stay.", now,
+                                Text.of("SUBSCRIPTION_HIDDEN", Map.of("plan", PlanChanges.label(plan),
+                                        "price", shown)));
                     }
                     return true;
                 });
