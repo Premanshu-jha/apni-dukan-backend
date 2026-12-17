@@ -291,14 +291,14 @@ class PrioritySupportIntegrationTest {
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         List<?> waiting = list(r);
         assertThat(waiting).hasSize(2);
-        Map<?, ?> first = (Map<?, ?>) waiting.get(0);
+        Map<Object, Object> first = new java.util.HashMap<>((Map<?, ?>) waiting.get(0));
         assertThat(first).containsEntry("salonName", nameOf(pro)).containsEntry("shopId", pro.toString())
                 .containsEntry("phone", "98480 12345").containsEntry("requester", "Sharma")
                 .containsEntry("askedAt", india("2026-12-17T20:00").toString())
                 .containsEntry("dueAt", india("2026-12-18T10:00").toString()).containsEntry("overdue", true)
                 .containsKeys("ticketId", "number", "status", "assigneeId", "assigneeName");
         assertThat((String) first.get("number")).startsWith("CLZ-");
-        Map<?, ?> second = (Map<?, ?>) waiting.get(1);
+        Map<Object, Object> second = new java.util.HashMap<>((Map<?, ?>) waiting.get(1));
         assertThat(second).containsEntry("salonName", nameOf(grow)).containsEntry("requester", "Verma")
                 .containsEntry("overdue", false);
         // Called: off the list
