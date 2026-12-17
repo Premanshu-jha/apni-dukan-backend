@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
  * H3 (pre-launch audit): emails the super admins, through {@link TeamEmails} (the licence AI check's channel), when
  * something happens that could mean someone got in: an admin signed in to the admin website, the team changed (an
  * admin added, removed, or their role, phone or email changed), a copied refresh token came back (a stolen sign-in),
- * or a support person looked up or deleted many walk-in numbers. Each alert is also a WARN log line
+ * a support person looked up or deleted many walk-in numbers, or the Play review number signed in (or someone is
+ * guessing its code). Each alert is also a WARN log line
  * ("Security alert KIND: ..."), so Railway can alert on it even when no email goes out.
  * <ul>
  *   <li><b>No phone numbers:</b> callers write names and roles, never numbers; as a second guard every run of 10 or
@@ -54,7 +55,8 @@ public final class SecurityAlerts {
 
     /** What happened, and how many emails of it may go out an hour. */
     public enum Kind {
-        ADMIN_SIGN_IN(20), ADMIN_CHANGED(20), TOKEN_REUSED(10), WALK_IN_LOOKUPS(10), WALK_IN_DELETES(10);
+        ADMIN_SIGN_IN(20), ADMIN_CHANGED(20), TOKEN_REUSED(10), WALK_IN_LOOKUPS(10), WALK_IN_DELETES(10),
+        PLAY_REVIEW(10);
 
         private final int perHour;
 

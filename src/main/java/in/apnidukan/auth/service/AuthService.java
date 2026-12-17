@@ -116,6 +116,8 @@ public class AuthService {
     private final PrivacyVault vault;
     /** H3: the super admins are emailed on an admin sign-in and on a copied refresh token. */
     private final TeamAlerts teamAlerts;
+    /** G1: Google's reviewer signs in with one configured number and a fixed code (off unless both are set). */
+    private final PlayReviewNumber playReview;
     private final SecureRandom random = new SecureRandom();
 
     public AuthService(UserRepository users, RefreshTokenRepository refreshTokens, OtpService otp,
@@ -130,6 +132,7 @@ public class AuthService {
                        List<PhoneChangeListener> phoneListeners, EditUnlockStore editUnlocks,
                        List<LanguageChangeListener> languageListeners, AdminSessionStore adminSessions,
                        SecurityLog securityLog, PrivacyVault vault, TeamAlerts teamAlerts,
+                       PlayReviewNumber playReview,
                        @Value("${app.auth.refresh-grace-seconds:30}") long refreshGraceSeconds,
                        @Value("${app.auth.admin-code-hours:12}") long adminCodeHours) {
         if (refreshGraceSeconds < 0 || refreshGraceSeconds > RETRY_GRACE.toSeconds()) {
@@ -145,6 +148,7 @@ public class AuthService {
         this.securityLog = securityLog;
         this.vault = vault;
         this.teamAlerts = teamAlerts;
+        this.playReview = playReview;
         this.adminCodeWindow = Duration.ofHours(adminCodeHours);
         this.phoneListeners = phoneListeners;
         this.editUnlocks = editUnlocks;
@@ -197,6 +201,9 @@ public class AuthService {
         String phone = PhoneNumbers.normalize(phoneInput);
         limitSends(ip);
         humans.require(captchaToken, ip);
+        if (playReview.isReviewPhone(phone)) {
+            return;   // the Play review number: its fixed code, never an SMS
+        }
         if (testMode.acceptsAnyCode(phone)) {
             return;   // OTP test mode: a test number signs in with any 6 digits, no SMS
         }
@@ -211,7 +218,11 @@ public class AuthService {
     public AuthTokens verifyLoginOtp(String phoneInput, String code, String device, String ip) {
         String phone = PhoneNumbers.normalize(phoneInput);
         limitVerifies(ip);
-        boolean testSignIn = testCodeAccepted(phone, code);
+        boolean reviewSignIn = playReview.isReviewPhone(phone);
+        if (reviewSignIn) {
+            playReview.check(code);   // its fixed code only (429 past 10 tries an hour); no SMS code exists for it
+        }
+        boolean testSignIn = reviewSignIn || testCodeAccepted(phone, code);
         if (!testSignIn) {
             otp.verify(OtpPurpose.LOGIN, phone, code, ip);
         }
@@ -222,12 +233,20 @@ public class AuthService {
                     // Changed between the check and now (made an admin, or a real account): the real code only
                     throw new ApiException(HttpStatus.BAD_REQUEST, "WRONG_CODE", "That code is not correct");
                 }
+                if (reviewSignIn && !playReview.onlyTestSalons(existing.getId())) {
+                    // The review account was added to a real salon: the fixed code must never open it
+                    log.warn("Play review number refused: its account is in a salon of a real owner");
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "WRONG_CODE", "That code is not correct");
+                }
                 if (!testSignIn && existing.isTestAccount()) {
                     // The real holder of a former test number signed in with the SMS code: the account is theirs
                     // now, and every tester still signed in to it is signed out
                     becomeReal(existing);
                 }
                 signedIn(existing.getId(), phone, device, false, testSignIn);
+                if (reviewSignIn) {
+                    playReview.signedIn(existing.getId(), trimDevice(device));
+                }
                 return issueTokens(existing, device, false);
             }
             User created;
@@ -242,6 +261,9 @@ public class AuthService {
                 throw new ApiException(HttpStatus.CONFLICT, "TRY_AGAIN", "Please try again.");
             }
             signedIn(created.getId(), phone, device, true, testSignIn);
+            if (reviewSignIn) {
+                playReview.signedIn(created.getId(), trimDevice(device));
+            }
             return issueTokens(created, device, true);
         });
     }
@@ -365,7 +387,7 @@ public class AuthService {
             refreshTokens.revokeIfActive(stored.id(), now, RevokeReason.EXPIRED);
             throw unauthorized("REFRESH_TOKEN_EXPIRED", "Sign in again.");
         }
-        if (user.isTestAccount() && !testMode.acceptsAnyCode(user.getPhone())) {
+        if (user.isTestAccount() && !testMode.acceptsAnyCode(user.getPhone()) && !playReview.keepsSignedIn(user)) {
             // A test account lives only while OTP test mode is on for its number
             refreshTokens.revokeIfActive(stored.id(), now, RevokeReason.EXPIRED);
             throw unauthorized("TEST_MODE_OFF", "Test mode is off. Sign in again.");
@@ -820,8 +842,8 @@ public class AuthService {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only a shop's owner needs this code.");
         }
         limitSends(ip);
-        if (testMode.acceptsAnyCode(user.getPhone())) {
-            return;
+        if (testMode.acceptsAnyCode(user.getPhone()) || playReview.keepsSignedIn(user)) {
+            return;   // test mode, or the Play review account (its fixed code): no SMS
         }
         SmsBudget.To to = SmsBudget.To.signedIn(user.getPhone());
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
@@ -836,7 +858,9 @@ public class AuthService {
     public Instant unlockEditing(UUID userId, String code, String ip) {
         User user = me(userId);
         limitVerifies(ip);
-        if (!testCodeAccepted(user.getPhone(), code)) {
+        if (playReview.keepsSignedIn(user)) {
+            playReview.check(code);   // the Play review account's fixed code (it never gets an SMS)
+        } else if (!testCodeAccepted(user.getPhone(), code)) {
             otp.verify(OtpPurpose.EDIT_UNLOCK, user.getPhone(), code, ip);
         }
         return editUnlocks.unlock(userId);

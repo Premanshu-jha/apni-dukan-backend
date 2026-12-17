@@ -74,6 +74,28 @@ class TeamAlerts {
                                         + "once: then tell the security owner."));
     }
 
+    /** The Play review number signed in with its fixed code (PlayReviewNumber). */
+    void playReviewSignedIn(String device) {
+        alerts.send(Kind.PLAY_REVIEW, "the Play review number signed in",
+                "The Play review number signed in to the apps at " + alerts.now() + " (India time)"
+                        + (device == null || device.isBlank() ? "" : ", on \"" + device.strip() + "\"") + ".\n\n"
+                        + "Expected while Google reviews the apps (the first review can take a week). If no review is "
+                        + "waiting, take PLAY_REVIEW_PHONE and PLAY_REVIEW_CODE off the backend in Railway and deploy: "
+                        + "the number then gets no fixed code, and whoever is signed in with it is signed out within "
+                        + "15 minutes. It only ever opens its own test account and test salon.");
+    }
+
+    /** The review number's code was tried too often within an hour: someone may be guessing it. */
+    void playReviewGuessing(int triesPerHour) {
+        alerts.send(Kind.PLAY_REVIEW, "the Play review code is being guessed",
+                "The Play review number's code was tried more than " + triesPerHour + " times within an hour (by "
+                        + alerts.now() + ", India time). Further tries are refused until the hour is up.\n\n"
+                        + "Google's reviewer types it once or twice; this many tries means someone may be guessing "
+                        + "it. If no review is waiting, take PLAY_REVIEW_PHONE and PLAY_REVIEW_CODE off the backend "
+                        + "in Railway and deploy; otherwise change PLAY_REVIEW_CODE and the Play Console "
+                        + "instructions together.");
+    }
+
     /** "Prem (super admin)". */
     static String who(User user) {
         return named(user) + " (" + role(user.getAdminRole(), user.getAdminDesignation()) + ")";
