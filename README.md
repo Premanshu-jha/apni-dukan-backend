@@ -1809,9 +1809,10 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
 - Walk-ins' numbers are stored as 10 digits, the same form as `users.phone` (same rule as `PhoneNumbers.normalize`),
   so a walk-in who later signs up with that number can be joined to their visits. The joining is not built.
 - `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it), one row per
-  walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`): a yes at one visit and no
-  tick at a later one is a no from then on. Nothing is sent on WhatsApp in this round, and a yes can't be taken back
-  from the app yet.
+  walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`). Since Grow/Pro (V123): a
+  walk-in that leaves `whatsappOk` out copies the number's latest row at that salon (its yes, words and language), so
+  the yes stays; `whatsappOk: false` (the tick taken off) is a no from then on. What is sent: see "Grow and Pro:
+  WhatsApp to walk-ins and birthdays".
 - A walk-in that ends without becoming a visit takes its number with it: deleted when the salon cancels it, and by
   `WalkInContactPurgeJob` (hourly) once its day is over if it was a no-show or cancelled (one still in the chair past
   midnight is left: it will be completed). It looks only at rows added in the last 3 days.
