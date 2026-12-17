@@ -33,7 +33,9 @@ import java.util.UUID;
  * <p>Once only: each salon's row in plan_launch_notices is written in the same transaction as its notice, and a
  * second insert writes nothing (so neither a second server nor a restart sends it again). Every 10 minutes from start,
  * 200 salons a transaction, one server at a time (JobLeases), only from 9 AM to 9 PM India time (no messages at night,
- * as the subscription notices). Salons created after the release (release_marks, V230) are never told.
+ * as the subscription notices). Salons created after the release (release_marks, V230) are never told, and nobody is
+ * told before the trials were counted from the release (subscription_enforcement: written by the first server with
+ * payments set up; PlanLaunchStore.due).
  */
 @Component
 public class PlanLaunchNoticeJob {
@@ -131,8 +133,8 @@ public class PlanLaunchNoticeJob {
         String day = DAY.format(releaseDate);
         subscriptions.tell(shopId, TYPE, URL, "New plans",
                 "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro ₹1,999 a month. "
-                        + "Your free trial has everything in Clozest Grow, and it now runs at least 30 days from "
-                        + day + ". See what each plan gives and pick yours in Subscription before your trial ends. "
+                        + "Your salon has everything in Clozest Grow, at no extra cost, for at least 30 days from "
+                        + day + ". See what each plan gives and pick yours in Subscription before then. "
                         + "Our terms, refund policy and privacy policy changed on " + day + ": read them.",
                 now, Notifications.Text.of(TYPE, Map.of("day", new Notifications.Day(releaseDate, DAY_PATTERN))));
     }

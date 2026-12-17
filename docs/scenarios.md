@@ -1262,7 +1262,8 @@ docs/policy/drafts.md §5; translations `design/policy-plans-i18n-6` `edb8861` d
 | N.5 | Night (after 9 PM India time) | Waits for 9 AM | PLNIT `noMessagesAtNight` | OK-tested |
 | N.6 | An owner who reads Hindi, Telugu, Tamil, Kannada or Marathi | Their language's words with the release date, under 500 characters | PLNIT `everyLanguageHas…` | OK-tested |
 | N.7 | A salon unsuspended later, after its round | Told then, once (it's still due until told) | — | OK-untested (by the query) |
-| N.8 | The release goes live on another day | Set `RELEASE_DATE` to that day (and the policy versions) before deploying | — | Operations |
+| N.8 | The release goes live on another day | Set `RELEASE_DATE`, both `POLICY_*_VERSION` and the apps' `policiesUpdated` to that day (README) before deploying | — | Operations |
+| N.9 | A server without payments set up; or an enforcement row older than the release | Never sent (the trials haven't moved in this release); sent once a server with payments set up starts | PLNIT `notSentUntilTheTrialsHaveMoved…` | OK-tested |
 
 ## 25. App-side panel round (Kiran, `fix/panel2-kiran` from `feat/grow-pro` `f91e838`; no migration)
 

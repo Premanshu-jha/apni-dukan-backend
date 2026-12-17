@@ -49,8 +49,8 @@ class PlanLaunchNoticeIntegrationTest {
     static final Instant NOW = Instant.parse("2026-12-18T05:30:00Z");
     static final TestClock CLOCK = new TestClock(NOW);
     static final String BODY = "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro "
-            + "₹1,999 a month. Your free trial has everything in Clozest Grow, and it now runs at least 30 days from "
-            + "17 Dec 2026. See what each plan gives and pick yours in Subscription before your trial ends. Our terms, "
+            + "₹1,999 a month. Your salon has everything in Clozest Grow, at no extra cost, for at least 30 days from "
+            + "17 Dec 2026. See what each plan gives and pick yours in Subscription before then. Our terms, "
             + "refund policy and privacy policy changed on 17 Dec 2026: read them.";
 
     @TestConfiguration
@@ -69,6 +69,7 @@ class PlanLaunchNoticeIntegrationTest {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired PlanLaunchNoticeJob job;
+    @Autowired in.apnidukan.shops.service.SubscriptionService subscriptions;
 
     int phones;
 
@@ -77,6 +78,32 @@ class PlanLaunchNoticeIntegrationTest {
         TestData.clean(jdbc);
         CLOCK.set(NOW);
         phones = 0;
+        enforcementStarted();
+    }
+
+    /** As the first server with payments set up does (SubscriptionService.beginEnforcement): the trials moved. */
+    private void enforcementStarted() {
+        jdbc.update("INSERT INTO subscription_enforcement (id, started_at) VALUES (1, now()) "
+                + "ON CONFLICT (id) DO NOTHING");
+    }
+
+    @Test
+    void notSentUntilTheTrialsHaveMovedOnAServerWithPaymentsSetUp() {
+        jdbc.update("DELETE FROM subscription_enforcement");
+        salon(person(), true, "APPROVED");
+        // No payments here: beginEnforcement writes nothing, so the notice never goes
+        subscriptions.beginEnforcement();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM subscription_enforcement", Integer.class)).isZero();
+        assertThat(job.runOnce()).isZero();
+        assertThat(count()).isZero();
+        // A row from before the release (an old switch-on) moved no trial in this release: still nothing
+        jdbc.update("INSERT INTO subscription_enforcement (id, started_at) SELECT 1, at - INTERVAL '1 day' "
+                + "FROM release_marks WHERE name = 'plans-launch'");
+        assertThat(job.runOnce()).isZero();
+        jdbc.update("DELETE FROM subscription_enforcement");
+        // A server with payments set up starts: the trials count from then, and now the notice goes
+        enforcementStarted();
+        assertThat(job.runOnce()).isEqualTo(1);
     }
 
     @Test
