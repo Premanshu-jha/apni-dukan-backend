@@ -310,10 +310,20 @@ public class SubscriptionStore {
                 + "ON CONFLICT (subscription_id) DO NOTHING", subscriptionId, shopId, ts(now));
     }
 
-    /** Whether a cancel of one of this salon's subscriptions is still waiting for Razorpay (Neha's L1). */
-    public boolean cancelWaiting(UUID shopId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM razorpay_cancellations "
-                + "WHERE shop_id = ?)", Boolean.class, shopId));
+    /**
+     * Whether the salon's AutoPay stop still waits for Razorpay to confirm it (Neha's L1 and re-check): a cancel of
+     * its current subscription, or, when it has none now (its AutoPay was just stopped), any cancel of the salon's. A
+     * cancel of another of its subscriptions (a dropped plan change's new one) doesn't count: the AutoPay it pays with
+     * is on. The salon's row by its key, then a cancel by its key (or, with none current, the salon's few).
+     */
+    public boolean autoPayStopPending(UUID shopId) {
+        return jdbc.queryForList("""
+                        SELECT CASE WHEN s.razorpay_subscription_id IS NOT NULL
+                            THEN EXISTS (SELECT 1 FROM razorpay_cancellations c
+                                         WHERE c.subscription_id = s.razorpay_subscription_id)
+                            ELSE EXISTS (SELECT 1 FROM razorpay_cancellations c WHERE c.shop_id = s.shop_id) END
+                        FROM salon_subscriptions s WHERE s.shop_id = ?""", Boolean.class, shopId)
+                .stream().anyMatch(Boolean.TRUE::equals);
     }
 
     /** Razorpay cancelled it (or it was over already). */
