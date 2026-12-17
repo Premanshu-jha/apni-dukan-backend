@@ -5,6 +5,7 @@ import in.apnidukan.common.context.WhatsAppOptOuts;
 import in.apnidukan.common.context.WhatsAppReplies;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
+import in.apnidukan.common.notify.Language;
 import in.apnidukan.common.notify.WhatsAppTemplates;
 import in.apnidukan.common.notify.WhatsAppTemplates.Kind;
 import in.apnidukan.salon.domain.Appointment;
@@ -136,7 +137,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
                                  String language, Instant now) {
         if (walkIn.status() != AppointmentStatus.CONFIRMED
                 || !walkIn.startsAt().isAfter(now.plus(REMIND_IF_AHEAD))
-                || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.plan(walkIn.shopId()), now)) {
+                || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.plan(walkIn.shopId()), now)
+                || !customers.completedWalkIn(walkIn.shopId(), phone)) {
             return null;   // it wouldn't go: nothing is queued and the screen shows no reminder line
         }
         Instant at = walkIn.startsAt().minus(REMIND_BEFORE);
@@ -159,7 +161,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             SalonPlan plan = plans.plan(w.shopId());
             boolean left = capLeft.computeIfAbsent(w.shopId(), shop -> !capUsedUp(shop, plan, now));
             if (left && plan.includes(SalonPlan.GROW) && !optOuts.stopped(w.phone())
-                    && customers.whatsAppYesOf(w.shopId(), w.phone()).isPresent()) {
+                    && customers.whatsAppYesOf(w.shopId(), w.phone()).isPresent()
+                    && customers.completedWalkIn(w.shopId(), w.phone())) {
                 out.put(w.walkInId(), w.sendAt());
             }
         }
@@ -284,7 +287,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             }
             String salon = shops.find(f.shopId()).map(ShopDirectory.ShopCard::name).orElse("");
             store.queue(UUID.randomUUID(), f.shopId(), f.phone(), "COME_BACK", f.appointmentId(),
-                    yes.get().language(), List.of(VisitFollowUpJob.services(f.serviceNames()), salon), now, now);
+                    yes.get().language(), List.of(VisitFollowUpJob.services(f.serviceNames(),
+                            Language.orEnglish(yes.get().language())), salon), now, now);
         }
         return taken.size();
     }
@@ -388,6 +392,10 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(m.shopId(), m.phone());
             if (yes.isEmpty()) {
                 return Decision.skip("NO_YES");
+            }
+            if (!customers.completedWalkIn(m.shopId(), m.phone())) {
+                // Only a number that really came (a completed walk-in at this salon) gets messages (Nikhil's F2)
+                return Decision.skip("NO_VISIT");
             }
             language = yes.get().language();
             switch (m.kind()) {

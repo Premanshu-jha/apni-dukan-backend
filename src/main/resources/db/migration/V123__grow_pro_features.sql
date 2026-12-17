@@ -13,7 +13,7 @@ SET LOCAL lock_timeout = '3s';
 ALTER TABLE walk_in_contacts
     ADD COLUMN wa_words    VARCHAR(20),
     ADD COLUMN wa_language VARCHAR(5);
-UPDATE walk_in_contacts SET wa_words = 'V1' WHERE whatsapp_ok AND wa_words IS NULL;
+-- (rows with a yes get 'V1' in V124, outside this file's transaction and its ACCESS EXCLUSIVE lock)
 ALTER TABLE walk_in_contacts
     ADD CONSTRAINT ck_walk_in_contacts_words CHECK (wa_words IS NULL OR whatsapp_ok) NOT VALID;
 -- (checked for the existing rows in V124, outside this file's transaction, so this short lock isn't held meanwhile)
@@ -54,6 +54,8 @@ CREATE TABLE birthday_sent (
     sent_at  TIMESTAMPTZ  NOT NULL,
     PRIMARY KEY (shop_id, who, year)
 );
+-- The hourly cleanup of wishes from before last year (BirthdayStore.forgetOld: year < ?)
+CREATE INDEX ix_birthday_sent_year ON birthday_sent (year);
 
 -- ============ 2. WhatsApp to walk-ins (one number, +91 63016 47629) ============
 

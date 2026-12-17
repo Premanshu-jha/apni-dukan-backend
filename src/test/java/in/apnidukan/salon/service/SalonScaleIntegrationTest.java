@@ -778,16 +778,13 @@ class SalonScaleIntegrationTest {
             release.countDown();
             thread.shutdown();
         }
-        // Gone once it ended. Not at the very same instant: the test context's scheduled jobs (and those of the other
-        // cached test contexts, on the same database) may have queued behind the lock this test held on purpose, and
-        // their transactions, open since before the release, end a moment after it (seen once in CI on 17 Dec 2026)
-        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        // Gone once it ended. Only the app's own sessions count (backend_type 'client backend'): autovacuum and
+        // analyze workers hold a snapshot too, and are never ours to end (seen once in CI on 17 Dec 2026, before the
+        // watch left them out). If anything is still listed, say what it is
         Optional<in.apnidukan.common.jobs.OldSnapshotWatch.Oldest> left = watch.check();
-        while (left.isPresent() && System.nanoTime() < until) {
-            Thread.sleep(200);
-            left = watch.check();
-        }
-        assertThat(left).isEmpty();
+        assertThat(left).as(() -> "still open: " + jdbc.queryForList("SELECT pid, backend_type, state, "
+                + "wait_event_type, wait_event, left(query, 160) AS query FROM pg_stat_activity WHERE pid = ?",
+                left.map(in.apnidukan.common.jobs.OldSnapshotWatch.Oldest::pid).orElse(0))).isEmpty();
     }
 
     @Test

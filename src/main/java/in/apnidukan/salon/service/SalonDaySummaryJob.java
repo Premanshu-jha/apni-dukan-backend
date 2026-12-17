@@ -2,6 +2,7 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
+import in.apnidukan.common.notify.IndianRupees;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.domain.SalonTime;
@@ -268,20 +269,24 @@ public class SalonDaySummaryJob {
     }
 
     /**
-     * "Last week: 23 visits (the week before: 18), ₹12450 recorded, 4 new customers." Opens the Dashboard
+     * "Last week: 23 visits" (one visit: the _ONE text, "Last week: 1 visit"), "The week before: 18. ₹12,450 recorded,
+     * 4 new customers." (the rupees with Indian grouping). Opens the Dashboard
      * (/salon/dashboard: the partner app opens only /salon/... links). Values for the app's
      * notifications.weekSummaryBody: visits, before, income (rupees), newCustomers.
      */
     static Notice weekNotice(UUID to, SalonSummaryStore.Week week, Instant now) {
-        long rupees = week.incomePaise() / 100;
-        String body = week.visits() + " visits (the week before: " + week.before() + "), ₹" + rupees + " recorded, "
-                + week.newCustomers() + " new customers.";
+        String rupees = IndianRupees.format(week.incomePaise() / 100);
+        boolean one = week.visits() == 1;
+        String title = one ? "Last week: 1 visit" : "Last week: " + week.visits() + " visits";
+        String body = "The week before: " + week.before() + ". ₹" + rupees + " recorded, " + week.newCustomers()
+                + " new customers.";
         Map<String, Object> values = new LinkedHashMap<>();
         values.put("visits", week.visits());
         values.put("before", week.before());
         values.put("income", rupees);
         values.put("newCustomers", week.newCustomers());
-        return new Notice(to, WEEK_TYPE, null, now, "Last week", body, WEEK_URL, Map.of()).in(WEEK_TYPE, values);
+        return new Notice(to, WEEK_TYPE, null, now, title, body, WEEK_URL, Map.of())
+                .in(WEEK_TYPE + (one ? "_ONE" : ""), values);
     }
 
     private static Instant dayStart(LocalDate day) {

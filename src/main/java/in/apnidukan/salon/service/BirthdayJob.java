@@ -110,6 +110,25 @@ public class BirthdayJob {
         return queued;
     }
 
+    /** A name in a wish is at most this long. */
+    static final int NAME_MAX = 30;
+
+    /**
+     * The typed name as the wish may carry it (Nikhil's F2): letters (any script, with their marks) and spaces only,
+     * no digits, links or signs, spaces collapsed, at most {@value #NAME_MAX} characters; null when nothing is left
+     * (the wish then goes without a name).
+     */
+    static String templateName(String typed) {
+        if (typed == null) {
+            return null;
+        }
+        String kept = typed.replaceAll("[^\\p{L}\\p{M}\\s]", " ").replaceAll("\\s+", " ").strip();
+        if (kept.length() > NAME_MAX) {
+            kept = kept.substring(0, NAME_MAX).strip();
+        }
+        return kept.isEmpty() ? null : kept;
+    }
+
     /** One batch of walk-ins' birthdays: {looked at, wishes queued}. */
     private int[] walkIns(LocalDate today, Instant now, SalonFeatures.Cache plans) {
         List<BirthdayStore.WalkInBirthday> due = birthdays.walkInsToWish(today, BATCH);
@@ -120,12 +139,13 @@ public class BirthdayJob {
                 continue;
             }
             Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(b.shopId(), b.phone());
-            if (!plans.grow(b.shopId()) || yes.isEmpty() || !yes.get().birthdays() || optOuts.stopped(b.phone())) {
-                continue;
+            if (!plans.grow(b.shopId()) || yes.isEmpty() || !yes.get().birthdays() || optOuts.stopped(b.phone())
+                    || !customers.completedWalkIn(b.shopId(), b.phone())) {
+                continue;   // only a number that really came to this salon is wished (Nikhil's F2)
             }
             String salon = shops.find(b.shopId()).map(ShopDirectory.ShopCard::name).orElse("");
-            String name = customers.walkInName(b.shopId(), b.phone());
-            List<String> values = name == null || name.isBlank() ? List.of(salon) : List.of(name.strip(), salon);
+            String name = templateName(customers.walkInName(b.shopId(), b.phone()));
+            List<String> values = name == null ? List.of(salon) : List.of(name, salon);
             if (messages.queue(UUID.randomUUID(), b.shopId(), b.phone(), "BIRTHDAY", null, yes.get().language(),
                     values, now, now)) {
                 queued++;
@@ -144,7 +164,8 @@ public class BirthdayJob {
                 continue;
             }
             out.add(new Notice(b.userId(), APP_TYPE, b.shopId(), now, "Happy birthday!",
-                    "Wishes from " + b.salonName() + ", on Clozest.", "/salons/" + b.shopId(), Map.of()));
+                    "Wishes from " + b.salonName() + ", on Clozest.", "/salons/" + b.shopId(), Map.of())
+                    .in(APP_TYPE, Map.of("salon", b.salonName() == null ? "" : b.salonName())));
         }
         if (!out.isEmpty()) {
             notifications.queueAll(out);

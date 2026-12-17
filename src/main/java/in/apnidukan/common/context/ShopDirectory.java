@@ -14,6 +14,9 @@ public interface ShopDirectory {
 
     Optional<ShopCard> find(UUID shopId);
 
+    /** find() by the shop's number (shops.shop_code, 1001 on: as in clozest.in/?from=1001). */
+    Optional<ShopCard> findByCode(long shopCode);
+
     /**
      * Whether the shop is verified (approved now or before, and not a draft): its owner then confirms changes to its
      * checked details with a code to his phone first (EditUnlocks), so a phone left signed in can't change them.

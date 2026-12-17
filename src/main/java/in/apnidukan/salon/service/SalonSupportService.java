@@ -125,19 +125,8 @@ public class SalonSupportService {
     public List<SalonWithNumber> lookUpWalkInNumber(UUID adminId, String typed) {
         requireSupport(adminId);
         String phone = SalonDayService.walkInPhone(typed);
-        String key = "walk-in-lookup:" + adminId;
-        boolean allowed;
-        try {
-            allowed = limits.tryHit(key, LOOKUPS_PER_HOUR, java.time.Duration.ofHours(1));
-        } catch (DataAccessException redisDown) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
-                    "We're having a short problem. Try again in a few seconds.").retryAfter(5);
-        }
-        if (!allowed) {
-            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
-                    "Too many number lookups in the last hour. Please try again a little later.")
-                    .retryAfter(limits.secondsLeft(key));
-        }
+        requireLeft("walk-in-lookup:" + adminId, "Too many number lookups in the last hour. Please try again a little "
+                + "later.");
         List<SalonWithNumber> found = customers.salonsWithNumber(phone, LOOKUP_SALONS).stream()
                 .map(h -> new SalonWithNumber(h.shopId(), h.shopCode(), h.salonName(), h.walkIns(), h.birthday(),
                         h.loyalty()))
@@ -155,6 +144,24 @@ public class SalonSupportService {
      */
     public record SalonWithNumber(UUID shopId, long shopCode, String salonName, int walkIns, boolean birthday,
                                   boolean loyalty) {
+    }
+
+    /**
+     * At most {@link #LOOKUPS_PER_HOUR} an hour per person under this key: 429 TOO_MANY_REQUESTS with Retry-After;
+     * Redis not answering: 503 SERVICE_BUSY, never let through (each call tells or changes where a person goes).
+     */
+    private void requireLeft(String key, String message) {
+        boolean allowed;
+        try {
+            allowed = limits.tryHit(key, LOOKUPS_PER_HOUR, java.time.Duration.ofHours(1));
+        } catch (DataAccessException redisDown) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
+                    "We're having a short problem. Try again in a few seconds.").retryAfter(5);
+        }
+        if (!allowed) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", message)
+                    .retryAfter(limits.secondsLeft(key));
+        }
     }
 
     private void requireSupport(UUID adminId) {
@@ -179,13 +186,20 @@ public class SalonSupportService {
         if (shops.find(shopId).isEmpty()) {
             throw new ApiException(HttpStatus.NOT_FOUND, "SHOP_NOT_FOUND", "No salon has this id.");
         }
-        int rows = customers.deleteNumber(shopId, phone);
+        // As many deletes an hour as lookups (Nikhil's F5a), on its own count
+        requireLeft("walk-in-delete:" + adminId, "Too many number deletes in the last hour. Please try again a little "
+                + "later.");
+        int rows = customers.deleteNumber(shopId, phone);   // with the walk-in's name on those visits (P1)
         boolean birthday = birthdays.deleteWalkIn(shopId, phone);
+        birthdays.forgetWishes(shopId, phone);
         messages.deleteNumber(shopId, phone, clock.instant());
         loyalty.forgetAt(shopId, Loyalty.walkIn(phone));   // its loyalty visits and rewards held by the number
-        // In the same transaction: who deleted and how much; never the number or the salon
-        log.record(adminId, "WALK_IN_NUMBER_DELETED",
-                "walk-in rows: " + rows + ", birthday: " + (birthday ? "yes" : "no"), clock.instant());
+        if (!customers.heldAnywhere(phone)) {
+            messages.forgetNoticed(phone);   // no salon holds it now: the first-notice record goes too
+        }
+        // In the same transaction: who deleted, at which salon and how much; never the number
+        log.record(adminId, "WALK_IN_NUMBER_DELETED", "salon: " + shopId + ", walk-in rows: " + rows + ", birthday: "
+                + (birthday ? "yes" : "no"), clock.instant());
         return new NumberDeleted(rows, birthday);
     }
 

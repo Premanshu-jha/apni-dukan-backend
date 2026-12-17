@@ -45,18 +45,25 @@ public class VisitFollowUpStore {
                 + "(date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + LEAST(180, GREATEST(7, round("
                 + "percentile_cont(0.5) WITHIN GROUP (ORDER BY g.gap))::int)) + time '10:00') AT TIME ZONE "
                 + "'Asia/Kolkata' END FROM (SELECT d.day - lag(d.day) OVER (ORDER BY d.day) AS gap FROM ("
-                + "SELECT DISTINCT date(v.ends_at AT TIME ZONE 'Asia/Kolkata') AS day FROM (" + visits
-                + " UNION ALL SELECT a.ends_at) v ORDER BY 1 DESC LIMIT 6) d) g WHERE g.gap IS NOT NULL) END)";
+                + "SELECT DISTINCT date(v.ends_at AT TIME ZONE 'Asia/Kolkata') AS day FROM ((" + visits
+                + ") UNION ALL SELECT a.ends_at) v ORDER BY 1 DESC LIMIT 6) d) g WHERE g.gap IS NOT NULL) END)";
     }
 
-    /** An online customer's other completed visits at the salon (ix_appointments_customer). */
+    /**
+     * The latest other visits the own gap reads at most (Siddharth's D2b): its 6 visit days come from far fewer, and a
+     * customer's whole history is never read for them.
+     */
+    static final int VISITS_READ = 50;
+
+    /** An online customer's other completed visits at the salon (ix_appointments_customer), latest first. */
     static final String BOOKING_VISITS = "SELECT x.ends_at FROM appointments x WHERE x.customer_id = a.customer_id "
-            + "AND x.shop_id = a.shop_id AND x.status = 'COMPLETED' AND x.id <> a.id";
+            + "AND x.shop_id = a.shop_id AND x.status = 'COMPLETED' AND x.id <> a.id ORDER BY x.ends_at DESC "
+            + "LIMIT " + VISITS_READ;
 
     /** A walk-in's other completed visits at the salon with the same number (ix_walk_in_contacts_shop_phone). */
     static final String WALK_IN_VISITS = "SELECT x.ends_at FROM walk_in_contacts wx JOIN appointments x "
             + "ON x.id = wx.appointment_id WHERE wx.shop_id = a.shop_id AND wx.phone = w.phone "
-            + "AND x.status = 'COMPLETED' AND x.id <> a.id";
+            + "AND x.status = 'COMPLETED' AND x.id <> a.id ORDER BY x.ends_at DESC LIMIT " + VISITS_READ;
 
     /** The columns written and the values read from appointment {@code a}: two parameters, the completion twice. */
     private static final String INSERT_FROM_A = "INSERT INTO visit_follow_ups (appointment_id, customer_id, shop_id, "

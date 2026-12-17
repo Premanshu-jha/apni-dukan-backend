@@ -490,6 +490,8 @@ class SalonCustomersIntegrationTest {
         jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at, appointment_id, "
                 + "off_paise, used_at) VALUES (?, ?, 'P9848012345', 50, 'USED', ?, ?, 7500, ?)", UUID.randomUUID(),
                 salon, Timestamp.from(NOW), visit, Timestamp.from(NOW));
+        jdbc.update("INSERT INTO birthday_sent (shop_id, who, year, sent_at) VALUES (?, 'P9848012345', 2026, ?)",
+                salon, Timestamp.from(NOW));
         Map<String, Object> kept = new HashMap<>();
         tx.executeWithoutResult(s -> shopListeners.forEach(l -> kept.putAll(l.retiring(salon, NOW))));
         assertThat(kept.get("walkInPhones").toString()).contains("9848012345");
@@ -499,9 +501,17 @@ class SalonCustomersIntegrationTest {
         assertThat(count("walk_in_contacts")).isZero();
         assertThat(count("walk_in_birthdays")).isZero();
         assertThat(count("walk_in_follow_ups")).isZero();
-        assertThat(count("whatsapp_messages WHERE status = 'CANCELLED' AND reason = 'DELETED'")).isEqualTo(1);
-        Map<?, ?> row = (Map<?, ?>) ((List<?>) field(get("/salon/customers", owner).body(), "items")).get(0);
-        assertThat(row.get("phone")).isNull();
+        // Its messages go whatever their status (their values hold names), with when each number was wished (P2)
+        assertThat(count("whatsapp_messages")).isZero();
+        assertThat(count("birthday_sent")).isZero();
+        // The walk-in's name goes from the visit, kept in the locked copy with the number (P1)
+        assertThat(kept.get("walkInPhones").toString()).contains("Venu");
+        assertThat(jdbc.queryForObject("SELECT guest_name FROM appointments WHERE id = ?", String.class, visit))
+                .isNull();
+        // With neither number nor name the visit is only counted, as any walk-in without them
+        Object list = get("/salon/customers", owner).body();
+        assertThat((List<?>) field(list, "items")).isEmpty();
+        assertThat(field(list, "unnamedWalkInVisits")).isEqualTo(1);
     }
 
 

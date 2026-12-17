@@ -126,6 +126,8 @@ class WalkInWhatsAppIntegrationTest {
     @Autowired BirthdayJob birthdayJob;
     @Autowired WalkInRetentionJob retention;
     @Autowired TicketService tickets;
+    @Autowired java.util.List<in.apnidukan.common.context.AccountDeletionListener> deletions;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
 
     RestClient http;
     UUID owner;
@@ -165,6 +167,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void aKeptTimeWithAYesGetsItsReminderAnHourBeforeWithTheNoticeOnTheFirstMessage() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         Instant at = NOW.plus(Duration.ofHours(3));   // 3:00 PM
         Reply kept = walkIn(Map.of("phone", "+91 98480 12345", "whatsappOk", true, "waWords", WORDS,
                 "name", "Venu", "startAt", at.toString(), "birthdayMonth", 12, "birthdayDay", 20));
@@ -193,6 +196,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void aTimeKeptWithin75MinutesOrCancelledGetsNoReminder() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         Reply soon = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS,
                 "startAt", NOW.plus(Duration.ofMinutes(60)).toString()));
         assertThat(soon.status()).as(soon.text()).isBetween(200, 201);
@@ -253,6 +257,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void theCapStopsMessagesUntilTheFirstOfNextMonth() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         Instant at = NOW.plus(Duration.ofHours(3));
         walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
         jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
@@ -266,6 +271,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void theReminderLineShowsOnlyWhileTheReminderWouldGo() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         Instant at = NOW.plus(Duration.ofHours(3));
         Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
         assertThat(map(kept.body()).get("whatsAppReminderAt")).isNotNull();
@@ -291,6 +297,8 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void theOneMessageThatUsesTheMonthUpMovesTheSalonsWaitingReminders() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
+        cameBefore("9848099999");
         Instant at = NOW.plus(Duration.ofHours(3));
         Reply first = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
         Reply second = walkIn(Map.of("phone", "9848099999", "whatsappOk", true, "waWords", WORDS,
@@ -308,6 +316,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void untickingAtALaterWalkInTakesTheKeptTimesReminderLineAway() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         Instant at = NOW.plus(Duration.ofHours(3));
         Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
         String id = (String) map(kept.body()).get("id");
@@ -337,6 +346,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void notSetUpYetNothingIsSentAndNothingFails() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         ready = false;
         Instant at = NOW.plus(Duration.ofHours(3));
         walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
@@ -350,6 +360,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void stopCancelsWaitingMessagesAndDeletesBirthdaysAtEverySalonAndStartBringsTheYesBack() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         Instant at = NOW.plus(Duration.ofHours(3));
         walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString(),
                 "birthdayMonth", 7, "birthdayDay", 14));
@@ -387,6 +398,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void aSendWithNoAnswerIsNeverSentAgainAndKeepsItsCountWhileAClearRefusalIsTriedAgain() {
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         CLOCK.set(keptTime());
         // N4: the provider never answered: it may have gone, so it is never sent again and the month keeps it
         failWith = new WhatsAppTemplates.Failed("NO_ANSWER", true, true);
@@ -409,6 +421,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void aBatchStillBeingSentIsNotTakenAgainByAnotherServer() {
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         CLOCK.set(keptTime());
         // Another server claimed it a minute ago and is asking the provider now (a slow answer)
         jdbc.update("UPDATE whatsapp_messages SET status = 'SENDING', claimed_at = ?, asked_at = ?",
@@ -426,6 +439,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void aMessageClaimedByAStoppedServerGoesOnceAfterTenMinutesNotBefore() {
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         CLOCK.set(keptTime().plus(Duration.ofMinutes(1)));
         // A server claimed it and stopped before asking the provider
         jdbc.update("UPDATE whatsapp_messages SET status = 'SENDING', claimed_at = ?",
@@ -439,6 +453,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void aStopAfterTheMessageWasClaimedStillStopsIt() {
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         CLOCK.set(keptTime());
         // Claimed (by a server that then stopped), not asked: a STOP cancels only waiting ones...
         jdbc.update("UPDATE whatsapp_messages SET status = 'SENDING', claimed_at = ?",
@@ -483,6 +498,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void aSalonSendsOneNumberAtMostOneMessageADayAndFourAMonth() {
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         Instant due = keptTime();
         // Already one today from this salon to this number (T1 to T3 together)
         sentEarlier("COME_BACK", NOW.minus(Duration.ofHours(1)));
@@ -507,6 +523,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void theStopCheckComesBeforeTheNumbersLimit() {
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         Instant due = keptTime();
         sentEarlier("COME_BACK", NOW.minus(Duration.ofHours(1)));
         CLOCK.set(due);
@@ -520,6 +537,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void theMonthsCountStartsAgainAtMidnightIndiaTimeOnTheFirst() {
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
                 salon);
         CLOCK.set(Instant.parse("2026-12-31T18:29:00Z"));   // 11:59 PM on 31 Dec, India time
@@ -532,6 +550,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void supportsDontWhatsAppDoesWhatStopDoesWithoutTheReplyAndStopBeatsTheHourlyLimit() {
+        cameBefore(PHONE);   // messages go only to numbers with a completed walk-in here (F2)
         keptTime();
         jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
                 + "VALUES (?, ?, 1, 1, ?, now())", UUID.randomUUID(), PHONE, owner);
@@ -578,8 +597,11 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void birthdaysAreWishedOnceAtTenOnTheDayOnWhatsAppForWalkInsAndInTheAppForCustomers() {
+        cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "name", "Venu", "birthdayMonth", 12,
                 "birthdayDay", 20));
+        // The name in a wish comes only from a completed visit (F2): this one is done
+        jdbc.update("UPDATE appointments SET status = 'COMPLETED' WHERE status = 'IN_SERVICE'");
         UUID customer = person("Asha");
         Reply set = put("/me/birthday", Map.of("month", 12, "day", 20), customer);
         assertThat(set.status()).as(set.text()).isEqualTo(200);
@@ -594,6 +616,8 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(birthdayJob.runOnce()).as("once a year").isZero();
         assertThat(count("notification_jobs WHERE type = 'BOOKING_BIRTHDAY' AND user_id = '" + customer + "'"))
                 .isPositive();
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_BIRTHDAY' AND title = 'Happy birthday!' "
+                + "AND body = 'Wishes from Sharma Hair, on Clozest.'")).isPositive();
         assertThat(whatsApp.runOnce()).isEqualTo(1);
         assertThat(SENT).containsExactly(new Sent(PHONE, WhatsAppTemplates.Kind.BIRTHDAY, true, "en",
                 List.of("Venu", "Sharma Hair", "clozest.in/?from=" + shopCode(),
@@ -671,8 +695,15 @@ class WalkInWhatsAppIntegrationTest {
                 "birthdayDay", 6));
         jdbc.update("UPDATE walk_in_contacts SET created_at = created_at - interval '366 days' WHERE phone = ?",
                 PHONE);
+        jdbc.update("UPDATE appointments SET guest_name = 'Venu' WHERE kind = 'WALK_IN'");
+        jdbc.update("INSERT INTO birthday_sent (shop_id, who, year, sent_at) VALUES (?, 'P" + PHONE + "', 2026, ?)",
+                salon, Timestamp.from(NOW));
         assertThat(retention.runOnce()).isGreaterThanOrEqualTo(2);
         assertThat(count("walk_in_contacts WHERE phone = '" + PHONE + "'")).isZero();
+        // ...with the walk-in's name on those visits, and when it was wished (Pooja's P1, P2)
+        assertThat(count("appointments WHERE kind = 'WALK_IN' AND guest_name IS NOT NULL")).as("only the other "
+                + "number's visit keeps its name").isEqualTo(1);
+        assertThat(count("birthday_sent")).isZero();
         assertThat(count("walk_in_birthdays WHERE phone = '" + PHONE + "'")).isZero();
         assertThat(count("walk_in_birthdays WHERE phone = '9848099999'")).isEqualTo(1);
 
@@ -685,6 +716,19 @@ class WalkInWhatsAppIntegrationTest {
                 + "status, created_at, updated_at) VALUES (?, ?, '9848099999', 'COME_BACK', ?, 'en', "
                 + "ARRAY['Haircut', 'Sharma Hair'], ?, 'WAITING', ?, ?)", UUID.randomUUID(), salon, visit,
                 Timestamp.from(NOW.plus(Duration.ofDays(21))), Timestamp.from(NOW), Timestamp.from(NOW));
+        // ...a message already sent (its values hold the name), one being sent now, its wish record, its first notice
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, "
+                + "status, created_at, updated_at) VALUES (?, ?, '9848099999', 'BIRTHDAY', NULL, 'en', "
+                + "ARRAY['Venu', 'Sharma Hair'], ?, 'SENT', ?, ?)", UUID.randomUUID(), salon, Timestamp.from(NOW),
+                Timestamp.from(NOW), Timestamp.from(NOW));
+        UUID sending = UUID.randomUUID();
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, "
+                + "status, claimed_at, created_at, updated_at) VALUES (?, ?, '9848099999', 'BIRTHDAY', NULL, 'en', "
+                + "ARRAY['Venu', 'Sharma Hair'], ?, 'SENDING', ?, ?, ?)", sending, salon, Timestamp.from(NOW),
+                Timestamp.from(NOW), Timestamp.from(NOW), Timestamp.from(NOW));
+        jdbc.update("INSERT INTO birthday_sent (shop_id, who, year, sent_at) VALUES (?, 'P9848099999', 2026, ?)",
+                salon, Timestamp.from(NOW));
+        jdbc.update("INSERT INTO whatsapp_noticed (phone, noticed_at) VALUES ('9848099999', ?)", Timestamp.from(NOW));
         // ...and its loyalty at this salon: a counted visit, an earned reward, a reward given (C's tables)
         jdbc.update("INSERT INTO loyalty_visits (appointment_id, shop_id, who, day, counted_at) "
                 + "VALUES (?, ?, 'P9848099999', DATE '2026-12-10', ?)", UUID.randomUUID(), salon, Timestamp.from(NOW));
@@ -702,12 +746,137 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(count("walk_in_contacts")).isZero();
         assertThat(count("walk_in_birthdays")).isZero();
         assertThat(count("walk_in_follow_ups")).isZero();
-        assertThat(count("whatsapp_messages WHERE status = 'WAITING'")).isZero();
-        assertThat(count("whatsapp_messages WHERE status = 'CANCELLED' AND reason = 'DELETED'")).isEqualTo(1);
+        // Every message of the number at this salon goes; the one being sent is kept only as CANCELLED, emptied
+        assertThat(count("whatsapp_messages WHERE phone = '9848099999'")).isEqualTo(1);
+        assertThat(jdbc.queryForMap("SELECT status, reason, cardinality(params) AS n FROM whatsapp_messages "
+                + "WHERE id = ?", sending)).containsEntry("status", "CANCELLED").containsEntry("reason", "DELETED")
+                .containsEntry("n", 0);
+        assertThat(count("birthday_sent")).isZero();
+        assertThat(count("whatsapp_noticed WHERE phone = '9848099999'")).as("no salon holds it now").isZero();
+        assertThat(count("appointments WHERE kind = 'WALK_IN' AND guest_name IS NOT NULL")).isZero();
+        // The team's change log says who, at which salon and how much; never the number
+        String logged = jdbc.queryForObject("SELECT detail FROM admin_events WHERE event = 'WALK_IN_NUMBER_DELETED'",
+                String.class);
+        assertThat(logged).contains(salon.toString()).doesNotContain("9848099999").doesNotContain("98480 99999");
         assertThat(count("loyalty_visits")).isZero();
         assertThat(count("loyalty_rewards WHERE who = 'P9848099999'")).isZero();
         assertThat(count("loyalty_rewards WHERE status = 'USED' AND who LIKE 'D%'")).as("rewards given stay, "
                 + "without the number").isEqualTo(1);
+    }
+
+    // ---------- the panel's review (17 Dec 2026): who gets messages, what a number tells ----------
+
+    @Test
+    void aFirstTimeWalkInKeptForLaterGetsNoReminderUntilItsNumberHasAVisitHere() {
+        // A number never seen completed at this salon (a walk-in added and cancelled feeds nothing): no reminder
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS,
+                "startAt", NOW.plus(Duration.ofHours(3)).toString()));
+        assertThat(kept.status()).as(kept.text()).isBetween(200, 201);
+        assertThat(map(kept.body()).get("whatsAppReminderAt")).isNull();
+        assertThat(count("whatsapp_messages")).isZero();
+        // Once it came (a completed walk-in), its next kept time gets one
+        cameBefore(PHONE);
+        Reply again = walkIn(Map.of("phone", PHONE, "startAt", NOW.plus(Duration.ofHours(5)).toString()));
+        assertThat(map(again.body()).get("whatsAppReminderAt")).isNotNull();
+        // A message already queued for a number whose only visit is gone is skipped when it is due
+        jdbc.update("UPDATE appointments SET status = 'NO_SHOW' WHERE status = 'COMPLETED'");
+        CLOCK.set(NOW.plus(Duration.ofHours(4)));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NO_VISIT'")).isEqualTo(1);
+    }
+
+    @Test
+    void aStopShowsOnlyAtASalonThatHoldsTheNumberAndNumbersAreLimitedPerHour() {
+        stopOrStart("9848077777", "STOP");
+        // Never a walk-in here: NO, with no date (typing numbers never tells who stopped WhatsApp)
+        assertThat(state("9848077777")).containsEntry("whatsApp", "NO").containsEntry("since", null);
+        // Held here: STOPPED, since the STOP
+        walkIn(Map.of("phone", "9848077777"));
+        assertThat(state("9848077777")).containsEntry("whatsApp", "STOPPED");
+        // 120 numbers an hour per person, then 429 with Retry-After
+        for (int i = 2; i < 120; i++) {
+            assertThat(post("/salon/walk-ins/number", Map.of("phone", PHONE), owner).status()).isEqualTo(200);
+        }
+        Reply over = post("/salon/walk-ins/number", Map.of("phone", PHONE), owner);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
+    }
+
+    @Test
+    void anOnlineCustomersBirthdayIsShownToTheOwnerOnly() {
+        UUID customer = person("Asha");
+        put("/me/birthday", Map.of("month", 7, "day", 14), customer);
+        completedBooking(customer, NOW.minus(Duration.ofDays(40)));
+        UUID helper = person("Helper");
+        TestData.member(jdbc, salon, helper, "HELPER");
+        Reply list = get("/salon/customers", owner);
+        String id = ((List<?>) map(list.body()).get("items")).stream().map(WalkInWhatsAppIntegrationTest::map)
+                .filter(i -> "ONLINE".equals(i.get("kind"))).map(i -> (String) i.get("id")).findFirst().orElseThrow();
+        assertThat(map(get("/salon/customers/" + id + "/whatsapp", owner).body()).get("birthday")).isNotNull();
+        Reply asHelper = get("/salon/customers/" + id + "/whatsapp", helper);
+        assertThat(asHelper.status()).as(asHelper.text()).isEqualTo(200);
+        assertThat(map(asHelper.body())).containsEntry("birthday", null).containsEntry("online", false);
+    }
+
+    // ---------- keeping: the rules at their edges (Sneha's S5, S7) ----------
+
+    @Test
+    void aNumberWithAnOldAndARecentVisitIsKept() {
+        pastWalkIn(NOW.minus(Duration.ofDays(400)));
+        pastWalkIn(NOW.minus(Duration.ofDays(10)));
+        retention.runOnce();
+        // 12 months after the LAST visit: the old row stays with the recent one (all of a number's rows together)
+        assertThat(count("walk_in_contacts WHERE phone = '" + PHONE + "'")).isEqualTo(2);
+    }
+
+    @Test
+    void aDeletedAccountsBirthdayAndLoyaltyGoAtOnce() {
+        UUID customer = person("Asha");
+        put("/me/birthday", Map.of("month", 7, "day", 14), customer);
+        jdbc.update("INSERT INTO loyalty_visits (appointment_id, shop_id, who, day, counted_at) "
+                + "VALUES (?, ?, ?, DATE '2026-12-10', ?)", UUID.randomUUID(), salon, "U" + customer,
+                Timestamp.from(NOW));
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at) "
+                + "VALUES (?, ?, ?, 50, 'EARNED', ?)", UUID.randomUUID(), salon, "U" + customer, Timestamp.from(NOW));
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(t ->
+                deletions.forEach(l -> l.accountDeleted(customer, NOW)));
+        assertThat(count("user_birthdays")).isZero();
+        assertThat(count("loyalty_visits")).isZero();
+        assertThat(count("loyalty_rewards")).isZero();
+    }
+
+    @Test
+    void aBirthdayOn29FebruaryIsWishedOn28FebruaryInACommonYear() {
+        cameBefore(PHONE);
+        jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
+                + "VALUES (?, ?, 2, 29, ?, ?)", salon, PHONE, owner, Timestamp.from(NOW));
+        CLOCK.set(Instant.parse("2027-02-28T05:00:00Z"));   // 10:30 India time, 2027 has no 29 February
+        assertThat(birthdayJob.runOnce()).isEqualTo(1);
+        CLOCK.set(Instant.parse("2027-03-01T05:00:00Z"));
+        assertThat(birthdayJob.runOnce()).isZero();
+    }
+
+    @Test
+    void aBirthdayIsWishedAgainTheNextYear() {
+        cameBefore(PHONE);
+        jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
+                + "VALUES (?, ?, 12, 20, ?, ?)", salon, PHONE, owner, Timestamp.from(NOW));
+        CLOCK.set(Instant.parse("2026-12-20T05:00:00Z"));
+        assertThat(birthdayJob.runOnce()).isEqualTo(1);
+        assertThat(birthdayJob.runOnce()).isZero();
+        CLOCK.set(Instant.parse("2027-12-20T05:00:00Z"));
+        assertThat(birthdayJob.runOnce()).as("a new year").isEqualTo(1);
+    }
+
+    @Test
+    void anAppCustomerWithoutAVisitInTwelveMonthsIsNotWished() {
+        UUID customer = person("Asha");
+        put("/me/birthday", Map.of("month", 12, "day", 20), customer);
+        completedBooking(customer, NOW.minus(Duration.ofDays(400)));
+        CLOCK.set(Instant.parse("2026-12-20T05:00:00Z"));
+        assertThat(birthdayJob.runOnce()).isZero();
+        completedBooking(customer, NOW.minus(Duration.ofDays(40)));
+        assertThat(birthdayJob.runOnce()).isEqualTo(1);
     }
 
     // ---------- M11: support finds the salons holding a walk-in's number, and deletes it there ----------
@@ -766,15 +935,17 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(none.status()).isEqualTo(200);
         assertThat((List<?>) none.body()).isEmpty();
 
-        // Each lookup and the delete are in the team's change log: who, what, how many; never the number or salons
+        // Each lookup and the delete are in the team's change log: who, what, how many; never the number. A lookup
+        // names no salon; a delete names the salon it was at (Nikhil's F5a: support can be asked which)
         assertThat(jdbc.queryForList("SELECT event || ' ' || detail FROM admin_events WHERE by_user = ? "
                 + "ORDER BY at, event", String.class, support)).containsExactlyInAnyOrder(
-                "WALK_IN_NUMBER_LOOKUP salons found: 3", "WALK_IN_NUMBER_DELETED walk-in rows: 2, birthday: yes",
+                "WALK_IN_NUMBER_LOOKUP salons found: 3",
+                "WALK_IN_NUMBER_DELETED salon: " + salon + ", walk-in rows: 2, birthday: yes",
                 "WALK_IN_NUMBER_LOOKUP salons found: 2", "WALK_IN_NUMBER_LOOKUP salons found: 0");
         String logged = String.join(" ", jdbc.queryForList("SELECT event || coalesce(phone, '') || "
                 + "coalesce(detail, '') FROM admin_events", String.class));
         assertThat(logged).doesNotContain(PHONE).doesNotContain("9876500000").doesNotContain("Sharma")
-                .doesNotContain("Anand").doesNotContain(salon.toString()).doesNotContain(other.toString());
+                .doesNotContain("Anand").doesNotContain(other.toString());
     }
 
     @Test
@@ -847,6 +1018,10 @@ class WalkInWhatsAppIntegrationTest {
 
     /** A completed walk-in with the number at {@code at}, as the automatic end leaves it. */
     private void pastWalkIn(Instant at) {
+        pastWalkIn(PHONE, at);
+    }
+
+    private void pastWalkIn(String phone, Instant at) {
         UUID id = UUID.randomUUID();
         jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, "
                         + "created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', ?, ?, 'COMPLETED', ?, ?, ?)",
@@ -857,11 +1032,20 @@ class WalkInWhatsAppIntegrationTest {
         jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, whatsapp_ok_at, "
                         + "whatsapp_ok_by, wa_words, wa_language, created_by, created_at) "
                         + "VALUES (?, ?, ?, true, ?, ?, ?, 'en', ?, ?)",
-                id, salon, PHONE, Timestamp.from(at), owner, WORDS, owner, Timestamp.from(at));
+                id, salon, phone, Timestamp.from(at), owner, WORDS, owner, Timestamp.from(at));
+    }
+
+    /** A completed walk-in of this number 30 days ago, with its yes under the current words. */
+    private void cameBefore(String phone) {
+        pastWalkIn(phone, NOW.minus(Duration.ofDays(30)));
     }
 
     private void stopOrStart(String word) {
-        tickets.receiveWhatsApp(new TicketService.WhatsAppIn("91" + PHONE, "Venu", "wamid." + UUID.randomUUID(),
+        stopOrStart(PHONE, word);
+    }
+
+    private void stopOrStart(String phone, String word) {
+        tickets.receiveWhatsApp(new TicketService.WhatsAppIn("91" + phone, "Venu", "wamid." + UUID.randomUUID(),
                 CLOCK.instant(), word, true), List.of(), null);
     }
 
@@ -882,12 +1066,15 @@ class WalkInWhatsAppIntegrationTest {
                 .orElseThrow(() -> new AssertionError("no walk-in on the Customers list: " + list.text()));
     }
 
+    private static final java.util.concurrent.atomic.AtomicInteger BOOKINGS =
+            new java.util.concurrent.atomic.AtomicInteger();
+
     private void completedBooking(UUID customer, Instant at) {
         UUID id = UUID.randomUUID();
         jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, customer_id, booking_no, start_code, "
                         + "starts_at, ends_at, status, created_by, created_at, updated_at) "
-                        + "VALUES (?, ?, ?, 'BOOKING', ?, 'TB000001', '1234', ?, ?, 'COMPLETED', ?, ?, ?)",
-                id, salon, ravi, customer, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))),
+                        + "VALUES (?, ?, ?, 'BOOKING', ?, ?, '1234', ?, ?, 'COMPLETED', ?, ?, ?)",
+                id, salon, ravi, customer, String.format("TB%06d", BOOKINGS.incrementAndGet()), Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))),
                 customer, Timestamp.from(at), Timestamp.from(at));
     }
 
