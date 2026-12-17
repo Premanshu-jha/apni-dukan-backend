@@ -57,8 +57,9 @@ public class SalonSupportController {
     }
 
     /**
-     * M11: the salons holding one walk-in number (walk-in rows or a birthday), so support can delete it where the
-     * walk-in asks without knowing the salon: {@code [{shopId, shopCode, salonName, walkIns, birthday}]}, by name, at
+     * M11: the salons holding one walk-in number (walk-in rows, a birthday or loyalty), so support can delete it where
+     * the walk-in asks without knowing the salon: {@code [{shopId, shopCode, salonName, walkIns, birthday, loyalty}]},
+     * by name, at
      * most 50; {@code []} when none. Support people and super admins (403 SUPPORT_ONLY); 400 INVALID_PHONE; 429
      * TOO_MANY_REQUESTS past 30 an hour per person; 503 SERVICE_BUSY while that count can't be checked.
      */

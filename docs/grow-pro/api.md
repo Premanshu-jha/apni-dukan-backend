@@ -366,13 +366,15 @@ same way (M10), and the 12-month delete (M5) covers loyalty rows too (LoyaltyJob
 
 ```json
 [
-  {"shopId": "3f6c…", "shopCode": 1042, "salonName": "Sharma Hair", "walkIns": 2, "birthday": true},
-  {"shopId": "9a21…", "shopCode": 1187, "salonName": "Anand Salon", "walkIns": 0, "birthday": true}
+  {"shopId": "9a21…", "shopCode": 1187, "salonName": "Anand Salon", "walkIns": 0, "birthday": true, "loyalty": false},
+  {"shopId": "3f6c…", "shopCode": 1042, "salonName": "Sharma Hair", "walkIns": 2, "birthday": true, "loyalty": false},
+  {"shopId": "7d05…", "shopCode": 1203, "salonName": "Zed Barbers", "walkIns": 0, "birthday": false, "loyalty": true}
 ]
 ```
 
-`walkIns`: that salon's walk-in rows for the number (0 when only a birthday is kept); `birthday`: a birthday kept for it
-there. `[]` when no salon holds it. Then delete with §7 (`shopId` from here). Errors: 403 `SUPPORT_ONLY` (field
+`walkIns`: that salon's walk-in rows for the number (0 when only a birthday or loyalty is kept); `birthday`: a birthday
+kept for it there; `loyalty`: Pro loyalty visits or rewards kept for it there (the delete takes them; a salon holding
+only those is listed too). `[]` when no salon holds it. Then delete with §7 (`shopId` from here). Errors: 403 `SUPPORT_ONLY` (field
 agents, anyone not support), 400 `INVALID_PHONE`, 400 `VALIDATION_FAILED` (missing, over 20 characters), 429
 `TOO_MANY_REQUESTS` with `Retry-After` (30 an hour per person), 503 `SERVICE_BUSY` with `Retry-After` (the count
 couldn't be checked). The number is never logged. Each lookup and each delete is written to the team's change log
