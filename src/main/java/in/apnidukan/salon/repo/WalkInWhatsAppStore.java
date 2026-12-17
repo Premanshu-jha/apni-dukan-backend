@@ -141,6 +141,16 @@ public class WalkInWhatsAppStore {
                 + "WHERE shop_id = ? AND phone = ? AND status = 'WAITING'", at(now), shopId, phone);
     }
 
+    /**
+     * M10: a salon closed or handed over (its walk-in numbers go to the locked copy and are deleted): the come-back rows
+     * holding those numbers go too, and its waiting messages are cancelled.
+     */
+    public void retire(UUID shopId, Instant now) {
+        jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ?", shopId);
+        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', updated_at = ? "
+                + "WHERE shop_id = ? AND status = 'WAITING'", at(now), shopId);
+    }
+
     // ---------- STOP, START and the first message ----------
 
     /** Whether this number got its first message (with the notice) already. */

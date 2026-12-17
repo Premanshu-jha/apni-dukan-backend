@@ -41,7 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * The customer is at 17.466, 78.365; every salon is on that longitude, north of them, so a higher latitude is
  * further away. Each salon gets one barber with Monday hours, who does the services added with {@code done = true}.
- * A lapsed salon is left out (always, no switch); one without a subscription row never is.
+ * No Razorpay settings here, so payments aren't set up (PaymentsReady): a lapsed salon is still found (it couldn't have
+ * paid); with payments set up it is left out (SubscriptionIntegrationTest).
  *
  * The Hindi cases need the database's character type to be UTF-8 (the postgis image's en_US.utf8): pg_trgm counts
  * letters of other scripts as parts of words only then.
@@ -194,7 +195,7 @@ class SalonSearchIntegrationTest {
     }
 
     @Test
-    void aSalonWhoseSubscriptionLapsedIsNeverFound() {
+    void whilePaymentsArentSetUpASalonWhoseSubscriptionLapsedIsStillFound() {
         UUID lapsed = salon("Raju Hair Salon", "17.467");
         service(lapsed, "Facial", true, null, true);
         jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
@@ -204,8 +205,9 @@ class SalonSearchIntegrationTest {
         jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
                 + "VALUES (?, now() - interval '10 days', now() + interval '20 days', now(), now())", paying);
 
-        assertThat(ids(search("facial"))).containsExactly(paying.toString());
-        assertThat(search("raju")).isEmpty();
+        // Nobody is hidden for not paying where nobody can pay (a safety guard, not a switch)
+        assertThat(ids(search("facial"))).containsExactlyInAnyOrder(lapsed.toString(), paying.toString());
+        assertThat(ids(search("raju"))).containsExactly(lapsed.toString());
     }
 
     @Test

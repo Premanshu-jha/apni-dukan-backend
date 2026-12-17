@@ -27,15 +27,18 @@ public class SalonVersionStore {
      */
     /**
      * @param bookableUntil when the salon's subscription lapses (salon_subscriptions, V65; no new online bookings from
-     *                      then on); null without a subscription row
+     *                      then on); null without a subscription row, or while payments aren't set up (PaymentsReady)
      */
     public record Now(Versions versions, java.time.Instant pausedUntil, java.time.Instant bookableUntil) {
     }
 
     private final JdbcTemplate jdbc;
+    /** Unpaid salons take no new online bookings only while payments are set up (a safety guard, not a switch). */
+    private final in.apnidukan.common.context.PaymentsReady payments;
 
-    public SalonVersionStore(JdbcTemplate jdbc) {
+    public SalonVersionStore(JdbcTemplate jdbc, in.apnidukan.common.context.PaymentsReady payments) {
         this.jdbc = jdbc;
+        this.payments = payments;
     }
 
     /** The salon's counters; 0 and 0 if nothing of it changed since V17 (no row yet). */
@@ -60,7 +63,7 @@ public class SalonVersionStore {
                     java.sql.Timestamp bookable = rs.getTimestamp(4);
                     return new Now(new Versions(rs.getLong(1), rs.getLong(2)),
                             paused == null ? null : paused.toInstant(),
-                            bookable == null ? null : bookable.toInstant());
+                            bookable == null || !payments.ready() ? null : bookable.toInstant());
                 }, shopId);
     }
 
@@ -80,7 +83,7 @@ public class SalonVersionStore {
                     java.sql.Timestamp bookable = rs.getTimestamp(5);
                     out.put(rs.getObject(1, UUID.class), new Now(new Versions(rs.getLong(2), rs.getLong(3)),
                             paused == null ? null : paused.toInstant(),
-                            bookable == null ? null : bookable.toInstant()));
+                            bookable == null || !payments.ready() ? null : bookable.toInstant()));
                 });
         return out;
     }

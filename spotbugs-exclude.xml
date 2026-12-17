@@ -137,4 +137,21 @@
         <Method name="doFilterInternal"/>
         <Bug pattern="PERMISSIVE_CORS"/>
     </Match>
+    <!-- Come-back reminders' statements (V123): VisitFollowUpStore.ownGapAt joins fixed SQL around one of two fixed
+         subqueries (BOOKING_VISITS, WALK_IN_VISITS), so the statement isn't a compile-time constant; nothing typed by
+         anyone is in it, every value is a parameter. Used when a visit finishes early (addFinished) and by the
+         automatic end (AppointmentStore.completeEnded). -->
+    <Match>
+        <Bug pattern="SQL_INJECTION_SPRING_JDBC"/>
+        <Or>
+            <And>
+                <Class name="in.apnidukan.salon.repo.VisitFollowUpStore"/>
+                <Method name="addFinished"/>
+            </And>
+            <And>
+                <Class name="in.apnidukan.salon.repo.AppointmentStore"/>
+                <Method name="completeEnded"/>
+            </And>
+        </Or>
+    </Match>
 </FindBugsFilter>

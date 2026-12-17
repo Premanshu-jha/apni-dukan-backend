@@ -146,9 +146,15 @@ from Monday 00:00 India time); a Monday from 12 weeks back to 90 days ahead, els
 }
 ```
 - `closedReason`: `WEEKLY_OFF` or `HOLIDAY` when `closed`.
-- `hours`: `[]` when off; `null` in a past week (`past: true`: weekly hours keep no history, so only `off`, `leave`
-  and `breaks` show).
-- `busy`: null unless the Dashboard's busy hours are ready and fewer than all barbers work at the busiest time.
+- `hours`: `[]` when off; `null` in a past week.
+- A past week (`past: true`): weekly hours keep no history, so only what was recorded shows: `leave` and `breaks`
+  (dated blocks) and holidays. `hours` and `off` are `null` (not known: never worked out from today's weekly hours),
+  and the weekly closed day isn't put on it (decided 17 Dec 2026). The days of this week before today use today's
+  weekly hours.
+- `busy`: the Dashboard's busiest 2-hour window (counted exactly as the Dashboard's busy hours, from the weeks before
+  this one, once those are ready), on its weekday in the week shown: `working` = listed barbers whose hours cover all
+  of it with no leave in it, `total` = barbers listed. Null unless fewer than all of them work then, the salon is open
+  that day and the week isn't past.
 - `requests`: the waiting leave requests (3.2's shape), oldest first.
 - Barbers who switched off "Working here" aren't listed; no barbers: every `barbers` is `[]`.
 
@@ -157,7 +163,8 @@ from Monday 00:00 India time); a Monday from 12 weeks back to 90 days ahead, els
 `POST /api/v1/salon/leave-requests` — the barber himself. Body `{"from": "2026-12-24", "to": "2026-12-26"}`. Errors:
 400 `VALIDATION_FAILED` (`to` before `from`, `from` in the past, `to` more than 90 days ahead), 409 `LEAVE_TOO_LONG`
 (more than 30 days, as today's leave), 409 `LEAVE_REQUEST_WAITING` (one at a time; `details: {"id": "…"}`), 409
-`PLAN_FEATURE`. Answer 201:
+`PLAN_FEATURE`; 403 `NOT_ALLOWED` for the owner, helpers, and a barber without his own sign-in. A `reason` (or any
+unknown field): 400. `LEAVE_TOO_LONG` has `details: {"days": 30}`. Answer 201:
 
 ```json
 {"id": "…", "staffId": "…", "name": "Raju", "from": "2026-12-24", "to": "2026-12-26", "days": 3,
@@ -166,17 +173,24 @@ from Monday 00:00 India time); a Monday from 12 weeks back to 90 days ahead, els
 `status`: `WAITING`, `APPROVED`, `DECLINED`, `TAKEN_BACK`, `LAPSED` (its last day ended while waiting), `CLOSED` (the
 salon dropped to Start while it waited).
 
-- `GET /api/v1/salon/leave-requests/mine` — the barber's latest request, or `null`.
+- `GET /api/v1/salon/leave-requests/mine` — the barber's latest request (any plan), or the JSON `null` (200) before
+  his first. One still waiting after its last day already says `LAPSED`.
 - `DELETE /api/v1/salon/leave-requests/{id}` — the barber takes it back while waiting: 204; else 409 `WRONG_STATUS`
-  (`details: {"status": "APPROVED"}`).
+  (`details: {"status": "APPROVED"}`); another barber's: 404 `NOT_FOUND`.
 - `POST /api/v1/salon/leave-requests/{id}/approve` — whoever may add leave today (the owner): the same leave block as
   today, whole days (`from` 00:00 to the day after `to` 00:00, India time). 409 `BLOCK_CONFLICTS` with
   `details.appointments` exactly as today's leave (R03); 409 `WRONG_STATUS` (`details.status`, e.g. `TAKEN_BACK`:
-  R06). Answer: the request.
-- `POST /api/v1/salon/leave-requests/{id}/decline` — the same people. Answer: the request.
+  R06); 403 `OWNER_ONLY`; 404 `NOT_FOUND` (another salon's); 404 `STAFF_NOT_FOUND` (the barber isn't active any
+  more). Answer: the request.
+- `POST /api/v1/salon/leave-requests/{id}/decline` — the same people, the same errors (no `BLOCK_CONFLICTS`). Answer:
+  the request.
+- Lapsing: a request still waiting when its last day has ended (India time) is `LAPSED` at once: approve, decline and
+  take back answer 409 `WRONG_STATUS` with `details.status: "LAPSED"`, the week leaves it out, and `mine` says
+  `LAPSED`; the job (every 5 minutes) records it and tells the barber.
 
-Messages (inbox and push): `SALON_LEAVE_REQUESTED` (owner), `SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`,
-`SALON_LEAVE_CLOSED` (barber). The partner app shows only `SALON_`, `SHOP_`, `PARTNERHELP_` types, so its keys become
+Messages (inbox and push, no SMS), with the link each opens: `SALON_LEAVE_REQUESTED` (owner) opens `/salon/week`;
+`SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`, `SALON_LEAVE_LAPSED` ("Your leave request wasn't answered in time. Ask
+the owner.": never "got a no", decided 17 Dec 2026) and `SALON_LEAVE_CLOSED` (barber) open `/salon/leave`. The partner app shows only `SALON_`, `SHOP_`, `PARTNERHELP_` types, so its keys become
 `notifications.typeSALON_LEAVE_…`.
 
 ## 4. Loyalty (Pro) — contract (stream C)
@@ -219,7 +233,7 @@ when it gives a lower price than the offer: that service line gets `"pricedAs": 
   `WRONG_STATUS`): `{"visits": 23, "usual": 14}`; `usual` null when the salon wasn't on Clozest for the whole
   comparison period (O02). Counted for the hours the offer actually ran.
 - **Monday summary.** `GET` and `PUT /api/v1/salon/summaries` gain `"weekly": true|false` (owner; null when not Pro).
-  `SALON_WEEK_SUMMARY` goes Mondays 8:00 India time to Pro owners who left it on, opening `/dashboard`, with the values
+  `SALON_WEEK_SUMMARY` goes Mondays 8:00 India time to Pro owners who left it on, opening `/salon/dashboard`, with the values
   `visits`, `before`, `income` (rupees), `newCustomers` for `notifications.weekSummaryBody`. Not sent when the salon had
   no visits last week.
 

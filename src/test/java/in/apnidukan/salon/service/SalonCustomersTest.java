@@ -31,8 +31,12 @@ class SalonCustomersTest {
     static final UUID SHOP = UUID.randomUUID();
 
     private CustomersPage page() {
+        return page("OWNER");
+    }
+
+    private CustomersPage page(String role) {
         SalonAccess access = mock(SalonAccess.class);
-        when(access.ownerOrHelper(OWNER)).thenReturn(new SalonAccess.Caller(OWNER, SHOP, "OWNER", null, true));
+        when(access.ownerOrHelper(OWNER)).thenReturn(new SalonAccess.Caller(OWNER, SHOP, role, null, true));
         RateLimiter limits = mock(RateLimiter.class);
         when(limits.tryHit(anyString(), anyInt(), any())).thenReturn(true);
         CustomerStore store = mock(CustomerStore.class);
@@ -49,12 +53,20 @@ class SalonCustomersTest {
     }
 
     @Test
-    void anOnlineCustomersNumberAndAWalkInsAreBothShown() {
+    void theOwnerSeesAnOnlineCustomersNumberAndAWalkIns() {
         CustomersPage page = page();
         assertThat(page.items().get(0).phone()).isEqualTo("9200000001");
         assertThat(page.items().get(0).kind()).isEqualTo("ONLINE");
         assertThat(page.items().get(1).phone()).as("typed at the counter").isEqualTo("9848012345");
         assertThat(page.items().get(1).kind()).isEqualTo("WALK_IN");
+    }
+
+    @Test
+    void aHelperSeesAWalkInsTypedNumberButNoOnlineCustomersNumber() {
+        CustomersPage page = page("HELPER");
+        assertThat(page.items().get(0).kind()).isEqualTo("ONLINE");
+        assertThat(page.items().get(0).phone()).as("the owner's only").isNull();
+        assertThat(page.items().get(1).phone()).as("typed at the counter").isEqualTo("9848012345");
     }
 
     @Test

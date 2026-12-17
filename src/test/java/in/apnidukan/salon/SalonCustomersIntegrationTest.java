@@ -334,6 +334,43 @@ class SalonCustomersIntegrationTest {
     }
 
     @Test
+    void anOnlineCustomersNumberIsForTheOwnerOnlyWhileHelpersSeeWalkInsTypedNumbers() {
+        UUID customer = person("Srinivas Reddy");
+        visit(customer, null, null, daysAgo(2), ravi, haircut);
+        visit(null, "Venu Gopal", "9848012345", daysAgo(3), ravi, haircut);
+        String number = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, customer);
+        assertThat(number).isNotNull();
+        UUID helper = person("Helper");
+        TestData.member(jdbc, salon, helper, "HELPER");
+
+        List<?> ownerSees = (List<?>) field(get("/salon/customers", owner).body(), "items");
+        assertThat(field(ownerSees.get(0), "phone")).as("the owner: the online customer's number").isEqualTo(number);
+        assertThat(field(ownerSees.get(1), "phone")).isEqualTo("9848012345");
+        Reply helperList = get("/salon/customers", helper);
+        assertThat(helperList.status()).as(helperList.text()).isEqualTo(200);
+        List<?> helperSees = (List<?>) field(helperList.body(), "items");
+        assertThat(field(helperSees.get(0), "kind")).isEqualTo("ONLINE");
+        assertThat(field(helperSees.get(0), "phone")).as("a helper: no online customer's number").isNull();
+        assertThat(field(helperSees.get(1), "phone")).as("a walk-in's typed number, as today").isEqualTo("9848012345");
+        assertThat(helperList.text()).doesNotContain(number);
+        // The detail too
+        Object ref = field(helperSees.get(0), "id");
+        Reply detail = get("/salon/customers/" + ref + "/visits", helper);
+        assertThat(detail.status()).as(detail.text()).isEqualTo(200);
+        assertThat(field(field(detail.body(), "customer"), "phone")).isNull();
+        assertThat(detail.text()).doesNotContain(number);
+        assertThat(field(field(get("/salon/customers/" + ref + "/visits", owner).body(), "customer"), "phone"))
+                .isEqualTo(number);
+        // A barber: nothing
+        UUID barberLogin = person("Ravi");
+        jdbc.update("UPDATE salon_staff SET user_id = ? WHERE id = ?", barberLogin, ravi);
+        TestData.member(jdbc, salon, barberLogin, "BARBER");
+        Reply barberList = get("/salon/customers", barberLogin);
+        assertThat(field(barberList.body(), "code")).isEqualTo("NOT_ALLOWED");
+        assertThat(barberList.text()).doesNotContain(number).doesNotContain("9848012345");
+    }
+
+    @Test
     void onlyTheSalonsOwnerAndHelpersSeeCustomers() {
         UUID customer = person("Srinivas Reddy");
         visit(customer, null, null, daysAgo(2), ravi, haircut);
@@ -435,11 +472,25 @@ class SalonCustomersIntegrationTest {
 
     @Test
     void aClosedSalonsWalkInNumbersGoToTheLockedCopy() {
-        visit(null, "Venu", "9848012345", daysAgo(3), ravi, haircut);
+        UUID visit = visit(null, "Venu", "9848012345", daysAgo(3), ravi, haircut);
+        // With the number (M10): its birthday, its come-back row and a message waiting for it
+        jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
+                + "VALUES (?, '9848012345', 7, 14, ?, ?)", salon, owner, Timestamp.from(NOW));
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, remind_at) "
+                + "VALUES (?, ?, '9848012345', ?, ?)", visit, salon, Timestamp.from(daysAgo(3)),
+                Timestamp.from(NOW.plus(Duration.ofDays(18))));
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, "
+                + "status, created_at, updated_at) VALUES (?, ?, '9848012345', 'COME_BACK', ?, 'en', "
+                + "ARRAY['Haircut'], ?, 'WAITING', ?, ?)", UUID.randomUUID(), salon, visit,
+                Timestamp.from(NOW.plus(Duration.ofDays(18))), Timestamp.from(NOW), Timestamp.from(NOW));
         Map<String, Object> kept = new HashMap<>();
         tx.executeWithoutResult(s -> shopListeners.forEach(l -> kept.putAll(l.retiring(salon, NOW))));
         assertThat(kept.get("walkInPhones").toString()).contains("9848012345");
+        assertThat(kept.get("walkInBirthdays").toString()).contains("9848012345");
         assertThat(count("walk_in_contacts")).isZero();
+        assertThat(count("walk_in_birthdays")).isZero();
+        assertThat(count("walk_in_follow_ups")).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'CANCELLED' AND reason = 'DELETED'")).isEqualTo(1);
         Map<?, ?> row = (Map<?, ?>) ((List<?>) field(get("/salon/customers", owner).body(), "items")).get(0);
         assertThat(row.get("phone")).isNull();
     }
@@ -479,9 +530,13 @@ class SalonCustomersIntegrationTest {
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
         id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isTrue();
-        // A later visit without the tick: a no from then on
+        // A later visit that leaves the tick out (W12: not shown for a number with a yes) keeps the yes
         CLOCK.set(NOW.plus(Duration.ofMinutes(40)));
         id(walkIn(Map.of("phone", "9848012345")));
+        assertThat(customerStore.whatsAppYes(salon, "9848012345")).isTrue();
+        // The tick taken off (whatsappOk false): a no from then on
+        CLOCK.set(NOW.plus(Duration.ofMinutes(60)));
+        id(walkIn(Map.of("phone", "9848012345", "whatsappOk", false)));
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
         // Ticked again later: yes again
         CLOCK.set(NOW.plus(Duration.ofMinutes(80)));
@@ -548,10 +603,11 @@ class SalonCustomersIntegrationTest {
 
     @Test
     void deletingANoNeverBringsBackAnOlderYes() {
-        // A yes at one visit, then a later visit with the number and no tick, which the salon cancels
+        // A yes at one visit, then a later visit with the number and the tick taken off (a no), which the salon
+        // cancels
         id(walkIn(Map.of("phone", "9848012345", "whatsappOk", true)));
         CLOCK.set(NOW.plus(Duration.ofMinutes(40)));
-        UUID no = id(walkIn(Map.of("phone", "9848012345")));
+        UUID no = id(walkIn(Map.of("phone", "9848012345", "whatsappOk", false)));
         assertThat(customerStore.whatsAppYes(salon, "9848012345")).isFalse();
         Reply cancelled = post("/salon/appointments/" + no + "/cancel", Map.of("reason", "Added by mistake"), owner);
         assertThat(cancelled.status()).as(cancelled.text()).isEqualTo(200);

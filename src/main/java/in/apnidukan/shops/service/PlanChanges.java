@@ -10,12 +10,14 @@ import in.apnidukan.shops.domain.ShopRole;
 import in.apnidukan.shops.repo.PaymentLedger;
 import in.apnidukan.shops.repo.PlanChangeStore;
 import in.apnidukan.shops.repo.PlanChangeStore.Change;
+import in.apnidukan.shops.repo.PlayReportStore;
 import in.apnidukan.shops.repo.ShopMemberRepository;
 import in.apnidukan.shops.repo.SubscriptionStore;
 import in.apnidukan.shops.repo.SubscriptionStore.Row;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -132,6 +134,8 @@ public class PlanChanges {
     private final ShopMemberRepository members;
     private final PaymentLedger ledger;
     private final PlayReports reports;
+    private final PlayReportStore reportStore;
+    private final GooglePlay googlePlay;
     private final Notifications notifications;
     private final JobLeases leases;
     private final TransactionTemplate transactions;
@@ -143,6 +147,7 @@ public class PlanChanges {
     public PlanChanges(SubscriptionStore store, PlanChangeStore changes, PlanCatalog catalog, PlanCheck planCheck,
                        RazorpayGateway razorpay,
                        ShopMemberRepository members, PaymentLedger ledger, PlayReports reports,
+                       PlayReportStore reportStore, GooglePlay googlePlay,
                        Notifications notifications, JobLeases leases, PlatformTransactionManager transactions,
                        Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs,
                        @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}") String logoUrl) {
@@ -154,6 +159,8 @@ public class PlanChanges {
         this.members = members;
         this.ledger = ledger;
         this.reports = reports;
+        this.reportStore = reportStore;
+        this.googlePlay = googlePlay;
         this.notifications = notifications;
         this.leases = leases;
         this.transactions = new TransactionTemplate(transactions);
@@ -182,13 +189,18 @@ public class PlanChanges {
     /**
      * As above, from the Play Store app after the owner picked Razorpay on Google's choice screen (user choice
      * billing): {@code appToken} is the externalTransactionToken Google gave the app for this upgrade or downgrade;
-     * the change's payments are reported to Google with it (PlayReports). Null from the website. 400
-     * VALIDATION_FAILED when it isn't Google's token.
+     * the change's payments are reported to Google with it (PlayReports). Null from the website. 503
+     * IN_APP_PAYMENTS_OFF while Google Play isn't set up on the server (nothing could be reported); 400
+     * VALIDATION_FAILED when it isn't Google's token, or when it was used already (another change's, a salon's
+     * subscription's, or in a report to Google: Google takes each token for one purchase only).
      */
     public PlanCheckout change(UUID userId, String planName, String appToken) {
+        if (appToken != null && !googlePlay.configured()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "IN_APP_PAYMENTS_OFF",
+                    "Paying in the app isn't available yet.");
+        }
         if (appToken != null && !GooglePlay.externalToken(appToken)) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
-                    Map.of("externalTransactionToken", "is not Google's token"));
+            throw badToken("is not Google's token");
         }
         ShopMember owner = owner(userId);
         UUID shopId = owner.getShopId();
@@ -204,13 +216,22 @@ public class PlanChanges {
         boolean card = before.subscriptionId() != null && before.autoPaySetUp()
                 && razorpay.subscription(before.subscriptionId()).card();
         Instant now = now();
-        Decided d = transactions.execute(s -> {
-            Decided decided = decide(shopId, to, card, now);
-            if (appToken != null) {
-                changes.saveAppToken(decided.change().id(), appToken);   // the latest choice screen's token
+        Decided d;
+        try {
+            d = transactions.execute(s -> {
+                Decided decided = decide(shopId, to, card, now);
+                if (appToken != null) {
+                    saveAppToken(decided.change().id(), appToken);   // the latest choice screen's token
+                }
+                return decided;
+            });
+        } catch (DuplicateKeyException e) {
+            // Another change took the same token at the same moment (ux_salon_plan_changes_app_token)
+            if (String.valueOf(e.getMessage()).contains("ux_salon_plan_changes_app_token")) {
+                throw badToken("was used already");
             }
-            return decided;
-        });
+            throw e;
+        }
         if (d == null) {
             throw unavailable();
         }
@@ -240,6 +261,33 @@ public class PlanChanges {
         }
         Change done = changes.find(c.id()).orElseThrow();
         return checkout(userId, keyId, done, d.step(), to);
+    }
+
+    /**
+     * The change's token from the Play Store app (the salon's row locked): the same token again on the same change (a
+     * step-2 tap) is kept; a token used anywhere else is refused (400 VALIDATION_FAILED), so a token never reports two
+     * purchases, nor another salon's. Once the change's own token is in a report to Google (its difference paid), the
+     * change keeps it whatever comes later: a step-2 tap that opened Google's choice screen again brings a new token,
+     * but the upgrade was reported already, and the new AutoPay's charges must name that report.
+     */
+    private void saveAppToken(UUID changeId, String token) {
+        Optional<String> had = changes.appToken(changeId);
+        if (token.equals(had.orElse(null))) {
+            return;
+        }
+        if (had.isPresent() && reportStore.tokenReported(had.get())) {
+            return;   // the upgrade is at Google with the first token; the new one is never stored or reported
+        }
+        if (changes.tokenTakenByOther(token, changeId) || store.tokenOnASubscription(token)
+                || reportStore.tokenReported(token)) {
+            throw badToken("was used already");
+        }
+        changes.saveAppToken(changeId, token);
+    }
+
+    private static ApiException badToken(String why) {
+        return new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                Map.of("externalTransactionToken", why));
     }
 
     /** Under the salon's lock: refuse, reuse the waiting change, or open a new one. */
@@ -715,6 +763,10 @@ public class PlanChanges {
             Change fresh = changes.find(c.id()).orElseThrow();
             if (fresh.waiting() && liveSubscription.equals(r.subscriptionId())) {
                 store.setAutoPayPlan(r.shopId(), to.name(), liveSubscription, now());
+                // Made in the Play Store app: the card's AutoPay is the app's from now on, with this change's token,
+                // so its later charges are reported naming the change's report (as a promoted one's are)
+                changes.appToken(c.id()).ifPresent(t -> store.saveAppBillingToken(r.shopId(), liveSubscription, t,
+                        now()));
                 changes.end(c.id(), "DONE", now());
                 tellAutoPay(r.shopId(), to);
             }

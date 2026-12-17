@@ -11,7 +11,8 @@ Arjun (backend lead), 17 Dec 2026. The contract all three build to: `docs/grow-p
 - Arjun reviews each PR, merges it into `feat/grow-pro` locally with a merge commit (`git merge --no-ff`; merges
   through the GitHub API are refused for agents), pushes, and waits for full CI on `feat/grow-pro` to be green before
   the next merge. A red merge is fixed on the associate's branch and merged again, never patched on `feat/grow-pro`.
-- Before opening a PR an associate rebases on the latest `feat/grow-pro` and reruns CI.
+- Before opening a PR an associate merges the latest `feat/grow-pro` into the branch (a merge, never a rebase:
+  force-pushes are refused) and reruns CI.
 
 ## Stream A — Arjun (built: `e1b038c`, tests and the rest in progress)
 

@@ -401,11 +401,15 @@ class WalkInWhatsAppIntegrationTest {
         return map(r.body());
     }
 
+    /** The walk-in customer's id on the Customers list (its walk-in in the chair finished first: completed visits). */
     private String walkInCustomerId() {
+        jdbc.update("UPDATE appointments SET status = 'COMPLETED' WHERE status = 'IN_SERVICE'");
         Reply list = get("/salon/customers", owner);
         assertThat(list.status()).as(list.text()).isEqualTo(200);
         List<?> items = (List<?>) map(list.body()).get("items");
-        return (String) map(items.get(0)).get("id");
+        return items.stream().map(WalkInWhatsAppIntegrationTest::map)
+                .filter(i -> "WALK_IN".equals(i.get("kind"))).map(i -> (String) i.get("id")).findFirst()
+                .orElseThrow(() -> new AssertionError("no walk-in on the Customers list: " + list.text()));
     }
 
     private void completedBooking(UUID customer, Instant at) {
@@ -423,7 +427,10 @@ class WalkInWhatsAppIntegrationTest {
         Map<String, Object> body = new HashMap<>(extra);
         body.put("serviceIds", List.of(haircut));
         body.put("staffId", ravi.toString());
-        return call(HttpMethod.POST, "/salon/walk-ins", body, owner, UUID.randomUUID());
+        Reply added = call(HttpMethod.POST, "/salon/walk-ins", body, owner, UUID.randomUUID());
+        // A second on: each walk-in's row is later than the one before, as at a real counter (the latest row counts)
+        CLOCK.advance(Duration.ofSeconds(1));
+        return added;
     }
 
     private UUID person(String name) {
