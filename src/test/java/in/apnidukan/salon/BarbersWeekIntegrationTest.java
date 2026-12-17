@@ -564,11 +564,9 @@ class BarbersWeekIntegrationTest {
     @Test
     void theJobGoesThroughManySalonsAPageAtATime() {
         // Salons on Start with a waiting request each, more than one page (the batch is 200): all close
-        List<UUID> requests = new ArrayList<>();
         for (int i = 0; i < 205; i++) {
             UUID shop = UUID.randomUUID();
             UUID requestId = UUID.randomUUID();
-            requests.add(requestId);
             jdbc.update("INSERT INTO leave_requests (id, shop_id, staff_id, from_day, to_day, status, asked_by, "
                     + "asked_at) VALUES (?, ?, ?, ?, ?, 'WAITING', ?, now())", requestId, shop, UUID.randomUUID(),
                     TODAY.plusDays(3), TODAY.plusDays(4), owner);
