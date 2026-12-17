@@ -402,3 +402,18 @@ couldn't be checked). The number is never logged. Each lookup and each delete is
 | Offer result | no | no | yes | yes | yes | no |
 | Monday summary | no | no | yes | yes | no | no |
 | Call me back | no | no | yes | yes | no | no |
+
+## 9. Customer app: a salon by its number (for clozest.in/?from=) — built (Rahul, `fix/panel-rahul`)
+
+`GET /api/v1/salons/by-code/{code}` — signed in (any customer; 401 without). `{code}` is the salon's number
+(`shops.shop_code`, as in the walk-in's first WhatsApp message, clozest.in/?from=1001). Answer 200:
+
+```json
+{"id": "6f1c…"}
+```
+- 400 `VALIDATION_FAILED` (`details.code`): not 1 to 12 digits 0-9, or below 1001. Refused before anything is counted.
+- 404 `SALON_NOT_FOUND`: no shop with that number, a shop that isn't a salon, not approved (draft, waiting for the
+  visit, suspended), or hidden for not paying (the salon list leaves it out too; while payments aren't set up nothing
+  is hidden for it).
+- Counts as a salon read, with the salon page: 429 `TOO_MANY_REQUESTS` with `Retry-After` past 60 a minute per person.
+- Then open the salon's page with `GET /api/v1/salons/{id}` as usual.

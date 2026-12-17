@@ -947,9 +947,10 @@ public class PlanChanges {
 
     /** "AutoPay is on: Clozest Pro, ₹1999 a month" to the owner (the plan named, as every plan message). */
     private void tellAutoPay(UUID shopId, Plan plan) {
-        tell(shopId, "SUBSCRIPTION_AUTOPAY", "AutoPay is on", label(plan) + ": ₹" + plan.priceRupees()
+        String price = in.apnidukan.common.notify.IndianRupees.format(plan.priceRupees());
+        tell(shopId, "SUBSCRIPTION_AUTOPAY", "AutoPay is on", label(plan) + ": ₹" + price
                         + " will be paid each month by itself, until you stop it.", now(),
-                SubscriptionService.text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", plan.priceRupees())));
+                SubscriptionService.text("SUBSCRIPTION_AUTOPAY", plan, Map.of("price", price)));
     }
 
     private void tell(UUID shopId, String type, String title, String body, Instant now, Notifications.Text text) {

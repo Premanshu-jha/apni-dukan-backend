@@ -1071,6 +1071,48 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void aSalonsNumberFindsItsIdForTheCustomerApp() {
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        Reply found = get("/salons/by-code/" + code, customer);
+        assertThat(found.status()).as(found.text()).isEqualTo(200);
+        assertThat(found.body()).isEqualTo(Map.of("id", salon.toString()));
+        assertThat(get("/salons/by-code/" + code, null).status()).as("sign-in needed").isEqualTo(401);
+        // Not a number we hand out: 400 (code)
+        for (String bad : List.of("1000", "0", "abc", "12a4", "-1001", "1001.0", "1234567890123")) {
+            Reply r = get("/salons/by-code/" + bad, customer);
+            assertThat(r.status()).as(bad).isEqualTo(400);
+            assertThat(field(r.body(), "code")).as(bad).isEqualTo("VALIDATION_FAILED");
+            assertThat(((Map<?, ?>) field(r.body(), "details")).containsKey("code")).as(bad).isTrue();
+        }
+        assertThat(get("/salons/by-code/123456789012", customer).status()).as("12 digits: unknown").isEqualTo(404);
+        // Unknown, not a salon, not approved: 404 SALON_NOT_FOUND
+        Reply unknown = get("/salons/by-code/" + (code + 500), customer);
+        assertThat(unknown.status()).isEqualTo(404);
+        assertThat(field(unknown.body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        UUID kirana = UUID.randomUUID();
+        TestData.shop(jdbc, kirana, person("9000000202"));
+        jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", kirana);
+        long kiranaCode = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, kirana);
+        assertThat(field(get("/salons/by-code/" + kiranaCode, customer).body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", salon);
+        assertThat(field(get("/salons/by-code/" + code, customer).body(), "code")).isEqualTo("SALON_NOT_FOUND");
+    }
+
+    @Test
+    void aSalonsNumberCountsAsASalonRead() {
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        for (int i = 0; i < 60; i++) {
+            assertThat(get(i % 2 == 0 ? "/salons/by-code/" + code : "/salons/" + salon, customer).status())
+                    .as("read " + (i + 1)).isEqualTo(200);
+        }
+        Reply over = get("/salons/by-code/" + code, customer);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_REQUESTS");
+        // A wrong number is refused before it counts
+        assertThat(get("/salons/by-code/12", customer2).status()).isEqualTo(400);
+    }
+
+    @Test
     void whilePaymentsArentSetUpALapsedSalonIsStillFoundAndBooked() {
         // No Razorpay settings here (PaymentsReady false): its subscription lapsed a day ago, yet nothing is hidden,
         // as it couldn't have paid (with payments set up: SubscriptionIntegrationTest's aLapsedSalonIsHidden...)

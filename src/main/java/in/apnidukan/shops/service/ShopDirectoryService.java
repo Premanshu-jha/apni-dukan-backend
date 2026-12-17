@@ -109,6 +109,12 @@ public class ShopDirectoryService implements ShopDirectory {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public Optional<ShopCard> findByCode(long shopCode) {
+        return shops.findByShopCode(shopCode).map(ShopDirectoryService::card);
+    }
+
+    @Override
     public boolean usesFile(UUID fileId) {
         return shops.existsByOwnerPhotoFileIdOrShopPhotoFileIdOrShopVideoFileId(fileId, fileId, fileId)
                 || shops.existsByRegistrationDocFileId(fileId);

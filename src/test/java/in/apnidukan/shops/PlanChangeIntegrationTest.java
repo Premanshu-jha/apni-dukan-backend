@@ -423,7 +423,7 @@ class PlanChangeIntegrationTest {
         assertThat(plans()).containsEntry("plan", "PRO").containsEntry("autoPayPlan", "PRO");
         assertThat(plans().get("change")).isNull();
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_AUTOPAY' AND body LIKE "
-                + "'Clozest Pro: ₹1999 will be paid each month by itself, until you stop it.'")).isEqualTo(1);
+                + "'Clozest Pro: ₹1,999 will be paid each month by itself, until you stop it.'")).isEqualTo(1);
         // The month's charge names its plan too
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_PAID' AND body LIKE "
                 + "'₹999 received for your salon (Clozest Grow). Paid up to 10 Jan 2027.%'")).isEqualTo(1);

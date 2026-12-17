@@ -310,8 +310,8 @@ class BarbersWeekIntegrationTest {
                 + "WHERE type = 'SALON_LEAVE_REQUESTED' AND channel = 'PUSH'")).singleElement().satisfies(n -> {
                     assertThat(n.get("user_id")).isEqualTo(owner);
                     assertThat(n.get("url")).isEqualTo("/salon/week");
-                    assertThat(n.get("title")).isEqualTo("Leave request");
-                    assertThat(n.get("body")).isEqualTo("Raju: 24 Dec – 26 Dec");
+                    assertThat(n.get("title")).isEqualTo("Raju asked for leave");
+                    assertThat(n.get("body")).isEqualTo("24 Dec – 26 Dec. Open Barbers' week to answer.");
                 });
         assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_REQUESTED' AND channel = 'SMS'")).isZero();
         assertThat(list(map(get("/salon/week", owner).body()).get("requests"))).singleElement()
@@ -487,7 +487,7 @@ class BarbersWeekIntegrationTest {
                 + "WHERE type = 'SALON_LEAVE_DECLINED'")).singleElement().satisfies(n -> {
                     assertThat(n.get("user_id")).isEqualTo(rajuLogin);
                     assertThat(n.get("url")).isEqualTo("/salon/leave");
-                    assertThat(n.get("title")).isEqualTo("Your leave request got a no");
+                    assertThat(n.get("title")).isEqualTo("Your leave request wasn't approved");
                     assertThat(n.get("body")).isEqualTo("24 Dec");
                 });
         assertThat(post("/salon/leave-requests/" + id + "/approve", null, owner).code()).isEqualTo("WRONG_STATUS");
@@ -545,8 +545,8 @@ class BarbersWeekIntegrationTest {
                 + "WHERE type = 'SALON_LEAVE_LAPSED'")).singleElement().satisfies(n -> {
                     assertThat(n.get("user_id")).isEqualTo(rajuLogin);
                     assertThat(n.get("url")).isEqualTo("/salon/leave");
-                    assertThat(n.get("title")).isEqualTo("Your leave request wasn't answered in time. Ask the owner.");
-                    assertThat(n.get("body")).isEqualTo("17 Dec");
+                    assertThat(n.get("title")).isEqualTo("Leave request not answered");
+                    assertThat(n.get("body")).isEqualTo("17 Dec. Ask the owner.");
                 });
         assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_DECLINED'")).as("never a no").isZero();
         assertThat(job.runOnce()).as("told once").isZero();
@@ -574,11 +574,12 @@ class BarbersWeekIntegrationTest {
         assertThat(job.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT status FROM leave_requests WHERE id = ?", String.class, id))
                 .isEqualTo("CLOSED");
-        assertThat(jdbc.queryForList("SELECT user_id, url, title FROM notification_jobs "
+        assertThat(jdbc.queryForList("SELECT user_id, url, title, body FROM notification_jobs "
                 + "WHERE type = 'SALON_LEAVE_CLOSED'")).singleElement().satisfies(n -> {
                     assertThat(n.get("user_id")).isEqualTo(rajuLogin);
                     assertThat(n.get("url")).isEqualTo("/salon/leave");
-                    assertThat(n.get("title")).isEqualTo("Your leave request was closed. Ask the owner.");
+                    assertThat(n.get("title")).isEqualTo("Leave request closed");
+                    assertThat(n.get("body")).isEqualTo("24 Dec – 26 Dec. Ask the owner.");
                 });
         // His own still shows what happened, on Start too
         assertThat(map(get("/salon/leave-requests/mine", rajuLogin).body())).containsEntry("status", "CLOSED");

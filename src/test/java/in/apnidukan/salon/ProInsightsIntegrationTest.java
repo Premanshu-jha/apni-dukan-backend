@@ -241,8 +241,8 @@ class ProInsightsIntegrationTest {
         List<Map<String, Object>> sent = jdbc.queryForList("SELECT user_id, title, body, url FROM notification_jobs "
                 + "WHERE type = 'SALON_WEEK_SUMMARY'");
         assertThat(sent).hasSize(1);
-        assertThat(sent.get(0)).containsEntry("user_id", owner).containsEntry("title", "Last week")
-                .containsEntry("body", "3 visits (the week before: 2), ₹450 recorded, 2 new customers.")
+        assertThat(sent.get(0)).containsEntry("user_id", owner).containsEntry("title", "Last week: 3 visits")
+                .containsEntry("body", "The week before: 2. ₹450 recorded, 2 new customers.")
                 .containsEntry("url", "/salon/dashboard");
         // Once a Monday
         CLOCK.set(india("2026-12-21T08:30"));
