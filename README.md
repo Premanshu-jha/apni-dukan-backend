@@ -1775,7 +1775,10 @@ The customer picks services and a time; the backend picks the barber. Another pe
 
 On the salon's screens a booking shows the customer's name and, for the owner and helpers only (never barbers),
 `customerPhone`, to call someone who is running late, only while the booking is ahead or in progress (CONFIRMED,
-IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)").
+IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)"). This holds for online
+customers too, so a helper sees an online customer's number on that booking while it is ahead or in progress, even
+though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
+that customer; it was so before this round).
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 
@@ -1798,15 +1801,18 @@ visit within the last 30 days. Haven't come lately: longer since the last visit 
 
 **Phone numbers.**
 - A walk-in's number, typed at the counter, is shown to that salon's owner and helpers at once.
-- An online customer's number is shown to the salons they book (Premanshu, 16 Dec 2026), always: `CUSTOMERS_SHOW_PHONES`
-  was removed (no switches, 17 Dec 2026). The partner agreement (`auth.agreePoint2`), the privacy policies and the
-  customer app's booking-screen line must say so in the same release as this backend.
+- An online customer's number is shown to the owner of each salon they book (Premanshu, 16 Dec 2026), always:
+  `CUSTOMERS_SHOW_PHONES` was removed (no switches, 17 Dec 2026). Helpers see walk-ins' typed numbers only, never an
+  online customer's (`phone` null for them; security review of #111, decided); barbers see no Customers at all. The
+  partner agreement (`auth.agreePoint2`), the privacy policies and the customer app's booking-screen line must say so
+  in the same release as this backend.
 - Walk-ins' numbers are stored as 10 digits, the same form as `users.phone` (same rule as `PhoneNumbers.normalize`),
   so a walk-in who later signs up with that number can be joined to their visits. The joining is not built.
 - `walk_in_contacts` keeps `whatsapp_ok` with `whatsapp_ok_at` and `whatsapp_ok_by` (who ticked it), one row per
-  walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`): a yes at one visit and no
-  tick at a later one is a no from then on. Nothing is sent on WhatsApp in this round, and a yes can't be taken back
-  from the app yet.
+  walk-in. **Only the latest row for (salon, number) counts** (`CustomerStore.whatsAppYes`). Since Grow/Pro (V123): a
+  walk-in that leaves `whatsappOk` out copies the number's latest row at that salon (its yes, words and language), so
+  the yes stays; `whatsappOk: false` (the tick taken off) is a no from then on. What is sent: see "Grow and Pro:
+  WhatsApp to walk-ins and birthdays".
 - A walk-in that ends without becoming a visit takes its number with it: deleted when the salon cancels it, and by
   `WalkInContactPurgeJob` (hourly) once its day is over if it was a no-show or cancelled (one still in the chair past
   midnight is left: it will be completed). It looks only at rows added in the last 3 days.
@@ -1875,12 +1881,15 @@ single ₹500 plan of before (`SUBSCRIPTION_PRICE_RUPEES`) are gone: everything 
 three plans. `RAZORPAY_PLAN_ID` is never sold on any more (kirana's payments still wait for it to be set, and the
 payments import lists its old subscriptions); `GOOGLE_PLAY_PRODUCT_ID` is never sold either, only the product a stored
 purchase without one of its own is acknowledged or cancelled with. `SUBSCRIPTIONS_ENFORCED` is gone too (17 Dec 2026): unpaid salons
-are always hidden after the 3-day grace, so the plan ids must be set before this release.
+are hidden after the 3-day grace whenever payments are set up (Razorpay's keys and a plan id: `PaymentsReady`, a
+safety guard and not a switch, so a server without Razorpay settings never hides a salon that couldn't pay; the view's
+`enforced` says which), so the plan ids must be set before this release.
 
 **Setting it up** (Premanshu): make three monthly Razorpay plans at exactly ₹499, ₹999 and ₹1999 and set
 `RAZORPAY_PLAN_ID_START`, `_GROW`, `_PRO`; three Google Play subscription products (one monthly base plan each) and
-`GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO`; add `order.paid` and `payment.captured` to the Razorpay webhook's
-events. A plan whose id is empty is simply not offered; with none set the payment screen says "not available yet"
+`GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO`; add `order.paid`, `payment.authorized`, `payment.captured`,
+`refund.processed` and `refund.failed` to the Razorpay webhook's events. A plan whose id is empty is simply not
+offered; with none set the payment screen says "not available yet"
 (503 `SUBSCRIPTIONS_OFF`).
 
 **UPI upgrades are two steps.** Razorpay's help says add-ons aren't available on UPI, so the one-step upgrade (the
@@ -1944,8 +1953,9 @@ Play's base-plan prices aren't checked (Google charges its own; the ledger recor
 deployed as it is, it sells the single ₹500 plan on `RAZORPAY_PLAN_ID` again and hides the Dashboard. So set
 `PLANS_ENABLED=true`, `DASHBOARD_ENABLED=true`, `SUBSCRIPTIONS_ENFORCED=true` and `CUSTOMERS_SHOW_PHONES=true` on
 Railway before rolling back (leave `PLANS_UPI_UPFRONT` unset,
-false), and it keeps handling the plans and any waiting plan changes. V121 never needs rolling back (new tables and nullable or defaulted columns only; the old jar
-ignores them).
+false), and it keeps handling the plans and any waiting plan changes. V121, V122 and V150 never need rolling back (new
+tables, nullable or defaulted columns and indexes only; the old jar ignores them). After V150 the old jar's plan change
+with a token already used by another change fails (500) instead of being taken: harmless, as no app sends one yet.
 
 **Follow-up (not in this round).** An index on `subscription_payments (charge_id)` for the same-month check's refund
 sum (Siddharth, database architect): small per salon today.
@@ -1958,12 +1968,19 @@ sum (Siddharth, database architect): small per salon today.
   each subscription webhook's `payment_method`, `razorpay_payment_methods`, V122).
 - `dropped`: a change dropped this month with money on it, `{plan, paidRupees, paidAt, money, until}`. `money` is
   `KEPT` (the difference was paid in time, so the higher plan runs to `until`, nothing goes back), `REFUNDING` (paid
-  after the change was over: refunded in full, `LATE_DIFFERENCE`) or `REFUNDED`. `null` otherwise, and after `until`.
+  after the change was over: refunded in full, `LATE_DIFFERENCE`) or `REFUNDED`. A replaced change's difference paid
+  after it was replaced shows here too (`REFUNDING`, then `REFUNDED`). `null` otherwise, and after `until`.
 
 - `upgradeBlocked`, `upgradesUntil`: an upgrade on a UPI or netbanking AutoPay is two steps and needs the hour
   before the cutoff for step 2, so from `upgradesUntil` (the cutoff less an hour; the cutoff itself for a card's)
-  `upgradeBlocked` is `PLAN_CHANGE_TOO_CLOSE` while `changeBlocked` is still null (a downgrade may start). Null in the
-  trial and on Pro (nothing to pay above it).
+  `upgradeBlocked` is `PLAN_CHANGE_TOO_CLOSE` while `changeBlocked` is still null (a downgrade may start). Otherwise
+  `upgradeBlocked` is `changeBlocked` (in the trial without AutoPay: `PLAN_CHANGE_NEEDS_AUTOPAY`). `upgradesUntil` is
+  null in the trial and on Pro (nothing to pay above it), and whenever `changeBlocked` is set.
+- `originalExternalTransactionId`: only with `?app=play`, and only for a Razorpay AutoPay the Play Store app opened (it
+  carries Google's token): the external transaction id its payments name at Google, which the app passes to Google
+  when the owner changes plan there. Its own first report (`s-<subscription>`); for a subscription made by a plan
+  change, or a card changed in place in the app, that change's first report (`d-<payment>`). `null` otherwise, and
+  until its first payment is reported.
 
 **Plan changes in the Play Store app (user choice billing).** `POST /plan`, `/plan/difference` and `/plan/confirm`
 take `?app=play` (the answers are then the Play Store app's view). `POST /plan` from there takes
@@ -1973,7 +1990,22 @@ guidance says to report an upgrade or downgrade "sending the externalTransaction
 the upgrade or downgrade transaction", with a new external transaction id, and every transaction within 24 hours
 (developer.android.com/google/play/billing/alternative/backend). So the difference is reported as a new purchase
 (`d-<payment>`, with that token), and once the new AutoPay is the salon's its charges name it (`p-<payment>`). A
-change without a token (the website, or an older app) is reported as before.
+change without a token (the website, or an older app) is reported as before. Security review of #111:
+- A token is refused with 503 `IN_APP_PAYMENTS_OFF` while Google Play isn't set up (as the checkout), and with 400
+  `VALIDATION_FAILED` (`details.externalTransactionToken`: "is not Google's token" or "was used already") when it was
+  used already: another change's (`ux_salon_plan_changes_app_token`, V150), a salon's subscription's, or in a report to
+  Google. The same token again on its own change (a tap again, step 2) is kept. A token sent without `?app=play` is
+  ignored.
+- A card's AutoPay changed in place in the app is the app's from then (the change's token on the subscription), so its
+  later charges name the change's `d-` (an upgrade) or start a new first with that token (a downgrade: `s-<sub>`, or
+  `d-<payment>` when the subscription already has its own `s-`).
+- Which first a charge names: a subscription made by a plan change, or a card changed in place in the app, goes on
+  from the salon's first report with its token; any other only from its own `s-` (a change dropped unfinished leaves
+  the old AutoPay's charges naming their own first). Another salon's report is never named.
+- Google refusing a first (`s-` or `d-`) takes the app's billing off the salon (its token cleared from the
+  subscription and its changes): later charges aren't queued against a refused first; the token is never taken again.
+- `POST /plan/difference` and `/plan/confirm`: at most 20 an hour per owner (each asks Razorpay about the payment),
+  then 429 `TOO_MANY_REQUESTS` with `Retry-After`.
 
 Errors keep the usual shape, `{code, message, details}`; the app shows its own words by `code`:
 `409 PAYMENT_STARTING` (details `{}`, `Retry-After: 5`), `429 TOO_MANY_REQUESTS` (more than 10 plan picks an hour;
@@ -2249,8 +2281,9 @@ Worker to `new` → Railway `EDGE_SECRET=new` → Deploy. Nothing is refused at 
 (`GOOGLE_PLAY_*`) and from 15 minutes before the trial ends, so a live test needs the app on a Play testing track and a
 test salon near its trial's end. Paying there sets up AutoPay; the money is taken at the plan's start (after the UPI
 pre-debit notice), so keep the subscription until `subscription.charged` arrives, then refund that payment and cancel.
-Hiding unpaid salons is always on (`SUBSCRIPTIONS_ENFORCED` was removed, 17 Dec 2026), so owners must have a way to
-pay before any salon's trial (counted from the first start of this version) and grace run out.
+Hiding unpaid salons has no switch (`SUBSCRIPTIONS_ENFORCED` was removed, 17 Dec 2026) and applies wherever payments are
+set up (`PaymentsReady`), so owners must have a way to pay before any salon's trial (counted from the first start of
+this version with payments set up) and grace run out.
 
 ### App updates: screen updates and the update rules for the Play Store apps (V92; partner and customer apps, admin app)
 
@@ -2419,7 +2452,8 @@ own payment (Razorpay) next to it on Google's choice screen (**user choice billi
 payment to Google, which charges a reduced fee on it. The website is not affected: it opens Razorpay as before, and
 its payments are never reported.
 - **Is it on, and from when?** `GET /shops/me/subscription` now has `inAppProductId` (the Google Play product the app
-  buys; null while `GOOGLE_PLAY_SERVICE_ACCOUNT` or `GOOGLE_PLAY_PRODUCT_ID` isn't set: the app then says paying from
+  buys; null while `GOOGLE_PLAY_SERVICE_ACCOUNT` isn't set or none of `GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO`
+  is: the app then says paying from
   the app isn't open yet), `inAppPayFrom` (15 minutes before the free or paid time ends: the app offers paying from
   then, never earlier) and `googlePlay` (AutoPay runs through Google Play). Google Play has no free trial (one there
   would repeat the salon's own, once per Google account) and charges at once, so the app's Razorpay checkout does too:
@@ -2439,7 +2473,8 @@ its payments are never reported.
   claims the due rows (their next try moved in the same statement, so two servers never send one twice) and sends
   them to Google (`externaltransactions.createexternaltransaction`): the first before the charges naming it; Google's
   409 counts as done; a refusal that won't change is kept as `REFUSED` and logged as an ERROR (report it by hand in Play
-  Console), and so are the later charges naming a refused first; anything else is tried again after 1, 2, 4 ... minutes
+  Console), and so are the later charges already queued naming a refused first (which also takes the app's billing off
+  the salon: no later charge is queued against it); anything else is tried again after 1, 2, 4 ... minutes
   (at most an hour apart), with an ERROR once one is 20 hours old (Google wants them within 24). A round stops after 3
   minutes. The tax address is the salon's state, from its PIN code (`PincodeStates`; the areas that cross a state line
   are split by the full PIN code).
@@ -4195,10 +4230,11 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   (with none of the three set, checkout answers 503 `SUBSCRIPTIONS_OFF`; a plan whose id is missing is not offered,
   409 `PLAN_NOT_OFFERED`). `RAZORPAY_PLAN_ID` is now only for kirana's
   payments and the payments import, never sold on. Add a webhook in Razorpay to
-  `https://api.clozest.in/api/v1/payments/razorpay/webhook` for the `subscription.*` events plus `order.paid` and
-  `payment.captured` (never the Railway
+  `https://api.clozest.in/api/v1/payments/razorpay/webhook` for the `subscription.*` events plus `order.paid`,
+  `payment.authorized`, `payment.captured`, `refund.processed` and `refund.failed` (never the Railway
   address: behind Cloudflare it answers 503). Test keys (`rzp_test_…`) first; live keys once the website is approved.
-  Unpaid salons are always hidden after the grace (no `SUBSCRIPTIONS_ENFORCED` any more), and the website no longer
+  Unpaid salons are hidden after the grace once these are set (no `SUBSCRIPTIONS_ENFORCED` any more; `PaymentsReady`
+  is only a safety guard), and the website no longer
   takes payments: owners must be able to pay in the Play Store app (Google Play billing live) before trials run out.
 - **Kirana stays off:** leave `KIRANA_ENABLED` unset (or `false`) until kirana launches (see "Kirana switch"); salons
   don't need it.
@@ -4224,7 +4260,8 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   `VAPID_SUBJECT`, e.g. `mailto:` your support address) on Railway. The real server refuses to start without them.
   Keep the pair: a new one silences every saved device until it subscribes again.
 - **Google Play (paying in the Play Store app):** see "Paying the subscription in the Play Store app" for
-  `GOOGLE_PLAY_SERVICE_ACCOUNT`, `GOOGLE_PLAY_PRODUCT_ID` and `GOOGLE_PLAY_NOTIFICATION_SECRET`. Optional: without them
+  `GOOGLE_PLAY_SERVICE_ACCOUNT`, `GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO` and `GOOGLE_PLAY_NOTIFICATION_SECRET`
+  (`GOOGLE_PLAY_PRODUCT_ID` only for purchases stored before the plans). Optional: without them
   the app says paying from the app isn't open yet (the website is unaffected).
 - **Firebase (the Android apps' notifications):** set `FIREBASE_SERVICE_ACCOUNT` to the Firebase project's
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the

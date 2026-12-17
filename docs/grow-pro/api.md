@@ -175,8 +175,8 @@ salon dropped to Start while it waited).
   R06). Answer: the request.
 - `POST /api/v1/salon/leave-requests/{id}/decline` — the same people. Answer: the request.
 
-Messages (inbox and push): `SALON_LEAVE_REQUESTED` (owner), `SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`,
-`SALON_LEAVE_CLOSED` (barber). The partner app shows only `SALON_`, `SHOP_`, `PARTNERHELP_` types, so its keys become
+Messages (inbox and push), with the link each opens: `SALON_LEAVE_REQUESTED` (owner) opens `/salon/week`;
+`SALON_LEAVE_APPROVED`, `SALON_LEAVE_DECLINED`, `SALON_LEAVE_CLOSED` (barber) open `/salon/leave`. The partner app shows only `SALON_`, `SHOP_`, `PARTNERHELP_` types, so its keys become
 `notifications.typeSALON_LEAVE_…`.
 
 ## 4. Loyalty (Pro) — contract (stream C)
@@ -219,7 +219,7 @@ when it gives a lower price than the offer: that service line gets `"pricedAs": 
   `WRONG_STATUS`): `{"visits": 23, "usual": 14}`; `usual` null when the salon wasn't on Clozest for the whole
   comparison period (O02). Counted for the hours the offer actually ran.
 - **Monday summary.** `GET` and `PUT /api/v1/salon/summaries` gain `"weekly": true|false` (owner; null when not Pro).
-  `SALON_WEEK_SUMMARY` goes Mondays 8:00 India time to Pro owners who left it on, opening `/dashboard`, with the values
+  `SALON_WEEK_SUMMARY` goes Mondays 8:00 India time to Pro owners who left it on, opening `/salon/dashboard`, with the values
   `visits`, `before`, `income` (rupees), `newCustomers` for `notifications.weekSummaryBody`. Not sent when the salon had
   no visits last week.
 

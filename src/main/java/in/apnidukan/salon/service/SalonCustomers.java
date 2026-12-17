@@ -34,9 +34,9 @@ import java.util.concurrent.Semaphore;
  * to the salon and when, from its completed visits (CustomerStore says who counts as one customer), with the chips'
  * rules in CustomerFilter.
  *
- * <p>Phone numbers: a walk-in's number, typed at the counter by the salon, is shown to the salon, and so is an online
- * customer's (Premanshu's decision: customers' numbers are shown to the salons they book; no switch since 17 Dec
- * 2026).
+ * <p>Phone numbers: a walk-in's number, typed at the counter by the salon, is shown to the owner and helpers; an online
+ * customer's number to the owner only (Premanshu's decision, 17 Dec 2026: customers' numbers go to the salons they
+ * book, no switch; the security review kept them from helpers). Barbers see no Customers at all.
  *
  * <p>Load: each call is one or two statements on the read copy (see CustomerStore for the measured times), and at most
  * {@code app.salon.customer-reads-per-minute} calls a minute per person (search as you type is debounced by the app).
@@ -111,7 +111,7 @@ public class SalonCustomers {
         CustomerStore.Counts n = page.counts();
         return new CustomersPage(new CustomerCounts(n.all(), n.regular(), n.fresh(), n.away(), n.due()),
                 n.unnamedWalkInVisits(),
-                shown.stream().map(this::view).toList(),
+                shown.stream().map(x -> view(x, c)).toList(),
                 more && last != null ? new CustomersNext(last.lastVisitAt(), last.id()) : null);
     }
 
@@ -126,7 +126,7 @@ public class SalonCustomers {
         Key key = customers.key(c.shopId(), id).orElseThrow(SalonCustomers::notFound);
         CustomerView customer = null;
         if (afterAt == null) {
-            customer = customers.one(c.shopId(), key, clock.instant()).map(this::view)
+            customer = customers.one(c.shopId(), key, clock.instant()).map(x -> view(x, c))
                     .orElseThrow(SalonCustomers::notFound);
         }
         List<CustomerStore.Visit> rows = customers.visits(c.shopId(), key, afterAt, afterId, PAGE + 1);
@@ -138,8 +138,9 @@ public class SalonCustomers {
                 more && last != null ? new VisitsNext(last.at(), last.id()) : null);
     }
 
-    private CustomerView view(Customer c) {
-        String phone = c.walkIn() ? c.walkInPhone() : c.userPhone();
+    /** As {@code caller} sees it: an online customer's number only for the owner (see the class's notes). */
+    private static CustomerView view(Customer c, Caller caller) {
+        String phone = c.walkIn() ? c.walkInPhone() : (caller.isOwner() ? c.userPhone() : null);
         return new CustomerView(c.id(), c.walkIn() ? "WALK_IN" : "ONLINE", c.name(), phone, c.visits(),
                 c.firstVisitAt(), c.lastVisitAt(), c.usual(), c.regular(), c.fresh(), c.away());
     }
