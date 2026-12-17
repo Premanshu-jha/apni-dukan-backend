@@ -58,7 +58,8 @@ public class SalonWhatsApp {
      *                     tick, W05), NO (no yes at this salon: the normal tick, W01; a yes at another salon counts
      *                     only there)
      * @param birthday     its birthday at this salon, or null
-     * @param available    the salon's plan has WhatsApp (Grow, Pro): false on Start, where the tick isn't shown
+     * @param available    the salon's plan has WhatsApp (Grow, Pro) and WhatsApp is set up (Deepak 3): false on Start
+     *                     or before it is set up, where the tick and its WhatsApp lines aren't shown
      * @param capUsedUp    this month's messages are used up (W04's line); null on Start
      * @param since        when the yes (or the STOP) was given; null for NO
      */
@@ -85,7 +86,7 @@ public class SalonWhatsApp {
         requireNumberReadsLeft(limits, userId);
         MonthDay day = birthdays.walkIn(c.shopId(), phone).orElse(null);
         State s = state(c.shopId(), phone);
-        return new NumberState(s.state(), s.since(), Birthday.of(day), features.grow(c.shopId()),
+        return new NumberState(s.state(), s.since(), Birthday.of(day), features.grow(c.shopId()) && whatsApp.live(),
                 capUsedUp(c.shopId()));
     }
 
@@ -144,7 +145,8 @@ public class SalonWhatsApp {
      *                       app); null when none or not shown
      * @param online         the birthday is the customer's own, typed in the customer app (read-only here)
      * @param wishedOn       when this salon last wished them (only shown once a wish went); null when never
-     * @param canAddBirthday a walk-in with a yes under the current words and no birthday yet (C06 otherwise)
+     * @param canAddBirthday a walk-in with a yes under the current words and no birthday yet (C06 otherwise), while
+     *                       WhatsApp is set up (its wish goes on WhatsApp; Deepak 3)
      * @param since          when the yes (or the STOP) was given; null otherwise
      */
     public record CustomerRows(String whatsApp, Instant since, Birthday birthday, boolean online, Instant wishedOn,
@@ -171,7 +173,7 @@ public class SalonWhatsApp {
         MonthDay day = birthdays.walkIn(c.shopId(), key.phone()).orElse(null);
         return new CustomerRows(state.state(), state.since(), Birthday.of(day), false,
                 birthdays.lastWished(c.shopId(), "P" + key.phone()),
-                grow && "YES".equals(state.state()) && day == null);
+                grow && "YES".equals(state.state()) && day == null && whatsApp.live());
     }
 
     /**

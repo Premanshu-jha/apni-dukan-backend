@@ -69,6 +69,8 @@ class WalkInWhatsAppIntegrationTest {
     /** Plain texts sent through the fake: "phone text" (the STOP reply). */
     static final List<String> TEXTS = new CopyOnWriteArrayList<>();
     static volatile boolean ready = true;
+    /** The STOP reply's template (T5) named and approved in the number's language: off unless a test says so. */
+    static volatile boolean stopTemplate = false;
     /** What the fake throws instead of sending (null: it sends). */
     static volatile WhatsAppTemplates.Failed failWith = null;
     /** Run once while the fake provider is being asked (something happening during the call), then cleared. */
@@ -95,7 +97,7 @@ class WalkInWhatsAppIntegrationTest {
                         onReady = null;
                         hook.run();
                     }
-                    return ready;
+                    return ready && (kind != Kind.STOPPED || stopTemplate);
                 }
 
                 @Override
@@ -168,6 +170,7 @@ class WalkInWhatsAppIntegrationTest {
         failWith = null;
         duringSend = null;
         onReady = null;
+        stopTemplate = false;
         phones = 0;
         owner = person("Owner");
         salon = UUID.randomUUID();
@@ -362,15 +365,44 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
-    void notSetUpYetNothingIsSentAndNothingFails() {
+    void notSetUpYetNoWhatsAppIsPromisedNothingIsSentAndNothingFails() {
+        // Deepak 3: no provider or templates yet (application.properties' walk-in templates empty)
         cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)
         ready = false;
         Instant at = NOW.plus(Duration.ofHours(3));
-        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
-        CLOCK.set(at.minus(Duration.ofHours(1)));
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        assertThat(kept.status()).as(kept.text()).isBetween(200, 201);
+        assertThat(map(kept.body()).get("whatsAppReminderAt")).as("no reminder promised").isNull();
+        assertThat(count("whatsapp_messages")).as("nothing queued").isZero();
+        assertThat(state(PHONE)).as("the tick and its lines hidden").containsEntry("available", false);
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("live", false);
+        UUID support = supportPerson();
+        Reply system = send(HttpMethod.GET, "/admin/system/whatsapp", null, token(support, true), null);
+        assertThat(system.status()).as(system.text()).isEqualTo(200);
+        assertThat(map(system.body())).containsOnlyKeys("live").containsEntry("live", false);
+        assertThat(send(HttpMethod.GET, "/admin/system/whatsapp", null, token(owner, false), null).status())
+                .as("the team's only").isEqualTo(403);
+
+        // Set up: the same screens say it goes
+        ready = true;
+        assertThat(state(PHONE)).containsEntry("available", true);
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("live", true);
+        assertThat(map(send(HttpMethod.GET, "/admin/system/whatsapp", null, token(support, true), null).body()))
+                .containsEntry("live", true);
+        Instant later = NOW.plus(Duration.ofHours(5));
+        Reply second = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt",
+                later.toString()));
+        String id = (String) map(second.body()).get("id");
+        assertThat(map(second.body()).get("whatsAppReminderAt")).isNotNull();
+
+        // Taken off again (a template pulled): the waiting reminder's line goes, and when due it is skipped
+        ready = false;
+        assertThat(reminderLine(id)).isNull();
+        CLOCK.set(later.minus(Duration.ofHours(1)));
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NOT_SET_UP'")).isEqualTo(1);
         assertThat(count("whatsapp_month_counts WHERE sent > 0")).isZero();
+        assertThat(SENT).isEmpty();
     }
 
     // ---------- STOP and START ----------
@@ -590,6 +622,32 @@ class WalkInWhatsAppIntegrationTest {
         stopOrStart("START");
         assertThat(count("whatsapp_messages WHERE kind = 'STARTED' AND status <> 'CANCELLED'")).isEqualTo(2);
         assertThat(count("whatsapp_messages WHERE kind = 'STOPPED'")).isEqualTo(2);
+    }
+
+    @Test
+    void theStopReplyGoesInTheYesLanguageWhenItsTemplateIsThereAndStartWorksInThatLanguage() {
+        // Deepak 9/10: the number said yes in Telugu; T5's template is approved in Telugu
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        jdbc.update("UPDATE walk_in_contacts SET wa_language = 'te' WHERE phone = ?", PHONE);
+        stopTemplate = true;
+        stopOrStart("ఆపు");
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).containsExactly(new Sent(PHONE, WhatsAppTemplates.Kind.STOPPED, false, "te", List.of()));
+        assertThat(TEXTS).isEmpty();
+        assertThat(count("whatsapp_month_counts WHERE sent > 0")).as("never a salon's").isZero();
+        // START in Telugu: WhatsApp from the salons again, and T4 in Telugu
+        stopOrStart("ప్రారంభించండి");
+        assertThat(state(PHONE)).containsEntry("whatsApp", "YES");
+        whatsApp.runOnce();
+        assertThat(SENT).extracting(Sent::kind).containsExactly(WhatsAppTemplates.Kind.STOPPED,
+                WhatsAppTemplates.Kind.STARTED);
+        // A number whose yes is in English: the plain English reply, as before, even with the template there
+        String other = "9848012399";
+        walkIn(Map.of("phone", other, "whatsappOk", true, "waWords", WORDS));
+        jdbc.update("UPDATE walk_in_contacts SET wa_language = 'en' WHERE phone = ?", other);
+        stopOrStart(other, "STOP");
+        whatsApp.runOnce();
+        assertThat(TEXTS).singleElement().asString().startsWith(other + " Done. You won't get WhatsApp messages");
     }
 
     @Test

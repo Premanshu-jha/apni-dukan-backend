@@ -52,6 +52,11 @@ public class ClozestTemplates implements WhatsAppTemplates {
     }
 
     @Override
+    public boolean ready(Kind kind, boolean first, String language) {
+        return ready(kind, first) && language != null && languages.containsKey(language);
+    }
+
+    @Override
     public String send(String phone, Kind kind, boolean first, String language, List<String> values) {
         String name = name(kind, first);
         if (!settings.enabled() || name == null) {

@@ -47,8 +47,8 @@ import java.util.UUID;
  *   <li>At most {@value #PER_HOUR} checks and deletions an hour per support person (429; Redis not answering: 503
  *       SERVICE_BUSY, never let through). Each check and each deletion is written to the team's change log (who,
  *       when, the ticket, the account, the shop), and the deletion to the ticket's history; never a phone or an email.
- *       Every deletion also emails the super admins (SecurityAlerts SUPPORT_ACCOUNT_DELETION: ids and the ticket's
- *       number only).</li>
+ *       Every deletion also emails the super admins (SecurityAlerts SUPPORT_ACCOUNT_DELETION): the team member by
+ *       name and role (staff, Deepak 12), the ticket's number and ids; nothing about the customer.</li>
  * </ul>
  */
 @Service
@@ -99,11 +99,14 @@ public class SupportAccountDeletion {
      * @param googlePlayStopped its Google Play subscription renewed and is stopped renewing
      * @param autoPayStopPending the AutoPay cancel was asked of Razorpay and it hasn't confirmed yet (tried again until
      *                           it does; Neha's L1): say "AutoPay stop pending", not "stopped". Nothing is refunded.
+     * @param googlePlayStopPending the stop of its Google Play renewal was asked of Google and it hasn't confirmed yet
+     *                          (tried again until it does; Neha's A2, the name Divya's M3 uses): "Google Play stop
+     *                          pending". Nothing is refunded.
      * @param alreadyDeleted    deleted before (a second tap, another support person, or from another ticket of the
      *                          same person): nothing done now
      */
     public record AccountDeleted(UUID userId, UUID shopClosed, boolean autoPayStopped, boolean autoPayStopPending,
-                                 boolean googlePlayStopped, boolean alreadyDeleted) {
+                                 boolean googlePlayStopped, boolean googlePlayStopPending, boolean alreadyDeleted) {
     }
 
     /** @param sentTo the account's phone as support may say it: "ending 45" (never the number) */
@@ -188,7 +191,7 @@ public class SupportAccountDeletion {
             log.lock(userId);
             if (!users.isActive(userId)) {
                 if (log.deletedBySupport(userId)) {
-                    return new AccountDeleted(userId, null, false, false, false, true);
+                    return new AccountDeleted(userId, null, false, false, false, false, true);
                 }
                 throw accountNotFound();
             }
@@ -207,17 +210,20 @@ public class SupportAccountDeletion {
                     : "Their account was deleted on their request", now);
             alerts.send(SecurityAlerts.Kind.SUPPORT_ACCOUNT_DELETION, "an account was deleted by support",
                     "Support deleted an account on a request, at " + alerts.now() + ".\n\nTicket: " + t.label()
-                            + "\nBy (team member id): " + adminId + "\nAccount (user id): " + userId
+                            + "\nBy: " + teamMember(adminId) + " (team member id " + adminId + ")"
+                            + "\nAccount (user id): " + userId
                             + (shopId == null ? "" : "\nShop closed first (shop id): " + shopId)
                             + "\nRequest came as: " + t.source()
                             + "\n\nIf nobody on the team should have done this, remove that person's access now.");
             return new AccountDeleted(userId, shopId, closed.map(OwnedShop::autoPay).orElse(false), false,
-                    closed.map(OwnedShop::googlePlay).orElse(false), false);
+                    closed.map(OwnedShop::googlePlay).orElse(false), false, false);
         });
-        if (done != null && done.autoPayStopped() && done.shopClosed() != null
-                && shops.autoPayStopPending(done.shopClosed())) {
-            // read after the commit: the cancel is tried at Razorpay right then (SubscriptionService.cancelAfterCommit)
-            return new AccountDeleted(done.userId(), done.shopClosed(), true, true, done.googlePlayStopped(), false);
+        if (done != null && done.shopClosed() != null && (done.autoPayStopped() || done.googlePlayStopped())) {
+            // read after the commit: each cancel is tried right then (SubscriptionService's after-commit cancels)
+            boolean autoPayPending = done.autoPayStopped() && shops.autoPayStopPending(done.shopClosed());
+            boolean playPending = done.googlePlayStopped() && shops.googlePlayStopPending(done.shopClosed());
+            return new AccountDeleted(done.userId(), done.shopClosed(), done.autoPayStopped(), autoPayPending,
+                    done.googlePlayStopped(), playPending, false);
         }
         return done;
     }
@@ -289,6 +295,19 @@ public class SupportAccountDeletion {
             return users.findByVerifiedEmail(t.requesterEmail()).filter(users::isActive);
         }
         return Optional.empty();
+    }
+
+    /** Deepak 12: the support person as the team knows them: "Neha (support)"; never anything of the customer's. */
+    private String teamMember(UUID adminId) {
+        UserDirectory.Person p = users.find(List.of(adminId)).get(adminId);
+        String name = p == null || p.name() == null || p.name().isBlank() ? "A team member" : p.name().strip();
+        String role = switch (users.teamRole(adminId)) {
+            case SUPER_ADMIN -> "super admin";
+            case SUPPORT -> "support";
+            case FIELD_AGENT -> "field agent";
+            case NONE -> "no longer on the team";
+        };
+        return name + " (" + role + ")";
     }
 
     private static ApiException accountChanged() {

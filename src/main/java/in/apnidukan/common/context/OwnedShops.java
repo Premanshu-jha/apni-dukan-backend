@@ -34,4 +34,10 @@ public interface OwnedShops {
      * tried again until it has): "AutoPay stop pending". Nothing is refunded either way.
      */
     boolean autoPayStopPending(UUID shopId);
+
+    /**
+     * Neha's A2: the shop's Google Play renewal was asked to stop and Google hasn't confirmed it yet (tried again until
+     * it has): "Google Play stop pending". Nothing is refunded either way.
+     */
+    boolean googlePlayStopPending(UUID shopId);
 }

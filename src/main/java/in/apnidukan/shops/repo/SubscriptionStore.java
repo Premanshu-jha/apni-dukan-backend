@@ -648,6 +648,15 @@ public class SubscriptionStore {
                 String.class, ts(claimedUntil), ts(now), limit);
     }
 
+    /**
+     * Neha's A2: a Google Play purchase this salon dropped (closed, handed over) that Google hasn't yet confirmed it
+     * stopped renewing (tried again until it has). A purchase Google replaced is never cancelled: not pending.
+     */
+    public boolean playStopPending(UUID shopId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM play_dropped_purchases "
+                + "WHERE shop_id = ? AND NOT cancelled)", Boolean.class, shopId));
+    }
+
     /** Google stopped the dropped purchase renewing (or it was over already). */
     public void dropCancelled(String purchaseToken) {
         jdbc.update("UPDATE play_dropped_purchases SET cancelled = true WHERE purchase_token = ?", purchaseToken);

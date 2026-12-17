@@ -1236,3 +1236,24 @@ Tests: `PRIT` = `PlayReviewIntegrationTest`, `PRNT` = `PlayReviewNumberTest`, `B
 | 24.14 | N6: `PLAY_REVIEW_PHONE` is a live real (not test) account's number when the server starts | The server refuses to start: "PLAY_REVIEW_PHONE is the phone number of a real Clozest account…"; a test account's or nobody's: starts | — | PRNT `aNumberARealAccountHas…` | OK-tested |
 | 24.15 | N7: the device name in the review sign-in email and its change-log row | Letters (with their vowel signs), digits and spaces only, at most 40; nothing left: "unknown device" | Email | SAT `aDeviceNameKeepsOnly…` | OK-tested |
 | 24.16 | N3: a salon handed over to the Play review number, a test phone or a test account; a request accepted after the taker became a test account | 409 `HANDOVER_NOT_ALLOWED`, nothing asked or changed; the owner stays | "Can't be handed over to this number" | SOIT `neverHandedToThePlayReviewNumber…` | OK-tested |
+
+## 25. App-side panel round (Kiran, `fix/panel2-kiran` from `feat/grow-pro` `f91e838`; no migration)
+
+Tests: `SBIT` = `SalonBookingIntegrationTest`, `SDNT` = `ShopDirectoryNearbyTest`, `WWIT` =
+`WalkInWhatsAppIntegrationTest`, `SDT` = `SalonDashboardTest`, `SSWT` = `StopStartWordsTest`, `SAIT` =
+`SecurityAlertsIntegrationTest`, `SADIT` = `SupportAccountDeletionIntegrationTest`.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 25.1 | Deepak 7: a real customer and the Play review salon (its owner a test account) | Not in the list or search (left out in the query: pages stay 30); page, by-code, services, free times: 404 `SALON_NOT_FOUND`; booking 404, nothing booked | As an unknown salon | SBIT `aTestSalonIsThereForTestAccountsOnly…`, SDNT `forARealCustomerTestSalonsAreLeftOut…` | OK-tested |
+| 25.2 | Deepak 7: the review account and another test account | They find it, open it (also by code) and book: 201 | As always | SBIT `aTestSalonIsThereForTestAccountsOnly…` | OK-tested |
+| 25.3 | Deepak 3: no WhatsApp provider or templates yet; a walk-in kept for later with a yes | `whatsAppReminderAt` null, nothing queued; number state `available: false` (no tick or WhatsApp lines); month `live: false`; `GET /admin/system/whatsapp` `{live: false}` (403 off the team) | No WhatsApp promise | WWIT `notSetUpYetNoWhatsAppIsPromised…` | OK-tested |
+| 25.4 | Deepak 3: set up, then a template taken off with a reminder waiting | `available`/`live` true and the line shown while set up; taken off: the line goes, and when due it is `SKIPPED` `NOT_SET_UP`, nothing sent | — | WWIT `notSetUpYetNoWhatsAppIsPromised…` | OK-tested |
+| 25.5 | Deepak 3: the dashboard's Due while WhatsApp isn't set up | `auto` counts only online customers' reminders, no walk-in | Due card | SDT `dueSaysClozestRemindsTheWalkIns…` | OK-tested |
+| 25.6 | Deepak 3: a walk-in's birthday while WhatsApp isn't set up | `canAddBirthday: false` (its wish goes on WhatsApp) | No "Add birthday" | code (`SalonWhatsApp.customer`) | OK-untested |
+| 25.7 | Deepak 9/10: START in Hindi, Telugu, Marathi, Tamil, Kannada (words are DRAFTS for Lakshmi); a sentence with the word in it | START as in English; a sentence is a support question | — | SSWT, WWIT `theStopReplyGoesInTheYesLanguage…` | OK-tested (words: draft) |
+| 25.8 | Deepak 9/10: STOP from a number whose yes is in Telugu, T5's template approved in Telugu; a number whose yes is in English | The template in Telugu (no salon's count); English: the plain English reply as before | — | WWIT `theStopReplyGoesInTheYesLanguage…` | OK-tested |
+| 25.9 | Deepak 9/10: STOP in a language T5 isn't approved in (or T5 not named) | The plain English reply, as before | — | WWIT `aStopGetsItsPlainReplyOnce…` | OK-tested |
+| 25.10 | Deepak 11: the burst-delete alert | Says only the number (with the name on its visits, birthday, loyalty, waiting messages) goes; the visits stay | Email | SAIT `aBurstOfWalkInDeletesEmailsOnce…` | OK-tested |
+| 25.11 | Deepak 12: the support-deletion alert | Names the team member by name and role ("Prem (super admin)") with their id; nothing of the customer's | Email | SADIT `aRequestMadeByHand…` | OK-tested |
+| 25.12 | Neha A2: an owner's Google Play renewal stopped, Google not confirming yet | `googlePlayStopPending: true` (with `googlePlayStopped`); a customer: false; no refund | "Google Play stop pending" | SADIT `anOwnersSalonOnAPaidPlanIsClosed…`, `aCustomersAccountIsDeleted…` | OK-tested |

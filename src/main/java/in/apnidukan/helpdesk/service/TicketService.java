@@ -819,10 +819,21 @@ public class TicketService {
     static final Set<String> STOP_WORDS = Set.of("stop", "रोकें", "रोको", "बंद करो", "ఆపు", "ఆపండి", "थांबवा",
             "थांबा", "நிறுத்து", "நிறுத்துங்கள்", "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "unsubscribe");
 
-    /** START (as STOP: any case, a full stop after it). */
+    /**
+     * What people write to get WhatsApp messages from us again, in the same six languages as STOP (Deepak 9/10; the
+     * whole message). DRAFTS for Lakshmi to check: Hindi, Telugu, Marathi, Tamil, Kannada.
+     */
+    static final Set<String> START_WORDS = Set.of("start",
+            "शुरू", "शुरू करें", "शुरू करो", "चालू करो",           // Hindi (draft)
+            "ప్రారంభించు", "ప్రారంభించండి", "మొదలు పెట్టు",       // Telugu (draft)
+            "सुरू करा", "सुरू",                                   // Marathi (draft)
+            "தொடங்கு", "தொடங்குங்கள்",                            // Tamil (draft)
+            "ಪ್ರಾರಂಭಿಸಿ", "ಶುರು ಮಾಡಿ");                           // Kannada (draft)
+
+    /** START in any of the six languages (as STOP: any case, a full stop after it). */
     static boolean isStart(String text) {
         String t = text == null ? "" : text.strip().replaceAll("[.!।]+$", "").strip().toLowerCase(Locale.ROOT);
-        return "start".equals(t);
+        return START_WORDS.contains(t);
     }
 
     /** The 10-digit Indian mobile of a WhatsApp number (91 and the 10 digits), or null (M6: one format). */

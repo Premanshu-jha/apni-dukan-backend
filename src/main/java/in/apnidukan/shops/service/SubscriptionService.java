@@ -821,6 +821,11 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return store.autoPayStopPending(shopId);
     }
 
+    /** M13 (Neha's A2): the stop of the salon's Google Play renewal still waits for Google's confirmation. */
+    public boolean playStopWaiting(UUID shopId) {
+        return store.playStopPending(shopId);
+    }
+
     /** M13: whether the salon's Razorpay AutoPay is on, and its Google Play subscription renews, now. */
     public boolean[] renewing(UUID shopId) {
         Instant now = now();

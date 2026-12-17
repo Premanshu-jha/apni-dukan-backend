@@ -240,6 +240,44 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void aTestSalonIsThereForTestAccountsOnlyNeverForRealCustomers() {
+        // Deepak 7: the Play review salon (its owner a test account) is hidden from real customers everywhere
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", owner);
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).as("the list").isEmpty();
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365&q=haircut", customer).body()).as("search").isEmpty();
+        for (String path : List.of("/salons/" + salon, "/salons/by-code/" + code, "/salons/" + salon + "/services",
+                "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-11-10")) {
+            Reply r = get(path, customer);
+            assertThat(r.status()).as(path + ": " + r.text()).isEqualTo(404);
+            assertThat(field(r.body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        }
+        Reply refused = book(customer, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(refused.status()).as(refused.text()).isEqualTo(404);
+        assertThat(field(refused.body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE customer_id = ?", Integer.class,
+                customer)).isZero();
+
+        // The review account and any other test account find it, open it and book
+        UUID review = person("9000000577");
+        UUID tester = person("9000000578");
+        jdbc.update("UPDATE users SET test_account = true WHERE id IN (?, ?)", review, tester);
+        for (UUID who : List.of(review, tester)) {
+            List<?> near = (List<?>) get("/salons?lat=17.466&lng=78.365", who).body();
+            assertThat(near).as("the list").singleElement().satisfies(s -> assertThat(field(s, "id"))
+                    .isEqualTo(salon.toString()));
+            assertThat(get("/salons/" + salon, who).status()).isEqualTo(200);
+            assertThat(field(get("/salons/by-code/" + code, who).body(), "id")).isEqualTo(salon.toString());
+        }
+        assertThat(book(review, at("12:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
+        assertThat(book(tester, at("14:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
+
+        // A real salon again: everyone sees it
+        jdbc.update("UPDATE users SET test_account = false WHERE id = ?", owner);
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).hasSize(1);
+    }
+
+    @Test
     void salonsWithin2KmComeNearestFirst30APageAndPausedOrFarOnesNeverCutAPageShort() {
         // 34 more salons around the customer, 30 m apart going north from the existing one (~150 m away)
         java.util.Set<String> expected = new java.util.HashSet<>(List.of(salon.toString()));
