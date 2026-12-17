@@ -57,12 +57,8 @@ CREATE TABLE birthday_sent (
 
 -- ============ 2. WhatsApp to walk-ins (one number, +91 63016 47629) ============
 
--- A number that replied STOP: nothing goes to it on WhatsApp from any salon until it sends START. Numbers in one
--- format, the 10 digits (M6).
-CREATE TABLE whatsapp_opt_outs (
-    phone       VARCHAR(10)  PRIMARY KEY CHECK (phone ~ '^[6-9][0-9]{9}$'),
-    stopped_at  TIMESTAMPTZ  NOT NULL
-);
+-- A number that replied STOP: the one list is support's whatsapp_opt_outs (V106), the same number's; START removes
+-- it. Nothing goes to such a number on WhatsApp from any salon.
 
 -- A number that got its first message (which carries the notice: who we are, the privacy link, STOP and START).
 CREATE TABLE whatsapp_noticed (
@@ -70,7 +66,7 @@ CREATE TABLE whatsapp_noticed (
     noticed_at  TIMESTAMPTZ  NOT NULL
 );
 
--- The send queue. One row per message; sent at send_at by WalkInWhatsAppJob, which checks the STOP list, the
+-- The send queue. One row per message; sent at send_at by WalkInWhatsApp, which checks the STOP list, the
 -- salon's plan and its monthly cap, and the walk-in's yes just before each send.
 --   kind: REMINDER (T1, a kept time, ref_id = the walk-in), COME_BACK (T2, ref_id = the visit), BIRTHDAY (T3),
 --     STARTED (T4, the answer to START; no salon, not counted)

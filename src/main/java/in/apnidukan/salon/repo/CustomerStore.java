@@ -544,6 +544,23 @@ public class CustomerStore {
             LIMIT ?""" + DELETE_KEEPING_NOS_TAIL;
 
     /**
+     * M5: every walk-in row of a number at a salon whose latest walk-in there is older than {@code before} (12 months
+     * after the last visit): deleted, up to {@code limit} numbers at a time. All of a number's rows go together, so
+     * no older yes can come back. Returns how many rows went.
+     */
+    public int purgeOld(Instant before, int limit) {
+        return main.update("""
+                DELETE FROM walk_in_contacts w WHERE (w.shop_id, w.phone) IN (
+                    SELECT shop_id, phone FROM walk_in_contacts GROUP BY shop_id, phone
+                    HAVING max(created_at) < ? LIMIT ?)""", at(before), limit);
+    }
+
+    /** M11: one number's walk-in rows at one salon (support deletes them on request); returns how many went. */
+    public int deleteNumber(UUID shopId, String phone) {
+        return main.update("DELETE FROM walk_in_contacts WHERE shop_id = ? AND phone = ?", shopId, phone);
+    }
+
+    /**
      * A closed salon's walk-in numbers, taken out of use (ShopRetirement): deleted, and returned for the locked copy,
      * in one statement in the caller's transaction.
      */

@@ -1,7 +1,5 @@
 package in.apnidukan.helpdesk.service;
 
-import in.apnidukan.common.context.WhatsAppReplies;
-
 import in.apnidukan.common.files.EmailedFiles;
 import in.apnidukan.helpdesk.repo.WhatsAppStore;
 import in.apnidukan.helpdesk.repo.WhatsAppStore.Claimed;
@@ -94,8 +92,6 @@ public class WhatsAppInbox {
     private final boolean jobs;
     private final Semaphore media = new Semaphore(MEDIA_AT_ONCE, true);
     private final AtomicInteger running = new AtomicInteger();
-    /** STOP and START go to these (the salon module's walk-in WhatsApp). */
-    private final List<WhatsAppReplies> replies;
     private final ThreadPoolExecutor pool = new ThreadPoolExecutor(WORKERS, WORKERS, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(WORKERS), r -> {
                 Thread t = new Thread(r, "whatsapp-inbox");
@@ -105,8 +101,7 @@ public class WhatsAppInbox {
 
     public WhatsAppInbox(WhatsAppStore store, TicketService tickets, WhatsAppProvider provider, EmailedFiles files,
                          WhatsAppSettings settings, TransactionOperations transactions, Clock clock,
-                         @Value("${app.jobs.enabled:true}") boolean jobs, List<WhatsAppReplies> replies) {
-        this.replies = List.copyOf(replies);
+                         @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.store = store;
         this.tickets = tickets;
         this.provider = provider;
@@ -293,22 +288,6 @@ public class WhatsAppInbox {
             store.inboxDone(c.id(), clock.instant());   // an emoji on a message: not a question
             return;
         }
-        // STOP and START (the walk-ins' messages from salons): kept for every salon, never a support question
-        java.util.Optional<String> word = optWord(type, p.path("text").asString(""));
-        String mobile = mobile(phone);
-        if (word.isPresent() && mobile != null && !replies.isEmpty()) {
-            transactions.executeWithoutResult(s -> {
-                for (WhatsAppReplies r : replies) {
-                    if ("STOP".equals(word.get())) {
-                        r.stopped(mobile, c.sentAt());
-                    } else {
-                        r.started(mobile, c.sentAt());
-                    }
-                }
-                store.inboxDone(c.id(), clock.instant());
-            });
-            return;
-        }
         if (tickets.hasWhatsApp(id)) {
             store.inboxDone(c.id(), clock.instant());   // saved before (handled, then the inbox row reset)
             return;
@@ -342,24 +321,6 @@ public class WhatsAppInbox {
             tickets.receiveWhatsApp(in, kept, c.id());
             store.inboxDone(c.id(), clock.instant());
         });
-    }
-
-    /** "STOP" or "START" when the message is just that word (any case, spaces and a full stop around it). */
-    static java.util.Optional<String> optWord(String type, String text) {
-        if (!"text".equals(type) && !"button".equals(type)) {
-            return java.util.Optional.empty();
-        }
-        String w = text.strip().replaceAll("[.!]+$", "").strip().toUpperCase(java.util.Locale.ROOT);
-        return "STOP".equals(w) || "START".equals(w) ? java.util.Optional.of(w) : java.util.Optional.empty();
-    }
-
-    /** The 10-digit Indian mobile of a WhatsApp number (91 and the 10 digits), or null (M6: one format). */
-    static String mobile(String waNumber) {
-        String d = waNumber == null ? "" : waNumber.replaceAll("[^0-9]", "");
-        if (d.length() == 12 && d.startsWith("91")) {
-            d = d.substring(2);
-        }
-        return d.matches("[6-9][0-9]{9}") ? d : null;
     }
 
     /**

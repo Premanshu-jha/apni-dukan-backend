@@ -3,7 +3,6 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.repo.BirthdayStore;
 import in.apnidukan.salon.repo.CustomerStore;
-import in.apnidukan.salon.repo.WalkInWhatsAppStore;
 import in.apnidukan.salon.service.SalonAccess.Caller;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -25,17 +24,18 @@ public class SalonWhatsApp {
     private final SalonAccess access;
     private final CustomerStore customers;
     private final BirthdayStore birthdays;
-    private final WalkInWhatsAppStore messages;
+    private final in.apnidukan.common.context.WhatsAppOptOuts optOuts;
     private final WalkInWhatsApp whatsApp;
     private final SalonFeatures features;
     private final Clock clock;
 
     public SalonWhatsApp(SalonAccess access, CustomerStore customers, BirthdayStore birthdays,
-                         WalkInWhatsAppStore messages, WalkInWhatsApp whatsApp, SalonFeatures features, Clock clock) {
+                         in.apnidukan.common.context.WhatsAppOptOuts optOuts, WalkInWhatsApp whatsApp,
+                         SalonFeatures features, Clock clock) {
         this.access = access;
         this.customers = customers;
         this.birthdays = birthdays;
-        this.messages = messages;
+        this.optOuts = optOuts;
         this.whatsApp = whatsApp;
         this.features = features;
         this.clock = clock;
@@ -50,8 +50,14 @@ public class SalonWhatsApp {
      * @param birthday     its birthday at this salon, or null
      * @param available    the salon's plan has WhatsApp (Grow, Pro): false on Start, where the tick isn't shown
      * @param capUsedUp    this month's messages are used up (W04's line); null on Start
+     * @param since        when the yes (or the STOP) was given; null for NO
      */
-    public record NumberState(String whatsApp, Birthday birthday, boolean available, Boolean capUsedUp) {
+    public record NumberState(String whatsApp, Instant since, Birthday birthday, boolean available,
+                              Boolean capUsedUp) {
+    }
+
+    /** A number's WhatsApp state at a salon and since when. */
+    private record State(String state, Instant since) {
     }
 
     /** A birthday, day and month. */
@@ -67,16 +73,19 @@ public class SalonWhatsApp {
         Caller c = access.walkIns(userId);
         String phone = SalonDayService.walkInPhone(typed);
         MonthDay day = birthdays.walkIn(c.shopId(), phone).orElse(null);
-        return new NumberState(state(c.shopId(), phone), Birthday.of(day), features.grow(c.shopId()),
+        State s = state(c.shopId(), phone);
+        return new NumberState(s.state(), s.since(), Birthday.of(day), features.grow(c.shopId()),
                 capUsedUp(c.shopId()));
     }
 
-    private String state(UUID shopId, String phone) {
-        if (messages.stopped(phone)) {
-            return "STOPPED";
+    private State state(UUID shopId, String phone) {
+        java.util.Optional<Instant> stopped = optOuts.stoppedAt(phone);
+        if (stopped.isPresent()) {
+            return new State("STOPPED", stopped.get());
         }
         return customers.whatsAppYesOf(shopId, phone)
-                .map(y -> y.birthdays() ? "YES" : "YES_OLD_WORDS").orElse("NO");
+                .map(y -> new State(y.birthdays() ? "YES" : "YES_OLD_WORDS", y.at()))
+                .orElse(new State("NO", null));
     }
 
     private Boolean capUsedUp(UUID shopId) {
@@ -94,8 +103,9 @@ public class SalonWhatsApp {
      * @param online         the birthday is the customer's own, typed in the customer app (read-only here)
      * @param wishedOn       when this salon last wished them (only shown once a wish went); null when never
      * @param canAddBirthday a walk-in with a yes under the current words and no birthday yet (C06 otherwise)
+     * @param since          when the yes (or the STOP) was given; null otherwise
      */
-    public record CustomerRows(String whatsApp, Birthday birthday, boolean online, Instant wishedOn,
+    public record CustomerRows(String whatsApp, Instant since, Birthday birthday, boolean online, Instant wishedOn,
                                boolean canAddBirthday) {
     }
 
@@ -108,16 +118,17 @@ public class SalonWhatsApp {
             boolean recent = grow && customers.visitedSince(c.shopId(), key.customerId(),
                     clock.instant().minus(java.time.Duration.ofDays(365)));
             MonthDay own = recent ? birthdays.user(key.customerId()).orElse(null) : null;
-            return new CustomerRows(null, Birthday.of(own), own != null,
+            return new CustomerRows(null, null, Birthday.of(own), own != null,
                     own == null ? null : birthdays.lastWished(c.shopId(), "U" + key.customerId()), false);
         }
         if (key.phone() == null) {
-            return new CustomerRows(null, null, false, null, false);
+            return new CustomerRows(null, null, null, false, null, false);
         }
-        String state = state(c.shopId(), key.phone());
+        State state = state(c.shopId(), key.phone());
         MonthDay day = birthdays.walkIn(c.shopId(), key.phone()).orElse(null);
-        return new CustomerRows(state, Birthday.of(day), false,
-                birthdays.lastWished(c.shopId(), "P" + key.phone()), grow && "YES".equals(state) && day == null);
+        return new CustomerRows(state.state(), state.since(), Birthday.of(day), false,
+                birthdays.lastWished(c.shopId(), "P" + key.phone()),
+                grow && "YES".equals(state.state()) && day == null);
     }
 
     /**
@@ -136,7 +147,7 @@ public class SalonWhatsApp {
         if (!features.grow(c.shopId())) {
             throw planFeature();
         }
-        if (key.phone() == null || !"YES".equals(state(c.shopId(), key.phone()))) {
+        if (key.phone() == null || !"YES".equals(state(c.shopId(), key.phone()).state())) {
             throw new ApiException(HttpStatus.CONFLICT, "BIRTHDAY_NEEDS_YES",
                     "A birthday can be kept only for a number that said yes to WhatsApp from Clozest for this salon.");
         }
