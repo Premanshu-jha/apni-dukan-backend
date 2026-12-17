@@ -187,6 +187,25 @@ public class SubscriptionStore {
         return saveCreated(shopId, subscriptionId, null, status, markedAt, paidUntilSeen, now);
     }
 
+    /**
+     * How this Razorpay subscription pays, as Razorpay's webhook says (card, upi, emandate...; lower case): kept, the
+     * latest wins.
+     */
+    public void saveMethod(String subscriptionId, String method, Instant now) {
+        jdbc.update("INSERT INTO razorpay_payment_methods (subscription_id, method, seen_at) VALUES (?, ?, ?) "
+                + "ON CONFLICT (subscription_id) DO UPDATE SET method = excluded.method, seen_at = excluded.seen_at",
+                subscriptionId, method, ts(now));
+    }
+
+    /** How this Razorpay subscription pays, if Razorpay said (empty: not yet, or none). */
+    public java.util.Optional<String> method(String subscriptionId) {
+        if (subscriptionId == null) {
+            return java.util.Optional.empty();
+        }
+        return jdbc.queryForList("SELECT method FROM razorpay_payment_methods WHERE subscription_id = ?",
+                String.class, subscriptionId).stream().findFirst();
+    }
+
     /** As above, with the plan it charges ({@code plan}: null for the single price of before). */
     public boolean saveCreated(UUID shopId, String subscriptionId, String plan, String status, Instant markedAt,
                                Instant paidUntilSeen, Instant now) {

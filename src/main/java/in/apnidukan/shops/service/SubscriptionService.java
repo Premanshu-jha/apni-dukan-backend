@@ -131,10 +131,15 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * @param changeBlocked why no change can start now (PLAN_CHANGE_TOO_CLOSE, PLAN_CHANGE_UNPAID,
      *                      PLAN_CHANGE_NEEDS_AUTOPAY, PLAN_CHANGE_IN_GOOGLE_PLAY), or null
      * @param changesFrom   with PLAN_CHANGE_TOO_CLOSE: from when a change may start (after that payment)
+     * @param autoPayCard   the Razorpay AutoPay pays by card (a plan change is one step: changed in place, no new
+     *                      approval): true; another way (UPI, netbanking: two steps): false; null when there is no
+     *                      Razorpay AutoPay or Razorpay hasn't said yet (then the change finds out at the first tap)
+     * @param dropped       a change dropped this month with money on it (PlanChanges.Dropped); null when none
      */
     public record PlansView(String plan, String trialPlan, Map<String, Integer> prices, String autoPayPlan,
                             String scheduledPlan, Instant scheduledFrom, Map<String, String> inAppProducts,
-                            PlanChanges.Waiting change, String changeBlocked, Instant changesFrom) {
+                            PlanChanges.Waiting change, String changeBlocked, Instant changesFrom,
+                            Boolean autoPayCard, PlanChanges.Dropped dropped) {
 
         public PlansView {
             prices = prices == null ? Map.of() : Map.copyOf(prices);
@@ -513,6 +518,11 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 return "UNKNOWN";
             }
             Row row = found.get();
+            // How it pays (card: a plan change is one step), for the Subscription screen before the first tap
+            String method = sub.path("payment_method").asString("").strip().toLowerCase(Locale.ROOT);
+            if (!method.isEmpty() && method.length() <= 20 && method.matches("[a-z_]+")) {
+                store.saveMethod(subscriptionId, method, now);
+            }
             boolean kept = STATUSES.contains(status) && store.saveStatus(row.shopId(), status, at, now);
             Recorded recorded = Recorded.PAID;
             // Opened from the Play Store app after Razorpay was picked on Google's choice screen: every charge is
@@ -893,7 +903,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 : catalog.playProducts().getOrDefault(Plan.TRIAL.name(), null);
         if (row == null) {
             PlansView plans = new PlansView(Plan.START.name(), Plan.TRIAL.name(), catalog.prices(), null, null, null,
-                    catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null);
+                    catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null);
             return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), true, false,
                     ready, test, false, false, inApp, false, null, plans);
         }
@@ -925,10 +935,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
         boolean later = autoPayPlan != null && autoPayPlan != inEffect && now.isBefore(row.accessUntil());
         String blocked = PlanRules.blocked(row, now);
+        // Card or not, as Razorpay's webhooks said for the salon's Razorpay AutoPay (unknown: null)
+        Boolean card = row.subscriptionId() == null || !row.autoPaySetUp() || row.playRenewing(now) ? null
+                : store.method(row.subscriptionId()).map("card"::equals).orElse(null);
         return new PlansView(inEffect.name(), Plan.TRIAL.name(), catalog.prices(),
                 autoPayPlan == null ? null : autoPayPlan.name(), later ? autoPayPlan.name() : null,
                 later ? row.accessUntil() : null, catalog.playProducts(), planChanges.waiting(row.shopId()), blocked,
-                "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null);
+                "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null, card,
+                planChanges.dropped(row.shopId(), now));
     }
 
     /**

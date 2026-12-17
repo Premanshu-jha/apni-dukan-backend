@@ -1952,6 +1952,18 @@ sum (Siddharth, database architect): small per salon today.
 
 **API for the partner app (the app work comes after).** See the PR description (#109).
 
+**For the plan screens (#111).** The view's `plans` also has:
+- `autoPayCard`: `true` when the salon's Razorpay AutoPay pays by card (a change is one step, made in place), `false`
+  for UPI or netbanking (two steps), `null` when there is no Razorpay AutoPay or Razorpay hasn't said yet (kept from
+  each subscription webhook's `payment_method`, `razorpay_payment_methods`, V122).
+- `dropped`: a change dropped this month with money on it, `{plan, paidRupees, paidAt, money, until}`. `money` is
+  `KEPT` (the difference was paid in time, so the higher plan runs to `until`, nothing goes back), `REFUNDING` (paid
+  after the change was over: refunded in full, `LATE_DIFFERENCE`) or `REFUNDED`. `null` otherwise, and after `until`.
+
+Errors keep the usual shape, `{code, message, details}`; the app shows its own words by `code`:
+`409 PAYMENT_STARTING` (details `{}`, `Retry-After: 5`), `429 TOO_MANY_REQUESTS` (more than 10 plan picks an hour;
+details `{}`, `Retry-After`: the seconds left), `409 PLAN_NOT_OFFERED` (details `{}`).
+
 ### Dashboard, and the salon's plan (V120; partner app "Dashboard"; always on, no switch)
 
 **What it is.** The salon owner's Dashboard tab (second tab, the owner only): graphs of the salon's visits, busy

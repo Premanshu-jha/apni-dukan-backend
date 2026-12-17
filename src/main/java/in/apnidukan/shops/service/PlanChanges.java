@@ -422,6 +422,7 @@ public class PlanChanges {
             if (added || c.paymentId() != null) {
                 refundAndAlert(r.shopId(), paymentId, amountPaise, "LATE_DIFFERENCE", now);
             }
+            changes.notePayment(c.id(), paymentId, at);   // so the Subscription screen can say it goes back
             return "REFUNDING";
         }
         changes.paid(c.id(), paymentId, at, now);
@@ -621,6 +622,28 @@ public class PlanChanges {
     }
 
     /** The salon's waiting change, for its view (null when none). */
+    /**
+     * A plan change that was dropped with money on it, for this month's Subscription screen.
+     * @param plan       the plan it was a change to
+     * @param paidRupees what was paid (the difference)
+     * @param money      KEPT: paid in time, so the higher plan runs to {@code until} and nothing is refunded (the
+     *                   new AutoPay wasn't approved in time, so the old plan goes on from then); REFUNDING: paid after
+     *                   the change was over, so it goes back in full (LATE_DIFFERENCE); REFUNDED: it went back
+     * @param until      the end of the month it was for
+     */
+    public record Dropped(String plan, int paidRupees, Instant paidAt, String money, Instant until) {
+    }
+
+    /** See {@link Dropped}; null when there is none this month. */
+    public Dropped dropped(UUID shopId, Instant now) {
+        return changes.droppedWithMoney(shopId, now).map(c -> {
+            Optional<PlanChangeStore.Refund> refund = changes.refund(c.paymentId());
+            long paise = refund.map(PlanChangeStore.Refund::amountPaise).orElse(c.amountPaise());
+            String money = refund.isEmpty() ? "KEPT" : refund.get().refundedAt() == null ? "REFUNDING" : "REFUNDED";
+            return new Dropped(c.toPlan(), (int) (paise / 100), c.paidAt(), money, c.periodEnd());
+        }).orElse(null);
+    }
+
     public Waiting waiting(UUID shopId) {
         return changes.waiting(shopId).map(c -> new Waiting(c.id(), c.toPlan(), c.status(),
                 (int) (c.amountPaise() / 100), c.daysLeft(), c.cycleDays(), c.periodEnd(),

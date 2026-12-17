@@ -415,6 +415,11 @@ class PlanChangeIntegrationTest {
         assertThat(CANCELLED).containsExactly(proSub);
         assertThat(plans()).containsEntry("plan", "PRO").containsEntry("autoPayPlan", "GROW");
         assertThat(plans().get("change")).isNull();
+        // The difference was paid in time: kept (Pro runs to the old next charge), nothing goes back, and the
+        // Subscription screen can say so this month
+        Map<?, ?> dropped = (Map<?, ?>) plans().get("dropped");
+        assertThat(dropped).containsEntry("plan", "PRO").containsEntry("paidRupees", 419).containsEntry("money", "KEPT");
+        assertThat(Instant.parse((String) dropped.get("until"))).isEqualTo(NEXT);
         // An approval that comes now is too late: cancelled, the salon stays on its Grow AutoPay
         Reply late = webhook(event("subscription.authenticated", proSub, "authenticated", "plan_p", 0, now()),
                 "evt_late");
@@ -427,6 +432,7 @@ class PlanChangeIntegrationTest {
                 NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_C2", 99900), "evt_c2");
         assertThat(charged.body()).containsEntry("result", "UPDATED");
         assertThat(plans()).containsEntry("plan", "GROW");
+        assertThat(plans().get("dropped")).as("its month is over").isNull();
         assertThat(count("subscription_refunds_due")).isZero();
     }
 
@@ -658,6 +664,11 @@ class PlanChangeIntegrationTest {
     @Test
     void aSecondChangeReplacesAWaitingOneButNotOneInProgress() {
         paidGrowMonth();
+        Reply upi = webhook(event("subscription.activated", growSub, "active", "plan_g", NEXT.getEpochSecond(),
+                now()).replace("\"status\":\"active\"", "\"status\":\"active\",\"payment_method\":\"upi\""),
+                "evt_upi");
+        assertThat(upi.status()).as(upi.text()).isEqualTo(200);
+        assertThat(plans()).containsEntry("autoPayCard", false);
         Reply down = post("/shops/me/subscription/plan", Map.of("plan", "START"), owner);
         String startSub = (String) ((Map<?, ?>) down.body().get("autoPay")).get("subscriptionId");
         // Picks Pro instead before approving: the waiting downgrade is replaced and its AutoPay cancelled
@@ -755,6 +766,13 @@ class PlanChangeIntegrationTest {
     @Test
     void aCardsAutoPayIsChangedInPlaceWithoutANewApproval() {
         paidGrowMonth();
+        // Until Razorpay says how it pays, the screen doesn't know; its webhook says card: one step
+        assertThat(plans()).containsEntry("autoPayCard", null);
+        Reply said = webhook(event("subscription.activated", growSub, "active", "plan_g", NEXT.getEpochSecond(),
+                now()).replace("\"status\":\"active\"", "\"status\":\"active\",\"payment_method\":\"card\""),
+                "evt_card");
+        assertThat(said.status()).as(said.text()).isEqualTo(200);
+        assertThat(plans()).containsEntry("autoPayCard", true);
         METHOD.put(growSub, "card");
         Reply down = post("/shops/me/subscription/plan", Map.of("plan", "START"), owner);
         assertThat(down.status()).as(down.text()).isEqualTo(200);
