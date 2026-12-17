@@ -42,7 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * the migrations ran); a salon made now is after it.
  */
 @EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({CapturingSenders.class, PlanLaunchNoticeIntegrationTest.Fakes.class})
 class PlanLaunchNoticeIntegrationTest {
 
