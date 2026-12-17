@@ -584,7 +584,7 @@ class SubscriptionIntegrationTest {
         assertThat(count("shop_events WHERE event = 'NOTE' AND note = 'AutoPay stopped by a super admin: Owner asked "
                 + "on the phone, closing for Diwali'")).isEqualTo(1);
         // Deepak's 4: the owner is told in the app, who stopped it and until when the salon stays on
-        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_STOPPED_BY_CLOZEST' AND user_id = '" + owner
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_STOPPED_CLOZEST' AND user_id = '" + owner
                 + "' AND body LIKE 'Clozest support stopped your salon''s AutoPay, so nothing more is charged. "
                 + "Your salon stays on Clozest until 10 Dec 2026;%'")).isEqualTo(1);
         // Nothing left to stop

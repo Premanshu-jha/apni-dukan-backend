@@ -1254,11 +1254,11 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * owners are told in the app who stopped it, that nothing more is charged, and until when the salon stays on.
      */
     void tellStoppedByClozest(UUID shopId, Instant now) {
-        store.find(shopId).ifPresent(after -> tell(shopId, "SUBSCRIPTION_STOPPED_BY_CLOZEST",
+        store.find(shopId).ifPresent(after -> tell(shopId, "SUBSCRIPTION_STOPPED_CLOZEST",
                 "AutoPay stopped by Clozest", "Clozest support stopped your salon's AutoPay, so nothing more is "
                         + "charged. Your salon stays on Clozest until " + day(after.accessUntil()) + "; open Clozest to "
                         + "set up AutoPay again.", now,
-                Notifications.Text.of("SUBSCRIPTION_STOPPED_BY_CLOZEST", Map.of("day", dayValue(after.accessUntil())))));
+                Notifications.Text.of("SUBSCRIPTION_STOPPED_CLOZEST", Map.of("day", dayValue(after.accessUntil())))));
     }
 
     void tell(UUID shopId, String type, String title, String body, Instant now, Notifications.Text text) {

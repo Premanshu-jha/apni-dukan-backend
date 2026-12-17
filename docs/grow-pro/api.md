@@ -416,7 +416,7 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   stop). Timeline: "AutoPay stopped by a super admin: {reason}". The subscription (here, and the owner's and the
   admin's `GET …/subscription`) has `"autoPayStopPending": true` until Razorpay confirms the cancel (M3; also after a
   closing, M13), and `"googlePlayStopPending": true` until Google confirms a Google Play stop (A2; the M13 delete
-  answer has both). The owner gets `SUBSCRIPTION_STOPPED_BY_CLOZEST` in the app ("AutoPay stopped by Clozest":
+  answer has both). The owner gets `SUBSCRIPTION_STOPPED_CLOZEST` in the app ("AutoPay stopped by Clozest":
   nothing more is charged, the salon stays on until its paid time ends, AutoPay can be set up again; Deepak's 4). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
   other refusal is tried again.
 - **Check a payment again** (D7): `POST /api/v1/admin/shops/{id}/subscription/check-payment`, no body → 200
