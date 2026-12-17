@@ -376,8 +376,9 @@ null ("Walk-ins count for loyalty only with their number").
 - `GET /api/v1/help/callback` → the waiting request, or JSON `null` (200, `application/json`) when none.
 - Admin: `POST /api/v1/admin/tickets/{id}/called` → the ticket; 409 `WRONG_STATUS` when it isn't a call-back waiting.
 - A call-back is **due** the next call-hours morning: 10:00 India time after it was asked (asked before 10:00: that
-  day's 10:00). Admin list items and the ticket gain `callbackDueAt`; the Due-soon / Overdue views and their counts
-  include call-backs still waiting by that time (`dueBy` = `callbackDueAt`). Resolving the ticket, or its auto-close,
+  day's 10:00). There is no separate field: a waiting call-back's admin list item carries that time as its usual
+  `dueBy` (instead of the ticket's 5-day due day), so the Due-soon / Overdue views and their counts include it then; the
+  Call-backs waiting view's rows have it as `dueAt` (with `overdue`). Resolving the ticket, or its auto-close,
   sets `callbackDoneAt` when it wasn't set (D2).
 
 ## 6a. Super admins' payment tools — built (panel D5–D7, D6)
