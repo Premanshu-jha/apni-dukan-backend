@@ -30,6 +30,9 @@ class GooglePlayTest {
     private final List<String> calls = new CopyOnWriteArrayList<>();
     private volatile int status = 200;
     private volatile String answer = "{}";
+    /** What a GET answers when set (else as every call: status, answer). */
+    private volatile int readStatus = 200;
+    private volatile String readAnswer;
     private HttpServer server;
 
     @BeforeEach
@@ -43,7 +46,11 @@ class GooglePlayTest {
             String q = ex.getRequestURI().getRawQuery();
             calls.add(ex.getRequestMethod() + " " + ex.getRequestURI().getRawPath() + (q == null ? "" : "?" + q) + " "
                     + new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            reply(ex, status, answer);
+            if ("GET".equals(ex.getRequestMethod()) && readAnswer != null) {
+                reply(ex, readStatus, readAnswer);   // the purchase as Google has it, when a test sets it apart
+            } else {
+                reply(ex, status, answer);
+            }
         });
         server.start();
     }
@@ -51,6 +58,32 @@ class GooglePlayTest {
     @AfterEach
     void stop() {
         server.stop(0);
+    }
+
+    @Test
+    void aCancelIsDoneOnlyWhenGoogleSaysSoOrThePurchaseNoLongerRenews() throws Exception {
+        // B4 (Neha): 2xx and 410 are done
+        status = 204;
+        assertThat(play().cancel("tok-123456789")).isTrue();
+        status = 410;
+        assertThat(play().cancel("tok-123456789")).isTrue();
+        // A 400 while Google's record still renews: not done, tried again
+        status = 400;
+        answer = "{\"error\":{\"code\":400,\"message\":\"Invalid request\"}}";
+        readAnswer = "{\"subscriptionState\":\"SUBSCRIPTION_STATE_ACTIVE\",\"lineItems\":[{\"productId\":\"p\","
+                + "\"expiryTime\":\"2026-12-23T06:00:00Z\",\"autoRenewingPlan\":{\"autoRenewEnabled\":true}}]}";
+        assertThat(play().cancel("tok-123456789")).isFalse();
+        // A 400 because it was cancelled already (Google's record: cancelled, not renewing): done
+        readAnswer = "{\"subscriptionState\":\"SUBSCRIPTION_STATE_CANCELED\",\"lineItems\":[{\"productId\":\"p\","
+                + "\"expiryTime\":\"2026-12-23T06:00:00Z\",\"autoRenewingPlan\":{\"autoRenewEnabled\":false}}]}";
+        assertThat(play().cancel("tok-123456789")).isTrue();
+        // Expired
+        readAnswer = "{\"subscriptionState\":\"SUBSCRIPTION_STATE_EXPIRED\",\"lineItems\":[{\"productId\":\"p\","
+                + "\"expiryTime\":\"2026-11-01T06:00:00Z\"}]}";
+        assertThat(play().cancel("tok-123456789")).isTrue();
+        // A 5xx: never done
+        status = 503;
+        assertThat(play().cancel("tok-123456789")).isFalse();
     }
 
     @Test

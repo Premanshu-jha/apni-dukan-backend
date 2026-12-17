@@ -190,26 +190,34 @@ public class CallbackService {
         return store.waiting(userId).map(w -> callback(w.askedAt(), phone(userId)));
     }
 
-    /**
-     * Support called them back (whoever may open the ticket: its holder, a super admin; 404 otherwise); 409
-     * WRONG_STATUS when it isn't a call-back waiting. Answers the ticket.
-     */
+    /** A second No answer on the same ticket within this long is the same try (a double tap): ignored. */
+    static final java.time.Duration NO_ANSWER_TWICE = java.time.Duration.ofSeconds(60);
+
     /**
      * Deepak's 6: support rang and nobody answered (whoever may open the ticket; 404 otherwise): the try is counted
-     * and shown in the waiting list, and the call-back stays waiting. 409 WRONG_STATUS when it isn't one waiting.
-     * Answers the ticket.
+     * and shown in the waiting list, and the call-back stays waiting. Another within 60 seconds (a double tap) is
+     * ignored: the ticket is answered unchanged (Sneha). 409 WRONG_STATUS when it isn't one waiting. Answers the
+     * ticket.
      */
     @Transactional
     public TicketService.Detail noAnswer(UUID adminId, UUID ticketId) {
         tickets.get(adminId, ticketId);   // may this person open it (404 otherwise)
         Instant now = clock.instant();
-        if (!store.noAnswer(ticketId, now)) {
-            throw new ApiException(HttpStatus.CONFLICT, "WRONG_STATUS", "This isn't a call-back waiting.");
+        switch (store.noAnswer(ticketId, now, now.minus(NO_ANSWER_TWICE))) {
+            case NOT_WAITING -> throw new ApiException(HttpStatus.CONFLICT, "WRONG_STATUS",
+                    "This isn't a call-back waiting.");
+            case COUNTED -> ticketStore.addEvent(ticketId, adminId, "CALLBACK_NO_ANSWER", null, now);
+            case TOO_SOON -> {
+                // the same try tapped twice: nothing more
+            }
         }
-        ticketStore.addEvent(ticketId, adminId, "CALLBACK_NO_ANSWER", null, now);
         return tickets.get(adminId, ticketId);
     }
 
+    /**
+     * Support called them back (whoever may open the ticket: its holder, a super admin; 404 otherwise); 409
+     * WRONG_STATUS when it isn't a call-back waiting. Answers the ticket.
+     */
     @Transactional
     public TicketService.Detail called(UUID adminId, UUID ticketId) {
         tickets.get(adminId, ticketId);   // may this person open it (404 otherwise)

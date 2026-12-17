@@ -30,6 +30,7 @@ public class TicketShopPlan {
      */
     public record ShopPlan(String shopName, String role, String plan, int pricePerMonth, String state,
                            Instant trialEndsAt, Instant paidUntil, String autoPay, String paysWith,
+                           String autoPayMethod, ShopPlanSummaries.PlanChange planChangeWaiting,
                            ShopPlanSummaries.LastPayment lastPayment) {
     }
 
@@ -70,6 +71,6 @@ public class TicketShopPlan {
         }
         String name = shops.find(m.shopId()).map(ShopDirectory.ShopCard::name).orElse(null);
         return new ShopPlan(name, m.role(), s.plan(), s.pricePerMonth(), s.state(), s.trialEndsAt(), s.paidUntil(),
-                s.autoPay(), s.paysWith(), s.lastPayment());
+                s.autoPay(), s.paysWith(), s.autoPayMethod(), s.planChangeWaiting(), s.lastPayment());
     }
 }

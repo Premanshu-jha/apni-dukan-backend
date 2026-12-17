@@ -325,7 +325,12 @@ public final class GooglePlay {
         }
     }
 
-    /** purchases.subscriptions.cancel: no more renewals (paid time stays). True when done or already over. */
+    /**
+     * purchases.subscriptions.cancel: no more renewals (paid time stays). True when done or already over: a 2xx, a
+     * 410 (Google keeps it no longer), or a 400 after which Google's own record of the purchase says it doesn't renew
+     * (cancelled or expired) or Google doesn't know it. Any other answer (another 400, a 5xx, none): false, tried again
+     * (B4: a 400 alone isn't "already cancelled").
+     */
     public boolean cancel(String purchaseToken) {
         return cancel(purchaseToken, null);
     }
@@ -339,7 +344,22 @@ public final class GooglePlay {
             HttpResponse<String> answer = call("POST", "/androidpublisher/v3/applications/" + enc(packageName)
                     + "/purchases/subscriptions/" + enc(product == null || product.isBlank() ? productId : product)
                     + "/tokens/" + enc(purchaseToken) + ":cancel", "{}");
-            return answer.statusCode() / 100 == 2 || answer.statusCode() == 400 || answer.statusCode() == 410;
+            int status = answer.statusCode();
+            if (status / 100 == 2 || status == 410) {
+                return true;
+            }
+            if (status == 400) {
+                java.util.Optional<PlaySubscription> now = subscription(purchaseToken);
+                boolean over = now.isEmpty() || !now.get().autoRenewing()
+                        || "SUBSCRIPTION_STATE_CANCELED".equals(now.get().state())
+                        || "SUBSCRIPTION_STATE_EXPIRED".equals(now.get().state());
+                if (!over) {
+                    log.warn("Google refused to stop a Google Play purchase renewing (HTTP 400) and it still renews: "
+                            + "tried again");
+                }
+                return over;
+            }
+            return false;
         } catch (ApiException e) {
             return false;
         }

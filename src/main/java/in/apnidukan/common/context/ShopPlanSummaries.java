@@ -19,11 +19,20 @@ public interface ShopPlanSummaries {
      * @param paidUntil     the end of the time paid for (null: never paid)
      * @param autoPay       ON (Razorpay or Google Play charges it each month), STOP_PENDING (a stop asked and not yet
      *                      confirmed by Razorpay or Google) or OFF
-     * @param paysWith      RAZORPAY, GOOGLE_PLAY or null (no AutoPay)
+     * @param paysWith      RAZORPAY or GOOGLE_PLAY: the method in use (ON), or the one whose stop waits (STOP_PENDING);
+     *                      null when OFF
+     * @param autoPayMethod how that AutoPay is paid, which decides how the owner stops it: CARD, UPI, NETBANKING,
+     *                      GOOGLE_PLAY, or null (not known, or no AutoPay), from what is stored (no provider call)
+     * @param planChangeWaiting a plan change waiting to start, or null
      * @param lastPayment   the latest charge's date and what became of it, or null when none
      */
     record PlanSummary(String plan, int pricePerMonth, String state, Instant trialEndsAt, Instant paidUntil,
-                       String autoPay, String paysWith, LastPayment lastPayment) {
+                       String autoPay, String paysWith, String autoPayMethod, PlanChange planChangeWaiting,
+                       LastPayment lastPayment) {
+    }
+
+    /** @param to the plan it changes to; {@code from}: when it starts (null: not known yet) */
+    record PlanChange(String to, Instant from) {
     }
 
     /** @param status PAID, REFUNDING (going back in full) or REFUNDED; {@code test}: made with Razorpay's test keys */
