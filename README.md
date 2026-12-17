@@ -1804,7 +1804,10 @@ app and as a push, opening `/terms`.
    see "Database changes").
 4. **Tests:** `mvn test` (or right-click `src/test/java` → Run tests). They start their own Postgres, Redis and S3
    stand-in in Docker (Testcontainers), so Docker must be running; they never touch Neon, Redis Cloud or R2.
-   Without Docker the integration tests are skipped on your laptop (on CI they always run).
+   Without Docker the integration tests are skipped on your laptop (on CI they always run). The test Redis runs
+   without persistence and with lazy flushes (`--save "" --appendonly no --lazyfree-lazy-user-flush yes`): each test
+   class's `FLUSHALL` would otherwise write an RDB file to disk synchronously, which on a busy CI runner sometimes
+   passed the app's 500 ms Redis timeout ("Redis command timed out" in a setUp). The 500 ms stays as in production.
    `mvn verify` also runs the code checks (coverage gate, SpotBugs). It needs Docker, because without the integration
    tests the coverage gate fails; use `mvn verify -Djacoco.skip=true` if Docker isn't running.
 
