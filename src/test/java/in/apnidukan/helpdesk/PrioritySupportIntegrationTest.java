@@ -316,7 +316,7 @@ class PrioritySupportIntegrationTest {
         // Sneha: the same try tapped twice within 60 seconds counts once (the ticket answered unchanged)
         CLOCK.set(india("2026-12-18T10:05:40"));
         assertThat(post("/admin/tickets/" + first.get("ticketId") + "/no-answer", null, boss).status()).isEqualTo(200);
-        assertThat(new java.util.HashMap<>((Map<?, ?>) list(get("/admin/tickets/callbacks", boss)).get(0)))
+        assertThat(new java.util.HashMap<Object, Object>((Map<?, ?>) list(get("/admin/tickets/callbacks", boss)).get(0)))
                 .containsEntry("attempts", 1).containsEntry("lastAttemptAt", india("2026-12-18T10:05").toString());
         assertThat(count("ticket_events WHERE event = 'CALLBACK_NO_ANSWER'")).isEqualTo(1);
         CLOCK.set(india("2026-12-18T11:30"));
