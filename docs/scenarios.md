@@ -1043,3 +1043,36 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 | 22.53 | Deploying V140 on a busy database | V140 adds the checks NOT VALID; V142 validates them on its own (SHARE UPDATE EXCLUSIVE: bookings go on) | — | `MigrationLockTimeoutTest`; code | OK-untested (by reading) |
 | 21.23 | M11 and M10 with loyalty (stream C's rows keyed by the walk-in's number) | Support's delete and a closed salon remove the number's counted visits and unused rewards; rewards given stay without the number (`who` 'D' + id) | — | WWIT `aNumberGoes12Months…`, CIT `aClosedSalonsWalkInNumbersGoToTheLockedCopy` | OK-tested |
 | 21.24 | The customer app's free times with an earned reward / none / not on Pro | `reward {percent}`, each start's `rewardTotalPaise` (the booking costs that); null when none; nothing held or written | Struck price | LIT `theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing` | OK-tested |
+
+## 23. Security alerts and JSON logs (H3 and M7 of the pre-launch audit; no migration)
+
+Checked on `feat/security-alerts` (from `feat/grow-pro` `7a3cd1c`). Tests: `SAIT` = `SecurityAlertsIntegrationTest`,
+`SAT` = `SecurityAlertsTest`, `JLFT` = `JsonLogFormatTest`. (The section number may change when other rounds merge
+the scenario list.)
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 23.1 | An admin passes the admin website's email step | 200 as before; the super admins get "Clozest security: <name> (<role>) signed in to the admin website" with India's time | Email | SAIT `anAdminSignInEmails…` | OK-tested |
+| 23.2 | An admin signs in with the phone code only (no email step) | As before; no alert (no admin access yet) | — | SAIT `anAdminSignInEmails…` | OK-tested |
+| 23.3 | A super admin adds someone to the team | As before; "an admin was added": who did it, who, the role | Email | SAIT `addingChanging…` | OK-tested |
+| 23.4 | A member's role or designation, phone or email changes | As before; "an admin's access was changed": what changed, never the old or new number or email | Email | SAIT `addingChanging…` | OK-tested |
+| 23.5 | Only a member's name or pincodes change | As before; no alert | — | SAIT `addingChanging…` (name) | OK-tested |
+| 23.6 | A member is removed | As before; "an admin was removed" with the role they had | Email | SAIT `addingChanging…` | OK-tested |
+| 23.7 | A copied refresh token comes back (not on the team) | 401 `REFRESH_TOKEN_REUSED` as before; "a sign-in was copied" with the account id only (no phone, no token) | Email | SAIT `aCopiedRefreshToken…` | OK-tested |
+| 23.8 | The same copied token comes back again | 401 `INVALID_REFRESH_TOKEN`; no second alert (the sessions ended once) | — | SAIT `aCopiedRefreshToken…` | OK-tested |
+| 23.9 | A copied token of a team member | As 23.7, "a team member's sign-in was copied" with name and role | Email | code (`TeamAlerts.tokenReused`) | OK-untested |
+| 23.10 | A retry within 60 s, or the reload grace | As before ("sign in again" or a new pair); no alert | — | AuthIntegrationTest (existing rows) | OK-tested |
+| 23.11 | One support person: 20 walk-in lookups in an hour | As before; no alert | — | SAIT `moreThan20WalkInLookups…` | OK-tested |
+| 23.12 | The 21st lookup within that hour, and more after it | As before (429 past 30); one alert for the hour, without the number | Email | SAIT `moreThan20WalkInLookups…` | OK-tested |
+| 23.13 | One support person: 3 walk-in deletes within an hour, then a 4th | As before; one alert at the 3rd, none at the 4th; no number, no salon | Email | SAIT `aBurstOfWalkInDeletes…` | OK-tested |
+| 23.14 | Two support people, 15 lookups each | Each person has their own count: no alert | — | code (key per person) | OK-untested |
+| 23.15 | A flood: many alerts of one kind in an hour | At most 10 (token, walk-ins) or 20 (sign-in, team) emails of that kind an hour across servers; the rest only as warn log lines; other kinds still sent | Email | SAIT `aFloodSends…` | OK-tested |
+| 23.16 | Redis down while alerts come | Each server counts its own hourly allowance (no unlimited emails); walk-in alerts skipped (lookups are 503 then; deletes still in `admin_events`) | — | SAT `withRedisDown…` | OK-tested |
+| 23.17 | A caller writes a phone number into an alert by mistake | Hidden as "(number hidden)" in subject and body (+91, spaces, a leading 0); ids, counts and times kept | Email | SAT `phoneNumbers…`, SAIT `aNumberAnyCaller…` | OK-tested |
+| 23.18 | The email provider down, or no super admin with a verified email | The action goes through; error / warn log line ("reached no super admin"); not retried | — | code (`SecurityAlerts.queue`, `TeamEmailSender`) | OK-untested |
+| 23.19 | The change being alerted about rolls back | No email (sent after commit only) | — | code (`SecurityAlerts.send`) | OK-untested |
+| 23.20 | Any log line | One JSON object on one line: time, level (debug/info/warn/error), logger, message, requestId (in a request), thread, error (stack trace) | — | JLFT | OK-tested |
+| 23.21 | A message containing line breaks, quotes or control characters | Escaped; the line stays one line (no forged lines) | — | JLFT `aLineHas…`, `controlCharacters…` | OK-tested |
+| 23.22 | Every reply | `X-Request-Id`: 16 hex characters, new for each request, made by the server | — | SAIT `theUptimeCheck…` | OK-tested |
+| 23.23 | An outside uptime check on `/actuator/health` | 200 `{"status":"UP"}` only, no token, no details; 503 DOWN when the database doesn't answer | — | SAIT `theUptimeCheck…`; AuthIntegrationTest | OK-tested |
+| 23.24 | Many sign-ins at once (a morning of admins) | Each alert is one Redis count and a queued email (the bounded background line; the caller's thread only when it is full); the sign-in never waits on the email provider | — | code | OK-untested |

@@ -2239,6 +2239,66 @@ Dashboard read at once per server: Siddharth, 17 Dec 2026).
 `callback_at`, `callback_done_at`; V37's check relaxed (NOT VALID, then validated). V141 builds three indexes
 CONCURRENTLY. No new setting or secret.
 
+### Security alerts and JSON logs (H3 and M7 of the pre-launch audit; no migration, no app change)
+
+Before this, nothing would have told us about a break-in: every log line was plain text tagged `info`, and a copied
+sign-in or a support login misused went only to a log line or a table. Now:
+
+**JSON logs.** Every line the backend writes is one JSON object on one line (`JsonLogFormat`, set by
+`logging.structured.format.console`), the shape Railway reads as structured logs:
+`{"time":"…","level":"warn","logger":"in.apnidukan.auth.service.AuthService","message":"…","requestId":"3f9c0a7d12e4b6a1","thread":"…"}`.
+- `level` uses Railway's words (`debug`, `info`, `warn`, `error`), so Railway's log search and monitors can filter on
+  it: `@level:error`, `@level:warn`.
+- `requestId` is on every line written while serving one request (`RequestIdFilter`, right after the edge check); the
+  same id comes back in the reply's `X-Request-Id` header, so one failing call's lines can be found together. It is
+  made by the server, never taken from the caller. Jobs and background tasks have none.
+- `error` holds the exception and its stack trace, on the same line. Line breaks and quotes in a message are escaped,
+  so nothing inside a message can forge a line.
+- The messages themselves are unchanged. What a line may contain is decided where it is logged: never phone numbers,
+  tokens, secrets or request bodies (numbers are logged as user ids, or masked as `******2345` in the security log).
+
+**Emails to the super admins** (`SecurityAlerts`, through `TeamEmails`, the channel the licence AI check uses: every
+super admin with a verified email). Subjects start "Clozest security: ", so an inbox rule can file them.
+
+| What happens | Email | Where |
+|---|---|---|
+| An admin passes the admin website's email step (an admin sign-in) | "Prem (super admin) signed in to the admin website", with the time | `AuthService.verifyAdminCode` |
+| Someone is put on the team | "an admin was added": who did it, who, their role | `AdminTeamService.add` |
+| A member's role or designation, phone number or email changes | "an admin's access was changed": what changed (e.g. "role support → super admin", "phone number changed"), never the old or new values. A rename or pincodes alone send nothing | `AdminTeamService.edit` |
+| Someone is taken off the team | "an admin was removed", with the role they had | `AdminTeamService.remove` |
+| A copied refresh token comes back (stolen-sign-in detection; every session of that account was just ended) | "a team member's sign-in was copied" (name and role) or "a sign-in was copied" (an account not on the team: its account id only) | `AuthService.refresh` |
+| One support person passes 20 walk-in number lookups within an hour (the limit stays 30) | "many walk-in number lookups by …", once for that hour | `SalonSupportService.lookUpWalkInNumber` |
+| One support person deletes 3 walk-in numbers within an hour (a delete can't be undone) | "walk-in numbers deleted in a burst by …", once for that hour | `SalonSupportService.deleteWalkInNumber` |
+
+- **No phone numbers in any alert.** The texts name people by name and role; someone outside the team by account id.
+  As a second guard, any run of 10 or more digits standing alone (with spaces or a +91, however written) is replaced
+  by "(number hidden)" before sending; ids stay whole. No email addresses, salons or tokens either.
+- **A flood can't fill the inbox:** at most 20 emails an hour of an admin sign-in or a team change, and 10 of each other
+  kind, counted in Redis across servers (each server counts on its own while Redis doesn't answer). Each kind has its
+  own allowance, so a flood of one can't hide another. Past it, the alert is only the log line.
+- **Every alert is also a log line:** `Security alert KIND: emailing the super admins` (warn), or `…: not emailed,
+  over N emails an hour of this kind` (warn), or `…: the email reached no super admin` (error). Railway monitors can
+  watch these even when email fails.
+- **Sent after the change is saved** (none if it rolls back), in the background: a slow email provider never slows a
+  sign-in. The walk-in counts are kept in Redis (`rl:alert-walk-in-lookups:<id>`, `rl:alert-walk-in-deletes:<id>`, an
+  hour from the first); while Redis doesn't answer there is no lookup alert (lookups are refused then anyway) and no
+  delete alert (each delete is still in `admin_events`).
+- **Nobody gets them** when no super admin has a verified email: the licence checks' usage on the admin website already
+  counts the super admins the team's emails reach (`alertRecipients`), and the log line says so.
+
+**Health check for an outside uptime monitor:** the existing `GET /actuator/health` (no token; `{"status":"UP"}` only,
+no database or other details, cached 10 s). Through `https://api.clozest.in/actuator/health` it shows the backend and
+its database answering; pair it with `https://api.clozest.in/api/v1/auth/me` expecting 401, which also proves the
+Cloudflare edge check works (the health path skips it).
+
+**For DevOps on Railway (with the founder's OK; not done by this change):**
+1. Railway → the backend service: an alert on logs matching `@level:error` (for example more than 5 in 5 minutes) and
+   one on `"Security alert"` lines, each notifying by email or a webhook (if Railway's monitors can't match log lines
+   on the plan, a log drain to a service that can).
+2. Monitors for 5xx replies, CPU and memory, as the audit's H3 (b) says.
+3. An uptime check (Railway's, or UptimeRobot and the like) on the two addresses above, every minute or five.
+4. Keep logs past Railway's 7 days if the plan allows (DPDP breach reporting needs to look back).
+
 ### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
 
 **The apps' own addresses.** The Play Store apps' screens are files inside the app, shown under an address of their
@@ -4295,6 +4355,9 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   under memory pressure. If Redis stops answering, signed-in calls keep working; sign-in codes and start codes
   answer 503 `SERVICE_BUSY` until it is back (`Retry-After: 5`).
 - `APP_PRODUCTION=true`, own DLT templates, `SMS_ACCOUNT_MOVED_ENABLED=true`.
+- **Alerts (H3):** every super admin has a verified email (else nobody gets the security alerts); Railway monitors on
+  `@level:error` and on "Security alert" lines; an uptime check on `/actuator/health` and `/api/v1/auth/me` (401). See
+  "Security alerts and JSON logs".
 - **WhatsApp tickets (optional):** follow "Support tickets on WhatsApp" (Meta Business verification, a BSP or Tech
   Provider, coexistence onboarding, the webhook, the `WHATSAPP_*` variables, the reply template). Off until then.
 - **Salon video:** the R2 bucket's CORS rule for the partner app's address (see "The salon video"); without it the
@@ -4364,7 +4427,8 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
 ## Housekeeping
 
 - **Health check:** `GET /actuator/health` answers `{"status":"UP"}` (no details; nothing else of the actuator is
-  open). Set it as Railway's Healthcheck Path. It checks the database only: the app keeps serving while Redis is down.
+  open). Set it as Railway's Healthcheck Path, and point an outside uptime monitor at it (see "Security alerts and
+  JSON logs"). It checks the database only: the app keeps serving while Redis is down.
 - **Cleanup, every night (India time)**, on one server at a time (`job_leases`). Sign-ins and messages have weekly
   parts (below): an old week goes whole; rows still deleted one by one go in slices of 10,000 (each its own short
   transaction, allowed 60 s per statement instead of a request's 5 s):
