@@ -1663,11 +1663,16 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   wishes from before last year; the walk-in's name goes from those visits in the same statement, and wish records of
   numbers gone. A closed salon's numbers, names and birthdays go to its locked copy and are deleted, and its come-back
   rows, messages (any status), wish records and loyalty rows go (`SalonShopChanges.retiring`). Support deletes one
-  number at one salon (`POST /admin/salon/walk-in-numbers/delete`, 30 an hour): the same, plus the first-notice record
-  once no salon holds the number. The STOP list is always kept (the number's own choice).
+  number at one salon (`POST /admin/salon/walk-in-numbers/delete`, 30 an hour): the same. In all three, the number's
+  first-notice record (`whatsapp_noticed`) goes once no salon holds the number (found from the numbers deleted, not
+  from the messages, which go after 90 days), and a send that finishes after the delete writes none (it finds its row
+  ended; the delete holds the number's messages first). A suspended, sent-back or closed salon sends nothing
+  (`SALON_NOT_LIVE`) and queues nothing. The STOP list is always kept (the number's own choice). The 12-month delete
+  reads only the rows that crossed the line since its last round (`job_marks`, V170).
 - **Who gets messages:** only a number with a completed walk-in at that salon (a first-time kept walk-in gets no
-  reminder); a wish's name is letters and spaces only. A STOP shows as STOPPED only where the salon holds the number.
-  Number lookups at the counter: 120 an hour per person. An online customer's birthday on their page: owner only. A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
+  reminder); a wish's name is letters and spaces only, at most 30 letters as read (never a split conjunct). A STOP
+  shows as STOPPED only where the number has a completed walk-in at the salon. Number lookups at the counter: 120 an
+  hour per person, the WhatsApp state and the loyalty number together; 503 `SERVICE_BUSY` while Redis doesn't answer. An online customer's birthday on their page: owner only. A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
   support first finds the salons holding it: `POST /admin/salon/walk-in-numbers/lookup {phone}` (support people and
   super admins only, 403 `SUPPORT_ONLY` for field agents and anyone else; +91 / 0 / spaces taken off, 400
   `INVALID_PHONE`) answers `[{shopId, shopCode, salonName, walkIns, birthday, loyalty}]`, by name, at most 50, `[]` when
@@ -4340,7 +4345,12 @@ Changing a version makes everyone agree again on their next open. **Change the v
 text in the app** (`src/lib/business.ts`, `policiesUpdated`, in both the customer and partner apps).
 **Release notes, Grow/Pro round:** both versions are `2026-12-17` (the walk-in WhatsApp, birthdays, loyalty and the
 customers' numbers shown to salons). If the release day moves, the backend's two versions and both apps' policy dates
-move together, in the same release.
+move together, in the same release: the backend's are set without a new build by `POLICY_CUSTOMER_VERSION` and
+`POLICY_PARTNER_VERSION` in Railway (default `2026-12-17`; a value that isn't a date stops the server at start). **The
+backend's main and the customer and partner apps' mains go live in one window** (backend first and healthy, then both
+apps at once, the same hour): with the backend on the new version and an app still on the old screens, everyone on that
+app is asked to agree again and is shown the old policy text, and their agreeing to the old date answers 409
+`POLICY_CHANGED` until the new screens arrive (scenario 21R.17).
 **Deploy order for a new policy version** (as for 2026-12-09, when the operator became Clozest Network Private
 Limited):
 
@@ -4969,3 +4979,16 @@ columns, `shops`' added `NOT VALID`), and widens `lead_events`' field check (a s
 partial indexes concurrently (V24's rules). V105 validates the `shops` check (no row is retired yet). **Before merging,
 set `PRIVACY_VAULT_KEY` on Railway** if `APP_PRODUCTION=true` there, or the new version won't start. During a rolling
 deploy an old copy closing a shop doesn't retire it; `ClosedShopRetirementJob` does within 10 minutes.
+
+**V124 (release note, Siddharth's F5).** V124 gives every walk-in yes from before V123 its words (`UPDATE
+walk_in_contacts SET wa_words = 'V1' WHERE whatsapp_ok AND wa_words IS NULL`) in one statement: row locks only, and at
+today's volume (thousands of rows) it takes well under a second, so it is accepted as it is. **If production has more
+than 1 million such "yes" rows when it is deployed** (`SELECT count(*) FROM walk_in_contacts WHERE whatsapp_ok AND
+wa_words IS NULL`), don't deploy it as one statement: replace it before merging with a batched backfill (a job, or
+repeated `UPDATE ... WHERE ctid = ANY (ARRAY(SELECT ctid ... LIMIT 10000))` slices), so no long transaction holds those
+rows against the counter.
+
+**V170 (re-check round, Siddharth's F1)** adds the new, empty `job_marks` table (one row per job: how far it has got).
+`WalkInRetentionJob`'s 12-month delete keeps its mark there (`walk-in-keep`), so each hour it reads only the walk-in rows
+that crossed 12 months since its last finished round (from a day before that line); the first round after the deploy
+reads every old row once, as every round did before. Quick; nothing existing is locked.

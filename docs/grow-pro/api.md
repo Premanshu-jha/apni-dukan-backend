@@ -52,12 +52,13 @@ Who: anyone who may add walk-ins. Body `{"phone": "98480 12345"}` (as typed; 400
 }
 ```
 - `whatsApp`: `YES` (yes under the current words at this salon: W12, or W14 when `birthday` is null),
-  `YES_OLD_WORDS` (W13: show the line and the normal tick), `STOPPED` (W05: no tick; only at a salon that holds a
-  walk-in row of the number, elsewhere a STOP is `NO` with `since` null), `NO` (W01; a yes at another salon is `NO`
-  here).
+  `YES_OLD_WORDS` (W13: show the line and the normal tick), `STOPPED` (W05: no tick; only at a salon where the
+  number has a completed walk-in, elsewhere a STOP is `NO` with `since` null, also after a walk-in with the number was
+  added and cancelled), `NO` (W01; a yes at another salon is `NO` here).
 - `since`: when the yes (or the STOP) was given; null for `NO`.
-- At most 120 numbers an hour per person (this call; `POST /salon/loyalty/number` has its own 120): 429
-  `TOO_MANY_REQUESTS` with `Retry-After`.
+- At most 120 numbers an hour per person, this call and `POST /salon/loyalty/number` together (one count): 429
+  `TOO_MANY_REQUESTS` with `Retry-After`; while that count can't be checked (Redis down), 503 `SERVICE_BUSY` with
+  `Retry-After` (the screen waits and tries again), never let through.
 - Messages (T1–T3) go only to a number with a completed walk-in at this salon: a first-time walk-in kept for later
   gets no reminder (`whatsAppReminderAt` null), and a wish's `{name}` is the latest name of a completed visit, letters
   and spaces only (no digits or signs), at most 30 characters.
@@ -273,7 +274,8 @@ a walk-in's typed name (null if none).
 
 ### 4.2 `POST /api/v1/salon/loyalty/number`
 
-Anyone who may add walk-ins. Body `{"phone": "…"}` (400 `INVALID_PHONE`). Answer
+Anyone who may add walk-ins. Body `{"phone": "…"}` (400 `INVALID_PHONE`; 429 `TOO_MANY_REQUESTS` and 503
+`SERVICE_BUSY` on the one count it shares with §1.2). Answer
 `{"available": true, "count": 4, "every": 6, "percent": 50, "reward": null}`.
 
 - `count`: the visits **already counted** for this number since its last reward, **not this visit** (done visits only,

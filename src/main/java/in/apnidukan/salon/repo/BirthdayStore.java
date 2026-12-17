@@ -83,10 +83,14 @@ public class BirthdayStore {
     public record WalkInBirthday(UUID shopId, String phone) {
     }
 
-    /** Up to {@code limit} walk-in birthdays on {@code today} not wished yet this year, by salon. */
+    /**
+     * Up to {@code limit} walk-in birthdays on {@code today} not wished yet this year, by salon, at live salons only
+     * (APPROVED: a suspended, sent-back or closed salon wishes no one, and isn't marked as having wished: Nikhil's N2).
+     */
     public List<WalkInBirthday> walkInsToWish(LocalDate today, int limit) {
         return jdbc.query("""
                         SELECT b.shop_id, b.phone FROM walk_in_birthdays b
+                        JOIN shops s ON s.id = b.shop_id AND s.status = 'APPROVED'
                         WHERE ((b.month = ? AND b.day = ?) OR (? AND b.month = 2 AND b.day = 29))
                           AND NOT EXISTS (SELECT 1 FROM birthday_sent s WHERE s.shop_id = b.shop_id
                                           AND s.who = 'P' || b.phone AND s.year = ?)

@@ -30,8 +30,13 @@ public class SalonWhatsApp {
     private final in.apnidukan.common.security.RateLimiter limits;
     private final Clock clock;
 
-    /** Numbers one person may look up an hour at the counter (a busy day is far fewer; a script finds out little). */
+    /**
+     * Numbers one person may look up an hour at the counter, the WhatsApp state and the loyalty number together (a
+     * busy day is far fewer; a script finds out little).
+     */
     static final int NUMBER_READS_PER_HOUR = 120;
+    /** The one count both lookups share, per person (Nikhil's re-check: two counts gave a script 240 an hour). */
+    static final String NUMBER_READS = "number-reads:";
 
     public SalonWhatsApp(SalonAccess access, CustomerStore customers, BirthdayStore birthdays,
                          in.apnidukan.common.context.WhatsAppOptOuts optOuts, WalkInWhatsApp whatsApp,
@@ -77,7 +82,7 @@ public class SalonWhatsApp {
     public NumberState numberState(UUID userId, String typed) {
         Caller c = access.walkIns(userId);
         String phone = SalonDayService.walkInPhone(typed);
-        requireNumberReadsLeft(limits, "walk-in-number:" + userId);
+        requireNumberReadsLeft(limits, userId);
         MonthDay day = birthdays.walkIn(c.shopId(), phone).orElse(null);
         State s = state(c.shopId(), phone);
         return new NumberState(s.state(), s.since(), Birthday.of(day), features.grow(c.shopId()),
@@ -85,28 +90,35 @@ public class SalonWhatsApp {
     }
 
     /**
-     * At most {@link #NUMBER_READS_PER_HOUR} number lookups an hour per person under this key (Nikhil's F4): 429
-     * TOO_MANY_REQUESTS with Retry-After. Redis not answering lets it through (the counter keeps working).
+     * At most {@link #NUMBER_READS_PER_HOUR} number lookups an hour per person (Nikhil's F4), one count for
+     * {@code POST /salon/walk-ins/number} and {@code POST /salon/loyalty/number} together: 429 TOO_MANY_REQUESTS with
+     * Retry-After. Redis not answering: 503 SERVICE_BUSY with Retry-After, never let through (a number's state is
+     * what a script would be after; the counter's screens wait and try again).
      */
-    public static void requireNumberReadsLeft(in.apnidukan.common.security.RateLimiter limits, String key) {
+    public static void requireNumberReadsLeft(in.apnidukan.common.security.RateLimiter limits, UUID person) {
+        String key = NUMBER_READS + person;
+        boolean allowed;
         try {
-            if (!limits.tryHit(key, NUMBER_READS_PER_HOUR, java.time.Duration.ofHours(1))) {
-                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
-                        "Too many numbers looked up in the last hour. Please try again a little later.")
-                        .retryAfter(limits.secondsLeft(key));
-            }
+            allowed = limits.tryHit(key, NUMBER_READS_PER_HOUR, java.time.Duration.ofHours(1));
         } catch (org.springframework.dao.DataAccessException redisDown) {
-            // let it through
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
+                    "We're having a short problem. Try again in a few seconds.").retryAfter(5);
+        }
+        if (!allowed) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
+                    "Too many numbers looked up in the last hour. Please try again a little later.")
+                    .retryAfter(limits.secondsLeft(key));
         }
     }
 
     /**
-     * The number's state here. STOPPED only where this salon holds the number (a walk-in row of it): elsewhere a STOP
-     * is NO, without since, so typing numbers at one salon never tells who stopped WhatsApp (Nikhil's F4).
+     * The number's state here. STOPPED only where the number really came (a completed walk-in of it at this salon):
+     * elsewhere a STOP is NO, without since, so typing numbers at one salon never tells who stopped WhatsApp (Nikhil's
+     * F4), not even after adding a walk-in with the number and cancelling it (N5).
      */
     private State state(UUID shopId, String phone) {
         java.util.Optional<Instant> stopped = optOuts.stoppedAt(phone);
-        if (stopped.isPresent() && !customers.heldBy(shopId, phone)) {
+        if (stopped.isPresent() && !customers.completedWalkIn(shopId, phone)) {
             return new State("NO", null);
         }
         if (stopped.isPresent()) {

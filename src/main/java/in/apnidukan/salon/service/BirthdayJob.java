@@ -113,20 +113,54 @@ public class BirthdayJob {
     /** A name in a wish is at most this long. */
     static final int NAME_MAX = 30;
 
+    /** One letter as a reader sees it: a grapheme cluster (a consonant with its vowel signs, say). */
+    private static final java.util.regex.Pattern LETTER = java.util.regex.Pattern.compile("\\X");
+    /** Zero-width (non-)joiners: kept inside a word (Telugu and Hindi typing uses them), dropped elsewhere. */
+    private static final java.util.regex.Pattern LOOSE_JOINERS = java.util.regex.Pattern.compile(
+            "(?<![\\p{L}\\p{M}])[\\u200C\\u200D]+|[\\u200C\\u200D]+(?![\\p{L}\\p{M}])");
+
     /**
-     * The typed name as the wish may carry it (Nikhil's F2): letters (any script, with their marks) and spaces only,
-     * no digits, links or signs, spaces collapsed, at most {@value #NAME_MAX} characters; null when nothing is left
-     * (the wish then goes without a name).
+     * The typed name as the wish may carry it (Nikhil's F2): letters (any script, with their marks, and the joiners
+     * inside a word) and spaces only, no digits, links or signs, spaces collapsed, at most {@value #NAME_MAX} letters
+     * as a reader counts them (Sneha's L4: cut between grapheme clusters, never inside one, and never right after a
+     * virama or a joiner, so no Telugu or Hindi conjunct is split: the cut moves back a letter instead); null when
+     * nothing is left (the wish then goes without a name).
      */
     static String templateName(String typed) {
         if (typed == null) {
             return null;
         }
-        String kept = typed.replaceAll("[^\\p{L}\\p{M}\\s]", " ").replaceAll("\\s+", " ").strip();
-        if (kept.length() > NAME_MAX) {
-            kept = kept.substring(0, NAME_MAX).strip();
-        }
+        String kept = typed.replaceAll("[^\\p{L}\\p{M}\\s\\u200C\\u200D]", " ");
+        kept = LOOSE_JOINERS.matcher(kept).replaceAll(" ").replaceAll("\\s+", " ").strip();
+        kept = firstLetters(kept, NAME_MAX).strip();
         return kept.isEmpty() ? null : kept;
+    }
+
+    /** At most {@code max} grapheme clusters of {@code text}, not ending on one that joins the next (see above). */
+    static String firstLetters(String text, int max) {
+        java.util.regex.Matcher m = LETTER.matcher(text);
+        List<Integer> ends = new ArrayList<>();
+        while (m.find()) {
+            ends.add(m.end());
+        }
+        if (ends.size() <= max) {
+            return text;
+        }
+        int i = max - 1;
+        while (i >= 0 && joinsNext(text, ends.get(i))) {
+            i--;
+        }
+        return i < 0 ? "" : text.substring(0, ends.get(i));
+    }
+
+    /** Whether the letter ending at {@code end} joins the next one (it ends with a virama or a zero-width joiner). */
+    private static boolean joinsNext(String text, int end) {
+        int last = text.codePointBefore(end);
+        if (last == 0x200C || last == 0x200D) {
+            return true;
+        }
+        String name = Character.getName(last);
+        return name != null && name.contains("VIRAMA");
     }
 
     /** One batch of walk-ins' birthdays: {looked at, wishes queued}. */
