@@ -1123,3 +1123,55 @@ Checked on `feat/grow-pro` `eb6229d`. `SADIT` = `SupportAccountDeletionIntegrati
 | M13.9 | The change log | `admin_events` per check and deletion: who, when, `ticket CLZ-…, user <id>[, shop <id>]`; never a phone or email; the ticket's history `ACCOUNT_DELETED` | Team log, ticket | SADIT `aCustomersAccountIsDeleted…`, `anOwnersSalon…` | OK-tested |
 | M13.10 | The app would refuse now (a booking about to start) | Its own 409 unchanged (`BOOKING_SOON`), for a customer and for an owner; nothing closed or deleted (one transaction) | — | SADIT `aBookingAboutToStartGetsTheAppsOwnRefusalAndNothingIsClosedOrDeleted` | OK-tested |
 
+## 23. Security alerts and JSON logs (H3 and M7 of the pre-launch audit; no migration)
+
+Checked on `feat/security-alerts` (from `feat/grow-pro` `7a3cd1c`). Tests: `SAIT` = `SecurityAlertsIntegrationTest`,
+`SAT` = `SecurityAlertsTest`, `JLFT` = `JsonLogFormatTest`. (The section number may change when other rounds merge
+the scenario list.)
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 23.1 | An admin passes the admin website's email step | 200 as before; the super admins get "Clozest security: <name> (<role>) signed in to the admin website" with India's time | Email | SAIT `anAdminSignInEmails…` | OK-tested |
+| 23.2 | An admin signs in with the phone code only (no email step) | As before; no alert (no admin access yet) | — | SAIT `anAdminSignInEmails…` | OK-tested |
+| 23.3 | A super admin adds someone to the team | As before; "an admin was added": who did it, who, the role | Email | SAIT `addingChanging…` | OK-tested |
+| 23.4 | A member's role or designation, phone or email changes | As before; "an admin's access was changed": what changed, never the old or new number or email | Email | SAIT `addingChanging…` | OK-tested |
+| 23.5 | Only a member's name or pincodes change | As before; no alert | — | SAIT `addingChanging…` (name) | OK-tested |
+| 23.6 | A member is removed | As before; "an admin was removed" with the role they had | Email | SAIT `addingChanging…` | OK-tested |
+| 23.7 | A copied refresh token comes back (not on the team) | 401 `REFRESH_TOKEN_REUSED` as before; "a sign-in was copied" with the account id only (no phone, no token) | Email | SAIT `aCopiedRefreshToken…` | OK-tested |
+| 23.8 | The same copied token comes back again | 401 `INVALID_REFRESH_TOKEN`; no second alert (the sessions ended once) | — | SAIT `aCopiedRefreshToken…` | OK-tested |
+| 23.9 | A copied token of a team member | As 23.7, "a team member's sign-in was copied" with name and role | Email | code (`TeamAlerts.tokenReused`) | OK-untested |
+| 23.10 | A retry within 60 s, or the reload grace | As before ("sign in again" or a new pair); no alert | — | AuthIntegrationTest (existing rows) | OK-tested |
+| 23.11 | One support person: 20 walk-in lookups in an hour | As before; no alert | — | SAIT `moreThan20WalkInLookups…` | OK-tested |
+| 23.12 | The 21st lookup within that hour, and more after it | As before (429 past 30); one alert for the hour, without the number | Email | SAIT `moreThan20WalkInLookups…` | OK-tested |
+| 23.13 | One support person: 3 walk-in deletes within an hour, then a 4th | As before; one alert at the 3rd, none at the 4th; no number, no salon | Email | SAIT `aBurstOfWalkInDeletes…` | OK-tested |
+| 23.14 | Two support people, 15 lookups each | Each person has their own count: no alert | — | code (key per person) | OK-untested |
+| 23.15 | A flood: many alerts of one kind in an hour | At most 10 (token, walk-ins) or 20 (sign-in, team) emails of that kind an hour across servers; the rest only as warn log lines; other kinds still sent | Email | SAIT `aFloodSends…` | OK-tested |
+| 23.16 | Redis down while alerts come | Each server counts its own hourly allowance (no unlimited emails); walk-in alerts skipped (lookups are 503 then; deletes still in `admin_events`) | — | SAT `withRedisDown…` | OK-tested |
+| 23.17 | A caller writes a phone number into an alert by mistake | Hidden as "(number hidden)" in subject and body (+91, spaces, a leading 0); ids, counts and times kept | Email | SAT `phoneNumbers…`, SAIT `aNumberAnyCaller…` | OK-tested |
+| 23.18 | The email provider down, or no super admin with a verified email | The action goes through; error / warn log line ("reached no super admin"); not retried | — | code (`SecurityAlerts.queue`, `TeamEmailSender`) | OK-untested |
+| 23.19 | The change being alerted about rolls back | No email (sent after commit only) | — | code (`SecurityAlerts.send`) | OK-untested |
+| 23.20 | Any log line | One JSON object on one line: time, level (debug/info/warn/error), logger, message, requestId (in a request), thread, error (stack trace) | — | JLFT | OK-tested |
+| 23.21 | A message containing line breaks, quotes or control characters | Escaped; the line stays one line (no forged lines) | — | JLFT `aLineHas…`, `controlCharacters…` | OK-tested |
+| 23.22 | Every reply | `X-Request-Id`: 16 hex characters, new for each request, made by the server | — | SAIT `theUptimeCheck…` | OK-tested |
+| 23.23 | An outside uptime check on `/actuator/health` | 200 `{"status":"UP"}` (plus the probe group names) only, no token, no details; 503 DOWN when the database doesn't answer | — | SAIT `theUptimeCheck…`; AuthIntegrationTest | OK-tested |
+| 23.24 | Many sign-ins at once (a morning of admins) | Each alert is one Redis count and a queued email (the bounded background line; the caller's thread only when it is full); the sign-in never waits on the email provider | — | code | OK-untested |
+
+## 24. The Play review number (G1 of the Play launch plan; V160–V161: `admin_events` takes PLAY_REVIEW_SIGN_IN)
+
+Tests: `PRIT` = `PlayReviewIntegrationTest`, `PRNT` = `PlayReviewNumberTest`, `BIT` = `SalonBookingIntegrationTest`.
+
+| # | Scenario | API answer | Screen | Test | Verdict |
+|---|---|---|---|---|---|
+| 24.1 | `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` unset (the default) | That number signs in with an SMS code like any other | As always | PRNT `offUnless…` | OK-tested |
+| 24.2 | Only one set, a code not 6 digits or easy (111111, 123456, 654321), a number that isn't Indian mobile | The server refuses to start (IllegalStateException naming the variable) | — | PRNT `oneWithoutTheOther…` | OK-tested |
+| 24.3 | The reviewer asks for a code | 202; no SMS sent, none counted against the SMS budget | Code screen | PRIT `theReviewerSignsIn…` | OK-tested |
+| 24.4 | The reviewer types the fixed code | 200; a test account (first time) or their test account; security log, `admin_events` PLAY_REVIEW_SIGN_IN, the super admins emailed (no number, no code) | Signed in | PRIT `theReviewerSignsIn…` | OK-tested |
+| 24.5 | A refresh days later, OTP test mode off | 200: the review account stays signed in | — | PRIT `theReviewerSignsIn…` | OK-tested |
+| 24.6 | A wrong code; 10 tries in an hour then the right one | 400 `WRONG_CODE`; 429 `TOO_MANY_REQUESTS` from the 11th (right or wrong), one "being guessed" email; nothing created | "Wrong code" / "Wait" | PRIT `aWrongCode…` | OK-tested |
+| 24.7 | That number belongs to a real account (not a test account), or an admin | 400 `WRONG_CODE`; no alert | "Wrong code" | PRIT `neverARealAccount…` (real); code (admin) | OK-tested |
+| 24.8 | The review account made a member of a salon with a real owner | Its refresh 401 `TEST_MODE_OFF`; sign-in 400 `WRONG_CODE` | Signed out | PRIT `neverARealSalon…` | OK-tested |
+| 24.9 | Its own test salon's edit code | 202, no SMS; the fixed code unlocks editing (wrong: 400); counts as a try | Edit unlocked | PRIT `itsOwnTestSalons…` | OK-tested |
+| 24.10 | Another number typing the review code | 400 (the normal SMS code check); the SMS code works; a real account | As always | PRIT `everyOtherNumber…` | OK-tested |
+| 24.11 | The variables taken off after approval | Next refresh 401 `TEST_MODE_OFF` (within 15 minutes); the number gets SMS codes again | Signed out | code (`requireLive`) | OK-untested |
+| 24.12 | Redis down while the code is typed | 503 `SERVICE_BUSY`, never let through | "Try again" | code (`PlayReviewNumber.check`) | OK-untested |
+| 24.13 | The reviewer books at a salon whose owner isn't a test account (a real salon); at a test salon (the review salon) | 409 `REVIEW_TEST_SALONS_ONLY`, nothing booked; at a test salon 201 as usual; every other customer as before (no read while the number is off) | "This review account can book only at the review salon" | BIT `thePlayReviewAccountBooksOnlyAtATestSalon` | OK-tested |
