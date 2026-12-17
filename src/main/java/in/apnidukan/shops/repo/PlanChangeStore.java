@@ -286,6 +286,12 @@ public class PlanChangeStore {
                 ts(now), paymentId);
     }
 
+    /** The salon's payments kept to refund (refunded or not). */
+    public java.util.Set<String> refundsOf(UUID shopId) {
+        return new java.util.HashSet<>(jdbc.queryForList("SELECT payment_id FROM subscription_refunds_due "
+                + "WHERE shop_id = ?", String.class, shopId));
+    }
+
     /** Whether this payment is one to refund (kept in subscription_refunds_due, refunded or not). */
     public boolean refundKept(String paymentId) {
         Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM subscription_refunds_due WHERE payment_id = ?)",

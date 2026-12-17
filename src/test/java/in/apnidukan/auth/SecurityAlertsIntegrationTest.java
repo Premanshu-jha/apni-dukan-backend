@@ -200,6 +200,9 @@ class SecurityAlertsIntegrationTest {
         Email alert = waitForAlerts(1).get(0);
         assertThat(alert.subject()).isEqualTo("Clozest security: walk-in numbers deleted in a burst by Prem");
         assertThat(alert.body()).contains("has deleted 3 walk-in numbers from salons within an hour")
+                // Deepak 11: only the number (and what hangs on it) goes; the visits stay
+                .contains("takes the walk-in's number out of that salon for good")
+                .contains("the visits themselves stay").doesNotContain("walk-in's visits, birthday and messages")
                 .doesNotContain("Test Shop").doesNotContain(salon.toString());
         noNumbers(alert);
 

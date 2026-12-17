@@ -241,6 +241,11 @@ public class ShopOwnershipService implements TestAccountShops, in.apnidukan.comm
         return subscriptions.autoPayCancelWaiting(shopId);
     }
 
+    @Override
+    public boolean googlePlayStopPending(UUID shopId) {
+        return subscriptions.googlePlayStopWaiting(shopId);
+    }
+
     private OwnedShop owned(Shop shop) {
         boolean[] renewing = subscriptions.renewing(shop.getId());
         return new OwnedShop(shop.getId(), shop.getShopCode(), shop.details().name(), shop.getType().name(),

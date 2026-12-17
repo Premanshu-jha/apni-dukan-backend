@@ -540,11 +540,20 @@ public class CustomerStore {
                   AND (w.created_at, w.appointment_id) < (g.created_at, g.appointment_id)
                   AND w.appointment_id NOT IN (SELECT appointment_id FROM gone)
                 RETURNING 1
+            ),
+            unnamed AS (
+                UPDATE appointments SET guest_name = NULL
+                WHERE id IN (SELECT appointment_id FROM gone) AND guest_name IS NOT NULL
+                RETURNING 1
             )
             SELECT count(*) FROM gone
             """;
 
-    /** The walk-in was cancelled: its number goes with it, an older yes never comes back (caller's transaction). */
+    /**
+     * The walk-in was cancelled: its number goes with it, and so does the name typed with it (Pooja's G3: a walk-in
+     * that never became a visit keeps nothing), an older yes never comes back (caller's transaction). The same for
+     * purgeUnfinished (the no-shows and cancels whose day is over), in the same statement.
+     */
     public void dropWalkInContact(UUID appointmentId) {
         main.queryForObject(DROP_ONE, Integer.class, appointmentId);
     }
@@ -604,6 +613,23 @@ public class CustomerStore {
                             RETURNING 1)
                 SELECT count(*) FROM gone""", Integer.class, at(from), at(before), at(before), limit);
         return n == null ? 0 : n;
+    }
+
+    /**
+     * Pooja's G3: the typed name of walk-ins that kept no number (none was typed, or it went with a cancel or a
+     * no-show), started from {@code from} (the job's mark less its overlap) and before {@code before} (12 months ago):
+     * cleared, up to {@code limit} at a time; returns how many. A walk-in that still has its number keeps its name
+     * until the number goes (12 months after the number's last visit there, M5; or support's delete, M11; or the
+     * salon's closing, M10), which clears it in the same statement. Read through ix_appointments_walk_in_named (V220),
+     * each probe by walk_in_contacts' key.
+     */
+    public int forgetOldNames(Instant from, Instant before, int limit) {
+        return main.update("""
+                UPDATE appointments SET guest_name = NULL WHERE id = ANY (ARRAY(
+                    SELECT a.id FROM appointments a
+                    WHERE a.kind = 'WALK_IN' AND a.guest_name IS NOT NULL AND a.starts_at >= ? AND a.starts_at < ?
+                      AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.appointment_id = a.id)
+                    LIMIT ?)) AND guest_name IS NOT NULL""", at(from), at(before), limit);
     }
 
     /**

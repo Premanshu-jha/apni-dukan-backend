@@ -29,6 +29,8 @@ import java.time.LocalDate;
  *       number's first-notice record once no salon holds it (N4); and every hour, in batches, any first-notice record
  *       whose number no salon holds (whatever left it: a send that finished in the same instant as a delete, a
  *       deploy in between; Sneha's re-check);</li>
+ *   <li>the typed name of a walk-in that kept no number (none typed, or it went with a cancel or a no-show), 12
+ *       months after the visit (Pooja's G3; a cancel's or a no-show's name goes with its number already);</li>
  *   <li>walk-in come-back rows older than 12 months, WhatsApp queue rows older than 90 days (sent, skipped or
  *       cancelled; they hold the number) and wishes from before last year.</li>
  * </ul>
@@ -47,6 +49,8 @@ public class WalkInRetentionJob {
     static final Duration KEEP_MESSAGES = Duration.ofDays(90);
     /** The 12-month delete's mark (job_marks). */
     static final String MARK = "walk-in-keep";
+    /** The names' mark (job_marks): walk-ins without a number, 12 months after the visit (Pooja's G3). */
+    static final String NAMES_MARK = "walk-in-names";
     /**
      * Each round reads from this long before the last finished round's line: the unfinished-walk-in purge's look-back
      * plus a day (Siddharth's re-check). A no-show or cancelled walk-in row newer than a number's last visit keeps the
@@ -99,6 +103,13 @@ public class WalkInRetentionJob {
             gone += n;
         } while (n > 0);
         marks.advance(MARK, before, now);   // only once every number past the line went
+        // G3: the names of walk-ins without a number, 12 months after the visit, from their own mark
+        Instant namesFrom = marks.get(NAMES_MARK).map(m -> m.minus(MARK_OVERLAP)).orElse(Instant.EPOCH);
+        do {
+            n = statements.run(() -> customers.forgetOldNames(namesFrom, before, BATCH));
+            gone += n;
+        } while (n == BATCH);
+        marks.advance(NAMES_MARK, before, now);
         do {
             n = statements.run(() -> birthdays.deleteOrphans(BATCH));
             gone += n;

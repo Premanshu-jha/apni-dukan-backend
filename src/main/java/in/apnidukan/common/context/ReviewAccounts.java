@@ -13,4 +13,20 @@ public interface ReviewAccounts {
      * Every other customer: true, with no database read while the review number is off.
      */
     boolean mayBookAt(UUID customerId, UUID salonId);
+
+    /**
+     * Deepak 7: whether this customer may see test salons (one whose owner is a test account, as the Play review
+     * salon): only test accounts (the review account's included). Real customers never find one.
+     */
+    default boolean seesTestSalons(UUID customerId) {
+        return false;
+    }
+
+    /**
+     * Deepak 7: this salon is a test salon and this customer is no test account: to them it isn't there (404 as an
+     * unknown salon, in search, on its page, by its code, and when booking).
+     */
+    default boolean hiddenFrom(UUID customerId, UUID salonId) {
+        return false;
+    }
 }

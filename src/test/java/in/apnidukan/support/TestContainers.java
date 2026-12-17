@@ -94,7 +94,14 @@ public final class TestContainers {
 
     public static synchronized GenericContainer<?> redis() {
         if (redis == null) {
+            // No persistence and lazy flushes: every test class empties Redis in its setUp (FLUSHALL), and with
+            // redis:7's default save points each FLUSHALL also writes an empty RDB file to disk synchronously
+            // (redis.io, FLUSHALL), which on a busy CI runner sometimes took longer than the app's 500 ms command
+            // timeout ("Redis command timed out" in SalonSearch's and SalonBooking's setUp, Dec 2026). The tests never
+            // need a snapshot; the app's timeout stays as production has it
             redis = new GenericContainer<>("redis:7-alpine")
+                    .withCommand("redis-server", "--save", "", "--appendonly", "no", "--lazyfree-lazy-user-flush",
+                            "yes")
                     .withExposedPorts(6379)
                     .waitingFor(Wait.forLogMessage(".*Ready to accept connections.*\\s", 1)
                             .withStartupTimeout(Duration.ofMinutes(2)));

@@ -1668,12 +1668,16 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   from the messages, which go after 90 days), and a send that finishes after the delete writes none (it finds its row
   ended; the delete holds the number's messages first). A suspended, sent-back or closed salon sends nothing
   (`SALON_NOT_LIVE`) and queues nothing. Every hour the retention job also deletes, in batches, any first-notice record
-  whose number no salon holds. The STOP list is always kept (the number's own choice). The 12-month delete
+  whose number no salon holds, and clears the typed name of walk-ins that kept no number 12 months after the visit
+  (a cancelled or no-show walk-in's name goes with its number at once): every walk-in's name now goes 12 months after
+  that visit (or, with a number, 12 months after the number's last visit there), matching the 12-month keeping of a
+  walk-in's details (Pooja's G3; the policy's own text is in the apps' policy pages). The STOP list is always kept (the number's own choice). The 12-month delete
   reads only the rows that crossed the line since its last round (`job_marks`, V170).
 - **Who gets messages:** only a number with a completed walk-in at that salon (a first-time kept walk-in gets no
   reminder); a wish's name is letters and spaces only, at most 30 letters as read (never a split conjunct). A STOP
-  shows as STOPPED only where the number has a completed walk-in at the salon. Number lookups at the counter: 120 an
-  hour per person, the WhatsApp state, the loyalty number and the walk-in form's prices for a number together; 503 `SERVICE_BUSY` while Redis doesn't answer. An online customer's birthday on their page: owner only. A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
+  shows as STOPPED only where the number has a completed walk-in at the salon. Number lookups at the counter: 120
+  distinct numbers an hour per person (the same number again is free), the WhatsApp state, the loyalty number and
+  the walk-in form's prices for a number together (`NumberReads`: keyed hashes in Redis for an hour, never the number); 503 `SERVICE_BUSY` while Redis doesn't answer. An online customer's birthday on their page: owner only. A walk-in rarely knows which salon has their number, and support people can't open salon pages, so
   support first finds the salons holding it: `POST /admin/salon/walk-in-numbers/lookup {phone}` (support people and
   super admins only, 403 `SUPPORT_ONLY` for field agents and anyone else; +91 / 0 / spaces taken off, 400
   `INVALID_PHONE`) answers `[{shopId, shopCode, salonName, walkIns, birthday, loyalty}]`, by name, at most 50, `[]` when
@@ -1724,6 +1728,28 @@ effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
   answer."; a declined one "Your leave request wasn't approved".
 - `GET /salon/leave-requests/mine` answers the JSON `null` before the barber's first request.
 - Scenarios: `docs/scenarios.md`, "Grow/Pro stream B".
+
+## The one-time notice about the three plans (V230; Pooja's F5)
+
+`PlanLaunchNoticeJob` tells each live salon (approved, with a trial or paid month) that existed before this release,
+once: "New plans" / "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro ₹1,999 a
+month. …changed on {day}: read them." in the owner's language (notices/*.properties, `SUBSCRIPTION_NEW_PLANS`), in the
+app and as a push, opening `/terms`.
+
+- **Before the release** means created before the moment V230 ran (`release_marks` 'plans-launch'). Salons made later
+  never get it.
+- **Once only:** a row per salon in `plan_launch_notices` (primary key), written in the notice's transaction; a second
+  server or a restart inserts nothing and sends nothing.
+- **When:** every 10 minutes from start, 200 salons a transaction, one server at a time, 9 AM to 9 PM India time; and
+  only once the trials have moved (Pooja's round 6): `subscription_enforcement` has its row from this release (the
+  first server start with payments set up wrote it, `SubscriptionService.beginEnforcement`, at or after the
+  `release_marks` moment). A server without payments set up never sends it.
+- **The date:** `RELEASE_DATE` (`app.plans.release-date`, default 2026-12-17), written "17 Dec 2026" as the other
+  subscription notices.
+- **Go-live check: one day everywhere.** `RELEASE_DATE`, `POLICY_CUSTOMER_VERSION`, `POLICY_PARTNER_VERSION` and both
+  apps' `policiesUpdated` (`src/lib/business.ts`) must all be the actual go-live day, India date, the day payments are
+  set up (the trials move then): otherwise the notice, the policy pages and the consent prompts disagree. Set the
+  three variables in Railway before deploying if the day isn't 2026-12-17.
 
 ## Run it on your laptop
 
@@ -1778,7 +1804,10 @@ effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
    see "Database changes").
 4. **Tests:** `mvn test` (or right-click `src/test/java` → Run tests). They start their own Postgres, Redis and S3
    stand-in in Docker (Testcontainers), so Docker must be running; they never touch Neon, Redis Cloud or R2.
-   Without Docker the integration tests are skipped on your laptop (on CI they always run).
+   Without Docker the integration tests are skipped on your laptop (on CI they always run). The test Redis runs
+   without persistence and with lazy flushes (`--save "" --appendonly no --lazyfree-lazy-user-flush yes`): each test
+   class's `FLUSHALL` would otherwise write an RDB file to disk synchronously, which on a busy CI runner sometimes
+   passed the app's 500 ms Redis timeout ("Redis command timed out" in a setUp). The 500 ms stays as in production.
    `mvn verify` also runs the code checks (coverage gate, SpotBugs). It needs Docker, because without the integration
    tests the coverage gate fails; use `mvn verify -Djacoco.skip=true` if Docker isn't running.
 
@@ -2250,6 +2279,8 @@ visit's reminder still to go).
 | `GET /admin/tickets?pro=true` | support | only tickets from Pro salons; every summary has `pro`, `callbackAt`, `callbackDoneAt` |
 | `POST /admin/tickets/{id}/called` | support who may open it | marks the call-back done (409 `WRONG_STATUS` if it isn't one waiting) |
 | `GET /admin/tickets` | support | Pro salons' tickets first on every page, then newest activity; next page `before`, `beforeId`, `beforePro` (the last one's `lastMessageAt`, `id`, `pro`; `beforePro` optional) |
+| `GET /admin/tickets/{id}/shop-plan` | support (tickets they hold), super admins | the ticket person's salon: plan, price, state, trial/paid until, AutoPay ON/STOP_PENDING/OFF, Razorpay or Google Play, last payment's date and status (no other amounts, no ids) |
+| `POST /admin/tickets/{id}/no-answer` | support who may open it | a call-back rang and not answered: counted (`attempts`, `lastAttemptAt` in the waiting list), still waiting |
 | `GET /admin/tickets/callbacks?afterDue=&afterId=` | support (their own), super admins | call-backs waiting, oldest due first, 200 a page (next: the last row's `dueAt` and `ticketId`): `[{ticketId, number, status, askedAt, dueAt, overdue, shopId, salonName, phone, requester, assigneeId, assigneeName}]` |
 | `POST /bookings` `{…, expectedPricePaise}` | customer | optional; a different total is 409 `PRICE_CHANGED` (`details.pricePaise`) |
 | `POST /admin/shops/{id}/subscription/stop-autopay` `{reason}` | super admins | stops AutoPay (Razorpay cancelled after the commit), timeline note; 409 `NO_AUTOPAY` / `SUBSCRIPTION_NOT_STARTED` |
@@ -4994,6 +5025,10 @@ migration setting the whole list again, in case a database had run an older V160
 did: production is at V121, and the performance test branch got V122–V152 only, so every database that runs V160 runs
 the merged one, which keeps them. Nothing to do; if a database is ever found with V160 applied from before
 `49818b2`, set the list again there (V160's list) before going on.
+
+**V220 (Pooja's G3)** builds the partial index `ix_appointments_walk_in_named` (walk-ins whose name is still kept,
+by start) CONCURRENTLY (V24's rules). The first retention round after the deploy clears the names of all walk-ins
+without a number older than 12 months, in batches of 1,000.
 
 **V184 and V38 (note for Siddharth).** V184's `ix_appointments_customer_done` (shop, customer, start; completed visits
 with a customer) can also serve what V38's `ix_appointments_completed_customers` (shop, customer; completed online

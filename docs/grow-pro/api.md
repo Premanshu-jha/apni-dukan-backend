@@ -56,13 +56,15 @@ Who: anyone who may add walk-ins. Body `{"phone": "98480 12345"}` (as typed; 400
   number has a completed walk-in, elsewhere a STOP is `NO` with `since` null, also after a walk-in with the number was
   added and cancelled), `NO` (W01; a yes at another salon is `NO` here).
 - `since`: when the yes (or the STOP) was given; null for `NO`.
-- At most 120 numbers an hour per person, this call and `POST /salon/loyalty/number` together (one count): 429
-  `TOO_MANY_REQUESTS` with `Retry-After`; while that count can't be checked (Redis down), 503 `SERVICE_BUSY` with
+- At most 120 **distinct** numbers an hour per person, this call, `POST /salon/loyalty/number` and `POST
+  /salon/walk-ins/prices` together (one count; looking at a number already counted this hour, on any of them, is free,
+  so the prices' minute refresh costs nothing): 429 `TOO_MANY_REQUESTS` with `Retry-After` for the 121st number; while that count can't be checked (Redis down), 503 `SERVICE_BUSY` with
   `Retry-After` (the screen waits and tries again), never let through.
 - Messages (T1–T3) go only to a number with a completed walk-in at this salon: a first-time walk-in kept for later
   gets no reminder (`whatsAppReminderAt` null), and a wish's `{name}` is the latest name of a completed visit, letters
   and spaces only (no digits or signs), at most 30 characters.
-- `available`: the plan has WhatsApp (Grow, Pro). False on Start: show no tick.
+- `available`: the plan has WhatsApp (Grow, Pro) and WhatsApp is set up (Deepak 3: the provider and the reminder's
+  templates). False on Start, or before it is set up: show no tick and none of its WhatsApp lines.
 - `capUsedUp`: this month's messages are used up (W04); null on Start.
 
 ### 1.3 `GET /api/v1/salon/customers/{id}/whatsapp` (new)
@@ -84,7 +86,8 @@ Who: owner and helpers; `{id}` as in the Customers list; 404 `CUSTOMER_NOT_FOUND
   Grow/Pro, only if they completed a visit here in the last 12 months, and to the owner only: helpers get null, as
   for the online customer's number). Null when none.
 - `wishedOn`: this salon's last wish; null if never (show "Wished on" only when set).
-- `canAddBirthday`: a walk-in with `YES` and no birthday, on Grow/Pro.
+- `canAddBirthday`: a walk-in with `YES` and no birthday, on Grow/Pro, while WhatsApp is set up (the wish goes on
+  WhatsApp).
 
 ### 1.4 `PUT /api/v1/salon/customers/{id}/birthday`, `DELETE` the same (new)
 
@@ -94,7 +97,8 @@ doesn't have), 409 `BIRTHDAY_NEEDS_YES` (not a walk-in number with `YES`), 409 `
 
 ### 1.5 `GET /api/v1/salon/whatsapp/month` (new)
 
-Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01"}`. `cap`: Grow and trial 150, Pro 300, Start 0.
+Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01", "live": true}`. `cap`: Grow and trial 150, Pro
+300, Start 0. `live: false` (Deepak 3): WhatsApp isn't set up yet: say messages aren't on yet, never that they go.
 Restarts at 00:00 India time on the 1st. Messages not sent (STOP, cap, not set up) don't count. Every plan's cap is
 also in the Subscription view, `plans.whatsAppCaps`: `{"START": 0, "GROW": 150, "PRO": 300}` (the trial has Grow's),
 so the app keeps no constant of its own.
@@ -105,7 +109,7 @@ Every salon appointment view has it: the day screen (`GET /salon/day`, its colum
 (and its deltas), history, and the walk-in answers (`POST /salon/walk-ins` and the changes to it).
 `"whatsAppReminderAt": "<instant>"` for a walk-in kept for later whose WhatsApp reminder will go then (W07's line);
 `null` whenever none will: never queued (kept within 75 minutes, Start, no yes, the number sent STOP, this month's
-messages used up), and once it went, was cancelled, or stopped being able to go (STOP, the month used up, the yes
+messages used up, WhatsApp not set up: Deepak 3), and once it went, was cancelled, or stopped being able to go (STOP, the month used up, the yes
 ended). When it stops being able to go, the walk-in's row is written again, so the day screen's ETag and deltas bring
 the change.
 
@@ -301,11 +305,10 @@ visit.
   {"percent": 50} | null}`: every active service priced for this number, `pricedAs` `OFFER`, `LOYALTY` or `LIST`. The
   sum of the chosen services is exactly the total `POST /salon/walk-ins` checks (`expectedPricePaise`). The screen
   reads it when a number is typed (and again with the minute's refresh); without a number, `GET /walk-ins/prices`
-  as today (its items now also carry `pricedAs`). With a number it counts on the person's one count of 120 number
-  lookups an hour (with §1.2 and §4.2: Nikhil's R2): 429 `TOO_MANY_REQUESTS` with `Retry-After`, 503 `SERVICE_BUSY`
-  while the count can't be checked; the GET without a number doesn't count. **For the partner app:** a form left open
-  with a number typed and refreshing every minute uses 60 of the 120 an hour, so refresh it only while the form is on
-  screen, and keep the last prices on a 429.
+  as today (its items now also carry `pricedAs`). With a number it counts on the person's one count of 120 distinct
+  numbers an hour (with §1.2 and §4.2: Nikhil's R2): a number already counted is free (its minute refresh too); 429
+  `TOO_MANY_REQUESTS` with `Retry-After` for the 121st number, 503 `SERVICE_BUSY` while the count can't be checked;
+  the GET without a number doesn't count. On a 429 the screen keeps its last prices.
 - **The walk-in** (`POST /salon/walk-ins`) and **the customer app's booking** (`POST /bookings`) price the same way;
   each service line has `"pricedAs"` (`OFFER` / `LOYALTY` / `LIST`) and, on its `LOYALTY` lines, `"loyaltyPercent"`
   (on every read of the visit: the day, upcoming, history, my bookings), and the answer of the walk-in or booking
@@ -344,7 +347,8 @@ null ("Walk-ins count for loyalty only with their number").
 
 ## 5. Pro insights — built (stream C)
 
-- **Did my offer work?** `GET /api/v1/salon/offers/{id}/result` (owner and helpers; Pro, else 409 `PLAN_FEATURE`;
+- **Did my offer work?** `GET /api/v1/salon/offers/{id}/result` (not used by the apps: they ask the batch below for
+  the offers on screen; kept for one offer at a time; owner and helpers; Pro, else 409 `PLAN_FEATURE`;
   ended offers only — ended early, or its last day over — else 409 `WRONG_STATUS`; 404 `OFFER_NOT_FOUND`):
   `{"visits": 23, "usual": 14}`. `visits`: completed visits (by their start) in the hours the offer actually ran (each
   day from its first to its last or the day it was ended, within its hours, from when it was published, until it was
@@ -372,11 +376,23 @@ null ("Walk-ins count for loyalty only with their number").
   branch per status and Pro group (V182, V183; F3).
 - **Call-backs waiting** (the admin view): `GET /api/v1/admin/tickets/callbacks` → `[{"ticketId", "number"
   ("CLZ-1042"), "status", "askedAt", "dueAt", "overdue", "shopId", "salonName", "phone" ("98480 12345", the owner's
-  sign-in number), "requester", "assigneeId", "assigneeName"}]`: asked and not called yet, oldest due first, 200 a
+  sign-in number), "requester", "assigneeId", "assigneeName", "attempts", "lastAttemptAt"}]`: asked and not called yet, oldest due first, 200 a
   page. The next page (L7): `?afterDue=<the last row's dueAt>&afterId=<its ticketId>` (both or neither, else 400
   `VALIDATION_FAILED` `details.afterId`); a page of fewer than 200 is the last. Support people see the ones they hold,
   super admins all; 404 for anyone else. `shopId`/`salonName` null when
   they no longer own a salon; `phone` null for a deleted account. Mark one called with `POST …/{id}/called`.
+  `attempts` / `lastAttemptAt`: the tries nobody answered (0 / null), each recorded with **No answer** (Deepak's 6):
+  `POST /api/v1/admin/tickets/{id}/no-answer`, no body → the ticket (as `…/called`); the call-back stays waiting (a
+  `CALLBACK_NO_ANSWER` event on its timeline); 409 `WRONG_STATUS` when it isn't one waiting; 404 for a ticket the
+  person can't open. Asking again starts the count from 0.
+- **The salon's plan and payments, for support** (Deepak's 1): `GET /api/v1/admin/tickets/{id}/shop-plan` → 200
+  `{"shopName", "role" (the ticket person's: OWNER / HELPER / BARBER), "plan" ("START" | "GROW" | "PRO", in effect
+  now), "pricePerMonth" (that plan's, rupees), "state" ("NONE" | "TRIAL" | "PAID" | "AUTOPAY" | "GRACE" | "HIDDEN",
+  as the owner's screen), "trialEndsAt", "paidUntil", "autoPay" ("ON" | "STOP_PENDING" | "OFF"), "paysWith"
+  ("RAZORPAY" | "GOOGLE_PLAY" | null), "lastPayment": {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"),
+  "test"} | null}`. Read only; no other amounts, no payment, subscription or shop ids. A support person on the tickets
+  they hold, super admins on any (404 otherwise, as the ticket); 404 `SALON_NOT_FOUND` when the person works in no
+  salon.
 - `POST /api/v1/help/callback` — owner of a Pro salon, body `{}`. Answer 201
   `{"askedAt": "…", "phone": "98480 12345", "inCallHours": true}` (`inCallHours`: asked from 10:00 to 18:59 India time;
   false from 19:00 to 09:59). 409 `CALLBACK_WAITING` (`details` = the waiting one's body) while one waits; 403
@@ -386,7 +402,8 @@ null ("Walk-ins count for loyalty only with their number").
 - Admin: `POST /api/v1/admin/tickets/{id}/called` → the ticket; 409 `WRONG_STATUS` when it isn't a call-back waiting.
 - A call-back is **due** the next call-hours morning: 10:00 India time after it was asked (asked before 10:00: that
   day's 10:00). There is no separate field: a waiting call-back's admin list item carries that time as its usual
-  `dueBy` (instead of the ticket's 5-day due day), so the Due-soon / Overdue views and their counts include it then; the
+  `dueBy` (instead of the ticket's 15-day due day: TicketService.DUE_DAYS, the grievance promise), so the Due-soon /
+  Overdue views and their counts include it then; the
   Call-backs waiting view's rows have it as `dueAt` (with `overdue`). Resolving the ticket, or its auto-close,
   sets `callbackDoneAt` when it wasn't set (D2).
 
@@ -402,23 +419,31 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   the owner can set AutoPay up again. 409 `SUBSCRIPTION_NOT_STARTED` (no subscription yet), 409 `NO_AUTOPAY` (none to
   stop). Timeline: "AutoPay stopped by a super admin: {reason}". The subscription (here, and the owner's and the
   admin's `GET …/subscription`) has `"autoPayStopPending": true` until Razorpay confirms the cancel (M3; also after a
-  closing, M13). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
+  closing, M13), and `"googlePlayStopPending": true` until Google confirms a Google Play stop (A2; the M13 delete
+  answer has both). The owner gets `SUBSCRIPTION_STOPPED_CLOZEST` in the app ("AutoPay stopped by Clozest":
+  nothing more is charged, the salon stays on until its paid time ends, AutoPay can be set up again; Deepak's 4). Only Razorpay's own "not cancellable in cancelled/expired/completed status" counts as cancelled; any
   other refusal is tried again.
 - **Check a payment again** (D7): `POST /api/v1/admin/shops/{id}/subscription/check-payment`, no body → 200
-  `{"paidInvoices": 2, "applied": [{"paymentId": "pay_…", "periodEnd": "…", "result": "UPDATED"}], "subscription":
+  `{"paidInvoices": 2, "applied": [{"paymentId": "pay_…", "periodEnd": "…", "result": "CREDITED"}], "subscription":
   {…as above}}`. Reads the subscription's paid invoices back from Razorpay (the latest 100); each whose payment isn't
   in the payments ledger (M2: whatever month it paid for, so a lost second charge for a month paid already is found
   and refunded in full as a same-month double charge) is applied exactly as its `subscription.charged` webhook would
   have been (paid time, the owner's message, the ledger), with the plan its amount paid for, not the subscription's
   plan of now (L2), once (`applied` empty when nothing was missed; a late webhook then changes nothing).
-  `result` is the webhook's (`UPDATED`, `CREDITED`, `REFUNDING`, `DUPLICATE`…). 409 `SUBSCRIPTION_NOT_STARTED`, 409
+  `result` is what the charge did (A1): `CREDITED` (it pays its month; another charge of that month going back, if
+  any), `REFUNDING_DOUBLE` (a second charge for a month paid: going back in full), `REFUNDING_CLOSED` (the shop is
+  closed or its owner deleted: going back in full) or `NOTHING` (nothing changed for the salon). 409 `SUBSCRIPTION_NOT_STARTED`, 409
   `NO_AUTOPAY` (no Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer; nothing applied).
 - **Refunds that don't go through** (D6): `GET /api/v1/admin/subscriptions/refunds/failing` → `[{"paymentId",
-  "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE"), "attempts", "failures",
+  "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE" | "SHOP_CLOSED"), "attempts", "failures",
   "createdAt", "lastTriedAt"}]`, newest first, at most 200: not refunded yet, and Razorpay failed it at least once or
   it was tried 3 times. `GET /api/v1/admin/subscriptions/waiting` → `{"failingRefunds": 2, "cancelsStuck": 1}` for
   the menu's alert (`cancelsStuck`, M3: AutoPay cancels Razorpay hasn't confirmed after 3 tries or an hour: they may
-  still charge). The server also logs an ERROR on each try from then ("see Admin > Payments"), as kirana's.
+  still charge). The server also logs an ERROR on each try from then ("see Admin > Payments"), as kirana's, and while
+  either count is above 0 the super admins get one security-alert email ("Clozest security: payments need a look":
+  how many of each, pointing to More → Payments; no phone, email or id) at most once every 6 hours (Deepak's 2).
+  A charge that lands for a closed shop, or one whose owner deleted their account, is refunded in full by itself
+  (reason `SHOP_CLOSED`, its webhook result `REFUNDING_CLOSED`; Deepak's 5).
   `POST /api/v1/admin/subscriptions/refunds/{paymentId}/settled`, body `{"note": "…"}` (3–200 characters, else 400
   `VALIDATION_FAILED` `details.note`) → 204: paid back by hand, never tried again (a `refund.failed` arriving later
   changes nothing), off the list, and a minus row in the payments ledger marked by hand (M1). 409 `NOT_FAILING` when
@@ -549,3 +574,19 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
   is hidden for it).
 - Counts as a salon read, with the salon page: 429 `TOO_MANY_REQUESTS` with `Retry-After` past 60 a minute per person.
 - Then open the salon's page with `GET /api/v1/salons/{id}` as usual.
+
+## 10. App-side panel round (Kiran, `fix/panel2-kiran`)
+
+- **`GET /api/v1/admin/system/whatsapp`** (anyone on the team; others 403) → 200 `{"live": false}`. `live`: walk-ins'
+  WhatsApp is set up (the provider, and the reminder's templates in both forms: `REMINDER` and `REMINDER_FIRST` in
+  `WHATSAPP_WALK_IN_TEMPLATES`). While false the apps get no WhatsApp promise: `whatsAppReminderAt` null and nothing
+  queued, `available: false` on the number state (no tick), `canAddBirthday: false`, the dashboard's Due counts no
+  walk-in as reminded, and `GET /salon/whatsapp/month` says `live: false`.
+- **Test salons** (any salon whose owner is a test account, as the Play review salon): real customers never see them
+  in the list or search (`GET /salons`), and get 404 `SALON_NOT_FOUND` for the page, by-code, services, free times
+  and booking. Test accounts (the review account's included) see and book them as usual.
+- **START** is understood in the same six languages as STOP (the words are drafts until Lakshmi checks them). The
+  STOP reply goes as template T5 (`STOPPED` in `WHATSAPP_WALK_IN_TEMPLATES`) in the number's saved yes language when
+  it is approved there; otherwise the plain English reply, as before.
+- **M13 delete answer** gains `googlePlayStopPending` (the same name as Divya's M3): the Google Play renewal was asked
+  to stop and Google hasn't confirmed it yet. Nothing is refunded.

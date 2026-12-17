@@ -309,8 +309,22 @@ class PrioritySupportIntegrationTest {
         assertThat(list(get("/admin/tickets/callbacks?afterDue=" + second.get("dueAt") + "&afterId="
                 + second.get("ticketId"), boss))).isEmpty();
         assertThat(get("/admin/tickets/callbacks?afterDue=" + first.get("dueAt"), boss).status()).isEqualTo(400);
+        // Deepak's 6: rang twice, nobody answered: counted and shown, still waiting
+        assertThat(first).containsEntry("attempts", 0).containsEntry("lastAttemptAt", null);
+        CLOCK.set(india("2026-12-18T10:05"));
+        assertThat(post("/admin/tickets/" + first.get("ticketId") + "/no-answer", null, boss).status()).isEqualTo(200);
+        CLOCK.set(india("2026-12-18T11:30"));
+        assertThat(post("/admin/tickets/" + first.get("ticketId") + "/no-answer", null, boss).status()).isEqualTo(200);
+        Map<Object, Object> tried = new java.util.HashMap<>((Map<?, ?>) list(get("/admin/tickets/callbacks", boss))
+                .get(0));
+        assertThat(tried).containsEntry("ticketId", first.get("ticketId")).containsEntry("attempts", 2)
+                .containsEntry("lastAttemptAt", india("2026-12-18T11:30").toString());
+        assertThat(list(get("/admin/tickets/callbacks", boss))).hasSize(2);
+        assertThat(get("/help/callback", owner).text()).as("the owner's call-back still waits").isNotEqualTo("null");
         // Called: off the list
         assertThat(post("/admin/tickets/" + first.get("ticketId") + "/called", null, boss).status()).isEqualTo(200);
+        assertThat(post("/admin/tickets/" + first.get("ticketId") + "/no-answer", null, boss).code())
+                .isEqualTo("WRONG_STATUS");
         assertThat(list(get("/admin/tickets/callbacks", boss))).hasSize(1);
         // Not support: the owner gets no page
         assertThat(get("/admin/tickets/callbacks", owner).status()).isIn(403, 404);
@@ -318,6 +332,53 @@ class PrioritySupportIntegrationTest {
 
     private String nameOf(UUID shop) {
         return jdbc.queryForObject("SELECT name FROM shops WHERE id = ?", String.class, shop);
+    }
+
+    @Test
+    void supportSeesThePlanAndPaymentsOfTheSalonBehindATicketTheyHoldAndNothingMore() {
+        // Deepak's 1: the owner's ticket; the salon is on AutoPay (Razorpay), paid until 10 Jan, its last charge paid
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, paid_until, bookable_until, plan, "
+                        + "paid_plan, razorpay_subscription_id, razorpay_status, subscription_made_at, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, 'PRO', 'PRO', 'sub_SUPPORT1', 'ACTIVE', ?, ?, ?)", pro,
+                java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofDays(40))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(24))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(27))),
+                java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofDays(40))), java.sql.Timestamp.from(NOW),
+                java.sql.Timestamp.from(NOW));
+        jdbc.update("INSERT INTO subscription_payments (id, shop_id, source, kind, external_id, amount_paise, paid_at, "
+                + "period_end, test, imported, plan, created_at) VALUES (?, ?, 'WEBSITE', 'CHARGE', 'pay_SUP1', 199900, ?, ?, "
+                + "false, false, 'PRO', ?)", UUID.randomUUID(), pro, java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofDays(6))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(24))), java.sql.Timestamp.from(NOW));
+        String ticket = ask(owner, "Is my AutoPay still on for this month");
+        Reply r = get("/admin/tickets/" + ticket + "/shop-plan", boss);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        Map<String, Object> plan = map(r.body());
+        assertThat(plan).containsOnlyKeys("shopName", "role", "plan", "pricePerMonth", "state", "trialEndsAt",
+                "paidUntil", "autoPay", "paysWith", "lastPayment")
+                .containsEntry("role", "OWNER").containsEntry("plan", "PRO").containsEntry("pricePerMonth", 1999)
+                .containsEntry("autoPay", "ON").containsEntry("paysWith", "RAZORPAY")
+                .containsEntry("paidUntil", NOW.plus(java.time.Duration.ofDays(24)).toString());
+        assertThat(map(plan.get("lastPayment"))).containsOnlyKeys("paidAt", "status", "test")
+                .containsEntry("status", "PAID").containsEntry("test", false)
+                .containsEntry("paidAt", NOW.minus(java.time.Duration.ofDays(6)).toString());
+        assertThat(r.text()).doesNotContain("pay_SUP1").doesNotContain("sub_SUPPORT1").doesNotContain("199900")
+                .doesNotContain(pro.toString());
+        // A support person: only on a ticket they hold
+        UUID support = person("9000000020", "Sunita");
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", support);
+        jdbc.update("UPDATE tickets SET assignee_id = NULL WHERE id = ?::uuid", ticket);
+        assertThat(get("/admin/tickets/" + ticket + "/shop-plan", support).status()).isEqualTo(404);
+        jdbc.update("UPDATE tickets SET assignee_id = ? WHERE id = ?::uuid", support, ticket);
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", support).body())).containsEntry("plan", "PRO");
+        // Not on the team: no page; a customer's ticket: no salon
+        assertThat(get("/admin/tickets/" + ticket + "/shop-plan", owner).status()).isIn(403, 404);
+        String fromCustomer = ask(customer, "My booking didn't show up in the app", "CUSTOMER");
+        assertThat(get("/admin/tickets/" + fromCustomer + "/shop-plan", boss).code()).isEqualTo("SALON_NOT_FOUND");
+        // AutoPay stop asked, not yet confirmed: STOP_PENDING
+        jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) VALUES ('sub_SUPPORT1', ?, ?)",
+                pro, java.sql.Timestamp.from(NOW));
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay",
+                "STOP_PENDING");
     }
 
     // ---------- helpers ----------

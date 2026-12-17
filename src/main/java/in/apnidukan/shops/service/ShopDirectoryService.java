@@ -39,6 +39,10 @@ public class ShopDirectoryService implements ShopDirectory {
             + "FROM shops s, p "
             + "WHERE s.status = 'APPROVED' AND s.type = ? AND ST_DWithin(s.location, p.g, ?, false)";
 
+    /** Deepak 7: shops whose owner is a test account (the Play review salon), for real customers. */
+    private static final String NOT_TEST_SALON = " AND NOT EXISTS (SELECT 1 FROM shop_members o JOIN users ou "
+            + "ON ou.id = o.user_id WHERE o.shop_id = s.id AND o.role = 'OWNER' AND ou.test_account)";
+
     /** Salons that paused online bookings (a salon-module table, read here so a page is never cut short by them). */
     private static final String NOT_PAUSED = " AND NOT EXISTS (SELECT 1 FROM salon_pauses sp "
             + "WHERE sp.shop_id = s.id AND sp.paused_until > ?)";
@@ -146,7 +150,7 @@ public class ShopDirectoryService implements ShopDirectory {
     @Override
     public List<ShopCard> nearby(String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
                                  int radiusMetres, int limit, Cursor after, boolean skipPausedSalons,
-                                 Search search) {
+                                 Search search, boolean withTestSalons) {
         StringBuilder sql = new StringBuilder(NEARBY_SQL);
         List<Object> args = new ArrayList<>(List.of(longitude.doubleValue(), latitude.doubleValue(), type,
                 (double) radiusMetres));
@@ -157,6 +161,9 @@ public class ShopDirectoryService implements ShopDirectory {
                 sql.append(NOT_LAPSED);
                 args.add(Timestamp.from(Instant.now(clock)));
             }
+        }
+        if (!withTestSalons) {
+            sql.append(NOT_TEST_SALON);
         }
         if (search != null) {
             sql.append(" AND (").append(search.textMatches("lower(s.name)"));

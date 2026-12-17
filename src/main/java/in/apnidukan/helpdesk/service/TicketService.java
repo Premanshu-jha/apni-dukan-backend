@@ -817,12 +817,26 @@ public class TicketService {
 
     /** What people write to stop WhatsApp messages from us, in the apps' languages (the whole message). */
     static final Set<String> STOP_WORDS = Set.of("stop", "रोकें", "रोको", "बंद करो", "ఆపు", "ఆపండి", "थांबवा",
-            "थांबा", "நிறுத்து", "நிறுத்துங்கள்", "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "unsubscribe");
+            "थांबा", "நிறுத்து", "நிறுத்துங்கள்", "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "unsubscribe",
+            "स्टॉप", "స్టాప్", "ஸ்டாப்", "ಸ್ಟಾಪ್"); // "stop" typed in each script (स्टॉप: Hindi and Marathi), as START
 
-    /** START (as STOP: any case, a full stop after it). */
+    /**
+     * What people write to get WhatsApp messages from us again, in the same six languages as STOP (Deepak 9/10; the
+     * whole message). Checked by Lakshmi: the everyday words, in the same two forms as STOP (familiar and polite), and
+     * "start" typed in each script.
+     */
+    static final Set<String> START_WORDS = Set.of("start",
+            "शुरू", "शुरू करें", "शुरू करो", "चालू करो", "चालू करें", "चालू", "स्टार्ट", // Hindi (स्टार्ट: Marathi too)
+            "ప్రారంభించు", "ప్రారంభించండి", "మొదలు పెట్టు", "మొదలు పెట్టండి",
+            "మొదలుపెట్టు", "మొదలుపెట్టండి", "స్టార్ట్", "స్టార్ట్ చేయండి",   // Telugu
+            "सुरू करा", "सुरू", "चालू करा", "पुन्हा सुरू करा",   // Marathi
+            "தொடங்கு", "தொடங்குங்கள்", "ஆரம்பி", "ஆரம்பியுங்கள்", "ஸ்டார்ட்",   // Tamil
+            "ಪ್ರಾರಂಭಿಸಿ", "ಶುರು ಮಾಡಿ", "ಶುರು ಮಾಡು", "ಶುರು", "ಸ್ಟಾರ್ಟ್");   // Kannada
+
+    /** START in any of the six languages (as STOP: any case, a full stop after it). */
     static boolean isStart(String text) {
         String t = text == null ? "" : text.strip().replaceAll("[.!।]+$", "").strip().toLowerCase(Locale.ROOT);
-        return "start".equals(t);
+        return START_WORDS.contains(t);
     }
 
     /** The 10-digit Indian mobile of a WhatsApp number (91 and the 10 digits), or null (M6: one format). */
