@@ -1808,6 +1808,8 @@ app and as a push, opening `/terms`.
    without persistence and with lazy flushes (`--save "" --appendonly no --lazyfree-lazy-user-flush yes`): each test
    class's `FLUSHALL` would otherwise write an RDB file to disk synchronously, which on a busy CI runner sometimes
    passed the app's 500 ms Redis timeout ("Redis command timed out" in a setUp). The 500 ms stays as in production.
+   The S3 stand-in is pinned to Adobe S3Mock `5.2.3` (not `latest`), so a new S3Mock release can't change the tests'
+   storage without anyone noticing; update it on purpose (`TestContainers.minio`) and let CI run.
    `mvn verify` also runs the code checks (coverage gate, SpotBugs). It needs Docker, because without the integration
    tests the coverage gate fails; use `mvn verify -Djacoco.skip=true` if Docker isn't running.
 

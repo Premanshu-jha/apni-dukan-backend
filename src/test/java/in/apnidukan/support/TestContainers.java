@@ -75,8 +75,11 @@ public final class TestContainers {
 
     public static synchronized GenericContainer<?> minio() {
         if (minio == null) {
-            // Adobe S3Mock: open-source S3-compatible test server (MinIO no longer publishes a Docker image).
-            minio = new GenericContainer<>("adobe/s3mock:latest")
+            // Adobe S3Mock: open-source S3-compatible test server (MinIO no longer publishes a Docker image). Pinned to
+            // a release (5.2.3, Sep 2026: the newest in adobe/S3Mock's tags and CHANGELOG), not "latest", so a new
+            // S3Mock release can't change the tests' storage under them (a NoSuchBucket on uploads was seen once in CI
+            // on 17 Dec 2026, with "latest"). Move it deliberately, with a CI run
+            minio = new GenericContainer<>("adobe/s3mock:5.2.3")
                     .withExposedPorts(9090)
                     .waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofMinutes(2)));
             minio.start();

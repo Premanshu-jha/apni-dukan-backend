@@ -660,6 +660,11 @@ public class PlanChanges {
         return changes.refundsOf(shopId);
     }
 
+    /** Why this payment is kept to refund (SAME_MONTH, LATE_DIFFERENCE, SHOP_CLOSED, AFTER_STOP), if it is. */
+    java.util.Optional<String> refundReason(String paymentId) {
+        return changes.refundReason(paymentId);
+    }
+
     /** Whether this payment is one we refund in full (two charges for one month, a late difference). */
     boolean refunding(String paymentId) {
         return changes.refundKept(paymentId);
