@@ -40,16 +40,44 @@ public interface WhatsAppTemplates {
      */
     String send(String phone, Kind kind, boolean first, String language, List<String> values);
 
+    /** Whether a plain text (inside the 24 hours after the person wrote) can be sent now: the provider is set up. */
+    default boolean textReady() {
+        return false;
+    }
+
+    /**
+     * Sends a plain text to an Indian mobile number (10 digits), as the answer to a message they just sent (the STOP
+     * reply, A3: free-form, inside WhatsApp's 24-hour window). Returns the provider's message id.
+     * @throws Failed as {@link #send}
+     */
+    default String sendText(String phone, String text) {
+        throw new Failed("NOT_SET_UP", false);
+    }
+
     /** The provider refused the message ({@code retryable}: try again later) or didn't answer. */
     final class Failed extends RuntimeException {
         private static final long serialVersionUID = 1L;
         private final boolean retryable;
         private final String reason;
+        private final boolean unknown;
 
         public Failed(String reason, boolean retryable) {
+            this(reason, retryable, false);
+        }
+
+        /**
+         * @param unknown the provider never gave a clear answer (no answer in time, or taken without an id): it may
+         *                have gone, so it is never sent again (N4)
+         */
+        public Failed(String reason, boolean retryable, boolean unknown) {
             super("WhatsApp template not sent: " + reason);
             this.reason = reason;
             this.retryable = retryable;
+            this.unknown = unknown;
+        }
+
+        public boolean unknown() {
+            return unknown;
         }
 
         public boolean retryable() {

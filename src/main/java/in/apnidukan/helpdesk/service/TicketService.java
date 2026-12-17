@@ -730,11 +730,8 @@ public class TicketService {
             return Received.DUPLICATE;   // the same message handled twice at once: the other one saved it first
         }
         whatsapp.connected();   // a message came through: the number is linked
-        if (overLimit(m.phone(), now)) {
-            log.warn("WhatsApp message dropped: over {} an hour from one number", WHATSAPP_PER_SENDER_HOUR);
-            return Received.IGNORED;
-        }
         UUID account = accountOf(m.phone());
+        // STOP and START before the hourly limit (P10): a number past it still stops (or starts) at once
         if (isStop(m.text())) {
             whatsapp.optOut(m.phone(), null, now);
             int cancelled = whatsapp.cancelFor(m.phone(), "OPTED_OUT");
@@ -744,7 +741,7 @@ public class TicketService {
             // One list for every salon too: its walk-in messages stop and its birthdays go (M4)
             String mobile = tenDigits(m.phone());
             if (mobile != null) {
-                replies.forEach(r -> r.stopped(mobile, now));
+                replies.forEach(r -> r.stopped(mobile, now, true));
             }
             return Received.IGNORED;
         }
@@ -759,6 +756,10 @@ public class TicketService {
                     replies.forEach(r -> r.started(mobile, now));
                 }
             }
+            return Received.IGNORED;
+        }
+        if (overLimit(m.phone(), now)) {
+            log.warn("WhatsApp message dropped: over {} an hour from one number", WHATSAPP_PER_SENDER_HOUR);
             return Received.IGNORED;
         }
         String text = m.text().length() <= MESSAGE_MAX ? m.text() : m.text().substring(0, MESSAGE_MAX - 1) + "…";
@@ -1073,6 +1074,12 @@ public class TicketService {
         if (optOut) {
             whatsapp.optOut(t.requesterPhone(), adminId, now);
             whatsapp.cancelFor(t.requesterPhone(), "OPTED_OUT");
+            // P10: the same as their own STOP for the salons' side (waiting messages, birthdays, reminder lines),
+            // without the STOP reply (they didn't write it)
+            String mobile = tenDigits(t.requesterPhone());
+            if (mobile != null) {
+                replies.forEach(r -> r.stopped(mobile, now, false));
+            }
         } else {
             whatsapp.clearOptOut(t.requesterPhone());
         }

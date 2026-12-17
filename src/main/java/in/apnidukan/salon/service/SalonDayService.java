@@ -622,6 +622,12 @@ public class SalonDayService {
         if (!CustomerStore.WORDS.contains(words)) {
             throw SalonCalendar.invalid("waWords", "is not a version of the tick's words");
         }
+        // P5: a new yes is given only under the current words (an older app sends none: refused, so it can't record a
+        // yes the customer wasn't shown); yeses already kept under the first words keep working
+        if (whatsappOk && !CustomerStore.WORDS_CURRENT.equals(words)) {
+            throw SalonCalendar.invalid("waWords", "a new yes needs the current words (" + CustomerStore.WORDS_CURRENT
+                    + ")");
+        }
         java.time.MonthDay birthday = birthday(in.birthdayMonth(), in.birthdayDay());
         if (birthday != null && (phone == null || Boolean.FALSE.equals(in.whatsappOk())
                 || whatsappOk && !CustomerStore.WORDS_CURRENT.equals(words))) {

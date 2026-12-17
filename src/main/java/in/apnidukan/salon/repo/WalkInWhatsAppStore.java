@@ -66,33 +66,91 @@ public class WalkInWhatsAppStore {
     }
 
     /**
-     * Up to {@code limit} messages due by {@code now}, oldest first, each claimed (SENDING) in the caller's
-     * transaction; one claimed more than {@code stale} ago (its server stopped) is taken again. Rows another server
-     * holds are skipped.
+     * Up to {@code limit} WAITING messages due by {@code now}, oldest first, each claimed (SENDING, claimed at
+     * {@code now}: the moment of this claim, not the round's start) in the caller's transaction. Rows another server
+     * holds are skipped. A claim that ran out is handled by {@link #claimsRunOut}, never taken here.
      */
-    public List<Message> claimDue(Instant now, Instant stale, int limit) {
+    public List<Message> claimDue(Instant now, int limit) {
         return jdbc.query("""
                         WITH due AS MATERIALIZED (
-                            SELECT id FROM whatsapp_messages
-                            WHERE send_at <= ? AND (status = 'WAITING' OR (status = 'SENDING' AND claimed_at < ?))
+                            SELECT id FROM whatsapp_messages WHERE send_at <= ? AND status = 'WAITING'
                             ORDER BY send_at LIMIT ? FOR UPDATE SKIP LOCKED)
-                        UPDATE whatsapp_messages m SET status = 'SENDING', claimed_at = ?, updated_at = ?
+                        UPDATE whatsapp_messages m SET status = 'SENDING', claimed_at = ?, asked_at = NULL,
+                            updated_at = ?
                         FROM due WHERE m.id = due.id
                         RETURNING m.id, m.shop_id, m.phone, m.kind, m.ref_id, m.language, m.params, m.send_at,
                                   m.tries""",
-                (rs, i) -> message(rs), at(now), at(stale), limit, at(now), at(now));
+                (rs, i) -> message(rs), at(now), limit, at(now), at(now));
     }
 
-    /** The message is done: SENT, SKIPPED, FAILED or CANCELLED, with why (never a text or a number). */
+    /**
+     * N4, S1: claims made before {@code stale} that were never finished (their server stopped). One whose provider
+     * was never asked goes back to WAITING (it goes once, later); one whose provider was asked becomes UNKNOWN: it may
+     * have gone, so it is never sent again, and its month count stays taken. Returns how many became UNKNOWN.
+     */
+    public int claimsRunOut(Instant stale, Instant now) {
+        jdbc.update("UPDATE whatsapp_messages SET status = 'WAITING', claimed_at = NULL, updated_at = ? "
+                + "WHERE status = 'SENDING' AND claimed_at < ? AND asked_at IS NULL", at(now), at(stale));
+        return jdbc.update("UPDATE whatsapp_messages SET status = 'UNKNOWN', reason = 'NO_ANSWER', claimed_at = NULL, "
+                + "updated_at = ? WHERE status = 'SENDING' AND claimed_at < ? AND asked_at IS NOT NULL", at(now),
+                at(stale));
+    }
+
+    /**
+     * The provider is about to be asked for this message (in the transaction that decided to send it): from now on
+     * a claim that runs out makes it UNKNOWN, never sent again. Only while this server's claim holds it.
+     */
+    public boolean asking(UUID id, Instant claimedAt, Instant now) {
+        return jdbc.update("UPDATE whatsapp_messages SET asked_at = ? WHERE id = ? AND status = 'SENDING' "
+                + "AND claimed_at = ?", at(now), id, at(claimedAt)) == 1;
+    }
+
+    /** Whether this message is still SENDING under this claim (a STOP or another server hasn't moved it). */
+    public boolean stillClaimed(UUID id, Instant claimedAt) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM whatsapp_messages WHERE id = ? "
+                + "AND status = 'SENDING' AND claimed_at = ?)", Boolean.class, id, at(claimedAt)));
+    }
+
+    /**
+     * F3: how many of T1 to T3 went (or may have: UNKNOWN) from this salon to this number since {@code since}
+     * (ix_whatsapp_messages_shop_phone).
+     */
+    public int sentToNumberSince(UUID shopId, String phone, Instant since) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_messages WHERE shop_id = ? AND phone = ? "
+                + "AND status IN ('SENT', 'UNKNOWN') AND updated_at >= ? "
+                + "AND kind IN ('REMINDER', 'COME_BACK', 'BIRTHDAY')", Integer.class, shopId, phone, at(since));
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * N5, A3: whether a message of this kind (STARTED, STOPPED) to this number was queued since {@code since} and is
+     * still to go or went (one cancelled by a STOP, or skipped, doesn't count). ix_whatsapp_messages_phone.
+     */
+    public boolean queuedSince(String phone, String kind, Instant since) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM whatsapp_messages "
+                + "WHERE phone = ? AND kind = ? AND created_at >= ? AND status NOT IN ('CANCELLED', 'SKIPPED'))",
+                Boolean.class, phone, kind, at(since)));
+    }
+
+    /** A1: the salon's code (shops.shop_code, as in clozest.in/?from=), if the salon is there. */
+    public java.util.Optional<Long> shopCode(UUID shopId) {
+        return jdbc.queryForList("SELECT shop_code FROM shops WHERE id = ?", Long.class, shopId).stream().findFirst();
+    }
+
+    /**
+     * The message is done: SENT, SKIPPED, FAILED, UNKNOWN or CANCELLED, with why (never a text or a number). Only
+     * while it is SENDING (a STOP meanwhile, say, has the last word).
+     */
     public void finish(UUID id, String status, String reason, String providerId, Instant now) {
         jdbc.update("UPDATE whatsapp_messages SET status = ?, reason = ?, provider_id = ?, claimed_at = NULL, "
-                + "updated_at = ? WHERE id = ?", status, reason, providerId, at(now), id);
+                + "updated_at = ? WHERE id = ? AND status = 'SENDING'", status, reason, providerId, at(now), id);
     }
 
-    /** Tried again later (the provider was busy or down). */
+    /** Tried again later (the provider gave a clear answer: busy, or down). */
     public void retryAt(UUID id, Instant at, String reason, Instant now) {
         jdbc.update("UPDATE whatsapp_messages SET status = 'WAITING', send_at = ?, tries = tries + 1, reason = ?, "
-                + "claimed_at = NULL, updated_at = ? WHERE id = ?", at(at), reason, at(now), id);
+                + "claimed_at = NULL, asked_at = NULL, updated_at = ? WHERE id = ? AND status = 'SENDING'", at(at),
+                reason, at(now), id);
     }
 
     /** Cancels the waiting message of this kind about this subject (a kept time cancelled, say). */
@@ -101,10 +159,10 @@ public class WalkInWhatsAppStore {
                 + "WHERE kind = ? AND ref_id = ? AND status = 'WAITING'", at(now), kind, refId);
     }
 
-    /** Cancels every waiting message to this number (it replied STOP). */
+    /** Cancels every waiting message to this number (it replied STOP), but the reply to a STOP itself (A3). */
     public int cancelForPhone(String phone, Instant now) {
         return jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'STOPPED', updated_at = ? "
-                + "WHERE phone = ? AND status = 'WAITING'", at(now), phone);
+                + "WHERE phone = ? AND status = 'WAITING' AND kind <> 'STOPPED'", at(now), phone);
     }
 
     /**
@@ -153,21 +211,38 @@ public class WalkInWhatsAppStore {
                 + "walk_in_follow_ups WHERE completed_at < ? LIMIT ?)", at(before), limit);
     }
 
-    /** M11: one number's come-back rows and waiting messages at one salon. */
+    /**
+     * M11: one number's come-back rows and its messages at one salon, whatever their status (a message's values hold
+     * the walk-in's name: Pooja's P2, Nikhil's F1). One being sent at this moment can't be taken back: it is marked
+     * CANCELLED with its values emptied, so nothing of it is kept.
+     */
     public void deleteNumber(UUID shopId, String phone, Instant now) {
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ? AND phone = ?", shopId, phone);
-        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', updated_at = ? "
-                + "WHERE shop_id = ? AND phone = ? AND status = 'WAITING'", at(now), shopId, phone);
+        jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND phone = ? AND status <> 'SENDING'", shopId,
+                phone);
+        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', params = '{}', "
+                + "updated_at = ? WHERE shop_id = ? AND phone = ? AND status = 'SENDING'", at(now), shopId, phone);
+    }
+
+    /** The number's first-notice record, once no salon holds it any more (M11, M10). */
+    public void forgetNoticed(String phone) {
+        jdbc.update("DELETE FROM whatsapp_noticed WHERE phone = ?", phone);
     }
 
     /**
      * M10: a salon closed or handed over (its walk-in numbers go to the locked copy and are deleted): the come-back rows
-     * holding those numbers go too, and its waiting messages are cancelled.
+     * holding those numbers go too, and so do its messages and the first-notice records only it needed.
      */
     public void retire(UUID shopId, Instant now) {
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ?", shopId);
-        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', updated_at = ? "
-                + "WHERE shop_id = ? AND status = 'WAITING'", at(now), shopId);
+        // The first-notice records of its numbers no other salon holds (called after its walk-in rows went)
+        jdbc.update("DELETE FROM whatsapp_noticed n WHERE n.phone IN (SELECT m.phone FROM whatsapp_messages m "
+                + "WHERE m.shop_id = ?) AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = n.phone)",
+                shopId);
+        // Its messages, whatever their status (their values hold names: P2, F1); one being sent is emptied
+        jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND status <> 'SENDING'", shopId);
+        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', params = '{}', "
+                + "updated_at = ? WHERE shop_id = ? AND status = 'SENDING'", at(now), shopId);
     }
 
     // ---------- STOP, START and the first message ----------
