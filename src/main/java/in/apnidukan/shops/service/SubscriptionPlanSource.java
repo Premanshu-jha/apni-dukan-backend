@@ -7,7 +7,7 @@ import org.springframework.stereotype.Component;
 import java.util.Optional;
 import java.util.UUID;
 
-/** The plan in effect from the salon's subscription (PlanRules), for the Dashboard; empty with the plans off. */
+/** The plan in effect from the salon's subscription (PlanRules), for the Dashboard; empty before approval. */
 @Component
 public class SubscriptionPlanSource implements SalonPlanSource {
 

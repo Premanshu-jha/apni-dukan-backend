@@ -55,7 +55,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Changing plan on Razorpay end to end (PLANS_ENABLED on): real Postgres and Redis, the real sign-in tokens, a clock
+ * Changing plan on Razorpay end to end: real Postgres and Redis, the real sign-in tokens, a clock
  * the test moves, and a local fake of Razorpay (subscriptions, orders, refunds; nothing is sent to Razorpay).
  *
  * The salon is approved Tue 10 Nov 2026 10:00 India time (trial to Thu 10 Dec 10:00), sets up AutoPay for Grow, and
@@ -224,8 +224,6 @@ class PlanChangeIntegrationTest {
         registry.add("app.razorpay.plan-id-pro", () -> "plan_p");
         registry.add("app.razorpay.webhook-secret", () -> WEBHOOK_SECRET);
         registry.add("app.razorpay.endpoint", () -> "http://127.0.0.1:" + RAZORPAY.getAddress().getPort());
-        registry.add("app.plans.enabled", () -> "true");
-        registry.add("app.dashboard.enabled", () -> "true");
         registry.add("app.jobs.enabled", () -> "false");
     }
 

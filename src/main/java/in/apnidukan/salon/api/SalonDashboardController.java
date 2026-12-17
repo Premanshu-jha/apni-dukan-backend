@@ -9,8 +9,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The salon owner's Dashboard for the partner app (403 NOT_ALLOWED for helpers and barbers). Off until the plans
- * launch (app.dashboard.enabled): then 404 DASHBOARD_OFF, and status says enabled false. See SalonDashboard.
+ * The salon owner's Dashboard for the partner app (403 NOT_ALLOWED for helpers and barbers; status says enabled
+ * false for them). See SalonDashboard.
  */
 @RestController
 public class SalonDashboardController {

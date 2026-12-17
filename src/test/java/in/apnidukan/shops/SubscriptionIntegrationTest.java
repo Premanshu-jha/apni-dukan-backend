@@ -119,6 +119,22 @@ class SubscriptionIntegrationTest {
                 exchange.getResponseBody().write(out);
                 exchange.close();
             });
+            // The three plans' Razorpay plans, as PlanCheck reads them before selling on one
+            server.createContext("/v1/plans", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                String id = exchange.getRequestURI().getPath().split("/")[3];
+                long amount = switch (id) {
+                    case "plan_s" -> 49900;
+                    case "plan_g" -> 99900;
+                    case "plan_p" -> 199900;
+                    default -> 0;
+                };
+                byte[] out = ("{\"id\":\"" + id + "\",\"period\":\"monthly\",\"interval\":1,\"item\":{\"amount\":"
+                        + amount + ",\"currency\":\"INR\"}}").getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(amount == 0 ? 400 : 200, out.length);
+                exchange.getResponseBody().write(out);
+                exchange.close();
+            });
             server.start();
             return server;
         } catch (IOException e) {
@@ -140,7 +156,9 @@ class SubscriptionIntegrationTest {
         TestContainers.register(registry);
         registry.add("app.razorpay.key-id", () -> "rzp_test_abc");
         registry.add("app.razorpay.key-secret", () -> KEY_SECRET);
-        registry.add("app.razorpay.plan-id", () -> "plan_500");
+        registry.add("app.razorpay.plan-id-start", () -> "plan_s");
+        registry.add("app.razorpay.plan-id-grow", () -> "plan_g");
+        registry.add("app.razorpay.plan-id-pro", () -> "plan_p");
         registry.add("app.razorpay.webhook-secret", () -> WEBHOOK_SECRET);
         registry.add("app.razorpay.endpoint", () -> "http://127.0.0.1:" + RAZORPAY.getAddress().getPort());
         registry.add("app.subscriptions.enforce", () -> "true");
@@ -199,14 +217,15 @@ class SubscriptionIntegrationTest {
 
         approve();
         Reply mine = get("/shops/me/subscription", owner);
-        assertThat(mine.body()).containsEntry("state", "TRIAL").containsEntry("pricePerMonth", 500)
+        assertThat(mine.body()).containsEntry("state", "TRIAL").containsEntry("pricePerMonth", 999)
                 .containsEntry("canPay", true).containsEntry("enforced", true).containsEntry("testMode", true);
         assertThat(Instant.parse((String) mine.body().get("trialEndsAt"))).isEqualTo(TUESDAY_10_00.plus(Duration.ofDays(30)));
         // Trial ends Thu 10 Dec 10:00; hidden from midnight ending Sun 13 Dec, India time: "pay by 13 Dec" holds all day
         assertThat(Instant.parse((String) mine.body().get("hiddenFrom"))).isEqualTo(HIDDEN);
         assertThat(HIDDEN).isEqualTo(LocalDate.of(2026, 12, 14).atStartOfDay(INDIA).toInstant());
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
-                + "'%free trial runs until 10 Dec 2026; then ₹500 a month. Nothing to pay now.%'")).isEqualTo(1);
+                + "'%free trial runs until 10 Dec 2026; then Clozest Grow, ₹999 a month. Nothing to pay now.%'"))
+                .isEqualTo(1);
 
         // Suspended and approved again ten days on: the trial isn't given again
         CLOCK.advance(Duration.ofDays(10));
@@ -220,18 +239,24 @@ class SubscriptionIntegrationTest {
     }
 
     @Test
-    void withThePlansOffNothingAboutPlansShowsAndAPlanChangeIsRefused() {
+    void thePlansAreAlwaysOnTheTrialIsGrowAndThePlanPickedIsTheOneSold() {
         approve();
         Reply mine = get("/shops/me/subscription?app=play", owner);
-        assertThat(mine.body()).containsEntry("pricePerMonth", 500);
-        assertThat(mine.body().get("plans")).isNull();
-        assertThat(count("salon_subscriptions WHERE play_app_seen_at IS NOT NULL")).isZero();
-        assertThat(post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner).code()).isEqualTo("PLANS_OFF");
-        // A plan sent by a newer app is ignored: the single ₹500 plan
+        assertThat(mine.body()).containsEntry("pricePerMonth", 999);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> plans = (Map<String, Object>) mine.body().get("plans");
+        assertThat(plans).containsEntry("plan", "GROW").containsEntry("trialPlan", "GROW");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> prices = (Map<String, Object>) plans.get("prices");
+        assertThat(prices).containsEntry("START", 499).containsEntry("GROW", 999).containsEntry("PRO", 1999);
+        // The owner opened the Play Store app: remembered (it keeps the trial's Grow through the grace)
+        assertThat(count("salon_subscriptions WHERE play_app_seen_at IS NOT NULL")).isEqualTo(1);
+        // The plan the owner picks is the one sold, never a single price of before
         Reply r = post("/shops/me/subscription/checkout", Map.of("plan", "PRO"), owner);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
-        assertThat(RAZORPAY_BODIES.get(0)).contains("\"plan_id\":\"plan_500\"");
-        assertThat(count("salon_subscriptions WHERE plan IS NOT NULL OR paid_plan IS NOT NULL")).isZero();
+        assertThat((String) r.body().get("description")).contains("Clozest Pro: ₹1999 a month");
+        assertThat(RAZORPAY_BODIES.get(0)).contains("\"plan_id\":\"plan_p\"");
+        assertThat(count("salon_subscriptions WHERE plan = 'PRO'")).isEqualTo(1);
     }
 
     @Test
@@ -254,10 +279,11 @@ class SubscriptionIntegrationTest {
         assertThat(first.body()).containsEntry("keyId", "rzp_test_abc").containsEntry("subscriptionId", "sub_TEST"
                 + NEXT_SUB.get()).containsEntry("name", "Clozest").containsEntry("themeColor", "#0A1F44")
                 .containsEntry("testMode", true);
-        assertThat((String) first.body().get("description")).contains("₹500 a month").contains("10 Dec 2026");
+        assertThat((String) first.body().get("description")).contains("Clozest Grow: ₹999 a month")
+                .contains("10 Dec 2026");
         assertThat(((Map<?, ?>) first.body().get("prefill")).get("contact")).isEqualTo("9000000001");
         assertThat(RAZORPAY_BODIES).hasSize(1);
-        assertThat(RAZORPAY_BODIES.get(0)).contains("\"plan_id\":\"plan_500\"")
+        assertThat(RAZORPAY_BODIES.get(0)).contains("\"plan_id\":\"plan_g\"")
                 .contains("\"start_at\":" + TUESDAY_10_00.plus(Duration.ofDays(30)).getEpochSecond())
                 .contains("\"shop_id\":\"" + salon + "\"").contains("\"customer_notify\":0");
         assertThat(RAZORPAY_AUTH.get(0)).isEqualTo("Basic " + java.util.Base64.getEncoder()
@@ -429,7 +455,7 @@ class SubscriptionIntegrationTest {
         long paidTo = TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond();
 
         String charged = withPayment(event("subscription.charged", sub, "active", paidTo, t + 100),
-                "pay_FIRST", 50_000, 1_180, t + 90);
+                "pay_FIRST", 99_900, 1_180, t + 90);
         assertThat(webhook(charged, sign(charged), "evt_l1").body()).containsEntry("result", "UPDATED");
         // The same charge again (Razorpay retrying under another event id): still one row
         assertThat(webhook(charged, sign(charged), "evt_l2").status()).isEqualTo(200);
@@ -437,7 +463,7 @@ class SubscriptionIntegrationTest {
                 + "period_end, test, imported FROM subscription_payments WHERE external_id = 'pay_FIRST'");
         assertThat(count("subscription_payments")).isEqualTo(1);
         assertThat(row).containsEntry("shop_id", salon).containsEntry("source", "WEBSITE")
-                .containsEntry("kind", "CHARGE").containsEntry("amount_paise", 50_000L)
+                .containsEntry("kind", "CHARGE").containsEntry("amount_paise", 99_900L)
                 .containsEntry("fee_paise", 1_180L).containsEntry("imported", false)
                 // Razorpay's test keys here: kept, never counted as money
                 .containsEntry("test", true);
@@ -450,12 +476,12 @@ class SubscriptionIntegrationTest {
         assertThat(count("subscription_payments")).isEqualTo(1);
 
         // A refund of it: a minus row pointing at the charge; sent twice, kept once
-        String refund = refund("rfnd_ONE", "pay_FIRST", 50_000, t + 300);
+        String refund = refund("rfnd_ONE", "pay_FIRST", 99_900, t + 300);
         assertThat(webhook(refund, sign(refund), "evt_l4").body()).containsEntry("result", "REFUND_RECORDED");
         assertThat(webhook(refund, sign(refund), "evt_l5").body()).containsEntry("result", "REFUND_RECORDED");
         assertThat(jdbc.queryForMap("SELECT kind, amount_paise, charge_id, test FROM subscription_payments "
                 + "WHERE external_id = 'rfnd_ONE'")).containsEntry("kind", "REFUND")
-                .containsEntry("amount_paise", -50_000L).containsEntry("charge_id", "pay_FIRST")
+                .containsEntry("amount_paise", -99_900L).containsEntry("charge_id", "pay_FIRST")
                 .containsEntry("test", true);
         assertThat(count("subscription_payments")).isEqualTo(2);
 
@@ -463,6 +489,32 @@ class SubscriptionIntegrationTest {
         String other = refund("rfnd_TWO", "pay_KIRANA", 10_000, t + 400);
         assertThat(webhook(other, sign(other), "evt_l6").body()).doesNotContainEntry("result", "REFUND_RECORDED");
         assertThat(count("subscription_payments")).isEqualTo(2);
+    }
+
+    @Test
+    void aChargeOnTheOldSinglePlanAfterTheSwitchesWentIsCreditedAtWhatWasTakenAndNeverRefunded() {
+        approve();
+        String sub = (String) post("/shops/me/subscription/checkout", null, owner).body().get("subscriptionId");
+        long t = TUESDAY_10_00.getEpochSecond();
+        long paidTo = TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond();
+        // Razorpay charges a subscription still on the old ₹500 plan (plan_500, no longer one of ours)
+        String charged = withPayment(event("subscription.charged", sub, "active", paidTo, t + 100),
+                "pay_OLD", 50_000, 1_180, t + 90).replace("\"plan_id\":\"plan_g\"", "\"plan_id\":\"plan_500\"");
+        assertThat(charged).contains("\"plan_id\":\"plan_500\"");
+        assertThat(webhook(charged, sign(charged), "evt_old1").body()).containsEntry("result", "UPDATED");
+        // The month is credited: paid up to the charge's period end
+        assertThat(Instant.parse((String) get("/shops/me/subscription", owner).body().get("paidUntil")))
+                .isEqualTo(Instant.ofEpochSecond(paidTo));
+        // Exactly one ledger row, at what Razorpay took (50000 paise), and nothing refunded
+        assertThat(count("subscription_payments")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT amount_paise FROM subscription_payments WHERE external_id = 'pay_OLD'",
+                Long.class)).isEqualTo(50_000L);
+        assertThat(count("subscription_payments WHERE kind = 'REFUND'")).isZero();
+        assertThat(count("subscription_refunds_due")).isZero();
+        // The same charge again (another event id): still one row, still nothing refunded
+        assertThat(webhook(charged, sign(charged), "evt_old2").status()).isEqualTo(200);
+        assertThat(count("subscription_payments")).isEqualTo(1);
+        assertThat(count("subscription_refunds_due")).isZero();
     }
 
     @Test
@@ -475,7 +527,7 @@ class SubscriptionIntegrationTest {
         assertThat(webhook(refund, sign(refund), "evt_r1").status()).isEqualTo(200);
         assertThat(count("subscription_payments")).isZero();
         String charged = withPayment(event("subscription.charged", sub, "active",
-                TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond(), t + 100), "pay_LATE", 50_000, 1_180, t + 40);
+                TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond(), t + 100), "pay_LATE", 99_900, 1_180, t + 40);
         webhook(charged, sign(charged), "evt_r2");
         assertThat(jdbc.queryForObject("SELECT amount_paise FROM subscription_payments WHERE external_id = "
                 + "'rfnd_EARLY'", Long.class)).isEqualTo(-20_000L);
@@ -490,7 +542,7 @@ class SubscriptionIntegrationTest {
         jdbc.update("UPDATE salon_subscriptions SET app_billing_subscription_id = ? WHERE shop_id = ?", sub, salon);
         long t = TUESDAY_10_00.getEpochSecond();
         String charged = withPayment(event("subscription.charged", sub, "active",
-                TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond(), t + 100), "pay_APP", 50_000, 1_180, t + 90);
+                TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond(), t + 100), "pay_APP", 99_900, 1_180, t + 90);
         assertThat(webhook(charged, sign(charged), "evt_a1").status()).isEqualTo(200);
         assertThat(jdbc.queryForObject("SELECT source FROM subscription_payments WHERE external_id = 'pay_APP'",
                 String.class)).isEqualTo("APP_RAZORPAY");
@@ -816,7 +868,7 @@ class SubscriptionIntegrationTest {
                                 UUID shop) {
         return "{\"entity\":\"event\",\"account_id\":\"acc_1\",\"event\":\"" + event + "\",\"contains\":"
                 + "[\"subscription\"],\"payload\":{\"subscription\":{\"entity\":{\"id\":\"" + sub + "\",\"entity\":"
-                + "\"subscription\",\"plan_id\":\"plan_500\",\"status\":\"" + status + "\",\"current_end\":"
+                + "\"subscription\",\"plan_id\":\"plan_g\",\"status\":\"" + status + "\",\"current_end\":"
                 + (currentEnd == 0 ? "null" : Long.toString(currentEnd)) + ",\"notes\":{"
                 + (shop == null ? "" : "\"shop_id\":\"" + shop + "\"") + "}}}},\"created_at\":"
                 + createdAt + "}";

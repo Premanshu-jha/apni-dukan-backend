@@ -59,10 +59,9 @@ import java.util.function.Supplier;
  * customers, income, services and barbers. The definitions are in the README's "Dashboard" section; the numbers
  * are read from DashboardStore (and CustomerStore's people).
  *
- * <p><b>Off until the plans launch:</b> app.dashboard.enabled (DASHBOARD_ENABLED) is false by default, and then
- * GET /salon/dashboard answers 404 DASHBOARD_OFF and /salon/dashboard/status says enabled false, so the app shows no
- * tab. The salon's plan (salon_plans, V120) decides which sections are sent; a salon without a row has
- * app.dashboard.default-plan (START). Nothing writes a plan yet, and no price, Razorpay or Google Play product reads it.
+ * <p><b>The salon's plan</b> decides which sections are sent: the one in effect from its subscription (SalonPlanStore:
+ * the trial's Grow, the plan paid for, Start when unpaid). A salon without a subscription yet (not approved) and
+ * without a salon_plans row (V120) has Start.
  *
  * <p><b>Fresh or cached:</b> this week's Visits is read every time (a walk-in added a moment ago shows at once). Every
  * other section is kept 5 minutes per salon on this server: busy hours, customers, due, who comes back and income
@@ -111,8 +110,6 @@ public class SalonDashboard {
     private final SalonPlanStore plans;
     private final RateLimiter limits;
     private final Clock clock;
-    private final boolean enabled;
-    private final SalonPlan defaultPlan;
     private final int readsPerMinute;
     /** Reads running on this server now (the bulkhead). */
     /** The core reads (busy hours, customers, due, who comes back, income): the heavy ones. */
@@ -144,8 +141,6 @@ public class SalonDashboard {
 
     public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans, RateLimiter limits,
                           Clock clock,
-                          @Value("${app.dashboard.enabled:false}") boolean enabled,
-                          @Value("${app.dashboard.default-plan:START}") SalonPlan defaultPlan,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.dashboard.heavy-reads-at-once:2}") int heavyAtOnce,
                           @Value("${app.dashboard.light-reads-at-once:5}") int lightAtOnce,
@@ -155,8 +150,6 @@ public class SalonDashboard {
         this.plans = plans;
         this.limits = limits;
         this.clock = clock;
-        this.enabled = enabled;
-        this.defaultPlan = defaultPlan;
         this.readsPerMinute = readsPerMinute;
         // At least one (0 would refuse every read); never thrown from here (SpotBugs CT_CONSTRUCTOR_THROW)
         this.heavy = new Semaphore(Math.max(1, heavyAtOnce));
@@ -172,11 +165,8 @@ public class SalonDashboard {
         return TimeUnit.MILLISECONDS.toNanos(clock.millis());
     }
 
-    /** Whether the app shows the tab: the setting is on and the caller owns the salon. */
+    /** Whether the app shows the tab: the caller owns the salon. */
     public DashboardStatus status(UUID userId) {
-        if (!enabled) {
-            return new DashboardStatus(false, null);
-        }
         Caller c = access.caller(userId);
         if (!c.isOwner()) {
             return new DashboardStatus(false, null);
@@ -191,9 +181,6 @@ public class SalonDashboard {
      * @param month the month of Best services and Each barber (YYYY-MM; null: this month), 0 to 5 months back
      */
     public DashboardView dashboard(UUID userId, String week, String month) {
-        if (!enabled) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "DASHBOARD_OFF", "The dashboard isn't open yet.");
-        }
         Caller c = access.caller(userId);
         if (!c.isOwner()) {
             throw SalonAccess.notAllowed();
@@ -408,7 +395,7 @@ public class SalonDashboard {
     // ---------- checks ----------
 
     private SalonPlan planOf(UUID shopId) {
-        return plans.planOf(shopId).orElse(defaultPlan);
+        return plans.planOf(shopId).orElse(SalonPlan.START);
     }
 
     /** ‹ stops 12 weeks back, or at the week of approval if that is nearer (this week when never approved). */

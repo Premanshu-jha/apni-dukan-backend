@@ -92,16 +92,16 @@ public class SubscriptionNoticeJob {
                     String day = SubscriptionService.day(r.accessUntil());
                     // Hidden from midnight starting bookableUntil's day: paying any time the day before is in time
                     String payBy = SubscriptionService.day(r.bookableUntil().minusSeconds(1));
-                    // The salon's own plan and its price (plans on), else the single price of before
+                    // The salon's own plan and its price
                     Plan plan = subscriptions.messagePlan(r);
                     int rupees = subscriptions.priceFor(r);
                     String price = SubscriptionService.named(plan, ", ") + "₹" + rupees + " a month";
-                    String forPlan = plan == null ? "" : " for " + PlanChanges.label(plan);
+                    String forPlan = " for " + PlanChanges.label(plan);
                     // The same words for an owner who reads another language (notices/*.properties)
                     Text whatText = Text.of(trial ? "sub.freeTrial" : "sub.paidMonth");
                     Object dayValue = SubscriptionService.dayValue(r.accessUntil());
-                    Text priceText = plan == null ? Text.of("sub.pricePerMonth", Map.of("price", rupees))
-                            : Text.of("sub.planPerMonth", Map.of("price", rupees, "plan", PlanChanges.label(plan)));
+                    Text priceText = Text.of("sub.planPerMonth", Map.of("price", rupees, "plan",
+                            PlanChanges.label(plan)));
                     switch (level) {
                         case 1 -> subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING",
                                 "Your " + what + " ends on " + day,

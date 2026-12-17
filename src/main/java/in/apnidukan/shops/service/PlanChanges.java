@@ -39,14 +39,14 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Changing plan on Razorpay (plans on; see "Plans" in the README). Razorpay can't change a UPI AutoPay's plan, and
+ * Changing plan on Razorpay (see "Plans" in the README). Razorpay can't change a UPI AutoPay's plan, and
  * offers no add-ons on UPI, so:
  * <ul>
  *   <li><b>Upgrade</b> (UPI, netbanking): step 1, the pro-rated difference for the days left (PlanQuote, fixed when
  *       the change is made) as a one-off Razorpay order; once paid the higher plan starts today. Step 2, a NEW
- *       subscription on the new plan, its first charge on the old next payment date, approved with the UPI PIN. With
- *       PLANS_UPI_UPFRONT on (Razorpay's answer to ticket #22411531), the difference is taken with that approval
- *       instead, in one step.</li>
+ *       subscription on the new plan, its first charge on the old next payment date, approved with the UPI PIN. (Taking
+ *       the difference with that approval, in one step, was removed: Razorpay's help says add-ons aren't available on
+ *       UPI. It can come back if Razorpay's answer to ticket #22411531 says otherwise.)</li>
  *   <li><b>Downgrade</b> or a change in the trial: nothing now; the new subscription from the next payment date (the
  *       higher plan runs to it, nothing is refunded).</li>
  *   <li><b>Card</b> AutoPays are changed in place (Razorpay's update, from the next charge): no new approval; an
@@ -169,16 +169,13 @@ public class PlanChanges {
     }
 
     /**
-     * POST /shops/me/subscription/plan (owner): change to {@code planName}. 404 PLANS_OFF; 400 VALIDATION_FAILED for a
+     * POST /shops/me/subscription/plan (owner): change to {@code planName}. 400 VALIDATION_FAILED for a
      * plan that isn't one; 409 PLAN_NOT_OFFERED (its Razorpay plan isn't set up), PLAN_UNCHANGED, PLAN_CHANGE_WAITING
      * (another change in progress: its plan and startedAt), PLAN_CHANGE_TOO_CLOSE (chargeOn, changesFrom),
      * PLAN_CHANGE_UNPAID, PLAN_CHANGE_NEEDS_AUTOPAY, PLAN_CHANGE_IN_GOOGLE_PLAY, PAYMENT_STARTING; 403 OWNER_ONLY; 409
      * SUBSCRIPTION_NOT_STARTED; 503 SUBSCRIPTIONS_OFF, PAYMENTS_UNAVAILABLE.
      */
     public PlanCheckout change(UUID userId, String planName) {
-        if (!catalog.enabled()) {
-            throw plansOff();
-        }
         ShopMember owner = owner(userId);
         UUID shopId = owner.getShopId();
         Plan to = Plan.of(planName).orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED",
@@ -206,9 +203,8 @@ public class PlanChanges {
                     return changes.saveOrder(c.id(), orderId, d.markedAt(), now());
                 })), null);
             } else if (d.step() == Step.APPROVE_AUTOPAY && d.create()) {
-                long upfront = catalog.upfrontOnUpi() && "OPEN".equals(c.status()) ? c.amountPaise() : 0;
                 RazorpayGateway.Created created = razorpay.createSubscription(shopId, c.periodEnd(),
-                        catalog.razorpayPlan(to), c.id(), upfront);
+                        catalog.razorpayPlan(to), c.id());
                 saved(Boolean.TRUE.equals(transactions.execute(s -> {
                     store.lock(shopId);
                     return changes.saveSubscription(c.id(), created.id(), d.markedAt(), now());
@@ -269,7 +265,7 @@ public class PlanChanges {
                 : PlanQuote.of(paid, to, r.accessUntil(), now);
         boolean inPlace = card && r.subscriptionId() != null;
         // A two-step upgrade (UPI) needs time for step 2: none starts within an hour of the cutoff
-        if (quote.amountRupees() > 0 && !inPlace && !catalog.upfrontOnUpi() && !now.isBefore(r.accessUntil()
+        if (quote.amountRupees() > 0 && !inPlace && !now.isBefore(r.accessUntil()
                 .minus(PlanRules.CHANGE_CLOSES_BEFORE).minus(PlanRules.TWO_STEPS_NEED))) {
             throw refused("PLAN_CHANGE_TOO_CLOSE", r);
         }
@@ -287,7 +283,7 @@ public class PlanChanges {
         if (c.card()) {
             return diffDue ? Step.PAY_DIFFERENCE : Step.DONE;
         }
-        return diffDue && !catalog.upfrontOnUpi() ? Step.PAY_DIFFERENCE : Step.APPROVE_AUTOPAY;
+        return diffDue ? Step.PAY_DIFFERENCE : Step.APPROVE_AUTOPAY;
     }
 
     private static boolean needsCreate(Change c, Step step) {
@@ -336,9 +332,6 @@ public class PlanChanges {
      * applied at once (its webhook then changes nothing). 400 PAYMENT_NOT_CONFIRMED when it doesn't check out.
      */
     public void differencePaid(UUID userId, UUID changeId, String orderId, String paymentId, String signature) {
-        if (!catalog.enabled()) {
-            throw plansOff();
-        }
         ShopMember owner = owner(userId);
         if (!razorpay.orderSigned(orderId, paymentId, signature)) {
             throw notConfirmed();
@@ -391,27 +384,10 @@ public class PlanChanges {
      * PAYMENT_NOT_CONFIRMED when it doesn't check out.
      */
     public void approved(UUID userId, UUID changeId, String paymentId, String subscriptionId, String signature) {
-        if (!catalog.enabled()) {
-            throw plansOff();
-        }
         ShopMember owner = owner(userId);
         if (!razorpay.checkoutSigned(paymentId, subscriptionId, signature)) {
             throw notConfirmed();
         }
-        // Upfront on: the approval's payment must be the quoted difference, captured (read from Razorpay, outside any
-        // lock). Razorpay's payment doesn't name its subscription; the signature above ties the two together
-        RazorpayGateway.Payment upfront = null;
-        if (catalog.upfrontOnUpi()) {
-            Change asked = changes.find(changeId).filter(x -> x.shopId().equals(owner.getShopId()))
-                    .orElseThrow(PlanChanges::notConfirmed);
-            if ("OPEN".equals(asked.status()) && asked.amountPaise() > 0) {
-                upfront = razorpay.payment(paymentId);
-                if (upfront.amountPaise() != asked.amountPaise() || !"captured".equals(upfront.status())) {
-                    throw notConfirmed();
-                }
-            }
-        }
-        RazorpayGateway.Payment upfrontPaid = upfront;
         Instant now = now();
         transactions.executeWithoutResult(s -> {
             Row r = store.lock(owner.getShopId()).orElseThrow(PlanChanges::notStarted);
@@ -419,11 +395,6 @@ public class PlanChanges {
                     .filter(x -> subscriptionId.equals(x.subscriptionId())).orElseThrow(PlanChanges::notConfirmed);
             if (!c.waiting()) {
                 return;   // done already (the webhook came first), or replaced: nothing more
-            }
-            // Upfront (PLANS_UPI_UPFRONT): the approval's own payment took the difference, checked with Razorpay
-            if ("OPEN".equals(c.status()) && c.amountPaise() > 0 && catalog.upfrontOnUpi() && upfrontPaid != null) {
-                applyDifference(c, r, paymentId, upfrontPaid.amountPaise(), upfrontPaid.feePaise(),
-                        upfrontPaid.createdAt(), now);
             }
             changes.approved(c.id(), now);
         });
@@ -921,10 +892,6 @@ public class PlanChanges {
         return new ApiException(HttpStatus.CONFLICT, "PLAN_CHANGE_WAITING",
                 "A change to your plan was made on another phone and is still being confirmed. Wait a few minutes, "
                         + "then try again.", details);
-    }
-
-    private static ApiException plansOff() {
-        return new ApiException(HttpStatus.NOT_FOUND, "PLANS_OFF", "Plans aren't available yet.");
     }
 
     private static ApiException notStarted() {

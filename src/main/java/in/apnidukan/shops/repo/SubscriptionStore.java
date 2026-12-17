@@ -325,7 +325,7 @@ public class SubscriptionStore {
                 + "WHERE shop_id = ?", ts(paidUntil), ts(bookableAfter(access)), plan, ts(now), row.shopId());
     }
 
-    /** As above, the month paid on {@code plan} (null: the single price of before, or the plans off). */
+    /** As above, the month paid on {@code plan} (null: not known, e.g. a plan id that isn't ours). */
     public boolean paid(Row row, Instant paidUntil, String plan, Instant now) {
         if (row.paidUntil() != null && !paidUntil.isAfter(row.paidUntil())) {
             return false;

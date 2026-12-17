@@ -30,7 +30,7 @@ public class PaymentLedger {
 
     /**
      * A charge as it is recorded.
-     * @param plan           the plan it paid for (null: the single price of before, or the plans off)
+     * @param plan           the plan it paid for (null: not known, e.g. a charge from before the plans)
      * @param purpose        CYCLE (a month) or DIFFERENCE (an upgrade's pro-rated difference)
      * @param subscriptionId the Razorpay subscription it came from (null: none, or Google Play's)
      */

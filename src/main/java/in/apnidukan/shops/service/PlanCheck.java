@@ -12,7 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Each plan's Razorpay plan is checked before anything is sold on it (plans on): monthly, every 1 month, in rupees, at
+ * Each plan's Razorpay plan is checked before anything is sold on it: monthly, every 1 month, in rupees, at
  * exactly the plan's price. A wrong one is never offered (PlanCatalog) and is logged as an ERROR; a right one is
  * checked once per server. Checked at the first checkout or change on that plan (outside any transaction), and every
  * 10 minutes until all are. Google Play's base-plan prices aren't checked here (Google charges its own price; the
@@ -64,7 +64,7 @@ public class PlanCheck {
     /** Every 10 minutes, the plans not checked yet (one server or many: a check only reads). */
     @Scheduled(fixedDelay = 600_000, initialDelay = 60_000)
     public void checkAll() {
-        if (!catalog.enabled() || !razorpay.keysSet()) {
+        if (!razorpay.keysSet()) {
             return;
         }
         for (Plan p : Plan.values()) {

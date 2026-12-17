@@ -45,7 +45,7 @@ public class SubscriptionController {
     public record CheckoutRequest(@Size(max = 1000) String externalTransactionToken, @Size(max = 5) String plan) {
     }
 
-    /** A plan change: START, GROW or PRO (plans on). */
+    /** A plan change: START, GROW or PRO. */
     public record PlanRequest(@NotBlank @Size(max = 5) String plan) {
     }
 
@@ -83,7 +83,7 @@ public class SubscriptionController {
     }
 
     /**
-     * Anyone in the salon: its trial, AutoPay and until when customers can find it (and its plans, with the plans on).
+     * Anyone in the salon: its trial, AutoPay and until when customers can find it (and its plans).
      * The Play Store app adds ?app=play. 404 NO_SHOP.
      */
     @GetMapping
@@ -119,7 +119,7 @@ public class SubscriptionController {
     }
 
     /**
-     * Owner, plans on: change plan (see PlanChanges.change for the answers): what to pay now and the checkout to open
+     * Owner: change plan (see PlanChanges.change for the answers): what to pay now and the checkout to open
      * (the difference's order, or the new AutoPay), or nothing (a card's AutoPay changed in place).
      */
     @PostMapping("/plan")

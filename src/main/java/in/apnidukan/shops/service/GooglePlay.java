@@ -58,7 +58,7 @@ public final class GooglePlay {
     private final GoogleServiceAccount account;
     private final String packageName;
     private final String productId;
-    /** The three plans' products (GOOGLE_PLAY_PRODUCT_ID_START, _GROW, _PRO; plans on), the empty ones left out. */
+    /** The three plans' products (GOOGLE_PLAY_PRODUCT_ID_START, _GROW, _PRO), the empty ones left out. */
     private final java.util.List<String> planProducts;
     private final URI api;
     private final HttpClient http;
@@ -137,10 +137,10 @@ public final class GooglePlay {
     /** What Google said to a report: done, or try again later, or never (a refusal that won't change). */
     public enum Reported { DONE, RETRY, REFUSED }
 
-    /** With the single product only (as before the plans; the tests). */
+    /** With one product only (the tests): Grow's, also the fallback product. */
     public GooglePlay(String keyFile, String packageName, String productId, URI api, Clock clock)
             throws GeneralSecurityException {
-        this(keyFile, packageName, productId, "", "", "", false, api, clock);
+        this(keyFile, packageName, productId, "", productId, "", api, clock);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -150,7 +150,6 @@ public final class GooglePlay {
                       @Value("${app.google-play.product-id-start:}") String startProduct,
                       @Value("${app.google-play.product-id-grow:}") String growProduct,
                       @Value("${app.google-play.product-id-pro:}") String proProduct,
-                      @Value("${app.plans.enabled:false}") boolean plansEnabled,
                       @Value("${app.google-play.endpoint:https://androidpublisher.googleapis.com}") URI api,
                       Clock clock) throws GeneralSecurityException {
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
@@ -159,20 +158,20 @@ public final class GooglePlay {
                 GoogleServiceAccount.readKeyFile(keyFile, "GOOGLE_PLAY_SERVICE_ACCOUNT"), SCOPE, clock, http);
         this.packageName = packageName.strip();
         this.productId = productId.strip();
-        this.planProducts = plansEnabled ? java.util.stream.Stream.of(startProduct, growProduct, proProduct)
-                .map(String::strip).filter(p -> !p.isEmpty()).toList() : java.util.List.of();
+        this.planProducts = java.util.stream.Stream.of(startProduct, growProduct, proProduct)
+                .map(String::strip).filter(p -> !p.isEmpty()).toList();
         this.api = api;
     }
 
-    /**
-     * In-app payment can be offered: the service account and a subscription product are set (the single one, or with
-     * the plans on, any of the three plans').
-     */
+    /** In-app payment can be offered: the service account and any of the three plans' products are set. */
     public boolean configured() {
-        return account != null && (!productId.isBlank() || !planProducts.isEmpty());
+        return account != null && !planProducts.isEmpty();
     }
 
-    /** The subscription product in Play Console (Monetize › Subscriptions), the one the app buys. */
+    /**
+     * GOOGLE_PLAY_PRODUCT_ID, the single product of before the plans: never sold any more, only the product a stored
+     * purchase's acknowledgement or cancel falls back to when it has none of its own.
+     */
     public String productId() {
         return productId;
     }

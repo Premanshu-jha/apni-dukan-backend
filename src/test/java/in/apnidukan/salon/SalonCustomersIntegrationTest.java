@@ -125,17 +125,18 @@ class SalonCustomersIntegrationTest {
         imran = barber("Imran");
     }
 
-    // ---------- the Dashboard while off (this context has the default settings) ----------
+    // ---------- the Dashboard with the default settings (always on: no switch) ----------
 
     @Test
-    void theDashboardIsOffByDefaultOverHttp() {
-        Reply dashboard = get("/salon/dashboard", owner);
-        assertThat(dashboard.status()).as(dashboard.text()).isEqualTo(404);
-        assertThat(field(dashboard.body(), "code")).isEqualTo("DASHBOARD_OFF");
+    void theDashboardIsOnByDefaultOverHttp() {
         Reply status = get("/salon/dashboard/status", owner);
         assertThat(status.status()).as(status.text()).isEqualTo(200);
-        assertThat(field(status.body(), "enabled")).isEqualTo(false);
-        assertThat(get("/salon/dashboard?week=2026-01-05", owner).status()).as("off before anything else").isEqualTo(404);
+        assertThat(field(status.body(), "enabled")).isEqualTo(true);
+        // No subscription here (never approved through the trial) and no salon_plans row: Start
+        assertThat(field(status.body(), "plan")).isEqualTo("START");
+        Reply dashboard = get("/salon/dashboard", owner);
+        assertThat(dashboard.status()).as(dashboard.text()).isEqualTo(200);
+        assertThat(field(dashboard.body(), "plan")).isEqualTo("START");
     }
 
     // ---------- the list ----------
