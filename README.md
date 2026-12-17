@@ -1865,6 +1865,168 @@ who sees walk-in numbers (owner only, or helpers too: today both); how long walk
 **Deploy order.** Backend first: the new app sends `phone`/`whatsappOk`, which an older backend refuses (400
 `UNKNOWN_FIELD`).
 
+### Plans: Clozest Start, Grow and Pro (V121; `PLANS_ENABLED`, off until they launch)
+
+**What it is.** Premanshu's three plans, ₹499, ₹999 and ₹1999 a month, no barber limit on any, features by plan
+(only the Dashboard's sections read the plan today; every listed feature is to be built). The plan is never shown to
+customers and never read by search. Design: partner `design/plans` (`spec.md`). Scenario rows: `docs/scenarios.md`
+section 20.
+
+**Off by default.** `PLANS_ENABLED` (`app.plans.enabled`) is false: then nothing changes. The single price
+(`SUBSCRIPTION_PRICE_RUPEES`, 500, which replaces the old `PRICE_RUPEES` constant everywhere: checkout text, notices,
+the ledger's fallback, Google Play) and the single `RAZORPAY_PLAN_ID` / `GOOGLE_PLAY_PRODUCT_ID` stay in use, the view
+has `plans: null`, and `POST /plan` is 404 `PLANS_OFF`. `SUBSCRIPTIONS_ENFORCED` is unchanged (false by default).
+
+**Turning it on** (Premanshu, later): make three monthly Razorpay plans at exactly ₹499, ₹999 and ₹1999 and set
+`RAZORPAY_PLAN_ID_START`, `_GROW`, `_PRO`; three Google Play subscription products (one monthly base plan each) and
+`GOOGLE_PLAY_PRODUCT_ID_START`, `_GROW`, `_PRO`; add `order.paid` and `payment.captured` to the Razorpay webhook's
+events; then `PLANS_ENABLED=true`. A plan whose id is empty is simply not offered. `PLANS_UPI_UPFRONT` stays false
+until Razorpay answers ticket #22411531.
+
+**The rules (`PlanRules`).** The 30-day trial gives Grow. A paid month has the plan it was paid for
+(`salon_subscriptions.paid_plan`). AutoPay's charge on its way: its plan. Unpaid after the trial: Start's features in the
+grace (data kept), except a salon that opened Subscription in the Play Store app (`?app=play`, `play_app_seen_at`),
+which keeps Grow through the 3-day grace; after a paid month, the month's plan through the grace; hidden: Start.
+Nothing is sold or priced at the single ₹500 once the plans are on (no salon ever paid it; Premanshu replaced it):
+only the three Razorpay plans and Play products are used, and a row without a plan counts as the trial's plan at its
+price. The single price is the plans-off fallback only.
+
+**Messages.** With the plans on, the approval message and every subscription notice name the salon's own plan and its
+price ("Clozest Grow, ₹999 a month": its AutoPay's plan, else the trial's), never a generic "from ₹499". Other
+languages use new `_PLAN` texts (`notices/*.properties`), English placeholders until Lakshmi (language reviewer)
+writes them; no policy text changed.
+
+**Changing plan (`PlanChanges`, `salon_plan_changes`).**
+- Upgrade: the pro-rated difference for the days left, rounded down (`PlanQuote`; today in India counts, the month its
+  own 28–31 days), fixed when the change is made and reused for an hour, so the amount charged is the amount shown
+  (also across midnight).
+- UPI or netbanking: step 1 is a one-off Razorpay order for the difference (Pro starts once it is paid: signed answer
+  `POST /plan/difference` or `order.paid`); step 2 a **new** subscription on the new plan, first charge on the old next
+  payment date (Razorpay can't change a UPI AutoPay, and has no add-ons on UPI). It waits next to the live one and
+  becomes the salon's only on `subscription.authenticated` (or activated, charged, or Razorpay saying so when the
+  5-minute job asks after a lost webhook); only then is the old one cancelled. The checkout's signed answer
+  (`POST /plan/confirm`) marks it APPROVED only.
+- Downgrade or a change in the trial: nothing to pay; the new subscription from the next payment date (the higher
+  plan runs to it; nothing is refunded).
+- Card: Razorpay changes the card's AutoPay in place from the next charge (`PATCH /subscriptions/{id}`,
+  `schedule_change_at: cycle_end`); an upgrade pays the same difference (our order, our amount) first.
+- No change starts within 25 hours of the next charge (the bank's pre-debit notice has gone), nor until that charge is
+  in: 409 `PLAN_CHANGE_TOO_CLOSE` (`chargeOn`, `changesFrom`). An approval that arrives that late is cancelled
+  (`CHANGE_TOO_LATE`), and the job drops waiting changes at that point. Two charges for one month are never kept: the
+  second is refunded in full at once (`subscription_refunds_due`, the job retries) and logged as an ERROR; so is a
+  difference paid after its change was replaced.
+- One change waits per salon. The same pick reuses it; a different pick replaces one nothing happened on; one in
+  progress (difference paid, or approved and not yet confirmed) refuses it: 409 `PLAN_CHANGE_WAITING` with `plan` and
+  `startedAt`.
+
+**Google Play.** Any of the three products (and the single one of before) is accepted. Every line item is read (a
+DEFERRED downgrade shows two), so the plan now and the next one are known (`play_plan`, `play_next_plan`). An upgrade
+(CHARGE_PRORATED_PRICE) brings a new token naming the old (`linkedPurchaseToken`): the old one is retired, never
+cancelled at Google. The ledger takes Google's own order total (`orders.get`), never our formula. A Razorpay change
+made in the Play Store app carries on its user-choice billing: each payment is reported to Google with a new id.
+
+**Under load.** Razorpay and Google are asked outside database transactions; every write is under the salon's
+subscription row lock (two servers handling the same webhooks promote once); a unique index keeps one waiting change per
+salon; the job (every 5 minutes, one server, `plan-changes` lease) works in batches of 50.
+
+**Refunds and messages.** A refund is sent once at a time (a server takes it for 10 minutes; receipt = the payment
+id), the payment is read before and after a 400, and it is marked done only when the payment shows it refunded in
+full; any other refusal stays due and is logged as an ERROR; `refund.failed` puts it back. The owner is told when an
+unfinished change is dropped (`PLAN_CHANGE_DROPPED`), and reminded once about 48 hours before it closes
+(`PLAN_CHANGE_REMIND`). Each Razorpay plan is checked (monthly, every month, rupees, at exactly its
+price; the three ids different) before anything is sold on it (`PlanCheck`); a wrong one is never offered. Google
+Play's base-plan prices aren't checked (Google charges its own; the ledger records what it took).
+
+**Switching off, and rolling back.** The plan-change job runs whatever `PLANS_ENABLED` says, and known plan orders and
+subscriptions are handled either way, so a change left waiting still finishes. Even so, to switch the plans off: set
+`PLANS_ENABLED=false`, then wait until `SELECT count(*) FROM salon_plan_changes WHERE status IN ('OPEN', 'PAID',
+'APPROVED')` is 0 (at most 25 hours plus a month's cycle; changes close 25 hours before their charge). Rolling back
+to the jar before this round: at once while the plans have never been on; otherwise only after switching off and
+draining as above. V121 never needs rolling back (new tables and nullable or defaulted columns only; the old jar
+ignores them).
+
+**Follow-up (not in this round).** An index on `subscription_payments (charge_id)` for the same-month check's refund
+sum (Siddharth, database architect): small per salon today.
+
+**API for the partner app (the app work comes after).** See the PR description (#109).
+
+### Dashboard, and the salon's plan (V120; partner app "Dashboard", off until the plans launch)
+
+**What it is.** The salon owner's Dashboard tab (second tab, the owner only): graphs of the salon's visits, busy
+hours, customers, income, services and barbers, as designed in round 2 (Riya, Fatima; approved by Premanshu 16 Dec
+2026, 15:45). Scenario rows: `docs/scenarios.md` section 19.
+
+**Off until the plans launch.** `DASHBOARD_ENABLED` (`app.dashboard.enabled`) is **false by default**: then
+`GET /salon/dashboard` is 404 `DASHBOARD_OFF` and `/salon/dashboard/status` says `enabled: false`, so the app shows no
+tab. The three plans (Start, Grow, Pro) launch together later with the Plan screen and their prices.
+
+**The salon's plan (`salon_plans`, V120).** One row per salon (`START`, `GROW` or `PRO`, when and by whom it changed).
+A salon without a row has `DASHBOARD_DEFAULT_PLAN` (`app.dashboard.default-plan`, `START`), which is every salon today:
+nothing writes a row yet. The plan decides only which sections are sent: Start = Visits and Busy hours; Grow adds Your
+customers, Due this week and Who comes back; Pro adds Recorded income, Best services and Each barber. It is not
+connected to the subscription's price, Razorpay or Google Play, which are unchanged. *Choice to confirm:* with the
+default at Start, turning the Dashboard on before the tiers launch shows every salon Start's graphs and the "More
+graphs" card; setting `DASHBOARD_DEFAULT_PLAN=PRO` instead would show everyone everything until then.
+
+| Call | Who | What it does |
+| --- | --- | --- |
+| `GET /salon/dashboard/status` | any salon member | `{enabled, plan}`: `enabled` true only for the owner while the setting is on (the app shows the tab then) |
+| `GET /salon/dashboard?week=YYYY-MM-DD&month=YYYY-MM` | the owner (helpers and barbers: 403 `NOT_ALLOWED`) | `plan`, `readAt`, `approvedOn`, `hasAny` (false: the empty state), `default14`, and the sections below; a section the plan doesn't include is null. `week`: the Monday of the week on Visits, from 12 weeks back (or the week of approval if nearer, `visits.earliestWeek`) to this week; `month`: Best services and Each barber, this month or up to 5 back. Anything else: 400 `VALIDATION_FAILED` naming the field. At most 60 a minute per person (`DASHBOARD_READS_PER_MINUTE`), then 429 |
+
+**What each number is** (India dates and hours, Monday to Sunday; a visit is a COMPLETED appointment, the same set as
+History's "Done"; income is the booked price of its services):
+- `visits`: each day's completed visits; on this week also `booked` (bookings and walk-ins kept for later that haven't
+  ended, as Today's "still to come"). `closed`: a closed day or a "Closed" block (both dated), and on this week also
+  the weekly off (by the hours now; none when no hours are set). The weekly hours keep no history (`salon_hours` is
+  only the week as it is now), so a past week is never marked closed by today's weekly off: its days show the visits as
+  they were (an open day with none shows 0). `beforeApproval`: before the first APPROVED event (`shop_events`).
+- `busy`: whole visits by the hour of their start over each weekday's last 4 **open** days before this week, going
+  back up to 8 weeks, never counting a weekly off, a closed day or a day before approval. `ready` once approved 4 weeks
+  before this week and 100 visits on those days (`dash.waitBusy` until then). Emptiest: the open 2- to 4-hour window
+  on one day with the fewest visits per hour (ties: longer, then earlier); busiest: the 2-hour window with the most;
+  `even` when the emptiest isn't under half the average open hour (`BusyHours`).
+- `customers` (Grow): CustomerStore's customers, each counted once: new, then haven't come lately, then regulars, then
+  the rest. `ready` from 10.
+- `due` (Grow): each customer's last visit, due on its India end date plus the shortest non-zero come-back interval of
+  its services (the reminder's own rule, VisitFollowUpStore.REMIND_AT), today to 6 days ahead, leaving out anyone with
+  a booking or walk-in still to come, or in the chair now (IN_SERVICE, even past its planned end). "The next 7 days" is
+  today and the 6 days after it (`CustomerFilter.DUE_DAYS`, 7 days in all). A booking left CONFIRMED after its time
+  isn't "still to come". The first 4 (id as on Customers, name, service, day), the count, and how many get Clozest's reminder
+  by themselves (an online customer with reminders on and that visit's reminder not sent yet). No item says whether
+  that customer is reminded: it would show who turned the reminders off. "N more" opens Customers on the same people:
+  `GET /salon/customers?filter=DUE` (no chip of its own; `CustomerFilter.DUE` and DashboardStore's Due share the rule,
+  the days and the "still to come" statement, `CustomerStore.UPCOMING_KEYS`). That list is paged and searched like the
+  chips, latest visit first, and its `counts.due` is how many are due (left out of every other list's answer). The due
+  day is worked out for each customer's last visit only, by key.
+- `back` (Grow): customers by the month of their first visit, back = a second visit within 60 days; the latest 3
+  months whose last day + 60 days has passed. `ready` from 10 new customers in them.
+- `income` (Pro): this month so far and the 5 before; `lastMonthByNowPaise`: last month from the 1st to this day and
+  time (capped at its end), only once the whole of last month was after approval.
+- `month` (Pro): the services by income (the top 5 by their names now, then "Other services"), and each barber's
+  visits and income (removed barbers too; `from` when he was added inside that month). `ready` from 10 visits.
+
+**Checks first.** The setting, the owner, the week's and month's form and range (not after this week or month, not
+more than 12 weeks or 5 months back) are checked before anything is read or cached; only "not before the week of
+approval" needs the salon's approval day.
+
+**Fresh or cached.** This week's Visits is read on every call, so a walk-in added a moment ago shows at once. The rest
+is kept 5 minutes per salon on each server (`DASHBOARD_CACHE_SALONS` salons, 5,000): busy hours, customers, due, who
+comes back and income together; each month's services and barbers; each past week. Changing the week re-reads only
+Visits, changing the month only services and barbers.
+
+**Load.** All from the read copy. The customers' three statements are each one pass over the salon's completed visits,
+like the Customers list (7 ms for 1,500 visits, up to a second for 60,000), at most once in 5 minutes per salon. The
+rest read one salon's rows by `ix_appointments_shop_completed`, each visit's services by their key (a subquery per
+visit: a plain join over 6 months scanned every salon's service rows, 3.8 s cold; now 55 ms warm for 9,400 visits).
+Each server has two bulkheads, so the heavy reads never hold up the light ones: at most 2 core reads at once (busy
+hours, customers, due, who comes back, income: `DASHBOARD_HEAVY_READS_AT_ONCE`) and at most 5 of the rest (this week,
+a past week, a month's services and barbers: `DASHBOARD_LIGHT_READS_AT_ONCE`, kept below the read copy's pool of 10,
+`READ_DB_POOL_SIZE`). A salon whose core is cached is never held up by other salons' core reads. One more of either
+is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps wait out. Two calls for the same salon at once wait for one read. Nothing is written.
+
+**Deploy.** Backend first (the app asks `/status` and shows no tab on 404 or `enabled: false`). Then, when the plans
+launch: `DASHBOARD_ENABLED=true`, and the plan rows written by the Plan screen's own work.
+
 ### Cloudflare in front of the API; the apps' own addresses (no migration; partner and customer apps)
 
 **The apps' own addresses.** The Play Store apps' screens are files inside the app, shown under an address of their

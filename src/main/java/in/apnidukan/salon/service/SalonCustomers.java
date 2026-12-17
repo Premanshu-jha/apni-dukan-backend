@@ -108,7 +108,8 @@ public class SalonCustomers {
         List<Customer> shown = more ? page.items().subList(0, PAGE) : page.items();
         Customer last = shown.isEmpty() ? null : shown.get(shown.size() - 1);
         CustomerStore.Counts n = page.counts();
-        return new CustomersPage(new CustomerCounts(n.all(), n.regular(), n.fresh(), n.away()), n.unnamedWalkInVisits(),
+        return new CustomersPage(new CustomerCounts(n.all(), n.regular(), n.fresh(), n.away(), n.due()),
+                n.unnamedWalkInVisits(),
                 shown.stream().map(this::view).toList(),
                 more && last != null ? new CustomersNext(last.lastVisitAt(), last.id()) : null);
     }

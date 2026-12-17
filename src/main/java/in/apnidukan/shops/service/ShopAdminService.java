@@ -431,6 +431,10 @@ public class ShopAdminService {
         addressRequests.pending(shopId).ifPresent(r -> applyAddressRequest(adminId, shop, r));
         dashboardCounts.clearAfterCommit();
         String name = shop.details().name();
+        // The plan it has in the trial and keeps if it pays (plans on), else the single price of before
+        in.apnidukan.shops.domain.Plan plan = subscriptions.approvalPlan();
+        int price = subscriptions.priceOf(plan);
+        String then = plan == null ? "₹" + price : SubscriptionService.named(plan, ", ") + "₹" + price;
         if (wasLive) {
             tellOwner(shop, "SHOP_RECHECKED", "Your changes are checked",
                     "Our field team checked the changes to " + name + ". Nothing more to do.",
@@ -439,11 +443,13 @@ public class ShopAdminService {
             tellOwner(shop, "SHOP_APPROVED", "Your shop is live",
                     name + " is approved. Customers nearby can find it now."
                             + trialEnds.map(ends -> " Your free trial runs until " + SubscriptionService.day(ends)
-                                    + "; then ₹" + SubscriptionService.PRICE_RUPEES + " a month. Nothing to pay now.")
+                                    + "; then " + then + " a month. Nothing to pay now.")
                                     .orElse(""),
-                    Text.of("SHOP_APPROVED", Map.of("name", name, "trial", trialEnds.<Object>map(ends -> Text.of(
-                            "SHOP_APPROVED.trial", Map.of("day", SubscriptionService.dayValue(ends),
-                                    "price", SubscriptionService.PRICE_RUPEES))).orElse(""))));
+                    Text.of("SHOP_APPROVED", Map.of("name", name, "trial", trialEnds.<Object>map(ends -> plan == null
+                            ? Text.of("SHOP_APPROVED.trial", Map.of("day", SubscriptionService.dayValue(ends),
+                                    "price", price))
+                            : Text.of("SHOP_APPROVED.trialPlan", Map.of("day", SubscriptionService.dayValue(ends),
+                                    "price", price, "plan", PlanChanges.label(plan)))).orElse(""))));
         } else {
             tellOwner(shop, "SHOP_APPROVED", "Your shop is live",
                     name + " is approved. Customers nearby can find it now.",

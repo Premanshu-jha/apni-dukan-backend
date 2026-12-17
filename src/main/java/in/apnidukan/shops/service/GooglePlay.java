@@ -58,18 +58,53 @@ public final class GooglePlay {
     private final GoogleServiceAccount account;
     private final String packageName;
     private final String productId;
+    /** The three plans' products (GOOGLE_PLAY_PRODUCT_ID_START, _GROW, _PRO; plans on), the empty ones left out. */
+    private final java.util.List<String> planProducts;
     private final URI api;
     private final HttpClient http;
 
-    /** A Google Play subscription as Google has it. */
+    /**
+     * One line item of a purchase (subscriptionsv2 lineItems[]): a product, until when it is paid, whether it renews,
+     * the product a deferred change (a downgrade from the renewal) replaces it with, its latest order and list price.
+     */
+    public record LineItem(String productId, Instant expiresAt, boolean autoRenewing, String deferredProductId,
+                           String orderId, Long pricePaise) {
+    }
+
+    /**
+     * A Google Play subscription as Google has it. productId, expiresAt, autoRenewing, orderId and pricePaise sum up
+     * every line item: the product paid for longest, the latest end, whether any renews. {@code items}: all of them
+     * (a deferred plan change can show two); {@code linkedPurchaseToken}: the purchase this one replaced (an upgrade
+     * gets a new token), or null; {@code replaced}: Google says it was cancelled for a replacement
+     * (canceledStateContext.replacementCancellation).
+     */
     public record PlaySubscription(String state, String productId, Instant expiresAt, boolean autoRenewing,
                                    String accountId, boolean acknowledged, boolean test, boolean freeTrial,
-                                   String orderId, Long pricePaise) {
+                                   String orderId, Long pricePaise, java.util.List<LineItem> items,
+                                   String linkedPurchaseToken, boolean replaced) {
+
+        public PlaySubscription {
+            items = items == null ? java.util.List.of() : java.util.List.copyOf(items);
+        }
 
         /** Without the order and price (tests, and answers read before they were kept). */
         public PlaySubscription(String state, String productId, Instant expiresAt, boolean autoRenewing,
                                 String accountId, boolean acknowledged, boolean test, boolean freeTrial) {
             this(state, productId, expiresAt, autoRenewing, accountId, acknowledged, test, freeTrial, null, null);
+        }
+
+        /** One line item (as before the plans). */
+        public PlaySubscription(String state, String productId, Instant expiresAt, boolean autoRenewing,
+                                String accountId, boolean acknowledged, boolean test, boolean freeTrial,
+                                String orderId, Long pricePaise) {
+            this(state, productId, expiresAt, autoRenewing, accountId, acknowledged, test, freeTrial, orderId,
+                    pricePaise, java.util.List.of(new LineItem(productId, expiresAt, autoRenewing, null, orderId,
+                            pricePaise)), null, false);
+        }
+
+        /** Whether any line item is one of these products. */
+        public boolean hasAny(java.util.Set<String> products) {
+            return items.stream().anyMatch(i -> products.contains(i.productId()));
         }
 
         /** Paid for now (active, or in Google's grace period while it retries the payment). */
@@ -102,9 +137,20 @@ public final class GooglePlay {
     /** What Google said to a report: done, or try again later, or never (a refusal that won't change). */
     public enum Reported { DONE, RETRY, REFUSED }
 
+    /** With the single product only (as before the plans; the tests). */
+    public GooglePlay(String keyFile, String packageName, String productId, URI api, Clock clock)
+            throws GeneralSecurityException {
+        this(keyFile, packageName, productId, "", "", "", false, api, clock);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public GooglePlay(@Value("${app.google-play.service-account:}") String keyFile,
                       @Value("${app.google-play.package-name:com.clozest.partner}") String packageName,
                       @Value("${app.google-play.product-id:}") String productId,
+                      @Value("${app.google-play.product-id-start:}") String startProduct,
+                      @Value("${app.google-play.product-id-grow:}") String growProduct,
+                      @Value("${app.google-play.product-id-pro:}") String proProduct,
+                      @Value("${app.plans.enabled:false}") boolean plansEnabled,
                       @Value("${app.google-play.endpoint:https://androidpublisher.googleapis.com}") URI api,
                       Clock clock) throws GeneralSecurityException {
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
@@ -113,12 +159,17 @@ public final class GooglePlay {
                 GoogleServiceAccount.readKeyFile(keyFile, "GOOGLE_PLAY_SERVICE_ACCOUNT"), SCOPE, clock, http);
         this.packageName = packageName.strip();
         this.productId = productId.strip();
+        this.planProducts = plansEnabled ? java.util.stream.Stream.of(startProduct, growProduct, proProduct)
+                .map(String::strip).filter(p -> !p.isEmpty()).toList() : java.util.List.of();
         this.api = api;
     }
 
-    /** In-app payment can be offered: the service account and the subscription's product id are set. */
+    /**
+     * In-app payment can be offered: the service account and a subscription product are set (the single one, or with
+     * the plans on, any of the three plans').
+     */
     public boolean configured() {
-        return account != null && !productId.isBlank();
+        return account != null && (!productId.isBlank() || !planProducts.isEmpty());
     }
 
     /** The subscription product in Play Console (Monetize › Subscriptions), the one the app buys. */
@@ -152,23 +203,79 @@ public final class GooglePlay {
             throw unavailable();
         }
         try {
-            JsonNode s = JSON.readTree(answer.body());
-            JsonNode item = s.path("lineItems").path(0);
-            String expiry = item.path("expiryTime").asString("");
-            return java.util.Optional.of(new PlaySubscription(
-                    s.path("subscriptionState").asString(""),
-                    item.path("productId").asString(""),
-                    expiry.isEmpty() ? null : Instant.parse(expiry),
-                    item.path("autoRenewingPlan").path("autoRenewEnabled").asBoolean(false),
-                    s.path("externalAccountIdentifiers").path("obfuscatedExternalAccountId").asString(""),
-                    "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED".equals(s.path("acknowledgementState").asString("")),
-                    s.has("testPurchase"),
-                    item.path("offerPhase").has("freeTrial"),
-                    orderId(s, item),
-                    pricePaise(item.path("autoRenewingPlan").path("recurringPrice"))));
+            return java.util.Optional.of(read(JSON.readTree(answer.body())));
         } catch (JacksonException | java.time.format.DateTimeParseException e) {
             log.warn("Google Play's subscription wasn't readable");
             throw unavailable();
+        }
+    }
+
+    /**
+     * A subscriptionsv2 answer, every line item read (a deferred plan change, a downgrade from the renewal, can show
+     * the old product and the new one: the first item alone isn't the whole purchase). The summary fields are the
+     * line item paid for longest (the first of equals), the latest end, and whether any item renews; a free trial if
+     * any item is in one.
+     */
+    static PlaySubscription read(JsonNode s) {
+        java.util.List<LineItem> items = new java.util.ArrayList<>();
+        LineItem longest = null;
+        boolean renews = false;
+        boolean trial = false;
+        for (JsonNode item : s.path("lineItems")) {
+            String expiry = item.path("expiryTime").asString("");
+            String deferred = item.path("deferredItemReplacement").path("productId").asString("");
+            LineItem li = new LineItem(item.path("productId").asString(""),
+                    expiry.isEmpty() ? null : Instant.parse(expiry),
+                    item.path("autoRenewingPlan").path("autoRenewEnabled").asBoolean(false),
+                    deferred.isEmpty() ? null : deferred, orderId(s, item),
+                    pricePaise(item.path("autoRenewingPlan").path("recurringPrice")));
+            items.add(li);
+            renews |= li.autoRenewing();
+            trial |= item.path("offerPhase").has("freeTrial");
+            if (longest == null || li.expiresAt() != null
+                    && (longest.expiresAt() == null || li.expiresAt().isAfter(longest.expiresAt()))) {
+                longest = li;
+            }
+        }
+        String linked = s.path("linkedPurchaseToken").asString("");
+        return new PlaySubscription(
+                s.path("subscriptionState").asString(""),
+                longest == null ? "" : longest.productId(),
+                longest == null ? null : longest.expiresAt(),
+                renews,
+                s.path("externalAccountIdentifiers").path("obfuscatedExternalAccountId").asString(""),
+                "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED".equals(s.path("acknowledgementState").asString("")),
+                s.has("testPurchase"),
+                trial,
+                longest == null ? null : longest.orderId(),
+                longest == null ? null : longest.pricePaise(),
+                items,
+                token(linked) ? linked : null,
+                // Cancelled because another purchase replaced it (a plan change): its successor carries the time
+                s.path("canceledStateContext").has("replacementCancellation"));
+    }
+
+    /**
+     * What Google charged for an order (orders.get: its total, after discounts and with tax), in paise: an upgrade
+     * charged at once (CHARGE_PRORATED_PRICE) is Google's own pro-rated amount, never a list price nor our formula.
+     * Empty when Google doesn't say (not answering, another currency); the caller then keeps the list price and logs
+     * it.
+     */
+    public java.util.Optional<Long> orderTotalPaise(String orderId) {
+        if (!configured() || orderId == null || !orderId.matches("[A-Za-z0-9.\\-]{1,90}")) {
+            return java.util.Optional.empty();
+        }
+        try {
+            HttpResponse<String> answer = call("GET", "/androidpublisher/v3/applications/" + enc(packageName)
+                    + "/orders/" + enc(orderId), null);
+            if (answer.statusCode() / 100 != 2) {
+                log.warn("Google Play didn't give an order: HTTP {}", answer.statusCode());
+                return java.util.Optional.empty();
+            }
+            return java.util.Optional.ofNullable(pricePaise(JSON.readTree(answer.body()).path("total")));
+        } catch (ApiException | JacksonException e) {
+            log.warn("Google Play's order wasn't readable now");
+            return java.util.Optional.empty();
         }
     }
 
@@ -200,10 +307,15 @@ public final class GooglePlay {
 
     /** purchases.subscriptions.acknowledge (needed within 3 days of a new purchase). */
     public void acknowledge(String purchaseToken) {
+        acknowledge(purchaseToken, null);
+    }
+
+    /** As above, for a purchase of {@code product} (null: GOOGLE_PLAY_PRODUCT_ID). */
+    public void acknowledge(String purchaseToken, String product) {
         requireConfigured();
         HttpResponse<String> answer = call("POST", "/androidpublisher/v3/applications/" + enc(packageName)
-                + "/purchases/subscriptions/" + enc(productId) + "/tokens/" + enc(purchaseToken) + ":acknowledge",
-                "{}");
+                + "/purchases/subscriptions/" + enc(product == null || product.isBlank() ? productId : product)
+                + "/tokens/" + enc(purchaseToken) + ":acknowledge", "{}");
         // A 400 saying it is acknowledged already is fine too; any other 400 is a failure (tried again: Google refunds
         // a purchase not acknowledged within 3 days)
         boolean already = answer.statusCode() == 400
@@ -216,13 +328,18 @@ public final class GooglePlay {
 
     /** purchases.subscriptions.cancel: no more renewals (paid time stays). True when done or already over. */
     public boolean cancel(String purchaseToken) {
+        return cancel(purchaseToken, null);
+    }
+
+    /** As above, for a purchase of {@code product} (null: GOOGLE_PLAY_PRODUCT_ID). */
+    public boolean cancel(String purchaseToken, String product) {
         if (!configured() || !token(purchaseToken)) {
             return false;
         }
         try {
             HttpResponse<String> answer = call("POST", "/androidpublisher/v3/applications/" + enc(packageName)
-                    + "/purchases/subscriptions/" + enc(productId) + "/tokens/" + enc(purchaseToken) + ":cancel",
-                    "{}");
+                    + "/purchases/subscriptions/" + enc(product == null || product.isBlank() ? productId : product)
+                    + "/tokens/" + enc(purchaseToken) + ":cancel", "{}");
             return answer.statusCode() / 100 == 2 || answer.statusCode() == 400 || answer.statusCode() == 410;
         } catch (ApiException e) {
             return false;
@@ -247,7 +364,7 @@ public final class GooglePlay {
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("originalPreTaxAmount", price(t.amountPaise()));
-        // ₹500 a month has no GST in it yet (the subscription's price, see SubscriptionService.PRICE_RUPEES)
+        // The prices have no GST in them yet (the full price; see Plan and PlanCatalog)
         body.put("originalTaxAmount", price(0));
         body.put("transactionTime", DateTimeFormatter.ISO_INSTANT.format(t.time()));
         body.put("recurringTransaction", recurring);

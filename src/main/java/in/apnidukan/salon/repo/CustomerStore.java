@@ -2,6 +2,7 @@ package in.apnidukan.salon.repo;
 
 import in.apnidukan.common.config.ReadCopy;
 import in.apnidukan.salon.domain.CustomerFilter;
+import in.apnidukan.salon.domain.SalonTime;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
@@ -11,6 +12,7 @@ import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -70,7 +72,8 @@ public class CustomerStore {
     }
 
     /** How many customers each chip has (with the search applied), and the visits of walk-ins without a name. */
-    public record Counts(int all, int regular, int fresh, int away, int unnamedWalkInVisits) {
+    /** due: how many are due (CustomerFilter.DUE), on the DUE list only; else null. */
+    public record Counts(int all, int regular, int fresh, int away, int unnamedWalkInVisits, Integer due) {
     }
 
     public record Page(Counts counts, List<Customer> items) {
@@ -98,8 +101,11 @@ public class CustomerStore {
 
     // ---------- the statements (constants only: what the owner typed is always a parameter) ----------
 
-    /** The salon's completed visits, each with its customer's key (null: a walk-in with no name and no number). */
-    private static final String VISITS_WITH_KEYS = """
+    /**
+     * The salon's completed visits, each with its customer's key (null: a walk-in with no name and no number). Also
+     * read by DashboardStore, so the Dashboard's customers are the same people as on Customers.
+     */
+    static final String VISITS_WITH_KEYS = """
             n AS (SELECT ?::timestamptz AS now_at),
             v AS (
                 SELECT a.id, a.starts_at, a.customer_id, a.guest_name, w.phone,
@@ -113,11 +119,12 @@ public class CustomerStore {
                 WHERE a.shop_id = ? AND a.status = 'COMPLETED'
             """;
 
-    /** The customers of the visits in v, with their rules worked out (CustomerFilter). */
-    private static final String CUSTOMERS = "), "
+    /** The customers of the visits in v, with their rules worked out (CustomerFilter). Also read by DashboardStore. */
+    static final String CUSTOMERS = "), "
             + "g AS ("
             + " SELECT k, count(*) AS visits, min(starts_at) AS first_at, max(starts_at) AS last_at,"
             + " (array_agg(id ORDER BY starts_at, id))[1] AS ref_id,"
+            + " (array_agg(id ORDER BY starts_at DESC, id DESC))[1] AS last_id,"
             + " (array_agg(customer_id) FILTER (WHERE customer_id IS NOT NULL))[1] AS customer_id,"
             + " (array_agg(btrim(guest_name) ORDER BY starts_at DESC, id DESC)"
             + " FILTER (WHERE btrim(coalesce(guest_name, '')) <> ''))[1] AS guest_name,"
@@ -143,7 +150,7 @@ public class CustomerStore {
             + " GROUP BY u.k"
             + "), "
             + "c AS ("
-            + " SELECT g.k, g.ref_id, g.visits, g.first_at, g.last_at, g.customer_id, g.walk_in_phone,"
+            + " SELECT g.k, g.ref_id, g.last_id, g.visits, g.first_at, g.last_at, g.customer_id, g.walk_in_phone,"
             + " CASE WHEN g.customer_id IS NULL THEN g.guest_name ELSE p.name END AS name,"
             // An online customer's number is read only while app.customers.show-phones is on (else it never leaves
             // the database)
@@ -181,7 +188,64 @@ public class CustomerStore {
             ) p ON true
             """;
 
-    private static final String ONE_ONLINE = "WITH " + VISITS_WITH_KEYS
+    /**
+     * The keys (as in VISITS_WITH_KEYS) of the customers with a booking or a walk-in kept for later still to come, or
+     * in the chair now (IN_SERVICE, even past its planned end): not due. Also read by DashboardStore's Due. Parameter:
+     * shop (now comes from n).
+     */
+    static final String UPCOMING_KEYS = """
+            up AS (
+                SELECT DISTINCT CASE WHEN a.kind = 'BOOKING' THEN 'u' || a.customer_id::text
+                            WHEN w.phone IS NOT NULL THEN 'p' || w.phone
+                            WHEN btrim(coalesce(a.guest_name, '')) <> '' THEN 'n' || lower(btrim(a.guest_name))
+                       END AS k
+                FROM appointments a
+                LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
+                WHERE a.shop_id = ? AND a.kind <> 'BLOCK'
+                  AND (a.status = 'IN_SERVICE' OR (a.status = 'CONFIRMED' AND a.ends_at > (SELECT now_at FROM n)))
+            )
+            """;
+
+    /**
+     * The DUE list (CustomerFilter.DUE): as LIST, with the chips' counts the same, but the page holds only those due
+     * in the days given, and their count. The due day is worked out once per customer (a LATERAL on their last
+     * visit, by key); a customer whose last visit has no come-back interval has no row there, so is never due.
+     * Parameters: now, shop, shop (its services), show online phones, search twice, shop (still to come), first day,
+     * last day, after last visit twice and after id (null on the first page), page size.
+     */
+    private static final String LIST_DUE = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
+            , f AS (
+                SELECT * FROM c WHERE ?::text IS NULL OR strpos(lower(name), lower(?::text)) > 0
+            ),
+            """ + UPCOMING_KEYS + """
+            , fd AS (
+                SELECT f.* FROM f
+                CROSS JOIN LATERAL (
+                    SELECT date(a.ends_at AT TIME ZONE 'Asia/Kolkata') + min(ss.return_after_days) AS due_on
+                    FROM appointments a
+                    JOIN appointment_services aps ON aps.appointment_id = a.id
+                    JOIN salon_services ss ON ss.id = aps.service_id
+                    WHERE a.id = f.last_id AND ss.return_after_days > 0
+                    GROUP BY a.id, a.ends_at
+                ) d
+                WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = f.k)
+                  AND d.due_on BETWEEN ?::date AND ?::date
+            ),
+            t AS (
+                SELECT count(*) AS n_all, count(*) FILTER (WHERE regular) AS n_regular,
+                       count(*) FILTER (WHERE fresh) AS n_new, count(*) FILTER (WHERE away) AS n_away,
+                       (SELECT count(*) FROM v WHERE k IS NULL) AS n_unnamed, (SELECT count(*) FROM fd) AS n_due
+                FROM f
+            )
+            SELECT t.*, p.* FROM t LEFT JOIN LATERAL (
+                SELECT * FROM fd
+                WHERE (?::timestamptz IS NULL OR (last_at, ref_id) < (?::timestamptz, ?::uuid))
+                ORDER BY last_at DESC, ref_id DESC
+                LIMIT ?
+            ) p ON true
+            """;
+
+    private static final String ONE_ONLINE ="WITH " + VISITS_WITH_KEYS
             + " AND a.kind = 'BOOKING' AND a.customer_id = ?" + CUSTOMERS + "SELECT * FROM c";
     private static final String ONE_BY_PHONE = "WITH " + VISITS_WITH_KEYS
             + " AND a.kind = 'WALK_IN' AND w.shop_id = a.shop_id AND w.phone = ?" + CUSTOMERS + "SELECT * FROM c";
@@ -232,7 +296,9 @@ public class CustomerStore {
         return reads.read(jdbc -> {
             List<Customer> items = new ArrayList<>();
             Counts[] counts = new Counts[1];
-            jdbc.query(LIST, ps -> {
+            boolean due = filter == CustomerFilter.DUE;
+            LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+            jdbc.query(due ? LIST_DUE : LIST, ps -> {
                 int i = 0;
                 ps.setObject(++i, at(now));
                 ps.setObject(++i, shopId);
@@ -240,8 +306,14 @@ public class CustomerStore {
                 ps.setBoolean(++i, onlinePhones);
                 ps.setString(++i, search);
                 ps.setString(++i, search);
-                for (int n = 0; n < 4; n++) {
-                    ps.setString(++i, filter.name());
+                if (due) {
+                    ps.setObject(++i, shopId);   // still to come
+                    ps.setObject(++i, today);
+                    ps.setObject(++i, today.plusDays(CustomerFilter.DUE_DAYS - 1L));
+                } else {
+                    for (int n = 0; n < 4; n++) {
+                        ps.setString(++i, filter.name());
+                    }
                 }
                 ps.setObject(++i, at(afterAt));
                 ps.setObject(++i, at(afterAt));
@@ -250,13 +322,13 @@ public class CustomerStore {
             }, rs -> {
                 if (counts[0] == null) {
                     counts[0] = new Counts(rs.getInt("n_all"), rs.getInt("n_regular"), rs.getInt("n_new"),
-                            rs.getInt("n_away"), rs.getInt("n_unnamed"));
+                            rs.getInt("n_away"), rs.getInt("n_unnamed"), due ? rs.getInt("n_due") : null);
                 }
                 if (rs.getObject("ref_id") != null) {
                     items.add(customer(rs));
                 }
             });
-            return new Page(counts[0] == null ? new Counts(0, 0, 0, 0, 0) : counts[0], items);
+            return new Page(counts[0] == null ? new Counts(0, 0, 0, 0, 0, due ? 0 : null) : counts[0], items);
         });
     }
 

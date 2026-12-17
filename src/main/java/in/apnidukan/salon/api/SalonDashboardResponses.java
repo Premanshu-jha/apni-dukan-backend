@@ -1,0 +1,150 @@
+package in.apnidukan.salon.api;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * What the Dashboard endpoints return (SalonDashboardController). Dates are India dates (YYYY-MM-DD), months
+ * YYYY-MM, money in paise. A section the salon's plan doesn't include is null (START: visits and busy; GROW adds
+ * customers, due and back; PRO adds income and month).
+ */
+public final class SalonDashboardResponses {
+
+    private SalonDashboardResponses() {
+    }
+
+    /** Whether the app shows the Dashboard tab (app.dashboard.enabled, owner only), and the salon's plan. */
+    public record DashboardStatus(boolean enabled, String plan) {
+    }
+
+    /**
+     * The whole Dashboard.
+     * @param plan        START, GROW or PRO (a salon without its own has the default plan, see SalonDashboard)
+     * @param readAt      when these numbers were read (the heavier sections may be up to 5 minutes older)
+     * @param approvedOn  the day the salon was first approved (null if never)
+     * @param hasAny      any visit or booking still to come at all (false: the app's empty state)
+     * @param default14   every active service still has the default "come back after 14 days" (V34)
+     */
+    public record DashboardView(String plan, Instant readAt, LocalDate approvedOn, boolean hasAny, boolean default14,
+                                VisitsView visits, BusyView busy, RingView customers, DueView due, BackView back,
+                                IncomeView income, MonthView month) {
+    }
+
+    /**
+     * One week's visits, Monday to Sunday.
+     * @param week         its Monday
+     * @param thisWeek     this week's Monday (› stops here)
+     * @param earliestWeek the furthest week back (‹ stops here): 12 weeks, or the week of approval if nearer
+     */
+    public record VisitsView(LocalDate week, LocalDate thisWeek, LocalDate earliestWeek, List<VisitsDay> days) {
+
+        public VisitsView {
+            days = List.copyOf(days);
+        }
+    }
+
+    /**
+     * @param done           completed visits that day
+     * @param booked         this week only: bookings and walk-ins kept for later still to come (else 0)
+     * @param closed         a weekly off (the salon's hours now), a closed day, or a "Closed" block
+     * @param beforeApproval before the salon was approved
+     */
+    public record VisitsDay(LocalDate date, int done, int booked, boolean closed, boolean beforeApproval) {
+    }
+
+    /**
+     * Busy hours over each weekday's last 4 open days (up to 8 weeks back).
+     * @param ready   4 weeks since approval and at least 100 visits on those days; else the app shows the wait line
+     * @param visits  the visits on those days
+     * @param fromHour the first column (null: no hours set)
+     * @param days    7 rows, Monday first; one cell per hour from fromHour to toHour, null where closed
+     * @param even    the open hours are about equally busy (no emptiest time to name, no offer button)
+     */
+    public record BusyView(boolean ready, int visits, Integer fromHour, Integer toHour, List<List<Integer>> days,
+                           BusyWindow emptiest, BusyWindow busiest, boolean even) {
+
+        public BusyView {
+            days = List.copyOf(days);
+        }
+    }
+
+    /** weekday: 1 = Monday; from and to: hours of the day, [from, to). */
+    public record BusyWindow(int weekday, int from, int to, int visits) {
+    }
+
+    /**
+     * The customers, each in one group: new, then haven't come lately, then regulars, then the rest.
+     * @param ready at least 10 customers (else the wait line with the total)
+     */
+    public record RingView(boolean ready, int total, int fresh, int away, int regular, int other) {
+    }
+
+    /** Customers due today to 6 days ahead, soonest first: how many, how many get Clozest's reminder, the first 4. */
+    public record DueView(int count, int auto, List<DueItem> items) {
+
+        public DueView {
+            items = List.copyOf(items);
+        }
+    }
+
+    /**
+     * id: their id as on Customers (GET /salon/customers/{id}). name: null when there is none (the app says
+     * "Customer"). No per-customer reminder flag: it would show that a customer turned come-back reminders off
+     * (DueView.auto counts them instead).
+     */
+    public record DueItem(UUID id, String name, String service, LocalDate dueOn) {
+    }
+
+    /**
+     * New customers of the latest 3 months whose 60 days have passed, latest first.
+     * @param ready at least 10 of them in all
+     */
+    public record BackView(boolean ready, List<BackMonth> months) {
+
+        public BackView {
+            months = List.copyOf(months);
+        }
+    }
+
+    public record BackMonth(String month, int back, int total) {
+    }
+
+    /**
+     * This month and the 5 before, oldest first.
+     * @param lastMonthByNowPaise last month from the 1st to this day and time (capped at its end); null until the
+     *                            whole of last month was after approval
+     */
+    public record IncomeView(List<IncomeMonth> months, Long lastMonthByNowPaise) {
+
+        public IncomeView {
+            months = List.copyOf(months);
+        }
+    }
+
+    /** soFar: this month (not over yet); beforeApproval: the whole month was before approval. */
+    public record IncomeMonth(String month, long paise, boolean soFar, boolean beforeApproval) {
+    }
+
+    /**
+     * Best services and Each barber for one month.
+     * @param ready  at least 10 visits done that month (else the wait line)
+     */
+    public record MonthView(String month, String thisMonth, String earliestMonth, boolean ready, int visits,
+                            List<ServiceItem> services, ServiceItem other, List<BarberItem> barbers) {
+
+        public MonthView {
+            services = List.copyOf(services);
+            barbers = List.copyOf(barbers);
+        }
+    }
+
+    /** A service (its name now) or "Other services" (name null): times done and recorded income. */
+    public record ServiceItem(String name, int count, long paise) {
+    }
+
+    /** from: the day the barber was added, when inside the month shown. */
+    public record BarberItem(String name, int visits, long paise, LocalDate from) {
+    }
+}

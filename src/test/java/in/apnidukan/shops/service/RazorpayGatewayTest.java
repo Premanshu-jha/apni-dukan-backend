@@ -45,10 +45,18 @@ class RazorpayGatewayTest {
     void withoutKeysOrPlanPaymentsAreOffAndSayWhy() {
         RazorpayGateway off = gateway("rzp_live_1", "s", "h", "");
         assertThat(off.configured()).isFalse();
-        assertThatThrownBy(off::keyId).isInstanceOfSatisfying(ApiException.class,
-                e -> assertThat(e.getCode()).isEqualTo("SUBSCRIPTIONS_OFF"));
+        // Keys without the single plan: the three plans' own Razorpay plans may still be set (PlanCatalog)
+        assertThat(off.keysSet()).isTrue();
+        assertThat(off.keyId()).isEqualTo("rzp_live_1");
         assertThatThrownBy(() -> off.createSubscription(UUID.randomUUID(), Instant.now()))
                 .isInstanceOf(ApiException.class);
+        assertThatThrownBy(() -> off.createSubscription(UUID.randomUUID(), Instant.now(), "", null, 0))
+                .isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.getCode()).isEqualTo("SUBSCRIPTIONS_OFF"));
+        RazorpayGateway noKeys = gateway("", "", "h", "plan_1");
+        assertThat(noKeys.keysSet()).isFalse();
+        assertThatThrownBy(noKeys::keyId).isInstanceOfSatisfying(ApiException.class,
+                e -> assertThat(e.getCode()).isEqualTo("SUBSCRIPTIONS_OFF"));
         assertThat(gateway("rzp_test_1", "s", "h", "plan_1").testMode()).isTrue();
         assertThat(gateway("rzp_live_1", "s", "h", "plan_1").testMode()).isFalse();
     }

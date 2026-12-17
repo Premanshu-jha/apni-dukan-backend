@@ -125,6 +125,19 @@ class SalonCustomersIntegrationTest {
         imran = barber("Imran");
     }
 
+    // ---------- the Dashboard while off (this context has the default settings) ----------
+
+    @Test
+    void theDashboardIsOffByDefaultOverHttp() {
+        Reply dashboard = get("/salon/dashboard", owner);
+        assertThat(dashboard.status()).as(dashboard.text()).isEqualTo(404);
+        assertThat(field(dashboard.body(), "code")).isEqualTo("DASHBOARD_OFF");
+        Reply status = get("/salon/dashboard/status", owner);
+        assertThat(status.status()).as(status.text()).isEqualTo(200);
+        assertThat(field(status.body(), "enabled")).isEqualTo(false);
+        assertThat(get("/salon/dashboard?week=2026-01-05", owner).status()).as("off before anything else").isEqualTo(404);
+    }
+
     // ---------- the list ----------
 
     @Test

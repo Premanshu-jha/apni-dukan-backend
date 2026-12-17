@@ -1,5 +1,7 @@
 package in.apnidukan.salon.api;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -31,8 +33,12 @@ public final class SalonCustomerResponses {
         }
     }
 
-    /** How many customers each chip has, with the search applied. */
-    public record CustomerCounts(int all, int regular, int newCustomer, int away) {
+    /**
+     * How many customers each chip has, with the search applied. due: how many are due (filter DUE, opened from the
+     * Dashboard's Due this week), on that list only; left out of every other answer, which stays as it was.
+     */
+    public record CustomerCounts(int all, int regular, int newCustomer, int away,
+                                 @JsonInclude(JsonInclude.Include.NON_NULL) Integer due) {
     }
 
     /**
