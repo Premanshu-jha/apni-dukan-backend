@@ -1,0 +1,538 @@
+package in.apnidukan.salon;
+
+import in.apnidukan.common.notify.WhatsAppTemplates;
+import in.apnidukan.common.security.AuthPrincipal;
+import in.apnidukan.common.security.JwtService;
+import in.apnidukan.common.security.SessionRevocations;
+import in.apnidukan.helpdesk.service.TicketService;
+import in.apnidukan.salon.service.BirthdayJob;
+import in.apnidukan.salon.service.WalkInRetentionJob;
+import in.apnidukan.salon.service.WalkInWhatsApp;
+import in.apnidukan.support.CapturingSenders;
+import in.apnidukan.support.TestClock;
+import in.apnidukan.support.TestContainers;
+import in.apnidukan.support.TestData;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.core.env.Environment;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.client.RestClient;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The walk-in WhatsApp and birthdays (Grow and Pro) end to end: real Postgres and Redis, the real sign-in tokens, a
+ * clock the test moves, and a fake in place of the WhatsApp provider's templates (nothing leaves the test).
+ *
+ * "Now" is Wednesday 16 Dec 2026, 12:00 in India. Sharma Hair is on Grow (a salon_plans row: no subscription here).
+ */
+@EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import({CapturingSenders.class, WalkInWhatsAppIntegrationTest.Fakes.class})
+class WalkInWhatsAppIntegrationTest {
+
+    static final Instant NOW = Instant.parse("2026-12-16T06:30:00Z");
+    static final TestClock CLOCK = new TestClock(NOW);
+    static final String PHONE = "9848012345";
+    static final String WORDS = "2026-12-17";
+
+    /** One template sent through the fake. */
+    record Sent(String phone, WhatsAppTemplates.Kind kind, boolean first, String language, List<String> values) {
+    }
+
+    static final List<Sent> SENT = new CopyOnWriteArrayList<>();
+    static volatile boolean ready = true;
+
+    @TestConfiguration
+    static class Fakes {
+        @Bean
+        @Primary
+        TestClock testClock() {
+            return CLOCK;
+        }
+
+        @Bean
+        @Primary
+        WhatsAppTemplates fakeTemplates() {
+            return new WhatsAppTemplates() {
+                @Override
+                public boolean ready(Kind kind, boolean first) {
+                    return ready;
+                }
+
+                @Override
+                public String send(String phone, Kind kind, boolean first, String language, List<String> values) {
+                    SENT.add(new Sent(phone, kind, first, language, List.copyOf(values)));
+                    return "wamid.T" + SENT.size();
+                }
+            };
+        }
+    }
+
+    @DynamicPropertySource
+    static void containers(DynamicPropertyRegistry registry) {
+        TestContainers.register(registry);
+    }
+
+    @Autowired Environment environment;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired StringRedisTemplate redis;
+    @Autowired JwtService jwt;
+    @Autowired SessionRevocations sessions;
+    @Autowired WalkInWhatsApp whatsApp;
+    @Autowired BirthdayJob birthdayJob;
+    @Autowired WalkInRetentionJob retention;
+    @Autowired TicketService tickets;
+
+    RestClient http;
+    UUID owner;
+    UUID salon;
+    UUID haircut;
+    UUID ravi;
+    int phones;
+
+    @BeforeEach
+    void setUp() {
+        http = RestClient.builder()
+                .requestFactory(new org.springframework.http.client.JdkClientHttpRequestFactory())
+                .baseUrl(base()).build();
+        TestData.clean(jdbc);
+        redis.execute((RedisCallback<Object>) (RedisConnection c) -> {
+            c.serverCommands().flushAll();
+            return null;
+        });
+        CLOCK.set(NOW);
+        SENT.clear();
+        ready = true;
+        phones = 0;
+        owner = person("Owner");
+        salon = UUID.randomUUID();
+        TestData.salon(jdbc, salon, owner);
+        jdbc.update("UPDATE shops SET status = 'APPROVED', name = 'Sharma Hair' WHERE id = ?", salon);
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
+        haircut = id(post("/salon/services", service("Haircut", 30, 15000, 21), owner));
+        Reply hours = put("/salon/hours", Map.of("days", week()), owner);
+        assertThat(hours.status()).as(hours.text()).isEqualTo(200);
+        ravi = barber("Ravi");
+    }
+
+    // ---------- the tick, the number's state, a kept time's reminder ----------
+
+    @Test
+    void aKeptTimeWithAYesGetsItsReminderAnHourBeforeWithTheNoticeOnTheFirstMessage() {
+        Instant at = NOW.plus(Duration.ofHours(3));   // 3:00 PM
+        Reply kept = walkIn(Map.of("phone", "+91 98480 12345", "whatsappOk", true, "waWords", WORDS,
+                "name", "Venu", "startAt", at.toString(), "birthdayMonth", 12, "birthdayDay", 20));
+        assertThat(kept.status()).as(kept.text()).isBetween(200, 201);
+        assertThat(Instant.parse((String) map(kept.body()).get("whatsAppReminderAt")))
+                .isEqualTo(at.minus(Duration.ofHours(1)));
+
+        Map<String, Object> state = state(PHONE);
+        assertThat(state).containsEntry("whatsApp", "YES").containsEntry("available", true)
+                .containsEntry("capUsedUp", false);
+        assertThat(map(state.get("birthday"))).containsEntry("month", 12).containsEntry("day", 20);
+        assertThat(Instant.parse((String) state.get("since"))).isEqualTo(NOW);
+
+        assertThat(whatsApp.runOnce()).isZero();   // not due yet
+        CLOCK.set(at.minus(Duration.ofHours(1)));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).containsExactly(new Sent(PHONE, WhatsAppTemplates.Kind.REMINDER, true, "en",
+                List.of("Sharma Hair", "3:00 PM", "Ravi")));
+        assertThat(count("whatsapp_noticed WHERE phone = '" + PHONE + "'")).isEqualTo(1);
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("used", 1)
+                .containsEntry("cap", 150);
+        assertThat(whatsApp.runOnce()).as("sent once").isZero();
+    }
+
+    @Test
+    void aTimeKeptWithin75MinutesOrCancelledGetsNoReminder() {
+        Reply soon = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS,
+                "startAt", NOW.plus(Duration.ofMinutes(60)).toString()));
+        assertThat(soon.status()).as(soon.text()).isBetween(200, 201);
+        assertThat(map(soon.body()).get("whatsAppReminderAt")).isNull();
+
+        Instant at = NOW.plus(Duration.ofHours(4));
+        Reply later = walkIn(Map.of("phone", PHONE, "startAt", at.toString()));   // the yes carried over
+        assertThat(later.status()).as(later.text()).isBetween(200, 201);
+        assertThat(map(later.body()).get("whatsAppReminderAt")).isNotNull();
+        Reply cancelled = post("/salon/appointments/" + id(later) + "/cancel", Map.of("reason", "Not coming"),
+                owner);
+        assertThat(cancelled.status()).as(cancelled.text()).isEqualTo(200);
+        CLOCK.set(at.minus(Duration.ofHours(1)));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).isEmpty();
+        assertThat(count("whatsapp_messages WHERE status = 'CANCELLED'")).isEqualTo(1);
+    }
+
+    @Test
+    void aYesStaysUntilAnUntickAndTheFirstWordsCoverRemindersOnly() {
+        // The first words (an older app sends no version): reminders only, so no birthday with them
+        Reply old = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "birthdayMonth", 3, "birthdayDay", 4));
+        assertThat(old.status()).as(old.text()).isEqualTo(400);
+        assertThat(walkIn(Map.of("phone", PHONE, "whatsappOk", true)).status()).isBetween(200, 201);
+        assertThat(state(PHONE)).containsEntry("whatsApp", "YES_OLD_WORDS");
+        // Ticked again under the new words; a later walk-in without the tick keeps it
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        walkIn(Map.of("phone", PHONE));
+        assertThat(state(PHONE)).containsEntry("whatsApp", "YES");
+        // An explicit no ends it
+        walkIn(Map.of("phone", PHONE, "whatsappOk", false));
+        assertThat(state(PHONE)).containsEntry("whatsApp", "NO");
+        assertThat(walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", "2099-01-01")).status())
+                .isEqualTo(400);
+    }
+
+    @Test
+    void onStartNothingIsQueuedAndTheTickIsNotOffered() {
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS,
+                "startAt", NOW.plus(Duration.ofHours(3)).toString()));
+        assertThat(kept.status()).as(kept.text()).isBetween(200, 201);
+        assertThat(map(kept.body()).get("whatsAppReminderAt")).isNull();
+        assertThat(state(PHONE)).containsEntry("available", false).containsEntry("capUsedUp", null);
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("cap", 0);
+    }
+
+    @Test
+    void theCapStopsMessagesUntilTheFirstOfNextMonth() {
+        Instant at = NOW.plus(Duration.ofHours(3));
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        assertThat(state(PHONE)).containsEntry("capUsedUp", true);
+        CLOCK.set(at.minus(Duration.ofHours(1)));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).isEmpty();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'CAP'")).isEqualTo(1);
+    }
+
+    @Test
+    void notSetUpYetNothingIsSentAndNothingFails() {
+        ready = false;
+        Instant at = NOW.plus(Duration.ofHours(3));
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        CLOCK.set(at.minus(Duration.ofHours(1)));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NOT_SET_UP'")).isEqualTo(1);
+        assertThat(count("whatsapp_month_counts WHERE sent > 0")).isZero();
+    }
+
+    // ---------- STOP and START ----------
+
+    @Test
+    void stopCancelsWaitingMessagesAndDeletesBirthdaysAtEverySalonAndStartBringsTheYesBack() {
+        Instant at = NOW.plus(Duration.ofHours(3));
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString(),
+                "birthdayMonth", 7, "birthdayDay", 14));
+        jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
+                + "VALUES (?, ?, 1, 1, ?, now())", UUID.randomUUID(), PHONE, owner);   // another salon's
+        stopOrStart("STOP");
+        assertThat(count("walk_in_birthdays")).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'CANCELLED' AND reason = 'STOPPED'")).isEqualTo(1);
+        assertThat(state(PHONE)).containsEntry("whatsApp", "STOPPED");
+        assertThat(count("tickets")).as("never a support question").isZero();
+
+        stopOrStart("start.");
+        assertThat(state(PHONE)).containsEntry("whatsApp", "YES");
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).extracting(Sent::kind).containsExactly(WhatsAppTemplates.Kind.STARTED);
+        assertThat(count("tickets")).isZero();
+    }
+
+    // ---------- birthdays ----------
+
+    @Test
+    void birthdaysAreWishedOnceAtTenOnTheDayOnWhatsAppForWalkInsAndInTheAppForCustomers() {
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "name", "Venu", "birthdayMonth", 12,
+                "birthdayDay", 20));
+        UUID customer = person("Asha");
+        Reply set = put("/me/birthday", Map.of("month", 12, "day", 20), customer);
+        assertThat(set.status()).as(set.text()).isEqualTo(200);
+        completedBooking(customer, NOW.minus(Duration.ofDays(40)));
+        assertThat(map(get("/me/birthday", customer).body())).containsEntry("month", 12).containsEntry("day", 20);
+
+        Instant birthday = Instant.parse("2026-12-20T04:00:00Z");   // 9:30 AM India time: not yet
+        CLOCK.set(birthday);
+        assertThat(birthdayJob.runOnce()).isZero();
+        CLOCK.set(birthday.plus(Duration.ofMinutes(45)));   // 10:15 AM
+        assertThat(birthdayJob.runOnce()).isEqualTo(2);
+        assertThat(birthdayJob.runOnce()).as("once a year").isZero();
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_BIRTHDAY' AND user_id = '" + customer + "'"))
+                .isPositive();
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).containsExactly(new Sent(PHONE, WhatsAppTemplates.Kind.BIRTHDAY, true, "en",
+                List.of("Venu", "Sharma Hair")));
+        Map<String, Object> rows = map(get("/salon/customers/" + walkInCustomerId() + "/whatsapp", owner).body());
+        assertThat(rows).containsEntry("whatsApp", "YES").containsEntry("canAddBirthday", false);
+        assertThat(rows.get("wishedOn")).isNotNull();
+    }
+
+    @Test
+    void aBirthdayOnTheCustomersPageNeedsTheYesAndCanBeRemoved() {
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        String id = walkInCustomerId();
+        assertThat(map(get("/salon/customers/" + id + "/whatsapp", owner).body()))
+                .containsEntry("canAddBirthday", true);
+        assertThat(put("/salon/customers/" + id + "/birthday", Map.of("month", 2, "day", 30), owner).status())
+                .isEqualTo(400);
+        Reply added = put("/salon/customers/" + id + "/birthday", Map.of("month", 2, "day", 29), owner);
+        assertThat(added.status()).as(added.text()).isEqualTo(200);
+        assertThat(map(map(added.body()).get("birthday"))).containsEntry("month", 2).containsEntry("day", 29);
+        Reply removed = call(HttpMethod.DELETE, "/salon/customers/" + id + "/birthday", null, owner, null);
+        assertThat(removed.status()).as(removed.text()).isEqualTo(200);
+        assertThat(map(removed.body()).get("birthday")).isNull();
+        walkIn(Map.of("phone", PHONE, "whatsappOk", false));
+        assertThat(put("/salon/customers/" + id + "/birthday", Map.of("month", 2, "day", 29), owner).code())
+                .isEqualTo("BIRTHDAY_NEEDS_YES");
+    }
+
+    // ---------- come back: the customer's own gap (Grow) ----------
+
+    @Test
+    void aRegularIsRemindedAfterTheirOwnGapOnGrowAndOnTheServicesDaysOnStart() {
+        // Two earlier visits 10 days apart, then today's: their own gap is 10 days (the service says 21)
+        pastWalkIn(NOW.minus(Duration.ofDays(20)));
+        pastWalkIn(NOW.minus(Duration.ofDays(10)));
+        Reply today = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        assertThat(post("/salon/appointments/" + id(today) + "/finish", Map.of(), owner).status()).isEqualTo(200);
+        Map<String, Object> row = jdbc.queryForMap("SELECT remind_at, own_gap_at FROM walk_in_follow_ups "
+                + "WHERE appointment_id = ?", id(today));
+        Instant ownGap = Instant.parse("2026-12-26T04:30:00Z");   // 10:00 India time, 10 days on
+        assertThat(((Timestamp) row.get("own_gap_at")).toInstant()).isEqualTo(ownGap);
+        assertThat(((Timestamp) row.get("remind_at")).toInstant()).isEqualTo(Instant.parse("2027-01-06T04:30:00Z"));
+
+        CLOCK.set(ownGap.plus(Duration.ofMinutes(5)));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).containsExactly(new Sent(PHONE, WhatsAppTemplates.Kind.COME_BACK, true, "en",
+                List.of("Haircut", "Sharma Hair")));
+        assertThat(count("walk_in_follow_ups WHERE remind_at IS NOT NULL OR own_gap_at IS NOT NULL")).isZero();
+    }
+
+    @Test
+    void onStartTheOwnGapIsNotUsedAndNoWhatsAppGoes() {
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        pastWalkIn(NOW.minus(Duration.ofDays(20)));
+        pastWalkIn(NOW.minus(Duration.ofDays(10)));
+        Reply today = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        post("/salon/appointments/" + id(today) + "/finish", Map.of(), owner);
+        CLOCK.set(Instant.parse("2026-12-26T04:35:00Z"));
+        assertThat(whatsApp.runOnce()).isZero();
+        // The own-gap time is dropped on Start; the services' time stays for later
+        assertThat(count("walk_in_follow_ups WHERE own_gap_at IS NULL AND remind_at IS NOT NULL")).isEqualTo(1);
+        CLOCK.set(Instant.parse("2027-01-06T04:35:00Z"));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).isEmpty();
+    }
+
+    // ---------- keeping (M5, M10, M11) ----------
+
+    @Test
+    void aNumberGoes12MonthsAfterItsLastVisitWithItsBirthdayAndSupportCanDeleteOneSooner() {
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "birthdayMonth", 5, "birthdayDay", 6));
+        walkIn(Map.of("phone", "9848099999", "whatsappOk", true, "waWords", WORDS, "birthdayMonth", 5,
+                "birthdayDay", 6));
+        jdbc.update("UPDATE walk_in_contacts SET created_at = created_at - interval '366 days' WHERE phone = ?",
+                PHONE);
+        assertThat(retention.runOnce()).isGreaterThanOrEqualTo(2);
+        assertThat(count("walk_in_contacts WHERE phone = '" + PHONE + "'")).isZero();
+        assertThat(count("walk_in_birthdays WHERE phone = '" + PHONE + "'")).isZero();
+        assertThat(count("walk_in_birthdays WHERE phone = '9848099999'")).isEqualTo(1);
+
+        UUID support = person("Support");
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", support);
+        Reply gone = adminPost("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(),
+                "phone", "98480 99999"), support);
+        assertThat(gone.status()).as(gone.text()).isEqualTo(200);
+        assertThat(map(gone.body())).containsEntry("walkIns", 1).containsEntry("birthday", true);
+        assertThat(count("walk_in_contacts")).isZero();
+        assertThat(count("walk_in_birthdays")).isZero();
+    }
+
+    // ---------- helpers ----------
+
+    /** A completed walk-in with the number at {@code at}, as the automatic end leaves it. */
+    private void pastWalkIn(Instant at) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, "
+                        + "created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', ?, ?, 'COMPLETED', ?, ?, ?)",
+                id, salon, ravi, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))), owner,
+                Timestamp.from(at), Timestamp.from(at));
+        jdbc.update("INSERT INTO appointment_services (appointment_id, position, service_id, name, duration_min, "
+                + "price_paise, price_is_from) VALUES (?, 0, ?, 'Haircut', 30, 15000, false)", id, haircut);
+        jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, whatsapp_ok_at, "
+                        + "whatsapp_ok_by, wa_words, wa_language, created_by, created_at) "
+                        + "VALUES (?, ?, ?, true, ?, ?, ?, 'en', ?, ?)",
+                id, salon, PHONE, Timestamp.from(at), owner, WORDS, owner, Timestamp.from(at));
+    }
+
+    private void stopOrStart(String word) {
+        tickets.receiveWhatsApp(new TicketService.WhatsAppIn("91" + PHONE, "Venu", "wamid." + UUID.randomUUID(),
+                CLOCK.instant(), word, true), List.of(), null);
+    }
+
+    private Map<String, Object> state(String phone) {
+        Reply r = post("/salon/walk-ins/number", Map.of("phone", phone), owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return map(r.body());
+    }
+
+    private String walkInCustomerId() {
+        Reply list = get("/salon/customers", owner);
+        assertThat(list.status()).as(list.text()).isEqualTo(200);
+        List<?> items = (List<?>) map(list.body()).get("items");
+        return (String) map(items.get(0)).get("id");
+    }
+
+    private void completedBooking(UUID customer, Instant at) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, customer_id, booking_no, start_code, "
+                        + "starts_at, ends_at, status, created_by, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, 'BOOKING', ?, 'TB000001', '1234', ?, ?, 'COMPLETED', ?, ?, ?)",
+                id, salon, ravi, customer, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))),
+                customer, Timestamp.from(at), Timestamp.from(at));
+    }
+
+    private Reply walkIn(Map<String, Object> extra) {
+        // Ravi is free now: each walk-in in the chair is finished before the next
+        jdbc.update("UPDATE appointments SET status = 'COMPLETED' WHERE status = 'IN_SERVICE'");
+        Map<String, Object> body = new HashMap<>(extra);
+        body.put("serviceIds", List.of(haircut));
+        body.put("staffId", ravi.toString());
+        return call(HttpMethod.POST, "/salon/walk-ins", body, owner, UUID.randomUUID());
+    }
+
+    private UUID person(String name) {
+        UUID id = UUID.randomUUID();
+        TestData.user(jdbc, id, "93" + String.format("%08d", ++phones));
+        jdbc.update("UPDATE users SET name = ? WHERE id = ?", name, id);
+        return id;
+    }
+
+    private UUID barber(String name) {
+        UUID id = id(post("/salon/staff", Map.of("name", name), owner));
+        Reply s = put("/salon/staff/" + id + "/services", Map.of("version", 0, "serviceIds", List.of(haircut)),
+                owner);
+        List<Map<String, Object>> hours = new ArrayList<>();
+        for (int day = 1; day <= 7; day++) {
+            hours.add(Map.of("weekday", day, "start", "08:00", "end", "22:00"));
+        }
+        Reply h = put("/salon/staff/" + id + "/hours", Map.of("version", map(s.body()).get("version"), "hours",
+                hours), owner);
+        assertThat(h.status()).as(h.text()).isEqualTo(200);
+        return id;
+    }
+
+    private static List<Map<String, Object>> week() {
+        List<Map<String, Object>> days = new ArrayList<>();
+        for (int d = 1; d <= 7; d++) {
+            days.add(Map.of("weekday", d, "open", "08:00", "close", "22:00"));
+        }
+        return days;
+    }
+
+    private static Map<String, Object> service(String name, int minutes, long paise, Integer returnAfterDays) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("name", name);
+        body.put("durationMinutes", minutes);
+        body.put("pricePaise", paise);
+        body.put("returnAfterDays", returnAfterDays);
+        return body;
+    }
+
+    private int count(String tableAndWhere) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM " + tableAndWhere, Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    private String token(UUID who, boolean admin) {
+        return jwt.issue(new AuthPrincipal(who, null, null, admin), sessions.currentGeneration(who)).token();
+    }
+
+    private Reply get(String path, UUID who) {
+        return call(HttpMethod.GET, path, null, who, null);
+    }
+
+    private Reply post(String path, Object body, UUID who) {
+        return call(HttpMethod.POST, path, body, who, null);
+    }
+
+    private Reply put(String path, Object body, UUID who) {
+        return call(HttpMethod.PUT, path, body, who, null);
+    }
+
+    private Reply adminPost(String path, Object body, UUID who) {
+        return send(HttpMethod.POST, path, body, token(who, true), null);
+    }
+
+    private Reply call(HttpMethod method, String path, Object body, UUID who, UUID key) {
+        return send(method, path, body, token(who, false), key);
+    }
+
+    private Reply send(HttpMethod method, String path, Object body, String token, UUID key) {
+        RestClient.RequestBodySpec spec = http.method(method).uri(java.net.URI.create(base() + path)).headers(h -> {
+            h.setBearerAuth(token);
+            if (key != null) {
+                h.set("Idempotency-Key", key.toString());
+            }
+        });
+        if (body != null) {
+            spec = spec.contentType(MediaType.APPLICATION_JSON).body(body);
+        }
+        return spec.exchange((rq, res) -> read(res));
+    }
+
+    private String base() {
+        return "http://localhost:" + environment.getProperty("local.server.port") + "/api/v1";
+    }
+
+    private static Reply read(org.springframework.http.client.ClientHttpResponse res) throws java.io.IOException {
+        int status = res.getStatusCode().value();
+        String text = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
+        Object parsed = text.isBlank() ? Map.of() : JSON.readValue(text, Object.class);
+        return new Reply(status, parsed, text);
+    }
+
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object json) {
+        return (Map<String, Object>) json;
+    }
+
+    private static UUID id(Reply r) {
+        assertThat(r.status()).as(r.text()).isBetween(200, 201);
+        return UUID.fromString((String) map(r.body()).get("id"));
+    }
+
+    private record Reply(int status, Object body, String text) {
+
+        String code() {
+            return body instanceof Map<?, ?> m ? (String) m.get("code") : null;
+        }
+    }
+}

@@ -36,10 +36,18 @@ public class SalonSupportService {
     private final StrikeStore strikes;
     private final AppointmentStore appointments;
     private final ShopDirectory shops;
+    private final in.apnidukan.salon.repo.CustomerStore customers;
+    private final in.apnidukan.salon.repo.BirthdayStore birthdays;
+    private final in.apnidukan.salon.repo.WalkInWhatsAppStore messages;
     private final Clock clock;
 
     public SalonSupportService(UserDirectory users, StrikeStore strikes, AppointmentStore appointments,
-                               ShopDirectory shops, Clock clock) {
+                               ShopDirectory shops, in.apnidukan.salon.repo.CustomerStore customers,
+                               in.apnidukan.salon.repo.BirthdayStore birthdays,
+                               in.apnidukan.salon.repo.WalkInWhatsAppStore messages, Clock clock) {
+        this.customers = customers;
+        this.birthdays = birthdays;
+        this.messages = messages;
         this.users = users;
         this.strikes = strikes;
         this.appointments = appointments;
@@ -88,6 +96,30 @@ public class SalonSupportService {
             throw new ApiException(HttpStatus.NOT_FOUND, "STRIKE_NOT_FOUND", "This booking has no strike.");
         }
         appointments.event(appointmentId, clock.instant(), adminId, "STRIKE_REMOVED", reason);
+    }
+
+    /** What support's delete of one walk-in number took (M11). */
+    public record NumberDeleted(int walkIns, boolean birthday) {
+    }
+
+    /**
+     * M11: a walk-in wrote to us to remove their data: that salon's walk-in rows for the number, its birthday, its
+     * come-back rows and waiting WhatsApp messages go. The STOP list stays (their own choice). Support people and
+     * super admins (403 SUPPORT_ONLY otherwise); 400 INVALID_PHONE; 404 SHOP_NOT_FOUND.
+     */
+    @Transactional
+    public NumberDeleted deleteWalkInNumber(UUID adminId, UUID shopId, String typed) {
+        if (!users.teamRole(adminId).handlesTickets()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "SUPPORT_ONLY", "Only support can do this.");
+        }
+        String phone = SalonDayService.walkInPhone(typed);
+        if (shops.find(shopId).isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "SHOP_NOT_FOUND", "No salon has this id.");
+        }
+        int rows = customers.deleteNumber(shopId, phone);
+        boolean birthday = birthdays.deleteWalkIn(shopId, phone);
+        messages.deleteNumber(shopId, phone, clock.instant());
+        return new NumberDeleted(rows, birthday);
     }
 
     private static StrikeView view(Strike s, Map<UUID, ShopCard> salons) {

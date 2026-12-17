@@ -1,6 +1,7 @@
 package in.apnidukan.salon.service;
 
 import in.apnidukan.common.context.ShopDirectory;
+import in.apnidukan.common.context.WhatsAppOptOuts;
 import in.apnidukan.common.context.WhatsAppReplies;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
@@ -83,6 +84,7 @@ public class WalkInWhatsApp implements WhatsAppReplies {
     private final SalonFeatures features;
     private final ShopDirectory shops;
     private final WhatsAppTemplates templates;
+    private final WhatsAppOptOuts optOuts;
     private final JobLeases leases;
     private final LongStatements statements;
     private final TransactionTemplate transactions;
@@ -91,8 +93,7 @@ public class WalkInWhatsApp implements WhatsAppReplies {
 
     public WalkInWhatsApp(WalkInWhatsAppStore store, CustomerStore customers, BirthdayStore birthdays,
                           AppointmentStore appointments, SalonFeatures features, ShopDirectory shops,
-                          WhatsAppTemplates templates,
-                          JobLeases leases, LongStatements statements, PlatformTransactionManager transactions,
+                          WhatsAppTemplates templates, WhatsAppOptOuts optOuts, JobLeases leases, LongStatements statements, PlatformTransactionManager transactions,
                           Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.store = store;
         this.customers = customers;
@@ -101,6 +102,7 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         this.features = features;
         this.shops = shops;
         this.templates = templates;
+        this.optOuts = optOuts;
         this.leases = leases;
         this.statements = statements;
         this.transactions = new TransactionTemplate(transactions);
@@ -142,7 +144,6 @@ public class WalkInWhatsApp implements WhatsAppReplies {
     @Override
     public void stopped(String phone, Instant at) {
         Instant now = clock.instant();
-        store.stop(phone, at);
         int cancelled = store.cancelForPhone(phone, now);
         int gone = birthdays.deleteForPhone(phone);   // M4: a STOP deletes the number's birthdays
         log.info("A number replied STOP: {} waiting WhatsApp messages cancelled, {} birthdays deleted", cancelled,
@@ -152,10 +153,8 @@ public class WalkInWhatsApp implements WhatsAppReplies {
     @Override
     public void started(String phone, Instant at) {
         Instant now = clock.instant();
-        if (store.start(phone)) {
-            // T4: "You'll get WhatsApp messages from Clozest again", once per START that ended a STOP
-            store.queue(UUID.randomUUID(), null, phone, "STARTED", null, "en", List.of(), now, now);
-        }
+        // T4: "You'll get WhatsApp messages from Clozest again", once per START that ended a STOP
+        store.queue(UUID.randomUUID(), null, phone, "STARTED", null, "en", List.of(), now, now);
     }
 
     // ---------- sending ----------
@@ -208,7 +207,7 @@ public class WalkInWhatsApp implements WhatsAppReplies {
                 continue;   // gone, came again, nothing to come back for, or no WhatsApp on its plan
             }
             Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(f.shopId(), f.phone());
-            if (yes.isEmpty() || store.stopped(f.phone())) {
+            if (yes.isEmpty() || optOuts.stopped(f.phone())) {
                 continue;
             }
             String salon = shops.find(f.shopId()).map(ShopDirectory.ShopCard::name).orElse("");
@@ -269,7 +268,7 @@ public class WalkInWhatsApp implements WhatsAppReplies {
 
     /** Every check before a message goes; takes one of the salon's month when it is to go. */
     private Decision decide(Message m, Instant now, SalonFeatures.Cache plans) {
-        if (store.stopped(m.phone())) {
+        if (optOuts.stopped(m.phone())) {
             return Decision.skip("STOPPED");
         }
         Kind kind;

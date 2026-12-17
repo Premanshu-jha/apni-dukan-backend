@@ -103,13 +103,17 @@ public class TicketService {
     private final WhatsAppSettings whatsappSettings;
     private final ShopMemberships memberships;
     private final PrivacyVault vault;
+    /** The salon module's walk-in side, told of STOP and START. */
+    private final List<in.apnidukan.common.context.WhatsAppReplies> replies;
 
     public TicketService(TicketStore store, TicketAssigner assigner, UserDirectory users, List<ProfileFacts> facts,
                          Notifications notifications, FileRefs files,
                          Clock clock, @Value("${app.helpdesk.new-per-hour}") int newPerHour,
                          @Value("${app.helpdesk.emails-per-hour}") int emailsPerHour, WhatsAppStore whatsapp,
-                         WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault) {
+                         WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault,
+                         List<in.apnidukan.common.context.WhatsAppReplies> replies) {
         this.vault = vault;
+        this.replies = List.copyOf(replies);
         this.whatsapp = whatsapp;
         this.whatsappSettings = whatsappSettings;
         this.memberships = memberships;
@@ -733,6 +737,24 @@ public class TicketService {
             store.lockLatestOfPhone(account, m.phone()).ifPresent(t -> store.addEvent(t.id(), null,
                     "WHATSAPP_OPTED_OUT", "They wrote STOP: no more WhatsApp messages to them"
                             + (cancelled > 0 ? " (" + cancelled + " waiting cancelled)" : ""), now));
+            // One list for every salon too: its walk-in messages stop and its birthdays go (M4)
+            String mobile = tenDigits(m.phone());
+            if (mobile != null) {
+                replies.forEach(r -> r.stopped(mobile, now));
+            }
+            return Received.IGNORED;
+        }
+        if (isStart(m.text())) {
+            // START: the number asked for WhatsApp again (every salon's earlier yes counts again); never a ticket
+            if (whatsapp.optedOut(m.phone())) {
+                whatsapp.clearOptOut(m.phone());
+                store.lockLatestOfPhone(account, m.phone()).ifPresent(t -> store.addEvent(t.id(), null,
+                        "WHATSAPP_OPTED_IN", "They wrote START: WhatsApp messages to them again", now));
+                String mobile = tenDigits(m.phone());
+                if (mobile != null) {
+                    replies.forEach(r -> r.started(mobile, now));
+                }
+            }
             return Received.IGNORED;
         }
         String text = m.text().length() <= MESSAGE_MAX ? m.text() : m.text().substring(0, MESSAGE_MAX - 1) + "…";
@@ -791,6 +813,21 @@ public class TicketService {
     /** What people write to stop WhatsApp messages from us, in the apps' languages (the whole message). */
     static final Set<String> STOP_WORDS = Set.of("stop", "रोकें", "रोको", "बंद करो", "ఆపు", "ఆపండి", "थांबवा",
             "थांबा", "நிறுத்து", "நிறுத்துங்கள்", "ನಿಲ್ಲಿಸಿ", "ನಿಲ್ಲಿಸು", "unsubscribe");
+
+    /** START (as STOP: any case, a full stop after it). */
+    static boolean isStart(String text) {
+        String t = text == null ? "" : text.strip().replaceAll("[.!।]+$", "").strip().toLowerCase(Locale.ROOT);
+        return "start".equals(t);
+    }
+
+    /** The 10-digit Indian mobile of a WhatsApp number (91 and the 10 digits), or null (M6: one format). */
+    static String tenDigits(String waNumber) {
+        String d = waNumber == null ? "" : waNumber.replaceAll("[^0-9]", "");
+        if (d.length() == 12 && d.startsWith("91")) {
+            d = d.substring(2);
+        }
+        return d.matches("[6-9][0-9]{9}") ? d : null;
+    }
 
     static boolean isStop(String text) {
         String t = text == null ? "" : text.strip().replaceAll("[.!।]+$", "").strip().toLowerCase(Locale.ROOT);

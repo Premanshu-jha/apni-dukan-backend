@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * WhatsApp to walk-ins (V123): the send queue (whatsapp_messages), the STOP list (whatsapp_opt_outs), the numbers that
+ * WhatsApp to walk-ins (V123): the send queue (whatsapp_messages), the numbers that
  * got their first message (whatsapp_noticed), each salon's monthly count (whatsapp_month_counts) and the walk-in
  * follow-ups (walk_in_follow_ups). Numbers are always the 10 digits (M6). Nothing here logs a number.
  */
@@ -128,24 +128,20 @@ public class WalkInWhatsAppStore {
                 + "WHERE created_at < ? AND status NOT IN ('WAITING', 'SENDING') LIMIT ?)", at(before), limit);
     }
 
+    /** M5: walk-in come-back rows of visits older than {@code before}; returns how many. */
+    public int forgetFollowUps(Instant before, int limit) {
+        return jdbc.update("DELETE FROM walk_in_follow_ups WHERE appointment_id IN (SELECT appointment_id FROM "
+                + "walk_in_follow_ups WHERE completed_at < ? LIMIT ?)", at(before), limit);
+    }
+
+    /** M11: one number's come-back rows and waiting messages at one salon. */
+    public void deleteNumber(UUID shopId, String phone, Instant now) {
+        jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ? AND phone = ?", shopId, phone);
+        jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', updated_at = ? "
+                + "WHERE shop_id = ? AND phone = ? AND status = 'WAITING'", at(now), shopId, phone);
+    }
+
     // ---------- STOP, START and the first message ----------
-
-    /** Whether this number replied STOP (and hasn't sent START since). */
-    public boolean stopped(String phone) {
-        return Boolean.TRUE.equals(jdbc.queryForObject(
-                "SELECT EXISTS (SELECT 1 FROM whatsapp_opt_outs WHERE phone = ?)", Boolean.class, phone));
-    }
-
-    /** Records a STOP; false when the number was already stopped. */
-    public boolean stop(String phone, Instant at) {
-        return jdbc.update("INSERT INTO whatsapp_opt_outs (phone, stopped_at) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                phone, at(at)) == 1;
-    }
-
-    /** Removes a STOP; false when the number wasn't stopped. */
-    public boolean start(String phone) {
-        return jdbc.update("DELETE FROM whatsapp_opt_outs WHERE phone = ?", phone) == 1;
-    }
 
     /** Whether this number got its first message (with the notice) already. */
     public boolean noticed(String phone) {

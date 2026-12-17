@@ -345,6 +345,12 @@ public class WhatsAppStore {
                 "SELECT EXISTS (SELECT 1 FROM whatsapp_opt_outs WHERE phone = ?)", Boolean.class, phone));
     }
 
+    /** When this number (WhatsApp's form) asked for no WhatsApp, if it did. */
+    public Optional<Instant> optedOutSince(String phone) {
+        return jdbc.query("SELECT since FROM whatsapp_opt_outs WHERE phone = ?",
+                (rs, i) -> rs.getTimestamp(1).toInstant(), phone).stream().findFirst();
+    }
+
     /** @param by the support person who set it; null: they wrote STOP */
     public void optOut(String phone, UUID by, Instant now) {
         jdbc.update("INSERT INTO whatsapp_opt_outs (phone, since, set_by) VALUES (?, ?, ?) ON CONFLICT (phone) "

@@ -234,7 +234,7 @@ when it gives a lower price than the offer: that service line gets `"pricedAs": 
 
 ## 7. Support deletes one walk-in number (M11) — stream A
 
-`POST /api/v1/admin/walk-in-numbers/delete` (support and super admins). Body `{"shopId": "…", "phone": "…"}`. Deletes
+`POST /api/v1/admin/salon/walk-in-numbers/delete` (support and super admins). Body `{"shopId": "…", "phone": "…"}`. Deletes
 that salon's walk-in rows for the number, its birthday, come-back rows and waiting messages:
 `{"walkIns": 4, "birthday": true}`. The STOP list is kept (the number's own choice).
 

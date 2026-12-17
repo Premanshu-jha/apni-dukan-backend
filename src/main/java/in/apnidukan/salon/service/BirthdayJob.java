@@ -1,6 +1,7 @@
 package in.apnidukan.salon.service;
 
 import in.apnidukan.common.context.ShopDirectory;
+import in.apnidukan.common.context.WhatsAppOptOuts;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
 import in.apnidukan.common.notify.Notifications;
@@ -53,6 +54,7 @@ public class BirthdayJob {
     private final WalkInWhatsAppStore messages;
     private final SalonFeatures features;
     private final ShopDirectory shops;
+    private final WhatsAppOptOuts optOuts;
     private final Notifications notifications;
     private final JobLeases leases;
     private final LongStatements statements;
@@ -60,13 +62,15 @@ public class BirthdayJob {
     private final boolean jobs;
 
     public BirthdayJob(BirthdayStore birthdays, CustomerStore customers, WalkInWhatsAppStore messages,
-                       SalonFeatures features, ShopDirectory shops, Notifications notifications, JobLeases leases,
+                       SalonFeatures features, ShopDirectory shops, WhatsAppOptOuts optOuts,
+                       Notifications notifications, JobLeases leases,
                        LongStatements statements, Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.birthdays = birthdays;
         this.customers = customers;
         this.messages = messages;
         this.features = features;
         this.shops = shops;
+        this.optOuts = optOuts;
         this.notifications = notifications;
         this.leases = leases;
         this.statements = statements;
@@ -116,7 +120,7 @@ public class BirthdayJob {
                 continue;
             }
             Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(b.shopId(), b.phone());
-            if (!plans.grow(b.shopId()) || yes.isEmpty() || !yes.get().birthdays() || messages.stopped(b.phone())) {
+            if (!plans.grow(b.shopId()) || yes.isEmpty() || !yes.get().birthdays() || optOuts.stopped(b.phone())) {
                 continue;
             }
             String salon = shops.find(b.shopId()).map(ShopDirectory.ShopCard::name).orElse("");
