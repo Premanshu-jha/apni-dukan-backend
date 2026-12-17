@@ -185,6 +185,8 @@ public class SalonDayService {
     private final WalkInWhatsApp whatsApp;
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
     private final SalonFeatures features;
+    /** Pro loyalty: a walk-in's earned reward in its price (Loyalty.price). */
+    private final Loyalty loyalty;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
@@ -192,7 +194,8 @@ public class SalonDayService {
                            ShopMemberships memberships, UserDirectory users, SalonEtags etags, SalonSetups setups,
                            SalonVersionStore versions, VisitFollowUpStore followUps, CustomerStore customers,
                            WalkInWhatsApp whatsApp, in.apnidukan.salon.repo.BirthdayStore birthdays,
-                           SalonFeatures features, Clock clock) {
+                           SalonFeatures features, Loyalty loyalty, Clock clock) {
+        this.loyalty = loyalty;
         this.customers = customers;
         this.whatsApp = whatsApp;
         this.birthdays = birthdays;
@@ -633,8 +636,11 @@ public class SalonDayService {
             throw new ApiException(HttpStatus.CONFLICT, "WALK_IN_TIME_PASSED",
                     "That time has just passed. Pick another time.");
         }
-        List<BookedService> chosen = SalonOffer.price(
-                calendar.chosenServices(setup, in.serviceIds()), setup.offersFrom(today(start)), start);
+        // Then, with the number, its earned loyalty reward (Pro) when it gives the lower total (its row locked until
+        // the walk-in is saved, so two at once never use one reward)
+        Loyalty.Priced loyal = loyalty.price(c.shopId(), phone == null ? null : Loyalty.walkIn(phone), SalonOffer.price(
+                calendar.chosenServices(setup, in.serviceIds()), setup.offersFrom(today(start)), start), now);
+        List<BookedService> chosen = loyal.lines();
         long total = chosen.stream().mapToLong(BookedService::pricePaise).sum();
         if (in.expectedPricePaise() != null && in.expectedPricePaise() != total) {
             // An offer started or ended (or a price was edited) after the screen read the prices: nothing is added
@@ -676,6 +682,7 @@ public class SalonDayService {
                     : barber.name() + " isn't free right now. Pick a barber who is free now.", details);
         }
         appointments.insertServices(a.id(), chosen);
+        loyalty.hold(loyal, a.id(), barber.id());
         if (phone != null) {
             String language = users.language(c.userId());
             customers.addWalkInContact(a.id(), c.shopId(), phone, in.whatsappOk(), words,
@@ -696,7 +703,7 @@ public class SalonDayService {
             }
         }
         appointments.event(a.id(), now, c.userId(), later ? "WALK_IN_KEPT" : "WALK_IN_STARTED", null);
-        return salonView(c, a);
+        return salonView(c, a).withLoyalty(loyal.percent(), loyal.kept());
     }
 
     /**

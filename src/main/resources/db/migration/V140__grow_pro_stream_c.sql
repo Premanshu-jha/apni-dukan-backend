@@ -38,8 +38,9 @@ CREATE TABLE loyalty_visits (
 CREATE UNIQUE INDEX ux_loyalty_visits_day ON loyalty_visits (shop_id, who, day);
 -- A customer's visits since their last reward
 CREATE INDEX ix_loyalty_visits_who ON loyalty_visits (shop_id, who, counted_at);
--- A deleted account's rows, and the 12-month delete of walk-ins' numbers
+-- A deleted account's rows; the 12-month delete (LoyaltyJob, nightly)
 CREATE INDEX ix_loyalty_visits_who_only ON loyalty_visits (who);
+CREATE INDEX ix_loyalty_visits_counted ON loyalty_visits (counted_at);
 
 -- A reward: EARNED (waiting for the visit that uses it), HELD (priced into a visit not done yet: appointment_id),
 -- USED (that visit was done). A reward visit cancelled or missed puts it back to EARNED. The percent is the rule's
@@ -68,10 +69,12 @@ CREATE INDEX ix_loyalty_rewards_used ON loyalty_rewards (shop_id, used_at DESC, 
 CREATE INDEX ix_loyalty_rewards_held ON loyalty_rewards (earned_at) WHERE status = 'HELD';
 CREATE INDEX ix_loyalty_rewards_who ON loyalty_rewards (who);
 
--- How far LoyaltyJob has read the completed visits (visit_follow_ups and walk_in_follow_ups by completed_at)
+-- How far LoyaltyJob has read the completed visits (visit_follow_ups and walk_in_follow_ups by completed_at, then
+-- appointment id: many visits completed by one statement share a moment)
 CREATE TABLE loyalty_marks (
     name        VARCHAR(20)  PRIMARY KEY,
-    done_until  TIMESTAMPTZ  NOT NULL
+    done_until  TIMESTAMPTZ  NOT NULL,
+    done_id     UUID         NOT NULL
 );
 
 -- The completed walk-ins with a number, in the order they were done (the online bookings' index is V141's)
