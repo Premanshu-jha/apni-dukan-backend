@@ -16,7 +16,6 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -24,16 +23,20 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/** Who sees which phone number on Customers (app.customers.show-phones), and the walk-in phone rule. */
+/** Which phone number Customers shows (online customers' and walk-ins'), and the walk-in phone rule. */
 class SalonCustomersTest {
 
     static final Instant NOW = Instant.parse("2026-12-16T06:30:00Z");
     static final UUID OWNER = UUID.randomUUID();
     static final UUID SHOP = UUID.randomUUID();
 
-    private CustomersPage page(boolean showPhones) {
+    private CustomersPage page() {
+        return page("OWNER");
+    }
+
+    private CustomersPage page(String role) {
         SalonAccess access = mock(SalonAccess.class);
-        when(access.ownerOrHelper(OWNER)).thenReturn(new SalonAccess.Caller(OWNER, SHOP, "OWNER", null, true));
+        when(access.ownerOrHelper(OWNER)).thenReturn(new SalonAccess.Caller(OWNER, SHOP, role, null, true));
         RateLimiter limits = mock(RateLimiter.class);
         when(limits.tryHit(anyString(), anyInt(), any())).thenReturn(true);
         CustomerStore store = mock(CustomerStore.class);
@@ -41,26 +44,29 @@ class SalonCustomersTest {
                 "9200000001", null, 3, NOW, NOW, List.of("Haircut"), true, false, false);
         CustomerStore.Customer walkIn = new CustomerStore.Customer(UUID.randomUUID(), null, "Venu", null,
                 "9848012345", 1, NOW, NOW, List.of(), false, true, false);
-        when(store.page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt(), anyBoolean()))
+        when(store.page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt()))
                 .thenReturn(new CustomerStore.Page(new CustomerStore.Counts(2, 1, 1, 0, 0, null), List.of(online, walkIn)));
-        CustomersPage page = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), showPhones, 60,
-                3).page(OWNER, null, null, null, null);
-        // The store is told whether to read online numbers at all (with the setting off they never leave the database)
-        verify(store).page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt(), eq(showPhones));
+        CustomersPage page = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), 60, 3)
+                .page(OWNER, null, null, null, null);
+        verify(store).page(eq(SHOP), eq(NOW), any(), eq(CustomerFilter.ALL), any(), any(), anyInt());
         return page;
     }
 
     @Test
-    void anOnlineCustomersNumberIsHiddenUnlessTheSettingIsOn() {
-        CustomersPage off = page(false);
-        assertThat(off.items().get(0).phone()).isNull();
-        assertThat(off.items().get(0).kind()).isEqualTo("ONLINE");
-        assertThat(off.items().get(1).phone()).as("typed at the counter: always the salon's").isEqualTo("9848012345");
-        assertThat(off.items().get(1).kind()).isEqualTo("WALK_IN");
+    void theOwnerSeesAnOnlineCustomersNumberAndAWalkIns() {
+        CustomersPage page = page();
+        assertThat(page.items().get(0).phone()).isEqualTo("9200000001");
+        assertThat(page.items().get(0).kind()).isEqualTo("ONLINE");
+        assertThat(page.items().get(1).phone()).as("typed at the counter").isEqualTo("9848012345");
+        assertThat(page.items().get(1).kind()).isEqualTo("WALK_IN");
+    }
 
-        CustomersPage on = page(true);
-        assertThat(on.items().get(0).phone()).isEqualTo("9200000001");
-        assertThat(on.items().get(1).phone()).isEqualTo("9848012345");
+    @Test
+    void aHelperSeesAWalkInsTypedNumberButNoOnlineCustomersNumber() {
+        CustomersPage page = page("HELPER");
+        assertThat(page.items().get(0).kind()).isEqualTo("ONLINE");
+        assertThat(page.items().get(0).phone()).as("the owner's only").isNull();
+        assertThat(page.items().get(1).phone()).as("typed at the counter").isEqualTo("9848012345");
     }
 
     @Test
@@ -85,13 +91,12 @@ class SalonCustomersTest {
         java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch finish = new java.util.concurrent.CountDownLatch(1);
         CustomerStore.Page empty = new CustomerStore.Page(new CustomerStore.Counts(0, 0, 0, 0, 0, null), List.of());
-        when(store.page(any(), any(), any(), any(), any(), any(), anyInt(), anyBoolean())).thenAnswer(i -> {
+        when(store.page(any(), any(), any(), any(), any(), any(), anyInt())).thenAnswer(i -> {
             running.countDown();
             finish.await(10, java.util.concurrent.TimeUnit.SECONDS);
             return empty;
         }).thenReturn(empty);
-        SalonCustomers customers = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), false,
-                60, 1);
+        SalonCustomers customers = new SalonCustomers(access, store, limits, Clock.fixed(NOW, ZoneOffset.UTC), 60, 1);
         java.util.concurrent.ExecutorService one = java.util.concurrent.Executors.newSingleThreadExecutor();
         try {
             java.util.concurrent.Future<CustomersPage> slow = one.submit(() -> customers.page(OWNER, null, null, null,

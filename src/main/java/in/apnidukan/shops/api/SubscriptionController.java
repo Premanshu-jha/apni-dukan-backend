@@ -45,8 +45,11 @@ public class SubscriptionController {
     public record CheckoutRequest(@Size(max = 1000) String externalTransactionToken, @Size(max = 5) String plan) {
     }
 
-    /** A plan change: START, GROW or PRO (plans on). */
-    public record PlanRequest(@NotBlank @Size(max = 5) String plan) {
+    /**
+     * A plan change: START, GROW or PRO. From the Play Store app after Razorpay was picked on Google's choice screen,
+     * with the externalTransactionToken Google gave the app for this change (none from the website).
+     */
+    public record PlanRequest(@NotBlank @Size(max = 5) String plan, @Size(max = 1000) String externalTransactionToken) {
     }
 
     /** The difference's order checkout answer, as Razorpay gives it to the app. */
@@ -72,6 +75,12 @@ public class SubscriptionController {
     private final RateLimiter limits;
     /** Plan picks (a change, or a checkout for a plan) one owner may start in an hour. */
     static final int PLAN_PICKS_PER_HOUR = 10;
+    /**
+     * Checkout answers for a plan change (the difference paid, the new AutoPay approved) one owner may send in an
+     * hour: each asks Razorpay about the payment (and may capture it), so a script can't use the salon's account to
+     * flood Razorpay. The app sends one per payment; a few retries fit easily.
+     */
+    static final int PLAN_ANSWERS_PER_HOUR = 20;
 
     public SubscriptionController(SubscriptionService subscriptions, PlaySubscriptions play,
                                   CurrentUserProvider currentUser, PlanChanges planChanges, RateLimiter limits) {
@@ -83,7 +92,7 @@ public class SubscriptionController {
     }
 
     /**
-     * Anyone in the salon: its trial, AutoPay and until when customers can find it (and its plans, with the plans on).
+     * Anyone in the salon: its trial, AutoPay and until when customers can find it (and its plans).
      * The Play Store app adds ?app=play. 404 NO_SHOP.
      */
     @GetMapping
@@ -119,13 +128,17 @@ public class SubscriptionController {
     }
 
     /**
-     * Owner, plans on: change plan (see PlanChanges.change for the answers): what to pay now and the checkout to open
+     * Owner: change plan (see PlanChanges.change for the answers): what to pay now and the checkout to open
      * (the difference's order, or the new AutoPay), or nothing (a card's AutoPay changed in place).
      */
     @PostMapping("/plan")
-    public PlanChanges.PlanCheckout changePlan(@Valid @RequestBody PlanRequest body) {
+    public PlanChanges.PlanCheckout changePlan(@Valid @RequestBody PlanRequest body,
+                                               @RequestParam(name = "app", required = false) String app) {
         requirePlanPicksLeft(currentUser.get().userId());
-        return planChanges.change(currentUser.get().userId(), body.plan().strip());
+        String token = body.externalTransactionToken() == null || body.externalTransactionToken().isBlank() ? null
+                : body.externalTransactionToken().strip();
+        // Google's token comes only from the Play Store app (?app=play)
+        return planChanges.change(currentUser.get().userId(), body.plan().strip(), "play".equals(app) ? token : null);
     }
 
     /**
@@ -133,11 +146,20 @@ public class SubscriptionController {
      * subscription): one more is 429 TOO_MANY_REQUESTS with Retry-After. Redis not answering lets it through.
      */
     private void requirePlanPicksLeft(UUID userId) {
-        String key = "plan-picks:" + userId;
+        requireLeft("plan-picks:" + userId, PLAN_PICKS_PER_HOUR,
+                "You've picked a plan many times in the last hour. Please try again a little later.");
+    }
+
+    /** At most {@link #PLAN_ANSWERS_PER_HOUR} plan-change checkout answers an hour per owner, as above. */
+    private void requirePlanAnswersLeft(UUID userId) {
+        requireLeft("plan-answers:" + userId, PLAN_ANSWERS_PER_HOUR,
+                "Too many payment answers in the last hour. Please try again a little later.");
+    }
+
+    private void requireLeft(String key, int perHour, String message) {
         try {
-            if (!limits.tryHit(key, PLAN_PICKS_PER_HOUR, Duration.ofHours(1))) {
-                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
-                        "You've picked a plan many times in the last hour. Please try again a little later.")
+            if (!limits.tryHit(key, perHour, Duration.ofHours(1))) {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", message)
                         .retryAfter(limits.secondsLeft(key));
             }
         } catch (DataAccessException redisDown) {
@@ -145,23 +167,30 @@ public class SubscriptionController {
         }
     }
 
-    /** Owner: the difference's checkout answer; the higher plan starts at once. 400 PAYMENT_NOT_CONFIRMED. */
+    /**
+     * Owner: the difference's checkout answer; the higher plan starts at once. 400 PAYMENT_NOT_CONFIRMED, 429
+     * TOO_MANY_REQUESTS (more than {@link #PLAN_ANSWERS_PER_HOUR} answers in an hour).
+     */
     @PostMapping("/plan/difference")
-    public View differencePaid(@Valid @RequestBody DifferencePaid body) {
+    public View differencePaid(@Valid @RequestBody DifferencePaid body,
+                               @RequestParam(name = "app", required = false) String app) {
+        requirePlanAnswersLeft(currentUser.get().userId());
         planChanges.differencePaid(currentUser.get().userId(), body.changeId(), body.razorpayOrderId(),
                 body.razorpayPaymentId(), body.razorpaySignature());
-        return subscriptions.mine(currentUser.get().userId());
+        return subscriptions.mine(currentUser.get().userId(), "play".equals(app));   // the Play app's options too
     }
 
     /**
      * Owner: the new AutoPay's checkout answer. The change shows as approved (being confirmed) until Razorpay's webhook
-     * makes the new AutoPay the salon's. 400 PAYMENT_NOT_CONFIRMED.
+     * makes the new AutoPay the salon's. 400 PAYMENT_NOT_CONFIRMED, 429 TOO_MANY_REQUESTS (as /plan/difference).
      */
     @PostMapping("/plan/confirm")
-    public View planApproved(@Valid @RequestBody PlanConfirm body) {
+    public View planApproved(@Valid @RequestBody PlanConfirm body,
+                             @RequestParam(name = "app", required = false) String app) {
+        requirePlanAnswersLeft(currentUser.get().userId());
         planChanges.approved(currentUser.get().userId(), body.changeId(), body.razorpayPaymentId(),
                 body.razorpaySubscriptionId(), body.razorpaySignature());
-        return subscriptions.mine(currentUser.get().userId());
+        return subscriptions.mine(currentUser.get().userId(), "play".equals(app));   // the Play app's options too
     }
 
     /** Owner: the checkout's answer; AutoPay shows as on at once. 400 PAYMENT_NOT_CONFIRMED if it doesn't check out. */

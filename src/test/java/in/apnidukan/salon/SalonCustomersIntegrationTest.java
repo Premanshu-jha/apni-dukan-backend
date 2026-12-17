@@ -125,23 +125,24 @@ class SalonCustomersIntegrationTest {
         imran = barber("Imran");
     }
 
-    // ---------- the Dashboard while off (this context has the default settings) ----------
+    // ---------- the Dashboard with the default settings (always on: no switch) ----------
 
     @Test
-    void theDashboardIsOffByDefaultOverHttp() {
-        Reply dashboard = get("/salon/dashboard", owner);
-        assertThat(dashboard.status()).as(dashboard.text()).isEqualTo(404);
-        assertThat(field(dashboard.body(), "code")).isEqualTo("DASHBOARD_OFF");
+    void theDashboardIsOnByDefaultOverHttp() {
         Reply status = get("/salon/dashboard/status", owner);
         assertThat(status.status()).as(status.text()).isEqualTo(200);
-        assertThat(field(status.body(), "enabled")).isEqualTo(false);
-        assertThat(get("/salon/dashboard?week=2026-01-05", owner).status()).as("off before anything else").isEqualTo(404);
+        assertThat(field(status.body(), "enabled")).isEqualTo(true);
+        // No subscription here (never approved through the trial) and no salon_plans row: Start
+        assertThat(field(status.body(), "plan")).isEqualTo("START");
+        Reply dashboard = get("/salon/dashboard", owner);
+        assertThat(dashboard.status()).as(dashboard.text()).isEqualTo(200);
+        assertThat(field(dashboard.body(), "plan")).isEqualTo("START");
     }
 
     // ---------- the list ----------
 
     @Test
-    void customersAreGroupedCountedAndFilteredWithoutOnlineCustomersPhones() {
+    void customersAreGroupedCountedAndFilteredWithEveryonesPhone() {
         UUID srinivas = person("Srinivas Reddy");
         visit(srinivas, null, null, daysAgo(2), ravi, haircut, beard);
         visit(srinivas, null, null, daysAgo(30), imran, haircut);
@@ -192,7 +193,9 @@ class SalonCustomersIntegrationTest {
         assertThat(raju.get("usual")).isEqualTo(List.of("Haircut", "Beard trim"));
         Map<?, ?> srini = (Map<?, ?>) items.get(1);
         assertThat(srini.get("kind")).isEqualTo("ONLINE");
-        assertThat(srini.get("phone")).as("an online customer's number stays hidden by default").isNull();
+        assertThat(srini.get("phone")).as("an online customer's number is shown to the salon they booked")
+                .isEqualTo(jdbc.queryForObject("SELECT phone FROM users WHERE name = 'Srinivas Reddy'", String.class))
+                .isNotNull();
         assertThat(srini.get("firstVisitAt")).isEqualTo(daysAgo(60).toString());
         assertThat(srini.get("lastVisitAt")).isEqualTo(daysAgo(2).toString());
         assertThat(srini.get("away")).isEqualTo(false);
@@ -208,7 +211,8 @@ class SalonCustomersIntegrationTest {
         assertThat(((Map<?, ?>) items.get(4)).get("away")).isEqualTo(true);
         assertThat(((Map<?, ?>) items.get(5)).get("away")).as("59 days, no come-back interval: not yet").isEqualTo(false);
         // The no-show customer and the other salon's visit are nowhere
-        assertThat(all.text()).doesNotContain("Never Came").doesNotContain("9200000");
+        assertThat(all.text()).doesNotContain("Never Came").doesNotContain(
+                jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, noShow));
 
         assertThat(names(get("/salon/customers?filter=REGULAR", owner))).containsExactly("RAJU", "Srinivas Reddy");
         // Venu's first visit was 5 days ago
@@ -327,6 +331,43 @@ class SalonCustomersIntegrationTest {
         Reply numberVisits = get("/salon/customers/" + byNumber.get("id") + "/visits", owner);
         assertThat((List<?>) field(numberVisits.body(), "items")).hasSize(1);
         assertThat(field(field(numberVisits.body(), "customer"), "phone")).isEqualTo("9848012345");
+    }
+
+    @Test
+    void anOnlineCustomersNumberIsForTheOwnerOnlyWhileHelpersSeeWalkInsTypedNumbers() {
+        UUID customer = person("Srinivas Reddy");
+        visit(customer, null, null, daysAgo(2), ravi, haircut);
+        visit(null, "Venu Gopal", "9848012345", daysAgo(3), ravi, haircut);
+        String number = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, customer);
+        assertThat(number).isNotNull();
+        UUID helper = person("Helper");
+        TestData.member(jdbc, salon, helper, "HELPER");
+
+        List<?> ownerSees = (List<?>) field(get("/salon/customers", owner).body(), "items");
+        assertThat(field(ownerSees.get(0), "phone")).as("the owner: the online customer's number").isEqualTo(number);
+        assertThat(field(ownerSees.get(1), "phone")).isEqualTo("9848012345");
+        Reply helperList = get("/salon/customers", helper);
+        assertThat(helperList.status()).as(helperList.text()).isEqualTo(200);
+        List<?> helperSees = (List<?>) field(helperList.body(), "items");
+        assertThat(field(helperSees.get(0), "kind")).isEqualTo("ONLINE");
+        assertThat(field(helperSees.get(0), "phone")).as("a helper: no online customer's number").isNull();
+        assertThat(field(helperSees.get(1), "phone")).as("a walk-in's typed number, as today").isEqualTo("9848012345");
+        assertThat(helperList.text()).doesNotContain(number);
+        // The detail too
+        Object ref = field(helperSees.get(0), "id");
+        Reply detail = get("/salon/customers/" + ref + "/visits", helper);
+        assertThat(detail.status()).as(detail.text()).isEqualTo(200);
+        assertThat(field(field(detail.body(), "customer"), "phone")).isNull();
+        assertThat(detail.text()).doesNotContain(number);
+        assertThat(field(field(get("/salon/customers/" + ref + "/visits", owner).body(), "customer"), "phone"))
+                .isEqualTo(number);
+        // A barber: nothing
+        UUID barberLogin = person("Ravi");
+        jdbc.update("UPDATE salon_staff SET user_id = ? WHERE id = ?", barberLogin, ravi);
+        TestData.member(jdbc, salon, barberLogin, "BARBER");
+        Reply barberList = get("/salon/customers", barberLogin);
+        assertThat(field(barberList.body(), "code")).isEqualTo("NOT_ALLOWED");
+        assertThat(barberList.text()).doesNotContain(number).doesNotContain("9848012345");
     }
 
     @Test
@@ -571,20 +612,15 @@ class SalonCustomersIntegrationTest {
     }
 
     @Test
-    void theStoreReadsOnlineNumbersOnlyWhenAskedTo() {
+    void theStoreReadsAnOnlineCustomersNumberInTheListAndForOne() {
         UUID srinivas = person("Srinivas Reddy");
         visit(srinivas, null, null, daysAgo(2), ravi, haircut);
         String phone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, srinivas);
-        CustomerStore.Customer shown = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31, true)
+        CustomerStore.Customer shown = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31)
                 .items().get(0);
         assertThat(shown.userPhone()).isEqualTo(phone);
-        CustomerStore.Customer hidden = customerStore.page(salon, NOW, null, CustomerFilter.ALL, null, null, 31, false)
-                .items().get(0);
-        assertThat(hidden.userPhone()).isNull();
-        UUID ref = hidden.id();
-        CustomerStore.Key key = customerStore.key(salon, ref).orElseThrow();
-        assertThat(customerStore.one(salon, key, NOW, true).orElseThrow().userPhone()).isEqualTo(phone);
-        assertThat(customerStore.one(salon, key, NOW, false).orElseThrow().userPhone()).isNull();
+        CustomerStore.Key key = customerStore.key(salon, shown.id()).orElseThrow();
+        assertThat(customerStore.one(salon, key, NOW).orElseThrow().userPhone()).isEqualTo(phone);
     }
 
     // ---------- helpers ----------

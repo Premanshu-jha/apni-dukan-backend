@@ -164,6 +164,71 @@ public class PlanChangeStore {
                 + "WHERE id = ? AND status IN ('OPEN', 'PAID', 'APPROVED')", status, ts(now), id) == 1;
     }
 
+    /** The Play Store app's token for this change (user choice billing), latest kept; see V122. */
+    public void saveAppToken(UUID id, String token) {
+        jdbc.update("UPDATE salon_plan_changes SET app_billing_token = ? WHERE id = ?", token, id);
+    }
+
+    /** Whether another change (any salon's) has this token: Google takes each token for one purchase only. */
+    public boolean tokenTakenByOther(String token, UUID id) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_plan_changes WHERE app_billing_token = ? "
+                + "AND id <> ?)", Boolean.class, token, id);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * Whether the salon's card AutoPay was changed in place in the Play Store app with this token (a card change DONE
+     * with it): its later charges go on from that change's report.
+     */
+    public boolean cardChangedWithToken(UUID shopId, String token) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_plan_changes WHERE shop_id = ? "
+                + "AND mode = 'CARD' AND status = 'DONE' AND app_billing_token = ?)", Boolean.class, shopId, token);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * Google refused the first report made with this token: the salon's changes no longer carry it, so a later
+     * promotion doesn't make their subscription the app's (the token stays in the refused report, so it is never
+     * taken again).
+     */
+    public void forgetAppToken(UUID shopId, String token) {
+        jdbc.update("UPDATE salon_plan_changes SET app_billing_token = NULL WHERE shop_id = ? "
+                + "AND app_billing_token = ?", shopId, token);
+    }
+
+    /** The change's Play Store app token, if it was made there after Razorpay was picked on Google's screen. */
+    public Optional<String> appToken(UUID id) {
+        return jdbc.queryForList("SELECT app_billing_token FROM salon_plan_changes WHERE id = ? "
+                + "AND app_billing_token IS NOT NULL", String.class, id).stream().findFirst();
+    }
+
+    /**
+     * The salon's latest dropped or replaced change with money on it (its difference paid, in time or too late: a
+     * replaced change's only after it was replaced, so it goes back) whose month isn't over yet ({@code period_end}
+     * after {@code now}), if any: what the Subscription screen says about that money.
+     */
+    public Optional<Change> droppedWithMoney(UUID shopId, Instant now) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_plan_changes WHERE shop_id = ? "
+                + "AND status IN ('DROPPED', 'REPLACED') "
+                + "AND payment_id IS NOT NULL AND period_end > ? ORDER BY updated_at DESC LIMIT 1", CHANGE,
+                shopId, ts(now)).stream().findFirst();
+    }
+
+    /** A difference paid after its change was over (refunded): the payment is noted on the change, if it has none. */
+    public void notePayment(UUID id, String paymentId, Instant paidAt) {
+        jdbc.update("UPDATE salon_plan_changes SET payment_id = ?, paid_at = ? WHERE id = ? AND payment_id IS NULL "
+                + "AND status NOT IN ('OPEN', 'PAID', 'APPROVED')", paymentId, ts(paidAt), id);
+    }
+
+    /** A refund due for this payment: its amount and when it went (null: not yet). */
+    public record Refund(long amountPaise, Instant refundedAt) {
+    }
+
+    public Optional<Refund> refund(String paymentId) {
+        return jdbc.query("SELECT amount_paise, refunded_at FROM subscription_refunds_due WHERE payment_id = ?",
+                (rs, i) -> new Refund(rs.getLong(1), instant(rs.getTimestamp(2))), paymentId).stream().findFirst();
+    }
+
     /** Waiting changes whose next charge is due before {@code before} (too close to promote any more). */
     public List<Change> dueBefore(Instant before, int limit) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_plan_changes WHERE status IN ('OPEN', 'PAID', "

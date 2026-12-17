@@ -53,8 +53,7 @@ public class CustomerStore {
      * @param customerId    an online customer's user id; null for a walk-in
      * @param name          the account's name now (null once the account was deleted or never had one), or the
      *                      walk-in's latest typed name (null for a number without a name)
-     * @param userPhone     an online customer's phone number now (null once deleted); shown only when
-     *                      app.customers.show-phones is on
+     * @param userPhone     an online customer's phone number now (null once deleted); shown to the owner only
      * @param walkInPhone   the latest number typed for this walk-in customer
      * @param usual         their usual services' names now, most frequent first (at most 2)
      */
@@ -152,9 +151,7 @@ public class CustomerStore {
             + "c AS ("
             + " SELECT g.k, g.ref_id, g.last_id, g.visits, g.first_at, g.last_at, g.customer_id, g.walk_in_phone,"
             + " CASE WHEN g.customer_id IS NULL THEN g.guest_name ELSE p.name END AS name,"
-            // An online customer's number is read only while app.customers.show-phones is on (else it never leaves
-            // the database)
-            + " CASE WHEN ?::boolean THEN p.phone END AS user_phone, coalesce(u.names, '{}') AS usual,"
+            + " p.phone AS user_phone, coalesce(u.names, '{}') AS usual,"
             + " g.visits >= " + CustomerFilter.REGULAR_VISITS + " AS regular,"
             + " g.first_at >= n.now_at - interval '" + CustomerFilter.NEW_DAYS + " days' AS fresh,"
             + " g.last_at < n.now_at - make_interval(days => coalesce(u.come_back_days, "
@@ -165,8 +162,8 @@ public class CustomerStore {
             + ") ";
 
     /**
-     * A page of the list with the counts. Parameters: now, shop, shop (its services), show online phones, search
-     * (null: none) twice, filter four times, after last visit twice and after id (null on the first page), page size.
+     * A page of the list with the counts. Parameters: now, shop, shop (its services), search (null: none) twice,
+     * filter four times, after last visit twice and after id (null on the first page), page size.
      */
     private static final String LIST = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
             , f AS (
@@ -210,7 +207,7 @@ public class CustomerStore {
      * The DUE list (CustomerFilter.DUE): as LIST, with the chips' counts the same, but the page holds only those due
      * in the days given, and their count. The due day is worked out once per customer (a LATERAL on their last
      * visit, by key); a customer whose last visit has no come-back interval has no row there, so is never due.
-     * Parameters: now, shop, shop (its services), show online phones, search twice, shop (still to come), first day,
+     * Parameters: now, shop, shop (its services), search twice, shop (still to come), first day,
      * last day, after last visit twice and after id (null on the first page), page size.
      */
     private static final String LIST_DUE = "WITH " + VISITS_WITH_KEYS + CUSTOMERS + """
@@ -289,10 +286,9 @@ public class CustomerStore {
      *
      * @param search   part of a name, any case (null: everyone)
      * @param afterAt  the last item's lastVisitAt (null on the first page), with afterId its id
-     * @param onlinePhones whether online customers' numbers are read at all (app.customers.show-phones)
      */
     public Page page(UUID shopId, Instant now, String search, CustomerFilter filter, Instant afterAt, UUID afterId,
-                     int size, boolean onlinePhones) {
+                     int size) {
         return reads.read(jdbc -> {
             List<Customer> items = new ArrayList<>();
             Counts[] counts = new Counts[1];
@@ -303,7 +299,6 @@ public class CustomerStore {
                 ps.setObject(++i, at(now));
                 ps.setObject(++i, shopId);
                 ps.setObject(++i, shopId);   // its services
-                ps.setBoolean(++i, onlinePhones);
                 ps.setString(++i, search);
                 ps.setString(++i, search);
                 if (due) {
@@ -360,17 +355,17 @@ public class CustomerStore {
     }
 
     /** The customer with this key, as the list shows them; empty when none of their visits is left. */
-    public Optional<Customer> one(UUID shopId, Key key, Instant now, boolean onlinePhones) {
+    public Optional<Customer> one(UUID shopId, Key key, Instant now) {
         ResultSetExtractor<Optional<Customer>> first = rs -> rs.next() ? Optional.of(customer(rs)) : Optional.empty();
         Object value = keyValue(key);
         // Each statement named where it runs (a constant; what the owner typed is only ever a parameter)
         if (key.customerId() != null) {
-            return reads.read(jdbc -> jdbc.query(ONE_ONLINE, first, at(now), shopId, value, shopId, onlinePhones));
+            return reads.read(jdbc -> jdbc.query(ONE_ONLINE, first, at(now), shopId, value, shopId));
         }
         if (key.phone() != null) {
-            return reads.read(jdbc -> jdbc.query(ONE_BY_PHONE, first, at(now), shopId, value, shopId, onlinePhones));
+            return reads.read(jdbc -> jdbc.query(ONE_BY_PHONE, first, at(now), shopId, value, shopId));
         }
-        return reads.read(jdbc -> jdbc.query(ONE_BY_NAME, first, at(now), shopId, value, shopId, onlinePhones));
+        return reads.read(jdbc -> jdbc.query(ONE_BY_NAME, first, at(now), shopId, value, shopId));
     }
 
     /** A page of the customer's completed visits, newest first, after the cursor (both null: the first page). */

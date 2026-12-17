@@ -54,10 +54,10 @@ class NoticeTextsTest {
                 .contains("Rate your Haircut, Beard trim and Facial at S. It helps others choose, and tells the "
                         + "salon what went well.");
         assertThat(NoticeTexts.render(Language.EN, "SHOP_APPROVED.body", Map.of("name", "N", "trial",
-                Text.of("SHOP_APPROVED.trial", Map.of("day", new Day(LocalDate.of(2026, 12, 20), "d MMM yyyy"),
-                        "price", 500)))))
+                Text.of("SHOP_APPROVED.trialPlan", Map.of("day", new Day(LocalDate.of(2026, 12, 20), "d MMM yyyy"),
+                        "price", 999, "plan", "Clozest Grow")))))
                 .contains("N is approved. Customers nearby can find it now. Your free trial runs until 20 Dec 2026; "
-                        + "then ₹500 a month. Nothing to pay now.");
+                        + "then Clozest Grow, ₹999 a month. Nothing to pay now.");
     }
 
     @Test

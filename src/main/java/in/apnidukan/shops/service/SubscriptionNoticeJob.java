@@ -27,9 +27,8 @@ import java.util.Map;
  *   <li>3 days later: "your salon is hidden from customers until you pay".</li>
  * </ol>
  * A salon that passed several steps between two rounds gets only the latest. Every hour between 9:00 and 21:00 India
- * time, on one server at a time, only while SUBSCRIPTIONS_ENFORCED is on (nothing is hidden, and nobody is told so,
- * before live payments work). Every round, at any hour, it also cancels at Razorpay the subscriptions still waiting
- * for it (razorpay_cancellations: a salon closed or handed over, a replaced checkout) and forgets Razorpay webhook ids
+ * time, on one server at a time, while payments are set up (PaymentsReady: a guard, not a switch). Every round, at
+ * any hour, it also cancels at Razorpay the subscriptions still waiting for it (razorpay_cancellations: a salon closed or handed over, a replaced checkout) and forgets Razorpay webhook ids
  * older than 30 days.
  */
 @Component
@@ -72,7 +71,8 @@ public class SubscriptionNoticeJob {
         transactions.executeWithoutResult(s -> store.forgetEvents(now.minus(KEEP_EVENTS), 1000));
         subscriptions.retryCancellations(BATCH);
         LocalTime time = LocalTime.ofInstant(now, SubscriptionService.INDIA);
-        if (!subscriptions.enforced() || time.isBefore(FROM) || !time.isBefore(UNTIL)) {
+        // Only while salons can pay (PaymentsReady): without payments set up nobody is hidden, so nobody is told so
+        if (!subscriptions.paymentsReady() || time.isBefore(FROM) || !time.isBefore(UNTIL)) {
             return 0;
         }
         int sent = 0;
@@ -92,16 +92,16 @@ public class SubscriptionNoticeJob {
                     String day = SubscriptionService.day(r.accessUntil());
                     // Hidden from midnight starting bookableUntil's day: paying any time the day before is in time
                     String payBy = SubscriptionService.day(r.bookableUntil().minusSeconds(1));
-                    // The salon's own plan and its price (plans on), else the single price of before
+                    // The salon's own plan and its price
                     Plan plan = subscriptions.messagePlan(r);
                     int rupees = subscriptions.priceFor(r);
                     String price = SubscriptionService.named(plan, ", ") + "₹" + rupees + " a month";
-                    String forPlan = plan == null ? "" : " for " + PlanChanges.label(plan);
+                    String forPlan = " for " + PlanChanges.label(plan);
                     // The same words for an owner who reads another language (notices/*.properties)
                     Text whatText = Text.of(trial ? "sub.freeTrial" : "sub.paidMonth");
                     Object dayValue = SubscriptionService.dayValue(r.accessUntil());
-                    Text priceText = plan == null ? Text.of("sub.pricePerMonth", Map.of("price", rupees))
-                            : Text.of("sub.planPerMonth", Map.of("price", rupees, "plan", PlanChanges.label(plan)));
+                    Text priceText = Text.of("sub.planPerMonth", Map.of("price", rupees, "plan",
+                            PlanChanges.label(plan)));
                     switch (level) {
                         case 1 -> subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING",
                                 "Your " + what + " ends on " + day,

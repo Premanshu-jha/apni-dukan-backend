@@ -1,6 +1,5 @@
 package in.apnidukan.salon.repo;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -54,12 +53,12 @@ public class VisitFollowUpStore {
 
     private final JdbcTemplate jdbc;
 
-    /** SUBSCRIPTIONS_ENFORCED: a salon whose subscription lapsed takes no new bookings, so isn't suggested either. */
-    private final boolean subscriptionsEnforced;
+    /** A lapsed salon takes no new bookings, so isn't suggested either: while payments are set up (PaymentsReady). */
+    private final in.apnidukan.common.context.PaymentsReady payments;
 
-    public VisitFollowUpStore(JdbcTemplate jdbc, @Value("${app.subscriptions.enforce:false}") boolean subscriptionsEnforced) {
+    public VisitFollowUpStore(JdbcTemplate jdbc, in.apnidukan.common.context.PaymentsReady payments) {
         this.jdbc = jdbc;
-        this.subscriptionsEnforced = subscriptionsEnforced;
+        this.payments = payments;
     }
 
     /**
@@ -198,7 +197,7 @@ public class VisitFollowUpStore {
                             due.stream().map(names::get).toList());
                 },
                 AppointmentStore.at(now), limit, AppointmentStore.at(now), AppointmentStore.at(now),
-                subscriptionsEnforced, AppointmentStore.at(now));
+                payments.ready(), AppointmentStore.at(now));
     }
 
     /**

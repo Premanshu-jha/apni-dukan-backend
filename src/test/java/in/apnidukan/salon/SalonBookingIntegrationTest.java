@@ -1071,6 +1071,19 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void whilePaymentsArentSetUpALapsedSalonIsStillFoundAndBooked() {
+        // No Razorpay settings here (PaymentsReady false): its subscription lapsed a day ago, yet nothing is hidden,
+        // as it couldn't have paid (with payments set up: SubscriptionIntegrationTest's aLapsedSalonIsHidden...)
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                + "VALUES (?, ?, ?, ?, ?)", salon, java.sql.Timestamp.from(CLOCK.instant().minus(Duration.ofDays(10))),
+                java.sql.Timestamp.from(CLOCK.instant().minus(Duration.ofDays(1))),
+                java.sql.Timestamp.from(CLOCK.instant()), java.sql.Timestamp.from(CLOCK.instant()));
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).hasSize(1);
+        Reply booked = book(customer, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isEqualTo(201);
+    }
+
+    @Test
     void pausingHidesTheSalonAndStopsBookingsUntilResumed() {
         assertThat(post("/salon/pause", Map.of(), owner).status()).isEqualTo(200);
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).isEmpty();

@@ -80,15 +80,16 @@ public class RazorpayGateway {
         this.http = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
     }
 
-    /** Payments can be taken: the key id, its secret and the plan are set. */
+    /**
+     * The key id, its secret and RAZORPAY_PLAN_ID are set. Salons' subscriptions are sold only on the three plans
+     * (PlanCatalog, with {@link #keysSet}); this is still what kirana's payments and the payments import
+     * (PaymentImport, which lists that plan's old subscriptions) wait for.
+     */
     public boolean configured() {
         return keysSet() && !planId.isBlank();
     }
 
-    /**
-     * The key id and its secret are set (the three plans' Razorpay plans are PlanCatalog's: with them, the single
-     * RAZORPAY_PLAN_ID may be empty).
-     */
+    /** The key id and its secret are set (the three plans' Razorpay plans are PlanCatalog's). */
     public boolean keysSet() {
         return !keyId.isBlank() && !keySecret.isBlank();
     }
@@ -110,22 +111,12 @@ public class RazorpayGateway {
     }
 
     /**
-     * A new subscription to the monthly plan for this salon. {@code startAt}: the first charge's day (the trial's
-     * end), or null to charge the first month as soon as the owner approves AutoPay. The salon's id goes in its notes,
-     * so every webhook about it says which salon it is.
+     * A new subscription to Razorpay plan {@code razorpayPlanId} (one of the three plans') for this salon.
+     * {@code startAt}: the first charge's day (the trial's end), or null to charge the first month as soon as the owner
+     * approves AutoPay. The salon's id goes in its notes, so every webhook about it says which salon it is;
+     * {@code changeId}: the plan change it is made for (in its notes too), or null.
      */
-    public Created createSubscription(UUID shopId, Instant startAt) {
-        requireConfigured();
-        return createSubscription(shopId, startAt, planId, null, 0);
-    }
-
-    /**
-     * A new subscription to Razorpay plan {@code razorpayPlanId} (one of the three plans'). {@code changeId}: the plan
-     * change it is made for (in its notes, with the salon), or null. {@code upfrontPaise} above 0: taken with the
-     * first approval (an add-on; only where Razorpay allows it, see PlanCatalog.upfrontOnUpi).
-     */
-    public Created createSubscription(UUID shopId, Instant startAt, String razorpayPlanId, UUID changeId,
-                                      long upfrontPaise) {
+    public Created createSubscription(UUID shopId, Instant startAt, String razorpayPlanId, UUID changeId) {
         requireKeys();
         if (razorpayPlanId == null || razorpayPlanId.isBlank()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
@@ -138,10 +129,6 @@ public class RazorpayGateway {
         body.put("customer_notify", 0);   // the app opens the checkout itself; Razorpay sends no links of its own
         if (startAt != null) {
             body.put("start_at", startAt.getEpochSecond());
-        }
-        if (upfrontPaise > 0) {
-            body.put("addons", List.of(Map.of("item", Map.of("name", "Plan upgrade: the rest of this month",
-                    "amount", upfrontPaise, "currency", "INR"))));
         }
         body.put("notes", changeId == null ? Map.of("shop_id", shopId.toString())
                 : Map.of("shop_id", shopId.toString(), "plan_change_id", changeId.toString()));
@@ -581,13 +568,6 @@ public class RazorpayGateway {
 
     private void requireKeys() {
         if (!keysSet()) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
-                    "Payments aren't set up yet. Please try again later.");
-        }
-    }
-
-    private void requireConfigured() {
-        if (!configured()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
                     "Payments aren't set up yet. Please try again later.");
         }

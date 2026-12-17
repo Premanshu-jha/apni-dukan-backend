@@ -51,7 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * into the tables (as the automatic end leaves them), each service at ₹150, so every number can be set up exactly.
  */
 @EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "app.dashboard.enabled=true")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import({CapturingSenders.class, SalonDashboardIntegrationTest.Fakes.class})
 class SalonDashboardIntegrationTest {
 

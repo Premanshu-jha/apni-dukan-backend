@@ -48,7 +48,7 @@ import java.util.concurrent.Executors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The three plans on Google Play (PLANS_ENABLED on): three products, Google's own amounts, an upgrade's new purchase
+ * The three plans on Google Play: three products, Google's own amounts, an upgrade's new purchase
  * naming the old one (linkedPurchaseToken), and a deferred downgrade read from every line item. Real Postgres and
  * Redis; a local fake for Google's sign-in and the Play Developer API.
  */
@@ -147,7 +147,6 @@ class PlayPlansIntegrationTest {
         registry.add("app.razorpay.plan-id-grow", () -> "plan_g");
         registry.add("app.razorpay.webhook-secret", () -> "test-webhook-secret");
         registry.add("app.razorpay.endpoint", () -> base);
-        registry.add("app.plans.enabled", () -> "true");
         registry.add("app.google-play.service-account", () -> KEY_FILE);
         registry.add("app.google-play.product-id", () -> "");
         registry.add("app.google-play.product-id-start", () -> "c_start");
