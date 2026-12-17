@@ -120,8 +120,9 @@ public class WalkInWhatsApp implements WhatsAppReplies {
     public Instant queueKeptTime(Appointment walkIn, String phone, String salonName, String barberName,
                                  String language, Instant now) {
         if (walkIn.status() != AppointmentStatus.CONFIRMED
-                || !walkIn.startsAt().isAfter(now.plus(REMIND_IF_AHEAD))) {
-            return null;
+                || !walkIn.startsAt().isAfter(now.plus(REMIND_IF_AHEAD))
+                || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.plan(walkIn.shopId()), now)) {
+            return null;   // it wouldn't go: nothing is queued and the screen shows no reminder line
         }
         Instant at = walkIn.startsAt().minus(REMIND_BEFORE);
         store.queue(UUID.randomUUID(), walkIn.shopId(), phone, "REMINDER", walkIn.id(), language,
@@ -129,9 +130,39 @@ public class WalkInWhatsApp implements WhatsAppReplies {
         return at;
     }
 
-    /** When each of these walk-ins' reminder is due to go (still waiting), by walk-in. */
+    /**
+     * When each of these walk-ins' reminder is due to go, by walk-in: only one that would go as things are now (the
+     * number hasn't sent STOP, the salon's yes is still there, its plan has WhatsApp and this month's messages aren't
+     * used up), so the screen never promises a reminder that won't come. It is checked again when it goes.
+     */
     public java.util.Map<UUID, Instant> remindersFor(java.util.Collection<UUID> walkInIds) {
-        return store.remindersFor(walkInIds);
+        java.util.Map<UUID, Instant> out = new java.util.HashMap<>();
+        Instant now = clock.instant();
+        SalonFeatures.Cache plans = features.cache();
+        java.util.Map<UUID, Boolean> capLeft = new java.util.HashMap<>();
+        for (WalkInWhatsAppStore.Waiting w : store.remindersFor(walkInIds)) {
+            SalonPlan plan = plans.plan(w.shopId());
+            boolean left = capLeft.computeIfAbsent(w.shopId(), shop -> !capUsedUp(shop, plan, now));
+            if (left && plan.includes(SalonPlan.GROW) && !optOuts.stopped(w.phone())
+                    && customers.whatsAppYesOf(w.shopId(), w.phone()).isPresent()) {
+                out.put(w.walkInId(), w.sendAt());
+            }
+        }
+        return out;
+    }
+
+    /** Whether the salon's messages for this month (India time) are used up: always on Start (a cap of 0). */
+    private boolean capUsedUp(UUID shopId, SalonPlan plan, Instant now) {
+        LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
+        return store.sentIn(shopId, month) >= SalonFeatures.cap(plan);
+    }
+
+    /**
+     * The salon's yes for this number ended (the tick taken off at a later walk-in): its kept times' waiting reminders
+     * won't go (checked when they would), and their rows are written again so the day screens drop the lines.
+     */
+    public void touchKeptTimes(UUID shopId, String phone) {
+        store.touchWaitingReminders(shopId, phone);
     }
 
     /** The kept time went (cancelled, started, moved): its reminder doesn't go. */
@@ -144,6 +175,7 @@ public class WalkInWhatsApp implements WhatsAppReplies {
     @Override
     public void stopped(String phone, Instant at) {
         Instant now = clock.instant();
+        store.touchWaitingReminders(null, phone);   // the day screens drop those reminder lines
         int cancelled = store.cancelForPhone(phone, now);
         int gone = birthdays.deleteForPhone(phone);   // M4: a STOP deletes the number's birthdays
         log.info("A number replied STOP: {} waiting WhatsApp messages cancelled, {} birthdays deleted", cancelled,
@@ -325,6 +357,11 @@ public class WalkInWhatsApp implements WhatsAppReplies {
             LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
             if (!store.takeOne(m.shopId(), month, SalonFeatures.cap(plan))) {
                 return Decision.skip("CAP");
+            }
+            if (store.sentIn(m.shopId(), month) >= SalonFeatures.cap(plan)) {
+                // This one used the month up: the salon's waiting kept-time reminders won't go, so its day screens
+                // drop their reminder lines
+                store.touchWaitingReminders(m.shopId(), null);
             }
             return new Decision("SEND", null, kind, first, language, month, null);
         }

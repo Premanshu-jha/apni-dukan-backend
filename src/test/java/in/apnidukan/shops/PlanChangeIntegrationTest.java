@@ -1207,6 +1207,8 @@ class PlanChangeIntegrationTest {
     void aWebsiteAutoPayNeverHasAnOriginalExternalTransactionId() {
         paidGrowMonth();
         assertThat(playPlans()).containsEntry("originalExternalTransactionId", null);
+        // Each plan's WhatsApp messages a month, for the app's plan cards
+        assertThat(playPlans().get("whatsAppCaps")).isEqualTo(Map.of("START", 0, "GROW", 150, "PRO", 300));
     }
 
     @Test

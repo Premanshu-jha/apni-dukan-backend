@@ -1643,7 +1643,10 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   the plan has WhatsApp, the salon's yes still there and its words cover it (`V1`: no wishes), the kept time
   unchanged, the month's cap (Grow and trial 150, Pro 300; counted under the month row's lock, a failed send given
   back). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
-  each message ends `SKIPPED`/`NOT_SET_UP` and every screen works.
+  each message ends `SKIPPED`/`NOT_SET_UP` and every screen works. `whatsAppReminderAt` on a kept walk-in is shown
+  only while its reminder would go (not STOPPED, the yes still there, the month not used up); when that changes the
+  walk-in's row is written again so the day screens refresh. Each plan's cap is in the Subscription view
+  (`plans.whatsAppCaps`).
 - **STOP and START** come in on the helpdesk's WhatsApp number (`TicketService.receiveWhatsApp`, never a ticket):
   STOP (any case, also in the apps' languages: `STOP_WORDS`) stops every salon's messages to that number, cancels
   the waiting ones and deletes its walk-in birthdays; START brings back each salon's earlier yes and gets T4 once.

@@ -681,6 +681,9 @@ public class SalonDayService {
             customers.addWalkInContact(a.id(), c.shopId(), phone, in.whatsappOk(), words,
                     language == null ? "en" : language, c.userId(), now);
             Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(c.shopId(), phone);
+            if (Boolean.FALSE.equals(in.whatsappOk())) {
+                whatsApp.touchKeptTimes(c.shopId(), phone);   // a yes ended: its kept times' reminder lines go
+            }
             if (birthday != null) {
                 if (yes.isEmpty() || !yes.get().birthdays()) {
                     // A number whose yes is under the first words (or none): no birthday without the new yes

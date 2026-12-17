@@ -30,8 +30,8 @@ Who: anyone who may add walk-ins (as today). New optional fields (the rest as to
 
 | Field | Type | Meaning |
 |---|---|---|
-| `whatsappOk` | boolean, optional | `true`: the customer said yes now (needs `phone`). `false`: they said no (the salon's yes for this number ends). **Left out**: the number keeps what it had at this salon. Send it only when the tick is shown (W01, W13); leave it out on W12/W14 and on Start. |
-| `waWords` | string, optional | With `whatsappOk: true`: the version of the tick's words on screen; new screens send `"2026-12-17"`. Left out = `"V1"` (the first words: reminders only). Another value: 400 `VALIDATION_FAILED` (`waWords`). |
+| `whatsappOk` | boolean, optional | `true`: the customer said yes now (needs `phone`). `false`: they said no (the salon's yes for this number ends). **Left out**: the number keeps what it had at this salon (its latest row is copied: a yes under the first words stays a reminders-only yes). Send `true` when the tick is ticked (W01, W13), `false` only when the person unticks a yes they had (the salon's yes ends); leave it out on W01 left unticked, on W13 left unticked (the old reminders-only yes stays, as the design says), on W12/W14 and on Start. |
+| `waWords` | string, optional | With `whatsappOk: true`: the version of the tick's words on screen; new screens send `"2026-12-17"`. Left out = `"V1"` (the first words: reminders only). Another value: 400 `VALIDATION_FAILED` (`waWords`). Sent without `whatsappOk: true` (left out or false): checked to be a known version (else the same 400), then ignored: nothing is stored from it. |
 | `birthdayMonth`, `birthdayDay` | int, optional, both or neither | 1–12 and 1–31 (29 Feb allowed). Only with `phone` and a yes under `"2026-12-17"` (ticked now, or the number's yes: W14). Else 400 `VALIDATION_FAILED` (`birthdayMonth` / `birthdayDay`). |
 
 The messages' language is the saved app language of whoever ticked, stored with the yes. A kept time (`startAt` later
@@ -87,12 +87,19 @@ doesn't have), 409 `BIRTHDAY_NEEDS_YES` (not a walk-in number with `YES`), 409 `
 ### 1.5 `GET /api/v1/salon/whatsapp/month` (new)
 
 Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01"}`. `cap`: Grow and trial 150, Pro 300, Start 0.
-Restarts at 00:00 India time on the 1st. Messages not sent (STOP, cap, not set up) don't count.
+Restarts at 00:00 India time on the 1st. Messages not sent (STOP, cap, not set up) don't count. Every plan's cap is
+also in the Subscription view, `plans.whatsAppCaps`: `{"START": 0, "GROW": 150, "PRO": 300}` (the trial has Grow's),
+so the app keeps no constant of its own.
 
 ### 1.6 Every salon appointment: `whatsAppReminderAt` (new field)
 
-Day, upcoming, history and walk-in answers: `"whatsAppReminderAt": "<instant>"` for a walk-in kept for later whose
-WhatsApp reminder is waiting (W07's line); `null` otherwise, and once it went or was cancelled.
+Every salon appointment view has it: the day screen (`GET /salon/day`, its columns and its `since` deltas), upcoming
+(and its deltas), history, and the walk-in answers (`POST /salon/walk-ins` and the changes to it).
+`"whatsAppReminderAt": "<instant>"` for a walk-in kept for later whose WhatsApp reminder will go then (W07's line);
+`null` whenever none will: never queued (kept within 75 minutes, Start, no yes, the number sent STOP, this month's
+messages used up), and once it went, was cancelled, or stopped being able to go (STOP, the month used up, the yes
+ended). When it stops being able to go, the walk-in's row is written again, so the day screen's ETag and deltas bring
+the change.
 
 ### 1.7 Customer app: own birthday (new)
 
@@ -117,6 +124,10 @@ Online customers in the app (`BOOKING_COME_BACK`, as today), walk-ins with a yes
 the Dashboard's "Due this week" and the Customers "Due" filter still use the services' days.
 
 ## 3. Barbers' week and leave requests (Grow) — contract (stream B)
+
+Errors have the usual body `{"code": "…", "message": "…", "details": {…}}`. `PLAN_FEATURE` is 409
+`{"code": "PLAN_FEATURE", "message": "This is part of Clozest Grow and Pro."}` with no details, here and in §1 (Pro
+features, §4–§6: "This is part of Clozest Pro."). Apps go by the code, never the message.
 
 ### 3.1 `GET /api/v1/salon/week?monday=YYYY-MM-DD`
 
@@ -155,7 +166,9 @@ from Monday 00:00 India time); a Monday from 12 weeks back to 90 days ahead, els
   this one, once those are ready), on its weekday in the week shown: `working` = listed barbers whose hours cover all
   of it with no leave in it, `total` = barbers listed. Null unless fewer than all of them work then, the salon is open
   that day and the week isn't past.
-- `requests`: the waiting leave requests (3.2's shape), oldest first.
+- `requests`: the waiting leave requests (3.2's shape), oldest first; sent to helpers too (read-only: only the owner
+  approves or declines, so the app may show the card to the owner only).
+- A leave day: `leave: true`, and `hours` is still sent (his weekly hours that day; the app shows Leave first).
 - Barbers who switched off "Working here" aren't listed; no barbers: every `barbers` is `[]`.
 
 ### 3.2 Leave requests
@@ -163,7 +176,8 @@ from Monday 00:00 India time); a Monday from 12 weeks back to 90 days ahead, els
 `POST /api/v1/salon/leave-requests` — the barber himself. Body `{"from": "2026-12-24", "to": "2026-12-26"}`. Errors:
 400 `VALIDATION_FAILED` (`to` before `from`, `from` in the past, `to` more than 90 days ahead), 409 `LEAVE_TOO_LONG`
 (more than 30 days, as today's leave), 409 `LEAVE_REQUEST_WAITING` (one at a time; `details: {"id": "…"}`), 409
-`PLAN_FEATURE`; 403 `NOT_ALLOWED` for the owner, helpers, and a barber without his own sign-in. A `reason` (or any
+`PLAN_FEATURE`; 403 `NOT_ALLOWED` for the owner, helpers, and a barber without his own sign-in (the same for
+`GET …/mine`). A `reason` (or any
 unknown field): 400. `LEAVE_TOO_LONG` has `details: {"days": 30}`. Answer 201:
 
 ```json
