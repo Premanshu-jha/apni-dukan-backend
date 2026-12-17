@@ -1177,6 +1177,33 @@ class PlanChangeIntegrationTest {
     }
 
     @Test
+    void aNewTokenAtStep2AfterTheDifferenceWasReportedKeepsTheFirstSoTheChargesNameItsReport() {
+        paidGrowMonth();
+        String first = "ext-step1-TOKEN-1";
+        Reply up = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", first), owner);
+        payDifference(up, "pay_K1", true);
+        assertThat(count("play_external_transactions WHERE id = 'd-pay_K1'")).isEqualTo(1);
+        // Step 2 opened Google's choice screen again: a different token, which is neither stored nor refused
+        Reply step2 = post("/shops/me/subscription/plan?app=play", Map.of("plan", "PRO",
+                "externalTransactionToken", "ext-step2-TOKEN-2"), owner);
+        assertThat(step2.status()).as(step2.text()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT app_billing_token FROM salon_plan_changes WHERE id = ?::uuid",
+                String.class, step2.body().get("changeId").toString())).isEqualTo(first);
+        String proSub = (String) ((Map<?, ?>) step2.body().get("autoPay")).get("subscriptionId");
+        webhook(event("subscription.authenticated", proSub, "authenticated", "plan_p", 0, now()), "evt_k2");
+        assertThat(salonSubscription()).isEqualTo(proSub);
+        CLOCK.set(NEXT.plusSeconds(300));
+        webhook(withPayment(event("subscription.charged", proSub, "active", "plan_p",
+                NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_KP", 199900), "evt_k3");
+        // The charge names the difference's report; nothing is reported with the second token
+        assertThat(jdbc.queryForObject("SELECT initial_id FROM play_external_transactions WHERE payment_id = 'pay_KP'",
+                String.class)).isEqualTo("d-pay_K1");
+        assertThat(count("play_external_transactions WHERE token = 'ext-step2-TOKEN-2'")).isZero();
+        assertThat(count("play_external_transactions")).isEqualTo(2);
+    }
+
+    @Test
     void aWebsiteAutoPayNeverHasAnOriginalExternalTransactionId() {
         paidGrowMonth();
         assertThat(playPlans()).containsEntry("originalExternalTransactionId", null);

@@ -1775,7 +1775,10 @@ The customer picks services and a time; the backend picks the barber. Another pe
 
 On the salon's screens a booking shows the customer's name and, for the owner and helpers only (never barbers),
 `customerPhone`, to call someone who is running late, only while the booking is ahead or in progress (CONFIRMED,
-IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)").
+IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privacy (DPDP)"). This holds for online
+customers too, so a helper sees an online customer's number on that booking while it is ahead or in progress, even
+though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
+that customer; it was so before this round).
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 

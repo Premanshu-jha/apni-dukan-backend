@@ -266,11 +266,17 @@ public class PlanChanges {
     /**
      * The change's token from the Play Store app (the salon's row locked): the same token again on the same change (a
      * step-2 tap) is kept; a token used anywhere else is refused (400 VALIDATION_FAILED), so a token never reports two
-     * purchases, nor another salon's.
+     * purchases, nor another salon's. Once the change's own token is in a report to Google (its difference paid), the
+     * change keeps it whatever comes later: a step-2 tap that opened Google's choice screen again brings a new token,
+     * but the upgrade was reported already, and the new AutoPay's charges must name that report.
      */
     private void saveAppToken(UUID changeId, String token) {
-        if (token.equals(changes.appToken(changeId).orElse(null))) {
+        Optional<String> had = changes.appToken(changeId);
+        if (token.equals(had.orElse(null))) {
             return;
+        }
+        if (had.isPresent() && reportStore.tokenReported(had.get())) {
+            return;   // the upgrade is at Google with the first token; the new one is never stored or reported
         }
         if (changes.tokenTakenByOther(token, changeId) || store.tokenOnASubscription(token)
                 || reportStore.tokenReported(token)) {
