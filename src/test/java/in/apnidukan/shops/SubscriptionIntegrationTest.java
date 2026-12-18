@@ -205,6 +205,7 @@ class SubscriptionIntegrationTest {
     @Autowired SubscriptionNoticeJob notices;
     @Autowired SubscriptionService subscriptions;
     @Autowired SubscriptionStore subscriptionStore;
+    @Autowired in.apnidukan.shops.service.PlanChanges planChanges;
     @Autowired PlatformTransactionManager transactionManager;
 
     RestClient http;
@@ -844,6 +845,28 @@ class SubscriptionIntegrationTest {
     }
 
     @Test
+    void aRefundMadeInRazorpaysDashboardLeavesTheFailingListAtTheNextTry() {
+        // Deepak's 4: settling it by hand says Razorpay has it already; the 10-minute retry finds it and clears it
+        approve();
+        refundDue("pay_DASH", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("failingRefunds", 1);
+        REFUNDS.put("pay_DASH", "{\"items\":[{\"id\":\"rfnd_D1\",\"amount\":99900,\"status\":\"pending\","
+                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"\"}]}");
+        PAYMENTS.put("pay_DASH", "{\"id\":\"pay_DASH\",\"amount\":99900,\"amount_refunded\":0,\"status\":"
+                + "\"captured\"}");
+        Reply byHand = post("/admin/subscriptions/refunds/pay_DASH/settled", Map.of("note", "Sent by UPI"), boss);
+        assertThat(byHand.code()).isEqualTo("REFUND_AT_RAZORPAY");
+        assertThat(byHand.text()).contains("Razorpay already has a refund of this payment (pending): nothing more to "
+                + "do, it leaves this list by itself.");
+        CLOCK.advance(Duration.ofMinutes(11));
+        assertThat(planChanges.retryRefunds(50)).isEqualTo(1);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_DASH' AND refunded_at IS NOT NULL "
+                + "AND settled_by IS NULL")).isEqualTo(1);
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("failingRefunds", 0);
+        assertThat((List<?>) get("/admin/subscriptions/refunds/failing", boss).rawBody()).isEmpty();
+    }
+
+    @Test
     void aRefundFailedArrivingAfterItWasSettledByHandNeverMakesItDueAgain() {
         // H1b: settled by hand, then Razorpay's refund.failed for an old try comes in
         approve();
@@ -1142,6 +1165,9 @@ class SubscriptionIntegrationTest {
         }
         assertThat(CANCELLED).containsExactly(sub);
         assertThat(count("razorpay_cancellations WHERE subscription_id = '" + sub + "'")).isEqualTo(1);
+        // Deepak's 3: on the salon's timeline, once
+        assertThat(count("shop_events WHERE shop_id = '" + salon + "' AND event = 'NOTE' AND by_user = '" + owner
+                + "' AND note = 'AutoPay stopped by the owner in the app'")).isEqualTo(1);
         // A third tap later: nothing more, the same answer
         Reply again = post("/shops/me/subscription/stop-autopay", null, owner);
         assertThat(again.status()).isEqualTo(200);

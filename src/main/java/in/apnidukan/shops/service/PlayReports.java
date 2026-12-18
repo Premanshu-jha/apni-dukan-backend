@@ -30,7 +30,7 @@ import java.util.UUID;
  *       "p-&lt;payment&gt;", naming the first.</li>
  *   <li>{@link #runOnce}, every minute (on any server: each round claims its own rows): sends what is due, the first
  *       before the charges that name it; Google's 409 (it has it already) counts as done; a refusal that won't change
- *       is kept as REFUSED and logged as an ERROR (to report by hand in Play Console), and so are the charges naming a
+ *       is kept as REFUSED and logged as an ERROR (Google offers no form for it: the cause is fixed and the report sent again, Admin > Payments > By hand), and so are the charges naming a
  *       refused first (Google can't take them either); a refused first also takes the app's billing off the salon (its
  *       token cleared), so no later charge is queued against it; anything else is tried again after 1, 2, 4 ...
  *       minutes (at most an hour apart). A round stops after {@link #ROUND} so it never runs into the next. Reports still waiting
@@ -92,9 +92,9 @@ public class PlayReports {
         }
         String state = subscriptions.pincode(shopId).flatMap(PincodeStates::of).orElse(null);
         if (state == null) {
-            log.error("Salon {} has a PIN code with no known state: report its in-app payment to Google by hand",
-                    shopId);
-            return;
+            // Deepak's 2: kept (NO_STATE), on the By hand list: fix the PIN code, then send it again
+            log.error("Salon {} has a PIN code with no known state: its in-app payment's report waits; fix the salon's "
+                    + "PIN code and send the report again (developer: Admin > Payments > By hand)", shopId);
         }
         int amount = (int) Math.max(0, Math.min(amountPaise, Integer.MAX_VALUE));
         Optional<String> initial = initialFor(shopId, subscriptionId, token.get());
@@ -143,9 +143,9 @@ public class PlayReports {
         }
         String state = subscriptions.pincode(shopId).flatMap(PincodeStates::of).orElse(null);
         if (state == null) {
-            log.error("Salon {} has a PIN code with no known state: report its in-app payment to Google by hand",
-                    shopId);
-            return;
+            // Deepak's 2: kept (NO_STATE), on the By hand list: fix the PIN code, then send it again
+            log.error("Salon {} has a PIN code with no known state: its in-app payment's report waits; fix the salon's "
+                    + "PIN code and send the report again (developer: Admin > Payments > By hand)", shopId);
         }
         int amount = (int) Math.max(0, Math.min(amountPaise, Integer.MAX_VALUE));
         reports.queue("d-" + paymentId, paymentId, shopId, subscriptionId, null, token, amount, at, state, now);
@@ -188,9 +188,8 @@ public class PlayReports {
         }
         String state = subscriptions.pincode(shopId).flatMap(PincodeStates::of).orElse(null);
         if (state == null) {
-            log.error("Salon {} has a PIN code with no known state: report its in-app plan change to Google by hand",
-                    shopId);
-            return;
+            log.error("Salon {} has a PIN code with no known state: its in-app plan change's report waits; fix the "
+                    + "salon's PIN code and send the report again (developer: Admin > Payments > By hand)", shopId);
         }
         reports.queue("z-" + changeId, "z-" + changeId, shopId, subscriptionId, null, token, 0, now, state, now);
     }
@@ -221,16 +220,16 @@ public class PlayReports {
             String of = transactions.execute(s -> reports.initialStatus(r.transactionId()).orElse("REFUSED"));
             if ("REFUSED".equals(of)) {
                 transactions.executeWithoutResult(s -> reports.refundFinished(r.id(), "REFUSED", clock.instant()));
-                log.error("Refund report {} is of an in-app payment Google refused: report it by hand in Play "
-                        + "Console", r.id());
+                log.error("Refund report {} is of an in-app payment Google refused: fix the cause and send the "
+                        + "payment's report again, then this one (developer: Admin > Payments > By hand)", r.id());
                 continue;
             }
             if (!"DONE".equals(of)) {
                 // Waiting for the payment's own report: not a try (G3), but not for ever (R3): after a day, by hand
                 if (!now.isBefore(r.createdAt().plus(MAX_REFUND_WAIT))) {
                     if (Boolean.TRUE.equals(transactions.execute(s -> reports.refundGivenUp(r.id())))) {
-                        log.error("Refund report {} waited {} hours for its payment's own report ({}): report both by "
-                                + "hand in Play Console", r.id(), MAX_REFUND_WAIT.toHours(), r.transactionId());
+                        log.error("Refund report {} waited {} hours for its payment's own report ({}): fix the cause "
+                                + "and send both again (developer: Admin > Payments > By hand)", r.id(), MAX_REFUND_WAIT.toHours(), r.transactionId());
                     }
                     continue;
                 }
@@ -247,14 +246,15 @@ public class PlayReports {
                 }
                 case REFUSED -> {
                     transactions.executeWithoutResult(s -> reports.refundFinished(r.id(), "REFUSED", after));
-                    log.error("Google refused refund report {}: report it by hand in Play Console", r.id());
+                    log.error("Google refused refund report {}: fix the cause and send it again (developer: Admin > "
+                            + "Payments > By hand)", r.id());
                 }
                 default -> {
                     long minutes = Math.min(MAX_WAIT.toMinutes(), 1L << Math.min(r.attempts(), 6));
                     if (Boolean.TRUE.equals(transactions.execute(s -> reports.refundRetry(r.id(),
                             after.plus(Duration.ofMinutes(minutes)), MAX_REFUND_ATTEMPTS)))) {
-                        log.error("Google didn't take refund report {} after {} tries: report it by hand in Play "
-                                + "Console", r.id(), MAX_REFUND_ATTEMPTS);
+                        log.error("Google didn't take refund report {} after {} tries: fix the cause and send it "
+                                + "again (developer: Admin > Payments > By hand)", r.id(), MAX_REFUND_ATTEMPTS);
                     }
                 }
             }
@@ -276,8 +276,8 @@ public class PlayReports {
                 String first = transactions.execute(s -> reports.initialStatus(p.initialId()).orElse("REFUSED"));
                 if ("REFUSED".equals(first)) {
                     transactions.executeWithoutResult(s -> reports.refused(p.id(), clock.instant()));
-                    log.error("In-app payment report {} names a first one Google refused: report both by hand in "
-                            + "Play Console", p.id());
+                    log.error("In-app payment report {} names a first one Google refused: fix the cause and send "
+                            + "both again (developer: Admin > Payments > By hand)", p.id());
                     continue;
                 }
                 if (!"DONE".equals(first)) {
@@ -303,7 +303,8 @@ public class PlayReports {
                             changes.forgetAppToken(p.shopId(), p.token());
                         }
                     });
-                    log.error("Google refused in-app payment report {}: report it by hand in Play Console", p.id());
+                    log.error("Google refused in-app payment report {}: fix the cause and send it again (developer: "
+                            + "Admin > Payments > By hand)", p.id());
                 }
                 default -> {
                     long minutes = Math.min(MAX_WAIT.toMinutes(), 1L << Math.min(p.attempts(), 6));

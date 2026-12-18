@@ -54,7 +54,34 @@ public class SubscriptionAdminController {
         return admin.failingRefunds(me());
     }
 
-    /** The menu's alert: {failingRefunds}. */
+    /** How a By hand item was finished (3 to 200 characters; on the salon's timeline). */
+    public record Done(String note) {
+    }
+
+    /**
+     * Deepak's 1: the payment items only a person can finish, oldest first: [{kind, refId, shopId, shopName, status,
+     * since, detail, todo, actions}] (SubscriptionAdmin.ByHandItem).
+     */
+    @GetMapping("/api/v1/admin/subscriptions/by-hand")
+    public List<SubscriptionAdmin.ByHandItem> byHand() {
+        return admin.byHand(me());
+    }
+
+    /** 204: marked done; 400 VALIDATION_FAILED (note); 404 NOT_WAITING. */
+    @PostMapping("/api/v1/admin/subscriptions/by-hand/{kind}/{refId}/done")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void byHandDone(@PathVariable String kind, @PathVariable String refId, @RequestBody Done body) {
+        admin.byHandDone(me(), kind, refId, body.note());
+    }
+
+    /** 204: a Play report sent again; 404 NOT_WAITING; 409 NOT_RESENDABLE, PIN_HAS_NO_STATE. */
+    @PostMapping("/api/v1/admin/subscriptions/by-hand/{kind}/{refId}/resend")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void byHandResend(@PathVariable String kind, @PathVariable String refId) {
+        admin.byHandResend(me(), kind, refId);
+    }
+
+    /** The menu's alert: {failingRefunds, cancelsStuck, byHand}. */
     @GetMapping("/api/v1/admin/subscriptions/waiting")
     public SubscriptionAdmin.Waiting waiting() {
         return admin.waiting(me());

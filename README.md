@@ -2322,8 +2322,11 @@ visit's reminder still to go).
 | `POST /bookings` `{…, expectedPricePaise}` | customer | optional; a different total is 409 `PRICE_CHANGED` (`details.pricePaise`) |
 | `POST /admin/shops/{id}/subscription/stop-autopay` `{reason}` | super admins | stops AutoPay (Razorpay cancelled after the commit), timeline note; 409 `NO_AUTOPAY` / `SUBSCRIPTION_NOT_STARTED` |
 | `POST /admin/shops/{id}/subscription/check-payment` | super admins | `{paidInvoices, applied: [{paymentId, periodEnd, result}], subscription}`: a charge whose webhook was lost is applied |
-| `GET /admin/subscriptions/refunds/failing`, `GET /admin/subscriptions/waiting` | super admins | refunds not going through (failed, or 3 tries) and the alert's counts `{failingRefunds, cancelsStuck}` |
-| `POST /admin/subscriptions/refunds/{paymentId}/settled` `{note}` | super admins | 204: paid back by hand (a minus ledger row, `by_hand`); 409 `NOT_FAILING`, `REFUND_IN_PROGRESS`, `REFUND_AT_RAZORPAY` |
+| `GET /admin/subscriptions/refunds/failing`, `GET /admin/subscriptions/waiting` | super admins | refunds not going through (failed, or 3 tries) and the alert's counts `{failingRefunds, cancelsStuck, byHand}` |
+| `POST /admin/subscriptions/refunds/{paymentId}/settled` `{note}` | super admins | 204: paid back by hand (a minus ledger row, `by_hand`); 409 `NOT_FAILING`, `REFUND_IN_PROGRESS`, `REFUND_AT_RAZORPAY` ("Razorpay already has a refund of this payment (…): nothing more to do, it leaves this list by itself": the next try, 10 minutes on, finds Razorpay's refunds covering it and clears it) |
+| `GET /admin/subscriptions/by-hand` | super admins | Deepak's 1 (V246): every payment item only a person can finish, oldest first: `[{kind, refId, shopId, shopName, status, since, detail, todo, actions}]`. Kinds: `CAPTURE_FAILED`, `PLAY_ORDER_REFUND_FAILED` (payment_follow_ups FAILED), `PLAY_REFUND_REPORT` (FAILED/REFUSED), `PLAY_REPORT` (REFUSED, NO_STATE: the salon's PIN code has no state, LATE: pending over 20 hours), `CHARGE_NO_SALON`, `CHARGE_GONE_SHOP_UNKNOWN`, `CHARGE_CLOSED_NO_PAYMENT`, `PLAY_DROP_NO_REASON`; `todo` says what to do; `actions` `DONE`, plus `RESEND` for Play reports |
+| `POST /admin/subscriptions/by-hand/{kind}/{refId}/done` `{note}` | super admins | 204: off the list, on the salon's timeline; 400 `VALIDATION_FAILED` (3–200 characters), 404 `NOT_WAITING` |
+| `POST /admin/subscriptions/by-hand/{kind}/{refId}/resend` | super admins | 204: a Play report sent again (PENDING, due now, tries from 0; a payment report with the state of the salon's PIN code now); 404 `NOT_WAITING`, 409 `NOT_RESENDABLE`, `PIN_HAS_NO_STATE` |
 
 **Under load.** The counter's lookup and pricing are a few indexed reads of one customer's rows; the reward's row is
 the only lock. `LoyaltyJob` runs on one server at a time (job lease), reads completed visits by an index on
@@ -2756,8 +2759,9 @@ its payments are never reported.
   `p-<payment>` naming it. Approving AutoPay is not a payment and is not reported. `PlayReports.runOnce` (every minute)
   claims the due rows (their next try moved in the same statement, so two servers never send one twice) and sends
   them to Google (`externaltransactions.createexternaltransaction`): the first before the charges naming it; Google's
-  409 counts as done; a refusal that won't change is kept as `REFUSED` and logged as an ERROR (report it by hand in Play
-  Console), and so are the later charges already queued naming a refused first (which also takes the app's billing off
+  409 counts as done; a refusal that won't change is kept as `REFUSED` and logged as an ERROR (Google offers no form
+  for it in Play Console, only this API: fix the cause, e.g. the salon's PIN code, and send the report again,
+  developer: Admin › Payments › By hand, Resend), and so are the later charges already queued naming a refused first (which also takes the app's billing off
   the salon: no later charge is queued against it); anything else is tried again after 1, 2, 4 ... minutes
   (at most an hour apart), with an ERROR once one is 20 hours old (Google wants them within 24). A round stops after 3
   minutes. The tax address is the salon's state, from its PIN code (`PincodeStates`; the areas that cross a state line
@@ -2813,8 +2817,9 @@ its payments are never reported.
   `GOOGLE_PLAY_PACKAGE_NAME` if not `com.clozest.partner`. `GOOGLE_PLAY_ALLOW_TEST_PURCHASES=true` only while testing
   with licence testers (their purchases are free and renew every few minutes). In Play Console: enrol the app in
   alternative billing for India (user choice billing).
-- **Not covered:** a refund given in Razorpay's dashboard for an in-app payment must be reported to Google by hand
-  (the subscription's policy is no refunds); a Google Play refund given in Play Console without revoking the purchase
+- **Refunds made in Razorpay's dashboard** for an in-app payment are reported to Google like ours, from Razorpay's
+  `refund.processed` webhook (full or part, Tanvi's P2). **Not covered:** a refund paid outside Razorpay (by UPI or
+  bank by hand) is never reported to Google; a Google Play refund given in Play Console without revoking the purchase
   leaves the paid time (revoke it, and the time goes back).
 
 ### Every item reachable: pages for lists that stopped (no migration; partner, customer and admin apps)
