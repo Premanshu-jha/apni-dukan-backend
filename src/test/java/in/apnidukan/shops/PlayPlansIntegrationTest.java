@@ -88,7 +88,9 @@ class PlayPlansIntegrationTest {
                 String path = exchange.getRequestURI().getPath();
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 GOOGLE.add(exchange.getRequestMethod() + " " + path + " " + body);
-                if (path.contains("/purchases/subscriptionsv2/tokens/")) {
+                if (path.endsWith(":cancel")) {
+                    answer(exchange, 200, "{}");   // subscriptionsv2 cancel (Tanvi's P11)
+                } else if (path.contains("/purchases/subscriptionsv2/tokens/")) {
                     String found = PURCHASES.get(path.substring(path.lastIndexOf('/') + 1));
                     answer(exchange, found == null ? 404 : 200, found == null ? "{}" : found);
                 } else if (path.contains("/orders/")) {

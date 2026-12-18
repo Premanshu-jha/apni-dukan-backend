@@ -150,12 +150,13 @@ public class PlanChanges {
                        RazorpayGateway razorpay,
                        ShopMemberRepository members, PaymentLedger ledger, PlayReports reports,
                        PlayReportStore reportStore, GooglePlay googlePlay, PaymentFollowUpStore queue,
-                       Notifications notifications, JobLeases leases, PlatformTransactionManager transactions,
+                       PaymentFollowUps followUps, Notifications notifications, JobLeases leases, PlatformTransactionManager transactions,
                        Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs,
                        @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}") String logoUrl) {
         this.store = store;
         this.changes = changes;
         this.queue = queue;
+        this.followUps = followUps;
         this.catalog = catalog;
         this.planCheck = planCheck;
         this.razorpay = razorpay;
@@ -175,12 +176,7 @@ public class PlanChanges {
     }
 
     /** Tanvi's P8: where the calls to Razorpay after a commit go (in the background). */
-    private PaymentFollowUps followUps = new PaymentFollowUps(true);
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void followUps(PaymentFollowUps followUps) {
-        this.followUps = followUps;
-    }
+    private final PaymentFollowUps followUps;
 
     /** What change() decided under the lock: the change, and what this server must ask Razorpay for (if anything). */
     private record Decided(Change change, Step step, boolean create, Instant markedAt, String liveSubscription) {

@@ -206,8 +206,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
                                PlatformTransactionManager transactions, Clock clock,
                                @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}")
                                String logoUrl, java.util.List<RazorpayEvents> otherEvents, PaymentLedger ledger,
-                               PlanCatalog catalog, PlanChanges planChanges, PlanCheck planCheck) {
+                               PlanCatalog catalog, PlanChanges planChanges, PlanCheck planCheck,
+                               PaymentFollowUps followUps) {
         this.planCheck = planCheck;
+        this.followUps = followUps;
         this.catalog = catalog;
         this.planChanges = planChanges;
         this.otherEvents = java.util.List.copyOf(otherEvents);
@@ -226,12 +228,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /** Tanvi's P8: where the calls to Razorpay and Google after a commit go (in the background). */
-    private PaymentFollowUps followUps = new PaymentFollowUps(true);
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void followUps(PaymentFollowUps followUps) {
-        this.followUps = followUps;
-    }
+    private final PaymentFollowUps followUps;
 
     /**
      * The salon's first approval: its free trial starts now (a salon approved again later keeps the row it has). In
