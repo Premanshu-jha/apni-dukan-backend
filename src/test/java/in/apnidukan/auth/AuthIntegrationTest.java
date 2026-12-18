@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
 @org.junit.jupiter.api.extension.ExtendWith(org.springframework.boot.test.system.OutputCaptureExtension.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(CapturingSenders.class)
+@Import({CapturingSenders.class, in.apnidukan.support.RecordingPushes.class})
 class AuthIntegrationTest {
 
     private static final String PHONE = "9848012345";
@@ -501,6 +501,8 @@ class AuthIntegrationTest {
         verifyEmail(first, "shop@gmail.com");
         LAST_SMS.clear();
         LAST_EMAIL.clear();
+        Object userId = ((Map<?, ?>) first.body().get("user")).get("id");
+        in.apnidukan.support.RecordingPushes.devices(jdbc, java.util.UUID.fromString((String) userId), "rec");
 
         String newPhone = "9700000002";
         assertThat(post("/auth/recover/start", Map.of("email", "shop@gmail.com", "newPhone", newPhone), null)
@@ -527,6 +529,22 @@ class AuthIntegrationTest {
             Thread.yield();
         }
         assertThat(LAST_EMAIL.get("shop@gmail.com")).contains("ending 0002");
+        // The coordinator's decision: in the app too, to the devices from before the move, and in its bell
+        assertMovedInTheApp(userId, "rec", "0002");
+    }
+
+    /** The account-moved message: pushed to the devices from before the move (now forgotten), and in the bell. */
+    private void assertMovedInTheApp(Object userId, String tag, String last4) {
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-" + tag, "ending " + last4)).as("browser")
+                .isTrue();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("app-" + tag, "ACCOUNT_MOVED Your Clozest account "
+                + "was moved to a new phone number ending " + last4 + ". If this wasn't you, contact us at once: "
+                + "+91 63016 47629.")).as("app").isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM push_subscriptions WHERE user_id = ?::uuid", Long.class,
+                userId.toString())).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification_jobs WHERE user_id = ?::uuid AND type = "
+                + "'ACCOUNT_MOVED' AND channel = 'PUSH' AND body LIKE ?", Long.class, userId.toString(),
+                "%ending " + last4 + "%")).isEqualTo(1);
     }
 
     @Test
@@ -536,6 +554,7 @@ class AuthIntegrationTest {
         String access = (String) here.body().get("accessToken");
         Object id = ((Map<?, ?>) here.body().get("user")).get("id");
         String newPhone = "9700000003";
+        in.apnidukan.support.RecordingPushes.devices(jdbc, java.util.UUID.fromString((String) id), "chg");
         LAST_SMS.clear();
         Reply sent = post("/auth/me/phone/send-code", Map.of("newPhone", "+91 97000 00003"), access);
         assertThat(sent.status()).as(sent.body().toString()).isEqualTo(200);
@@ -561,6 +580,8 @@ class AuthIntegrationTest {
         assertThat(get("/auth/me", (String) done.body().get("accessToken")).status()).isEqualTo(200);
         // The old number is told; signing in with the new one finds the same account, the old one a new account
         assertThat(messageTo(LAST_SMS, PHONE)).contains("account moved to a new number ending 0003");
+        // No verified email (no email notice): told in the app, on the devices from before the move and in the bell
+        assertMovedInTheApp(id, "chg", "0003");
         assertThat(((Map<?, ?>) signIn(newPhone).body().get("user")).get("id")).isEqualTo(id);
         assertThat(((Map<?, ?>) signIn(PHONE).body().get("user")).get("id")).isNotEqualTo(id);
     }

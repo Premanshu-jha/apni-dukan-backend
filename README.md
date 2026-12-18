@@ -1774,9 +1774,15 @@ app and as a push, opening `/terms`.
      Later: `SMS_ACCOUNT_MOVED_ENABLED=true` with `MSG91_ACCOUNT_MOVED_TEMPLATE_ID`, the template for
      "your account was moved to a new number ending ##ENDING##" (sent to the old phone after account recovery).
      Off by default until that DLT template is approved: with `APP_PRODUCTION=true` and it off, the server starts with
-     a WARN ("account-moved SMS off: email notice only") and an account move is told by the email notice only (to a
-     verified email; release doc §8). Once it is on, `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` is required (the server
+     a WARN ("account-moved SMS off: email and in-app notice only") and an account move is told by email (to a
+     verified email) and in the app (always: `ACCOUNT_MOVED`, below; release doc §8). Once it is on, `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` is required (the server
      refuses to start while it is unset or blank).
+     **Every account move is also told in the app** (`AccountMovedNotices`, the coordinator's decision): recovery to a
+     new number, a phone change and a support team change of the phone each queue the message `ACCOUNT_MOVED`
+     ("Your Clozest account was moved to a new phone number ending {last4}. If this wasn't you, contact us at once:
+     +91 63016 47629.", English only for now) into the bell, and push it straight to every device the account had
+     before the move (read in the move's transaction before sign-out everywhere forgets them; up to 3 tries a device),
+     so it never goes only to the new phone.
      `MSG91_SUPPORT_CODE_TEMPLATE_ID`: the template of the code that confirms a request to Clozest support ("{#var#}
      is your code to confirm your request to Clozest support. Give it only to Clozest support on +91 63016 47629.
      -Clozest", variable `##OTP##`). Unset: support's "send code" is refused (503 `SUPPORT_CODE_SMS_OFF`), never sent
@@ -1812,7 +1818,7 @@ app and as a push, opening `/terms`.
    - On the real server only: `APP_PRODUCTION=true`. The app then refuses to start unless everything a real
      server needs is set: a real SMS provider (not `SMS_PROVIDER=log`), real email (Resend with a verified
      `EMAIL_FROM`, or SMTP with a WARN), the account-moved SMS's template id once `SMS_ACCOUNT_MOVED_ENABLED=true`
-     (off: a WARN, email notice only), the VAPID keys for Web Push,
+     (off: a WARN, email and in-app notice only), the VAPID keys for Web Push,
      `CLIENT_IP_HEADER` (the caller's real IP), `TURNSTILE_SECRET_KEY` (the robot check), `DB_URL_DIRECT` (Neon's
      direct URL, not `-pooler`, for migrations), and `CORS_ALLOWED_ORIGINS` with the real addresses of all three apps
      (partner/shop app, customer app, admin website), never localhost or `*`. Optional limits and sizes: see "Configuration for scale".
@@ -4547,7 +4553,7 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   under memory pressure. If Redis stops answering, signed-in calls keep working; sign-in codes and start codes
   answer 503 `SERVICE_BUSY` until it is back (`Retry-After: 5`).
 - `APP_PRODUCTION=true`, own DLT templates, `SMS_ACCOUNT_MOVED_ENABLED=true` once its DLT template is approved
-  (until then false: email notice only).
+  (until then false: email and in-app notice only).
 - **Play review number (G1):** `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` only while Google reviews the apps; off
   after approval (see "The Play review number").
 - **Alerts (H3):** every super admin has a verified email (else nobody gets the security alerts); Railway monitors on

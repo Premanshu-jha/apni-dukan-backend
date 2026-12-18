@@ -152,7 +152,7 @@ class ProductionSafetyCheckTest {
         assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, true, "64f0a1b2c3d4e5f6a7b8c9d0"))
                 .doesNotThrowAnyException();
         assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, false, ""))
-                .as("the SMS off: email notice only").doesNotThrowAnyException();
+                .as("the SMS off: email and in-app notice only").doesNotThrowAnyException();
         assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(false, true, ""))
                 .as("not the real server").doesNotThrowAnyException();
     }

@@ -386,6 +386,26 @@ public class PlanChangeStore {
                 + "failures = failures + 1 WHERE payment_id = ? AND settled_by IS NULL", paymentId) == 1;
     }
 
+    /**
+     * Siddharth's J4: the refunds taken as done since {@code since} (not settled by hand), after {@code afterPaymentId}
+     * in payment id order, at most {@code limit}: the nightly backstop's page.
+     */
+    public List<String> refundedSince(Instant since, String afterPaymentId, int limit) {
+        return jdbc.queryForList("SELECT payment_id FROM subscription_refunds_due WHERE refunded_at >= ? "
+                + "AND settled_by IS NULL AND payment_id > ? ORDER BY payment_id LIMIT ?", String.class, ts(since),
+                afterPaymentId, limit);
+    }
+
+    /**
+     * J4: a refund taken as done whose refund Razorpay no longer has (processed or on its way): due again at once, as
+     * refund.failed makes it. Only while it is still taken as done and not settled by hand; returns whether it was.
+     */
+    public boolean reopenRefunded(String paymentId) {
+        return jdbc.update("UPDATE subscription_refunds_due SET refunded_at = NULL, tried_at = NULL, "
+                + "failures = failures + 1 WHERE payment_id = ? AND refunded_at IS NOT NULL AND settled_by IS NULL",
+                paymentId) == 1;
+    }
+
     /** Whether this refund was settled by hand (a refund.failed for it then changes nothing). */
     public boolean settledByHand(String paymentId) {
         Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM subscription_refunds_due WHERE payment_id = ? "

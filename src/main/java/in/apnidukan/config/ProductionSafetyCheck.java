@@ -66,7 +66,7 @@ public class ProductionSafetyCheck {
      */
     static boolean noteAccountMovedSms(boolean production, boolean enabled) {
         if (production && !enabled) {
-            log.warn("APP_PRODUCTION=true and SMS_ACCOUNT_MOVED_ENABLED=false: account-moved SMS off: email notice only "
+            log.warn("APP_PRODUCTION=true and SMS_ACCOUNT_MOVED_ENABLED=false: account-moved SMS off: email and in-app notice only "
                     + "(turn it on once its DLT template is approved)");
             return true;
         }
