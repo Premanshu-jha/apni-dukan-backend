@@ -37,13 +37,22 @@ public class SubscriptionStore {
     /**
      * In SQL: AutoPay set up and not overdue as of the ? (now), or a Google Play subscription renewing by itself and
      * not more than a day past its end as of the second ? (now again), and not in Google's grace period or account
-     * hold (the renewal failed and Google is retrying it: Neha's N1, as {@link Row#playRenewing}).
+     * hold (the renewal failed and Google is retrying it: Neha's N1, as {@link Row#playRenewing}). Never NULL
+     * (Siddharth's F5: a NULL play_expires_at is "not renewing", as playRenewing says, so NOT of it holds too).
+     * AnalyticsStore's "renewing" is built from it ({@link #AUTOPAY_RUNNING_SQL}, F4), so the two never drift.
      */
     private static final String AUTOPAY_RUNNING = "((COALESCE(razorpay_status, '') IN ('AUTHENTICATED', 'ACTIVE') "
             + "AND GREATEST(trial_ends_at, COALESCE(paid_until, trial_ends_at), "
             + "COALESCE(subscription_made_at, trial_ends_at)) + INTERVAL '1 day' > ?) "
-            + "OR (play_auto_renewing AND play_expires_at + INTERVAL '1 day' > ? "
-            + "AND COALESCE(play_state, '') NOT IN ('" + Row.PLAY_GRACE + "', '" + Row.PLAY_HOLD + "')))";
+            + "OR COALESCE(play_auto_renewing AND play_expires_at + INTERVAL '1 day' > ? "
+            + "AND COALESCE(play_state, '') NOT IN ('" + Row.PLAY_GRACE + "', '" + Row.PLAY_HOLD + "'), false))";
+
+    /**
+     * {@link #AUTOPAY_RUNNING} for other reads of salon_subscriptions' columns (unqualified): two parameters, both
+     * now. As {@link Row#autoPayOn}: Razorpay's AutoPay not overdue, or Google renewing by itself outside its grace
+     * period and account hold.
+     */
+    public static final String AUTOPAY_RUNNING_SQL = AUTOPAY_RUNNING;
 
     /**
      * When customers stop finding a salon whose access ends at {@code access}: the end of the third day after it,
@@ -741,18 +750,34 @@ public class SubscriptionStore {
      * notices about it never attach it to a salon again.
      */
     public void dropPlay(UUID shopId, String purchaseToken, Instant now) {
-        dropPlay(shopId, purchaseToken, null, false, now);
+        dropPlay(shopId, purchaseToken, null, DropReason.CLOSED, now);
     }
 
     /**
-     * As above, with the purchase's product (null: GOOGLE_PLAY_PRODUCT_ID). {@code replaced}: Google replaced it
-     * with a new purchase (a plan change, whose linkedPurchaseToken names it): retired here, and never cancelled at
-     * Google (that would stop the new one's plan change).
+     * Why a Google Play purchase was dropped (play_dropped_purchases.reason, V245; Nikhil's F2). Only a purchase the
+     * salon left for Razorpay, stopped, or bought again over is refunded if Google charges it later
+     * (PlaySubscriptions.recoveredAfterDrop); one Google itself replaced (a plan change in Play) never is: refunding
+     * its order with revoke could stop the owner's new plan at Google.
      */
-    public void dropPlay(UUID shopId, String purchaseToken, String product, boolean replaced, Instant now) {
+    public enum DropReason {
+        /** The owner paid with Razorpay (AutoPay approved) while Google was still retrying its renewal. */
+        SWITCHED_TO_RAZORPAY,
+        /** Stopped: by the owner or support, or the salon closed or changed hands. */
+        CLOSED,
+        /** Google replaced it with a new purchase that names it (linkedPurchaseToken: an upgrade or downgrade). */
+        REPLACED,
+        /** A newer purchase of the salon that doesn't name it took its place; this one is cancelled at Google. */
+        SUPERSEDED
+    }
+
+    /**
+     * As above, with the purchase's product (null: GOOGLE_PLAY_PRODUCT_ID) and why. A REPLACED one is retired here
+     * and never cancelled at Google (that would stop the new one's plan change).
+     */
+    public void dropPlay(UUID shopId, String purchaseToken, String product, DropReason reason, Instant now) {
         jdbc.update("INSERT INTO play_dropped_purchases (purchase_token, shop_id, product_id, cancelled, next_try_at, "
-                + "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_token) DO NOTHING", purchaseToken, shopId,
-                product, replaced, ts(now), ts(now));
+                + "created_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_token) DO NOTHING",
+                purchaseToken, shopId, product, reason == DropReason.REPLACED, ts(now), ts(now), reason.name());
         jdbc.update("UPDATE salon_subscriptions SET play_purchase_token = NULL, play_state = NULL, "
                         + "play_expires_at = NULL, play_auto_renewing = false, play_acknowledged = false, "
                         + "play_checked_at = NULL, play_paid_until = NULL, play_plan = NULL, play_next_plan = NULL, "
@@ -773,13 +798,17 @@ public class SubscriptionStore {
         return Boolean.TRUE.equals(yes);
     }
 
-    /** The salon that dropped this purchase, and when (its play_dropped_purchases row), if one did. */
-    public record Dropped(UUID shopId, Instant at) {
+    /**
+     * The salon that dropped this purchase, when and why (its play_dropped_purchases row), if one did; reason null for
+     * a row dropped before V245 (unknown: never refunded on its own, PlaySubscriptions.recoveredAfterDrop).
+     */
+    public record Dropped(UUID shopId, Instant at, DropReason reason) {
     }
 
     public Optional<Dropped> droppedBy(String purchaseToken) {
-        return jdbc.query("SELECT shop_id, created_at FROM play_dropped_purchases WHERE purchase_token = ?",
-                (rs, i) -> new Dropped(rs.getObject(1, UUID.class), rs.getTimestamp(2).toInstant()), purchaseToken)
+        return jdbc.query("SELECT shop_id, created_at, reason FROM play_dropped_purchases WHERE purchase_token = ?",
+                (rs, i) -> new Dropped(rs.getObject(1, UUID.class), rs.getTimestamp(2).toInstant(),
+                        rs.getString(3) == null ? null : DropReason.valueOf(rs.getString(3))), purchaseToken)
                 .stream().findFirst();
     }
 

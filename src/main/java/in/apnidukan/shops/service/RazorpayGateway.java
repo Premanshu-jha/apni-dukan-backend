@@ -334,6 +334,32 @@ public class RazorpayGateway {
         }
     }
 
+    private static final java.util.regex.Pattern CAPTURED_ALREADY =
+            java.util.regex.Pattern.compile("(?i)already\\s+(been\\s+)?captured");
+
+    /**
+     * A plan change's capture from the payment_follow_ups queue (Nikhil's F3): done when Razorpay captures it, or
+     * answers that it is captured already ("This payment has already been captured"), or refuses for another reason
+     * while the payment is captured (asked again). Any other refusal throws {@link UnknownToRazorpay} (the queue tries
+     * again, and gives up with an ERROR after its last try); 503 when Razorpay doesn't answer. {@link #capture} keeps
+     * its own rule (every refusal taken as captured) for the kirana checkout's webhook.
+     */
+    public void captureOrConfirm(String paymentId, long amountPaise) {
+        requireKeys();
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay payment id");
+        }
+        try {
+            post("/v1/payments/" + paymentId + "/capture", Map.of("amount", amountPaise, "currency", "INR"),
+                    "a capture");
+        } catch (UnknownToRazorpay e) {
+            if (CAPTURED_ALREADY.matcher(e.description()).find() || "captured".equals(payment(paymentId).status())) {
+                return;   // captured already (by Razorpay itself, the checkout's answer, or an earlier try)
+            }
+            throw e;
+        }
+    }
+
     /** A Razorpay plan as Razorpay has it: its period, interval, amount and currency. */
     public record RazorpayPlan(String period, int interval, long amountPaise, String currency) {
     }

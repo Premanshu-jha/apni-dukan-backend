@@ -243,8 +243,9 @@ public class PlaySubscriptions {
             if (!replaces && (!play.paid() || row.playRenewing(now) && !newer)) {
                 return false;   // the salon keeps the purchase it has
             }
-            // A replaced one is retired, never cancelled at Google (that would undo the change)
-            store.dropPlay(row.shopId(), own, row.playProduct(), replaces, now);
+            // A replaced one is retired, never cancelled at Google (that would undo the change), nor refunded (F2)
+            store.dropPlay(row.shopId(), own, row.playProduct(), replaces ? SubscriptionStore.DropReason.REPLACED
+                    : SubscriptionStore.DropReason.SUPERSEDED, now);
             salon = store.lock(row.shopId()).orElseThrow();
         }
         if (!store.savePlay(salon.shopId(), purchaseToken, play.state(), play.expiresAt(),
@@ -314,6 +315,19 @@ public class PlaySubscriptions {
         if (dropped.isEmpty() || !play.expiresAt().isAfter(dropped.get().at())) {
             return;
         }
+        // Nikhil's F2: a purchase Google replaced (a plan change in Play) is never refunded with revoke: that could
+        // stop the owner's new plan at Google. One dropped before its reason was kept: by hand, never on its own
+        SubscriptionStore.DropReason reason = dropped.get().reason();
+        if (reason == SubscriptionStore.DropReason.REPLACED || reason == null) {
+            if (reason == null) {
+                log.error("Google Play charged salon {}'s purchase dropped before V245 (reason unknown), order {}: "
+                        + "check it by hand in Play Console before any refund", dropped.get().shopId(), play.orderId());
+            } else {
+                log.warn("Google Play charged a purchase it replaced for salon {} (order {}): not refunded",
+                        dropped.get().shopId(), play.orderId());
+            }
+            return;
+        }
         Plans plans = plans(play, asked);
         long paise = orderTotal != null ? orderTotal : play.pricePaise() != null ? play.pricePaise()
                 : catalog.price(plans.now()) * 100L;
@@ -336,6 +350,13 @@ public class PlaySubscriptions {
         if (!googlePlay.configured()) {
             return 0;
         }
+        // G2: a claim gone stale after its last try is given up (done by hand), never taken again
+        List<PaymentFollowUpStore.Due> failed = transactions.execute(s ->
+                queue.failStale(PaymentFollowUpStore.Kind.PLAY_ORDER_REFUND, now()));
+        for (PaymentFollowUpStore.Due f : failed == null ? List.<PaymentFollowUpStore.Due>of() : failed) {
+            log.error("Couldn't refund Google order {} (salon {}) after {} tries (its server stopped each time): "
+                    + "refund it by hand in Play Console › Order management", f.refId(), f.shopId(), f.attempts());
+        }
         List<PaymentFollowUpStore.Due> due = transactions.execute(s ->
                 queue.claim(PaymentFollowUpStore.Kind.PLAY_ORDER_REFUND, now(), limit));
         int done = 0;
@@ -349,12 +370,12 @@ public class PlaySubscriptions {
             if (refunded) {
                 Instant at = now();
                 transactions.executeWithoutResult(s -> {
-                    if (queue.done(o.id(), at)) {
+                    if (queue.done(o, at)) {
                         ledger.refund(o.refId(), o.refId() + ":refund", o.amountPaise(), at, false, at);
                     }
                 });
                 done++;
-            } else if (Boolean.TRUE.equals(transactions.execute(s -> queue.notDone(o.id(), now())))) {
+            } else if (Boolean.TRUE.equals(transactions.execute(s -> queue.notDone(o, now())))) {
                 log.error("Google didn't take the refund of order {} (salon {}) after {} tries: refund it by hand in "
                         + "Play Console › Order management", o.refId(), o.shopId(), o.attempts());
             }

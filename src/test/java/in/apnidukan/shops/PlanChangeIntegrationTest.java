@@ -90,6 +90,10 @@ class PlanChangeIntegrationTest {
     static final Map<String, String> PAYMENTS = new ConcurrentHashMap<>();
     static final Map<String, Long> REFUNDED = new ConcurrentHashMap<>();
     static final List<String> CAPTURES = new CopyOnWriteArrayList<>();
+    /** Payments whose capture the fake refuses as Razorpay does once captured (400 "already been captured"). */
+    static final java.util.Set<String> CAPTURED_ALREADY = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Payments whose capture the fake refuses for another reason (400). */
+    static final java.util.Set<String> CAPTURE_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Every refund request the fake got (taken or refused). */
     static final List<String> REFUND_TRIES = new CopyOnWriteArrayList<>();
     /** How the fake answers a refund: 200, or 400 with this description. */
@@ -153,6 +157,12 @@ class PlanChangeIntegrationTest {
                 String[] p = PAYMENTS.getOrDefault(id, "order_none 99900 captured").split(" ");
                 if (path.endsWith("/capture")) {
                     CAPTURES.add(id);
+                    if (CAPTURED_ALREADY.contains(id) || CAPTURE_REFUSED.contains(id)) {
+                        answer(exchange, 400, "{\"error\":{\"code\":\"BAD_REQUEST_ERROR\",\"description\":\""
+                                + (CAPTURED_ALREADY.contains(id) ? "This payment has already been captured"
+                                : "Capture amount must be equal to the amount authorized") + "\"}}");
+                        return;
+                    }
                     PAYMENTS.computeIfPresent(id, (k, v) -> v.replace(" authorized", " captured"));
                     answer(exchange, 200, "{}");
                 } else if (path.endsWith("/refund")) {
@@ -314,6 +324,8 @@ class PlanChangeIntegrationTest {
         PAYMENTS.clear();
         REFUNDED.clear();
         CAPTURES.clear();
+        CAPTURED_ALREADY.clear();
+        CAPTURE_REFUSED.clear();
         REFUND_TRIES.clear();
         RECEIPTS.clear();
         IDEMPOTENCY.clear();
@@ -466,34 +478,112 @@ class PlanChangeIntegrationTest {
         assertThat(queue.add(kind, "pay_Q1", null, "order_Q1", null, 41900, now)).isTrue();
         assertThat(queue.add(kind, "pay_Q1", null, "order_Q1", null, 41900, now)).as("a replayed event").isFalse();
         var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        java.util.List<in.apnidukan.shops.repo.PaymentFollowUpStore.Due> claimed = new java.util.ArrayList<>();
         try {
             var start = new java.util.concurrent.CountDownLatch(1);
-            var a = pool.submit(() -> { start.await(); return queue.claim(kind, now, 10).size(); });
-            var b = pool.submit(() -> { start.await(); return queue.claim(kind, now, 10).size(); });
+            var a = pool.submit(() -> { start.await(); return queue.claim(kind, now, 10); });
+            var b = pool.submit(() -> { start.await(); return queue.claim(kind, now, 10); });
             start.countDown();
-            assertThat(a.get() + b.get()).isEqualTo(1);
+            claimed.addAll(a.get());
+            claimed.addAll(b.get());
+            assertThat(claimed).hasSize(1);
         } finally {
             pool.shutdown();
         }
-        long id = jdbc.queryForObject("SELECT id FROM payment_follow_ups WHERE ref_id = 'pay_Q1'", Long.class);
+        var first = claimed.get(0);
         // claimed a minute ago: not stale, nobody takes it
         assertThat(queue.claim(kind, now.plus(Duration.ofMinutes(1)), 10)).isEmpty();
         // not done: waiting again, due after a minute (first try), not before
-        assertThat(queue.notDone(id, now)).isFalse();
+        assertThat(queue.notDone(first, now)).isFalse();
         assertThat(queue.claim(kind, now.plusSeconds(59), 10)).isEmpty();
-        assertThat(queue.claim(kind, now.plusSeconds(60), 10)).singleElement()
-                .satisfies(d -> assertThat(d.attempts()).isEqualTo(2));
+        var second = queue.claim(kind, now.plusSeconds(60), 10);
+        assertThat(second).singleElement().satisfies(d -> assertThat(d.attempts()).isEqualTo(2));
         // done once: a second done (a late duplicate) changes nothing
-        assertThat(queue.done(id, now)).isTrue();
-        assertThat(queue.done(id, now)).isFalse();
+        assertThat(queue.done(second.get(0), now)).isTrue();
+        assertThat(queue.done(second.get(0), now)).isFalse();
         // its last try: FAILED, never claimed again
         assertThat(queue.add(kind, "pay_Q2", null, "order_Q2", null, 100, now)).isTrue();
         jdbc.update("UPDATE payment_follow_ups SET attempts = ? WHERE ref_id = 'pay_Q2'",
                 in.apnidukan.shops.repo.PaymentFollowUpStore.MAX_ATTEMPTS - 1);
-        long q2 = queue.claim(kind, now, 10).get(0).id();
+        var q2 = queue.claim(kind, now, 10).get(0);
         assertThat(queue.notDone(q2, now)).isTrue();
         assertThat(count("payment_follow_ups WHERE ref_id = 'pay_Q2' AND status = 'FAILED'")).isEqualTo(1);
         assertThat(queue.claim(kind, now.plus(Duration.ofDays(1)), 10)).isEmpty();
+    }
+
+    @Test
+    void aStaleClaimTakenAgainIsNeverOverwrittenByTheFirstClaimsAnswer() {
+        // Siddharth's G1: two claimers of one row, the first so slow its claim went stale and a second took it
+        var kind = in.apnidukan.shops.repo.PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE;
+        Instant now = CLOCK.instant();
+        assertThat(queue.add(kind, "pay_G1", null, "order_G1", null, 41900, now)).isTrue();
+        var slow = queue.claim(kind, now, 10).get(0);
+        var again = queue.claim(kind, now.plus(Duration.ofMinutes(6)), 10);
+        assertThat(again).singleElement().satisfies(d -> assertThat(d.attempts()).isEqualTo(2));
+        // The slow one's answer comes now: it changes nothing (neither done nor waiting again)
+        assertThat(queue.done(slow, now.plus(Duration.ofMinutes(7)))).isFalse();
+        assertThat(queue.notDone(slow, now.plus(Duration.ofMinutes(7)))).isFalse();
+        assertThat(count("payment_follow_ups WHERE ref_id = 'pay_G1' AND status = 'SENDING'")).isEqualTo(1);
+        // The claim that holds it decides
+        assertThat(queue.done(again.get(0), now.plus(Duration.ofMinutes(7)))).isTrue();
+        assertThat(count("payment_follow_ups WHERE ref_id = 'pay_G1' AND status = 'DONE'")).isEqualTo(1);
+    }
+
+    @Test
+    void aClaimThatGoesStaleOnItsLastTryIsFailedNotTakenAgainForever() {
+        // Siddharth's G2: a row whose server stops every time (a crash on this row) stops after MAX_ATTEMPTS
+        var kind = in.apnidukan.shops.repo.PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE;
+        Instant now = CLOCK.instant();
+        int max = in.apnidukan.shops.repo.PaymentFollowUpStore.MAX_ATTEMPTS;
+        jdbc.update("INSERT INTO payment_follow_ups (kind, ref_id, razorpay_order_id, amount_paise, status, run_at, "
+                + "attempts, claimed_at, created_at) VALUES ('RAZORPAY_CAPTURE', 'pay_CRASH', 'order_CRASH', 41900, "
+                + "'SENDING', ?, ?, ?, ?), ('RAZORPAY_CAPTURE', 'pay_ALIVE', 'order_ALIVE', 41900, 'SENDING', ?, ?, ?, ?)",
+                ts(now), max, ts(now.minus(Duration.ofMinutes(6))), ts(now),
+                ts(now), max - 1, ts(now.minus(Duration.ofMinutes(6))), ts(now));
+        assertThat(queue.failStale(kind, now)).singleElement().satisfies(d -> assertThat(d.refId()).isEqualTo("pay_CRASH"));
+        assertThat(queue.claim(kind, now, 10)).singleElement().satisfies(d -> {
+            assertThat(d.refId()).isEqualTo("pay_ALIVE");
+            assertThat(d.attempts()).isEqualTo(max);
+        });
+        assertThat(count("payment_follow_ups WHERE ref_id = 'pay_CRASH' AND status = 'FAILED'")).isEqualTo(1);
+        // The job's round does the same (and logs the ERROR): nothing is captured for it
+        jdbc.update("UPDATE payment_follow_ups SET status = 'SENDING', claimed_at = ?, attempts = ? "
+                + "WHERE ref_id = 'pay_ALIVE'", ts(now.minus(Duration.ofMinutes(6))), max);
+        CLOCK.set(now);
+        followUpJob.runOnce();
+        assertThat(count("payment_follow_ups WHERE ref_id = 'pay_ALIVE' AND status = 'FAILED'")).isEqualTo(1);
+        assertThat(CAPTURES).doesNotContain("pay_CRASH", "pay_ALIVE");
+    }
+
+    @Test
+    void aCaptureIsAskedOnlyWhileItsChangeIsOpenAndAlreadyCapturedIsDone() {
+        // Siddharth's G5: a change no longer OPEN isn't captured (Razorpay refunds the authorised payment by itself);
+        // Nikhil's F3: Razorpay's "already captured" is done, never a "capture it by hand" ERROR
+        approve();
+        Instant now = CLOCK.instant();
+        UUID other = UUID.randomUUID();
+        TestData.salon(jdbc, other, person("9000000002"));
+        UUID third = UUID.randomUUID();
+        TestData.salon(jdbc, third, person("9000000003"));
+        planChange(salon, "order_OPEN", "OPEN");
+        planChange(other, "order_GONE", "REPLACED");
+        planChange(third, "order_TWICE", "OPEN");
+        var kind = in.apnidukan.shops.repo.PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE;
+        queue.add(kind, "pay_OPEN", null, "order_OPEN", null, 41900, now);
+        queue.add(kind, "pay_GONE", null, "order_GONE", null, 41900, now);
+        queue.add(kind, "pay_NONE", null, "order_NONE", null, 41900, now);
+        queue.add(kind, "pay_TWICE", null, "order_TWICE", null, 41900, now);
+        CAPTURED_ALREADY.add("pay_TWICE");
+        assertThat(followUpJob.runOnce()).isGreaterThanOrEqualTo(4);
+        assertThat(CAPTURES).contains("pay_OPEN", "pay_TWICE").doesNotContain("pay_GONE", "pay_NONE");
+        assertThat(count("payment_follow_ups WHERE status = 'DONE' AND attempts = 1")).isEqualTo(4);
+        // A refusal for another reason, the payment not captured: tried again later
+        planChange(salon, "order_OPEN", "OPEN");
+        queue.add(kind, "pay_REFUSED", null, "order_OPEN", null, 41900, now);
+        CAPTURE_REFUSED.add("pay_REFUSED");
+        PAYMENTS.put("pay_REFUSED", "order_OPEN 41900 authorized");
+        followUpJob.runOnce();
+        assertThat(count("payment_follow_ups WHERE ref_id = 'pay_REFUSED' AND status = 'WAITING'")).isEqualTo(1);
     }
 
     @Test
@@ -527,7 +617,11 @@ class PlanChangeIntegrationTest {
         // A background try lost (the server stopped before it): the job's round, a minute later, does it
         jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) VALUES ('sub_LOST1', ?, ?)",
                 salon, ts(CLOCK.instant()));
-        // a capture claimed by a server that then stopped (SENDING, claimed 6 minutes ago): taken again
+        // a capture claimed by a server that then stopped (SENDING, claimed 6 minutes ago): taken again (its change,
+        // another salon's, still OPEN: G5)
+        UUID lostSalon = UUID.randomUUID();
+        TestData.salon(jdbc, lostSalon, person("9000000004"));
+        planChange(lostSalon, "order_LOST1", "OPEN");
         jdbc.update("INSERT INTO payment_follow_ups (kind, ref_id, razorpay_order_id, amount_paise, status, run_at, "
                 + "attempts, claimed_at, created_at) VALUES ('RAZORPAY_CAPTURE', 'pay_LOST1', 'order_LOST1', 41900, "
                 + "'SENDING', ?, 1, ?, ?)", ts(CLOCK.instant()), ts(CLOCK.instant().minus(Duration.ofMinutes(6))),
@@ -586,6 +680,71 @@ class PlanChangeIntegrationTest {
         // Once each: the job and the webhook again add nothing
         followUpJob.runOnce();
         assertThat(reports.runOnce()).isZero();
+    }
+
+    @Test
+    void aRefundReportWaitingForItsPaymentsReportCountsNoTryAndOneGoogleNeverTakesFailsAfterItsLastTry() {
+        // Siddharth's G3: the refund reports' queue has a cap and a FAILED state (an ERROR: reported by hand)
+        approve();
+        Instant now = CLOCK.instant();
+        // The payment's own report still waits (due tomorrow, so this round doesn't send it)
+        jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                + "VALUES ('s-sub_W', 'pay_W', ?, 'sub_W', NULL, 'tok-W', 99900, ?, 'TELANGANA', 'PENDING', ?, ?)",
+                salon, ts(now), ts(now.plus(Duration.ofDays(1))), ts(now));
+        jdbc.update("INSERT INTO play_external_refunds (id, transaction_id, payment_id, shop_id, amount_paise, "
+                + "full_refund, refund_time, next_try_at, created_at) VALUES ('r-pay_W', 's-sub_W', 'pay_W', ?, 99900, "
+                + "true, ?, ?, ?)", salon, ts(now), ts(now), ts(now));
+        for (int i = 0; i < 3; i++) {
+            reports.runOnce();
+            CLOCK.advance(Duration.ofMinutes(11));   // past the round's claim
+        }
+        assertThat(count("play_external_refunds WHERE id = 'r-pay_W' AND status = 'PENDING' AND attempts = 0"))
+                .as("waiting isn't a try").isEqualTo(1);
+        // Its payment's report is at Google; Google doesn't answer the refund, on its last try: FAILED
+        jdbc.update("UPDATE play_external_transactions SET status = 'DONE' WHERE id = 's-sub_W'");
+        jdbc.update("UPDATE play_external_refunds SET attempts = ?, next_try_at = ? WHERE id = 'r-pay_W'",
+                in.apnidukan.shops.service.PlayReports.MAX_REFUND_ATTEMPTS - 1, ts(CLOCK.instant()));
+        googleStatus = 503;
+        reports.runOnce();
+        assertThat(count("play_external_refunds WHERE id = 'r-pay_W' AND status = 'FAILED'")).isEqualTo(1);
+        // ...never sent again
+        googleStatus = 200;
+        CLOCK.advance(Duration.ofHours(2));
+        GOOGLE.clear();
+        assertThat(reports.runOnce()).isZero();
+        assertThat(GOOGLE).noneMatch(g -> g.contains("s-sub_W:refund"));
+    }
+
+    @Test
+    void theNightlyDeleteTakesFinishedRowsOver90DaysOldFromBothQueuesAndKeepsFailedOnes() {
+        // Siddharth's G4
+        approve();
+        Instant now = CLOCK.instant();
+        Instant old = now.minus(Duration.ofDays(91));
+        Instant recent = now.minus(Duration.ofDays(89));
+        jdbc.update("INSERT INTO payment_follow_ups (kind, ref_id, razorpay_order_id, amount_paise, status, run_at, "
+                + "attempts, done_at, created_at) VALUES "
+                + "('RAZORPAY_CAPTURE', 'pay_OLD', 'order_OLD', 100, 'DONE', ?, 1, ?, ?), "
+                + "('RAZORPAY_CAPTURE', 'pay_NEW', 'order_NEW', 100, 'DONE', ?, 1, ?, ?), "
+                + "('RAZORPAY_CAPTURE', 'pay_BAD', 'order_BAD', 100, 'FAILED', ?, 30, NULL, ?)",
+                ts(old), ts(old), ts(old), ts(recent), ts(recent), ts(recent), ts(old), ts(old));
+        jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                + "VALUES ('s-sub_P', 'pay_P', ?, 'sub_P', NULL, 'tok-P', 99900, ?, 'TELANGANA', 'DONE', ?, ?)",
+                salon, ts(old), ts(old), ts(old));
+        for (String[] r : new String[][] {{"r-1", "DONE"}, {"r-2", "REFUSED"}, {"r-3", "FAILED"}, {"r-4", "DONE"}}) {
+            Instant at = "r-4".equals(r[0]) ? recent : old;
+            jdbc.update("INSERT INTO play_external_refunds (id, transaction_id, payment_id, shop_id, amount_paise, "
+                    + "full_refund, refund_time, status, next_try_at, reported_at, created_at) VALUES (?, 's-sub_P', "
+                    + "'pay_P', ?, 100, false, ?, ?, ?, ?, ?)", r[0], salon, ts(at), r[1], ts(at),
+                    "FAILED".equals(r[1]) ? null : ts(at), ts(at));
+        }
+        assertThat(followUpJob.purge(now)).isEqualTo(3);
+        assertThat(jdbc.queryForList("SELECT ref_id FROM payment_follow_ups ORDER BY ref_id", String.class))
+                .containsExactly("pay_BAD", "pay_NEW");
+        assertThat(jdbc.queryForList("SELECT id FROM play_external_refunds ORDER BY id", String.class))
+                .containsExactly("r-3", "r-4");
     }
 
     // ---------- upgrade: the difference, then the new AutoPay ----------
@@ -1623,6 +1782,15 @@ class PlanChangeIntegrationTest {
                 + "[\"refund\"],\"payload\":{\"refund\":{\"entity\":{\"id\":\"rfnd_F1\",\"entity\":\"refund\","
                 + "\"amount\":" + amount + ",\"payment_id\":\"" + paymentId + "\",\"status\":\"failed\"}}},"
                 + "\"created_at\":" + now() + "}";
+    }
+
+    /** A plan change of the salon with this difference order, in this status, written directly. */
+    private void planChange(UUID shop, String orderId, String status) {
+        jdbc.update("DELETE FROM salon_plan_changes WHERE order_id = ?", orderId);
+        jdbc.update("INSERT INTO salon_plan_changes (id, shop_id, from_plan, to_plan, status, amount_paise, days_left, "
+                + "cycle_days, period_end, order_id, created_at, updated_at) VALUES (?, ?, 'GROW', 'PRO', ?, 41900, 13, "
+                + "31, ?, ?, ?, ?)", UUID.randomUUID(), shop, status, ts(CLOCK.instant().plus(Duration.ofDays(13))),
+                orderId, ts(CLOCK.instant()), ts(CLOCK.instant()));
     }
 
     private String salonSubscription() {

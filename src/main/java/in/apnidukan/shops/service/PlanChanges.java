@@ -460,13 +460,28 @@ public class PlanChanges {
         return "CAPTURE_ASKED";
     }
 
-    /** Asks Razorpay to capture a claimed payment_follow_ups row; never throws (the job tries again). */
+    /**
+     * Asks Razorpay to capture a claimed payment_follow_ups row; never throws (the job tries again). Siddharth's G5:
+     * only while its change is still OPEN (waiting for this difference). A change replaced, dropped or paid meanwhile
+     * (or none) would only be refunded once captured, so it is not captured: Razorpay refunds a payment left
+     * authorised to the owner by itself, once the account's capture timeout has passed (3 days by default, set in
+     * Razorpay's Dashboard, Payment Capture Settings: razorpay.com/docs/payments/refunds/auto-refunds). The row is
+     * done. A paid change was captured already, by the payment that paid it.
+     */
     void captureNow(PaymentFollowUpStore.Due c) {
+        Optional<Change> change = c.razorpayOrderId() == null ? Optional.empty() : changes.byOrder(c.razorpayOrderId());
+        if (change.isEmpty() || !"OPEN".equals(change.get().status())) {
+            ownTransaction.executeWithoutResult(s -> queue.done(c, now()));
+            log.info("Not capturing payment {}: its plan change is {} (Razorpay refunds it uncaptured)", c.refId(),
+                    change.map(Change::status).orElse("not found"));
+            return;
+        }
         try {
-            razorpay.capture(c.refId(), c.amountPaise());
-            ownTransaction.executeWithoutResult(s -> queue.done(c.id(), now()));
+            // Nikhil's F3: "already captured" is done, never a "capture it by hand" ERROR
+            razorpay.captureOrConfirm(c.refId(), c.amountPaise());
+            ownTransaction.executeWithoutResult(s -> queue.done(c, now()));
         } catch (RuntimeException e) {
-            Boolean failed = ownTransaction.execute(s -> queue.notDone(c.id(), now()));
+            Boolean failed = ownTransaction.execute(s -> queue.notDone(c, now()));
             if (Boolean.TRUE.equals(failed)) {
                 log.error("Couldn't capture plan-change payment {} after {} tries: capture it by hand in Razorpay, or "
                         + "it is refunded to the owner by Razorpay", c.refId(), c.attempts());
@@ -480,6 +495,13 @@ public class PlanChanges {
     public int retryCaptures(int limit) {
         if (!razorpay.keysSet()) {
             return 0;
+        }
+        // G2: a claim gone stale after its last try is given up (done by hand), never taken again
+        List<PaymentFollowUpStore.Due> failed = ownTransaction.execute(s ->
+                queue.failStale(PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE, now()));
+        for (PaymentFollowUpStore.Due f : failed == null ? List.<PaymentFollowUpStore.Due>of() : failed) {
+            log.error("Couldn't capture plan-change payment {} after {} tries (its server stopped each time): capture "
+                    + "it by hand in Razorpay, or it is refunded to the owner by Razorpay", f.refId(), f.attempts());
         }
         List<PaymentFollowUpStore.Due> due = ownTransaction.execute(s ->
                 queue.claim(PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE, now(), limit));

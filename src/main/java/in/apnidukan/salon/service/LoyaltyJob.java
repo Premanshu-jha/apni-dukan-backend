@@ -35,6 +35,8 @@ import java.util.UUID;
  *   <li>every hour, the salons loyalty thinks are on Pro, each checked against its plan in effect: one that left Pro
  *       gets the moment its plan changed (SalonFeatures.proEndedAt; the moment it was seen off when its subscription
  *       can't say), and its earned rewards are given for 30 days from then;</li>
+ *   <li>every minute, the rewards that expired when a salon came back to Pro after its 30 days, with the visits
+ *       that earned them ({@link #expire}, Siddharth's F1);</li>
  *   <li>at night (3 AM India time), the rows of customers with no visit counted in 12 months are deleted.</li>
  * </ul>
  * One server at a time (JobLeases), each batch its own short transaction; the read position is in loyalty_marks.
@@ -45,6 +47,8 @@ public class LoyaltyJob {
     private static final Logger log = LoggerFactory.getLogger(LoyaltyJob.class);
 
     static final int BATCH = 500;
+    /** Expired rewards deleted per transaction (with their visits). */
+    static final int EXPIRE_BATCH = 5_000;
     /** Visits are read up to this long ago. */
     static final Duration LAG = Duration.ofMinutes(1);
     /**
@@ -106,6 +110,7 @@ public class LoyaltyJob {
             batch = statements.run(() -> count(now, until, plans));
             read += batch;
         } while (batch == BATCH);
+        expire();
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
         if (LocalTime.ofInstant(now, SalonTime.ZONE).getHour() == 3 && !today.equals(forgotOn)) {
             int gone;
@@ -121,6 +126,35 @@ public class LoyaltyJob {
             log.info("Loyalty: {} held rewards settled, {} completed visits read", settled, read);
         }
         return read;
+    }
+
+    /**
+     * Siddharth's F1: the rewards that expired when a salon came back to Pro after its 30 days (LoyaltyStore.onPro
+     * only marks them, in O(1), so no booking waits for this), deleted with the visits that earned them, {@link
+     * #EXPIRE_BATCH} rewards a transaction with the jobs' longer statement limit; a salon's expiry is finished (its
+     * mark cleared) once none of them is left, a HELD one included. Before the nightly delete, in the same round:
+     * never at the same moment as it. Returns how many rewards went.
+     */
+    public int expire() {
+        int gone = 0;
+        UUID after = null;
+        List<LoyaltyStore.Expiring> page;
+        do {
+            page = store.expiring(after, 200);
+            for (LoyaltyStore.Expiring e : page) {
+                int batch;
+                do {
+                    batch = statements.run(() -> store.expireBatch(e.shopId(), e.before(), EXPIRE_BATCH));
+                    gone += batch;
+                } while (batch == EXPIRE_BATCH);
+                statements.run(() -> store.expiryDone(e.shopId(), e.before()));
+            }
+            after = page.isEmpty() ? after : page.get(page.size() - 1).shopId();
+        } while (page.size() == 200);
+        if (gone > 0) {
+            log.info("Loyalty: {} rewards expired after a return to Pro deleted, with their visits", gone);
+        }
+        return gone;
     }
 
     private int settle(Instant now) {
