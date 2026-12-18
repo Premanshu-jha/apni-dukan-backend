@@ -23,8 +23,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -76,6 +74,11 @@ public class SubscriptionService implements SmartInitializingSingleton {
     static final Duration CREATING_FOR = Duration.ofSeconds(30);
     /** A subscription the owner didn't finish approving is offered again for this long, then a new one is made. */
     static final Duration REUSE_FOR = Duration.ofHours(1);
+    /**
+     * Tanvi's P9: a new subscription's AutoPay can be approved for this long (Razorpay's expire_by): the hour it is
+     * offered again, and a little more for an approval started at its last minute.
+     */
+    static final Duration AUTHORISE_FOR = REUSE_FOR.plus(Duration.ofMinutes(10));
     /** A first charge closer than this is made at once instead (Razorpay wants start_at well in the future). */
     static final Duration MIN_START_AHEAD = Duration.ofMinutes(15);
     /** The app's theme for Razorpay's checkout (the partner app's navy). */
@@ -203,8 +206,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
                                PlatformTransactionManager transactions, Clock clock,
                                @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}")
                                String logoUrl, java.util.List<RazorpayEvents> otherEvents, PaymentLedger ledger,
-                               PlanCatalog catalog, PlanChanges planChanges, PlanCheck planCheck) {
+                               PlanCatalog catalog, PlanChanges planChanges, PlanCheck planCheck,
+                               PaymentFollowUps followUps) {
         this.planCheck = planCheck;
+        this.followUps = followUps;
         this.catalog = catalog;
         this.planChanges = planChanges;
         this.otherEvents = java.util.List.copyOf(otherEvents);
@@ -221,6 +226,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
         this.clock = clock;
         this.logoUrl = logoUrl;
     }
+
+    /** Tanvi's P8: where the calls to Razorpay and Google after a commit go (in the background). */
+    private final PaymentFollowUps followUps;
 
     /**
      * The salon's first approval: its free trial starts now (a salon approved again later keeps the row it has). In
@@ -382,7 +390,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 if (live(row) && !cancelNow(row.subscriptionId())) {
                     throw unavailable();   // never a second live subscription: the old one goes first
                 }
-                created = razorpay.createSubscription(shopId, firstCharge, catalog.razorpayPlan(plan), null);
+                created = razorpay.createSubscription(shopId, firstCharge, catalog.razorpayPlan(plan), null,
+                        now.plus(AUTHORISE_FOR));
             } catch (RuntimeException e) {
                 transactions.executeWithoutResult(s -> store.clearCreating(shopId, now, now()));
                 throw e;
@@ -842,6 +851,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 return false;
             }
             ledger.refund(paymentId, refundId, refund.path("amount").asLong(0), at, false, now);
+            // Tanvi's P2: a refunded payment made from the Play Store app is reported to Google as refunded too
+            reports.recordRefund(paymentId, refundId, refund.path("amount").asLong(0), at, now);
             return true;
         }));
     }
@@ -1056,12 +1067,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * PlaySubscriptions.recheck tries again until it is done (play_dropped_purchases).
      */
     private void cancelPlayAfterCommit(String purchaseToken, String product) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                if (googlePlay.cancel(purchaseToken, product)) {
-                    ownTransaction.executeWithoutResult(s -> store.dropCancelled(purchaseToken));
-                }
+        // Tanvi's P8: in the background (play_dropped_purchases keeps it until Google takes it)
+        followUps.afterCommit(() -> {
+            if (googlePlay.cancel(purchaseToken, product)) {
+                ownTransaction.executeWithoutResult(s -> store.dropCancelled(purchaseToken));
             }
         });
     }
@@ -1072,12 +1081,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
      */
     void cancelAfterCommit(String subscriptionId, UUID shopId, Instant now) {
         store.wantCancelled(subscriptionId, shopId, now);
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                cancelNow(subscriptionId);
-            }
-        });
+        followUps.afterCommit(() -> cancelNow(subscriptionId));   // Tanvi's P8: in the background
     }
 
     /**
@@ -1402,8 +1406,16 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     private static boolean reusable(Row r, Instant now) {
-        return r.subscriptionId() != null && "CREATED".equals(r.razorpayStatus()) && r.subscriptionMadeAt() != null
-                && r.subscriptionMadeAt().isAfter(now.minus(REUSE_FOR));
+        if (r.subscriptionId() == null || !"CREATED".equals(r.razorpayStatus()) || r.subscriptionMadeAt() == null
+                || !r.subscriptionMadeAt().isAfter(now.minus(REUSE_FOR))) {
+            return false;
+        }
+        // Tanvi's P9: one made with a start_at (the first charge's day, firstCharge then) is never offered again once
+        // that day is passed or too close (Razorpay wants start_at in the future): a new one charges at once instead.
+        // The row's accessUntil is still the one it was made for (saveCreated: nothing paid since)
+        Instant startAt = r.accessUntil().isAfter(r.subscriptionMadeAt().plus(MIN_START_AHEAD)) ? r.accessUntil()
+                : null;
+        return startAt == null || startAt.isAfter(now.plus(MIN_START_AHEAD));
     }
 
     /** To the salon's owner, in English here and as {@code text} for an owner who reads another language. */

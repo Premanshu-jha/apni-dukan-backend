@@ -48,6 +48,8 @@ final class PincodeStates {
             case 396 -> full / 100 == 3962 ? "DADRA AND NAGAR HAVELI AND DAMAN AND DIU" : "GUJARAT";
             // Diu (362520); the rest of 362 is Gujarat
             case 362 -> full == 362520 ? "DADRA AND NAGAR HAVELI AND DAMAN AND DIU" : "GUJARAT";
+            // Lakshadweep's islands (Androth 682551 to Minicoy 682559, India Post); the rest of 682 is Kerala
+            case 682 -> full >= 682551 && full <= 682559 ? "LAKSHADWEEP" : null;
             default -> null;
         };
     }

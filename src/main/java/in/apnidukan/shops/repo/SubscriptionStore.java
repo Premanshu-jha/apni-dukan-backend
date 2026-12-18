@@ -745,6 +745,16 @@ public class SubscriptionStore {
         return Boolean.TRUE.equals(yes);
     }
 
+    /** The salon that dropped this purchase, and when (its play_dropped_purchases row), if one did. */
+    public record Dropped(UUID shopId, Instant at) {
+    }
+
+    public Optional<Dropped> droppedBy(String purchaseToken) {
+        return jdbc.query("SELECT shop_id, created_at FROM play_dropped_purchases WHERE purchase_token = ?",
+                (rs, i) -> new Dropped(rs.getObject(1, UUID.class), rs.getTimestamp(2).toInstant()), purchaseToken)
+                .stream().findFirst();
+    }
+
     /** Dropped purchases still to cancel at Google, claimed until {@code claimedUntil} (SKIP LOCKED). */
     public List<String> dropsDue(Instant now, Instant claimedUntil, int limit) {
         return jdbc.queryForList("UPDATE play_dropped_purchases SET next_try_at = ?, attempts = attempts + 1 "

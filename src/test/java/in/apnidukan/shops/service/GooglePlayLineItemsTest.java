@@ -36,7 +36,7 @@ class GooglePlayLineItemsTest {
         // Only PlaySubscriptions.plans is used here: the rest of it needs no Spring
         PlaySubscriptions play = new PlaySubscriptions(null, null, null, null,
                 org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class),
-                java.time.Clock.systemUTC(), "", false, false, null, catalog);
+                java.time.Clock.systemUTC(), "", false, false, null, catalog, null);
         return play.plans(p, ASKED);
     }
 
@@ -67,6 +67,17 @@ class GooglePlayLineItemsTest {
         assertThat(p.hasAny(catalog.ourProducts())).isTrue();
         assertThat(read(item("other", "2026-12-29T04:30:00Z", true, null, "GPA.4..0"), null)
                 .hasAny(catalog.ourProducts())).isFalse();
+    }
+
+    @Test
+    void theOrderComesOnlyFromTheLineItemNeverFromTheDeprecatedLatestOrderId() {
+        // Tanvi's P11: SubscriptionPurchaseV2.latestOrderId is deprecated; only lineItems' latestSuccessfulOrderId
+        GooglePlay.PlaySubscription p = GooglePlay.read(JSON.readTree("{\"subscriptionState\":\"SUBSCRIPTION_STATE_ACTIVE\","
+                + "\"latestOrderId\":\"GPA.9..9\","
+                + "\"lineItems\":[{\"productId\":\"c_grow\",\"expiryTime\":\"2026-12-29T04:30:00Z\"}]}"));
+        assertThat(p.orderId()).isNull();
+        assertThat(read(item("c_grow", "2026-12-29T04:30:00Z", true, null, "GPA.6..2"), null).orderId())
+                .isEqualTo("GPA.6..2");
     }
 
     @Test

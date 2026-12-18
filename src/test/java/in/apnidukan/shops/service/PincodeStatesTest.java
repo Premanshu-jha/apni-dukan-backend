@@ -38,6 +38,12 @@ class PincodeStatesTest {
         assertThat(PincodeStates.of("262001")).contains("UTTAR PRADESH");     // Pilibhit
         assertThat(PincodeStates.of("262308")).contains("UTTARAKHAND");       // Khatima
         assertThat(PincodeStates.of("263153")).contains("UTTARAKHAND");       // Rudrapur
+        // Tanvi's P10: Lakshadweep's islands are in Kerala's 682 (India Post: Androth 682551 ... Minicoy 682559)
+        assertThat(PincodeStates.of("682551")).contains("LAKSHADWEEP");     // Androth
+        assertThat(PincodeStates.of("682555")).contains("LAKSHADWEEP");     // Kavaratti
+        assertThat(PincodeStates.of("682559")).contains("LAKSHADWEEP");     // Minicoy
+        assertThat(PincodeStates.of("682550")).contains("KERALA");
+        assertThat(PincodeStates.of("682560")).contains("KERALA");
         assertThat(PincodeStates.of("160062")).contains("PUNJAB");            // Mohali
         assertThat(PincodeStates.of("160101")).contains("CHANDIGARH");        // Manimajra
         assertThat(PincodeStates.of("609602")).contains("PUDUCHERRY");        // Karaikal

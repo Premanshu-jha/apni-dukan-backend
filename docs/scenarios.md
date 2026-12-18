@@ -1320,3 +1320,28 @@ Tests: `SBIT` = `SalonBookingIntegrationTest`, `SDNT` = `ShopDirectoryNearbyTest
 | 25.10 | Deepak 11: the burst-delete alert | Says only the number (with the name on its visits, birthday, loyalty, waiting messages) goes; the visits stay | Email | SAIT `aBurstOfWalkInDeletesEmailsOnce…` | OK-tested |
 | 25.11 | Deepak 12: the support-deletion alert | Names the team member by name and role ("Prem (super admin)") with their id; nothing of the customer's | Email | SADIT `aRequestMadeByHand…` | OK-tested |
 | 25.12 | Neha A2: an owner's Google Play renewal stopped, Google not confirming yet | `googlePlayStopPending: true` (with `googlePlayStopped`); a customer: false; no refund | "Google Play stop pending" | SADIT `anOwnersSalonOnAPaidPlanIsClosed…`, `aCustomersAccountIsDeleted…` | OK-tested |
+
+## 26. Provider rules (Tanvi, `fix/provider-rules` from `feat/grow-pro` `7bc8a4e`; V243)
+
+Tests: `PCIT` = `PlanChangeIntegrationTest`, `IA` = `InAppSubscriptionIntegrationTest`, `GP` = `GooglePlayTest`,
+`GPL` = `GooglePlayLineItemsTest`, `RGT` = `RazorpayGatewayTest`, `PS` = `PincodeStatesTest`, `MSG` =
+`Msg91SmsSenderTest`, `AIT` = `AuthIntegrationTest`. Queue design (payment_follow_ups): Siddharth.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 26.1 | P1: any recurring report to Google (the first and each later one) | Carries `externalSubscription: {subscriptionType: RECURRING}` | GP `reportsAFirstTransactionWithItsTokenAndALaterOneNamingIt`, PCIT `aCardsDowngradeMadeInTheAppIsReportedWithItsToken` | OK-tested |
+| 26.2 | P2: we refund an in-app Razorpay payment (SAME_MONTH, AFTER_STOP, SHOP_CLOSED, LATE_DIFFERENCE) | Reported to Google as `externalTransactions:refund`, `fullRefund` when the whole payment; sent after its transaction is with Google; Google refusing the transaction: the refund REFUSED, ERROR logged | PCIT `everyKindOfRefundOfAnInAppPaymentIsReportedToGoogleFullOrPart` | OK-tested |
+| 26.3 | P2: a part refund (Razorpay `refund.processed` for less than the payment) | `partialRefund` with its own refundId (`r-<refund id>`) and the pre-tax amount; once per Razorpay refund | PCIT same | OK-tested |
+| 26.4 | P6: an in-app plan change approved (or promoted), with the app's new token | A ₹0 RECURRING transaction with the new token (`z-<change id>`), once; later charges name it | PCIT `aCardsDowngradeMadeInTheAppIsReportedWithItsToken` | OK-tested |
+| 26.5 | P4: Google charges a purchase the salon dropped (a retry that went through after the owner paid with Razorpay) | The order recorded in the ledger (Google's), queued once (`PLAY_ORDER_REFUND`), refunded with `orders/{id}:refund?revoke=true`, the refund in the ledger once; the Razorpay AutoPay kept; the salon's paid time unchanged; the same notice twice: one row, one refund | IA `googlesRetryGoingThroughJustAfterTheOwnerPaidAnotherWayIsRefundedAtGoogleAndRazorpaysIsKept` | OK-tested |
+| 26.6 | P4: an order the salon was credited for before the drop | Never refunded | IA (by the rule in `recoveredAfterDrop`) | OK-untested |
+| 26.7 | P8: a Razorpay webhook whose follow-up (cancel, refund, capture, Play cancel) is slow | The webhook is answered at once (under 2 s while Razorpay takes 4 s); the call is made in the background; a lost one is made by `PaymentFollowUpJob` within a minute, once | PCIT `theWebhookAnswersAtOnceAndItsCallsToRazorpayAreMadeInTheBackgroundOrByTheJob` | OK-tested |
+| 26.8 | P8: the queue (payment_follow_ups): a replayed event, two servers claiming at once, a server stopped mid-call, Razorpay or Google failing | One row per (kind, ref_id); one claim (SKIP LOCKED); a claim older than 5 minutes taken again; retried after 1, 2, 4 … minutes (at most an hour); FAILED after 30 tries with an ERROR to do it by hand | PCIT `aFollowUpIsKeptOnceClaimedByOneServerOnlyRetriedLaterAndFailedAfterItsLastTry`, `theWebhookAnswersAtOnce…` | OK-tested |
+| 26.9 | P9: a CREATED subscription whose first charge day is passed (or within the minimum ahead) | Never reused: a new one is made | PCIT `aCheckoutWhoseFirstChargeDayIsPassedIsNeverOfferedAgainAndItsApprovalExpiresInAboutAnHour` | OK-tested |
+| 26.10 | P9: any new checkout or plan change | `expire_by` about an hour ahead (reuse window + 10 minutes) | PCIT same | OK-tested |
+| 26.11 | P12: the note on each of our refunds | The real reason: same month twice, after AutoPay was stopped, after the salon closed, a plan change paid late; otherwise "refund by Clozest" | RGT `aRefundsNoteGivesItsRealReason`, PCIT refund notes | OK-tested |
+| 26.12 | P10: PIN 682551–682559 | LAKSHADWEEP (other 682 PINs: no state from the PIN) | PS | OK-tested |
+| 26.13 | P11: stopping a Play purchase | `subscriptionsv2 …:cancel` (DEVELOPER_REQUESTED_STOP_PAYMENTS); the order only from the line item's `latestSuccessfulOrderId`, never the deprecated `latestOrderId` | GP `aCancelIsDoneOnlyWhenGoogleSaysSo…`, GPL `theOrderComesOnlyFromTheLineItemNeverFromTheDeprecatedLatestOrderId` | OK-tested |
+| 26.14 | SMS: a sign-in code asked by the customer or partner app (`app`), the hash template and that app's hash set | The hash template (DLT 1277179742477822807) with `OTP` and that app's `HASH` | MSG `eachAppGetsTheHashTemplateWithItsOwnHash`, AIT `theSignInCodeIsSentForTheAppThatAsked…` | OK-tested |
+| 26.15 | SMS: no `app` (an older app), an unknown `app`, the template or that app's hash not set | Today's OTP template, never an error | MSG `withoutTheTemplateOrTheAppsHashOrTheAppTheCodeGoesOnTodaysTemplate`, `theAppFieldIsReadLeniently…`, AIT same | OK-tested |
+| 26.16 | SMS: recovery, phone change, edit, delete and support codes | Today's OTP template (their requests carry no `app` yet) | — | Accepted for now |
