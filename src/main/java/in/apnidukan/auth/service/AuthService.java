@@ -1,5 +1,6 @@
 package in.apnidukan.auth.service;
 
+import in.apnidukan.common.notify.AccountMovedAlerts;
 import in.apnidukan.common.privacy.PrivacyVault;
 import in.apnidukan.common.privacy.SecurityLog;
 
@@ -7,6 +8,7 @@ import in.apnidukan.auth.domain.AdminRole;
 import in.apnidukan.auth.domain.RevokeReason;
 import in.apnidukan.auth.domain.User;
 import in.apnidukan.auth.notify.EmailSender;
+import in.apnidukan.auth.notify.OtpApp;
 import in.apnidukan.auth.notify.SmsSender;
 import in.apnidukan.auth.repo.AdminSessionStore;
 import in.apnidukan.auth.repo.RefreshTokenRepository;
@@ -60,7 +62,7 @@ import java.util.UUID;
  * database transaction, then notices (SMS, email) after it has committed.
  */
 @Service
-public class AuthService {
+public class AuthService implements in.apnidukan.common.context.AccountDeletions {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
@@ -114,6 +116,12 @@ public class AuthService {
     private final Duration adminCodeWindow;
     private final SecurityLog securityLog;
     private final PrivacyVault vault;
+    /** H3: the super admins are emailed on an admin sign-in and on a copied refresh token. */
+    private final TeamAlerts teamAlerts;
+    /** G1: Google's reviewer signs in with one configured number and a fixed code (off unless both are set). */
+    private final PlayReviewNumber playReview;
+    /** The account-moved message in the app, to the devices from before the move too (whatever SMS and email do). */
+    private final AccountMovedAlerts movedAlerts;
     private final SecureRandom random = new SecureRandom();
 
     public AuthService(UserRepository users, RefreshTokenRepository refreshTokens, OtpService otp,
@@ -127,7 +135,8 @@ public class AuthService {
                        RefreshTokenStore tokenStore, TestAccountShops testAccountShops, AdminTeamService team,
                        List<PhoneChangeListener> phoneListeners, EditUnlockStore editUnlocks,
                        List<LanguageChangeListener> languageListeners, AdminSessionStore adminSessions,
-                       SecurityLog securityLog, PrivacyVault vault,
+                       SecurityLog securityLog, PrivacyVault vault, TeamAlerts teamAlerts,
+                       PlayReviewNumber playReview, AccountMovedAlerts movedAlerts,
                        @Value("${app.auth.refresh-grace-seconds:30}") long refreshGraceSeconds,
                        @Value("${app.auth.admin-code-hours:12}") long adminCodeHours) {
         if (refreshGraceSeconds < 0 || refreshGraceSeconds > RETRY_GRACE.toSeconds()) {
@@ -142,6 +151,9 @@ public class AuthService {
         this.adminSessions = adminSessions;
         this.securityLog = securityLog;
         this.vault = vault;
+        this.teamAlerts = teamAlerts;
+        this.playReview = playReview;
+        this.movedAlerts = movedAlerts;
         this.adminCodeWindow = Duration.ofHours(adminCodeHours);
         this.phoneListeners = phoneListeners;
         this.editUnlocks = editUnlocks;
@@ -191,16 +203,24 @@ public class AuthService {
     }
 
     public void sendLoginOtp(String phoneInput, String ip, String captchaToken) {
+        sendLoginOtp(phoneInput, ip, captchaToken, null);
+    }
+
+    /** @param app the app that asked (null: not known), for the SMS with that app's hash */
+    public void sendLoginOtp(String phoneInput, String ip, String captchaToken, OtpApp app) {
         String phone = PhoneNumbers.normalize(phoneInput);
         limitSends(ip);
         humans.require(captchaToken, ip);
+        if (playReview.isReviewPhone(phone)) {
+            return;   // the Play review number: its fixed code, never an SMS
+        }
         if (testMode.acceptsAnyCode(phone)) {
             return;   // OTP test mode: a test number signs in with any 6 digits, no SMS
         }
         SmsBudget.To to = SmsBudget.To.signIn(phone);
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
         String code = otp.issue(OtpPurpose.LOGIN, phone, ip);
-        sendSms(to, () -> sms.sendOtp(phone, code));
+        sendSms(to, () -> sms.sendOtp(phone, code, app));
         securityLog.record(SecurityLog.Kind.CODE_SENT, null, Map.of("phone", SecurityLog.phone(phone), "purpose", "SIGN_IN"));
     }
 
@@ -208,7 +228,11 @@ public class AuthService {
     public AuthTokens verifyLoginOtp(String phoneInput, String code, String device, String ip) {
         String phone = PhoneNumbers.normalize(phoneInput);
         limitVerifies(ip);
-        boolean testSignIn = testCodeAccepted(phone, code);
+        boolean reviewSignIn = playReview.isReviewPhone(phone);
+        if (reviewSignIn) {
+            playReview.check(code);   // its fixed code only (429 past 10 tries an hour); no SMS code exists for it
+        }
+        boolean testSignIn = reviewSignIn || testCodeAccepted(phone, code);
         if (!testSignIn) {
             otp.verify(OtpPurpose.LOGIN, phone, code, ip);
         }
@@ -219,12 +243,20 @@ public class AuthService {
                     // Changed between the check and now (made an admin, or a real account): the real code only
                     throw new ApiException(HttpStatus.BAD_REQUEST, "WRONG_CODE", "That code is not correct");
                 }
+                if (reviewSignIn && !playReview.onlyTestSalons(existing.getId())) {
+                    // The review account was added to a real salon: the fixed code must never open it
+                    log.warn("Play review number refused: its account is in a salon of a real owner");
+                    throw new ApiException(HttpStatus.BAD_REQUEST, "WRONG_CODE", "That code is not correct");
+                }
                 if (!testSignIn && existing.isTestAccount()) {
                     // The real holder of a former test number signed in with the SMS code: the account is theirs
                     // now, and every tester still signed in to it is signed out
                     becomeReal(existing);
                 }
                 signedIn(existing.getId(), phone, device, false, testSignIn);
+                if (reviewSignIn) {
+                    playReview.signedIn(existing.getId(), trimDevice(device));
+                }
                 return issueTokens(existing, device, false);
             }
             User created;
@@ -239,6 +271,9 @@ public class AuthService {
                 throw new ApiException(HttpStatus.CONFLICT, "TRY_AGAIN", "Please try again.");
             }
             signedIn(created.getId(), phone, device, true, testSignIn);
+            if (reviewSignIn) {
+                playReview.signedIn(created.getId(), trimDevice(device));
+            }
             return issueTokens(created, device, true);
         });
     }
@@ -342,6 +377,7 @@ public class AuthService {
                 // The database's sign-out stands even if Redis doesn't answer (an error here would undo it)
                 revocations.revokeAllOrWarn(user.getId(), "A copied refresh token came back: signed out everywhere");
                 log.warn("Refresh token reused for user {}: all sessions ended", user.getId());
+                teamAlerts.tokenReused(user);   // emailed once this sign-out has committed
                 throw unauthorized("REFRESH_TOKEN_REUSED",
                         "For your safety you were signed out everywhere. Sign in again.");
             }
@@ -361,7 +397,7 @@ public class AuthService {
             refreshTokens.revokeIfActive(stored.id(), now, RevokeReason.EXPIRED);
             throw unauthorized("REFRESH_TOKEN_EXPIRED", "Sign in again.");
         }
-        if (user.isTestAccount() && !testMode.acceptsAnyCode(user.getPhone())) {
+        if (user.isTestAccount() && !testMode.acceptsAnyCode(user.getPhone()) && !playReview.keepsSignedIn(user)) {
             // A test account lives only while OTP test mode is on for its number
             refreshTokens.revokeIfActive(stored.id(), now, RevokeReason.EXPIRED);
             throw unauthorized("TEST_MODE_OFF", "Test mode is off. Sign in again.");
@@ -455,7 +491,7 @@ public class AuthService {
                 && address.equalsIgnoreCase(holder.getEmail());
     }
 
-    public User verifyEmail(UUID userId, String emailInput, String code, String ip) {
+    public User verifyEmail(UUID userId, UUID sessionId, String emailInput, String code, String ip) {
         String address = Emails.normalize(emailInput);
         requireAdminsOwnEmail(me(userId), address);   // before any code is tried (again under the lock below)
         limitVerifies(ip);
@@ -515,6 +551,12 @@ public class AuthService {
             detail.put("email", SecurityLog.email(address));
             detail.put("before", SecurityLog.email(user.getEmail()));
             securityLog.record(SecurityLog.Kind.EMAIL_VERIFIED, userId, detail);
+            if (!(user.isEmailVerified() && address.equals(user.getEmail()))) {
+                // Nikhil's final round: an email added or replaced is told on the account's own devices at once
+                // (the same durable message as an account move), so a SIM swap adding its own email is seen
+                movedAlerts.emailAdded(userId, maskDots(address),
+                        sessionId == null ? null : tokenStore.sessionStarted(userId, sessionId).orElse(null));
+            }
             user.verifyEmail(address, Instant.now(clock));
             try {
                 return users.saveAndFlush(user);
@@ -545,7 +587,7 @@ public class AuthService {
         String newPhone = PhoneNumbers.normalize(newPhoneInput);
         limitSends(ip);
         humans.require(captchaToken, ip);
-        boolean exists = users.findByVerifiedEmail(address).isPresent();
+        boolean exists = users.findByVerifiedEmail(address).filter(this::settledEmail).isPresent();   // F4
         SmsBudget.To to = SmsBudget.To.recovery(newPhone);
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
         String emailCode = otp.issue(OtpPurpose.RECOVER_EMAIL, address, ip);
@@ -583,7 +625,8 @@ public class AuthService {
                 detailsListeners.forEach(l -> l.detailsChanging(userId));
             }
             // Locked and read fresh: an account deleted a moment ago is never brought back by moving it
-            User user = users.lockById(userId).filter(u -> !u.isDeleted())
+            // F4: nor one whose email was verified less than 24 hours ago (answered as if no account had it)
+            User user = users.lockById(userId).filter(u -> !u.isDeleted()).filter(this::settledEmail)
                     .orElseThrow(() -> ApiException.badRequest("RECOVERY_FAILED", "These details don't match an account"));
             if (!told && !newPhone.equals(user.getPhone())) {
                 throw tryAgain();   // moved by another request in between: start again, so the screens are told
@@ -604,6 +647,10 @@ public class AuthService {
                 users.saveAndFlush(user);
             } catch (DataIntegrityViolationException e) {
                 throw phoneInUse();
+            }
+            // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
+            if (!oldPhone[0].equals(newPhone)) {
+                movedAlerts.moved(userId, newPhone.substring(6), null);   // no sign-in of the account moves it
             }
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
@@ -654,13 +701,14 @@ public class AuthService {
      *   <li>429 TOO_MANY_CODES past {@value #PHONE_CHANGES_PER_ACCOUNT_PER_DAY} tries a day, and the usual limits.</li>
      * </ul>
      */
-    public PhoneChangeSent sendPhoneChangeCode(UUID userId, String newPhoneInput, String ip) {
+    public PhoneChangeSent sendPhoneChangeCode(UUID userId, UUID sessionId, String newPhoneInput, String ip) {
         User user = me(userId);
         String newPhone = PhoneNumbers.normalize(newPhoneInput);
         if (newPhone.equals(user.getPhone())) {
             throw ApiException.badRequest("SAME_PHONE", "This is already your number.");
         }
         requireMayChangePhone(user, newPhone);
+        requireSettled(user, sessionId);
         limitSends(ip);
         String dayKey = "phone-change-user:" + userId;
         if (!limits.tryHit(dayKey, PHONE_CHANGES_PER_ACCOUNT_PER_DAY, Duration.ofHours(24))) {
@@ -704,6 +752,42 @@ public class AuthService {
     }
 
     /** The refusals that don't depend on the codes (also checked again under the lock). */
+    /** Nikhil's F1: how long a sign-in must have lasted before it may move an account that has no verified email. */
+    static final Duration PHONE_CHANGE_SETTLE = Duration.ofHours(24);
+    private static final java.time.format.DateTimeFormatter INDIA_TIME = java.time.format.DateTimeFormatter
+            .ofPattern("d MMM yyyy, h:mm a", java.util.Locale.ENGLISH).withZone(java.time.ZoneId.of("Asia/Kolkata"));
+
+    /**
+     * Nikhil's F1 (option a), F4 and final round: a number moves at once when the account's email was verified 24
+     * hours ago or more (the second code goes to that inbox, which a SIM swap doesn't have). Otherwise only once both
+     * this sign-in and the email (if any) are at least 24 hours old: max(sign-in start, email verified) + 24 hours.
+     * With F4, adding or replacing an email (the first email needs no phone code) never lets a SIM swap skip the
+     * wait. 409 PHONE_CHANGE_TOO_SOON with details.retryAt and Retry-After. A sign-in whose start can't be found
+     * counts as now.
+     */
+    private void requireSettled(User user, UUID sessionId) {
+        if (settledEmail(user)) {
+            return;   // Nikhil's final round: the second code goes to an inbox verified a day or more ago
+        }
+        Instant now = Instant.now(clock);
+        Instant started = sessionId == null ? now : tokenStore.sessionStarted(user.getId(), sessionId).orElse(now);
+        Instant verified = user.getEmailVerifiedAt();
+        Instant latest = verified != null && verified.isAfter(started) ? verified : started;
+        Instant retryAt = latest.plus(PHONE_CHANGE_SETTLE);
+        if (now.isBefore(retryAt)) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHONE_CHANGE_TOO_SOON",
+                    "For your safety, you can change your number after " + INDIA_TIME.format(retryAt) + ".",
+                    Map.<String, Object>of("retryAt", retryAt.toString()))
+                    .retryAfter(Math.max(1, Duration.between(now, retryAt).toSeconds()));
+        }
+    }
+
+    /** F4: an email verified less than 24 hours ago doesn't recover an account (someone may have just added it). */
+    private boolean settledEmail(User user) {
+        return user.getEmailVerifiedAt() != null
+                && !user.getEmailVerifiedAt().isAfter(Instant.now(clock).minus(PHONE_CHANGE_SETTLE));
+    }
+
     private void requireMayChangePhone(User user, String newPhone) {
         if (user.isAdmin()) {
             throw new ApiException(HttpStatus.FORBIDDEN, "ADMIN_PHONE",
@@ -727,11 +811,12 @@ public class AuthService {
      * the code errors (WRONG_CODE, CODE_EXPIRED, TOO_MANY_ATTEMPTS); 409 PHONE_IN_USE (taken meanwhile); the step 1
      * refusals.
      */
-    public AuthTokens changePhone(UUID userId, String newPhoneInput, String phoneCode, String secondCode, String device,
-                                  String ip) {
+    public AuthTokens changePhone(UUID userId, UUID sessionId, String newPhoneInput, String phoneCode,
+                                  String secondCode, String device, String ip) {
         String newPhone = PhoneNumbers.normalize(newPhoneInput);
         limitVerifies(ip);
         User me = me(userId);
+        requireSettled(me, sessionId);   // checked again: the codes were asked for from a settled sign-in, or by email
         if (secondCode == null || secondCode.isBlank()) {
             throw ApiException.badRequest("SEND_CODES_AGAIN", "Enter both codes.");
         }
@@ -770,6 +855,9 @@ public class AuthService {
                 throw phoneInUse();   // taken by a sign-up at this very moment
             }
             phoneListeners.forEach(l -> l.phoneChanged(userId, oldPhone[0], newPhone));
+            // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
+            movedAlerts.moved(userId, newPhone.substring(6),
+                    sessionId == null ? null : tokenStore.sessionStarted(userId, sessionId).orElse(null));
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
             revocations.revokeAll(userId);
@@ -816,8 +904,8 @@ public class AuthService {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only a shop's owner needs this code.");
         }
         limitSends(ip);
-        if (testMode.acceptsAnyCode(user.getPhone())) {
-            return;
+        if (testMode.acceptsAnyCode(user.getPhone()) || playReview.keepsSignedIn(user)) {
+            return;   // test mode, or the Play review account (its fixed code): no SMS
         }
         SmsBudget.To to = SmsBudget.To.signedIn(user.getPhone());
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
@@ -832,7 +920,9 @@ public class AuthService {
     public Instant unlockEditing(UUID userId, String code, String ip) {
         User user = me(userId);
         limitVerifies(ip);
-        if (!testCodeAccepted(user.getPhone(), code)) {
+        if (playReview.keepsSignedIn(user)) {
+            playReview.check(code);   // the Play review account's fixed code (it never gets an SMS)
+        } else if (!testCodeAccepted(user.getPhone(), code)) {
             otp.verify(OtpPurpose.EDIT_UNLOCK, user.getPhone(), code, ip);
         }
         return editUnlocks.unlock(userId);
@@ -885,6 +975,7 @@ public class AuthService {
         }
         adminSessions.record(sessionId, userId, adminCodeWindow);
         securityLog.record(SecurityLog.Kind.ADMIN_ACCESS, userId, Map.of("session", sessionId.toString()));
+        teamAlerts.adminSignedIn(user);
         JwtService.IssuedToken access = accessToken(user, sessionId, true);
         return new AdminAccess(access.token(), access.expiresAt(), user);
     }
@@ -951,26 +1042,36 @@ public class AuthService {
         Instant at = Instant.now(clock);
         deletionListeners.forEach(l -> l.checkCanDelete(userId, at));
         otp.verify(OtpPurpose.DELETE_ACCOUNT, me.getPhone(), code, ip);
-        tx.executeWithoutResult(status -> {
-            requireNotOwner(userId);
-            team.accountDeleting(userId);   // a team member: the team lock first, as every team change takes it
-            Instant now = Instant.now(clock);
-            // The modules first: they take their own locks (a customer's bookings) before this person's row,
-            // the order a booking takes them in too
-            deletionListeners.forEach(l -> l.accountDeleted(userId, now));
-            memberships.find(userId).ifPresent(m -> memberships.removeMember(m.shopId(), userId));
-            User user = users.lockById(userId).filter(u -> !u.isDeleted())
-                    .orElseThrow(() -> unauthorized("NOT_SIGNED_IN", "Sign in first."));   // deleted meanwhile
-            requireNotOwner(userId);   // again, under the lock: a shop registered meanwhile held this row first
-            refreshTokens.revokeAllForUser(userId, now);
-            refreshTokens.forgetDevices(userId);
-            // The locked copy (a year, then erased) and the log line, before the details are wiped
-            vault.keep(PrivacyVault.Subject.USER, userId.toString(), "ACCOUNT_DELETED", identity(user), now);
-            securityLog.record(SecurityLog.Kind.ACCOUNT_DELETED, userId, Map.of());
-            user.anonymise(now);
-            users.saveAndFlush(user);
-            team.accountDeleted(userId);   // a field agent's pincodes go, their waiting visits to someone else
-        });
+        tx.executeWithoutResult(status -> deleteNow(userId));
+        signOutEverywhere(userId);
+    }
+
+    /**
+     * The deletion itself, in the caller's transaction (the app's after the code, support's after closing the shop):
+     * the same steps either way, so there is one deletion path.
+     */
+    private void deleteNow(UUID userId) {
+        requireNotOwner(userId);
+        team.accountDeleting(userId);   // a team member: the team lock first, as every team change takes it
+        Instant now = Instant.now(clock);
+        // The modules first: they take their own locks (a customer's bookings) before this person's row,
+        // the order a booking takes them in too
+        deletionListeners.forEach(l -> l.accountDeleted(userId, now));
+        memberships.find(userId).ifPresent(m -> memberships.removeMember(m.shopId(), userId));
+        User user = users.lockById(userId).filter(u -> !u.isDeleted())
+                .orElseThrow(() -> unauthorized("NOT_SIGNED_IN", "Sign in first."));   // deleted meanwhile
+        requireNotOwner(userId);   // again, under the lock: a shop registered meanwhile held this row first
+        refreshTokens.revokeAllForUser(userId, now);
+        refreshTokens.forgetDevices(userId);
+        // The locked copy (a year, then erased) and the log line, before the details are wiped
+        vault.keep(PrivacyVault.Subject.USER, userId.toString(), "ACCOUNT_DELETED", identity(user), now);
+        securityLog.record(SecurityLog.Kind.ACCOUNT_DELETED, userId, Map.of());
+        user.anonymise(now);
+        users.saveAndFlush(user);
+        team.accountDeleted(userId);   // a field agent's pincodes go, their waiting visits to someone else
+    }
+
+    private void signOutEverywhere(UUID userId) {
         try {
             revocations.revokeAll(userId);   // after the commit: tokens still in use stop working now
         } catch (DataAccessException redisDown) {
@@ -979,6 +1080,58 @@ public class AuthService {
             log.warn("Account {} deleted, but Redis didn't take the sign-out ({})", userId,
                     redisDown.getClass().getSimpleName());
         }
+    }
+
+    /** M13 (AccountDeletions): as the app's own check, and never someone on the Apni Dukan team. */
+    @Override
+    public void checkCanDeleteForSupport(UUID userId) {
+        AdminRole role = users.findById(userId).map(User::getAdminRole).orElse(AdminRole.NONE);
+        if (role != AdminRole.NONE) {
+            throw new ApiException(HttpStatus.CONFLICT, "TEAM_MEMBER",
+                    "This account is on the Apni Dukan team. Take it off the team first.");
+        }
+        Instant at = Instant.now(clock);
+        deletionListeners.forEach(l -> l.checkCanDelete(userId, at));
+    }
+
+    @Override
+    public String sendSupportCode(UUID userId, String ip) {
+        User user = users.findById(userId).filter(u -> !u.isDeleted() && u.getPhone() != null)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
+                        "This ticket doesn't name a Clozest account (or it was deleted already)."));
+        if (!sms.supportCodeReady()) {
+            // Pooja's M1: its own template or nothing; never the sign-in code's words
+            throw in.apnidukan.auth.notify.Msg91SmsSender.supportCodeOff();
+        }
+        limitSends(ip);
+        SmsBudget.To to = SmsBudget.To.recovery(user.getPhone());
+        smsBudget.requireRoom(to);   // before a new code replaces one they already have
+        String code = otp.issue(OtpPurpose.SUPPORT_DELETE, user.getPhone(), ip);
+        sendSms(to, () -> sms.sendSupportCode(user.getPhone(), code));
+        return user.getPhone().substring(user.getPhone().length() - 2);
+    }
+
+    @Override
+    public void verifySupportCode(UUID userId, String code, String ip) {
+        User user = users.findById(userId).filter(u -> !u.isDeleted() && u.getPhone() != null)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
+                        "This ticket doesn't name a Clozest account (or it was deleted already)."));
+        limitVerifies(ip);
+        otp.verify(OtpPurpose.SUPPORT_DELETE, user.getPhone(), code, ip);
+    }
+
+    /** M13 (AccountDeletions): the app's deletion, without the code; signed out everywhere after the commit. */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void deleteForSupport(UUID userId) {
+        checkCanDeleteForSupport(userId);
+        deleteNow(userId);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                signOutEverywhere(userId);
+            }
+        });
     }
 
     /** What deleting the account wipes from the person's row, for the locked copy. */
@@ -1142,6 +1295,27 @@ public class AuthService {
     }
 
     /** "shop.owner@gmail.com" → "s***@gmail.com", for notices that must not repeat the full new address. */
+    /**
+     * The email as the email-added message shows it: its first 2 letters, "•••", then the domain
+     * ("pr•••@gmail.com"). Nikhil's last Lows: a local part of 3 letters or fewer shows 1, and its domain's first label
+     * is masked too ("a•••@g•••.com"), so a short address can't be read back from the message.
+     */
+    static String maskDots(String address) {
+        int at = address.indexOf('@');
+        if (at < 0) {
+            return "•••";
+        }
+        String domain = address.substring(at + 1);
+        if (at > 3) {
+            return address.substring(0, 2) + "•••@" + domain;
+        }
+        int dot = domain.indexOf('.');
+        String label = dot < 0 ? domain : domain.substring(0, dot);
+        String rest = dot < 0 ? "" : domain.substring(dot);
+        return address.substring(0, Math.min(1, at)) + "•••@" + label.substring(0, Math.min(1, label.length()))
+                + "•••" + rest;
+    }
+
     static String mask(String address) {
         int at = address.indexOf('@');
         return at <= 1 ? "***" + address.substring(Math.max(at, 0)) : address.charAt(0) + "***" + address.substring(at);

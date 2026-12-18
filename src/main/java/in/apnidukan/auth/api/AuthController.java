@@ -1,5 +1,7 @@
 package in.apnidukan.auth.api;
 
+import in.apnidukan.auth.notify.OtpApp;
+
 import in.apnidukan.common.web.ClientAddress;
 
 import in.apnidukan.auth.api.AuthRequests.AdminCode;
@@ -71,7 +73,7 @@ public class AuthController {
      */
     @PostMapping("/otp/send")
     public ResponseEntity<Void> sendOtp(@Valid @RequestBody SendOtp body, HttpServletRequest request) {
-        auth.sendLoginOtp(body.phone(), client.of(request), body.captchaToken());
+        auth.sendLoginOtp(body.phone(), client.of(request), body.captchaToken(), OtpApp.of(body.app()));
         return ResponseEntity.accepted().build();
     }
 
@@ -193,23 +195,25 @@ public class AuthController {
     /**
      * Changing your phone number, step 1: a code to the new number, and a second code to your verified email (or,
      * without one, to the number you have now). 200 {secondCodeTo: EMAIL|PHONE, sentTo} (masked). 400 INVALID_PHONE,
-     * SAME_PHONE; 403 ADMIN_PHONE; 409 PHONE_IN_USE, TEST_ACCOUNT, TEST_PHONE; 429 TOO_MANY_CODES.
+     * SAME_PHONE; 403 ADMIN_PHONE; 409 PHONE_IN_USE, TEST_ACCOUNT, TEST_PHONE; 409 PHONE_CHANGE_TOO_SOON (no verified
+     * email and this sign-in is under 24 hours old: details.retryAt, Retry-After); 429 TOO_MANY_CODES.
      */
     @PostMapping("/me/phone/send-code")
     public PhoneChangeSent sendPhoneChangeCode(@Valid @RequestBody SendPhoneChangeCode body,
                                                HttpServletRequest request) {
-        return auth.sendPhoneChangeCode(currentUser.get().userId(), body.newPhone(), client.of(request));
+        return auth.sendPhoneChangeCode(currentUser.get().userId(), currentUser.get().sessionId(), body.newPhone(),
+                client.of(request));
     }
 
     /**
      * Step 2: with both codes, the account moves to the new number (the same account: bookings, shop and history
      * stay), every other device is signed out, and this one gets new tokens. 400 SEND_CODES_AGAIN, the code errors,
-     * 409 PHONE_IN_USE.
+     * 409 PHONE_IN_USE, PHONE_CHANGE_TOO_SOON (as step 1).
      */
     @PostMapping("/me/phone")
     public TokenResponse changePhone(@Valid @RequestBody ChangePhone body, HttpServletRequest request) {
-        return tokens(auth.changePhone(currentUser.get().userId(), body.newPhone(), body.phoneCode(),
-                body.secondCode(), body.device(), client.of(request)), request);
+        return tokens(auth.changePhone(currentUser.get().userId(), currentUser.get().sessionId(), body.newPhone(),
+                body.phoneCode(), body.secondCode(), body.device(), client.of(request)), request);
     }
 
     /** Signed in, replacing an already verified email: first a code to your own phone. 202. */
@@ -231,8 +235,8 @@ public class AuthController {
 
     @PostMapping("/email/verify")
     public UserResponse verifyEmail(@Valid @RequestBody VerifyEmail body, HttpServletRequest request) {
-        return userResponse(auth.verifyEmail(currentUser.get().userId(), body.email(), body.code(),
-                client.of(request)));
+        return userResponse(auth.verifyEmail(currentUser.get().userId(), currentUser.get().sessionId(), body.email(),
+                body.code(), client.of(request)));
     }
 
     /**
@@ -291,7 +295,7 @@ public class AuthController {
 
     /**
      * Agreeing to the privacy policy of the app asking (customer or partner), with the version it showed and the
-     * confirmation of being 18 or older: {@code {"version": "2026-12-11", "adult": true}}. 200 with the person
+     * confirmation of being 18 or older: {@code {"version": "2026-12-17", "adult": true}}. 200 with the person
      * (consentNeeded now false). 400 UNKNOWN_APP from the admin website or no app, 400 VALIDATION_FAILED
      * (details.adult) without the confirmation, 409 POLICY_CHANGED (details.version) if the policy changed since the
      * app showed it. Agreeing again to the same version is fine.

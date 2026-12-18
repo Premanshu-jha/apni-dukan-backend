@@ -152,6 +152,9 @@ class SalonBookingIntegrationTest {
         // Slices of two rows, four rows a run: a deleted account's messages take several slices and runs
         registry.add("app.jobs.account-wipe-slice", () -> "2");
         registry.add("app.jobs.account-wipe-per-run", () -> "4");
+        // G1: the Play review number is on, so its booking rule is checked (every other customer books as before)
+        registry.add("app.auth.play-review.phone", () -> "9000000577");
+        registry.add("app.auth.play-review.code", () -> "482915");
     }
 
     @Autowired in.apnidukan.notifications.service.SalonMessagePurgeJob purges;
@@ -216,6 +219,63 @@ class SalonBookingIntegrationTest {
     }
 
     // ---------- booking ----------
+
+    @Test
+    void thePlayReviewAccountBooksOnlyAtATestSalon() {
+        UUID review = person("9000000577");
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", review);
+        // Our salon's owner is a real account: Google's reviewer must never book there
+        Reply refused = book(review, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(refused.status()).as(refused.text()).isEqualTo(409);
+        assertThat(field(refused.body(), "code")).isEqualTo("REVIEW_TEST_SALONS_ONLY");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE customer_id = ?", Integer.class,
+                review)).isZero();
+        // Everyone else books there as before
+        assertThat(book(customer, at("12:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
+
+        // A test salon (its owner a test account, as the review salon is): the reviewer can try booking
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", owner);
+        Reply booked = book(review, at("14:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isEqualTo(201);
+    }
+
+    @Test
+    void aTestSalonIsThereForTestAccountsOnlyNeverForRealCustomers() {
+        // Deepak 7: the Play review salon (its owner a test account) is hidden from real customers everywhere
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", owner);
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).as("the list").isEmpty();
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365&q=haircut", customer).body()).as("search").isEmpty();
+        for (String path : List.of("/salons/" + salon, "/salons/by-code/" + code, "/salons/" + salon + "/services",
+                "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-11-10")) {
+            Reply r = get(path, customer);
+            assertThat(r.status()).as(path + ": " + r.text()).isEqualTo(404);
+            assertThat(field(r.body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        }
+        Reply refused = book(customer, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(refused.status()).as(refused.text()).isEqualTo(404);
+        assertThat(field(refused.body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM appointments WHERE customer_id = ?", Integer.class,
+                customer)).isZero();
+
+        // The review account and any other test account find it, open it and book
+        UUID review = person("9000000577");
+        UUID tester = person("9000000578");
+        jdbc.update("UPDATE users SET test_account = true WHERE id IN (?, ?)", review, tester);
+        for (UUID who : List.of(review, tester)) {
+            List<?> near = (List<?>) get("/salons?lat=17.466&lng=78.365", who).body();
+            assertThat(near).as("the list").singleElement().satisfies(s -> assertThat(field(s, "id"))
+                    .isEqualTo(salon.toString()));
+            assertThat(get("/salons/" + salon, who).status()).isEqualTo(200);
+            assertThat(field(get("/salons/by-code/" + code, who).body(), "id")).isEqualTo(salon.toString());
+        }
+        assertThat(book(review, at("12:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
+        assertThat(book(tester, at("14:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
+
+        // A real salon again: everyone sees it
+        jdbc.update("UPDATE users SET test_account = false WHERE id = ?", owner);
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).hasSize(1);
+    }
 
     @Test
     void salonsWithin2KmComeNearestFirst30APageAndPausedOrFarOnesNeverCutAPageShort() {
@@ -1071,6 +1131,61 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void aSalonsNumberFindsItsIdForTheCustomerApp() {
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        Reply found = get("/salons/by-code/" + code, customer);
+        assertThat(found.status()).as(found.text()).isEqualTo(200);
+        assertThat(found.body()).isEqualTo(Map.of("id", salon.toString()));
+        assertThat(get("/salons/by-code/" + code, null).status()).as("sign-in needed").isEqualTo(401);
+        // Not a number we hand out: 400 (code)
+        for (String bad : List.of("1000", "0", "abc", "12a4", "-1001", "1001.0", "1234567890123")) {
+            Reply r = get("/salons/by-code/" + bad, customer);
+            assertThat(r.status()).as(bad).isEqualTo(400);
+            assertThat(field(r.body(), "code")).as(bad).isEqualTo("VALIDATION_FAILED");
+            assertThat(((Map<?, ?>) field(r.body(), "details")).containsKey("code")).as(bad).isTrue();
+        }
+        assertThat(get("/salons/by-code/123456789012", customer).status()).as("12 digits: unknown").isEqualTo(404);
+        // Unknown, not a salon, not approved: 404 SALON_NOT_FOUND
+        Reply unknown = get("/salons/by-code/" + (code + 500), customer);
+        assertThat(unknown.status()).isEqualTo(404);
+        assertThat(field(unknown.body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        UUID kirana = UUID.randomUUID();
+        TestData.shop(jdbc, kirana, person("9000000202"));
+        jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", kirana);
+        long kiranaCode = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, kirana);
+        assertThat(field(get("/salons/by-code/" + kiranaCode, customer).body(), "code")).isEqualTo("SALON_NOT_FOUND");
+        jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", salon);
+        assertThat(field(get("/salons/by-code/" + code, customer).body(), "code")).isEqualTo("SALON_NOT_FOUND");
+    }
+
+    @Test
+    void aSalonsNumberCountsAsASalonRead() {
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        for (int i = 0; i < 60; i++) {
+            assertThat(get(i % 2 == 0 ? "/salons/by-code/" + code : "/salons/" + salon, customer).status())
+                    .as("read " + (i + 1)).isEqualTo(200);
+        }
+        Reply over = get("/salons/by-code/" + code, customer);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_REQUESTS");
+        // A wrong number is refused before it counts
+        assertThat(get("/salons/by-code/12", customer2).status()).isEqualTo(400);
+    }
+
+    @Test
+    void whilePaymentsArentSetUpALapsedSalonIsStillFoundAndBooked() {
+        // No Razorpay settings here (PaymentsReady false): its subscription lapsed a day ago, yet nothing is hidden,
+        // as it couldn't have paid (with payments set up: SubscriptionIntegrationTest's aLapsedSalonIsHidden...)
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                + "VALUES (?, ?, ?, ?, ?)", salon, java.sql.Timestamp.from(CLOCK.instant().minus(Duration.ofDays(10))),
+                java.sql.Timestamp.from(CLOCK.instant().minus(Duration.ofDays(1))),
+                java.sql.Timestamp.from(CLOCK.instant()), java.sql.Timestamp.from(CLOCK.instant()));
+        assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).hasSize(1);
+        Reply booked = book(customer, at("12:00"), List.of(haircut), UUID.randomUUID());
+        assertThat(booked.status()).as(booked.text()).isEqualTo(201);
+    }
+
+    @Test
     void pausingHidesTheSalonAndStopsBookingsUntilResumed() {
         assertThat(post("/salon/pause", Map.of(), owner).status()).isEqualTo(200);
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).isEmpty();
@@ -1369,6 +1484,7 @@ class SalonBookingIntegrationTest {
     @Test
     void anAppAndBrowsersShareTheTenDevicesLimit() {
         for (int i = 0; i < 10; i++) {
+            redis.delete(redis.keys("rl:push-devices:*"));   // over hours: 5 new devices an hour at most (F1)
             assertThat(post("/me/push-subscriptions", subscription(FCM + "-" + i), customer).status()).isEqualTo(204);
             CLOCK.advance(Duration.ofSeconds(1));
         }
@@ -1379,6 +1495,29 @@ class SalonBookingIntegrationTest {
                 .isOne();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM push_subscriptions WHERE endpoint = ?", Integer.class,
                 FCM + "-0")).isZero();
+        // Nikhil's F1: kept 30 days for the account-moved message only
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM push_devices_retired WHERE endpoint = ?", Integer.class,
+                FCM + "-0")).isOne();
+    }
+
+    @Test
+    void atMostFiveNewDevicesAnHourAndOneAlreadySavedDoesntCount() {
+        // Nikhil's F1: nobody registers device after device to push the owner's phone off the ten in moments
+        // A refused one (not a push service) doesn't use one up
+        assertThat(post("/me/push-subscriptions", subscription("https://evil.example/x"), customer).status())
+                .isEqualTo(400);
+        for (int i = 0; i < 4; i++) {
+            assertThat(post("/me/push-subscriptions", subscription(FCM + "-" + i), customer).status()).isEqualTo(204);
+        }
+        assertThat(post("/me/push-devices", Map.of("token", APP_TOKEN), customer).status()).isEqualTo(204);
+        // The same ones again (the apps send theirs after every sign-in): no new device
+        assertThat(post("/me/push-devices", Map.of("token", APP_TOKEN), customer).status()).isEqualTo(204);
+        assertThat(post("/me/push-subscriptions", subscription(FCM + "-0"), customer).status()).isEqualTo(204);
+        // The 6th new one in the hour is refused
+        Reply sixth = post("/me/push-subscriptions", subscription(FCM + "-5"), customer);
+        assertThat(sixth.status()).isEqualTo(429);
+        assertThat(sixth.text()).contains("TOO_MANY_REQUESTS");
+        assertThat(count("push_subscriptions")).isEqualTo(5);
     }
 
     @Test

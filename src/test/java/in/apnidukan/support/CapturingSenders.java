@@ -19,8 +19,23 @@ public class CapturingSenders {
 
     public static final Map<String, String> LAST_SMS = new ConcurrentHashMap<>();
     public static final Map<String, String> LAST_EMAIL = new ConcurrentHashMap<>();
+    /** Which app each phone's last code was sent for: CUSTOMER, PARTNER, or "none" when the request didn't say. */
+    public static final Map<String, String> LAST_OTP_APP = new ConcurrentHashMap<>();
     /** How many emails each address got (tests that care clear it). */
     public static final Map<String, Integer> EMAILS_SENT = new ConcurrentHashMap<>();
+    /**
+     * The super admins' security alerts (SecurityAlerts), in the order sent: kept apart from LAST_EMAIL and
+     * EMAILS_SENT, so an alert about a sign-in never takes the place of the code a test is waiting for.
+     */
+    public static final java.util.List<Email> ALERTS = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** One email as sent. */
+    public record Email(String to, String subject, String body) {
+    }
+
+    /** Set to act as a server without the support code's SMS template (Pooja's M1): tests reset it. */
+    public static volatile boolean supportCodeOff;
+
     /** Set to make the email provider refuse (as Resend or SMTP do when down): tests reset it. */
     public static volatile boolean emailDown;
 
@@ -31,6 +46,22 @@ public class CapturingSenders {
             @Override
             public void sendOtp(String phone, String code) {
                 LAST_SMS.put(phone, "code " + code);
+            }
+
+            @Override
+            public void sendOtp(String phone, String code, in.apnidukan.auth.notify.OtpApp app) {
+                LAST_OTP_APP.put(phone, app == null ? "none" : app.name());
+                sendOtp(phone, code);
+            }
+
+            @Override
+            public void sendSupportCode(String phone, String code) {
+                LAST_SMS.put(phone, "support code " + code);
+            }
+
+            @Override
+            public boolean supportCodeReady() {
+                return !supportCodeOff;
             }
 
             @Override
@@ -47,6 +78,10 @@ public class CapturingSenders {
             if (emailDown) {
                 throw new in.apnidukan.common.error.ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
                         "EMAIL_FAILED", "We couldn't send the email. Please try again in a minute.");
+            }
+            if (subject.startsWith(in.apnidukan.common.notify.SecurityAlerts.SUBJECT_START)) {
+                ALERTS.add(new Email(to, subject, body));
+                return;
             }
             LAST_EMAIL.put(to, body);
             EMAILS_SENT.merge(to, 1, Integer::sum);

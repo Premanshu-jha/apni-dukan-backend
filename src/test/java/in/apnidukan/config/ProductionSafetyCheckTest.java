@@ -20,6 +20,9 @@ class ProductionSafetyCheckTest {
 
         @Override
         public void sendAccountMoved(String phone, String newPhoneEnding) { }
+
+        @Override
+        public void sendSupportCode(String phone, String code) { }
     };
     private final EmailSender realEmail = (to, subject, body) -> { };
     private final PushSender realPush = (device, payload) -> PushSender.Result.SENT;
@@ -51,19 +54,19 @@ class ProductionSafetyCheckTest {
     @Test
     void developmentAllowsConsoleCodesAndLocalhost() {
         assertThatCode(() -> ProductionSafetyCheck.check(false, new LoggingSmsSender(), new LoggingEmailSender(),
-                "http://localhost:5173", true, new LoggingPushSender())).doesNotThrowAnyException();
+                "http://localhost:5173", new LoggingPushSender())).doesNotThrowAnyException();
     }
 
     @Test
     void productionRefusesOtpsInTheLog() {
         assertThatThrownBy(() -> ProductionSafetyCheck.check(true, new LoggingSmsSender(), realEmail,
-                "https://shop.example.in", true, realPush)).hasMessageContaining("SMS_PROVIDER=log");
+                "https://shop.example.in", realPush)).hasMessageContaining("SMS_PROVIDER=log");
     }
 
     @Test
     void productionRefusesEmailCodesInTheLog() {
         assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms, new LoggingEmailSender(),
-                "https://shop.example.in", true, realPush)).hasMessageContaining("MAIL_ENABLED=false");
+                "https://shop.example.in", realPush)).hasMessageContaining("MAIL_ENABLED=false");
     }
 
     @Test
@@ -72,7 +75,7 @@ class ProductionSafetyCheckTest {
                 new in.apnidukan.auth.notify.SmtpEmailSender(
                         org.mockito.Mockito.mock(org.springframework.mail.javamail.JavaMailSender.class),
                         "shop@gmail.com", "app-password", ""),
-                "https://shop.example.in", true, realPush)).doesNotThrowAnyException();
+                "https://shop.example.in", realPush)).doesNotThrowAnyException();
     }
 
     @Test
@@ -80,36 +83,38 @@ class ProductionSafetyCheckTest {
         assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms,
                 new in.apnidukan.auth.notify.ResendEmailSender("re_key", "Apni Dukan <onboarding@resend.dev>",
                         in.apnidukan.auth.notify.ResendEmailSender.RESEND),
-                "https://shop.example.in", true, realPush)).hasMessageContaining("EMAIL_FROM");
+                "https://shop.example.in", realPush)).hasMessageContaining("EMAIL_FROM");
         assertThatCode(() -> ProductionSafetyCheck.check(true, realSms,
                 new in.apnidukan.auth.notify.ResendEmailSender("re_key", "Clozest <no-reply@clozest.in>",
                         in.apnidukan.auth.notify.ResendEmailSender.RESEND),
-                "https://shop.example.in", true, realPush)).doesNotThrowAnyException();
+                "https://shop.example.in", realPush)).doesNotThrowAnyException();
     }
 
     @Test
     void productionRefusesLocalhostOrAnyOriginInCors() {
-        assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "http://localhost:5173", true, realPush))
+        assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "http://localhost:5173", realPush))
                 .hasMessageContaining("CORS_ALLOWED_ORIGINS");
-        assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "*", true, realPush))
+        assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "*", realPush))
                 .hasMessageContaining("CORS_ALLOWED_ORIGINS");
     }
 
     @Test
-    void productionRefusesWithTheAccountMovedSmsOff() {
-        assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "https://shop.example.in", false, realPush))
-                .hasMessageContaining("SMS_ACCOUNT_MOVED_ENABLED");
+    void productionStartsWithTheAccountMovedSmsOffAndSaysTheNoticeIsEmailOnly() {
+        // Imran's re-check F4 (decision b): a WARN, not a refusal, until the DLT template is approved
+        assertThat(ProductionSafetyCheck.noteAccountMovedSms(true, false)).isTrue();
+        assertThat(ProductionSafetyCheck.noteAccountMovedSms(true, true)).isFalse();
+        assertThat(ProductionSafetyCheck.noteAccountMovedSms(false, false)).isFalse();
     }
 
     @Test
     void productionRefusesNotificationsInTheLog() {
-        assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "https://shop.example.in", true,
+        assertThatThrownBy(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "https://shop.example.in",
                 new LoggingPushSender())).hasMessageContaining("VAPID");
     }
 
     @Test
     void productionWithRealSettingsStarts() {
-        assertThatCode(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "https://shop.example.in", true, realPush))
+        assertThatCode(() -> ProductionSafetyCheck.check(true, realSms, realEmail, "https://shop.example.in", realPush))
                 .doesNotThrowAnyException();
     }
 
@@ -134,5 +139,31 @@ class ProductionSafetyCheckTest {
         assertThat(ProductionSafetyCheck.noteMigrationUser(true, true)).isTrue();
         assertThat(ProductionSafetyCheck.noteMigrationUser(true, false)).isFalse();
         assertThat(ProductionSafetyCheck.noteMigrationUser(false, true)).isFalse();
+    }
+
+    @Test
+    void theRealServerNeedsTheAccountMovedSmsTemplateSetAndNotBlankOnlyWhileTheSmsIsOn() {
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, true, null))
+                .hasMessageContaining("MSG91_ACCOUNT_MOVED_TEMPLATE_ID");
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, true, ""))
+                .hasMessageContaining("MSG91_ACCOUNT_MOVED_TEMPLATE_ID");
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, true, "   "))
+                .hasMessageContaining("MSG91_ACCOUNT_MOVED_TEMPLATE_ID");
+        assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, true, "64f0a1b2c3d4e5f6a7b8c9d0"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, false, ""))
+                .as("the SMS off: email and in-app notice only").doesNotThrowAnyException();
+        assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(false, true, ""))
+                .as("not the real server").doesNotThrowAnyException();
+    }
+
+    @Test
+    void theRealServerRefusesToRunPaymentFollowUpsInline() {
+        // Imran's F7: inline follow-ups are for tests; on the real server the webhook would wait for its calls
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkFollowUpsInline(true, true))
+                .hasMessageContaining("APP_PAYMENTS_FOLLOWUPS_INLINE");
+        assertThatCode(() -> ProductionSafetyCheck.checkFollowUpsInline(true, false)).doesNotThrowAnyException();
+        assertThatCode(() -> ProductionSafetyCheck.checkFollowUpsInline(false, true)).as("tests")
+                .doesNotThrowAnyException();
     }
 }

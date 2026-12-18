@@ -17,7 +17,7 @@ class PlanCheckTest {
     private final RazorpayGateway razorpay = mock(RazorpayGateway.class);
 
     private PlanCatalog catalog(String start, String grow, String pro) {
-        return new PlanCatalog(true, 500, "", start, grow, pro, "", "", "", "", false);
+        return new PlanCatalog(start, grow, pro, "", "", "");
     }
 
     @Test

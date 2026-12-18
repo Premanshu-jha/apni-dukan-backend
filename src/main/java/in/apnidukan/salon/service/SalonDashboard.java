@@ -1,6 +1,5 @@
 package in.apnidukan.salon.service;
 
-import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.security.RateLimiter;
@@ -59,10 +58,9 @@ import java.util.function.Supplier;
  * customers, income, services and barbers. The definitions are in the README's "Dashboard" section; the numbers
  * are read from DashboardStore (and CustomerStore's people).
  *
- * <p><b>Off until the plans launch:</b> app.dashboard.enabled (DASHBOARD_ENABLED) is false by default, and then
- * GET /salon/dashboard answers 404 DASHBOARD_OFF and /salon/dashboard/status says enabled false, so the app shows no
- * tab. The salon's plan (salon_plans, V120) decides which sections are sent; a salon without a row has
- * app.dashboard.default-plan (START). Nothing writes a plan yet, and no price, Razorpay or Google Play product reads it.
+ * <p><b>The salon's plan</b> decides which sections are sent: the one in effect from its subscription (SalonPlanStore:
+ * the trial's Pro, the plan paid for, Start when unpaid). A salon without a subscription yet (not approved) and
+ * without a salon_plans row (V120) has Start.
  *
  * <p><b>Fresh or cached:</b> this week's Visits is read every time (a walk-in added a moment ago shows at once). Every
  * other section is kept 5 minutes per salon on this server: busy hours, customers, due, who comes back and income
@@ -72,7 +70,7 @@ import java.util.function.Supplier;
  * <p><b>Load:</b> the heavy part is the customers' statements (each one pass over the salon's completed visits, as the
  * Customers list: 7 ms for 1,500 visits, up to a second for 60,000), at most once in 5 minutes per salon and plan. Two
  * bulkheads per server, so the heavy reads can never hold up the light ones: at most
- * {@code app.dashboard.heavy-reads-at-once} (2) of those core reads at the same moment, and at most
+ * {@code app.dashboard.heavy-reads-at-once} (1) of those core reads at the same moment, and at most
  * {@code app.dashboard.light-reads-at-once} (5, well below the read copy's pool of 10) of the rest (this week, a past week,
  * a month's services and barbers). One more of either is 503 SERVICE_BUSY with Retry-After, which the apps wait out.
  * At most
@@ -109,19 +107,21 @@ public class SalonDashboard {
     private final SalonAccess access;
     private final DashboardStore store;
     private final SalonPlanStore plans;
+    /** The numbers that replied STOP: not reminded on WhatsApp (Due's "Clozest reminds" count). */
+    /** Deepak 3: no walk-in is counted as reminded on WhatsApp before WhatsApp is set up. */
+    private final in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive;
     private final RateLimiter limits;
     private final Clock clock;
-    private final boolean enabled;
-    private final SalonPlan defaultPlan;
     private final int readsPerMinute;
     /** Reads running on this server now (the bulkhead). */
     /** The core reads (busy hours, customers, due, who comes back, income): the heavy ones. */
     private final Semaphore heavy;
     /** This week, a past week, a month's services and barbers: small reads by key. */
     private final Semaphore light;
-    private final Cache<CoreKey, Core> cores;
-    private final Cache<MonthKey, MonthView> months;
-    private final Cache<WeekKey, List<VisitsDay>> pastWeeks;
+    /** Each read once per key at a time, never holding back another salon's (OneLoad). */
+    private final OneLoad<CoreKey, Core> cores;
+    private final OneLoad<MonthKey, MonthView> months;
+    private final OneLoad<WeekKey, List<VisitsDay>> pastWeeks;
 
     /** The cached sections are per salon, plan and India day (Due runs from today). */
     private record CoreKey(UUID shopId, SalonPlan plan, LocalDate today) {
@@ -142,41 +142,38 @@ public class SalonDashboard {
         }
     }
 
-    public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans, RateLimiter limits,
-                          Clock clock,
-                          @Value("${app.dashboard.enabled:false}") boolean enabled,
-                          @Value("${app.dashboard.default-plan:START}") SalonPlan defaultPlan,
+    public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans,
+                          in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive, RateLimiter limits, Clock clock,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
-                          @Value("${app.dashboard.heavy-reads-at-once:2}") int heavyAtOnce,
+                          @Value("${app.dashboard.heavy-reads-at-once:1}") int heavyAtOnce,
                           @Value("${app.dashboard.light-reads-at-once:5}") int lightAtOnce,
                           @Value("${app.dashboard.cache-salons:5000}") long cacheSalons) {
         this.access = access;
         this.store = store;
         this.plans = plans;
+        this.whatsAppLive = whatsAppLive;
         this.limits = limits;
         this.clock = clock;
-        this.enabled = enabled;
-        this.defaultPlan = defaultPlan;
         this.readsPerMinute = readsPerMinute;
         // At least one (0 would refuse every read); never thrown from here (SpotBugs CT_CONSTRUCTOR_THROW)
         this.heavy = new Semaphore(Math.max(1, heavyAtOnce));
         this.light = new Semaphore(Math.max(1, lightAtOnce));
         long size = Math.max(1, cacheSalons);
         // Kept by the app's clock, so tests can move time on
-        this.cores = Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos).build();
-        this.months = Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos).build();
-        this.pastWeeks = Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos).build();
+        this.cores = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
+                .<CoreKey, Core>build());
+        this.months = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
+                .<MonthKey, MonthView>build());
+        this.pastWeeks = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT)
+                .ticker(this::nanos).<WeekKey, List<VisitsDay>>build());
     }
 
     private long nanos() {
         return TimeUnit.MILLISECONDS.toNanos(clock.millis());
     }
 
-    /** Whether the app shows the tab: the setting is on and the caller owns the salon. */
+    /** Whether the app shows the tab: the caller owns the salon. */
     public DashboardStatus status(UUID userId) {
-        if (!enabled) {
-            return new DashboardStatus(false, null);
-        }
         Caller c = access.caller(userId);
         if (!c.isOwner()) {
             return new DashboardStatus(false, null);
@@ -191,9 +188,6 @@ public class SalonDashboard {
      * @param month the month of Best services and Each barber (YYYY-MM; null: this month), 0 to 5 months back
      */
     public DashboardView dashboard(UUID userId, String week, String month) {
-        if (!enabled) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "DASHBOARD_OFF", "The dashboard isn't open yet.");
-        }
         Caller c = access.caller(userId);
         if (!c.isOwner()) {
             throw SalonAccess.notAllowed();
@@ -222,7 +216,7 @@ public class SalonDashboard {
             throw invalid("month", "a month from " + earliestMonth + " to " + thisMonth);
         }
 
-        Core core = cores.get(new CoreKey(shopId, plan, today), k -> guarded(heavy, () -> core(shopId, plan, now, today)));
+        Core core = cores.get(new CoreKey(shopId, plan, today), () -> guarded(heavy, () -> core(shopId, plan, now, today)));
         LocalDate approvedOn = core.approvedOn();
         LocalDate earliestWeek = earliestWeek(thisMonday, approvedOn);
         if (shownWeek.isBefore(earliestWeek)) {
@@ -232,13 +226,13 @@ public class SalonDashboard {
         List<VisitsDay> days = shownWeek.equals(thisMonday)
                 ? guarded(light, () -> weekDays(shopId, shownWeek, true, now, approvedOn, core.hours()))
                 : pastWeeks.get(new WeekKey(shopId, shownWeek),
-                        k -> guarded(light, () -> weekDays(shopId, shownWeek, false, now, approvedOn, core.hours())));
+                        () -> guarded(light, () -> weekDays(shopId, shownWeek, false, now, approvedOn, core.hours())));
         // A first walk-in added a moment ago ends the empty state at once, even while the rest is cached
         boolean hasAny = core.hasAny()
                 || days.stream().anyMatch(d -> d.done() > 0 || d.booked() > 0);
         MonthView monthView = plan.includes(SalonPlan.PRO)
                 ? months.get(new MonthKey(shopId, shownMonth, today),
-                        k -> guarded(light, () -> month(shopId, shownMonth, thisMonth, earliestMonth, today)))
+                        () -> guarded(light, () -> month(shopId, shownMonth, thisMonth, earliestMonth, today)))
                 : null;
         return new DashboardView(plan.name(), now, approvedOn, hasAny, core.default14(),
                 new VisitsView(shownWeek, thisMonday, earliestWeek, days), core.busy(), core.customers(), core.due(),
@@ -265,7 +259,11 @@ public class SalonDashboard {
             DashboardStore.Ring r = store.ring(shopId, now);
             ring = new RingView(r.total() >= MIN_CUSTOMERS, r.total(), r.fresh(), r.away(), r.regular(), r.other());
             DashboardStore.DueList d = store.due(shopId, now, today, today.plusDays(DUE_DAYS - 1L), DUE_SHOWN);
-            due = new DueView(d.count(), d.auto(), d.items().stream()
+            // Walk-ins Clozest reminds on WhatsApp too (Grow and Pro): those a message would really go to now, by the
+            // sending's own rule (Sneha's A5: the month's cap, the salon live, STOP, the yes, 1 a day and 4 a month);
+            // none while WhatsApp isn't set up (Deepak 3)
+            int onWhatsApp = whatsAppLive.wouldMessage(shopId, d.walkInPhones());
+            due = new DueView(d.count(), d.auto() + onWhatsApp, d.items().stream()
                     .map(i -> new DueItem(i.id(), i.name(), i.service(), i.dueOn())).toList());
             List<DashboardStore.Cohort> cohorts = store.back(shopId, now, today);
             int newOnes = cohorts.stream().mapToInt(DashboardStore.Cohort::total).sum();
@@ -408,7 +406,7 @@ public class SalonDashboard {
     // ---------- checks ----------
 
     private SalonPlan planOf(UUID shopId) {
-        return plans.planOf(shopId).orElse(defaultPlan);
+        return plans.planOf(shopId).orElse(SalonPlan.START);
     }
 
     /** ‹ stops 12 weeks back, or at the week of approval if that is nearer (this week when never approved). */

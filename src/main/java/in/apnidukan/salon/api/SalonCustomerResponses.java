@@ -18,8 +18,9 @@ public final class SalonCustomerResponses {
      * @param kind         ONLINE (booked on Clozest) or WALK_IN
      * @param name         the account's name now, or the walk-in's latest typed name; null when there is none (an
      *                     account deleted or without a name, a walk-in with only a number): the app says "Customer"
-     * @param phone        a walk-in's number as typed at the counter; an online customer's number only while
-     *                     app.customers.show-phones is on (off by default); else null
+     * @param phone        a walk-in's number as typed at the counter, or an online customer's number for the owner
+     *                     only (null for a helper); null when there is none (an account deleted, a walk-in without
+     *                     a number)
      * @param usual        their usual services, most frequent first (at most 2)
      * @param regular      3 or more visits; newCustomer: the first visit within the last 30 days; away: hasn't come
      *                     for longer than their usual services' come-back interval (60 days without one)

@@ -431,10 +431,13 @@ public class ShopAdminService {
         addressRequests.pending(shopId).ifPresent(r -> applyAddressRequest(adminId, shop, r));
         dashboardCounts.clearAfterCommit();
         String name = shop.details().name();
-        // The plan it has in the trial and keeps if it pays (plans on), else the single price of before
-        in.apnidukan.shops.domain.Plan plan = subscriptions.approvalPlan();
-        int price = subscriptions.priceOf(plan);
-        String then = plan == null ? "₹" + price : SubscriptionService.named(plan, ", ") + "₹" + price;
+        // The three plans' prices from the catalogue (₹1,999: Indian grouping), for the trial line (Pooja 9fb6545 §5)
+        String start = in.apnidukan.common.notify.IndianRupees.format(
+                subscriptions.priceOf(in.apnidukan.shops.domain.Plan.START));
+        String grow = in.apnidukan.common.notify.IndianRupees.format(
+                subscriptions.priceOf(in.apnidukan.shops.domain.Plan.GROW));
+        String pro = in.apnidukan.common.notify.IndianRupees.format(
+                subscriptions.priceOf(in.apnidukan.shops.domain.Plan.PRO));
         if (wasLive) {
             tellOwner(shop, "SHOP_RECHECKED", "Your changes are checked",
                     "Our field team checked the changes to " + name + ". Nothing more to do.",
@@ -442,14 +445,15 @@ public class ShopAdminService {
         } else if (shop.getType() == in.apnidukan.shops.domain.ShopType.SALON) {
             tellOwner(shop, "SHOP_APPROVED", "Your shop is live",
                     name + " is approved. Customers nearby can find it now."
-                            + trialEnds.map(ends -> " Your free trial runs until " + SubscriptionService.day(ends)
-                                    + "; then " + then + " a month. Nothing to pay now.")
+                            + trialEnds.map(ends -> " Your free trial, with everything in Clozest Pro, runs until "
+                                    + SubscriptionService.day(ends) + ", with up to 150 WhatsApp messages a month. "
+                                    + "Before then, pick your plan in Subscription: "
+                                    + "Clozest Start ₹" + start + ", Clozest Grow ₹" + grow + " or Clozest Pro ₹" + pro
+                                    + " a month. Nothing to pay now.")
                                     .orElse(""),
-                    Text.of("SHOP_APPROVED", Map.of("name", name, "trial", trialEnds.<Object>map(ends -> plan == null
-                            ? Text.of("SHOP_APPROVED.trial", Map.of("day", SubscriptionService.dayValue(ends),
-                                    "price", price))
-                            : Text.of("SHOP_APPROVED.trialPlan", Map.of("day", SubscriptionService.dayValue(ends),
-                                    "price", price, "plan", PlanChanges.label(plan)))).orElse(""))));
+                    Text.of("SHOP_APPROVED", Map.of("name", name, "trial", trialEnds.<Object>map(ends ->
+                            Text.of("SHOP_APPROVED.trialPlan", Map.of("day", SubscriptionService.dayValue(ends),
+                                    "start", start, "grow", grow, "pro", pro))).orElse(""))));
         } else {
             tellOwner(shop, "SHOP_APPROVED", "Your shop is live",
                     name + " is approved. Customers nearby can find it now.",

@@ -49,6 +49,32 @@ public class NotificationStore {
                 n.aboutUserId());
     }
 
+    /**
+     * Nikhil's F2: a push for exactly these devices (ids of push_subscriptions or push_devices_retired), in the caller's
+     * transaction, sent by NotificationSendJob with its retries (a restart in between loses nothing).
+     */
+    public void insertTo(Notice n, List<UUID> deviceIds, Instant now) {
+        Instant sendAt = n.sendAt().isBefore(now) ? now : n.sendAt();
+        Object[] ids = deviceIds.toArray();
+        jdbc.update("INSERT INTO notification_jobs (id, user_id, channel, type, ref_id, title, body, url, "
+                        + "sms_variables, send_at, status, attempts, next_try_at, created_at, about_user_id, to_devices) "
+                        + "VALUES (?, ?, 'PUSH', ?, ?, ?, ?, ?, NULL, ?, 'PENDING', 0, ?, ?, ?, ?)",
+                ps -> {
+                    ps.setObject(1, UUID.randomUUID());
+                    ps.setObject(2, n.userId());
+                    ps.setString(3, n.type());
+                    ps.setObject(4, n.refId());
+                    ps.setString(5, n.title());
+                    ps.setString(6, n.body());
+                    ps.setString(7, n.url());
+                    ps.setObject(8, at(sendAt));
+                    ps.setObject(9, at(sendAt));
+                    ps.setObject(10, at(now));
+                    ps.setObject(11, n.aboutUserId());
+                    ps.setArray(12, ps.getConnection().createArrayOf("uuid", ids));
+                });
+    }
+
     /** One message on one channel for each pair, in batched statements (a salon suspended with 2,000 bookings). */
     public void insertAll(List<Map.Entry<Notice, Channel>> rows, Instant now) {
         if (rows.isEmpty()) {
@@ -72,7 +98,7 @@ public class NotificationStore {
         if (refIds.isEmpty()) {
             return 0;
         }
-        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? "
+        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ?" + BLANK_IF_DELETED
                 + "WHERE ref_id = ANY (?) AND status = 'PENDING'", ps -> {
                     ps.setObject(1, at(now));
                     ps.setArray(2, ps.getConnection().createArrayOf("uuid", refIds.toArray()));
@@ -80,15 +106,27 @@ public class NotificationStore {
     }
 
     public int cancelPending(UUID refId, Instant now) {
-        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? "
+        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ?" + BLANK_IF_DELETED
                 + "WHERE ref_id = ? AND status = 'PENDING'", at(now), refId);
     }
 
     /** cancelPending for one type of message about that subject (through ix_notification_jobs_ref as well). */
     public int cancelPending(UUID refId, String type, Instant now) {
-        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? "
+        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ?" + BLANK_IF_DELETED
                 + "WHERE ref_id = ? AND type = ? AND status = 'PENDING'", at(now), refId, type);
     }
+
+    /**
+     * Siddharth's M2: a cancelled message for exactly some devices (account moved, email added) of a deleted account
+     * is emptied as it ends, as in record and giveUp (the account's wipe passes over it while it waits).
+     */
+    private static final String BLANK_IF_DELETED = ", "
+            + "title = CASE WHEN to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = notification_jobs.user_id "
+            + "AND u.deleted_at IS NOT NULL) THEN '' ELSE title END, "
+            + "body = CASE WHEN to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = notification_jobs.user_id "
+            + "AND u.deleted_at IS NOT NULL) THEN '' ELSE body END, "
+            + "url = CASE WHEN to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = notification_jobs.user_id "
+            + "AND u.deleted_at IS NOT NULL) THEN NULL ELSE url END ";
 
     // ---------- the in-app list ----------
 
@@ -231,8 +269,11 @@ public class NotificationStore {
      * out empty.
      */
     public int cancelPendingForUser(UUID userId, Instant now) {
+        // Nikhil's F2b: never an account-moved message (to the devices from before a move): deleting the account
+        // straight after moving it doesn't stop the warning to the old owner's devices
         return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? "
-                + "WHERE (user_id = ? OR about_user_id = ?) AND status = 'PENDING'", at(now), userId, userId);
+                + "WHERE (user_id = ? OR about_user_id = ?) AND status = 'PENDING' AND to_devices IS NULL", at(now),
+                userId, userId);
     }
 
     // ---------- salon messages of people who left a salon (SalonMessagePurgeJob) ----------
@@ -256,8 +297,8 @@ public class NotificationStore {
      * ix_notification_jobs_user_pending.
      */
     public int cancelPendingSalon(java.util.Collection<UUID> userIds, Instant now) {
-        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? WHERE user_id = ANY (?) "
-                + "AND status = 'PENDING' AND type LIKE 'SALON\\_%'", ps -> {
+        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ?" + BLANK_IF_DELETED
+                + "WHERE user_id = ANY (?) AND status = 'PENDING' AND type LIKE 'SALON\\_%'", ps -> {
                     ps.setObject(1, at(now));
                     ps.setArray(2, ps.getConnection().createArrayOf("uuid", userIds.toArray()));
                 });
@@ -355,7 +396,8 @@ public class NotificationStore {
                 emptied AS (
                     UPDATE notification_jobs SET title = '', body = '', url = NULL, sms_variables = NULL
                     WHERE id IN (SELECT id FROM slice)
-                    AND NOT (title = '' AND body = '' AND url IS NULL AND sms_variables IS NULL))
+                    AND NOT (title = '' AND body = '' AND url IS NULL AND sms_variables IS NULL)
+                    AND NOT (status = 'PENDING' AND to_devices IS NOT NULL))
                 SELECT id FROM slice ORDER BY id DESC LIMIT 1""", UUID.class, userId, afterId, max);
         return last.stream().findFirst();
     }
@@ -366,9 +408,12 @@ public class NotificationStore {
      * false. Reads all their rows once, only at the end.
      */
     public boolean wipeDone(UUID userId) {
+        // Siddharth's L4: a waiting message for exactly some devices (kept to warn the old owner, F2b) doesn't hold
+        // the wipe open; it is emptied when it ends (record, giveUp)
         int ended = jdbc.update("DELETE FROM account_wipes WHERE user_id = ? AND NOT EXISTS (SELECT 1 FROM "
                 + "notification_jobs WHERE user_id = ? AND NOT (title = '' AND body = '' AND url IS NULL "
-                + "AND sms_variables IS NULL))", userId, userId);
+                + "AND sms_variables IS NULL) AND NOT (status = 'PENDING' AND to_devices IS NOT NULL))", userId,
+                userId);
         if (ended == 0) {
             wipeProgress(userId, new UUID(0, 0));
         }
@@ -416,11 +461,12 @@ public class NotificationStore {
                         UPDATE notification_jobs SET next_try_at = ?, attempts = attempts + 1
                         WHERE id IN (SELECT id FROM due)
                         RETURNING id, user_id, channel, type, title, body, url, sms_variables, attempts,
-                            sent_devices""",
+                            sent_devices, to_devices""",
                 (rs, i) -> new NotificationJob(rs.getObject("id", UUID.class), rs.getObject("user_id", UUID.class),
                         Channel.valueOf(rs.getString("channel")), rs.getString("type"), rs.getString("title"),
                         rs.getString("body"), rs.getString("url"), decode(rs.getString("sms_variables")),
-                        rs.getInt("attempts"), uuids(rs.getArray("sent_devices"))),
+                        rs.getInt("attempts"), uuids(rs.getArray("sent_devices")),
+                        rs.getArray("to_devices") == null ? null : uuids(rs.getArray("to_devices"))),
                 at(now), maxAttempts, max, at(now.plus(lease)));
     }
 
@@ -429,7 +475,14 @@ public class NotificationStore {
      * as FAILED, so they aren't claimed forever.
      */
     public int giveUp(int maxAttempts, Instant now) {
-        return jdbc.update("UPDATE notification_jobs SET status = 'FAILED', finished_at = ? "
+        // L4: one for exactly some devices, of a deleted account, emptied as it ends (see record)
+        return jdbc.update("UPDATE notification_jobs j SET status = 'FAILED', finished_at = ?, "
+                + "title = CASE WHEN j.to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = j.user_id "
+                + "AND u.deleted_at IS NOT NULL) THEN '' ELSE j.title END, "
+                + "body = CASE WHEN j.to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = j.user_id "
+                + "AND u.deleted_at IS NOT NULL) THEN '' ELSE j.body END, "
+                + "url = CASE WHEN j.to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = j.user_id "
+                + "AND u.deleted_at IS NOT NULL) THEN NULL ELSE j.url END "
                 + "WHERE status = 'PENDING' AND attempts >= ? AND next_try_at <= ?", at(now), maxAttempts, at(now));
     }
 
@@ -496,7 +549,12 @@ public class NotificationStore {
                     status = COALESCE(o.status, j.status),
                     finished_at = CASE WHEN o.status IS NULL THEN j.finished_at ELSE o.at::timestamptz END,
                     next_try_at = CASE WHEN o.status IS NULL THEN o.at::timestamptz ELSE j.next_try_at END,
-                    sent_devices = COALESCE(o.sent::uuid[], j.sent_devices)
+                    sent_devices = COALESCE(o.sent::uuid[], j.sent_devices),
+                    -- Siddharth's L4: a message for exactly some devices (account moved, email added), finished,
+                    -- of a deleted account: emptied now (the account's wipe passed over it while it waited)
+                    title = CASE WHEN o.status IS NOT NULL AND j.to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = j.user_id AND u.deleted_at IS NOT NULL) THEN '' ELSE j.title END,
+                    body = CASE WHEN o.status IS NOT NULL AND j.to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = j.user_id AND u.deleted_at IS NOT NULL) THEN '' ELSE j.body END,
+                    url = CASE WHEN o.status IS NOT NULL AND j.to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = j.user_id AND u.deleted_at IS NOT NULL) THEN NULL ELSE j.url END
                 FROM unnest(?::uuid[], ?::text[], ?::text[], ?::text[], ?::text[]) AS o(id, status, at, lease, sent)
                 WHERE j.id = o.id AND j.status = 'PENDING' AND j.next_try_at = o.lease::timestamptz""", ps -> {
             ps.setArray(1, ps.getConnection().createArrayOf("uuid", ids));

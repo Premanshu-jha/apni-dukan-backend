@@ -34,13 +34,57 @@ public class ProductionSafetyCheck {
                                  PushSender push, ClientAddress client, HumanCheck humans,
                                  @Value("${spring.flyway.url:}") String migrationUrl,
                                  @Value("${spring.datasource.url:}") String appUrl, AddressLocator addresses,
-                                 @Value("${spring.flyway.enabled:true}") boolean migrateOnStart) {
-        check(production, sms, email, corsOrigins, accountMovedSms, push);
+                                 @Value("${spring.flyway.enabled:true}") boolean migrateOnStart,
+                                 @Value("${app.sms.msg91.account-moved-template-id:}") String accountMovedTemplateId,
+                                 @Value("${app.payments.follow-ups.inline:false}") boolean followUpsInline) {
+        checkFollowUpsInline(production, followUpsInline);
+        check(production, sms, email, corsOrigins, push);
+        noteAccountMovedSms(production, accountMovedSms);
+        checkAccountMovedTemplate(production, accountMovedSms, accountMovedTemplateId);
         noteAddressSearch(production, addresses.enabled());
         checkSignInAbuse(production, client.configured(), humans.enabled());
         checkEdge(production, client.header());
         checkMigrationUrl(production, migrateOnStart, migrationUrl, appUrl);
         noteMigrationUser(production, migrateOnStart);
+    }
+
+    /**
+     * Imran's F7: app.payments.follow-ups.inline (APP_PAYMENTS_FOLLOWUPS_INLINE) is for tests only: on the real server
+     * it would make Razorpay's webhook wait for the calls it starts (and time out). Refused there.
+     */
+    static void checkFollowUpsInline(boolean production, boolean inline) {
+        if (production && inline) {
+            throw new IllegalStateException("APP_PRODUCTION=true but app.payments.follow-ups.inline is true "
+                    + "(APP_PAYMENTS_FOLLOWUPS_INLINE): that is for tests only; unset it.");
+        }
+    }
+
+    /**
+     * Imran's re-check F4 (decision b): the account-moved SMS waits for its DLT template's approval. Until it is on
+     * (SMS_ACCOUNT_MOVED_ENABLED=true), the real server starts and says so once: an account move is told by the email
+     * notice only (an accepted risk, docs/release/2026-12-18.md §8). Returns whether it warned.
+     */
+    static boolean noteAccountMovedSms(boolean production, boolean enabled) {
+        if (production && !enabled) {
+            log.warn("APP_PRODUCTION=true and SMS_ACCOUNT_MOVED_ENABLED=false: account-moved SMS off: email and in-app notice only "
+                    + "(turn it on once its DLT template is approved)");
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Pooja's H3: on the real server with the account-moved SMS on, its own MSG91 template
+     * (MSG91_ACCOUNT_MOVED_TEMPLATE_ID, its own DLT template) must be set and not blank (spaces only count as blank).
+     * With the SMS off (above) it isn't needed. The check is only that a value is there: whether MSG91 knows the id is
+     * seen at the first send (MSG91 then refuses, and the error is logged). Msg91SmsSender refuses the same pair.
+     */
+    static void checkAccountMovedTemplate(boolean production, boolean enabled, String templateId) {
+        if (production && enabled && (templateId == null || templateId.isBlank())) {
+            throw new IllegalStateException("APP_PRODUCTION=true and SMS_ACCOUNT_MOVED_ENABLED=true but "
+                    + "MSG91_ACCOUNT_MOVED_TEMPLATE_ID is not set: the old phone is told when an account is moved, on "
+                    + "its own DLT template. Set the MSG91 template id of the account-moved SMS.");
+        }
     }
 
     /**
@@ -124,8 +168,7 @@ public class ProductionSafetyCheck {
         }
     }
 
-    static void check(boolean production, SmsSender sms, EmailSender email, String corsOrigins,
-                      boolean accountMovedSms, PushSender push) {
+    static void check(boolean production, SmsSender sms, EmailSender email, String corsOrigins, PushSender push) {
         if (!production) {
             return;
         }
@@ -145,10 +188,6 @@ public class ProductionSafetyCheck {
         if (email instanceof ResendEmailSender resend && resend.usesTestSender()) {
             throw new IllegalStateException("APP_PRODUCTION=true but EMAIL_FROM is Resend's test address: it only "
                     + "reaches the Resend account's own inbox. Verify the app's domain in Resend and send from it.");
-        }
-        if (!accountMovedSms) {
-            throw new IllegalStateException("APP_PRODUCTION=true but SMS_ACCOUNT_MOVED_ENABLED=false: the old phone "
-                    + "must be told when an account is moved. Add the DLT template and turn it on.");
         }
         if (push instanceof LoggingPushSender) {
             throw new IllegalStateException("APP_PRODUCTION=true but VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY are not set: "

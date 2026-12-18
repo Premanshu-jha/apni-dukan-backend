@@ -45,12 +45,10 @@ class RazorpayGatewayTest {
     void withoutKeysOrPlanPaymentsAreOffAndSayWhy() {
         RazorpayGateway off = gateway("rzp_live_1", "s", "h", "");
         assertThat(off.configured()).isFalse();
-        // Keys without the single plan: the three plans' own Razorpay plans may still be set (PlanCatalog)
+        // Keys without the single plan: the three plans' own Razorpay plans are PlanCatalog's
         assertThat(off.keysSet()).isTrue();
         assertThat(off.keyId()).isEqualTo("rzp_live_1");
-        assertThatThrownBy(() -> off.createSubscription(UUID.randomUUID(), Instant.now()))
-                .isInstanceOf(ApiException.class);
-        assertThatThrownBy(() -> off.createSubscription(UUID.randomUUID(), Instant.now(), "", null, 0))
+        assertThatThrownBy(() -> off.createSubscription(UUID.randomUUID(), Instant.now(), "", null))
                 .isInstanceOfSatisfying(ApiException.class,
                         e -> assertThat(e.getCode()).isEqualTo("SUBSCRIPTIONS_OFF"));
         RazorpayGateway noKeys = gateway("", "", "h", "plan_1");
@@ -64,8 +62,22 @@ class RazorpayGatewayTest {
     @Test
     void noRazorpayAnswerIsAShort503NotAHang() {
         RazorpayGateway down = gateway("rzp_test_1", "s", "h", "plan_1");   // nothing listens on port 1
-        assertThatThrownBy(() -> down.createSubscription(UUID.randomUUID(), null))
+        assertThatThrownBy(() -> down.createSubscription(UUID.randomUUID(), null, "plan_g", null))
                 .isInstanceOfSatisfying(ApiException.class,
                         e -> assertThat(e.getCode()).isEqualTo("PAYMENTS_UNAVAILABLE"));
+    }
+
+    @Test
+    void aRefundsNoteGivesItsRealReason() {
+        // Tanvi's P12: never "charged twice" for a refund that isn't one
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote("SAME_MONTH"))
+                .isEqualTo("second charge for the same month");
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote("AFTER_STOP"))
+                .isEqualTo("charged after AutoPay was stopped");
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote("SHOP_CLOSED"))
+                .isEqualTo("charged after the salon closed");
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote("LATE_DIFFERENCE"))
+                .isEqualTo("plan change paid after it was dropped or replaced");
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote(null)).isEqualTo("refund by Clozest");
     }
 }

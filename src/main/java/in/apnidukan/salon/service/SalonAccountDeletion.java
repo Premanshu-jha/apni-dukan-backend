@@ -65,6 +65,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final SalonOfferStore offers;
     private final SalonSummaryStore summaries;
     private final PrivacyVault vault;
+    private final in.apnidukan.salon.repo.BirthdayStore birthdays;
 
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
             .withZone(SalonTime.ZONE);
@@ -72,8 +73,10 @@ class SalonAccountDeletion implements AccountDeletionListener {
     SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff, SalonAccessStore access,
                          ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
-                         SalonOfferStore offers, SalonSummaryStore summaries, PrivacyVault vault) {
+                         SalonOfferStore offers, SalonSummaryStore summaries, PrivacyVault vault,
+                         in.apnidukan.salon.repo.BirthdayStore birthdays) {
         this.vault = vault;
+        this.birthdays = birthdays;
         this.offers = offers;
         this.summaries = summaries;
         this.ratings = ratings;
@@ -112,6 +115,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
     @Transactional(propagation = Propagation.MANDATORY)
     public void accountDeleted(UUID userId, Instant now) {
         summaries.forget(userId);
+        birthdays.deleteUser(userId);   // the birthday goes with the account at once (customer policy keepDelete)
         // Waits for a booking or move of theirs in progress; one waiting behind this sees the account deleted
         // (BookingService checks that after taking the same lock) and is refused
         appointments.lockCustomer(userId);
