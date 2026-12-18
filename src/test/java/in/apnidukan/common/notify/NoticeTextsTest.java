@@ -55,9 +55,10 @@ class NoticeTextsTest {
                         + "salon what went well.");
         assertThat(NoticeTexts.render(Language.EN, "SHOP_APPROVED.body", Map.of("name", "N", "trial",
                 Text.of("SHOP_APPROVED.trialPlan", Map.of("day", new Day(LocalDate.of(2026, 12, 20), "d MMM yyyy"),
-                        "price", 999, "plan", "Clozest Grow")))))
-                .contains("N is approved. Customers nearby can find it now. Your free trial runs until 20 Dec 2026; "
-                        + "then Clozest Grow, ₹999 a month. Nothing to pay now.");
+                        "start", "499", "grow", "999", "pro", "1,999")))))
+                .contains("N is approved. Customers nearby can find it now. Your free trial, with everything in "
+                        + "Clozest Pro, runs until 20 Dec 2026. Before then, pick your plan in Subscription: Clozest "
+                        + "Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay now.");
     }
 
     @Test

@@ -338,7 +338,9 @@ class PlanChangeIntegrationTest {
                 + "bookable_until = trial_ends_at + interval '3 days' WHERE shop_id = ?", salon);
         // The approval's message names the salon's plan (the trial's) with its price
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
-                + "'%free trial runs until 10 Dec 2026; then Clozest Grow, ₹999 a month. Nothing to pay now.%'"))
+                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026. Before then, pick your plan "
+                + "in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
+                + "now.%'"))
                 .isEqualTo(1);
 
         Reply start = post("/shops/me/subscription/checkout", Map.of("plan", "START"), owner);

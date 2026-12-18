@@ -97,4 +97,20 @@ class PanelNoticeTextsTest {
                     .hasValueSatisfying(b -> assertThat(b).contains("Sharma Hair").contains("Clozest"));
         }
     }
+
+    @Test
+    void theApprovalsTrialLineNamesProAndAllThreePricesInEveryLanguage() {
+        Text trial = Text.of("SHOP_APPROVED.trialPlan", Map.of("day", new Day(LocalDate.of(2026, 12, 20), "d MMM yyyy"),
+                "start", IndianRupees.format(499), "grow", IndianRupees.format(999), "pro", IndianRupees.format(1999)));
+        assertThat(NoticeTexts.render(Language.EN, "SHOP_APPROVED.trialPlan", trial.values()))
+                .contains(" Your free trial, with everything in Clozest Pro, runs until 20 Dec 2026. Before then, pick "
+                        + "your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a "
+                        + "month. Nothing to pay now.");
+        for (Language l : Language.values()) {
+            assertThat(NoticeTexts.render(l, "SHOP_APPROVED.trialPlan", trial.values())).as(l.code())
+                    .hasValueSatisfying(t -> assertThat(t).startsWith(" ").contains("Clozest Pro")
+                            .contains("₹499").contains("₹999").contains("₹1,999").contains("2026")
+                            .doesNotContain("{"));
+        }
+    }
 }
