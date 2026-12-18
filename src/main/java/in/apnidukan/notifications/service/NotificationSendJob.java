@@ -653,9 +653,11 @@ public class NotificationSendJob {
     public static final Duration DEFAULT_TTL = Duration.ofHours(6);
     public static final Duration ACCOUNT_MOVED_TTL = Duration.ofDays(28);
 
-    /** Nikhil's F2: the account-moved message waits up to 28 days (FCM's longest) for a phone that is off. */
+    /** Nikhil's F2: the account-moved and email-added messages wait up to 28 days (FCM's longest) for a phone that is off. */
     public static Duration ttl(String type) {
-        return in.apnidukan.common.notify.AccountMovedAlerts.TYPE.equals(type) ? ACCOUNT_MOVED_TTL : DEFAULT_TTL;
+        return in.apnidukan.common.notify.AccountMovedAlerts.TYPE.equals(type)
+                || in.apnidukan.common.notify.AccountMovedAlerts.EMAIL_ADDED.equals(type) ? ACCOUNT_MOVED_TTL
+                : DEFAULT_TTL;
     }
 
     /** What the app's service worker receives: {"type","title","body","url"}. */
