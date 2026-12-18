@@ -99,6 +99,22 @@ class PanelNoticeTextsTest {
                     .doesNotContain("Clozest Grow").doesNotContain("Clozest Pro").doesNotContain("₹")
                     .doesNotContain("{plan}").doesNotContain("{price}");
         }
+        // And in every language: filled in (the trial's own word, the pay-by day), no plan or price named
+        for (Language l : Language.values()) {
+            String trialWord = NoticeTexts.template(l, "sub.freeTrial").orElseThrow();
+            assertThat(NoticeTexts.title(l, ended)).as(l.code())
+                    .hasValueSatisfying(t -> assertThat(t).contains(trialWord).doesNotContain("{"));
+            assertThat(NoticeTexts.body(l, ended)).as(l.code()).hasValueSatisfying(b -> assertThat(b)
+                    .contains("Clozest").contains("2026").doesNotContain("{"));
+            assertThat(NoticeTexts.title(l, Text.of("SUBSCRIPTION_HIDDEN_PICK"))).as(l.code()).isPresent();
+            assertThat(NoticeTexts.body(l, Text.of("SUBSCRIPTION_HIDDEN_PICK"))).as(l.code())
+                    .hasValueSatisfying(b -> assertThat(b).contains("Clozest").doesNotContain("{"));
+            for (String key : List.of("SUBSCRIPTION_ENDED_PICK", "SUBSCRIPTION_HIDDEN_PICK")) {
+                assertThat(NoticeTexts.template(l, key + ".body").orElseThrow()).as(l.code() + " " + key)
+                        .doesNotContain("Clozest Start").doesNotContain("Clozest Grow").doesNotContain("Clozest Pro")
+                        .doesNotContain("₹").doesNotContain("{plan}").doesNotContain("{price}");
+            }
+        }
         assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_AUTOPAY_PLAN", Map.of("plan", "Clozest Pro",
                 "price", IndianRupees.format(1999)))))
                 .contains("Clozest Pro: ₹1,999 will be paid each month by itself, until you stop it.");
