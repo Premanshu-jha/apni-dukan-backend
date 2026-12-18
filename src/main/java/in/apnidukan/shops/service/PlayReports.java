@@ -49,6 +49,8 @@ public class PlayReports {
      * then hourly) is FAILED, with an ERROR: reported by hand. Waiting for the payment's own report isn't a try.
      */
     public static final int MAX_REFUND_ATTEMPTS = 30;
+    /** Neha's R3: a refund report waits at most this long for its payment's own report, then FAILED (by hand). */
+    public static final Duration MAX_REFUND_WAIT = Duration.ofHours(24);
     static final Duration LATE = Duration.ofHours(20);
     /** A round's time; its claimed rows wait {@link #CLAIM} before another round may take them. */
     static final Duration ROUND = Duration.ofMinutes(3);
@@ -224,7 +226,14 @@ public class PlayReports {
                 continue;
             }
             if (!"DONE".equals(of)) {
-                // Waiting for the payment's own report: not a try (G3)
+                // Waiting for the payment's own report: not a try (G3), but not for ever (R3): after a day, by hand
+                if (!now.isBefore(r.createdAt().plus(MAX_REFUND_WAIT))) {
+                    if (Boolean.TRUE.equals(transactions.execute(s -> reports.refundGivenUp(r.id())))) {
+                        log.error("Refund report {} waited {} hours for its payment's own report ({}): report both by "
+                                + "hand in Play Console", r.id(), MAX_REFUND_WAIT.toHours(), r.transactionId());
+                    }
+                    continue;
+                }
                 transactions.executeWithoutResult(s -> reports.refundWait(r.id(), now.plus(Duration.ofMinutes(1))));
                 continue;
             }

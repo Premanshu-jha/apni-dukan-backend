@@ -128,7 +128,7 @@ public class PlayReportStore {
 
     /** One refund report waiting to go. */
     public record RefundPending(String id, String transactionId, int amountPaise, boolean full, Instant refundTime,
-                                int attempts) {
+                                int attempts, Instant createdAt) {
     }
 
     public Optional<Report> forPayment(String paymentId) {
@@ -151,9 +151,10 @@ public class PlayReportStore {
         return jdbc.query("UPDATE play_external_refunds SET next_try_at = ? WHERE id IN (SELECT id FROM "
                         + "play_external_refunds WHERE status = 'PENDING' AND next_try_at <= ? ORDER BY next_try_at "
                         + "LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING id, transaction_id, amount_paise, full_refund, "
-                        + "refund_time, attempts",
+                        + "refund_time, attempts, created_at",
                 (rs, i) -> new RefundPending(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getBoolean(4),
-                        rs.getTimestamp(5).toInstant(), rs.getInt(6)), ts(claimedUntil), ts(now), limit);
+                        rs.getTimestamp(5).toInstant(), rs.getInt(6), rs.getTimestamp(7).toInstant()),
+                ts(claimedUntil), ts(now), limit);
     }
 
     public void refundFinished(String id, String status, Instant now) {
@@ -171,6 +172,12 @@ public class PlayReportStore {
                         + "WHERE id = ? AND status = 'PENDING' RETURNING status = 'FAILED'",
                 (rs, i) -> rs.getBoolean(1), ts(next), maxAttempts, id).stream().findFirst().orElse(false);
         return Boolean.TRUE.equals(failed);
+    }
+
+    /** R3: a refund report that waited too long for its payment's own report: FAILED (reported by hand). */
+    public boolean refundGivenUp(String id) {
+        return jdbc.update("UPDATE play_external_refunds SET status = 'FAILED' WHERE id = ? AND status = 'PENDING'",
+                id) == 1;
     }
 
     /** G3: waiting for the payment's own report to be DONE at Google, not a try: asked again at {@code next}. */

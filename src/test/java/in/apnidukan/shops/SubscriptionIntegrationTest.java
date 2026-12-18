@@ -250,28 +250,43 @@ class SubscriptionIntegrationTest {
     // ---------- the trial ----------
 
     @Test
-    void checkoutsAndAutoPayStopsAreTenAnHourPerSalonAndADoubleTapIsStillAnsweredAsOne() {
-        // Nikhil's F1: a script looping checkout, stop, checkout can't spend Clozest's Razorpay quota
+    void checkoutsAreTenAnHourPerSalonATapWhileOneOpensIsntCountedAndStoppingAutoPayIsNeverLimited() {
+        // Nikhil's F1 with Neha's R2: a script looping checkout, stop, checkout can't spend Clozest's Razorpay quota
+        // (the checkouts bound it), and the owner can always stop AutoPay
         approve();
+        // Taps while another opens the payment screen (409 PAYMENT_STARTING): answered, never counted
+        jdbc.update("UPDATE salon_subscriptions SET creating_since = ? WHERE shop_id = ?",
+                java.sql.Timestamp.from(CLOCK.instant()), salon);
+        for (int i = 0; i < 3; i++) {
+            assertThat(post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner).code())
+                    .isEqualTo("PAYMENT_STARTING");
+        }
+        jdbc.update("UPDATE salon_subscriptions SET creating_since = NULL WHERE shop_id = ?", salon);
         Reply first = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
         Reply tap = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
         assertThat(first.status()).as(first.text()).isEqualTo(200);
         assertThat(tap.status()).as(tap.text()).isEqualTo(200);
         assertThat(tap.body().get("subscriptionId")).as("a double tap: the same checkout")
                 .isEqualTo(first.body().get("subscriptionId"));
+        // The loop: each stop cancels what the checkout before it made; checkouts 3 to 10 still go
         for (int i = 2; i < 10; i++) {
-            Reply r = i % 2 == 0 ? post("/shops/me/subscription/stop-autopay", null, owner)
-                    : post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
-            assertThat(r.status()).as(i + ": " + r.text()).isEqualTo(200);
+            Reply stop = post("/shops/me/subscription/stop-autopay", null, owner);
+            assertThat(stop.status()).as(i + ": " + stop.text()).isEqualTo(200);
+            Reply again = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+            assertThat(again.status()).as(i + ": " + again.text()).isEqualTo(200);
         }
-        // The 11th in the hour, either of them: 429 with Retry-After
-        Reply stop = post("/shops/me/subscription/stop-autopay", null, owner);
-        assertThat(stop.status()).isEqualTo(429);
-        assertThat(stop.code()).isEqualTo("TOO_MANY_REQUESTS");
-        assertThat(Integer.parseInt(stop.retryAfter())).isBetween(1, 3600);
-        Reply checkout = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
-        assertThat(checkout.status()).isEqualTo(429);
-        assertThat(checkout.retryAfter()).isNotNull();
+        // The 11th checkout in the hour: 429 with Retry-After, nothing asked of Razorpay
+        int made = RAZORPAY_BODIES.size();
+        Reply eleventh = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+        assertThat(eleventh.status()).isEqualTo(429);
+        assertThat(eleventh.code()).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(Integer.parseInt(eleventh.retryAfter())).isBetween(1, 3600);
+        assertThat(RAZORPAY_BODIES).hasSize(made);
+        // ...and stopping still goes through, as often as the owner taps it
+        for (int i = 0; i < 3; i++) {
+            Reply stop = post("/shops/me/subscription/stop-autopay", null, owner);
+            assertThat(stop.status()).as(stop.text()).isEqualTo(200);
+        }
     }
 
     @Test
@@ -1432,7 +1447,8 @@ class SubscriptionIntegrationTest {
                 .isEqualTo(1);
         // A trial salon that hasn't picked a plan is asked to pick one (no price named)
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDING' AND body = 'Pick your plan and set up "
-                + "AutoPay in Clozest so customers can keep booking you. Your first payment is on 10 Dec 2026.'"))
+                + "AutoPay in Clozest so customers can keep booking you. Your first payment is on 10 Dec 2026, or on "
+                + "the day you set up AutoPay if that''s later.'"))
                 .as(String.valueOf(jdbc.queryForList("SELECT body FROM notification_jobs "
                         + "WHERE type = 'SUBSCRIPTION_ENDING'"))).isEqualTo(1);
         CLOCK.set(end.plusSeconds(60));

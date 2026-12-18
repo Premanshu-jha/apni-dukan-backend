@@ -15,7 +15,8 @@ public interface WalkInWhatsAppLive {
      * How many of these numbers a walk-in message from this salon would go to now, by the one rule the sending and
      * the walk-in screens use (Sneha's A5: WhatsApp set up, the salon live, its plan with WhatsApp, this month's
      * messages not used up, the number not STOPped, under 1 a day and 4 a month from the salon, with the salon's yes
-     * and a completed walk-in there). The Dashboard's "Clozest reminds" count. None when not live.
+     * and a completed walk-in there, and the come-back's own template named: Sneha's A5b). The Dashboard's "Clozest
+     * reminds" count. None when not live.
      */
     default int wouldMessage(java.util.UUID shopId, java.util.Collection<String> phones) {
         return 0;

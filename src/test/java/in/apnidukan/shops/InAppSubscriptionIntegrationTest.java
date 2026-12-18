@@ -768,6 +768,37 @@ class InAppSubscriptionIntegrationTest {
         assertThat(push(PUSH_SECRET, "gp-grace-00003").body()).containsEntry("result", "UNKNOWN");
         assertThat(paidUntil()).isEqualTo(paidTo);
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("razorpayStatus", "AUTHENTICATED");
+        // Neha's R1, this order: Razorpay's charge for the month is the one kept, credited, nothing refunded
+        long t = CLOCK.instant().getEpochSecond();
+        webhook(event("subscription.charged", sub, "active", t + 30 * 86400, t, "pay_G1C"), "g1c");
+        assertThat(paidUntil()).isEqualTo(Instant.ofEpochSecond(t + 30 * 86400));
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_G1C'")).isZero();
+    }
+
+    @Test
+    void googlesRetryBeforeTheRazorpayApprovalKeepsGooglesMonthAndRefundsRazorpaysCharge() {
+        // Neha's R1, the other order: the owner approves Razorpay in Google's grace (Razorpay charges at once), but
+        // Google's retry went through first; its notice cancels the Razorpay AutoPay only after Razorpay's payment.
+        // One charge is kept: Google's month; Razorpay's goes back in full (SAME_MONTH) and pays for nothing
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        inGooglesGrace("gp-r1-0000001", paidTo);
+        String sub = checkout(null);
+        CLOCK.set(paidTo.plus(Duration.ofDays(1)));
+        Instant next = paidTo.plus(Duration.ofDays(30));
+        PURCHASES.put("gp-r1-0000001", purchase(salon, next, true, true));
+        assertThat(push(PUSH_SECRET, "gp-r1-0000001").body()).containsEntry("result", "UPDATED");
+        assertThat(paidUntil()).isEqualTo(next);
+        assertThat(CANCELLED).contains(sub);
+        long t = CLOCK.instant().getEpochSecond();
+        Reply charged = webhook(event("subscription.charged", sub, "active", t + 30 * 86400, t, "pay_R1"), "r1c");
+        assertThat(charged.status()).as(charged.text()).isEqualTo(200);
+        assertThat(paidUntil()).as("Google's month, not moved by Razorpay's").isEqualTo(next);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_R1' AND reason = 'SAME_MONTH'")).isOne();
+        assertThat(count("subscription_payments WHERE kind = 'CHARGE' AND external_id = 'pay_R1'")).isOne();
+        // The same event again: nothing more
+        webhook(event("subscription.charged", sub, "active", t + 30 * 86400, t, "pay_R1"), "r1c2");
+        assertThat(paidUntil()).isEqualTo(next);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_R1'")).isOne();
     }
 
     @Test

@@ -69,6 +69,8 @@ class WalkInWhatsAppIntegrationTest {
     /** Plain texts sent through the fake: "phone text" (the STOP reply). */
     static final List<String> TEXTS = new CopyOnWriteArrayList<>();
     static volatile boolean ready = true;
+    /** Templates the fake says aren't named (Sneha's A5b: the reminder's named, the come-back's not). */
+    static final java.util.Set<WhatsAppTemplates.Kind> NOT_NAMED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** The STOP reply's template (T5) named and approved in the number's language: off unless a test says so. */
     static volatile boolean stopTemplate = false;
     /** What the fake throws instead of sending (null: it sends). */
@@ -97,7 +99,7 @@ class WalkInWhatsAppIntegrationTest {
                         onReady = null;
                         hook.run();
                     }
-                    return ready && (kind != Kind.STOPPED || stopTemplate);
+                    return ready && !NOT_NAMED.contains(kind) && (kind != Kind.STOPPED || stopTemplate);
                 }
 
                 @Override
@@ -167,6 +169,7 @@ class WalkInWhatsAppIntegrationTest {
         SENT.clear();
         TEXTS.clear();
         ready = true;
+        NOT_NAMED.clear();
         failWith = null;
         duringSend = null;
         onReady = null;
@@ -399,6 +402,70 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(SENT).isEmpty();
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'CAP'")).isEqualTo(1);
+    }
+
+    @Test
+    void aNumberMessagedTodayHasNoReminderLineAndIsNotCountedUntilTheNextIndiaDay() {
+        // Sneha's A5a: wouldGo's 1-an-India-day check, for Due's count, the kept time's line and the send itself
+        dueComeBack();
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).containsEntry("auto", 1);
+        // A message went to the number an hour ago (11 AM India time, the same India day)
+        sentEarlier("COME_BACK", NOW.minus(Duration.ofHours(1)));
+        CLOCK.advance(Duration.ofMinutes(6));   // past the Dashboard's 5 minutes kept
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).as("1 a day: not counted")
+                .containsEntry("auto", 0);
+        // 00:01 India time the next day: counted again
+        CLOCK.set(india("2026-12-17T00:01"));
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).containsEntry("auto", 1);
+        // A kept time later that first day (3 PM; its reminder at 2 PM): no line while the day's message is there
+        CLOCK.set(NOW.plus(Duration.ofMinutes(7)));
+        Instant at = NOW.plus(Duration.ofHours(3));
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        assertThat(kept.status()).as(kept.text()).isBetween(200, 201);
+        String id = (String) map(kept.body()).get("id");
+        UUID walkIn = UUID.fromString(id);
+        assertThat(count("whatsapp_messages WHERE kind = 'REMINDER' AND status = 'WAITING'")).isEqualTo(1);
+        assertThat(reminderLine(id)).as("1 a day: no line").isNull();
+        // ...back at 00:01 India time the next day (read as the screens do)
+        CLOCK.set(india("2026-12-17T00:01"));
+        assertThat(whatsApp.remindersFor(List.of(walkIn))).containsKey(walkIn);
+        // At its send time on the day of that message: skipped, LIMIT
+        CLOCK.set(at.minus(Duration.ofHours(1)));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE kind = 'REMINDER' AND status = 'SKIPPED' AND reason = 'LIMIT'"))
+                .isEqualTo(1);
+        assertThat(SENT).isEmpty();
+    }
+
+    @Test
+    void dueCountsNoWalkInWhileTheComeBackTemplateIsntNamed() {
+        // Sneha's A5b: the reminder's templates named (WhatsApp live) but not the come-back's: decide() would refuse
+        // the come-back as NOT_SET_UP, so Due doesn't count it
+        dueComeBack();
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).containsEntry("auto", 1);
+        NOT_NAMED.add(WhatsAppTemplates.Kind.COME_BACK);
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(whatsApp.live()).isTrue();
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).containsEntry("auto", 0);
+        // ...and when it is due, decide() refuses it the same way
+        waiting(PHONE, "COME_BACK", List.of("Haircut", "Sharma Hair"), CLOCK.instant());
+        whatsApp.runOnce();
+        assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK' AND status = 'SKIPPED' AND reason = 'NOT_SET_UP'"))
+                .isEqualTo(1);
+        // Named: counted again
+        NOT_NAMED.clear();
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).containsEntry("auto", 1);
+    }
+
+    /** A walk-in of the number 18 days ago (Haircut, 21 days): its come-back due in 3 days, on Due. */
+    private void dueComeBack() {
+        pastWalkIn(PHONE, NOW.minus(Duration.ofDays(18)));
+        UUID visit = jdbc.queryForObject("SELECT appointment_id FROM walk_in_contacts WHERE phone = ? "
+                + "ORDER BY created_at DESC LIMIT 1", UUID.class, PHONE);
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, remind_at) "
+                + "VALUES (?, ?, ?, ?, ?)", visit, salon, PHONE, Timestamp.from(NOW.minus(Duration.ofDays(18))),
+                Timestamp.from(NOW.plus(Duration.ofDays(3))));
     }
 
     @Test

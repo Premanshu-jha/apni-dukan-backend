@@ -190,9 +190,27 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         return out;
     }
 
+    /**
+     * The Dashboard's "Clozest reminds" count: come-backs a message would really go to now. Sneha's A5b: decide() needs
+     * the come-back's own template (its first-message form for a number never messaged, else the later one), so a
+     * come-back whose template isn't named isn't counted, whatever the reminder's.
+     */
     @Override
     public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
-        return live() ? wouldGo(shopId, phones, clock.instant(), features.cache()).size() : 0;
+        if (!live()) {
+            return 0;
+        }
+        boolean firstReady = templates.ready(Kind.COME_BACK, true);
+        boolean laterReady = templates.ready(Kind.COME_BACK, false);
+        if (!firstReady && !laterReady) {
+            return 0;
+        }
+        java.util.Set<String> going = wouldGo(shopId, phones, clock.instant(), features.cache());
+        if (firstReady && laterReady) {
+            return going.size();
+        }
+        // One form named only: as decide() picks it, by whether the number was ever messaged
+        return (int) going.stream().filter(p -> store.noticed(p) ? laterReady : firstReady).count();
     }
 
     /**
