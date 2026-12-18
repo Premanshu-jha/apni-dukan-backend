@@ -668,6 +668,34 @@ class PlanChangeIntegrationTest {
     }
 
     @Test
+    void aSecondChargeForTheMonthMadeAfterItsStopGoesBackAloneAndTheOtherKeepsTheMonth() {
+        // Neha's N2: a charge going back anyway (made after its subscription's stop was asked) is decided before which
+        // of the month's two charges goes back: only it goes back; the other is kept with the month it paid for
+        paidGrowMonth();
+        long febEnd = NEXT.plus(Duration.ofDays(31)).getEpochSecond();
+        // Another AutoPay of the salon's (an older one whose cancel was lost) charges February first: it pays
+        CLOCK.set(NEXT.plusSeconds(60));
+        PAYMENTS.put("pay_O1", "order_none 99900 captured");
+        assertThat(webhook(withPayment(event("subscription.charged", "sub_OTHER1", "active", "plan_g", febEnd, now(),
+                salon), "pay_O1", 99900), "evt_o1").body()).containsEntry("result", "CREDITED");
+        assertThat(paidUntil()).isEqualTo(Instant.ofEpochSecond(febEnd));
+        // The salon's own AutoPay is being stopped (asked, Razorpay not confirmed yet)
+        jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) VALUES (?, ?, ?)",
+                growSub, salon, ts(NEXT.plusSeconds(120)));
+        // ...and still charges February, after the stop was asked: it goes back (AFTER_STOP), and only it
+        CLOCK.set(NEXT.plusSeconds(300));
+        PAYMENTS.put("pay_C2", "order_none 99900 captured");
+        assertThat(webhook(withPayment(event("subscription.charged", growSub, "active", "plan_g", febEnd, now()),
+                "pay_C2", 99900), "evt_c2").body()).containsEntry("result", "REFUNDING_AFTER_STOP");
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_C2' AND reason = 'AFTER_STOP'"))
+                .isEqualTo(1);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_O1'")).as("never both").isZero();
+        assertThat(REFUNDS).hasSize(1);
+        assertThat(REFUNDS.get(0)).startsWith("pay_C2 ");
+        assertThat(paidUntil()).as("February stays paid by the other").isEqualTo(Instant.ofEpochSecond(febEnd));
+    }
+
+    @Test
     void aRefusedRefundStaysDueIsNeverSentTwiceAtOnceAndOneRefundedMeanwhileIsDone() {
         paidGrowMonth();
         Reply up = post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner);
