@@ -292,8 +292,10 @@ public class WhatsAppInbox {
             store.inboxDone(c.id(), clock.instant());   // saved before (handled, then the inbox row reset)
             return;
         }
-        if (tickets.overLimit(phone)) {
-            store.inboxDone(c.id(), clock.instant());   // a flood: dropped before anything is downloaded
+        String said = p.path("text").asString("");
+        // A flood: dropped before anything is downloaded; STOP and START always go through (P10)
+        if (!TicketService.isStop(said) && !TicketService.isStart(said) && tickets.overLimit(phone)) {
+            store.inboxDone(c.id(), clock.instant());
             return;
         }
         StringBuilder text = new StringBuilder(MessageText.clean("text", p.path("text").asString(""), 0,

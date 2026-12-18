@@ -146,12 +146,10 @@ public class AnalyticsStore {
             + "('SUBSCRIPTION_STATE_IN_GRACE_PERIOD', 'SUBSCRIPTION_STATE_ON_HOLD') OR (x.razorpay_status IN "
             + "('AUTHENTICATED', 'ACTIVE') AND NOT x.renewing), false) AS problem "
             + "FROM (SELECT *, GREATEST(trial_ends_at, coalesce(paid_until, trial_ends_at)) AS access, "
-            // coalesce: a salon with no Razorpay status is "not renewing", never unknown (NOT unknown drops it)
-            + "coalesce(razorpay_on OR (play_auto_renewing AND play_expires_at IS NOT NULL "
-            + "AND ? < play_expires_at + INTERVAL '1 day'), false) AS renewing FROM (SELECT *, "
-            + "coalesce(razorpay_status IN ('AUTHENTICATED', 'ACTIVE') AND ? < GREATEST(GREATEST(trial_ends_at, "
-            + "coalesce(paid_until, trial_ends_at)), coalesce(subscription_made_at, trial_ends_at)) + INTERVAL '1 day', "
-            + "false) AS razorpay_on FROM salon_subscriptions) y) x JOIN shops s ON s.id = x.shop_id "
+            // F4 (Siddharth): the same rule as the salon's own screen and the reminders (SubscriptionStore's
+            // AUTOPAY_RUNNING, never NULL): Google's grace period and account hold aren't renewing
+            + "coalesce(" + in.apnidukan.shops.repo.SubscriptionStore.AUTOPAY_RUNNING_SQL + ", false) AS renewing "
+            + "FROM salon_subscriptions) x JOIN shops s ON s.id = x.shop_id "
             + "WHERE s.status <> 'CLOSED' AND " + NOT_TEST_SALON;
 
     public record Count(String state, String source, boolean renewing, boolean problem, long salons) {

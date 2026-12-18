@@ -55,6 +55,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -118,7 +119,11 @@ class SalonScaleIntegrationTest {
             return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
                     new Class<?>[] {Connection.class}, (proxy, method, args) -> {
                         String m = method.getName();
-                        if (m.equals("prepareStatement") || m.equals("createStatement") || m.equals("prepareCall")) {
+                        // The request's statements only: not those of Spring's scheduler threads. ActivityMarks.flush
+                        // writes the day's activity marks every 30 s whatever app.jobs.enabled says, and a flush that
+                        // fell inside a measured request made its count 4 higher (seen in CI, 17 Dec 2026)
+                        if ((m.equals("prepareStatement") || m.equals("createStatement") || m.equals("prepareCall"))
+                                && !Thread.currentThread().getName().startsWith("scheduling-")) {
                             STATEMENTS.incrementAndGet();
                         }
                         return call(c, method, args);
@@ -777,7 +782,22 @@ class SalonScaleIntegrationTest {
             release.countDown();
             thread.shutdown();
         }
-        assertThat(watch.check()).isEmpty();
+        // Gone once it ended. Only the app's own sessions count (backend_type 'client backend'): autovacuum and
+        // analyze workers hold a snapshot too, and are never ours to end (seen once in CI on 17 Dec 2026, before the
+        // watch left them out). Not at the very same instant (Sneha's L3): the test contexts' scheduled jobs on the
+        // same database may have queued behind the lock this test held on purpose, and their transactions, open
+        // since before the release, end a moment after it. So it is asked again for up to 10 s; if anything is still
+        // listed then, say what it is
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        Optional<in.apnidukan.common.jobs.OldSnapshotWatch.Oldest> left = watch.check();
+        while (left.isPresent() && System.nanoTime() - until < 0) {
+            Thread.sleep(200);
+            left = watch.check();
+        }
+        Optional<in.apnidukan.common.jobs.OldSnapshotWatch.Oldest> stillOpen = left;
+        assertThat(left).as(() -> "still open: " + jdbc.queryForList("SELECT pid, backend_type, state, "
+                + "wait_event_type, wait_event, left(query, 160) AS query FROM pg_stat_activity WHERE pid = ?",
+                stillOpen.map(in.apnidukan.common.jobs.OldSnapshotWatch.Oldest::pid).orElse(0))).isEmpty();
     }
 
     @Test
@@ -831,7 +851,9 @@ class SalonScaleIntegrationTest {
         String token = token(customer);
         STATEMENTS.set(0);
         assertThat(call(HttpMethod.GET, path, null, token, null).status()).isEqualTo(200);
-        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(3);
+        // The salon, its counters with the pause, that day's busy time, and the customer's earned loyalty reward
+        // (one indexed read, Grow/Pro round: the free times show its price)
+        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(4);
         // A pause is seen at once (it is read with the counters, not kept)
         assertThat(post("/salon/pause", Map.of(), owner).status()).isEqualTo(200);
         assertThat(field(get(path, customer).body(), "code")).isEqualTo("SALON_NOT_BOOKABLE");
@@ -942,14 +964,15 @@ class SalonScaleIntegrationTest {
         String token = token(customer);
         STATEMENTS.set(0);
         assertThat(call(HttpMethod.GET, path, null, token, null).status()).isEqualTo(200);
-        assertThat(STATEMENTS.get()).isEqualTo(2);   // the salon, and its counters with the pause
+        // The salon, its counters with the pause, and the customer's earned loyalty reward (one indexed read)
+        assertThat(STATEMENTS.get()).isEqualTo(3);
         // All three barbers booked at 12:00: the counter moved, the busy time is read again, 12:00 is gone
         id(book(customer, at("12:00")));
         id(book(person("9000000102"), at("12:00")));
         id(book(person("9000000103"), at("12:00")));
         STATEMENTS.set(0);
         assertThat(starts(call(HttpMethod.GET, path, null, token, null))).doesNotContain("12:00").contains("12:30");
-        assertThat(STATEMENTS.get()).isEqualTo(3);
+        assertThat(STATEMENTS.get()).isEqualTo(4);   // + the busy time read again
     }
 
     /**

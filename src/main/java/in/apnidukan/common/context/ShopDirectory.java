@@ -14,6 +14,9 @@ public interface ShopDirectory {
 
     Optional<ShopCard> find(UUID shopId);
 
+    /** find() by the shop's number (shops.shop_code, 1001 on: as in clozest.in/?from=1001). */
+    Optional<ShopCard> findByCode(long shopCode);
+
     /**
      * Whether the shop is verified (approved now or before, and not a draft): its owner then confirms changes to its
      * checked details with a code to his phone first (EditUnlocks), so a phone left signed in can't change them.
@@ -53,8 +56,17 @@ public interface ShopDirectory {
      * @param search              only salons whose name or a service matches (see Search); null for all of them.
      *                            The same radius, order and pages either way: it only leaves shops out
      */
+    default List<ShopCard> nearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int limit,
+                                  Cursor after, boolean skipPausedSalons, Search search) {
+        return nearby(type, latitude, longitude, radiusMetres, limit, after, skipPausedSalons, search, true);
+    }
+
+    /**
+     * As above; {@code withTestSalons} false (Deepak 7, a real customer): shops whose owner is a test account (the
+     * Play review salon) are left out in the query, so a page is never cut short by them.
+     */
     List<ShopCard> nearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int limit,
-                          Cursor after, boolean skipPausedSalons, Search search);
+                          Cursor after, boolean skipPausedSalons, Search search, boolean withTestSalons);
 
     /** Where a page of nearby shops ended: the last card's exact distance and id. */
     record Cursor(double distanceMetres, UUID id) {

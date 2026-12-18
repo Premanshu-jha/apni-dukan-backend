@@ -83,6 +83,9 @@ public class User {
     }
 
     public void verifyEmail(String email, Instant now) {
+        if (emailVerifiedAt != null && email.equals(this.email)) {
+            return;   // Nikhil's last Lows: the same verified address again keeps when it was first verified
+        }
         detailsChanged();
         this.email = email;
         this.emailVerifiedAt = now;

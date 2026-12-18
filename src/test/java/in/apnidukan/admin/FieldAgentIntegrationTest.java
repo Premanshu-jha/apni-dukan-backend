@@ -51,7 +51,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import({CapturingSenders.class, FieldAgentIntegrationTest.Fakes.class})
+@Import({CapturingSenders.class, in.apnidukan.support.RecordingPushes.class, FieldAgentIntegrationTest.Fakes.class})
 class FieldAgentIntegrationTest {
 
     static final Instant NOW = Instant.parse("2026-11-10T04:30:00Z");
@@ -73,6 +73,7 @@ class FieldAgentIntegrationTest {
     }
 
     @Autowired Environment environment;
+    @Autowired in.apnidukan.notifications.service.NotificationSendJob sendJob;
     @Autowired JdbcTemplate jdbc;
     @Autowired StringRedisTemplate redis;
     @Autowired JwtService jwt;
@@ -275,6 +276,7 @@ class FieldAgentIntegrationTest {
         UUID agent = agent("9800000001", "500084");
         jdbc.update("UPDATE users SET email = 'old@example.com', email_verified_at = now() WHERE id = ?", agent);
         String held = token(agent);
+        in.apnidukan.support.RecordingPushes.devices(jdbc, agent, "team");
         Reply fixed = put("/admin/team/" + agent, edit(agent, Map.of("phone", "9800000011", "email",
                 "new@example.com")), boss);
         assertThat(fixed.status()).as(fixed.text()).isEqualTo(200);
@@ -287,6 +289,13 @@ class FieldAgentIntegrationTest {
         assertThat(EMAILS_SENT.get("old@example.com")).isEqualTo(1);
         // The old phone is told its account moved, as account recovery tells it
         assertThat(LAST_SMS.get("9800000001")).isEqualTo("account moved to a new number ending 0011");
+        // And in the app (the coordinator's decision): to the devices from before the move, and in the bell
+        sendJob.runOnce();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-team", "ending 0011")).isTrue();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("app-team", "ACCOUNT_MOVED Your Clozest account was "
+                + "moved to a new phone number ending 0011.")).isTrue();
+        assertThat(count("push_subscriptions WHERE user_id = '" + agent + "'")).isZero();
+        assertThat(count("notification_jobs WHERE user_id = '" + agent + "' AND type = 'ACCOUNT_MOVED'")).isEqualTo(1);
         // They sign in with the new phone's code; the old phone has no account any more
         post("/auth/otp/send", Map.of("phone", "9800000011"), (String) null);
         Reply in = post("/auth/otp/verify", Map.of("phone", "9800000011", "code", smsCode("9800000011")),

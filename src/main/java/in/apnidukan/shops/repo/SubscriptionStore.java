@@ -36,12 +36,23 @@ public class SubscriptionStore {
             + "notice_level = 0, notice_for = NULL, updated_at = ? WHERE trial_ends_at < ?";
     /**
      * In SQL: AutoPay set up and not overdue as of the ? (now), or a Google Play subscription renewing by itself and
-     * not more than a day past its end as of the second ? (now again).
+     * not more than a day past its end as of the second ? (now again), and not in Google's grace period or account
+     * hold (the renewal failed and Google is retrying it: Neha's N1, as {@link Row#playRenewing}). Never NULL
+     * (Siddharth's F5: a NULL play_expires_at is "not renewing", as playRenewing says, so NOT of it holds too).
+     * AnalyticsStore's "renewing" is built from it ({@link #AUTOPAY_RUNNING_SQL}, F4), so the two never drift.
      */
     private static final String AUTOPAY_RUNNING = "((COALESCE(razorpay_status, '') IN ('AUTHENTICATED', 'ACTIVE') "
             + "AND GREATEST(trial_ends_at, COALESCE(paid_until, trial_ends_at), "
             + "COALESCE(subscription_made_at, trial_ends_at)) + INTERVAL '1 day' > ?) "
-            + "OR (play_auto_renewing AND play_expires_at + INTERVAL '1 day' > ?))";
+            + "OR COALESCE(play_auto_renewing AND play_expires_at + INTERVAL '1 day' > ? "
+            + "AND COALESCE(play_state, '') NOT IN ('" + Row.PLAY_GRACE + "', '" + Row.PLAY_HOLD + "'), false))";
+
+    /**
+     * {@link #AUTOPAY_RUNNING} for other reads of salon_subscriptions' columns (unqualified): two parameters, both
+     * now. As {@link Row#autoPayOn}: Razorpay's AutoPay not overdue, or Google renewing by itself outside its grace
+     * period and account hold.
+     */
+    public static final String AUTOPAY_RUNNING_SQL = AUTOPAY_RUNNING;
 
     /**
      * When customers stop finding a salon whose access ends at {@code access}: the end of the third day after it,
@@ -80,12 +91,24 @@ public class SubscriptionStore {
                     playNextPlan, playProduct, playAppSeenAt);
         }
 
+        /** Google Play's states while a renewal failed and Google is retrying it. */
+        public static final String PLAY_GRACE = "SUBSCRIPTION_STATE_IN_GRACE_PERIOD";
+        public static final String PLAY_HOLD = "SUBSCRIPTION_STATE_ON_HOLD";
+
         /**
          * A Google Play subscription renews by itself and isn't more than {@link #AUTOPAY_LATE} past its end (Google
-         * tells us of each renewal within minutes): counts as AutoPay running.
+         * tells us of each renewal within minutes): counts as AutoPay running. Not while Google is retrying a failed
+         * renewal ({@link #playRetrying}: Neha's N1): the paid time doesn't move then, so the salon gets the
+         * failed-AutoPay notices, may pay another way, and is hidden on the normal day if nothing is paid.
          */
         public boolean playRenewing(Instant now) {
-            return playAutoRenewing && playExpiresAt != null && now.isBefore(playExpiresAt.plus(AUTOPAY_LATE));
+            return playAutoRenewing && !playRetrying() && playExpiresAt != null
+                    && now.isBefore(playExpiresAt.plus(AUTOPAY_LATE));
+        }
+
+        /** Google Play couldn't take the renewal and is retrying it: its grace period or account hold. */
+        public boolean playRetrying() {
+            return PLAY_GRACE.equals(playState) || PLAY_HOLD.equals(playState);
         }
 
         /** AutoPay was approved and Razorpay hasn't said it stopped (AUTHENTICATED or ACTIVE). */
@@ -112,8 +135,7 @@ public class SubscriptionStore {
         public boolean autoPayFailed(Instant now) {
             return "PENDING".equals(razorpayStatus) || "HALTED".equals(razorpayStatus)
                     || autoPaySetUp() && !autoPayOn(now)
-                    || "SUBSCRIPTION_STATE_IN_GRACE_PERIOD".equals(playState)
-                    || "SUBSCRIPTION_STATE_ON_HOLD".equals(playState);
+                    || playToken != null && playRetrying();
         }
     }
 
@@ -146,6 +168,15 @@ public class SubscriptionStore {
     public Optional<Row> find(UUID shopId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE shop_id = ?", ROW, shopId)
                 .stream().findFirst();
+    }
+
+    /** The rows of these salons (those that have one), in one read. */
+    public List<Row> findAll(java.util.Collection<UUID> shopIds) {
+        if (shopIds.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE shop_id = ANY(?)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())), ROW);
     }
 
     /** The row, locked until the transaction ends (one change at a time per salon). */
@@ -298,17 +329,147 @@ public class SubscriptionStore {
     /** A Razorpay subscription to cancel (razorpay_cancellations): tried at once, then by the job until it is done. */
     public void wantCancelled(String subscriptionId, UUID shopId, Instant now) {
         jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) VALUES (?, ?, ?) "
-                + "ON CONFLICT (subscription_id) DO NOTHING", subscriptionId, shopId, ts(now));
+                + "ON CONFLICT (subscription_id) DO UPDATE SET confirmed_at = NULL "
+                + "WHERE razorpay_cancellations.confirmed_at IS NOT NULL", subscriptionId, shopId, ts(now));
     }
 
-    /** Razorpay cancelled it (or it was over already). */
+    /**
+     * B2: when this Razorpay subscription's cancel was first asked (confirmed or not), if it ever was: a charge it
+     * makes after that is given back.
+     */
+    public Optional<Instant> cancelAskedAt(String subscriptionId) {
+        return jdbc.queryForList("SELECT wanted_at FROM razorpay_cancellations WHERE subscription_id = ?",
+                Timestamp.class, subscriptionId).stream().findFirst().map(Timestamp::toInstant);
+    }
+
+    /**
+     * Takes the digest of this kind to send now: true when none went since {@code before} (one statement, so two
+     * servers never both send it).
+     */
+    public boolean claimDigest(String kind, Instant now, Instant before) {
+        return jdbc.update("INSERT INTO payment_digest_sent (kind, sent_at) VALUES (?, ?) ON CONFLICT (kind) "
+                + "DO UPDATE SET sent_at = EXCLUDED.sent_at WHERE payment_digest_sent.sent_at < ?", kind, ts(now),
+                ts(before)) == 1;
+    }
+
+    /**
+     * Deepak's 5: the shop is closed, or has no owner whose account is still there (deleted): a charge for it is
+     * never kept.
+     */
+    public boolean closedOrOwnerGone(UUID shopId) {
+        Boolean yes = jdbc.queryForObject("SELECT s.status = 'CLOSED' OR NOT EXISTS (SELECT 1 FROM shop_members m "
+                + "JOIN users u ON u.id = m.user_id WHERE m.shop_id = s.id AND m.role = 'OWNER' "
+                + "AND u.deleted_at IS NULL) FROM shops s WHERE s.id = ?", Boolean.class, shopId);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * B1: since when the shop has been gone, as closedOrOwnerGone sees it: its closing (its latest CLOSED event, else
+     * status_since) or its owner's account deletion, the earlier of the two known. Empty when it isn't gone; a gone
+     * shop whose moment is unknown (no owner row left to tell) has {@code since} null.
+     */
+    public record Gone(Instant since) {
+    }
+
+    public Optional<Gone> goneSince(UUID shopId) {
+        return jdbc.query("""
+                SELECT s.status = 'CLOSED' AS closed,
+                       CASE WHEN s.status = 'CLOSED' THEN coalesce(
+                           (SELECT max(e.at) FROM shop_events e WHERE e.shop_id = s.id AND e.event = 'CLOSED'),
+                           s.status_since) END AS closed_at,
+                       NOT EXISTS (SELECT 1 FROM shop_members m JOIN users u ON u.id = m.user_id
+                                   WHERE m.shop_id = s.id AND m.role = 'OWNER' AND u.deleted_at IS NULL) AS no_owner,
+                       (SELECT min(u.deleted_at) FROM shop_members m JOIN users u ON u.id = m.user_id
+                        WHERE m.shop_id = s.id AND m.role = 'OWNER' AND u.deleted_at IS NOT NULL) AS owner_deleted_at
+                FROM shops s WHERE s.id = ?""", (rs, i) -> {
+                    if (!rs.getBoolean("closed") && !rs.getBoolean("no_owner")) {
+                        return Optional.<Gone>empty();
+                    }
+                    Instant closedAt = rs.getTimestamp("closed_at") == null ? null
+                            : rs.getTimestamp("closed_at").toInstant();
+                    Instant deletedAt = rs.getTimestamp("owner_deleted_at") == null ? null
+                            : rs.getTimestamp("owner_deleted_at").toInstant();
+                    Instant since = closedAt == null ? deletedAt : deletedAt == null ? closedAt
+                            : closedAt.isBefore(deletedAt) ? closedAt : deletedAt;
+                    return Optional.of(new Gone(since));
+                }, shopId).stream().findFirst().flatMap(g -> g);
+    }
+
+    /**
+     * A salon without a subscription yet: its own plan (salon_plans, V120: the salon module's SalonPlanStore reads it
+     * the same way), for support's summary. Empty: Start.
+     */
+    public Optional<String> ownPlan(UUID shopId) {
+        return jdbc.queryForList("SELECT plan FROM salon_plans WHERE shop_id = ?", String.class, shopId).stream()
+                .findFirst();
+    }
+
+    /** The shop's type (SALON, KIRANA), if it exists. */
+    public Optional<String> shopType(UUID shopId) {
+        return jdbc.queryForList("SELECT type FROM shops WHERE id = ?", String.class, shopId).stream().findFirst();
+    }
+
+    /**
+     * Neha's A2: whether a stop of the salon's Google Play subscription still waits for Google to confirm it (a dropped
+     * purchase not cancelled yet; one Google replaced is never cancelled and so never waits).
+     */
+    public boolean googlePlayStopPending(UUID shopId) {
+        Boolean yes = jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM play_dropped_purchases WHERE shop_id = ? "
+                + "AND NOT cancelled)", Boolean.class, shopId);
+        return Boolean.TRUE.equals(yes);
+    }
+
+    /**
+     * Whether the salon's AutoPay stop still waits for Razorpay to confirm it (Neha's L1 and re-check): a cancel of
+     * its current subscription, or, when it has none now (its AutoPay was just stopped), any cancel of the salon's. A
+     * cancel of another of its subscriptions (a dropped plan change's new one) doesn't count: the AutoPay it pays with
+     * is on. The salon's row by its key, then a cancel by its key (or, with none current, the salon's few).
+     */
+    public boolean autoPayStopPending(UUID shopId) {
+        return jdbc.queryForList("""
+                        SELECT CASE WHEN s.razorpay_subscription_id IS NOT NULL
+                            THEN EXISTS (SELECT 1 FROM razorpay_cancellations c
+                                         WHERE c.subscription_id = s.razorpay_subscription_id
+                                           AND c.confirmed_at IS NULL)
+                            ELSE EXISTS (SELECT 1 FROM razorpay_cancellations c WHERE c.shop_id = s.shop_id
+                                         AND c.confirmed_at IS NULL) END
+                        FROM salon_subscriptions s WHERE s.shop_id = ?""", Boolean.class, shopId)
+                .stream().anyMatch(Boolean.TRUE::equals);
+    }
+
+    /** Razorpay cancelled it (or it was over already): kept, confirmed (B2: a later charge of it is known). */
     public void cancelled(String subscriptionId) {
-        jdbc.update("DELETE FROM razorpay_cancellations WHERE subscription_id = ?", subscriptionId);
+        jdbc.update("UPDATE razorpay_cancellations SET confirmed_at = now() WHERE subscription_id = ? "
+                + "AND confirmed_at IS NULL", subscriptionId);
     }
 
-    /** Cancellations still to make, oldest first. */
+    /** A cancel not done yet: how many tries failed so far and when it was wanted. */
+    public record CancelWaiting(int tries, Instant wantedAt) {
+    }
+
+    /** A try to cancel failed: counted (V180). Empty when it isn't waiting any more. */
+    public Optional<CancelWaiting> cancelFailed(String subscriptionId, Instant now) {
+        return jdbc.query("UPDATE razorpay_cancellations SET tries = tries + 1, last_tried_at = ? "
+                        + "WHERE subscription_id = ? AND confirmed_at IS NULL RETURNING tries, wanted_at",
+                (rs, i) -> new CancelWaiting(rs.getInt(1), rs.getTimestamp(2).toInstant()), ts(now), subscriptionId)
+                .stream().findFirst();
+    }
+
+    /** Cancels not going through: failed {@code tries} times or more, or wanted before {@code wantedBefore}. */
+    public long cancelsStuck(int tries, Instant wantedBefore) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM razorpay_cancellations WHERE confirmed_at IS NULL "
+                        + "AND (tries >= ? OR wanted_at < ?)",
+                Long.class, tries, ts(wantedBefore));
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Cancellations still to make: never tried first, then the longest since their last try, oldest first (a round
+     * stops at Razorpay's first 503, and one it keeps refusing goes to the back instead of holding up the rest).
+     */
     public List<String> cancellationsDue(int limit) {
-        return jdbc.queryForList("SELECT subscription_id FROM razorpay_cancellations ORDER BY wanted_at LIMIT ?",
+        return jdbc.queryForList("SELECT subscription_id FROM razorpay_cancellations WHERE confirmed_at IS NULL "
+                        + "ORDER BY last_tried_at NULLS FIRST, wanted_at LIMIT ?",
                 String.class, limit);
     }
 
@@ -428,6 +589,34 @@ public class SubscriptionStore {
         // bookable_until (indexed) is at most GRACE + 1 day after the access end; the access end itself decides
         return jdbc.query(DUE, ROW, ts(now), (ahead.plus(GRACE).plusDays(1)).toSeconds() + " seconds", ts(now),
                 ts(now), ahead.toSeconds() + " seconds", ts(now), ts(now), ts(now), ts(now), limit);
+    }
+
+    /**
+     * Pooja's M3: salons whose Razorpay AutoPay is approved and not yet charged (AUTHENTICATED), with its first charge
+     * (the access end, its start_at: set only when it was more than {@code minAhead} after the subscription was
+     * made, else Razorpay charged at the approval) after now and at most {@code ahead} away, not yet told about this
+     * subscription. Approved salons only.
+     */
+    public List<Row> dueForFirstChargeNotice(Instant now, Duration ahead, Duration minAhead, int limit) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE razorpay_status = 'AUTHENTICATED' "
+                        + "AND razorpay_subscription_id IS NOT NULL AND " + ACCESS + " > ? "
+                        + "AND " + ACCESS + " <= ?::timestamptz + ?::interval "
+                        + "AND " + ACCESS + " > subscription_made_at + ?::interval "
+                        + "AND first_charge_told_for IS DISTINCT FROM razorpay_subscription_id "
+                        + "AND EXISTS (SELECT 1 FROM shops s WHERE s.id = shop_id AND s.status = 'APPROVED') "
+                        + "ORDER BY shop_id LIMIT ?", ROW, ts(now), ts(now), ahead.toSeconds() + " seconds",
+                minAhead.toSeconds() + " seconds", limit);
+    }
+
+    /**
+     * Records that the first-charge notice of {@code subscriptionId} was sent, only if it still is the salon's,
+     * approved and not charged, and not told yet (another server, a second round): returns false then.
+     */
+    public boolean firstChargeTold(UUID shopId, String subscriptionId, Instant now) {
+        return jdbc.update("UPDATE salon_subscriptions SET first_charge_told_for = ?, updated_at = ? WHERE shop_id = ? "
+                        + "AND razorpay_subscription_id = ? AND razorpay_status = 'AUTHENTICATED' "
+                        + "AND first_charge_told_for IS DISTINCT FROM ?", subscriptionId, ts(now), shopId,
+                subscriptionId, subscriptionId) == 1;
     }
 
     /**
@@ -564,18 +753,34 @@ public class SubscriptionStore {
      * notices about it never attach it to a salon again.
      */
     public void dropPlay(UUID shopId, String purchaseToken, Instant now) {
-        dropPlay(shopId, purchaseToken, null, false, now);
+        dropPlay(shopId, purchaseToken, null, DropReason.CLOSED, now);
     }
 
     /**
-     * As above, with the purchase's product (null: GOOGLE_PLAY_PRODUCT_ID). {@code replaced}: Google replaced it
-     * with a new purchase (a plan change, whose linkedPurchaseToken names it): retired here, and never cancelled at
-     * Google (that would stop the new one's plan change).
+     * Why a Google Play purchase was dropped (play_dropped_purchases.reason, V245; Nikhil's F2). Only a purchase the
+     * salon left for Razorpay, stopped, or bought again over is refunded if Google charges it later
+     * (PlaySubscriptions.recoveredAfterDrop); one Google itself replaced (a plan change in Play) never is: refunding
+     * its order with revoke could stop the owner's new plan at Google.
      */
-    public void dropPlay(UUID shopId, String purchaseToken, String product, boolean replaced, Instant now) {
+    public enum DropReason {
+        /** The owner paid with Razorpay (AutoPay approved) while Google was still retrying its renewal. */
+        SWITCHED_TO_RAZORPAY,
+        /** Stopped: by the owner or support, or the salon closed or changed hands. */
+        CLOSED,
+        /** Google replaced it with a new purchase that names it (linkedPurchaseToken: an upgrade or downgrade). */
+        REPLACED,
+        /** A newer purchase of the salon that doesn't name it took its place; this one is cancelled at Google. */
+        SUPERSEDED
+    }
+
+    /**
+     * As above, with the purchase's product (null: GOOGLE_PLAY_PRODUCT_ID) and why. A REPLACED one is retired here
+     * and never cancelled at Google (that would stop the new one's plan change).
+     */
+    public void dropPlay(UUID shopId, String purchaseToken, String product, DropReason reason, Instant now) {
         jdbc.update("INSERT INTO play_dropped_purchases (purchase_token, shop_id, product_id, cancelled, next_try_at, "
-                + "created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_token) DO NOTHING", purchaseToken, shopId,
-                product, replaced, ts(now), ts(now));
+                + "created_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_token) DO NOTHING",
+                purchaseToken, shopId, product, reason == DropReason.REPLACED, ts(now), ts(now), reason.name());
         jdbc.update("UPDATE salon_subscriptions SET play_purchase_token = NULL, play_state = NULL, "
                         + "play_expires_at = NULL, play_auto_renewing = false, play_acknowledged = false, "
                         + "play_checked_at = NULL, play_paid_until = NULL, play_plan = NULL, play_next_plan = NULL, "
@@ -596,11 +801,27 @@ public class SubscriptionStore {
         return Boolean.TRUE.equals(yes);
     }
 
+    /**
+     * The salon that dropped this purchase, when and why (its play_dropped_purchases row), if one did; reason null for
+     * a row dropped before V245 (unknown: never refunded on its own, PlaySubscriptions.recoveredAfterDrop).
+     */
+    public record Dropped(UUID shopId, Instant at, DropReason reason) {
+    }
+
+    public Optional<Dropped> droppedBy(String purchaseToken) {
+        return jdbc.query("SELECT shop_id, created_at, reason FROM play_dropped_purchases WHERE purchase_token = ?",
+                (rs, i) -> new Dropped(rs.getObject(1, UUID.class), rs.getTimestamp(2).toInstant(),
+                        rs.getString(3) == null ? null : DropReason.valueOf(rs.getString(3))), purchaseToken)
+                .stream().findFirst();
+    }
+
     /** Dropped purchases still to cancel at Google, claimed until {@code claimedUntil} (SKIP LOCKED). */
     public List<String> dropsDue(Instant now, Instant claimedUntil, int limit) {
-        return jdbc.queryForList("UPDATE play_dropped_purchases SET next_try_at = ?, attempts = attempts + 1 "
-                + "WHERE purchase_token IN (SELECT purchase_token FROM play_dropped_purchases WHERE NOT cancelled "
-                + "AND next_try_at <= ? ORDER BY next_try_at LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING purchase_token",
+        // Siddharth's J1: = ANY(ARRAY(...)) takes the tokens once (never more than the limit); ordered by the CTE
+        return jdbc.queryForList("WITH c AS (UPDATE play_dropped_purchases SET next_try_at = ?, attempts = attempts + 1 "
+                + "WHERE purchase_token = ANY(ARRAY(SELECT purchase_token FROM play_dropped_purchases WHERE NOT "
+                + "cancelled AND next_try_at <= ? ORDER BY next_try_at LIMIT ? FOR UPDATE SKIP LOCKED)) "
+                + "RETURNING purchase_token, created_at) SELECT purchase_token FROM c ORDER BY created_at, purchase_token",
                 String.class, ts(claimedUntil), ts(now), limit);
     }
 
@@ -655,6 +876,23 @@ public class SubscriptionStore {
     public int forgetEvents(Instant before, int limit) {
         return jdbc.update("DELETE FROM razorpay_events WHERE event_id IN (SELECT event_id FROM razorpay_events "
                 + "WHERE received_at < ? LIMIT ?)", ts(before), limit);
+    }
+
+    /**
+     * Deepak's 1: something only a person can finish, met where nothing else keeps it (payment_attention, V246): on
+     * the admin's By hand list until someone marks it done. Once per (kind, refId). In the caller's transaction.
+     */
+    public void needsAttention(String kind, String refId, UUID shopId, String detail, Instant now) {
+        jdbc.update("INSERT INTO payment_attention (kind, ref_id, shop_id, detail, created_at) VALUES (?, ?, ?, ?, ?) "
+                + "ON CONFLICT (kind, ref_id) DO NOTHING", kind, refId, shopId,
+                detail == null || detail.length() <= 300 ? detail : detail.substring(0, 300), ts(now));
+    }
+
+    /** Deepak's 3: the owner stopped AutoPay in the app: a line on the salon's timeline (shop_events). */
+    public void ownerStoppedAutoPay(UUID shopId, UUID ownerId, Instant now) {
+        jdbc.update("INSERT INTO shop_events (id, shop_id, at, by_user, by_admin, event, note) "
+                + "VALUES (?, ?, ?, ?, false, 'NOTE', 'AutoPay stopped by the owner in the app')", UUID.randomUUID(),
+                shopId, ts(now), ownerId);
     }
 
     private static Timestamp ts(Instant i) {

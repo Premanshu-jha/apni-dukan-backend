@@ -8,6 +8,7 @@ import in.apnidukan.auth.notify.SmsSender;
 import in.apnidukan.auth.repo.AdminPincodeStore;
 import in.apnidukan.auth.repo.RefreshTokenRepository;
 import in.apnidukan.auth.repo.UserRepository;
+import in.apnidukan.common.notify.AccountMovedAlerts;
 import in.apnidukan.common.async.BackgroundTasks;
 import in.apnidukan.common.context.FieldAssignments;
 import in.apnidukan.common.context.PersonDetailsListener;
@@ -86,14 +87,22 @@ public class AdminTeamService {
     private final Clock clock;
     /** The support tickets: a support person's open tickets move when they leave support. */
     private final SupportDesk supportDesk;
+    /** H3: the super admins are emailed when someone is added, removed, or their access or sign-in details change. */
+    private final TeamAlerts teamAlerts;
+
+    /** The account-moved message in the app, to the devices from before the move too (whatever SMS and email do). */
+    private final AccountMovedAlerts movedAlerts;
 
     public AdminTeamService(UserRepository users, JdbcTemplate jdbc, TestModeService testMode,
                             SessionRevocations revocations, RefreshTokenRepository refreshTokens,
                             AdminEvents events, AdminPincodeStore pincodes, FieldAssignments assignments,
                             List<PersonDetailsListener> detailsListeners,
                             List<SignOutEverywhereListener> signOutListeners, EmailSender email, SmsSender sms,
-                            BackgroundTasks background, Clock clock, SupportDesk supportDesk) {
+                            BackgroundTasks background, Clock clock, SupportDesk supportDesk,
+                            TeamAlerts teamAlerts, AccountMovedAlerts movedAlerts) {
+        this.movedAlerts = movedAlerts;
         this.supportDesk = supportDesk;
+        this.teamAlerts = teamAlerts;
         this.sms = sms;
         this.refreshTokens = refreshTokens;
         this.users = users;
@@ -214,6 +223,7 @@ public class AdminTeamService {
         signOutAfterCommit(user.getId());
         noticeAfterCommit(oldVerifiedEmail, in.email());
         events.record(superAdminId, "ADMIN_ADDED", in.phone(), describe(in));
+        teamAlerts.adminAdded(nameOf(superAdminId), user);   // emailed once this commits
         return members(List.of(user)).get(0);
     }
 
@@ -258,6 +268,7 @@ public class AdminTeamService {
         }
         Instant now = now();
         List<String> changed = new ArrayList<>();
+        List<String> alerted = new ArrayList<>();   // what the super admins are emailed about: never the values
         if (!in.name().equals(user.getName())) {
             if (!told) {
                 throw tryAgain();   // renamed by themselves in between: start again, so others' screens are told
@@ -269,6 +280,7 @@ public class AdminTeamService {
         String verifiedEmail = user.isEmailVerified() ? user.getEmail() : null;
         if (newPhone) {
             changed.add("phone " + oldPhone + " → " + in.phone());
+            alerted.add("phone number changed (they were signed out everywhere)");
             user.changePhone(in.phone(), now);
         }
         boolean newEmail = !in.email().equalsIgnoreCase(Objects.toString(user.getEmail(), ""));
@@ -278,6 +290,7 @@ public class AdminTeamService {
             refuseEmailOfAnother(in.email(), userId);
             oldVerifiedEmail = changeEmail(user, in.email(), now);
             changed.add("email");
+            alerted.add("email changed (the admin sign-in code now goes there)");
         }
         boolean wasFieldAgent = user.getAdminDesignation() == AdminDesignation.FIELD_AGENT;
         boolean wasSupport = user.getAdminDesignation() == AdminDesignation.SUPPORT;
@@ -286,6 +299,8 @@ public class AdminTeamService {
         if (user.getAdminRole() != in.role() || user.getAdminDesignation() != in.designation()) {
             changed.add("role " + label(user.getAdminRole(), user.getAdminDesignation()) + " → "
                     + label(in.role(), in.designation()));
+            alerted.add(0, "role " + TeamAlerts.role(user.getAdminRole(), user.getAdminDesignation()) + " → "
+                    + TeamAlerts.role(in.role(), in.designation()));
             user.setAdminRole(in.role(), in.designation(), now);
         }
         user.bumpAdminVersion();
@@ -314,6 +329,10 @@ public class AdminTeamService {
         if (!wasSupport && support) {
             supportDesk.joinedSupport(userId, superAdminId);   // the Unassigned ones come to them
         }
+        // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
+        if (newPhone) {
+            movedAlerts.moved(userId, in.phone().substring(6), null);   // the team moves it, not a sign-in
+        }
         if (newPhone || newEmail) {
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
@@ -327,6 +346,9 @@ public class AdminTeamService {
         }
         events.record(superAdminId, "ADMIN_EDITED", user.getPhone(),
                 changed.isEmpty() ? "nothing changed" : String.join("; ", changed));
+        if (!alerted.isEmpty()) {   // a name or pincodes alone change nobody's access
+            teamAlerts.adminChanged(nameOf(superAdminId), user, alerted);
+        }
         return members(List.of(user)).get(0);
     }
 
@@ -349,6 +371,8 @@ public class AdminTeamService {
         // Support people and super admins may hold tickets (a super admin takes some, e.g. answering Unassigned)
         boolean heldTickets = user.getAdminDesignation() == AdminDesignation.SUPPORT
                 || user.getAdminRole() == AdminRole.SUPER_ADMIN;
+        AdminRole wasRole = user.getAdminRole();
+        AdminDesignation wasDesignation = user.getAdminDesignation();
         user.removeAdmin(now);
         user.bumpAdminVersion();
         users.saveAndFlush(user);
@@ -358,6 +382,7 @@ public class AdminTeamService {
             supportDesk.leftSupport(adminId, superAdminId);
         }
         events.record(superAdminId, "ADMIN_REMOVED", user.getPhone(), null);
+        teamAlerts.adminRemoved(nameOf(superAdminId), user, wasRole, wasDesignation);
         signOutAfterCommit(adminId);
     }
 
@@ -562,6 +587,12 @@ public class AdminTeamService {
                 }
             }
         });
+    }
+
+    /** The super admin's name, for the alert emails (null if they have none). */
+    private String nameOf(UUID userId) {
+        return jdbc.queryForList("SELECT name FROM users WHERE id = ?", String.class, userId).stream()
+                .filter(Objects::nonNull).findFirst().orElse(null);
     }
 
     private static String label(AdminRole role, AdminDesignation designation) {

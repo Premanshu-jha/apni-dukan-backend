@@ -120,10 +120,13 @@ public class Gs1Store {
      * midway leaves them to be taken again then), each try counted. Servers never take the same rows.
      */
     public List<Lookup> claim(Instant now, Instant holdUntil, int limit) {
-        return jdbc.query("UPDATE kirana_gs1_lookups l SET next_try_at = ?, tries = l.tries + 1, updated_at = ? "
-                + "WHERE l.id IN (SELECT id FROM kirana_gs1_lookups WHERE status IN ('WAITING', 'NOT_FOUND') "
-                + "AND next_try_at <= ? ORDER BY next_try_at LIMIT ? FOR UPDATE SKIP LOCKED) "
-                + "RETURNING l.id, l.kind, l.code, l.item_id, l.shop_id, l.product_id, l.status, l.tries",
+        // Siddharth's J1: = ANY(ARRAY(...)) takes the ids once (never more than the limit); ordered by the CTE
+        return jdbc.query("WITH c AS (UPDATE kirana_gs1_lookups l SET next_try_at = ?, tries = l.tries + 1, "
+                + "updated_at = ? WHERE l.id = ANY(ARRAY(SELECT id FROM kirana_gs1_lookups WHERE status IN "
+                + "('WAITING', 'NOT_FOUND') AND next_try_at <= ? ORDER BY next_try_at LIMIT ? FOR UPDATE SKIP LOCKED)) "
+                + "RETURNING l.id, l.kind, l.code, l.item_id, l.shop_id, l.product_id, l.status, l.tries, "
+                + "l.created_at) SELECT id, kind, code, item_id, shop_id, product_id, status, tries FROM c "
+                + "ORDER BY created_at, id",
                 Gs1Store::lookup, at(holdUntil), at(now), at(now), limit);
     }
 

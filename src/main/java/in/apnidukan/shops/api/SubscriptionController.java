@@ -81,6 +81,20 @@ public class SubscriptionController {
      * flood Razorpay. The app sends one per payment; a few retries fit easily.
      */
     static final int PLAN_ANSWERS_PER_HOUR = 20;
+    /**
+     * Nikhil's F1, Neha's R2: checkouts one owner (the salon's one owner: so one salon) may start in an hour. Each
+     * asks Razorpay for a subscription, so a script looping checkout, stop, checkout can't spend Clozest's
+     * account-wide Razorpay quota: a stop can only cancel what a checkout made, so this bounds the loop. A reply
+     * 409 PAYMENT_STARTING (a second tap while the first is opening it) isn't counted. Stopping AutoPay has its own,
+     * much higher limit ({@link #STOPS_PER_HOUR}).
+     */
+    static final int CHECKOUTS_PER_HOUR = 10;
+    /**
+     * Imran's F8: AutoPay stops one owner may ask in an hour, on their own counter: far above any real use (a stop is
+     * idempotent: the second finds nothing), so an owner can always stop, but a script can't keep the salon's row lock
+     * busy. 429 TOO_MANY_REQUESTS with Retry-After past it.
+     */
+    static final int STOPS_PER_HOUR = 60;
 
     public SubscriptionController(SubscriptionService subscriptions, PlaySubscriptions play,
                                   CurrentUserProvider currentUser, PlanChanges planChanges, RateLimiter limits) {
@@ -101,20 +115,58 @@ public class SubscriptionController {
     }
 
     /**
+     * Owner: stops the salon's Razorpay AutoPay (Pooja's M2); the month paid is kept. 200 the subscription after (also
+     * when there was nothing to stop: a second tap). 403 OWNER_ONLY, 409 SUBSCRIPTION_NOT_STARTED, 409
+     * STOP_IN_GOOGLE_PLAY (Google Play renews it: stopped in Play's subscriptions page, not here). Its own limit,
+     * never the checkouts' ({@link #STOPS_PER_HOUR}; R2, F8): 429 TOO_MANY_REQUESTS with Retry-After past it.
+     */
+    @PostMapping("/stop-autopay")
+    public View stopAutoPay() {
+        requireLeft("autopay-stops:" + currentUser.get().userId(), STOPS_PER_HOUR,
+                "You've stopped AutoPay many times in the last hour. Please try again a little later.");
+        return subscriptions.stopMyAutoPay(currentUser.get().userId());
+    }
+
+    /**
      * Owner: what to open Razorpay's checkout with. 403 OWNER_ONLY, 409 SUBSCRIPTION_NOT_STARTED (not approved yet),
      * 409 ALREADY_SUBSCRIBED, 409 PAYMENT_STARTING (another tap is opening it), 503 SUBSCRIPTIONS_OFF,
      * 503 PAYMENTS_UNAVAILABLE. From the Play Store app with {"externalTransactionToken"} (Razorpay picked on Google's
-     * choice screen): 503 IN_APP_PAYMENTS_OFF while Google Play isn't set up on the server.
+     * choice screen): 503 IN_APP_PAYMENTS_OFF while Google Play isn't set up on the server. 429 TOO_MANY_REQUESTS
+     * with Retry-After ({@link #CHECKOUTS_PER_HOUR}; a 409 PAYMENT_STARTING reply isn't counted).
      */
     @PostMapping("/checkout")
     public Checkout checkout(@Valid @RequestBody(required = false) CheckoutRequest body) {
+        UUID userId = currentUser.get().userId();
         String token = body == null || body.externalTransactionToken() == null
                 || body.externalTransactionToken().isBlank() ? null : body.externalTransactionToken().strip();
         String plan = body == null || body.plan() == null || body.plan().isBlank() ? null : body.plan().strip();
+        requireLeft(CHECKOUTS + userId, CHECKOUTS_PER_HOUR,
+                "You've opened AutoPay many times in the last hour. Please try again a little later.");
         if (plan != null) {
-            requirePlanPicksLeft(currentUser.get().userId());
+            requirePlanPicksLeft(userId);
         }
-        return subscriptions.checkout(currentUser.get().userId(), token, plan);
+        try {
+            return subscriptions.checkout(userId, token, plan);
+        } catch (ApiException e) {
+            if ("PAYMENT_STARTING".equals(e.getCode())) {
+                // R2: a second tap while the first opens it: answered, never counted
+                giveBack(CHECKOUTS + userId);
+                if (plan != null) {
+                    giveBack("plan-picks:" + userId);
+                }
+            }
+            throw e;
+        }
+    }
+
+    private static final String CHECKOUTS = "checkouts:";
+
+    private void giveBack(String key) {
+        try {
+            limits.giveBack(key);
+        } catch (DataAccessException redisDown) {
+            // Redis not answering: the hit stays (or was never counted)
+        }
     }
 
     /**

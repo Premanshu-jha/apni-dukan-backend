@@ -38,8 +38,6 @@ public final class FcmSender implements AppPushSender {
     private static final Logger log = LoggerFactory.getLogger(FcmSender.class);
     private static final JsonMapper JSON = JsonMapper.builder().build();
     static final String SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
-    /** How long FCM keeps a message for a phone that is offline (as Web Push's TTL). */
-    private static final String TTL = "21600s";
     /** The Android notification channel the apps create (src/api/appPush.ts); Android shows it as "Clozest". */
     static final String CHANNEL = "clozest";
 
@@ -161,7 +159,8 @@ public final class FcmSender implements AppPushSender {
         androidNotification.put("icon", "ic_stat_clozest");
         Map<String, Object> android = new LinkedHashMap<>();
         android.put("priority", "HIGH");
-        android.put("ttl", TTL);
+        // Nikhil's F2: the account-moved message waits up to 28 days (FCM's longest) for a phone that is off
+        android.put("ttl", NotificationSendJob.ttl(message.type()).toSeconds() + "s");
         android.put("notification", androidNotification);
         Map<String, Object> msg = new LinkedHashMap<>();
         msg.put("token", device.endpoint());

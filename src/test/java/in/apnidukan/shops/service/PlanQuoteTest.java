@@ -61,6 +61,31 @@ class PlanQuoteTest {
     }
 
     @Test
+    void aNextPaymentOn29February2028IsA31DayMonthFrom29January() {
+        // Neha's N3: a leap year's 29 Feb: the month is 29 Jan to 29 Feb 2028 (31 days)
+        Instant feb29 = at(LocalDate.of(2028, 2, 29), "10:00");
+        assertThat(PlanQuote.of(Plan.GROW, Plan.PRO, feb29, at(LocalDate.of(2028, 2, 20), "15:00")))
+                .isEqualTo(new PlanQuote(290, 1000, 9, 31, "290.32"));
+        // Its last day (28 Feb): 1 day left
+        assertThat(PlanQuote.of(Plan.START, Plan.GROW, feb29, at(LocalDate.of(2028, 2, 28), "08:00")))
+                .isEqualTo(new PlanQuote(16, 500, 1, 31, "16.13"));
+    }
+
+    @Test
+    void aNextPaymentOn31MarchAfterAFebruaryCycleCountsFromTheLastDayOfFebruary() {
+        // Neha's N3: 31 Mar a month back is 28 Feb (29 Feb in a leap year): 31 days in 2027, 31 in 2028 (29 Feb to
+        // 31 Mar); never a day counted twice or left out
+        Instant mar31 = at(LocalDate.of(2027, 3, 31), "10:00");
+        assertThat(PlanQuote.of(Plan.START, Plan.GROW, mar31, at(LocalDate.of(2027, 3, 25), "12:00")))
+                .isEqualTo(new PlanQuote(96, 500, 6, 31, "96.77"));
+        assertThat(PlanQuote.of(Plan.GROW, Plan.PRO, mar31, at(LocalDate.of(2027, 2, 28), "12:00")))
+                .isEqualTo(new PlanQuote(1000, 1000, 31, 31, "1000.00"));
+        Instant mar31Leap = at(LocalDate.of(2028, 3, 31), "10:00");
+        assertThat(PlanQuote.of(Plan.START, Plan.PRO, mar31Leap, at(LocalDate.of(2028, 3, 1), "09:00")))
+                .isEqualTo(new PlanQuote(1451, 1500, 30, 31, "1451.61"));
+    }
+
+    @Test
     void aDowngradeOrTheSamePriceCostsNothingNow() {
         Instant dec16 = at(LocalDate.of(2026, 12, 16), "15:00");
         assertThat(PlanQuote.of(Plan.PRO, Plan.START, NEXT, dec16).amountRupees()).isZero();

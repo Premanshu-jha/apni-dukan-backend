@@ -283,10 +283,9 @@ public final class GooglePlay {
      * null when Google gives none.
      */
     static String orderId(JsonNode subscription, JsonNode item) {
+        // Tanvi's P11: the line item's latestSuccessfulOrderId only; SubscriptionPurchaseV2.latestOrderId is deprecated
+        // ("Use lineItems.latest_successful_order_id instead")
         String id = item.path("latestSuccessfulOrderId").asString("");
-        if (id.isEmpty()) {
-            id = subscription.path("latestOrderId").asString("");
-        }
         return id.matches("[A-Za-z0-9.\\-]{1,90}") ? id : null;
     }
 
@@ -325,7 +324,14 @@ public final class GooglePlay {
         }
     }
 
-    /** purchases.subscriptions.cancel: no more renewals (paid time stays). True when done or already over. */
+    /**
+     * purchases.subscriptionsv2.cancel (Tanvi's P11: the v1 purchases.subscriptions.cancel is deprecated), as a
+     * developer-requested stop (DEVELOPER_REQUESTED_STOP_PAYMENTS: the next payment, and any retry of a failed one, is
+     * stopped and the owner can't restore it in the Play Store; the paid time stays). True when done or already over: a 2xx, a
+     * 410 (Google keeps it no longer), or a 400 after which Google's own record of the purchase says it doesn't renew
+     * (cancelled or expired) or Google doesn't know it. Any other answer (another 400, a 5xx, none): false, tried again
+     * (B4: a 400 alone isn't "already cancelled").
+     */
     public boolean cancel(String purchaseToken) {
         return cancel(purchaseToken, null);
     }
@@ -337,9 +343,24 @@ public final class GooglePlay {
         }
         try {
             HttpResponse<String> answer = call("POST", "/androidpublisher/v3/applications/" + enc(packageName)
-                    + "/purchases/subscriptions/" + enc(product == null || product.isBlank() ? productId : product)
-                    + "/tokens/" + enc(purchaseToken) + ":cancel", "{}");
-            return answer.statusCode() / 100 == 2 || answer.statusCode() == 400 || answer.statusCode() == 410;
+                    + "/purchases/subscriptionsv2/tokens/" + enc(purchaseToken) + ":cancel",
+                    "{\"cancellationContext\":{\"cancellationType\":\"DEVELOPER_REQUESTED_STOP_PAYMENTS\"}}");
+            int status = answer.statusCode();
+            if (status / 100 == 2 || status == 410) {
+                return true;
+            }
+            if (status == 400) {
+                java.util.Optional<PlaySubscription> now = subscription(purchaseToken);
+                boolean over = now.isEmpty() || !now.get().autoRenewing()
+                        || "SUBSCRIPTION_STATE_CANCELED".equals(now.get().state())
+                        || "SUBSCRIPTION_STATE_EXPIRED".equals(now.get().state());
+                if (!over) {
+                    log.warn("Google refused to stop a Google Play purchase renewing (HTTP 400) and it still renews: "
+                            + "tried again");
+                }
+                return over;
+            }
+            return false;
         } catch (ApiException e) {
             return false;
         }
@@ -357,10 +378,12 @@ public final class GooglePlay {
         Map<String, Object> recurring = new LinkedHashMap<>();
         if (t.initialId() == null) {
             recurring.put("externalTransactionToken", t.token());
-            recurring.put("externalSubscription", Map.of("subscriptionType", "RECURRING"));
         } else {
             recurring.put("initialExternalTransactionId", t.initialId());
         }
+        // Tanvi's P1: Google's product field (externalSubscription or otherRecurringProduct) is required on every
+        // recurring transaction, the first and each renewal
+        recurring.put("externalSubscription", Map.of("subscriptionType", "RECURRING"));
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("originalPreTaxAmount", price(t.amountPaise()));
         // The prices have no GST in them yet (the full price; see Plan and PlanCatalog)
@@ -385,6 +408,84 @@ public final class GooglePlay {
         }
     }
 
+    /**
+     * Tanvi's P2: externaltransactions.refundexternaltransaction for a Razorpay payment from the app that we refunded
+     * (applications/{package}/externalTransactions/{transactionId}:refund): fullRefund, or partialRefund with
+     * {@code refundId} (unique per refund of that transaction) and its pre-tax amount. DONE also when Google already
+     * has it (409, or a 400 saying it is refunded already: a retry after a lost answer); REFUSED for a 4xx a retry won't
+     * fix (logged with Google's words); RETRY otherwise.
+     */
+    public Reported refundExternal(String transactionId, String refundId, long amountPaise, boolean full,
+                                   Instant refundTime) {
+        if (!configured()) {
+            return Reported.RETRY;
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("refundTime", DateTimeFormatter.ISO_INSTANT.format(refundTime));
+        if (full) {
+            body.put("fullRefund", Map.of());
+        } else {
+            body.put("partialRefund", Map.of("refundId", refundId, "refundPreTaxAmount", price(amountPaise)));
+        }
+        try {
+            HttpResponse<String> answer = call("POST", "/androidpublisher/v3/applications/" + enc(packageName)
+                    + "/externalTransactions/" + enc(transactionId) + ":refund", JSON.writeValueAsString(body));
+            int status = answer.statusCode();
+            String words = status / 100 == 2 ? "" : errorMessage(answer.body()).toLowerCase(java.util.Locale.ROOT);
+            if (status / 100 == 2 || status == 409 || status == 400 && words.contains("already")
+                    && words.contains("refund")) {
+                return Reported.DONE;
+            }
+            if (status == 401 || status == 429 || status >= 500) {
+                return Reported.RETRY;
+            }
+            log.warn("Google refused the refund report {} of {}: HTTP {} {}", refundId, transactionId, status,
+                    errorMessage(answer.body()));
+            return Reported.REFUSED;
+        } catch (ApiException e) {
+            return Reported.RETRY;
+        }
+    }
+
+    /**
+     * Tanvi's P4: orders.refund (with revoke: the purchase ends now) for a Google Play order of a purchase the salon
+     * had already dropped. True when Google took it, or the order is refunded already (a 400 saying so); false to try
+     * again.
+     */
+    public boolean refundOrder(String orderId) {
+        return refundOrderAnswer(orderId) == Refunded.DONE;
+    }
+
+    /** Imran's F6: how Google answered an order's refund: done, refused (try it again later), or not answering. */
+    public enum Refunded { DONE, REFUSED, UNAVAILABLE }
+
+    /**
+     * As {@link #refundOrder}, telling apart Google not answering (a connection error, a 5xx or 429: the caller's
+     * round stops, as recheck's does) from a refusal of this one order.
+     */
+    public Refunded refundOrderAnswer(String orderId) {
+        if (!configured() || orderId == null || !orderId.matches("[A-Za-z0-9.\\-]{1,90}")) {
+            return Refunded.REFUSED;
+        }
+        try {
+            HttpResponse<String> answer = call("POST", "/androidpublisher/v3/applications/" + enc(packageName)
+                    + "/orders/" + enc(orderId) + ":refund?revoke=true", "");   // Google: an empty body
+            int status = answer.statusCode();
+            if (status / 100 == 2) {
+                return Refunded.DONE;
+            }
+            String words = errorMessage(answer.body()).toLowerCase(java.util.Locale.ROOT);
+            if (status == 400 && words.contains("already") && words.contains("refund")) {
+                log.warn("Google says order {} is refunded already: {}", orderId, errorMessage(answer.body()));
+                return Refunded.DONE;
+            }
+            log.warn("Google didn't refund order {} now: HTTP {}", orderId, status);
+            return status >= 500 || status == 429 ? Refunded.UNAVAILABLE : Refunded.REFUSED;
+        } catch (ApiException e) {
+            return Refunded.UNAVAILABLE;
+        }
+    }
+
     private static Map<String, String> price(long paise) {
         // Micros of a rupee: 1 paisa = 10,000 micros
         return Map.of("priceMicros", Long.toString(paise * 10_000L), "currency", "INR");
@@ -397,6 +498,8 @@ public final class GooglePlay {
                     .header("Authorization", "Bearer " + account.accessToken());
             if (json == null) {
                 b.GET();
+            } else if (json.isEmpty()) {
+                b.method(method, HttpRequest.BodyPublishers.noBody());
             } else {
                 b.header("Content-Type", "application/json; charset=UTF-8")
                         .method(method, HttpRequest.BodyPublishers.ofString(json));

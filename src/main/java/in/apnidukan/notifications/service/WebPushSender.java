@@ -28,8 +28,6 @@ import java.util.Base64;
 public class WebPushSender implements PushSender {
 
     private static final Logger log = LoggerFactory.getLogger(WebPushSender.class);
-    /** How long the push service keeps a message for a device that is offline. */
-    private static final Duration TTL = Duration.ofHours(6);
     private static final Duration TOKEN_LIFETIME = Duration.ofHours(12);
     static final int MAX_TEXT_BYTES = 4096 - 86 - 1 - 16;
 
@@ -57,6 +55,11 @@ public class WebPushSender implements PushSender {
 
     @Override
     public Result send(PushSubscription device, String jsonPayload) {
+        return send(device, jsonPayload, NotificationSendJob.DEFAULT_TTL);
+    }
+
+    @Override
+    public Result send(PushSubscription device, String jsonPayload, Duration ttl) {
         if (!PushEndpoints.allowed(device.endpoint())) {   // checked when saved too; never send anywhere else
             return Result.GONE;
         }
@@ -75,7 +78,7 @@ public class WebPushSender implements PushSender {
                     privateKey);
             HttpRequest request = HttpRequest.newBuilder(URI.create(device.endpoint()))
                     .timeout(Duration.ofSeconds(10))
-                    .header("TTL", Long.toString(TTL.toSeconds()))
+                    .header("TTL", Long.toString(ttl.toSeconds()))
                     .header("Urgency", "high")
                     .header("Content-Encoding", "aes128gcm")
                     .header("Content-Type", "application/octet-stream")

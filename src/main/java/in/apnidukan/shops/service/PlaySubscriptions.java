@@ -4,6 +4,7 @@ import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.shops.domain.Plan;
 import in.apnidukan.shops.domain.ShopMember;
+import in.apnidukan.shops.repo.PaymentFollowUpStore;
 import in.apnidukan.shops.repo.PaymentLedger;
 import in.apnidukan.shops.repo.SubscriptionStore;
 import in.apnidukan.shops.repo.SubscriptionStore.Row;
@@ -67,6 +68,7 @@ public class PlaySubscriptions {
 
     private final SubscriptionService subscriptions;
     private final SubscriptionStore store;
+    private final PaymentFollowUpStore queue;
     private final GooglePlay googlePlay;
     private final JobLeases leases;
     private final TransactionTemplate transactions;
@@ -83,8 +85,9 @@ public class PlaySubscriptions {
                              @Value("${app.google-play.notification-secret:}") String notificationSecret,
                              @Value("${app.google-play.allow-test-purchases:false}") boolean allowTests,
                              @Value("${app.jobs.enabled:true}") boolean enabled, PaymentLedger ledger,
-                             PlanCatalog catalog) {
+                             PlanCatalog catalog, PaymentFollowUpStore queue) {
         this.catalog = catalog;
+        this.queue = queue;
         this.subscriptions = subscriptions;
         this.ledger = ledger;
         this.store = store;
@@ -140,6 +143,14 @@ public class PlaySubscriptions {
                 || !MessageDigest.isEqual(notificationSecret, secret.strip().getBytes(StandardCharsets.UTF_8))) {
             throw new ApiException(HttpStatus.FORBIDDEN, "BAD_SECRET", "Not from Google Play.");
         }
+        return fromGoogle(body);
+    }
+
+    /**
+     * Imran's F3: one Pub/Sub push whose OIDC token was checked (GooglePushTokens, by the controller): handled as
+     * {@link #notification}.
+     */
+    public String fromGoogle(byte[] body) {
         String token;
         boolean revoked;
         try {
@@ -190,7 +201,10 @@ public class PlaySubscriptions {
             Optional<Row> row = store.lockByPlayToken(purchaseToken);
             if (row.isEmpty()) {
                 if (store.dropped(purchaseToken)) {
-                    return false;   // a purchase the salon dropped: never again
+                    // A purchase the salon dropped: never again. Tanvi's P4: unless Google charged it after all (its
+                    // renewal went through in the moment the owner switched to Razorpay): that order is refunded
+                    recoveredAfterDrop(purchaseToken, play, orderTotal, asked, now());
+                    return false;
                 }
                 // A plan change on Google Play gave a new token naming the old one (linkedPurchaseToken), bought for
                 // the same salon (or naming none)
@@ -237,8 +251,9 @@ public class PlaySubscriptions {
             if (!replaces && (!play.paid() || row.playRenewing(now) && !newer)) {
                 return false;   // the salon keeps the purchase it has
             }
-            // A replaced one is retired, never cancelled at Google (that would undo the change)
-            store.dropPlay(row.shopId(), own, row.playProduct(), replaces, now);
+            // A replaced one is retired, never cancelled at Google (that would undo the change), nor refunded (F2)
+            store.dropPlay(row.shopId(), own, row.playProduct(), replaces ? SubscriptionStore.DropReason.REPLACED
+                    : SubscriptionStore.DropReason.SUPERSEDED, now);
             salon = store.lock(row.shopId()).orElseThrow();
         }
         if (!store.savePlay(salon.shopId(), purchaseToken, play.state(), play.expiresAt(),
@@ -288,6 +303,108 @@ public class PlaySubscriptions {
             subscriptions.stopRazorpayForPlay(salon, now);
         }
         return true;
+    }
+
+    /**
+     * Tanvi's P4: Google says a purchase the salon dropped is paid (a renewal or a retry that went through after we
+     * dropped it, the owner having paid with Razorpay meanwhile): the order, not seen before, is recorded in the
+     * payments ledger (Google's money, the salon's) and queued to be refunded through Google's Orders API with revoke
+     * (PaymentFollowUpJob), and the Razorpay payment is kept. Only an order new to the ledger whose paid time runs
+     * past the drop: an order the salon was credited for before it dropped the purchase is never refunded. Once per
+     * order (its ledger row and its queue row are keyed by it). In the caller's transaction.
+     */
+    void recoveredAfterDrop(String purchaseToken, GooglePlay.PlaySubscription play, Long orderTotal, Instant asked,
+                            Instant now) {
+        if (!play.paid() || play.orderId() == null || play.expiresAt() == null
+                || ledger.chargeAmount(play.orderId()).isPresent()) {
+            return;
+        }
+        Optional<SubscriptionStore.Dropped> dropped = store.droppedBy(purchaseToken);
+        if (dropped.isEmpty() || !play.expiresAt().isAfter(dropped.get().at())) {
+            return;
+        }
+        // Nikhil's F2: a purchase Google replaced (a plan change in Play) is never refunded with revoke: that could
+        // stop the owner's new plan at Google. One dropped before its reason was kept: by hand, never on its own
+        SubscriptionStore.DropReason reason = dropped.get().reason();
+        if (reason == SubscriptionStore.DropReason.REPLACED || reason == null) {
+            if (reason == null) {
+                log.error("Google Play charged salon {}'s purchase dropped before V245 (reason unknown), order {}: "
+                        + "see Admin > Payments > By hand", dropped.get().shopId(), play.orderId());
+                store.needsAttention("PLAY_DROP_NO_REASON", play.orderId(), dropped.get().shopId(), null, now);
+            } else {
+                log.warn("Google Play charged a purchase it replaced for salon {} (order {}): not refunded",
+                        dropped.get().shopId(), play.orderId());
+            }
+            return;
+        }
+        Plans plans = plans(play, asked);
+        long paise = orderTotal != null ? orderTotal : play.pricePaise() != null ? play.pricePaise()
+                : catalog.price(plans.now()) * 100L;
+        UUID shopId = dropped.get().shopId();
+        ledger.charge(new PaymentLedger.Charge(shopId, PaymentLedger.Source.GOOGLE_PLAY, play.orderId(), paise, null,
+                paidAt(play.expiresAt(), asked), play.expiresAt(), play.test(), false,
+                plans.now() == null ? null : plans.now().name(), PaymentLedger.CYCLE, null), now);
+        if (queue.add(PaymentFollowUpStore.Kind.PLAY_ORDER_REFUND, play.orderId(), shopId, null, purchaseToken, paise,
+                now)) {
+            log.error("Google Play charged salon {}'s purchase after it was dropped (the owner pays with Razorpay "
+                    + "now): order {} is refunded through Google", shopId, play.orderId());
+        }
+    }
+
+    /**
+     * Tanvi's P4: the Google orders of dropped purchases still to refund (PaymentFollowUpJob's round), each claimed
+     * first; a refund Google took is written in the payments ledger once. Returns how many Google took.
+     */
+    public int retryOrderRefunds(int limit) {
+        if (!googlePlay.configured()) {
+            return 0;
+        }
+        // G2: a claim gone stale after its last try is given up (done by hand), never taken again
+        List<PaymentFollowUpStore.Due> failed = transactions.execute(s ->
+                queue.failStale(PaymentFollowUpStore.Kind.PLAY_ORDER_REFUND, now()));
+        for (PaymentFollowUpStore.Due f : failed == null ? List.<PaymentFollowUpStore.Due>of() : failed) {
+            log.error("Couldn't refund Google order {} (salon {}) after {} tries (its server stopped each time): "
+                    + "refund it by hand in Play Console › Order management", f.refId(), f.shopId(), f.attempts());
+        }
+        List<PaymentFollowUpStore.Due> due = transactions.execute(s ->
+                queue.claim(PaymentFollowUpStore.Kind.PLAY_ORDER_REFUND, now(), limit));
+        int done = 0;
+        List<PaymentFollowUpStore.Due> claimed = due == null ? List.of() : due;
+        for (int i = 0; i < claimed.size(); i++) {
+            PaymentFollowUpStore.Due o = claimed.get(i);
+            GooglePlay.Refunded answer;
+            try {
+                answer = googlePlay.refundOrderAnswer(o.refId());
+            } catch (RuntimeException e) {
+                answer = GooglePlay.Refunded.UNAVAILABLE;
+            }
+            boolean refunded = answer == GooglePlay.Refunded.DONE;
+            if (answer == GooglePlay.Refunded.UNAVAILABLE) {
+                // Imran's F6: Google isn't answering (a connection error, 5xx or 429): this one tries again later,
+                // the rest go back untried (their try not counted), as recheck stops at Google's first silence
+                if (Boolean.TRUE.equals(transactions.execute(s -> queue.notDone(o, now())))) {
+                    log.error("Google didn't take the refund of order {} (salon {}) after {} tries: refund it by hand "
+                            + "in Play Console › Order management", o.refId(), o.shopId(), o.attempts());
+                }
+                List<PaymentFollowUpStore.Due> rest = claimed.subList(i + 1, claimed.size());
+                transactions.executeWithoutResult(s -> rest.forEach(queue::release));
+                log.warn("Google isn't answering: {} order refunds wait for the next round", rest.size() + 1);
+                break;
+            }
+            if (refunded) {
+                Instant at = now();
+                transactions.executeWithoutResult(s -> {
+                    if (queue.done(o, at)) {
+                        ledger.refund(o.refId(), o.refId() + ":refund", o.amountPaise(), at, false, at);
+                    }
+                });
+                done++;
+            } else if (Boolean.TRUE.equals(transactions.execute(s -> queue.notDone(o, now())))) {
+                log.error("Google didn't take the refund of order {} (salon {}) after {} tries: refund it by hand in "
+                        + "Play Console › Order management", o.refId(), o.shopId(), o.attempts());
+            }
+        }
+        return done;
     }
 
     /**

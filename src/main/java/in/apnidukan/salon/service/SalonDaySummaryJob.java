@@ -2,6 +2,7 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
+import in.apnidukan.common.notify.IndianRupees;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.domain.SalonTime;
@@ -27,6 +28,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -39,7 +41,10 @@ import java.util.UUID;
  * <ul>
  *   <li>the morning summary, from 8:00 India time: "Today: 6 bookings · First at 10:30 AM with Raju";</li>
  *   <li>the evening summary, from 20:00: "Tomorrow: 4 bookings · First at 9:30 AM with Suresh", to plan the next
- *       day.</li>
+ *       day;</li>
+ *   <li>on Pro, the Monday summary, Mondays from 8:00 to the owner: "Last week: 23 visits (the week before: 18),
+ *       ₹12450 recorded, 4 new customers.", opening the Dashboard; not sent when the salon had no visits last week
+ *       (closed all week: nothing to say). The owner can switch it off like the other two.</li>
  * </ul>
  * Only on a day with bookings (online ones and walk-ins kept for later, CONFIRMED and still to come). The owner and
  * the helpers get the whole salon's; each barber with a sign-in gets his own (someone who is both, the salon's).
@@ -57,6 +62,9 @@ public class SalonDaySummaryJob {
 
     static final String TODAY_TYPE = "SALON_DAY_SUMMARY";
     static final String TOMORROW_TYPE = "SALON_TOMORROW_SUMMARY";
+    /** The Monday summary (Pro): last week's numbers, to the owner; it opens the Dashboard. */
+    static final String WEEK_TYPE = "SALON_WEEK_SUMMARY";
+    static final String WEEK_URL = "/salon/dashboard";
     static final LocalTime MORNING_FROM = LocalTime.of(8, 0);
     static final LocalTime MORNING_UNTIL = LocalTime.of(11, 0);
     static final LocalTime EVENING_FROM = LocalTime.of(20, 0);
@@ -66,6 +74,8 @@ public class SalonDaySummaryJob {
             .withZone(SalonTime.ZONE);
 
     private final SalonSummaryStore store;
+    /** The salons' plans: the Monday summary goes to Pro salons only. */
+    private final SalonFeatures features;
     private final Notifications notifications;
     private final JobLeases leases;
     private final LongStatements statements;
@@ -73,11 +83,12 @@ public class SalonDaySummaryJob {
     private final boolean enabled;
     private final int batchSize;
 
-    public SalonDaySummaryJob(SalonSummaryStore store, Notifications notifications, JobLeases leases,
-                              LongStatements statements, Clock clock,
+    public SalonDaySummaryJob(SalonSummaryStore store, SalonFeatures features, Notifications notifications,
+                              JobLeases leases, LongStatements statements, Clock clock,
                               @Value("${app.jobs.enabled:true}") boolean enabled,
                               @Value("${app.jobs.summary-batch:200}") int batchSize) {
         this.store = store;
+        this.features = features;
         this.notifications = notifications;
         this.leases = leases;
         this.statements = statements;
@@ -102,6 +113,9 @@ public class SalonDaySummaryJob {
         int sent = 0;
         if (!time.isBefore(MORNING_FROM) && time.isBefore(MORNING_UNTIL)) {
             sent = all(Kind.MORNING, today, now, now, dayStart(today.plusDays(1)));
+            if (here.getDayOfWeek() == java.time.DayOfWeek.MONDAY) {
+                sent += weekly(today, now);   // Pro: last week's numbers, in the same window
+            }
         } else if (!time.isBefore(EVENING_FROM) && time.isBefore(EVENING_UNTIL)) {
             LocalDate tomorrow = today.plusDays(1);
             sent = all(Kind.EVENING, tomorrow, now, dayStart(tomorrow), dayStart(tomorrow.plusDays(1)));
@@ -195,6 +209,86 @@ public class SalonDaySummaryJob {
                 : "Plan your day.");
         return new Notice(to, type, null, now, title, body, url, Map.of())
                 .in(key, Map.of("count", count, "time", time, "barber", first.name()));
+    }
+
+    // ---------- the Monday summary (Pro) ----------
+
+    /**
+     * The Monday summary for the week before {@code monday}: each Pro salon with a visit last week (none: nothing to
+     * say, not sent), to its owner unless they switched it off. A salon whose summary was decided this Monday (sent,
+     * or not on Pro) is marked, so it is looked at once.
+     */
+    private int weekly(LocalDate monday, Instant now) {
+        if (store.done(monday, Kind.WEEKLY)) {
+            return 0;
+        }
+        Instant to = dayStart(monday);
+        Instant from = dayStart(monday.minusDays(7));
+        Instant before = dayStart(monday.minusDays(14));
+        SalonFeatures.Cache plans = features.cache();
+        int sent = 0;
+        int taken;
+        int rounds = 0;
+        do {
+            int[] counts = statements.run(() -> weeklyBatch(monday, now, before, from, to, plans));
+            taken = counts[0];
+            sent += counts[1];
+            rounds++;
+        } while (taken == batchSize);
+        if (rounds == 1 && taken == 0) {
+            store.markDone(monday, Kind.WEEKLY, now);
+        }
+        return sent;
+    }
+
+    private int[] weeklyBatch(LocalDate monday, Instant now, Instant before, Instant from, Instant to,
+                              SalonFeatures.Cache plans) {
+        List<UUID> due = store.weeklyDue(monday, from, to, batchSize);
+        List<UUID> pro = store.markSent(monday, Kind.WEEKLY, due, now).stream().filter(plans::pro).toList();
+        Map<UUID, List<Member>> owners = SalonSummaryStore.bySalon(store.owners(pro), Member::shopId);
+        Set<UUID> people = new HashSet<>();
+        owners.values().forEach(list -> list.forEach(m -> people.add(m.userId())));
+        Map<UUID, SummarySettings> settings = store.settings(people);
+        List<Notice> out = new ArrayList<>();
+        for (UUID shop : pro) {
+            List<Member> owner = owners.getOrDefault(shop, List.of()).stream()
+                    .filter(m -> wants(settings, m.userId(), Kind.WEEKLY)).toList();
+            if (owner.isEmpty()) {
+                continue;
+            }
+            SalonSummaryStore.Week week = store.week(shop, before, from, to);
+            if (week.visits() == 0) {
+                continue;   // its visits were changed since (nothing to say)
+            }
+            for (Member m : owner) {
+                out.add(weekNotice(m.userId(), week, now));
+            }
+        }
+        notifications.queueAll(out);
+        return new int[] {due.size(), out.size()};
+    }
+
+    /**
+     * "Last week: 23 visits" (one visit: the _ONE text, "Last week: 1 visit"; one new customer: _NEWONE, "1 new
+     * customer"), "The week before: 18. ₹12,450 recorded,
+     * 4 new customers." (the rupees with Indian grouping). Opens the Dashboard
+     * (/salon/dashboard: the partner app opens only /salon/... links). Values for the app's
+     * notifications.weekSummaryBody: visits, before, income (rupees), newCustomers.
+     */
+    static Notice weekNotice(UUID to, SalonSummaryStore.Week week, Instant now) {
+        String rupees = IndianRupees.format(week.incomePaise() / 100);
+        boolean one = week.visits() == 1;
+        boolean oneNew = week.newCustomers() == 1;
+        String title = one ? "Last week: 1 visit" : "Last week: " + week.visits() + " visits";
+        String body = "The week before: " + week.before() + ". ₹" + rupees + " recorded, "
+                + (oneNew ? "1 new customer." : week.newCustomers() + " new customers.");
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("visits", week.visits());
+        values.put("before", week.before());
+        values.put("income", rupees);
+        values.put("newCustomers", week.newCustomers());
+        return new Notice(to, WEEK_TYPE, null, now, title, body, WEEK_URL, Map.of())
+                .in(WEEK_TYPE + (one ? "_ONE" : "") + (oneNew ? "_NEWONE" : ""), values);
     }
 
     private static Instant dayStart(LocalDate day) {

@@ -113,6 +113,21 @@ public class PaymentLedger {
     }
 
     /**
+     * A refund a super admin paid back by hand (not through Razorpay): a minus row for the charge, marked by_hand
+     * (external id "hand:" + the payment), so revenue and the salon's history show it. False when the charge isn't
+     * recorded (nothing to give back against) or it is there already.
+     */
+    public boolean refundByHand(String chargeId, long amountPaise, Instant at, Instant now) {
+        return jdbc.update("INSERT INTO subscription_payments (id, shop_id, source, kind, external_id, charge_id, "
+                        + "amount_paise, paid_at, test, imported, by_hand, created_at) "
+                        + "SELECT ?, shop_id, source, 'REFUND', ?, external_id, ?, ?, test, false, true, ? "
+                        + "FROM subscription_payments WHERE kind = 'CHARGE' AND external_id = ? "
+                        + "ON CONFLICT (kind, external_id) DO NOTHING",
+                UUID.randomUUID(), "hand:" + chargeId, -Math.abs(amountPaise), Timestamp.from(at),
+                Timestamp.from(now), chargeId) == 1;
+    }
+
+    /**
      * Another Razorpay month's charge of the salon (not {@code paymentId}, not an upgrade's difference, not refunded
      * in full) paying for a month ending within a day of {@code periodEnd}: two charges for the same month. Test-mode
      * charges count too (they are the same mistake, only with nothing real taken).
@@ -128,6 +143,21 @@ public class PaymentLedger {
                         + "ORDER BY c.paid_at LIMIT 1",
                 (rs, i) -> new OtherCharge(rs.getString(1), rs.getLong(2), rs.getString(3)), shopId, paymentId,
                 Timestamp.from(periodEnd), Timestamp.from(periodEnd)).stream().findFirst();
+    }
+
+    /** The salon's latest charge: when, refunded in full or not, going back now or not, made in test mode or not. */
+    public record LastCharge(Instant paidAt, boolean refunded, boolean refunding, boolean test) {
+    }
+
+    public Optional<LastCharge> lastCharge(UUID shopId) {
+        return jdbc.query("SELECT c.paid_at, c.amount_paise + COALESCE((SELECT sum(r.amount_paise) "
+                        + "FROM subscription_payments r WHERE r.kind = 'REFUND' AND r.charge_id = c.external_id), 0) <= 0, "
+                        + "EXISTS (SELECT 1 FROM subscription_refunds_due d WHERE d.payment_id = c.external_id "
+                        + "AND d.refunded_at IS NULL), c.test "
+                        + "FROM subscription_payments c WHERE c.shop_id = ? AND c.kind = 'CHARGE' "
+                        + "ORDER BY c.paid_at DESC LIMIT 1",
+                (rs, i) -> new LastCharge(rs.getTimestamp(1).toInstant(), rs.getBoolean(2), rs.getBoolean(3),
+                        rs.getBoolean(4)), shopId).stream().findFirst();
     }
 
     /** A recorded charge's amount (to give it back in full: Google Play's refunds say no amount). */

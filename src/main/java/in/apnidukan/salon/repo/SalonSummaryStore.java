@@ -118,11 +118,12 @@ public class SalonSummaryStore {
         if (users.isEmpty()) {
             return out;
         }
-        jdbc.query("SELECT user_id, morning, evening FROM salon_summary_settings "
+        jdbc.query("SELECT user_id, morning, evening, weekly FROM salon_summary_settings "
                     + "WHERE user_id = ANY(?)", ps -> {
             ps.setArray(1, ps.getConnection().createArrayOf("uuid", users.toArray()));
         }, rs -> {
-            out.put(rs.getObject(1, UUID.class), new SummarySettings(rs.getBoolean(2), rs.getBoolean(3)));
+            out.put(rs.getObject(1, UUID.class), new SummarySettings(rs.getBoolean(2), rs.getBoolean(3),
+                    rs.getBoolean(4)));
         });
         return out;
     }
@@ -132,12 +133,12 @@ public class SalonSummaryStore {
         return Optional.ofNullable(settings(List.of(user)).get(user)).orElse(SummarySettings.BOTH);
     }
 
-    /** Saves one person's settings (both on again leaves the row: it says the same as none). */
+    /** Saves one person's settings (all on again leaves the row: it says the same as none). */
     public void save(UUID user, SummarySettings s, Instant now) {
-        jdbc.update("INSERT INTO salon_summary_settings (user_id, morning, evening, updated_at) VALUES (?, ?, ?, ?) "
-                        + "ON CONFLICT (user_id) DO UPDATE SET morning = EXCLUDED.morning, evening = EXCLUDED.evening, "
-                        + "updated_at = EXCLUDED.updated_at",
-                user, s.morning(), s.evening(), at(now));
+        jdbc.update("INSERT INTO salon_summary_settings (user_id, morning, evening, weekly, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET morning = EXCLUDED.morning, "
+                        + "evening = EXCLUDED.evening, weekly = EXCLUDED.weekly, updated_at = EXCLUDED.updated_at",
+                user, s.morning(), s.evening(), s.weekly(), at(now));
     }
 
     /** The account is gone: so are its settings. */
@@ -151,6 +152,62 @@ public class SalonSummaryStore {
         return jdbc.update("DELETE FROM salon_summary_sent WHERE ctid IN (SELECT ctid FROM salon_summary_sent "
                 + "WHERE day < ? LIMIT ?)", day, limit);
     }
+
+    // ---------- the Monday summary (Pro) ----------
+
+    /** One salon's week for the Monday summary: the same numbers as its Dashboard (DashboardStore). */
+    public record Week(int visits, int before, long incomePaise, int newCustomers) {
+    }
+
+    /**
+     * Up to {@code limit} live salons with a completed visit between {@code from} and {@code to} (last week) that
+     * haven't had this Monday's summary decided ({@code monday}'s WEEKLY mark): read through the index of visits by
+     * start (ix_appointments_visits), so it runs only until a round finds none ({@link #markDone}).
+     */
+    public List<UUID> weeklyDue(LocalDate monday, Instant from, Instant to, int limit) {
+        return jdbc.queryForList("SELECT DISTINCT a.shop_id FROM appointments a JOIN shops s ON s.id = a.shop_id "
+                        + "WHERE a.status = 'COMPLETED' AND a.kind <> 'BLOCK' AND a.starts_at >= ? AND a.starts_at < ? "
+                        + "AND s.status = 'APPROVED' AND s.type = 'SALON' "
+                        + "AND NOT EXISTS (SELECT 1 FROM salon_summary_sent x WHERE x.day = ? AND x.kind = 'WEEKLY' "
+                        + "AND x.shop_id = a.shop_id) LIMIT ?",
+                UUID.class, at(from), at(to), monday, limit);
+    }
+
+    /** The owners of these salons. */
+    public List<Member> owners(Collection<UUID> shops) {
+        if (shops.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.query("SELECT shop_id, user_id FROM shop_members WHERE shop_id = ANY(?) AND role = 'OWNER' "
+                    + "ORDER BY shop_id, created_at", ps -> {
+            ps.setArray(1, ps.getConnection().createArrayOf("uuid", shops.toArray()));
+        }, (rs, i) -> new Member(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)));
+    }
+
+    /**
+     * The salon's last week ({@code from} to {@code to}) and the week before ({@code before} to {@code from}):
+     * completed visits by their start (as the Dashboard's Visits), last week's booked prices (as its Recorded income),
+     * and the customers whose first completed visit at the salon was last week (people keyed as on Customers:
+     * CustomerStore.VISITS_WITH_KEYS).
+     */
+    public Week week(UUID shopId, Instant before, Instant from, Instant to) {
+        Week w = jdbc.queryForObject("""
+                SELECT count(*) FILTER (WHERE a.starts_at >= ?) AS visits,
+                       count(*) FILTER (WHERE a.starts_at < ?) AS before,
+                       coalesce(sum((SELECT sum(s.price_paise) FROM appointment_services s WHERE s.appointment_id = a.id))
+                                FILTER (WHERE a.starts_at >= ?), 0) AS income
+                FROM appointments a
+                WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.starts_at >= ? AND a.starts_at < ?
+                """, (rs, n) -> new Week(rs.getInt("visits"), rs.getInt("before"), rs.getLong("income"), 0),
+                at(from), at(from), at(from), shopId, at(before), at(to));
+        Integer fresh = jdbc.queryForObject(NEW_CUSTOMERS, Integer.class, at(to), shopId, at(to), at(from));
+        return new Week(w.visits(), w.before(), w.incomePaise(), fresh == null ? 0 : fresh);
+    }
+
+    /** Customers whose first completed visit is in [from, to). Parameters: now, shop, to, from. */
+    private static final String NEW_CUSTOMERS = "WITH " + CustomerStore.VISITS_WITH_KEYS + " AND a.starts_at < ?"
+            + "), f AS (SELECT k, min(starts_at) AS first_at FROM v WHERE k IS NOT NULL GROUP BY k) "
+            + "SELECT count(*) FROM f WHERE first_at >= ?";
 
     /** Groups rows by salon, keeping their order. */
     public static <T> Map<UUID, List<T>> bySalon(List<T> rows, java.util.function.Function<T, UUID> shop) {
