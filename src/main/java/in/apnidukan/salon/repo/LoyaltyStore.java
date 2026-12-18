@@ -411,6 +411,48 @@ public class LoyaltyStore {
     }
 
     /**
+     * What the customer app's free times show of loyalty (Pooja's H2), in one read: the salon's settings (null
+     * without a row), the customer's EARNED reward (null without one) and their counted visits after their last
+     * reward, newest first, at most {@code limit}.
+     */
+    public record FreeTimesRead(Integer every, Integer percent, Instant proFrom, Instant proUntil,
+                                Integer rewardPercent, Instant rewardEarnedAt, List<Counted> visits) {
+
+        public FreeTimesRead {
+            visits = List.copyOf(visits);
+        }
+    }
+
+    public FreeTimesRead freeTimesRead(UUID shopId, String who, int limit) {
+        return jdbc.query("""
+                WITH s AS (SELECT every_visit, percent, pro_from, pro_until FROM loyalty_settings WHERE shop_id = ?),
+                     r AS (SELECT percent, earned_at FROM loyalty_rewards
+                           WHERE shop_id = ? AND who = ? AND status = 'EARNED' LIMIT 1),
+                     v AS (SELECT counted_at, reward FROM loyalty_visits WHERE shop_id = ? AND who = ?
+                           AND counted_at > coalesce((SELECT max(earned_at) FROM loyalty_rewards
+                                                      WHERE shop_id = ? AND who = ?), '-infinity'::timestamptz)
+                           ORDER BY counted_at DESC LIMIT ?)
+                SELECT (SELECT every_visit FROM s) AS every_visit, (SELECT percent FROM s) AS percent,
+                       (SELECT pro_from FROM s) AS pro_from, (SELECT pro_until FROM s) AS pro_until,
+                       (SELECT percent FROM r) AS reward_percent, (SELECT earned_at FROM r) AS reward_earned_at,
+                       ARRAY(SELECT counted_at FROM v ORDER BY counted_at DESC) AS visit_at,
+                       ARRAY(SELECT reward FROM v ORDER BY counted_at DESC) AS visit_reward""",
+                rs -> {
+                    rs.next();
+                    java.sql.Timestamp[] at = (java.sql.Timestamp[]) rs.getArray("visit_at").getArray();
+                    Boolean[] reward = (Boolean[]) rs.getArray("visit_reward").getArray();
+                    List<Counted> visits = new java.util.ArrayList<>(at.length);
+                    for (int k = 0; k < at.length; k++) {
+                        visits.add(new Counted(at[k].toInstant(), Boolean.TRUE.equals(reward[k])));
+                    }
+                    return new FreeTimesRead((Integer) rs.getObject("every_visit"), (Integer) rs.getObject("percent"),
+                            instant(rs, "pro_from"), instant(rs, "pro_until"),
+                            (Integer) rs.getObject("reward_percent"), instant(rs, "reward_earned_at"),
+                            List.copyOf(visits));
+                }, shopId, shopId, who, shopId, who, shopId, who, limit);
+    }
+
+    /**
      * The customer's EARNED reward at the salon for the customer app's free times, in one indexed read with the salon's
      * loyalty_settings: its percent, and 1 when loyalty already knows the salon is on Pro or within the 30 days after
      * it left (Loyalty.HONOUR); 2 when the reward was earned before the salon left Pro and those 30 days are over

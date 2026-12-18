@@ -30,10 +30,13 @@ public interface ShopPlanSummaries {
      *                      view's autoPayFailed: Razorpay retrying a failed charge or gave up, a charge more than a day
      *                      overdue, or Google Play retrying a failed renewal in its grace period or account hold). Such
      *                      an AutoPay isn't running, so {@code autoPay} is then OFF (or STOP_PENDING)
+     * @param failedWith    only with autoPayFailed: what failed, GOOGLE_PLAY (Google retrying its renewal),
+     *                      RAZORPAY_UPI, RAZORPAY_CARD or RAZORPAY_NETBANKING (the method Razorpay's webhooks reported
+     *                      for the subscription); null when autoPayFailed is false or Razorpay's method isn't known
      */
     record PlanSummary(String plan, int pricePerMonth, String state, Instant trialEndsAt, Instant paidUntil,
                        String autoPay, String paysWith, String autoPayMethod, PlanChange planChangeWaiting,
-                       LastPayment lastPayment, boolean autoPayFailed) {
+                       LastPayment lastPayment, boolean autoPayFailed, String failedWith) {
     }
 
     /** @param to the plan it changes to; {@code from}: when it starts (null: not known yet) */

@@ -112,6 +112,11 @@ final class PlanRules {
      * </ul>
      */
     static String blocked(Row r, Instant now) {
+        // Google Play is retrying a failed renewal (grace or hold): the salon pays this month another way first (the
+        // checkout, which drops the Play purchase); a Razorpay plan change now would leave Google's retry running
+        if (r.playToken() != null && r.playRetrying()) {
+            return "PLAN_CHANGE_NEEDS_PAYMENT";
+        }
         if (r.playRenewing(now)) {
             return "PLAN_CHANGE_IN_GOOGLE_PLAY";
         }

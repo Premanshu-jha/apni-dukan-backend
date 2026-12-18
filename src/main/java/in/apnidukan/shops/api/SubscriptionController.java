@@ -101,6 +101,16 @@ public class SubscriptionController {
     }
 
     /**
+     * Owner: stops the salon's Razorpay AutoPay (Pooja's M2); the month paid is kept. 200 the subscription after (also
+     * when there was nothing to stop: a second tap). 403 OWNER_ONLY, 409 SUBSCRIPTION_NOT_STARTED, 409
+     * STOP_IN_GOOGLE_PLAY (Google Play renews it: stopped in Play's subscriptions page, not here).
+     */
+    @PostMapping("/stop-autopay")
+    public View stopAutoPay() {
+        return subscriptions.stopMyAutoPay(currentUser.get().userId());
+    }
+
+    /**
      * Owner: what to open Razorpay's checkout with. 403 OWNER_ONLY, 409 SUBSCRIPTION_NOT_STARTED (not approved yet),
      * 409 ALREADY_SUBSCRIBED, 409 PAYMENT_STARTING (another tap is opening it), 503 SUBSCRIPTIONS_OFF,
      * 503 PAYMENTS_UNAVAILABLE. From the Play Store app with {"externalTransactionToken"} (Razorpay picked on Google's

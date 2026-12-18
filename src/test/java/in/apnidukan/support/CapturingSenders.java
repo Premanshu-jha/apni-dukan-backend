@@ -33,6 +33,9 @@ public class CapturingSenders {
     public record Email(String to, String subject, String body) {
     }
 
+    /** Set to act as a server without the support code's SMS template (Pooja's M1): tests reset it. */
+    public static volatile boolean supportCodeOff;
+
     /** Set to make the email provider refuse (as Resend or SMTP do when down): tests reset it. */
     public static volatile boolean emailDown;
 
@@ -49,6 +52,16 @@ public class CapturingSenders {
             public void sendOtp(String phone, String code, in.apnidukan.auth.notify.OtpApp app) {
                 LAST_OTP_APP.put(phone, app == null ? "none" : app.name());
                 sendOtp(phone, code);
+            }
+
+            @Override
+            public void sendSupportCode(String phone, String code) {
+                LAST_SMS.put(phone, "support code " + code);
+            }
+
+            @Override
+            public boolean supportCodeReady() {
+                return !supportCodeOff;
             }
 
             @Override

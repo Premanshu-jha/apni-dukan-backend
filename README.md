@@ -1769,11 +1769,16 @@ app and as a push, opening `/terms`.
      (`rediss` with two s = TLS; use `redis://` only if your database has TLS off).
    - `JWT_SECRET`: a long random value, at least 32 characters
      (for example the output of `openssl rand -base64 48`). Changing it signs everyone out.
-   - `MSG91_AUTH_KEY` and `MSG91_OTP_TEMPLATE_ID`: the same values as in the OMR project. OTPs are sent as
-     real SMS through MSG91 with that template until Clozest has its own DLT registration.
+   - `MSG91_AUTH_KEY` and `MSG91_OTP_TEMPLATE_ID`: Clozest's MSG91 account and its own OTP template (DLT
+     1277179742477822807). OTPs are sent as real SMS through MSG91 with that template.
      Later: `SMS_ACCOUNT_MOVED_ENABLED=true` with `MSG91_ACCOUNT_MOVED_TEMPLATE_ID`, the template for
      "your account was moved to a new number ending ##ENDING##" (sent to the old phone after account recovery).
-     Off by default until that DLT template exists; required on the real server.
+     Off by default until that DLT template exists; required on the real server (the server refuses to start with
+     `APP_PRODUCTION=true` while `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` is unset or blank).
+     `MSG91_SUPPORT_CODE_TEMPLATE_ID`: the template of the code that confirms a request to Clozest support ("{#var#}
+     is your code to confirm your request to Clozest support. Give it only to Clozest support on +91 63016 47629.
+     -Clozest", variable `##OTP##`). Unset: support's "send code" is refused (503 `SUPPORT_CODE_SMS_OFF`), never sent
+     on the sign-in template.
      `SMS_PROVIDER=log` prints SMS in the console instead (only if you choose it, e.g. out of MSG91 credit).
    - Code SMS the app reads by itself (Android SMS Retriever), optional: `MSG91_OTP_HASH_TEMPLATE_ID` (the MSG91 Flow
      template of DLT 1277179742477822807, variables `##OTP##` and `##HASH##`), `SMS_APP_HASH_CUSTOMER` and

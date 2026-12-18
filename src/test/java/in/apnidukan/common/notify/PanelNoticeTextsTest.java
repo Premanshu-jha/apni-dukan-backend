@@ -82,7 +82,7 @@ class PanelNoticeTextsTest {
         Text pick = Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("what", Text.of("sub.freeTrial"), "day", day));
         assertThat(NoticeTexts.title(Language.EN, pick)).contains("Your free trial ends on 10 Dec 2026");
         assertThat(NoticeTexts.body(Language.EN, pick)).contains("Pick your plan and set up AutoPay in Clozest so "
-                + "customers can keep booking you. Nothing is taken before 10 Dec 2026.");
+                + "customers can keep booking you. Your first payment is on 10 Dec 2026.");
         // Neha's 1b: a trial salon that picked no plan is asked to pick one at the end and once hidden too, with no
         // plan or price named
         Text ended = Text.of("SUBSCRIPTION_ENDED_PICK", Map.of("what", Text.of("sub.freeTrial"), "payBy", day));

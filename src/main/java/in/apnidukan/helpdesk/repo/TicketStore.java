@@ -834,9 +834,10 @@ public class TicketStore {
             }
             where.append(')');
             if (callbacksAt != null) {
+                // An older call-back without a stored due time is due at once (when asked), as CallbackService
                 where.append(callbacksOverdue ? " OR (callback_at IS NOT NULL AND callback_done_at IS NULL "
-                        + "AND callback_due_at <= ?)" : " OR (callback_at IS NOT NULL AND callback_done_at IS NULL "
-                        + "AND callback_due_at > ?)");
+                        + "AND coalesce(callback_due_at, callback_at) <= ?)" : " OR (callback_at IS NOT NULL "
+                        + "AND callback_done_at IS NULL AND coalesce(callback_due_at, callback_at) > ?)");
                 whereArgs.add(ts(callbacksAt));
             }
             where.append(')');
@@ -954,15 +955,29 @@ public class TicketStore {
     }
 
     private static final String CALLBACKS_OVERDUE = "SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "
-            + "AND callback_at IS NOT NULL AND callback_done_at IS NULL AND callback_due_at <= ? "
+            + "AND callback_at IS NOT NULL AND callback_done_at IS NULL AND coalesce(callback_due_at, callback_at) <= ? "
             + "AND NOT (coalesce(reopened_at, created_at) < ? "
             + "AND (CAST(? AS timestamptz) IS NULL OR coalesce(reopened_at, created_at) >= ?)) "
             + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)";
     private static final String CALLBACKS_DUE_SOON = "SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "
-            + "AND callback_at IS NOT NULL AND callback_done_at IS NULL AND callback_due_at > ? "
+            + "AND callback_at IS NOT NULL AND callback_done_at IS NULL AND coalesce(callback_due_at, callback_at) > ? "
             + "AND NOT (coalesce(reopened_at, created_at) < ? "
             + "AND (CAST(? AS timestamptz) IS NULL OR coalesce(reopened_at, created_at) >= ?)) "
             + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)";
+
+    /**
+     * All call-backs waiting (not marked called, the ticket not resolved), of {@code assigneeId}'s tickets (null:
+     * everyone's); {@code overdue}: only those due by {@code now} (an older one without a stored due time: due at
+     * once).
+     */
+    public long callbacks(UUID assigneeId, Instant now, boolean overdue) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "
+                + "AND callback_at IS NOT NULL AND callback_done_at IS NULL "
+                + "AND (NOT ? OR coalesce(callback_due_at, callback_at) <= ?) "
+                + "AND (CAST(? AS uuid) IS NULL OR assignee_id = ?)", Long.class, overdue, ts(now), assigneeId,
+                assigneeId);
+        return n == null ? 0 : n;
+    }
 
     public long unresolvedCreated(UUID assigneeId, Instant createdBefore, Instant createdAfter) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE status <> 'RESOLVED' "

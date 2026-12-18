@@ -2036,7 +2036,8 @@ public class TicketService {
                         + store.callbacksWaiting(whose, now, false, dueSoon, overdue),
                 store.unresolvedCreated(whose, overdue, null) + store.callbacksWaiting(whose, now, true, overdue, null),
                 store.toTellOf(whose),
-                store.toTellLateOf(whose, now.minus(ACK_WITHIN)));
+                store.toTellLateOf(whose, now.minus(ACK_WITHIN)),
+                store.callbacks(whose, now, false), store.callbacks(whose, now, true));
     }
 
     /** The grievance promise (Contact page): resolved within this many days of coming in. */
@@ -2535,7 +2536,8 @@ public class TicketService {
                 preview == null || !"OUT".equals(preview.direction()) ? null : preview.authorId(),
                 // "Tell them yourself": by when the acknowledgement is due (24 hours from when it came in or was
                 // opened again by them), while it isn't sent
-                t.notAcknowledged() ? t.dueFrom().plus(ACK_WITHIN) : null, t.pro(), t.callbackAt(), t.callbackDoneAt());
+                t.notAcknowledged() ? t.dueFrom().plus(ACK_WITHIN) : null, t.pro(), t.callbackAt(), t.callbackDoneAt(),
+                callbackDue(t));
     }
 
     /** Summaries for a list page, each with its newest message and unread mark (one query for the page). */
@@ -2662,12 +2664,21 @@ public class TicketService {
      * @param pro          it came from someone of a salon on Pro (priority support: "We reply to Pro salons first")
      * @param callbackAt   a "Call me back": when they asked (call their sign-in number); null for other tickets
      * @param callbackDoneAt when support marked it called; null while it waits
+     * @param callbackDueAt when the call-back is due (the stored due time, the next 10 AM after asking; an older one
+     *                      without it: when asked, so due at once, as CallbackService and the counts take it); null
+     *                      for other tickets
      */
     public record Summary(UUID id, String number, String subject, TicketStatus status, TicketSource source,
                           String requester, UUID assigneeId, String assigneeName, Instant createdAt,
                           Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged,
                           Instant reopenedAt, String preview, String previewFrom, boolean unread, String previewBy,
-                          UUID previewById, Instant tellBy, boolean pro, Instant callbackAt, Instant callbackDoneAt) {
+                          UUID previewById, Instant tellBy, boolean pro, Instant callbackAt, Instant callbackDoneAt,
+                          Instant callbackDueAt) {
+    }
+
+    /** A call-back's due time as the backend takes it: its stored one, else when asked (due at once). */
+    static Instant callbackDue(Ticket t) {
+        return t.callbackAt() == null ? null : t.callbackDueAt() != null ? t.callbackDueAt() : t.callbackAt();
     }
 
     /**
@@ -2786,7 +2797,13 @@ public class TicketService {
      * @param toTellLate of toTell, those past their 24 hours from coming in or being opened again by the person,
      *                   resolved ones included (the admin's count turns red)
      */
-    public record Counts(long mineOpen, long unassigned, long dueSoon, long overdue, long toTell, long toTellLate) {
+    /**
+     * @param callbacksWaiting call-backs not marked called, on tickets not resolved (the same people's as the rest)
+     * @param callbacksOverdue those of them due by now (callbackDueAt: an older one without a stored due time is due
+     *                         at once)
+     */
+    public record Counts(long mineOpen, long unassigned, long dueSoon, long overdue, long toTell, long toTellLate,
+                         long callbacksWaiting, long callbacksOverdue) {
     }
 
     /**

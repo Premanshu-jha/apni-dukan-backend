@@ -580,6 +580,34 @@ public class SubscriptionStore {
     }
 
     /**
+     * Pooja's M3: salons whose Razorpay AutoPay is approved and not yet charged (AUTHENTICATED), with its first charge
+     * (the access end, its start_at: set only when it was more than {@code minAhead} after the subscription was
+     * made, else Razorpay charged at the approval) after now and at most {@code ahead} away, not yet told about this
+     * subscription. Approved salons only.
+     */
+    public List<Row> dueForFirstChargeNotice(Instant now, Duration ahead, Duration minAhead, int limit) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_subscriptions WHERE razorpay_status = 'AUTHENTICATED' "
+                        + "AND razorpay_subscription_id IS NOT NULL AND " + ACCESS + " > ? "
+                        + "AND " + ACCESS + " <= ?::timestamptz + ?::interval "
+                        + "AND " + ACCESS + " > subscription_made_at + ?::interval "
+                        + "AND first_charge_told_for IS DISTINCT FROM razorpay_subscription_id "
+                        + "AND EXISTS (SELECT 1 FROM shops s WHERE s.id = shop_id AND s.status = 'APPROVED') "
+                        + "ORDER BY shop_id LIMIT ?", ROW, ts(now), ts(now), ahead.toSeconds() + " seconds",
+                minAhead.toSeconds() + " seconds", limit);
+    }
+
+    /**
+     * Records that the first-charge notice of {@code subscriptionId} was sent, only if it still is the salon's,
+     * approved and not charged, and not told yet (another server, a second round): returns false then.
+     */
+    public boolean firstChargeTold(UUID shopId, String subscriptionId, Instant now) {
+        return jdbc.update("UPDATE salon_subscriptions SET first_charge_told_for = ?, updated_at = ? WHERE shop_id = ? "
+                        + "AND razorpay_subscription_id = ? AND razorpay_status = 'AUTHENTICATED' "
+                        + "AND first_charge_told_for IS DISTINCT FROM ?", subscriptionId, ts(now), shopId,
+                subscriptionId, subscriptionId) == 1;
+    }
+
+    /**
      * Records that the message of {@code level} about access ending at {@code accessUntil} was sent, only if nothing
      * changed meanwhile (another server sent it, a payment moved the end, AutoPay came on): returns false then.
      */
