@@ -248,19 +248,41 @@ public class RazorpayGateway {
     }
 
     /** What a refund came to: done (taken now, or the payment is refunded already), or refused (kept, and looked at). */
-    /** PART_PAID: Razorpay's refunds of it (made in its dashboard) cover only part of the amount; nothing asked. */
-    public enum RefundResult { DONE, REFUSED, PART_PAID }
+    /**
+     * PART_PAID: Razorpay's refunds of it (made in its dashboard) cover only part of the amount; nothing asked.
+     * WAITING (Siddharth's J2): refunds still on their way at Razorpay (pending, created) would cover it; nothing
+     * asked, nothing changed, looked at again at the next try (one that then fails leaves it due).
+     */
+    public enum RefundResult { DONE, REFUSED, PART_PAID, WAITING }
+
+    /** A refund's result, and (PART_PAID) what Razorpay's refunds of the payment add up to, processed or on the way. */
+    public record RefundAnswer(RefundResult result, long atRazorpayPaise) {
+
+        static RefundAnswer of(RefundResult result) {
+            return new RefundAnswer(result, 0);
+        }
+    }
+
+    /** What Razorpay's refunds of a payment add up to: processed (the money went back), and still on their way. */
+    public record RefundsThere(long processedPaise, long onTheWayPaise) {
+
+        public long total() {
+            return processedPaise + onTheWayPaise;
+        }
+    }
 
     /**
      * Refunds {@code amountPaise} of a payment in full (normal speed), with {@code receipt} (Razorpay's idempotency
      * key: the same receipt again is "Duplicate receipt found", never a second refund; after a refund.failed the
-     * caller sends a new one). The payment is read first, and again after a 400: DONE only when Razorpay took the
-     * refund now, or the payment is refunded in full (amount_refunded at least its amount), or, on a duplicate
+     * caller sends a new one). Its refunds are read first ({@link #refundsThere}: processed ones covering it DONE,
+     * pending or created ones covering it WAITING, less PART_PAID), then the payment, and again after a 400: DONE
+     * only when Razorpay took the refund now, or the payment is refunded in full (amount_refunded at least its amount,
+     * none on the way), or, on a duplicate
      * receipt, the payment's refunds show one with this receipt processed or still pending. Any other 400 (not enough
      * balance, a dispute, not captured, another operation in progress, a failed refund's receipt) is REFUSED: the
      * caller keeps it due and logs it. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
      */
-    public RefundResult refund(String paymentId, long amountPaise, String receipt) {
+    public RefundAnswer refund(String paymentId, long amountPaise, String receipt) {
         return refund(paymentId, amountPaise, receipt, null);
     }
 
@@ -279,21 +301,28 @@ public class RazorpayGateway {
     }
 
     /** As above, with the reason it is given back ({@link #refundNote}). */
-    public RefundResult refund(String paymentId, long amountPaise, String receipt, String reason) {
+    public RefundAnswer refund(String paymentId, long amountPaise, String receipt, String reason) {
         // receipt doubles as the X-Refund-Idempotency key (at least 10 letters, digits, '-' or '_')
         requireKeys();
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
             throw new IllegalArgumentException("Not a Razorpay payment id");
         }
-        if (refundedInFull(paymentId)) {
-            return RefundResult.DONE;
+        // Siddharth's J2: Razorpay's refunds first, read once; only processed ones make it done. While pending or
+        // created ones would cover it, nothing is asked and nothing changes (the payment's amount_refunded may count
+        // them already, so it isn't trusted while one is on its way); one that then fails leaves it due
+        RefundsThere there = refundsThere(paymentId);
+        if (amountPaise > 0 && there.processedPaise() >= amountPaise) {
+            return RefundAnswer.of(RefundResult.DONE);
         }
-        long going = refundsGoing(paymentId);
-        if (amountPaise > 0 && going >= amountPaise) {
-            return RefundResult.DONE;
+        if (there.onTheWayPaise() > 0 && (amountPaise <= 0 || there.total() >= amountPaise)) {
+            return RefundAnswer.of(RefundResult.WAITING);
         }
-        if (going > 0) {
-            return RefundResult.PART_PAID;   // a part refunded in the dashboard: the rest is for a person there
+        if (there.onTheWayPaise() == 0 && refundedInFull(paymentId)) {
+            return RefundAnswer.of(RefundResult.DONE);
+        }
+        if (there.total() > 0) {
+            // a part refunded in the dashboard: the rest is for a person there
+            return new RefundAnswer(RefundResult.PART_PAID, there.total());
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("amount", amountPaise);
@@ -305,38 +334,42 @@ public class RazorpayGateway {
                     Map.of("X-Refund-Idempotency", receipt));
             // Done only on a refund in the answer, or the payment shown refunded in full
             if (answer.path("id").asString("").startsWith("rfnd_") || refundedInFull(paymentId)) {
-                return RefundResult.DONE;
+                return RefundAnswer.of(RefundResult.DONE);
             }
             log.error("Razorpay's answer to refunding payment {} had no refund", paymentId);
-            return RefundResult.REFUSED;
+            return RefundAnswer.of(RefundResult.REFUSED);
         } catch (UnknownToRazorpay e) {
             if (refundedInFull(paymentId)) {
-                return RefundResult.DONE;
+                return RefundAnswer.of(RefundResult.DONE);
             }
             if (e.description().toLowerCase(java.util.Locale.ROOT).contains("duplicate receipt")
                     && refunds(paymentId).stream().anyMatch(r -> receipt.equals(r.receipt())
                     && java.util.Set.of("processed", "pending", "created").contains(r.status()))) {
-                return RefundResult.DONE;   // our refund with this receipt is on its way
+                return RefundAnswer.of(RefundResult.DONE);   // our refund with this receipt is on its way
             }
             log.error("Razorpay refused to refund payment {}: {}", paymentId, e.description());
-            return RefundResult.REFUSED;
+            return RefundAnswer.of(RefundResult.REFUSED);
         }
     }
 
     /**
-     * What Razorpay's refunds of this payment add up to (processed, or on their way: pending, created), made from its
-     * dashboard or by us; 0 when it knows none. 503 when Razorpay doesn't answer. Deepak's 4: refunds covering the
-     * amount make a refund we keep done (it leaves the failing list at its next try, 10 minutes on); less: PART_PAID.
+     * What Razorpay's refunds of this payment add up to, made from its dashboard or by us: processed, and still on
+     * their way (pending, created); 0 and 0 when it knows none. 503 when Razorpay doesn't answer. Deepak's 4 and
+     * Siddharth's J2: processed ones covering the amount make a refund we keep done (it leaves the failing list at its
+     * next try, 10 minutes on); on-the-way ones covering it leave it waiting; less: PART_PAID.
      */
-    public long refundsGoing(String paymentId) {
+    public RefundsThere refundsThere(String paymentId) {
         List<Refund> there;
         try {
             there = refunds(paymentId);
         } catch (UnknownToRazorpay e) {
-            return 0;   // none Razorpay knows of
+            return new RefundsThere(0, 0);   // none Razorpay knows of
         }
-        return there.stream().filter(r -> java.util.Set.of("processed", "pending", "created").contains(r.status()))
+        long processed = there.stream().filter(r -> "processed".equals(r.status())).mapToLong(Refund::amountPaise)
+                .sum();
+        long onTheWay = there.stream().filter(r -> "pending".equals(r.status()) || "created".equals(r.status()))
                 .mapToLong(Refund::amountPaise).sum();
+        return new RefundsThere(processed, onTheWay);
     }
 
     private boolean refundedInFull(String paymentId) {

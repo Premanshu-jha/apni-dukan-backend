@@ -331,9 +331,10 @@ public class PlanChangeStore {
      * A part of this payment's refund is already at Razorpay (made in its dashboard): {@code paise} of it. The row
      * stays to make, on the failing list as part-paid; it is done once Razorpay's refunds cover it.
      */
-    public void paidElsewhere(String paymentId, long paise) {
-        jdbc.update("UPDATE subscription_refunds_due SET paid_elsewhere_paise = ? WHERE payment_id = ? "
-                + "AND refunded_at IS NULL", paise, paymentId);
+    public boolean paidElsewhere(String paymentId, long paise) {
+        // Returns whether the figure changed (Siddharth's J2: its ERROR is logged only then)
+        return jdbc.update("UPDATE subscription_refunds_due SET paid_elsewhere_paise = ? WHERE payment_id = ? "
+                + "AND refunded_at IS NULL AND paid_elsewhere_paise IS DISTINCT FROM ?", paise, paymentId, paise) == 1;
     }
 
     public long failingCount(int tries) {

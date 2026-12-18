@@ -18,7 +18,8 @@ import java.util.UUID;
  *       of a dropped purchase to refund);</li>
  *   <li>PLAY_REFUND_REPORT: play_external_refunds FAILED or REFUSED;</li>
  *   <li>PLAY_REPORT: play_external_transactions REFUSED, NO_STATE (the salon's PIN code has no known state) or
- *       PENDING for more than 20 hours (status LATE);</li>
+ *       PENDING for more than 20 hours (status LATE); only those not DONE, by ix_play_external_open (V248,
+ *       Siddharth's J3: its status &lt;&gt; 'DONE' written out so the planner can always match the partial index);</li>
  *   <li>CHARGE_NO_SALON, CHARGE_GONE_SHOP_UNKNOWN, CHARGE_CLOSED_NO_PAYMENT, PLAY_DROP_NO_REASON: payment_attention
  *       rows written where the code meets them (V246).</li>
  * </ul>
@@ -51,7 +52,8 @@ public class PaymentAttentionStore {
                 SELECT 'PLAY_REPORT', t.id, t.shop_id, CASE WHEN t.status = 'PENDING' THEN 'LATE' ELSE t.status END,
                        t.created_at, t.payment_id
                 FROM play_external_transactions t
-                WHERE t.status IN ('REFUSED', 'NO_STATE') OR t.status = 'PENDING' AND t.created_at < ?
+                WHERE t.status <> 'DONE' AND (t.status IN ('REFUSED', 'NO_STATE')
+                                              OR t.status = 'PENDING' AND t.created_at < ?)
                 UNION ALL
                 SELECT a.kind, a.ref_id, a.shop_id, 'OPEN', a.created_at, a.detail
                 FROM payment_attention a WHERE a.done_at IS NULL

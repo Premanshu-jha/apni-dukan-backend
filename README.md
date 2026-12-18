@@ -1773,8 +1773,10 @@ app and as a push, opening `/terms`.
      1277179742477822807). OTPs are sent as real SMS through MSG91 with that template.
      Later: `SMS_ACCOUNT_MOVED_ENABLED=true` with `MSG91_ACCOUNT_MOVED_TEMPLATE_ID`, the template for
      "your account was moved to a new number ending ##ENDING##" (sent to the old phone after account recovery).
-     Off by default until that DLT template exists; required on the real server (the server refuses to start with
-     `APP_PRODUCTION=true` while `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` is unset or blank).
+     Off by default until that DLT template is approved: with `APP_PRODUCTION=true` and it off, the server starts with
+     a WARN ("account-moved SMS off: email notice only") and an account move is told by the email notice only (to a
+     verified email; release doc §8). Once it is on, `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` is required (the server
+     refuses to start while it is unset or blank).
      `MSG91_SUPPORT_CODE_TEMPLATE_ID`: the template of the code that confirms a request to Clozest support ("{#var#}
      is your code to confirm your request to Clozest support. Give it only to Clozest support on +91 63016 47629.
      -Clozest", variable `##OTP##`). Unset: support's "send code" is refused (503 `SUPPORT_CODE_SMS_OFF`), never sent
@@ -1809,7 +1811,8 @@ app and as a push, opening `/terms`.
      front of the API".
    - On the real server only: `APP_PRODUCTION=true`. The app then refuses to start unless everything a real
      server needs is set: a real SMS provider (not `SMS_PROVIDER=log`), real email (Resend with a verified
-     `EMAIL_FROM`, or SMTP with a WARN), `SMS_ACCOUNT_MOVED_ENABLED=true`, the VAPID keys for Web Push,
+     `EMAIL_FROM`, or SMTP with a WARN), the account-moved SMS's template id once `SMS_ACCOUNT_MOVED_ENABLED=true`
+     (off: a WARN, email notice only), the VAPID keys for Web Push,
      `CLIENT_IP_HEADER` (the caller's real IP), `TURNSTILE_SECRET_KEY` (the robot check), `DB_URL_DIRECT` (Neon's
      direct URL, not `-pooler`, for migrations), and `CORS_ALLOWED_ORIGINS` with the real addresses of all three apps
      (partner/shop app, customer app, admin website), never localhost or `*`. Optional limits and sizes: see "Configuration for scale".
@@ -2397,8 +2400,9 @@ Cloudflare edge check works (the health path skips it).
 **For DevOps on Railway (with the founder's OK; not done by this change):**
 1. **Railway has no alerts on log lines** (Imran): the logs go through Railway's log drain (Locomotive) to a service
    that can alert on them, Better Stack or Axiom, with 90 days or more of retention; the alerts (`@level:error`
-   more than 5 in 5 minutes, `"Security alert"`, the payment items for a person, and the rest) are listed in
-   `docs/release/2026-12-18.md` §5b, each string as the code logs it.
+   1 or more in 5 minutes, `"Security alert"`, the payment items for a person: Refunds failing and By hand, part-paid
+   refunds, Razorpay's refusals, late in-app reports to Google, kirana refunds and payouts, and the rest) are listed
+   in `docs/release/2026-12-18.md` §5b, each string as the code logs it.
 2. Monitors for 5xx replies, CPU and memory, as the audit's H3 (b) says.
 3. An uptime check (Better Stack's, UptimeRobot and the like) on the two addresses above, every minute.
 4. Keep logs past Railway's 7 days if the plan allows (DPDP breach reporting needs to look back).
@@ -2802,9 +2806,13 @@ its payments are never reported.
   Razorpay's "already been captured" counts as done (Siddharth's G1–G5, Nikhil's F3).
 - **Pub/Sub push with OIDC (Imran's F3):** with `GOOGLE_PLAY_PUSH_AUDIENCE` and `GOOGLE_PLAY_PUSH_SERVICE_ACCOUNT`
   set, a push's `Authorization: Bearer <token>` is checked by `GooglePushTokens` (jjwt 0.13.0, the app's sign-in
-  library, against Google's keys at https://www.googleapis.com/oauth2/v3/certs, kept an hour): RS256 signature,
-  `iss` accounts.google.com (with or without https://), `aud` the audience, `email` the push account with
-  `email_verified`, `exp` ahead; else 403 `BAD_PUSH_TOKEN` (never falling back to the secret). A push without a token
+  library, against Google's keys at https://www.googleapis.com/oauth2/v3/certs, kept an hour): header `alg` RS256
+  only (none, HS256 and the rest refused before any key is looked at) and its signature, `iss` accounts.google.com
+  (with or without https://), `aud` the audience, `email` the push account with `email_verified`, `exp` there and
+  ahead (60 seconds' skew); else 403 `BAD_PUSH_TOKEN` (never falling back to the secret). Imran's re-check 4: an
+  unknown key id reads Google's keys again (at most once a minute, one thread; meanwhile another unknown key id is
+  refused at once, never waiting), an answer with no keys keeps the ones known, and refused pushes are one WARN a
+  minute with their count ("Google Play pushes refused in the last minute"), not one each. A push without a token
   still counts with the right `?secret=` while `GOOGLE_PLAY_NOTIFICATION_SECRET` is set (the switch-over); unset it
   and only OIDC counts.
 - **Google's notifications:** Real-time developer notifications through Pub/Sub push to
@@ -4538,7 +4546,8 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
 - **Redis Cloud:** set the eviction policy to `noeviction`, so limits and session numbers are never dropped
   under memory pressure. If Redis stops answering, signed-in calls keep working; sign-in codes and start codes
   answer 503 `SERVICE_BUSY` until it is back (`Retry-After: 5`).
-- `APP_PRODUCTION=true`, own DLT templates, `SMS_ACCOUNT_MOVED_ENABLED=true`.
+- `APP_PRODUCTION=true`, own DLT templates, `SMS_ACCOUNT_MOVED_ENABLED=true` once its DLT template is approved
+  (until then false: email notice only).
 - **Play review number (G1):** `PLAY_REVIEW_PHONE` and `PLAY_REVIEW_CODE` only while Google reviews the apps; off
   after approval (see "The Play review number").
 - **Alerts (H3):** every super admin has a verified email (else nobody gets the security alerts); Railway monitors on

@@ -8,6 +8,7 @@ import io.jsonwebtoken.LocatorAdapter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -31,18 +32,26 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Imran's F3: Google Cloud Pub/Sub's push with OIDC authentication, for Google Play's real-time notifications. The
  * push carries {@code Authorization: Bearer <Google-signed ID token>}; it counts only when:
  * <ul>
- *   <li>its RS256 signature checks against one of Google's keys (https://www.googleapis.com/oauth2/v3/certs, cached
- *       an hour, read again at once for a key id not seen, at most once a minute);</li>
+ *   <li>its header's alg is RS256 (nothing else, whatever jjwt itself would take), and its signature checks against
+ *       one of Google's keys (https://www.googleapis.com/oauth2/v3/certs, cached an hour, read again at once for a
+ *       key id not seen, at most once a minute; while one server thread reads them, a push with a key id not known is
+ *       refused at once, never waiting; an answer with no keys keeps the ones known);</li>
  *   <li>{@code iss} is accounts.google.com or https://accounts.google.com;</li>
  *   <li>{@code aud} is GOOGLE_PLAY_PUSH_AUDIENCE;</li>
  *   <li>{@code email} is GOOGLE_PLAY_PUSH_SERVICE_ACCOUNT and {@code email_verified} is true;</li>
- *   <li>{@code exp} is still ahead (by the app's clock).</li>
+ *   <li>{@code exp} is there and still ahead by the app's clock, 60 seconds' skew allowed (jjwt's check).</li>
  * </ul>
+ * Imran's re-check 4: refused pushes are counted and logged once a minute (one WARN with the count and reasons),
+ * not one WARN each.
  * The signature and expiry are checked by jjwt (io.jsonwebtoken:jjwt-api/-impl/-jackson 0.13.0, already the app's
  * sign-in library); Google's keys are read from its JWK set (RSA n and e) with the JDK.
  */
@@ -62,6 +71,8 @@ public class GooglePushTokens {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     private volatile Map<String, PublicKey> keys = Map.of();
     private volatile Instant fetchedAt = Instant.EPOCH;
+    private final ReentrantLock fetching = new ReentrantLock();
+    private final Map<String, LongAdder> refused = new ConcurrentHashMap<>();
 
     public GooglePushTokens(@Value("${app.google-play.push-audience:}") String audience,
                             @Value("${app.google-play.push-service-account:}") String serviceAccount,
@@ -89,25 +100,52 @@ public class GooglePushTokens {
                     .keyLocator(new LocatorAdapter<Key>() {
                         @Override
                         protected Key locate(JwsHeader header) {
+                            // Google signs these with RS256 only: any other alg (none, HS256 with a public key's
+                            // bytes as its secret, another RSA or EC one) is refused before any key is looked at
+                            if (!"RS256".equals(header.getAlgorithm())) {
+                                throw new io.jsonwebtoken.security.SecurityException("Not RS256");
+                            }
                             return key(header.getKeyId());
                         }
                     })
                     .clock(() -> Date.from(clock.instant()))
+                    .clockSkewSeconds(60)
                     .build()
                     .parseSignedClaims(token)
                     .getPayload();
+            // jjwt checks exp when there is one (with the skew above); a token without one is refused here
             boolean ok = ISSUERS.contains(c.getIssuer())
                     && c.getAudience() != null && c.getAudience().contains(audience)
                     && serviceAccount.equals(c.get("email", String.class))
                     && Boolean.TRUE.equals(c.get("email_verified", Boolean.class))
-                    && c.getExpiration() != null && c.getExpiration().toInstant().isAfter(clock.instant());
+                    && c.getExpiration() != null;
             if (!ok) {
-                log.warn("A Google Play push with a token for another audience, account or issuer: refused");
+                count("another audience, account or issuer");
             }
             return ok;
         } catch (JwtException | IllegalArgumentException e) {
-            log.warn("A Google Play push whose token didn't check: {}", e.getClass().getSimpleName());
+            count(e.getClass().getSimpleName());
             return false;
+        }
+    }
+
+    private void count(String why) {
+        refused.computeIfAbsent(why, w -> new LongAdder()).increment();
+    }
+
+    /** Once a minute: the pushes refused since, one WARN (none when there were none). */
+    @Scheduled(fixedDelay = 60_000, initialDelay = 60_000)
+    void logRefused() {
+        Map<String, Long> last = new TreeMap<>();
+        refused.forEach((why, n) -> {
+            long k = n.sumThenReset();
+            if (k > 0) {
+                last.put(why, k);
+            }
+        });
+        if (!last.isEmpty()) {
+            log.warn("Google Play pushes refused in the last minute: {} ({})",
+                    last.values().stream().mapToLong(Long::longValue).sum(), last);
         }
     }
 
@@ -119,10 +157,16 @@ public class GooglePushTokens {
             return known.get(keyId);
         }
         if (now.isAfter(fetchedAt.plus(REFETCH_AT_MOST)) || !now.isBefore(fetchedAt.plus(KEYS_KEPT))) {
-            synchronized (this) {
-                if (now.isAfter(fetchedAt.plus(REFETCH_AT_MOST)) || !now.isBefore(fetchedAt.plus(KEYS_KEPT))) {
-                    keys = fetch();
-                    fetchedAt = now;
+            // One thread reads Google's keys; any other meanwhile goes on with the keys known (an unknown key id is
+            // refused at once: Pub/Sub sends it again), so a slow certs answer never holds up request threads
+            if (fetching.tryLock()) {
+                try {
+                    if (now.isAfter(fetchedAt.plus(REFETCH_AT_MOST)) || !now.isBefore(fetchedAt.plus(KEYS_KEPT))) {
+                        keys = fetch();
+                        fetchedAt = now;
+                    }
+                } finally {
+                    fetching.unlock();
                 }
             }
         }
@@ -150,6 +194,10 @@ public class GooglePushTokens {
                 BigInteger n = new BigInteger(1, Base64.getUrlDecoder().decode(k.path("n").asString("")));
                 BigInteger e = new BigInteger(1, Base64.getUrlDecoder().decode(k.path("e").asString("")));
                 out.put(k.path("kid").asString(""), rsa.generatePublic(new RSAPublicKeySpec(n, e)));
+            }
+            if (out.isEmpty()) {
+                log.warn("Google's certs answered with no RSA keys: the ones known are kept");
+                return keys;
             }
             return Map.copyOf(out);
         } catch (IOException | GeneralSecurityException | RuntimeException e) {

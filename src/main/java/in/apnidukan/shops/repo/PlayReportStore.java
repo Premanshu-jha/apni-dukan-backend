@@ -5,7 +5,6 @@ import org.springframework.stereotype.Repository;
 
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -104,17 +103,17 @@ public class PlayReportStore {
      * charge naming it), oldest first.
      */
     public List<Pending> claimDue(Instant now, Instant claimedUntil, int limit) {
-        List<Pending> claimed = jdbc.query("UPDATE play_external_transactions SET next_try_at = ? WHERE id IN ("
+        // Siddharth's J1: = ANY(ARRAY(...)) takes the ids once (an IN (subquery ... LIMIT) may be run again by the
+        // plan and claim more than the limit); RETURNING keeps no order, so the CTE's rows are ordered
+        return jdbc.query("WITH c AS (UPDATE play_external_transactions SET next_try_at = ? WHERE id = ANY(ARRAY("
                         + "SELECT id FROM play_external_transactions WHERE status = 'PENDING' AND next_try_at <= ? "
-                        + "ORDER BY (initial_id IS NOT NULL), next_try_at LIMIT ? FOR UPDATE SKIP LOCKED) "
+                        + "ORDER BY (initial_id IS NOT NULL), next_try_at LIMIT ? FOR UPDATE SKIP LOCKED)) "
                         + "RETURNING id, shop_id, razorpay_subscription_id, initial_id, token, amount_paise, "
-                        + "transaction_time, tax_state, attempts",
+                        + "transaction_time, tax_state, attempts) "
+                        + "SELECT * FROM c ORDER BY (initial_id IS NOT NULL), transaction_time, id",
                 (rs, i) -> new Pending(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3), rs.getString(4),
                         rs.getString(5), rs.getInt(6), rs.getTimestamp(7).toInstant(), rs.getString(8), rs.getInt(9)),
                 ts(claimedUntil), ts(now), limit);
-        // RETURNING keeps no order
-        return claimed.stream().sorted(Comparator.comparing((Pending p) -> p.initialId() != null)
-                .thenComparing(Pending::transactionTime)).toList();
     }
 
     /** The status (PENDING, DONE or REFUSED) of the first report another one names. */
@@ -175,10 +174,10 @@ public class PlayReportStore {
 
     /** Claims the refund reports due now for this round (as claimDue). */
     public List<RefundPending> claimRefunds(Instant now, Instant claimedUntil, int limit) {
-        return jdbc.query("UPDATE play_external_refunds SET next_try_at = ? WHERE id IN (SELECT id FROM "
-                        + "play_external_refunds WHERE status = 'PENDING' AND next_try_at <= ? ORDER BY next_try_at "
-                        + "LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING id, transaction_id, amount_paise, full_refund, "
-                        + "refund_time, attempts, created_at",
+        return jdbc.query("WITH c AS (UPDATE play_external_refunds SET next_try_at = ? WHERE id = ANY(ARRAY(SELECT id "
+                        + "FROM play_external_refunds WHERE status = 'PENDING' AND next_try_at <= ? ORDER BY next_try_at "
+                        + "LIMIT ? FOR UPDATE SKIP LOCKED)) RETURNING id, transaction_id, amount_paise, full_refund, "
+                        + "refund_time, attempts, created_at) SELECT * FROM c ORDER BY created_at, id",
                 (rs, i) -> new RefundPending(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getBoolean(4),
                         rs.getTimestamp(5).toInstant(), rs.getInt(6), rs.getTimestamp(7).toInstant()),
                 ts(claimedUntil), ts(now), limit);

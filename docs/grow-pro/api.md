@@ -289,7 +289,11 @@ their visits' ids), null once the walk-in's number was deleted or the salon reti
 
 Anyone who may add walk-ins. Body `{"phone": "…"}` (400 `INVALID_PHONE`; 429 `TOO_MANY_REQUESTS` and 503
 `SERVICE_BUSY` on the one count it shares with §1.2). Answer
-`{"available": true, "count": 4, "every": 6, "percent": 50, "reward": null}`.
+`{"available": true, "count": 4, "every": 6, "percent": 50, "reward": null, "countedSince": "2026-12-01"}`.
+
+- `countedSince` (optional, Kavya): the India day (`YYYY-MM-DD`) this number's count started at the salon, the later
+  of the salon's Pro start and its last reward (of any status), as on the customer side's free times; null whenever
+  `count` is null.
 
 - `count`: the visits **already counted** for this number since its last reward, **not this visit** (done visits only,
   one a day). So this visit is number `count + 1` of `every`: the counter shows "this is visit {count+1} of {every}".
@@ -364,8 +368,10 @@ Owner and helpers (barbers 403 `NOT_ALLOWED`), `{id}` as in the Customers list (
 (409 `PLAN_FEATURE`, also within the 30 days after Pro). Online and walk-in customers:
 
 ```json
-{"countsForLoyalty": true, "count": 4, "every": 6, "percent": 50, "reward": null, "given": 2}
+{"countsForLoyalty": true, "count": 4, "every": 6, "percent": 50, "reward": null, "given": 2,
+ "countedSince": "2026-12-01"}
 ```
+`countedSince` (optional, Kavya): as §4.2.
 `count` and `reward` as §4.2 ("{count} of {every} visits", "Next visit is {percent}% off"); `given`: rewards given to
 them at this salon ("{given} rewards given"). A regular's visits before their latest reward are deleted after a week
 (nothing reads them); `count` and `given` are unchanged by that. A walk-in known only by name: `{"countsForLoyalty": false}` and the rest
@@ -505,7 +511,9 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   it isn't a refund still to make; 409 `REFUND_IN_PROGRESS` while a try may be on its way to Razorpay (taken in the
   last 10 minutes: check again then); 409 `REFUND_AT_RAZORPAY` (`details.refundId`, `details.status`) when Razorpay
   has a refund of the payment processed, pending or created (H1): "Razorpay already has a refund of this payment
-  (…): nothing more to do, it leaves this list by itself." (the next try clears it); for a part refund there, the
+  (…): nothing more to do, it leaves this list by itself." (the next try after Razorpay has **processed** it clears
+  it; Siddharth's J2: while it is pending or created the row is left alone, and if it then fails the row stays due
+  and on the list, our own refund asked again); for a part refund there, the
   message names the amounts ("…of ₹500 of this payment's ₹999 (…): don't pay it back by hand. Refund the remaining
   ₹499 in Razorpay's dashboard…") and `details` adds `paidElsewherePaise` and `remainingPaise`.
 - **By hand** (Deepak's 1 and 2, V246): every payment item only a person can finish, in one list.

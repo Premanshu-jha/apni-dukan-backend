@@ -530,7 +530,14 @@ public class PlanChanges {
             return 0;
         }
         List<PlanChangeStore.RefundDue> due = changes.refundsDue(now().minus(REFUND_RETRY), limit);
-        due.forEach(r -> refundNow(r.paymentId(), r.amountPaise()));
+        for (int i = 0; i < due.size(); i++) {
+            if (!refundNow(due.get(i).paymentId(), due.get(i).amountPaise())) {
+                // Imran's re-check 3: Razorpay isn't answering: the rest wait for the next round. Each is claimed
+                // only as it is sent (claimRefund), so those untried are untouched: their try isn't counted
+                log.warn("Razorpay isn't answering: {} refunds wait for the next round", due.size() - i - 1);
+                return i + 1;
+            }
+        }
         return due.size();
     }
 
@@ -720,25 +727,34 @@ public class PlanChanges {
      * {@link #REFUND_RETRY} is left alone), then Razorpay (which checks the payment before and after, and takes the
      * payment id as its receipt). Refused or not answered: due again after {@link #REFUND_RETRY}.
      */
-    private void refundNow(String paymentId, long amountPaise) {
+    /**
+     * Claims and sends one refund. Returns false only when Razorpay didn't answer (503: the job's round stops there);
+     * a refusal, a part-paid or a waiting one, or one not claimed (another server has it) is true.
+     */
+    private boolean refundNow(String paymentId, long amountPaise) {
         Instant now = now();
         Optional<Integer> failures = ownTransaction.execute(s -> changes.claimRefund(paymentId, now,
                 now.minus(REFUND_RETRY)));
         if (failures == null || failures.isEmpty()) {
-            return;
+            return true;
         }
         String receipt = PlanChangeStore.receipt(paymentId, failures.get());
         try {
             String reason = ownTransaction.execute(s -> changes.refundReason(paymentId).orElse(null));
-            RazorpayGateway.RefundResult result = razorpay.refund(paymentId, amountPaise, receipt, reason);
+            RazorpayGateway.RefundAnswer answer = razorpay.refund(paymentId, amountPaise, receipt, reason);
+            RazorpayGateway.RefundResult result = answer.result();
             if (result == RazorpayGateway.RefundResult.PART_PAID) {
                 // Part of it refunded at Razorpay already (its dashboard): never asked again in full (Razorpay would
-                // refuse, or it would pay twice); on the failing list as part-paid, the rest refunded there by hand
-                long going = razorpay.refundsGoing(paymentId);
-                ownTransaction.executeWithoutResult(s -> changes.paidElsewhere(paymentId, going));
-                log.error("Refund of payment {} is part-paid at Razorpay ({} of {} paise): refund the rest in "
-                        + "Razorpay's dashboard; see Admin > Payments > Refunds failing", paymentId, going, amountPaise);
-                return;
+                // refuse, or it would pay twice); on the failing list as part-paid, the rest refunded there by hand.
+                // J2: the figure is the one refund() read; the ERROR only when it changes (not every 10 minutes)
+                long going = answer.atRazorpayPaise();
+                Boolean changed = ownTransaction.execute(s -> changes.paidElsewhere(paymentId, going));
+                if (Boolean.TRUE.equals(changed)) {
+                    log.error("Refund of payment {} is part-paid at Razorpay ({} of {} paise): refund the rest in "
+                            + "Razorpay's dashboard; see Admin > Payments > Refunds failing", paymentId, going,
+                            amountPaise);
+                }
+                return true;
             }
             if (result == RazorpayGateway.RefundResult.DONE) {
                 ownTransaction.executeWithoutResult(s -> {
@@ -756,7 +772,9 @@ public class PlanChanges {
             } else {
                 log.warn("Couldn't refund payment {} now; will try again", paymentId);
             }
+            return !(e instanceof ApiException);
         }
+        return true;
     }
 
     /** The payments of this salon kept to refund in full (refunded or not): "check payment again" compares them. */
@@ -1016,14 +1034,18 @@ public class PlanChanges {
             if (System.nanoTime() - stopAt > 0) {
                 return moved;
             }
-            refundNow(r.paymentId(), r.amountPaise());
+            if (!refundNow(r.paymentId(), r.amountPaise())) {
+                break;   // Razorpay isn't answering: the rest wait for the next round (Imran's re-check 3)
+            }
         }
         // Cancels still waiting (a replaced or dropped change's new AutoPay): every 5 minutes, not hourly
         for (String id : store.cancellationsDue(BATCH)) {
             if (System.nanoTime() - stopAt > 0) {
                 return moved;
             }
-            cancelNow(id);
+            if (!cancelNow(id)) {
+                break;
+            }
         }
         return moved;
     }
@@ -1057,14 +1079,17 @@ public class PlanChanges {
         afterCommit(() -> cancelNow(subscriptionId));
     }
 
-    private void cancelNow(String subscriptionId) {
+    /** Returns false only when Razorpay didn't answer (ApiException): a round stops there. */
+    private boolean cancelNow(String subscriptionId) {
         try {
             if (razorpay.cancelSubscription(subscriptionId)) {
                 ownTransaction.executeWithoutResult(s -> store.cancelled(subscriptionId));
             }
         } catch (RuntimeException e) {
             SubscriptionService.cancelNotDone(store, ownTransaction, subscriptionId, now());
+            return !(e instanceof ApiException);
         }
+        return true;
     }
 
     /** Tanvi's P8: after the commit, in the background (each of these is kept in its own queue until done). */

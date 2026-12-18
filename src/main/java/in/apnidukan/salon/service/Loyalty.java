@@ -129,7 +129,12 @@ public class Loyalty {
      * {@code count} is 0 (the reward's own visits were counted before it). Within 30 days after Pro: only an earned
      * {@code reward} (available false, the rest null).
      */
-    public record NumberState(boolean available, Integer count, Integer every, Integer percent, RewardDue reward) {
+    public record NumberState(boolean available, Integer count, Integer every, Integer percent, RewardDue reward,
+                              LocalDate countedSince) {
+        /** Kavya: {@code countedSince} as on the customer side (see {@link #countedSince}); null when not counting. */
+        public NumberState(boolean available, Integer count, Integer every, Integer percent, RewardDue reward) {
+            this(available, count, every, percent, reward, null);
+        }
     }
 
     /**
@@ -268,7 +273,8 @@ public class Loyalty {
         if (s.state() == State.HONOUR) {
             return new NumberState(false, null, null, null, due);
         }
-        return new NumberState(true, count(c.shopId(), who, now), s.every(), s.percent(), due);
+        return new NumberState(true, count(c.shopId(), who, now), s.every(), s.percent(), due,
+                countedSince(s, c.shopId(), who));
     }
 
     /**
@@ -277,9 +283,11 @@ public class Loyalty {
      * @param count  visits already counted since their last reward (as {@link NumberState})
      * @param reward their earned reward waiting for their next visit; null when none
      * @param given  rewards they were given at this salon
+     * @param countedSince Kavya: the India day their count started here, the later of the salon's Pro start and
+     *                     their last reward (as the customer side's)
      */
     public record CustomerLoyalty(boolean countsForLoyalty, Integer count, Integer every, Integer percent,
-                                  RewardDue reward, Integer given) {
+                                  RewardDue reward, Integer given, LocalDate countedSince) {
     }
 
     /**
@@ -299,13 +307,21 @@ public class Loyalty {
         String who = key.customerId() != null ? online(key.customerId())
                 : key.phone() != null ? walkIn(key.phone()) : null;
         if (who == null) {
-            return new CustomerLoyalty(false, null, null, null, null, null);
+            return new CustomerLoyalty(false, null, null, null, null, null, null);
         }
         earnIfDue(c.shopId(), who, s, now);
         RewardDue due = store.openReward(c.shopId(), who, false).filter(r -> "EARNED".equals(r.status()))
                 .map(r -> new RewardDue(r.percent())).orElse(null);
         return new CustomerLoyalty(true, count(c.shopId(), who, now), s.every(), s.percent(), due,
-                store.given(c.shopId(), who));
+                store.given(c.shopId(), who), countedSince(s, c.shopId(), who));
+    }
+
+    /** Kavya: the salon side's countedSince (as the customer side's); null without the salon's Pro start. */
+    private LocalDate countedSince(Standing s, UUID shopId, String who) {
+        if (s.settings() == null || s.settings().proFrom() == null) {
+            return null;
+        }
+        return countedSince(s.settings().proFrom(), store.lastEarned(shopId, who));
     }
 
     // ---------- pricing (the walk-in and the booking) ----------
