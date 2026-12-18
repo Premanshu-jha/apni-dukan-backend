@@ -171,6 +171,29 @@ class LoyaltyTest {
     }
 
     @Test
+    void oneRuleSaysWhetherAnEarnedRewardIsStillGiven() {
+        // G6 (Loyalty.shown, for the free times and rewardToShow alike), with F1 and F6
+        Instant from = NOW.minus(Duration.ofDays(90));
+        Instant earned = NOW.minus(Duration.ofDays(50));
+        java.util.function.BooleanSupplier never = () -> {
+            throw new AssertionError("the plan isn't asked here");
+        };
+        assertThat(Loyalty.shown(from, null, null, earned, NOW, never)).as("on Pro").isTrue();
+        assertThat(Loyalty.shown(from, NOW.minus(Duration.ofDays(30)).plusSeconds(1), null, earned, NOW, never))
+                .as("left 30 days less a second ago").isTrue();
+        assertThat(Loyalty.shown(from, NOW.minus(Duration.ofDays(30)), null, earned, NOW, never))
+                .as("left 30 days ago").isFalse();
+        assertThat(Loyalty.shown(from, NOW.minus(Duration.ofDays(40)), null, NOW.minus(Duration.ofDays(39)), NOW,
+                never)).as("F6: earned after it left, the 30 days over").isFalse();
+        assertThat(Loyalty.shown(from, null, earned.plusSeconds(1), earned, NOW, never))
+                .as("F1: earned before expired_before").isFalse();
+        assertThat(Loyalty.shown(from, null, earned, earned, NOW, never)).as("earned at the mark").isTrue();
+        assertThat(Loyalty.shown(null, null, null, earned, NOW, () -> true)).as("never seen on Pro: the plan")
+                .isTrue();
+        assertThat(Loyalty.shown(null, null, null, earned, NOW, () -> false)).isFalse();
+    }
+
+    @Test
     void theOwnersRuleIsFourToTenVisitsAndTenToHundredPercentOnProOnly() {
         assertThatThrownBy(() -> loyalty.change(OWNER, 3, 50)).isInstanceOfSatisfying(ApiException.class, e -> {
             assertThat(e.getCode()).isEqualTo("VALIDATION_FAILED");

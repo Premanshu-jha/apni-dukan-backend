@@ -73,6 +73,7 @@ class AnalyticsIntegrationTest {
     @Autowired AppVersionCounts versions;
     @Autowired AppUpdates updates;
     @Autowired AnalyticsJob job;
+    @Autowired in.apnidukan.analytics.repo.AnalyticsStore analyticsStore;
 
     RestClient http;
 
@@ -366,6 +367,27 @@ class AnalyticsIntegrationTest {
         assertThat(after.get("paymentProblems")).isEqualTo(1);
         assertThat(list(after, "problems")).singleElement().satisfies(x -> assertThat(x)
                 .containsEntry("shopId", QUIET.toString()));
+    }
+
+    @Test
+    void aGooglePlaySalonInGoogleGraceOrHoldIsNotRenewingAsItsOwnScreenSays() {
+        // Siddharth's F4: "renewing" is SubscriptionStore's AUTOPAY_RUNNING (the same SQL), at a fixed moment
+        Instant at = Instant.parse("2026-12-18T06:30:00Z");
+        subscription(QUIET, at.minus(Duration.ofDays(20)), at.plus(Duration.ofDays(10)));
+        jdbc.update("UPDATE salon_subscriptions SET play_purchase_token = 'tok', play_auto_renewing = true, "
+                + "play_expires_at = ?, play_state = 'SUBSCRIPTION_STATE_ACTIVE' WHERE shop_id = ?",
+                Timestamp.from(at.plus(Duration.ofDays(10))), QUIET);
+        assertThat(analyticsStore.standing(at)).filteredOn(c -> "GOOGLE_PLAY".equals(c.source())).singleElement()
+                .satisfies(c -> assertThat(c.renewing()).isTrue());
+        for (String state : List.of("SUBSCRIPTION_STATE_IN_GRACE_PERIOD", "SUBSCRIPTION_STATE_ON_HOLD")) {
+            jdbc.update("UPDATE salon_subscriptions SET play_state = ? WHERE shop_id = ?", state, QUIET);
+            assertThat(analyticsStore.standing(at)).as(state).filteredOn(c -> "GOOGLE_PLAY".equals(c.source()))
+                    .singleElement().satisfies(c -> {
+                        assertThat(c.renewing()).isFalse();
+                        assertThat(c.problem()).isTrue();
+                        assertThat(c.state()).isEqualTo("PAYING");
+                    });
+        }
     }
 
     @Test

@@ -81,6 +81,13 @@ public class SubscriptionController {
      * flood Razorpay. The app sends one per payment; a few retries fit easily.
      */
     static final int PLAN_ANSWERS_PER_HOUR = 20;
+    /**
+     * Nikhil's F1: checkouts and AutoPay stops together one owner (the salon's one owner: so one salon) may ask in an
+     * hour. Each asks Razorpay (a new subscription, a cancel), and a stop clears the checkout's reuse, so a script
+     * looping checkout, stop, checkout would spend Clozest's account-wide Razorpay quota. A double tap is two of them
+     * and still answered as one (the same checkout; the stop's second tap finds nothing to stop).
+     */
+    static final int AUTOPAY_CALLS_PER_HOUR = 10;
 
     public SubscriptionController(SubscriptionService subscriptions, PlaySubscriptions play,
                                   CurrentUserProvider currentUser, PlanChanges planChanges, RateLimiter limits) {
@@ -103,10 +110,12 @@ public class SubscriptionController {
     /**
      * Owner: stops the salon's Razorpay AutoPay (Pooja's M2); the month paid is kept. 200 the subscription after (also
      * when there was nothing to stop: a second tap). 403 OWNER_ONLY, 409 SUBSCRIPTION_NOT_STARTED, 409
-     * STOP_IN_GOOGLE_PLAY (Google Play renews it: stopped in Play's subscriptions page, not here).
+     * STOP_IN_GOOGLE_PLAY (Google Play renews it: stopped in Play's subscriptions page, not here), 429
+     * TOO_MANY_REQUESTS with Retry-After ({@link #AUTOPAY_CALLS_PER_HOUR}, with the checkouts).
      */
     @PostMapping("/stop-autopay")
     public View stopAutoPay() {
+        requireAutoPayCallsLeft(currentUser.get().userId());
         return subscriptions.stopMyAutoPay(currentUser.get().userId());
     }
 
@@ -114,10 +123,12 @@ public class SubscriptionController {
      * Owner: what to open Razorpay's checkout with. 403 OWNER_ONLY, 409 SUBSCRIPTION_NOT_STARTED (not approved yet),
      * 409 ALREADY_SUBSCRIBED, 409 PAYMENT_STARTING (another tap is opening it), 503 SUBSCRIPTIONS_OFF,
      * 503 PAYMENTS_UNAVAILABLE. From the Play Store app with {"externalTransactionToken"} (Razorpay picked on Google's
-     * choice screen): 503 IN_APP_PAYMENTS_OFF while Google Play isn't set up on the server.
+     * choice screen): 503 IN_APP_PAYMENTS_OFF while Google Play isn't set up on the server. 429 TOO_MANY_REQUESTS
+     * with Retry-After ({@link #AUTOPAY_CALLS_PER_HOUR}, with the AutoPay stops).
      */
     @PostMapping("/checkout")
     public Checkout checkout(@Valid @RequestBody(required = false) CheckoutRequest body) {
+        requireAutoPayCallsLeft(currentUser.get().userId());
         String token = body == null || body.externalTransactionToken() == null
                 || body.externalTransactionToken().isBlank() ? null : body.externalTransactionToken().strip();
         String plan = body == null || body.plan() == null || body.plan().isBlank() ? null : body.plan().strip();
@@ -158,6 +169,12 @@ public class SubscriptionController {
     private void requirePlanPicksLeft(UUID userId) {
         requireLeft("plan-picks:" + userId, PLAN_PICKS_PER_HOUR,
                 "You've picked a plan many times in the last hour. Please try again a little later.");
+    }
+
+    /** At most {@link #AUTOPAY_CALLS_PER_HOUR} checkouts and AutoPay stops an hour per owner, as above. */
+    private void requireAutoPayCallsLeft(UUID userId) {
+        requireLeft("autopay-calls:" + userId, AUTOPAY_CALLS_PER_HOUR,
+                "You've opened or stopped AutoPay many times in the last hour. Please try again a little later.");
     }
 
     /** At most {@link #PLAN_ANSWERS_PER_HOUR} plan-change checkout answers an hour per owner, as above. */

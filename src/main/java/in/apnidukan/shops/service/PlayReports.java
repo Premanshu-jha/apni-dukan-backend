@@ -44,6 +44,11 @@ public class PlayReports {
     private static final Logger log = LoggerFactory.getLogger(PlayReports.class);
     static final int BATCH = 50;
     static final Duration MAX_WAIT = Duration.ofHours(1);
+    /**
+     * Siddharth's G3: a refund report Google hasn't answered after this many tries (about a day: 1, 2, 4 ... minutes,
+     * then hourly) is FAILED, with an ERROR: reported by hand. Waiting for the payment's own report isn't a try.
+     */
+    public static final int MAX_REFUND_ATTEMPTS = 30;
     static final Duration LATE = Duration.ofHours(20);
     /** A round's time; its claimed rows wait {@link #CLAIM} before another round may take them. */
     static final Duration ROUND = Duration.ofMinutes(3);
@@ -219,7 +224,8 @@ public class PlayReports {
                 continue;
             }
             if (!"DONE".equals(of)) {
-                transactions.executeWithoutResult(s -> reports.refundRetry(r.id(), now.plus(Duration.ofMinutes(1))));
+                // Waiting for the payment's own report: not a try (G3)
+                transactions.executeWithoutResult(s -> reports.refundWait(r.id(), now.plus(Duration.ofMinutes(1))));
                 continue;
             }
             GooglePlay.Reported answer = googlePlay.refundExternal(r.transactionId(), r.id(), r.amountPaise(),
@@ -236,8 +242,11 @@ public class PlayReports {
                 }
                 default -> {
                     long minutes = Math.min(MAX_WAIT.toMinutes(), 1L << Math.min(r.attempts(), 6));
-                    transactions.executeWithoutResult(s -> reports.refundRetry(r.id(),
-                            after.plus(Duration.ofMinutes(minutes))));
+                    if (Boolean.TRUE.equals(transactions.execute(s -> reports.refundRetry(r.id(),
+                            after.plus(Duration.ofMinutes(minutes)), MAX_REFUND_ATTEMPTS)))) {
+                        log.error("Google didn't take refund report {} after {} tries: report it by hand in Play "
+                                + "Console", r.id(), MAX_REFUND_ATTEMPTS);
+                    }
                 }
             }
         }

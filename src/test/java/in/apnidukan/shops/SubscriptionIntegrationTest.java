@@ -204,6 +204,7 @@ class SubscriptionIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired SubscriptionNoticeJob notices;
     @Autowired SubscriptionService subscriptions;
+    @Autowired SubscriptionStore subscriptionStore;
     @Autowired PlatformTransactionManager transactionManager;
 
     RestClient http;
@@ -247,6 +248,53 @@ class SubscriptionIntegrationTest {
     }
 
     // ---------- the trial ----------
+
+    @Test
+    void checkoutsAndAutoPayStopsAreTenAnHourPerSalonAndADoubleTapIsStillAnsweredAsOne() {
+        // Nikhil's F1: a script looping checkout, stop, checkout can't spend Clozest's Razorpay quota
+        approve();
+        Reply first = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+        Reply tap = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+        assertThat(first.status()).as(first.text()).isEqualTo(200);
+        assertThat(tap.status()).as(tap.text()).isEqualTo(200);
+        assertThat(tap.body().get("subscriptionId")).as("a double tap: the same checkout")
+                .isEqualTo(first.body().get("subscriptionId"));
+        for (int i = 2; i < 10; i++) {
+            Reply r = i % 2 == 0 ? post("/shops/me/subscription/stop-autopay", null, owner)
+                    : post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+            assertThat(r.status()).as(i + ": " + r.text()).isEqualTo(200);
+        }
+        // The 11th in the hour, either of them: 429 with Retry-After
+        Reply stop = post("/shops/me/subscription/stop-autopay", null, owner);
+        assertThat(stop.status()).isEqualTo(429);
+        assertThat(stop.code()).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(Integer.parseInt(stop.retryAfter())).isBetween(1, 3600);
+        Reply checkout = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+        assertThat(checkout.status()).isEqualTo(429);
+        assertThat(checkout.retryAfter()).isNotNull();
+    }
+
+    @Test
+    void aGooglePlayRowWithNoEndIsNotRenewingInSqlAsInJavaSoItsRemindersStillGo() {
+        // Siddharth's F5: AUTOPAY_RUNNING's Play branch is never NULL (NOT NULL would drop the salon)
+        approve();
+        Instant now = CLOCK.instant();
+        Instant ends = now.plus(Duration.ofDays(2));
+        jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, bookable_until = ?, play_purchase_token = "
+                + "'tok-f5', play_auto_renewing = true, play_expires_at = NULL WHERE shop_id = ?",
+                java.sql.Timestamp.from(ends), java.sql.Timestamp.from(SubscriptionStore.bookableAfter(ends)), salon);
+        SubscriptionStore.Row row = subscriptionStore.find(salon).orElseThrow();
+        assertThat(row.playRenewing(now)).isFalse();
+        assertThat(row.autoPayOn(now)).isFalse();
+        assertThat(subscriptionStore.dueForNotice(now, Duration.ofDays(3), 10)).extracting(SubscriptionStore.Row::shopId)
+                .contains(salon);
+        // With an end ahead: renewing in both, no reminder
+        jdbc.update("UPDATE salon_subscriptions SET play_expires_at = ? WHERE shop_id = ?",
+                java.sql.Timestamp.from(now.plus(Duration.ofDays(20))), salon);
+        assertThat(subscriptionStore.find(salon).orElseThrow().playRenewing(now)).isTrue();
+        assertThat(subscriptionStore.dueForNotice(now, Duration.ofDays(3), 10)).extracting(SubscriptionStore.Row::shopId)
+                .doesNotContain(salon);
+    }
 
     @Test
     void theFirstApprovalStartsA30DayTrialAndApprovingAgainLaterKeepsIt() {

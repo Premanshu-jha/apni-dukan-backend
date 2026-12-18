@@ -771,6 +771,31 @@ class InAppSubscriptionIntegrationTest {
     }
 
     @Test
+    void aLateChargeOfAPurchaseGoogleReplacedIsNeverRefundedWithRevoke() {
+        // Nikhil's F2: a purchase retired by a plan change in Play (REPLACED) is never refunded through the Orders
+        // API with revoke (that could stop the owner's new plan at Google); one dropped before its reason was kept is
+        // left to a person. A purchase dropped for Razorpay keeps its reason (refunded: the test below)
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        inGooglesGrace("gp-repl-000001", paidTo);
+        String sub = checkout(null);
+        assertThat(post("/shops/me/subscription/confirm", Map.of("razorpayPaymentId", "pay_REPL",
+                "razorpaySubscriptionId", sub, "razorpaySignature", hmac(KEY_SECRET, "pay_REPL|" + sub)), owner)
+                .status()).isEqualTo(200);
+        assertThat(count("play_dropped_purchases WHERE purchase_token = 'gp-repl-000001' "
+                + "AND reason = 'SWITCHED_TO_RAZORPAY'")).isOne();
+        for (String reason : new String[] {"REPLACED", null}) {
+            jdbc.update("UPDATE play_dropped_purchases SET reason = ? WHERE purchase_token = 'gp-repl-000001'", reason);
+            String order = "GPA.3300-1111-2222-4444" + (reason == null ? "5" : "4") + "..1";
+            PURCHASES.put("gp-repl-000001", purchase(salon, paidTo.plus(Duration.ofDays(30)), true, true)
+                    .replace("\"autoRenewingPlan\"", "\"latestSuccessfulOrderId\":\"" + order + "\",\"autoRenewingPlan\""));
+            assertThat(push(PUSH_SECRET, "gp-repl-000001").body()).containsEntry("result", "UNKNOWN");
+            assertThat(count("payment_follow_ups WHERE kind = 'PLAY_ORDER_REFUND'")).as(String.valueOf(reason))
+                    .isZero();
+        }
+        assertThat(paidUntil()).isEqualTo(paidTo);
+    }
+
+    @Test
     void googlesRetryGoingThroughJustAfterTheOwnerPaidAnotherWayIsRefundedAtGoogleAndRazorpaysIsKept() {
         // Tanvi's P4 (N1's race): the purchase is dropped (Razorpay's AutoPay approved in Google's grace), but Google's
         // retry went through in that moment: its order is recorded, refunded through Google's Orders API (revoke),

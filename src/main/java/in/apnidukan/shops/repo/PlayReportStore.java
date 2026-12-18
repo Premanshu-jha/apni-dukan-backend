@@ -161,9 +161,28 @@ public class PlayReportStore {
                 status, ts(now), id);
     }
 
-    public void refundRetry(String id, Instant next) {
-        jdbc.update("UPDATE play_external_refunds SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", ts(next),
+    /**
+     * Google didn't answer this try: tried again at {@code next}, or FAILED once it has had {@code maxAttempts} tries
+     * (Siddharth's G3: the caller logs an ERROR, it is reported by hand). Returns true when it is now FAILED.
+     */
+    public boolean refundRetry(String id, Instant next, int maxAttempts) {
+        Boolean failed = jdbc.query("UPDATE play_external_refunds SET attempts = attempts + 1, next_try_at = ?, "
+                        + "status = CASE WHEN attempts + 1 >= ? THEN 'FAILED' ELSE status END "
+                        + "WHERE id = ? AND status = 'PENDING' RETURNING status = 'FAILED'",
+                (rs, i) -> rs.getBoolean(1), ts(next), maxAttempts, id).stream().findFirst().orElse(false);
+        return Boolean.TRUE.equals(failed);
+    }
+
+    /** G3: waiting for the payment's own report to be DONE at Google, not a try: asked again at {@code next}. */
+    public void refundWait(String id, Instant next) {
+        jdbc.update("UPDATE play_external_refunds SET next_try_at = ? WHERE id = ? AND status = 'PENDING'", ts(next),
                 id);
+    }
+
+    /** G4, the nightly delete: at most {@code limit} refund reports DONE or REFUSED before {@code before}. */
+    public int forgetReportedRefunds(Instant before, int limit) {
+        return jdbc.update("DELETE FROM play_external_refunds WHERE ctid IN (SELECT ctid FROM play_external_refunds "
+                + "WHERE status IN ('DONE', 'REFUSED') AND reported_at < ? LIMIT ?)", ts(before), limit);
     }
 
     private static Timestamp ts(Instant i) {

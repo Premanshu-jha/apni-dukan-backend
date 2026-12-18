@@ -946,7 +946,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
      */
     private void dropRetryingPlay(Row row, Instant now) {
         if (row.playToken() != null && row.playRetrying()) {
-            store.dropPlay(row.shopId(), row.playToken(), row.playProduct(), false, now);
+            store.dropPlay(row.shopId(), row.playToken(), row.playProduct(),
+                    SubscriptionStore.DropReason.SWITCHED_TO_RAZORPAY, now);
             cancelPlayAfterCommit(row.playToken(), row.playProduct());
         }
     }
@@ -1102,7 +1103,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         String token = row.get().playToken();
         if (token != null) {
             String product = row.get().playProduct();
-            store.dropPlay(shopId, token, product, false, now);
+            store.dropPlay(shopId, token, product, SubscriptionStore.DropReason.CLOSED, now);
             cancelPlayAfterCommit(token, product);
         }
         return stopRazorpay(row.get(), now) || play;

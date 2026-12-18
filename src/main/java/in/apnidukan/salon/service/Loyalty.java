@@ -347,16 +347,11 @@ public class Loyalty {
      * The customer app's free times: the reward the customer's next booking here would use, read only: nothing is
      * written, locked or held. Shown is charged: a reward is EARNED when the visit that makes it is counted
      * (LoyaltyJob) or when the owner's new rule makes it due (change: LoyaltyStore.earnDue), and price() uses an
-     * EARNED one while the salon is on Pro or within the 30 days after. One indexed read; the plan is read only for a
-     * customer with an EARNED reward at a salon loyalty last saw leave Pro over 30 days ago (back on Pro: shown).
+     * EARNED one while the salon is on Pro or within the 30 days after. The same read and the same rule as
+     * {@link #forFreeTimes} (Siddharth's G6: one rule, {@link #shown}).
      */
     public Optional<Reward> rewardToShow(UUID shopId, String who, Instant now) {
-        Optional<int[]> earned = store.earnedReward(shopId, who, now);
-        // 2: earned before the salon left Pro, and the 30 days after are over: never given again (windowClosed)
-        if (earned.isEmpty() || earned.get()[1] == 2 || earned.get()[1] == 0 && !features.pro(shopId)) {
-            return Optional.empty();
-        }
-        return Optional.of(new Reward(null, shopId, who, earned.get()[0], "EARNED", now, null));
+        return forFreeTimes(shopId, who, now).reward();
     }
 
     /** What the customer app's free times show: the reward their next booking uses, and the salon's rule (H2). */
@@ -364,21 +359,17 @@ public class Loyalty {
     }
 
     /**
-     * The free times' loyalty in one read (Pooja's H2): the reward, exactly as {@link #rewardToShow}; and the rule with
-     * this customer's count while the salon's loyalty counts (on Pro as loyalty last saw it: loyalty_settings, kept up
-     * to date at each booking, walk-in and loyalty page; a Pro salon whose loyalty was never used yet shows none).
-     * Read only.
+     * The free times' loyalty in one read (Pooja's H2): the reward ({@link #shown}); and the rule with this
+     * customer's count while the salon's loyalty counts (on Pro as loyalty last saw it: loyalty_settings, kept up to
+     * date at each booking, walk-in and loyalty page; a Pro salon whose loyalty was never used yet shows none, H2's
+     * accepted case). Read only.
      */
     public FreeTimes forFreeTimes(UUID shopId, String who, Instant now) {
         LoyaltyStore.FreeTimesRead c = store.freeTimesRead(shopId, who, VISITS_READ);
         Optional<Reward> reward = Optional.empty();
-        if (c.rewardPercent() != null) {
-            int honoured = c.proFrom() != null && (c.proUntil() == null || c.proUntil().isAfter(now.minus(LoyaltyStore.HONOUR)))
-                    ? 1 : c.proUntil() != null && c.rewardEarnedAt().isBefore(c.proUntil()) ? 2 : 0;
-            // as rewardToShow: 2 never given again; 0 only when the salon is on Pro now
-            if (honoured == 1 || honoured == 0 && features.pro(shopId)) {
-                reward = Optional.of(new Reward(null, shopId, who, c.rewardPercent(), "EARNED", now, null));
-            }
+        if (c.rewardPercent() != null && shown(c.proFrom(), c.proUntil(), c.expiredBefore(), c.rewardEarnedAt(), now,
+                () -> features.pro(shopId))) {
+            reward = Optional.of(new Reward(null, shopId, who, c.rewardPercent(), "EARNED", now, null));
         }
         Optional<in.apnidukan.salon.api.BookingResponses.LoyaltyRule> rule =
                 c.every() != null && c.proFrom() != null && c.proUntil() == null
@@ -386,6 +377,31 @@ public class Loyalty {
                                 count(c.visits(), now)))
                         : Optional.empty();
         return new FreeTimes(reward, rule);
+    }
+
+    /**
+     * The one rule for whether an EARNED reward (earned at {@code earnedAt}) is still given, from the salon's
+     * loyalty_settings as loyalty last saw them (Siddharth's G6: the free times and every other read go through it):
+     * <ul>
+     *   <li>expired: earned before expired_before (back on Pro after its 30 days closed: LoyaltyStore.onPro, F1);</li>
+     *   <li>given: loyalty knows it is on Pro, or it left less than 30 days ago (Loyalty.HONOUR);</li>
+     *   <li>expired: it left and those 30 days are over, whenever the reward was earned (F6: nobody earns while off
+     *       Pro, so no EARNED reward outlives them), whatever the plan now;</li>
+     *   <li>else (loyalty never saw it on Pro) given only when its plan is Pro now ({@code proNow}, asked only
+     *       then).</li>
+     * </ul>
+     * The same 30 days as {@link #windowClosed}; LoyaltyStore.openReward leaves out the first case in SQL for
+     * pricing, which reads the plan itself (standing).
+     */
+    static boolean shown(Instant proFrom, Instant proUntil, Instant expiredBefore, Instant earnedAt, Instant now,
+                         java.util.function.BooleanSupplier proNow) {
+        if (expiredBefore != null && earnedAt.isBefore(expiredBefore)) {
+            return false;
+        }
+        if (proFrom != null && (proUntil == null || proUntil.isAfter(now.minus(HONOUR)))) {
+            return true;
+        }
+        return proUntil == null && proNow.getAsBoolean();
     }
 
     /** The reward a booking being moved holds (read only), for its free times' prices; empty when none. */
@@ -545,9 +561,9 @@ public class Loyalty {
 
     /**
      * The 30 days after the salon left Pro are over (now at or after pro_until + 30 days, the same clock time, no
-     * rounding to midnight): the rewards earned before pro_until are no longer given, and coming back to Pro later
-     * doesn't bring them back (the owner's rule: "usable for 30 days after leaving Pro"). The same rule in SQL:
-     * LoyaltyStore.earnedReward and LoyaltyStore.onPro.
+     * rounding to midnight): the rewards earned are no longer given, and coming back to Pro later doesn't bring them
+     * back (the owner's rule: "usable for 30 days after leaving Pro"; a HELD one given back after it is deleted).
+     * The same rule: {@link #shown} and, in SQL, LoyaltyStore.onPro.
      */
     static boolean windowClosed(Settings s, Instant now) {
         return s != null && s.proUntil() != null && !now.isBefore(s.proUntil().plus(HONOUR));

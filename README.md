@@ -2266,9 +2266,13 @@ priced into a visit is HELD by it under its row's lock (two walk-ins at once nev
 done, given back when it is cancelled or missed. Leaving Pro (the hourly check, or any loyalty read): nothing new
 counts, earned rewards are given for 30 days from the moment the plan changed (`PlanRules.proEndedAt`: the trial's
 end while no paid month is recorded after it, the paid month's or the grace's end; the moment it was noticed
-when the subscription can't say, e.g. a paid month after the trial, or Google Play), to the same clock time 30 days later. Then the rewards earned before it expire: not given, and not brought
-back if the salon comes back to Pro later (they go then with the visits that earned them, `LoyaltyStore.onPro`;
-`Loyalty.windowClosed` and the same rule in SQL). Visits count for 12 months after the customer's last visit; their rows go then (nightly).
+when the subscription can't say, e.g. a paid month after the trial, or Google Play), to the same clock time 30 days later. Then every earned reward expires
+(whenever it was earned: nobody earns off Pro): not given, not brought back if the salon comes back to Pro later, and
+not given back if a booking priced with it is cancelled or missed (it is deleted; a booking that goes ahead keeps its
+price). Coming back marks them in one row (`loyalty_settings.expired_before`, V245: `LoyaltyStore.onPro`, O(1), so a
+big salon's booking never waits for it); every read treats them as expired (one rule: `Loyalty.shown`), and
+`LoyaltyJob` deletes them with the visits that earned them, 5,000 a transaction (Siddharth's review, 18 Dec 2026).
+The expiry's deletes are not undone by a rollback, on purpose. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
 
 **Pricing on service lines.** Every booking, walk-in and day answer's service line has `pricedAs` (`OFFER`,
 `LOYALTY`, `LIST`) and, on a `LOYALTY` line, `loyaltyPercent` (read from the reward the visit holds or used, on every
@@ -2325,7 +2329,8 @@ visit's reminder still to go).
 the only lock. `LoyaltyJob` runs on one server at a time (job lease), reads completed visits by an index on
 `completed_at` (V140, V141), 500 a batch keyset by (completed, id), up to a minute ago so a completion still
 committing is never passed by; the plan of each salon is read once a round. The hourly check reads only the salons on
-Pro. The Monday summary finds salons through the index of visits by start, once per Monday (then `salon_summary_done`).
+Pro. Lock order on loyalty's tables, every path: settings, then rewards, then visits; the nightly delete takes its
+rows FOR UPDATE SKIP LOCKED and runs in the same round after the expiry, so none of them can deadlock. The Monday summary finds salons through the index of visits by start, once per Monday (then `salon_summary_done`).
 The Due lists' own gap is a few indexed reads per customer inside the bulkheads (2 Customers lists and 1 heavy
 Dashboard read at once per server: Siddharth, 17 Dec 2026).
 
@@ -2775,8 +2780,19 @@ its payments are never reported.
   cancelled; if the owner's Razorpay AutoPay is approved first, Google's purchase is dropped and cancelled at Google
   so the month isn't charged twice. One purchase per salon: a newer paid
   one that renews and runs later (another Google account), or any paid one once the salon's stops renewing, replaces
-  it, and the older one is dropped (`play_dropped_purchases`) and cancelled at Google; an old cancelled purchase found
-  later never replaces a renewing one and is not acknowledged (Google refunds it).
+  it, and the older one is dropped (`play_dropped_purchases`, with its `reason`: SWITCHED_TO_RAZORPAY, CLOSED,
+  REPLACED by a plan change in Play, or SUPERSEDED, V245) and cancelled at Google (a REPLACED one never is); an old
+  cancelled purchase found later never replaces a renewing one and is not acknowledged (Google refunds it). Google
+  charging a dropped purchase later is refunded with revoke, except a REPLACED one (that could stop the owner's new
+  plan: Nikhil's F2) or one dropped before its reason was kept (an ERROR, by hand).
+- **Payment follow-ups' queues** (`payment_follow_ups`, `play_external_refunds`): a claim's answer counts only while
+  its `claimed_at` is still the row's (a stale claim taken again by another round is never overwritten); 8 a round per
+  kind, so a round's calls (Razorpay 3 s to connect + 8 s to answer; Google 5 + 10 s, its token fetch 10 s) stay
+  inside the 5-minute stale window; a row that goes stale on its 30th try, and a refund report Google hasn't taken
+  after 30 tries (waiting for the payment's own report isn't a try), is FAILED with an ERROR (by hand); finished rows
+  (DONE, REFUSED) go after 90 days (nightly, 3 AM India time). A plan change's capture is asked only while the change
+  is OPEN (otherwise Razorpay refunds the authorised payment by itself after the capture timeout, 3 days by default);
+  Razorpay's "already been captured" counts as done (Siddharth's G1–G5, Nikhil's F3).
 - **Google's notifications:** Real-time developer notifications through Pub/Sub push to
   `POST /api/v1/payments/google-play/notifications?secret=<GOOGLE_PLAY_NOTIFICATION_SECRET>` (403 `BAD_SECRET`
   otherwise). Each one (a subscription's news, or a voided purchase) makes us ask Google again about that purchase (a
@@ -3022,7 +3038,9 @@ owner's language, and the team's own words as an **optional note** (the old `rea
   charge (unapproved for an hour, a failed AutoPay being retried, an overdue one) is cancelled at Razorpay first (503
   `PAYMENTS_UNAVAILABLE` and nothing new if that fails). If anything changes while the new one is being made (a payment
   arrives, a later tap, the salon closes or changes owner), the new one is never offered and is cancelled (409
-  `SUBSCRIPTION_CHANGED`). After the owner approves, `POST .../confirm` checks Razorpay's
+  `SUBSCRIPTION_CHANGED`). Checkouts and `POST /shops/me/subscription/stop-autopay` together: 10 an hour per owner
+  (one owner per salon; Nikhil's F1), the 11th 429 `TOO_MANY_REQUESTS` with `Retry-After`, so a script can't loop
+  checkout and stop through Clozest's Razorpay quota. After the owner approves, `POST .../confirm` checks Razorpay's
   signature (HMAC-SHA256 of `payment_id|subscription_id` with the key secret; 400 `PAYMENT_NOT_CONFIRMED`) and shows
   AutoPay as on, without a status time of its own, so Razorpay's own events always count after it.
 - **Webhooks** (`POST /api/v1/payments/razorpay/webhook`, no sign-in): checked with `RAZORPAY_WEBHOOK_SECRET`
