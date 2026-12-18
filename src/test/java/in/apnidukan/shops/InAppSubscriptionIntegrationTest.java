@@ -194,6 +194,7 @@ class InAppSubscriptionIntegrationTest {
     @Autowired PlayReports reports;
     @Autowired PlaySubscriptions play;
     @Autowired in.apnidukan.shops.service.SubscriptionNoticeJob notices;
+    @Autowired in.apnidukan.shops.service.PaymentFollowUpJob followUpJob;
 
     RestClient http;
     UUID boss;
@@ -721,6 +722,40 @@ class InAppSubscriptionIntegrationTest {
                 .replace("SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_CANCELED"));
         assertThat(push(PUSH_SECRET, "gp-grace-00003").body()).containsEntry("result", "UNKNOWN");
         assertThat(paidUntil()).isEqualTo(paidTo);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("razorpayStatus", "AUTHENTICATED");
+    }
+
+    @Test
+    void googlesRetryGoingThroughJustAfterTheOwnerPaidAnotherWayIsRefundedAtGoogleAndRazorpaysIsKept() {
+        // Tanvi's P4 (N1's race): the purchase is dropped (Razorpay's AutoPay approved in Google's grace), but Google's
+        // retry went through in that moment: its order is recorded, refunded through Google's Orders API (revoke),
+        // and the Razorpay AutoPay stays
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        inGooglesGrace("gp-race-000001", paidTo);
+        String sub = checkout(null);
+        assertThat(post("/shops/me/subscription/confirm", Map.of("razorpayPaymentId", "pay_RACE",
+                "razorpaySubscriptionId", sub, "razorpaySignature", hmac(KEY_SECRET, "pay_RACE|" + sub)), owner)
+                .status()).isEqualTo(200);
+        assertThat(count("salon_subscriptions WHERE play_purchase_token IS NOT NULL")).isZero();
+        String order = "GPA.3300-1111-2222-33333..1";
+        PURCHASES.put("gp-race-000001", purchase(salon, paidTo.plus(Duration.ofDays(30)), true, true)
+                .replace("\"autoRenewingPlan\"", "\"latestSuccessfulOrderId\":\"" + order + "\",\"autoRenewingPlan\""));
+        assertThat(push(PUSH_SECRET, "gp-race-000001").body()).containsEntry("result", "UNKNOWN");
+        assertThat(count("subscription_payments WHERE kind = 'CHARGE' AND external_id = '" + order + "'")).isOne();
+        assertThat(count("payment_follow_ups WHERE kind = 'PLAY_ORDER_REFUND' AND ref_id = '" + order + "' AND status = 'WAITING'")).isOne();
+        assertThat(paidUntil()).as("Google's month isn't the salon's").isEqualTo(paidTo);
+        // Google's word again, at the same moment as another server's: one order, one refund
+        assertThat(push(PUSH_SECRET, "gp-race-000001").body()).containsEntry("result", "UNKNOWN");
+        assertThat(count("payment_follow_ups WHERE kind = 'PLAY_ORDER_REFUND'")).isOne();
+        GOOGLE.clear();
+        assertThat(followUpJob.runOnce()).isGreaterThanOrEqualTo(1);
+        assertThat(GOOGLE).filteredOn(g -> g.contains("/orders/" + order + ":refund")).singleElement()
+                .satisfies(g -> assertThat(g).startsWith("POST ").contains("revoke=true"));
+        assertThat(count("subscription_payments WHERE kind = 'REFUND' AND charge_id = '" + order + "'")).isOne();
+        followUpJob.runOnce();
+        assertThat(GOOGLE.stream().filter(g -> g.contains(":refund")).count()).as("once").isOne();
+        // Razorpay's AutoPay is the salon's and is kept
+        assertThat(CANCELLED).doesNotContain(sub);
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("razorpayStatus", "AUTHENTICATED");
     }
 

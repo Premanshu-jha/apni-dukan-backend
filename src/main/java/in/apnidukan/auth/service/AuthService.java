@@ -7,6 +7,7 @@ import in.apnidukan.auth.domain.AdminRole;
 import in.apnidukan.auth.domain.RevokeReason;
 import in.apnidukan.auth.domain.User;
 import in.apnidukan.auth.notify.EmailSender;
+import in.apnidukan.auth.notify.OtpApp;
 import in.apnidukan.auth.notify.SmsSender;
 import in.apnidukan.auth.repo.AdminSessionStore;
 import in.apnidukan.auth.repo.RefreshTokenRepository;
@@ -198,6 +199,11 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
     }
 
     public void sendLoginOtp(String phoneInput, String ip, String captchaToken) {
+        sendLoginOtp(phoneInput, ip, captchaToken, null);
+    }
+
+    /** @param app the app that asked (null: not known), for the SMS with that app's hash */
+    public void sendLoginOtp(String phoneInput, String ip, String captchaToken, OtpApp app) {
         String phone = PhoneNumbers.normalize(phoneInput);
         limitSends(ip);
         humans.require(captchaToken, ip);
@@ -210,7 +216,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         SmsBudget.To to = SmsBudget.To.signIn(phone);
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
         String code = otp.issue(OtpPurpose.LOGIN, phone, ip);
-        sendSms(to, () -> sms.sendOtp(phone, code));
+        sendSms(to, () -> sms.sendOtp(phone, code, app));
         securityLog.record(SecurityLog.Kind.CODE_SENT, null, Map.of("phone", SecurityLog.phone(phone), "purpose", "SIGN_IN"));
     }
 

@@ -66,4 +66,18 @@ class RazorpayGatewayTest {
                 .isInstanceOfSatisfying(ApiException.class,
                         e -> assertThat(e.getCode()).isEqualTo("PAYMENTS_UNAVAILABLE"));
     }
+
+    @Test
+    void aRefundsNoteGivesItsRealReason() {
+        // Tanvi's P12: never "charged twice" for a refund that isn't one
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote("SAME_MONTH"))
+                .isEqualTo("second charge for the same month");
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote("AFTER_STOP"))
+                .isEqualTo("charged after AutoPay was stopped");
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote("SHOP_CLOSED"))
+                .isEqualTo("charged after the salon closed");
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote("LATE_DIFFERENCE"))
+                .isEqualTo("plan change paid after it was dropped or replaced");
+        org.assertj.core.api.Assertions.assertThat(RazorpayGateway.refundNote(null)).isEqualTo("refund by Clozest");
+    }
 }

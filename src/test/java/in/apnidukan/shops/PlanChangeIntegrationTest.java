@@ -102,6 +102,8 @@ class PlanChangeIntegrationTest {
     static final List<String> IDEMPOTENCY = new CopyOnWriteArrayList<>();
     /** The external transactions the fake Google Play got: "id body"; how it answers them (by default 200). */
     static final List<String> GOOGLE = new CopyOnWriteArrayList<>();
+    /** How long the fake Razorpay takes to cancel a subscription (Tanvi's P8: the webhook doesn't wait for it). */
+    static volatile long cancelDelayMs = 0;
     static volatile int googleStatus = 200;
     private static final HttpServer RAZORPAY = fakeRazorpay();
     private static final String KEY_FILE = keyFile();
@@ -118,6 +120,11 @@ class PlanChangeIntegrationTest {
                 String[] parts = path.split("/");
                 String method = exchange.getRequestMethod();
                 if (path.endsWith("/cancel")) {
+                    try {
+                        Thread.sleep(cancelDelayMs);   // a slow Razorpay (P8)
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                     CANCELLED.add(parts[3]);
                     answer(exchange, 200, "{}");
                 } else if (path.endsWith("/cancel_scheduled_changes")) {
@@ -190,8 +197,10 @@ class PlanChangeIntegrationTest {
             });
             server.createContext("/androidpublisher", exchange -> {
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-                String query = String.valueOf(exchange.getRequestURI().getQuery());
-                GOOGLE.add(query.replace("externalTransactionId=", "") + " " + body);
+                String query = exchange.getRequestURI().getQuery();
+                // A report: its id; anything else (a refund report): its path
+                GOOGLE.add((query == null ? exchange.getRequestURI().getPath() : query.replace("externalTransactionId=",
+                        "")) + " " + body);
                 answer(exchange, googleStatus, "{\"error\":{\"message\":\"nope\"}}");
             });
             server.createContext("/v1/plans", exchange -> {
@@ -272,6 +281,9 @@ class PlanChangeIntegrationTest {
     @Autowired PlanChanges planChanges;
     @Autowired in.apnidukan.shops.service.PlayReports reports;
     @Autowired in.apnidukan.shops.repo.SubscriptionStore subscriptionStore;
+    @Autowired in.apnidukan.shops.service.PaymentFollowUps followUps;
+    @Autowired in.apnidukan.shops.service.PaymentFollowUpJob followUpJob;
+    @Autowired in.apnidukan.shops.repo.PaymentFollowUpStore queue;
 
     RestClient http;
     UUID boss;
@@ -309,6 +321,8 @@ class PlanChangeIntegrationTest {
         refundRefusal = null;
         GOOGLE.clear();
         googleStatus = 200;
+        cancelDelayMs = 0;
+        followUps.inline(true);
         boss = person("9000000009");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', name = 'Prem' WHERE id = ?", boss);
         owner = person("9000000001");
@@ -364,6 +378,29 @@ class PlanChangeIntegrationTest {
     }
 
     @Test
+    void aCheckoutWhoseFirstChargeDayIsPassedIsNeverOfferedAgainAndItsApprovalExpiresInAboutAnHour() {
+        // Tanvi's P9: expire_by about an hour on; a CREATED one whose start_at is passed (or too close) isn't reused
+        approve();
+        CLOCK.set(TRIAL_END.minus(Duration.ofMinutes(30)));
+        Reply first = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+        assertThat(first.status()).as(first.text()).isEqualTo(200);
+        String sub = (String) first.body().get("subscriptionId");
+        assertThat(SUBSCRIPTIONS.get(0)).contains("\"start_at\":" + TRIAL_END.getEpochSecond())
+                .contains("\"expire_by\":" + CLOCK.instant().plus(Duration.ofMinutes(70)).getEpochSecond());
+        // Ten minutes on (its first charge 20 minutes ahead): offered again
+        CLOCK.advance(Duration.ofMinutes(10));
+        assertThat(post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner).body()
+                .get("subscriptionId")).isEqualTo(sub);
+        // Five minutes before its first charge day: never again; the old one cancelled, a new one charging at once
+        CLOCK.set(TRIAL_END.minus(Duration.ofMinutes(5)));
+        Reply again = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+        assertThat(again.status()).as(again.text()).isEqualTo(200);
+        assertThat(again.body().get("subscriptionId")).isNotEqualTo(sub);
+        assertThat(CANCELLED).contains(sub);
+        assertThat(SUBSCRIPTIONS.get(SUBSCRIPTIONS.size() - 1)).doesNotContain("start_at").contains("expire_by");
+    }
+
+    @Test
     void aSalonThatPaidBeyondItsTrialsEndKeepsTheProTrialUntilThenWithTheTrialsCap() {
         // Neha's 1a: paid before the trials were counted again (a row without a plan: Grow, Plan.DEFAULT), up to
         // after the trial's end; no AutoPay running
@@ -410,6 +447,138 @@ class PlanChangeIntegrationTest {
         // From the trial's end: the month paid for, Grow
         CLOCK.set(newEnd);
         assertThat(plans()).containsEntry("plan", "GROW").containsEntry("whatsAppCap", 150);
+    }
+
+    // ---------- Tanvi's provider-rules round ----------
+
+    @Test
+    void aFollowUpIsKeptOnceClaimedByOneServerOnlyRetriedLaterAndFailedAfterItsLastTry() throws Exception {
+        // Siddharth's queue design: one row per (kind, ref_id); two servers claiming at the same moment take it once
+        var kind = in.apnidukan.shops.repo.PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE;
+        Instant now = CLOCK.instant();
+        assertThat(queue.add(kind, "pay_Q1", null, "order_Q1", null, 41900, now)).isTrue();
+        assertThat(queue.add(kind, "pay_Q1", null, "order_Q1", null, 41900, now)).as("a replayed event").isFalse();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var a = pool.submit(() -> { start.await(); return queue.claim(kind, now, 10).size(); });
+            var b = pool.submit(() -> { start.await(); return queue.claim(kind, now, 10).size(); });
+            start.countDown();
+            assertThat(a.get() + b.get()).isEqualTo(1);
+        } finally {
+            pool.shutdown();
+        }
+        long id = jdbc.queryForObject("SELECT id FROM payment_follow_ups WHERE ref_id = 'pay_Q1'", Long.class);
+        // claimed a minute ago: not stale, nobody takes it
+        assertThat(queue.claim(kind, now.plus(Duration.ofMinutes(1)), 10)).isEmpty();
+        // not done: waiting again, due after a minute (first try), not before
+        assertThat(queue.notDone(id, now)).isFalse();
+        assertThat(queue.claim(kind, now.plusSeconds(59), 10)).isEmpty();
+        assertThat(queue.claim(kind, now.plusSeconds(60), 10)).singleElement()
+                .satisfies(d -> assertThat(d.attempts()).isEqualTo(2));
+        // done once: a second done (a late duplicate) changes nothing
+        assertThat(queue.done(id, now)).isTrue();
+        assertThat(queue.done(id, now)).isFalse();
+        // its last try: FAILED, never claimed again
+        assertThat(queue.add(kind, "pay_Q2", null, "order_Q2", null, 100, now)).isTrue();
+        jdbc.update("UPDATE payment_follow_ups SET attempts = ? WHERE ref_id = 'pay_Q2'",
+                in.apnidukan.shops.repo.PaymentFollowUpStore.MAX_ATTEMPTS - 1);
+        long q2 = queue.claim(kind, now, 10).get(0).id();
+        assertThat(queue.notDone(q2, now)).isTrue();
+        assertThat(count("payment_follow_ups WHERE ref_id = 'pay_Q2' AND status = 'FAILED'")).isEqualTo(1);
+        assertThat(queue.claim(kind, now.plus(Duration.ofDays(1)), 10)).isEmpty();
+    }
+
+    @Test
+    void theWebhookAnswersAtOnceAndItsCallsToRazorpayAreMadeInTheBackgroundOrByTheJob() throws Exception {
+        // P8: Razorpay wants its answer within 5 seconds; the old AutoPay's cancel (4 s at this Razorpay) is made
+        // after the answer, off the request's thread
+        paidGrowMonth();
+        payDifferenceForPro("pay_D8");
+        Reply step2 = post("/shops/me/subscription/plan", Map.of("plan", "PRO"), owner);
+        String proSub = (String) ((Map<?, ?>) step2.body().get("autoPay")).get("subscriptionId");
+        cancelDelayMs = 4000;
+        followUps.inline(false);
+        try {
+            long started = System.nanoTime();
+            Reply hook = webhook(event("subscription.authenticated", proSub, "authenticated", "plan_p", 0, now()),
+                    "evt_bg1");
+            long tookMs = (System.nanoTime() - started) / 1_000_000;
+            assertThat(hook.body()).containsEntry("result", "UPDATED");
+            assertThat(tookMs).as("answered before the cancel").isLessThan(2_000);
+            assertThat(salonSubscription()).isEqualTo(proSub);
+            assertThat(CANCELLED).isEmpty();
+            long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(15);
+            while (!CANCELLED.contains(growSub) && System.nanoTime() < until) {
+                Thread.sleep(100);
+            }
+            assertThat(CANCELLED).as("done in the background").containsExactly(growSub);
+        } finally {
+            followUps.inline(true);
+            cancelDelayMs = 0;
+        }
+        // A background try lost (the server stopped before it): the job's round, a minute later, does it
+        jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) VALUES ('sub_LOST1', ?, ?)",
+                salon, ts(CLOCK.instant()));
+        // a capture claimed by a server that then stopped (SENDING, claimed 6 minutes ago): taken again
+        jdbc.update("INSERT INTO payment_follow_ups (kind, ref_id, razorpay_order_id, amount_paise, status, run_at, "
+                + "attempts, claimed_at, created_at) VALUES ('RAZORPAY_CAPTURE', 'pay_LOST1', 'order_LOST1', 41900, "
+                + "'SENDING', ?, 1, ?, ?)", ts(CLOCK.instant()), ts(CLOCK.instant().minus(Duration.ofMinutes(6))),
+                ts(CLOCK.instant()));
+        assertThat(followUpJob.runOnce()).isGreaterThanOrEqualTo(2);
+        assertThat(CANCELLED).contains("sub_LOST1");
+        assertThat(CAPTURES).contains("pay_LOST1");
+        assertThat(count("payment_follow_ups WHERE ref_id = 'pay_LOST1' AND status = 'DONE' AND attempts = 2")).isEqualTo(1);
+        // ...once: nothing more to do
+        followUpJob.runOnce();
+        assertThat(CAPTURES.stream().filter("pay_LOST1"::equals).count()).isEqualTo(1);
+    }
+
+    @Test
+    void everyKindOfRefundOfAnInAppPaymentIsReportedToGoogleFullOrPart() {
+        // P2: our refunds of Razorpay payments made from the Play Store app are reported to Google, whatever their
+        // reason; a part refund (Razorpay's refund.processed for less than the payment) as a partial refund
+        approve();
+        jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                + "VALUES ('s-sub_APP', 'pay_FIRST', ?, 'sub_APP', NULL, 'ext-refund-TOKEN', 99900, ?, 'TELANGANA', "
+                + "'DONE', ?, ?)", salon, ts(APPROVED), ts(APPROVED), ts(APPROVED));
+        List<String> reasons = List.of("SAME_MONTH", "AFTER_STOP", "SHOP_CLOSED", "LATE_DIFFERENCE");
+        for (int i = 0; i < reasons.size(); i++) {
+            String pay = "pay_R" + i;
+            jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                    + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                    + "VALUES (?, ?, ?, 'sub_APP', 's-sub_APP', NULL, 99900, ?, 'TELANGANA', 'DONE', ?, ?)",
+                    "p-" + pay, pay, salon, ts(APPROVED), ts(APPROVED), ts(APPROVED));
+            jdbc.update("INSERT INTO subscription_refunds_due (payment_id, shop_id, amount_paise, reason, created_at) "
+                    + "VALUES (?, ?, 99900, ?, ?)", pay, salon, reasons.get(i), ts(APPROVED));
+            PAYMENTS.put(pay, "order_none 99900 captured");
+        }
+        assertThat(followUpJob.runOnce()).isGreaterThanOrEqualTo(4);   // the refunds, at Razorpay
+        assertThat(count("play_external_refunds WHERE full_refund")).isEqualTo(4);
+        // A part refund made in Razorpay's dashboard: refund.processed for 500 of the first payment's 999 rupees
+        jdbc.update("INSERT INTO subscription_payments (id, shop_id, source, kind, external_id, amount_paise, paid_at, "
+                + "period_end, test, imported, plan, created_at) VALUES (?, ?, 'WEBSITE', 'CHARGE', 'pay_FIRST', 99900, "
+                + "?, ?, false, false, 'GROW', ?)", UUID.randomUUID(), salon, ts(APPROVED), ts(TRIAL_END), ts(APPROVED));
+        Reply part = webhook("{\"entity\":\"event\",\"account_id\":\"acc_1\",\"event\":\"refund.processed\","
+                + "\"contains\":[\"refund\"],\"payload\":{\"refund\":{\"entity\":{\"id\":\"rfnd_PART1\","
+                + "\"entity\":\"refund\",\"amount\":50000,\"payment_id\":\"pay_FIRST\",\"status\":\"processed\","
+                + "\"created_at\":" + now() + "}}},\"created_at\":" + now() + "}", "evt_part1");
+        assertThat(part.status()).as(part.text()).isEqualTo(200);
+        assertThat(reports.runOnce()).isEqualTo(5);
+        for (int i = 0; i < reasons.size(); i++) {
+            String path = "/androidpublisher/v3/applications/com.clozest.partner/externalTransactions/p-pay_R" + i
+                    + ":refund ";
+            assertThat(GOOGLE).as(reasons.get(i)).anyMatch(g -> g.startsWith(path) && g.contains("\"fullRefund\":{}")
+                    && !g.contains("partialRefund"));
+        }
+        assertThat(GOOGLE).anyMatch(g -> g.startsWith("/androidpublisher/v3/applications/com.clozest.partner/"
+                + "externalTransactions/s-sub_APP:refund ") && g.contains("\"refundId\":\"r-rfnd_PART1\"")
+                && g.contains("\"priceMicros\":\"500000000\""));
+        assertThat(count("play_external_refunds WHERE status = 'DONE'")).isEqualTo(5);
+        // Once each: the job and the webhook again add nothing
+        followUpJob.runOnce();
+        assertThat(reports.runOnce()).isZero();
     }
 
     // ---------- upgrade: the difference, then the new AutoPay ----------
@@ -620,7 +789,8 @@ class PlanChangeIntegrationTest {
                 + "AND amount_paise = 99900 AND refunded_at IS NOT NULL")).isEqualTo(1);
         assertThat(REFUNDS).hasSize(1);
         assertThat(REFUNDS.get(0)).startsWith("pay_G2 ").contains("\"amount\":99900")
-                .contains("\"receipt\":\"pay_G2-1\"");
+                .contains("\"receipt\":\"pay_G2-1\"")
+                .contains("\"reason\":\"second charge for the same month\"");
         assertThat(IDEMPOTENCY).containsExactly("pay_G2-1");
         assertThat(paidUntil()).isEqualTo(Instant.ofEpochSecond(febEnd));
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_PAID' AND body LIKE '%Clozest Grow%' "
@@ -660,7 +830,7 @@ class PlanChangeIntegrationTest {
                 .isEqualTo(1);
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_S3'")).isZero();
         assertThat(REFUNDS).hasSize(1);
-        assertThat(REFUNDS.get(0)).startsWith("pay_G3 ");
+        assertThat(REFUNDS.get(0)).startsWith("pay_G3 ").contains("\"reason\":\"charged after AutoPay was stopped\"");
         assertThat(paidUntil()).isEqualTo(Instant.ofEpochSecond(febEnd + 7200));
         assertThat(jdbc.queryForObject("SELECT paid_plan FROM salon_subscriptions WHERE shop_id = ?", String.class,
                 salon)).isEqualTo("START");
@@ -1145,13 +1315,24 @@ class PlanChangeIntegrationTest {
         assertThat(down.body()).as(down.text()).containsEntry("step", "DONE");
         assertThat(jdbc.queryForObject("SELECT app_billing_token FROM salon_subscriptions WHERE shop_id = ?",
                 String.class, salon)).isEqualTo(token);
-        // Nothing paid now; its next charge (on Start) is the first purchase with the change's token
+        // Tanvi's P6: nothing paid now, but the change is a new purchase at Google from now: its first transaction is
+        // reported at once, for ₹0, with the change's token (not weeks later at its first charge)
+        Map<String, Object> start = jdbc.queryForMap("SELECT id, initial_id, token, amount_paise FROM "
+                + "play_external_transactions WHERE id LIKE 'z-%'");
+        assertThat(start).containsEntry("initial_id", null).containsEntry("token", token)
+                .containsEntry("amount_paise", 0);
+        assertThat(reports.runOnce()).isEqualTo(1);
+        assertThat(GOOGLE).singleElement().satisfies(g -> assertThat(g).startsWith(start.get("id") + " ")
+                .contains("\"externalTransactionToken\":\"" + token + "\"").contains("\"priceMicros\":\"0\"")
+                .contains("\"subscriptionType\":\"RECURRING\""));
+        // Its next charge (on Start) names it
         CLOCK.set(NEXT.plusSeconds(300));
         webhook(withPayment(event("subscription.charged", growSub, "active", "plan_s",
                 NEXT.plus(Duration.ofDays(31)).getEpochSecond(), now()), "pay_S2", 49900), "evt_ks2");
         assertThat(jdbc.queryForMap("SELECT id, initial_id, token, amount_paise FROM play_external_transactions "
-                + "WHERE payment_id = 'pay_S2'")).containsEntry("id", "s-" + growSub)
-                .containsEntry("initial_id", null).containsEntry("token", token).containsEntry("amount_paise", 49900);
+                + "WHERE payment_id = 'pay_S2'")).containsEntry("id", "p-pay_S2")
+                .containsEntry("initial_id", start.get("id")).containsEntry("token", null)
+                .containsEntry("amount_paise", 49900);
     }
 
     @Test

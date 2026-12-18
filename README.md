@@ -297,7 +297,7 @@ coming back counts as copied; an old device retrying a signed-out token just get
 
 | Call | What it does |
 | --- | --- |
-| `POST /otp/send` `{phone, captchaToken}` | Sends a code. `+91` and a leading `0` are fine. 429 after 3 codes in 10 minutes |
+| `POST /otp/send` `{phone, captchaToken, app}` | Sends a code. `+91` and a leading `0` are fine. 429 after 3 codes in 10 minutes. `app` is optional: `CUSTOMER` or `PARTNER` (any case), the app asking, so the SMS carries that app's hash for SMS Retriever; missing or any other value gets the plain code SMS, never an error |
 | `POST /otp/verify` `{phone, code}` | Signs in (creates the account the first time) |
 | `POST /refresh` `{refreshToken}` | New token pair |
 | `POST /logout` `{refreshToken}` | Ends this session, 204 |
@@ -1775,6 +1775,12 @@ app and as a push, opening `/terms`.
      "your account was moved to a new number ending ##ENDING##" (sent to the old phone after account recovery).
      Off by default until that DLT template exists; required on the real server.
      `SMS_PROVIDER=log` prints SMS in the console instead (only if you choose it, e.g. out of MSG91 credit).
+   - Code SMS the app reads by itself (Android SMS Retriever), optional: `MSG91_OTP_HASH_TEMPLATE_ID` (the MSG91 Flow
+     template of DLT 1277179742477822807, variables `##OTP##` and `##HASH##`), `SMS_APP_HASH_CUSTOMER` and
+     `SMS_APP_HASH_PARTNER` (each app's 11-character hash, made from its **Play app-signing** certificate, not the
+     upload key). The sign-in code uses it when the template and the asking app's hash are set; otherwise it goes
+     on `MSG91_OTP_TEMPLATE_ID` as before. **A hash can contain `+` or `/`:** in the DLT template, the hash's
+     variable must then be `{#var#}` (any characters), not `{#numeric#}` or `{#alphanumeric#}`, or DLT blocks the SMS.
    - Email: `RESEND_API_KEY` and `EMAIL_FROM` to send through Resend (see "Email" below). Without a Resend key,
      `MAIL_USERNAME` (your Gmail address) and `MAIL_PASSWORD` (its 16-letter app password), the same as in
      Vidyavriti: email codes then go through Gmail SMTP. `MAIL_ENABLED=false` prints them in the console instead.

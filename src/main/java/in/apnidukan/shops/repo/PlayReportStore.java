@@ -120,6 +120,52 @@ public class PlayReportStore {
         return n == null ? 0 : n;
     }
 
+    // ---------- Tanvi's P2: refunds of reported payments (play_external_refunds, V243) ----------
+
+    /** The report of a Razorpay payment, if one was made for it (any status). */
+    public record Report(String id, UUID shopId, int amountPaise, String status) {
+    }
+
+    /** One refund report waiting to go. */
+    public record RefundPending(String id, String transactionId, int amountPaise, boolean full, Instant refundTime,
+                                int attempts) {
+    }
+
+    public Optional<Report> forPayment(String paymentId) {
+        return jdbc.query("SELECT id, shop_id, amount_paise, status FROM play_external_transactions WHERE payment_id = ?",
+                (rs, i) -> new Report(rs.getString(1), rs.getObject(2, UUID.class), rs.getInt(3), rs.getString(4)),
+                paymentId).stream().findFirst();
+    }
+
+    /** Queues a refund report; the same id again (another event about the same refund) adds nothing. */
+    public boolean queueRefund(String id, String transactionId, String paymentId, UUID shopId, int amountPaise,
+                               boolean full, Instant refundTime, Instant now) {
+        return jdbc.update("INSERT INTO play_external_refunds (id, transaction_id, payment_id, shop_id, amount_paise, "
+                        + "full_refund, refund_time, next_try_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT DO NOTHING", id, transactionId, paymentId, shopId, amountPaise, full,
+                ts(refundTime), ts(now), ts(now)) == 1;
+    }
+
+    /** Claims the refund reports due now for this round (as claimDue). */
+    public List<RefundPending> claimRefunds(Instant now, Instant claimedUntil, int limit) {
+        return jdbc.query("UPDATE play_external_refunds SET next_try_at = ? WHERE id IN (SELECT id FROM "
+                        + "play_external_refunds WHERE status = 'PENDING' AND next_try_at <= ? ORDER BY next_try_at "
+                        + "LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING id, transaction_id, amount_paise, full_refund, "
+                        + "refund_time, attempts",
+                (rs, i) -> new RefundPending(rs.getString(1), rs.getString(2), rs.getInt(3), rs.getBoolean(4),
+                        rs.getTimestamp(5).toInstant(), rs.getInt(6)), ts(claimedUntil), ts(now), limit);
+    }
+
+    public void refundFinished(String id, String status, Instant now) {
+        jdbc.update("UPDATE play_external_refunds SET status = ?, reported_at = ?, attempts = attempts + 1 WHERE id = ?",
+                status, ts(now), id);
+    }
+
+    public void refundRetry(String id, Instant next) {
+        jdbc.update("UPDATE play_external_refunds SET attempts = attempts + 1, next_try_at = ? WHERE id = ?", ts(next),
+                id);
+    }
+
     private static Timestamp ts(Instant i) {
         return i == null ? null : Timestamp.from(i);
     }

@@ -19,6 +19,8 @@ public class CapturingSenders {
 
     public static final Map<String, String> LAST_SMS = new ConcurrentHashMap<>();
     public static final Map<String, String> LAST_EMAIL = new ConcurrentHashMap<>();
+    /** Which app each phone's last code was sent for: CUSTOMER, PARTNER, or "none" when the request didn't say. */
+    public static final Map<String, String> LAST_OTP_APP = new ConcurrentHashMap<>();
     /** How many emails each address got (tests that care clear it). */
     public static final Map<String, Integer> EMAILS_SENT = new ConcurrentHashMap<>();
     /**
@@ -41,6 +43,12 @@ public class CapturingSenders {
             @Override
             public void sendOtp(String phone, String code) {
                 LAST_SMS.put(phone, "code " + code);
+            }
+
+            @Override
+            public void sendOtp(String phone, String code, in.apnidukan.auth.notify.OtpApp app) {
+                LAST_OTP_APP.put(phone, app == null ? "none" : app.name());
+                sendOtp(phone, code);
             }
 
             @Override

@@ -1,5 +1,7 @@
 package in.apnidukan.auth.api;
 
+import in.apnidukan.auth.notify.OtpApp;
+
 import in.apnidukan.common.web.ClientAddress;
 
 import in.apnidukan.auth.api.AuthRequests.AdminCode;
@@ -71,7 +73,7 @@ public class AuthController {
      */
     @PostMapping("/otp/send")
     public ResponseEntity<Void> sendOtp(@Valid @RequestBody SendOtp body, HttpServletRequest request) {
-        auth.sendLoginOtp(body.phone(), client.of(request), body.captchaToken());
+        auth.sendLoginOtp(body.phone(), client.of(request), body.captchaToken(), OtpApp.of(body.app()));
         return ResponseEntity.accepted().build();
     }
 
