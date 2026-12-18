@@ -695,10 +695,20 @@ class PlanChangeIntegrationTest {
         jdbc.update("INSERT INTO play_external_refunds (id, transaction_id, payment_id, shop_id, amount_paise, "
                 + "full_refund, refund_time, next_try_at, created_at) VALUES ('r-pay_W', 's-sub_W', 'pay_W', ?, 99900, "
                 + "true, ?, ?, ?)", salon, ts(now), ts(now), ts(now));
-        for (int i = 0; i < 3; i++) {
+        // Neha's R3: one queued 24 hours less 5 minutes ago waits for a day at most, then FAILED (by hand)
+        Instant dayAgo = now.minus(Duration.ofHours(24)).plus(Duration.ofMinutes(5));
+        jdbc.update("INSERT INTO play_external_refunds (id, transaction_id, payment_id, shop_id, amount_paise, "
+                + "full_refund, refund_time, next_try_at, created_at) VALUES ('r-rfnd_W2', 's-sub_W', 'pay_W', ?, 100, "
+                + "false, ?, ?, ?)", salon, ts(dayAgo), ts(now), ts(dayAgo));
+        reports.runOnce();
+        assertThat(count("play_external_refunds WHERE id = 'r-rfnd_W2' AND status = 'PENDING'")).as("waits").isEqualTo(1);
+        CLOCK.advance(Duration.ofMinutes(11));   // past the round's claim
+        for (int i = 0; i < 2; i++) {
             reports.runOnce();
-            CLOCK.advance(Duration.ofMinutes(11));   // past the round's claim
+            CLOCK.advance(Duration.ofMinutes(11));
         }
+        assertThat(count("play_external_refunds WHERE id = 'r-rfnd_W2' AND status = 'FAILED'")).as("a day on")
+                .isEqualTo(1);
         assertThat(count("play_external_refunds WHERE id = 'r-pay_W' AND status = 'PENDING' AND attempts = 0"))
                 .as("waiting isn't a try").isEqualTo(1);
         // Its payment's report is at Google; Google doesn't answer the refund, on its last try: FAILED

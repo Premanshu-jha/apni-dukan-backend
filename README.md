@@ -2789,7 +2789,8 @@ its payments are never reported.
   its `claimed_at` is still the row's (a stale claim taken again by another round is never overwritten); 8 a round per
   kind, so a round's calls (Razorpay 3 s to connect + 8 s to answer; Google 5 + 10 s, its token fetch 10 s) stay
   inside the 5-minute stale window; a row that goes stale on its 30th try, and a refund report Google hasn't taken
-  after 30 tries (waiting for the payment's own report isn't a try), is FAILED with an ERROR (by hand); finished rows
+  after 30 tries (waiting for the payment's own report isn't a try, but after 24 hours of waiting it is FAILED too,
+  Neha's R3), is FAILED with an ERROR (by hand); finished rows
   (DONE, REFUSED) go after 90 days (nightly, 3 AM India time). A plan change's capture is asked only while the change
   is OPEN (otherwise Razorpay refunds the authorised payment by itself after the capture timeout, 3 days by default);
   Razorpay's "already been captured" counts as done (Siddharth's G1–G5, Nikhil's F3).
@@ -3038,9 +3039,12 @@ owner's language, and the team's own words as an **optional note** (the old `rea
   charge (unapproved for an hour, a failed AutoPay being retried, an overdue one) is cancelled at Razorpay first (503
   `PAYMENTS_UNAVAILABLE` and nothing new if that fails). If anything changes while the new one is being made (a payment
   arrives, a later tap, the salon closes or changes owner), the new one is never offered and is cancelled (409
-  `SUBSCRIPTION_CHANGED`). Checkouts and `POST /shops/me/subscription/stop-autopay` together: 10 an hour per owner
-  (one owner per salon; Nikhil's F1), the 11th 429 `TOO_MANY_REQUESTS` with `Retry-After`, so a script can't loop
-  checkout and stop through Clozest's Razorpay quota. After the owner approves, `POST .../confirm` checks Razorpay's
+  `SUBSCRIPTION_CHANGED`). Checkouts: 10 an hour per owner (one owner per salon; Nikhil's F1), the 11th 429
+  `TOO_MANY_REQUESTS` with `Retry-After`; a 409 `PAYMENT_STARTING` tap isn't counted. `POST
+  /shops/me/subscription/stop-autopay` is never limited (Neha's R2: a stop only cancels what a checkout made, so the
+  checkouts bound a checkout-stop loop). A Razorpay cycle charge for time Google Play has already paid (the owner
+  approved Razorpay in Google's grace and Google's retry went through first) is never credited and goes back in full
+  (SAME_MONTH: Neha's R1). After the owner approves, `POST .../confirm` checks Razorpay's
   signature (HMAC-SHA256 of `payment_id|subscription_id` with the key secret; 400 `PAYMENT_NOT_CONFIRMED`) and shows
   AutoPay as on, without a status time of its own, so Razorpay's own events always count after it.
 - **Webhooks** (`POST /api/v1/payments/razorpay/webhook`, no sign-in): checked with `RAZORPAY_WEBHOOK_SECRET`

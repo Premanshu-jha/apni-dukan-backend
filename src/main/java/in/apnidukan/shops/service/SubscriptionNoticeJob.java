@@ -158,12 +158,14 @@ public class SubscriptionNoticeJob {
                             if (noPlanPicked) {
                                 subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING", "Your " + what + " ends on " + day,
                                         "Pick your plan and set up AutoPay in Clozest so customers can keep booking "
-                                                + "you. Your first payment is on " + day + ".", now,
+                                                + "you. Your first payment is on " + day + ", or on the day you set "
+                                                + "up AutoPay if that's later.", now,
                                         Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("what", whatText, "day", dayValue)));
                             } else {
                                 subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDING", "Your " + what + " ends on " + day,
                                         "Set up AutoPay (" + price + ") in Clozest so customers can keep booking you. "
-                                                + "Your first payment is on " + day + ".", now,
+                                                + "Your first payment is on " + day + ", or on the day you set up "
+                                                + "AutoPay if that's later.", now,
                                         Text.of("SUBSCRIPTION_ENDING", Map.of("what", whatText, "day", dayValue,
                                                 "price", priceText)));
                             }

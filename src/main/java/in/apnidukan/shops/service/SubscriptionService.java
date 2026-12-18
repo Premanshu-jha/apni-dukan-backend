@@ -572,8 +572,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 if ("subscription.charged".equals(event) && currentEnd > 0) {
                     Optional<Row> salon = shop.flatMap(store::lock);
                     if (salon.isPresent()) {
-                        Recorded rec = record(salon.get().shopId(), subscriptionId, salon.get().subscriptionId(), root,
-                                Instant.ofEpochSecond(currentEnd), at, now);
+                        Recorded rec = record(salon.get(), subscriptionId, root, Instant.ofEpochSecond(currentEnd), at,
+                                now);
                         if (rec == Recorded.REFUND_THIS) {
                             return "REFUNDING";   // a second charge for a month already paid: going back
                         }
@@ -610,8 +610,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 reports.recordFromApp(row.shopId(), subscriptionId, payment.path("id").asString(""),
                         payment.path("amount").asLong(catalog.price(Plan.of(planOf(sub)).orElse(null)) * 100L), at,
                         now);
-                recorded = record(row.shopId(), subscriptionId, row.subscriptionId(), root,
-                        currentEnd > 0 ? Instant.ofEpochSecond(currentEnd) : null, at, now);
+                recorded = record(row, subscriptionId, root, currentEnd > 0 ? Instant.ofEpochSecond(currentEnd) : null,
+                        at, now);
             }
             // Google Play renews the salon's subscription already: a Razorpay one approved meanwhile (a checkout left
             // open in another tab, say) would charge twice, so it is cancelled, and nothing is said about it
@@ -763,8 +763,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
     }
 
-    private Recorded record(UUID shopId, String subscriptionId, String salonSubscription, JsonNode root,
-                            Instant periodEnd, Instant at, Instant now) {
+    private Recorded record(Row salon, String subscriptionId, JsonNode root, Instant periodEnd, Instant at,
+                            Instant now) {
+        UUID shopId = salon.shopId();
+        String salonSubscription = salon.subscriptionId();
         JsonNode sub = root.path("payload").path("subscription").path("entity");
         String plan = planOf(sub);
         JsonNode payment = root.path("payload").path("payment").path("entity");
@@ -785,6 +787,18 @@ public class SubscriptionService implements SmartInitializingSingleton {
         if (!added) {
             // The same charge again (another event): still going back if it was one to refund
             return planChanges.refunding(paymentId) ? Recorded.REFUND_THIS : Recorded.PAID;
+        }
+        // Neha's R1: a cycle charge for time Google Play has paid for already (its paid end after this payment, or
+        // Play renewing by itself at it): the owner approved Razorpay in Google's grace and Google's retry went
+        // through first, so the cancel was asked only after Razorpay charged. Never credited; given back in full
+        // (SAME_MONTH), Google's month kept. otherChargeForMonth leaves Google's charges out, so this is the check.
+        if (paidByPlay(salon, paidAt)) {
+            Recorded anyway = refundAnyway(shopId, subscriptionId, root, now);
+            if (anyway != null) {
+                return anyway;
+            }
+            planChanges.refundAndAlert(shopId, paymentId, amount, "SAME_MONTH", now);
+            return Recorded.REFUND_THIS;
         }
         if (periodEnd == null) {
             return Recorded.PAID;
@@ -807,6 +821,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
         planChanges.refundAndAlert(shopId, paymentId, amount, "SAME_MONTH", now);
         return Recorded.REFUND_THIS;
+    }
+
+    /** R1: Google Play has paid the salon's time at {@code paidAt} (its paid end after it, or renewing at it). */
+    static boolean paidByPlay(Row salon, Instant paidAt) {
+        return salon.playToken() != null && (salon.playPaidUntil() != null && salon.playPaidUntil().isAfter(paidAt)
+                || salon.playRenewing(paidAt));
     }
 
     /** The plan of a webhook's subscription entity (its Razorpay plan_id), or null (a plan id that isn't ours). */
