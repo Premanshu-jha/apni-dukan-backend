@@ -228,17 +228,21 @@ class LoyaltyIntegrationTest {
         assertThat(none.status()).as(none.text()).isEqualTo(200);
         assertThat(map(none.body()).get("reward")).isNull();
         assertThat(map(list(map(none.body()).get("starts")).get(0)).get("rewardTotalPaise")).isNull();
-        // Pooja's H2: the salon's rule, with this customer's count, for the app's own words
-        Map<String, Object> rule = jdbc.queryForMap("SELECT coalesce(max(every_visit), 6) AS every, "
-                + "coalesce(max(percent), 50) AS percent FROM loyalty_settings WHERE shop_id = ?", salon);
-        assertThat(map(none.body())).containsEntry("loyalty", Map.of("every", ((Number) rule.get("every")).intValue(),
-                "percent", ((Number) rule.get("percent")).intValue(), "count", 0));
-        // Two visits counted for another customer: their count is 2
+        // Pooja's H2: the salon's rule, with this customer's count, for the app's own words. Before loyalty has run at
+        // the salon (no settings row yet: its first booking or walk-in priced makes it) none is shown: one read only
+        assertThat(count("loyalty_settings")).isZero();
+        assertThat(map(none.body()).get("loyalty")).isNull();
+        // Two visits counted for a customer (loyalty running: the settings row): the rule and their count of 2
         UUID kiran = person("Kiran");
         counted("9700000077", NOW.minus(Duration.ofDays(9)));
         counted("9700000077", NOW.minus(Duration.ofDays(4)));
         jdbc.update("UPDATE loyalty_visits SET who = ? WHERE who = 'P9700000077'", "U" + kiran);
-        assertThat(map(map(get(times, kiran).body()).get("loyalty"))).containsEntry("count", 2);
+        Map<String, Object> rule = jdbc.queryForMap("SELECT every_visit, percent FROM loyalty_settings WHERE shop_id = ?",
+                salon);
+        assertThat(map(map(get(times, kiran).body()).get("loyalty"))).isEqualTo(Map.of(
+                "every", ((Number) rule.get("every_visit")).intValue(),
+                "percent", ((Number) rule.get("percent")).intValue(), "count", 2));
+        assertThat(map(map(get(times, venu).body()).get("loyalty"))).containsEntry("count", 0);
         // Earned: 50% off the haircut at every start, nothing held or written by looking
         earnedReward(PHONE, 50);
         jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE status = 'EARNED'", "U" + venu);

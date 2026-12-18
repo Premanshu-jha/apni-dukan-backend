@@ -1356,7 +1356,7 @@ Tests: `SIT` = `SubscriptionIntegrationTest`, `IA` = `InAppSubscriptionIntegrati
 | # | Scenario | What happens | Test | Verdict |
 |---|---|---|---|---|
 | 27.1 | H1: a week before the trial's (or paid month's) end, no AutoPay | "… Your first payment is on {day}." (English; the five languages go to Lakshmi) | PNT, SIT `ownersAreToldAWeekBefore…` | OK-tested (words: English) |
-| 27.2 | H2: the customer app's free times at a salon on Pro | `loyalty: {every, percent, count}` (the rule and this customer's count); not on Pro or in the 30 days after: null | LIT `theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing` | OK-tested |
+| 27.2 | H2: the customer app's free times at a salon on Pro | `loyalty: {every, percent, count}` (the rule and this customer's count), in the same one read as the reward; not on Pro, in the 30 days after, or before loyalty first ran at the salon: null | LIT `theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing` | OK-tested |
 | 27.3 | H3: the real server without `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` (unset, empty or spaces) | Refuses to start, naming the variable | PSC `theRealServerNeedsTheAccountMovedSmsTemplateSetAndNotBlank` | OK-tested |
 | 27.4 | M1: support sends the confirm code, its template set | The code on its own template (variable OTP) | MSG `theSupportCodeGoesOnItsOwnTemplate…`, SADIT `aRequestMadeByHand…` | OK-tested |
 | 27.5 | M1: its template not set | 503 `SUPPORT_CODE_SMS_OFF`, no code made or sent, nothing on the ticket | SADIT `withoutTheSupportCodesOwnTemplate…`, MSG same | OK-tested |

@@ -339,7 +339,8 @@ visit.
   once (it reads completions about a minute late, `LAG`): neither the free times nor the booking use it before then.
 - **The salon's loyalty rule in the customer app** (Pooja's H2; optional, older apps ignore it): the same free times
   carry `"loyalty": {"every": 6, "percent": 50, "count": 4}` while the salon's loyalty counts (on Pro), else `null`
-  (also in the 30 days after Pro, when nothing new counts, and while moving a booking). `every` and `percent` are the
+  (also in the 30 days after Pro, when nothing new counts, while moving a booking, and at a Pro salon where loyalty
+  hasn't run yet: its first booking or walk-in priced starts it). Read in the same one read as `reward`. `every` and `percent` are the
   salon's rule (`PUT /salon/loyalty`), for "Every {every}th visit: {percent}% off"; `count` is this customer's visits
   already counted there since their last reward, not the next one (done visits only, as `count` on
   `POST /salon/loyalty/number`). `reward` is unchanged. Read only.

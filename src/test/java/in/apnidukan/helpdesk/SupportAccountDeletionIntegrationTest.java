@@ -374,7 +374,10 @@ class SupportAccountDeletionIntegrationTest {
         assertThat(alert.body()).contains("Ticket: " + label).contains(customer.toString()).contains(boss.toString())
                 .contains("By: Prem (super admin)")
                 .contains("EMAIL_MANUAL").doesNotContain("9000000006").doesNotContain("Asha")
-                .doesNotContainPattern("\\d{10}").doesNotContain("@");
+                .doesNotContain("@");
+        // No phone number in it: the ids (random UUIDs, whose last group can hold 10 digits in a row) left out first
+        assertThat(alert.body().replaceAll("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<id>"))
+                .doesNotContainPattern("\\d{10}");
 
         // A request from the app needs no code
         String fromApp = ask(owner, "Please delete my account", "PARTNER");
