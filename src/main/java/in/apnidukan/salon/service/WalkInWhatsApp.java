@@ -51,7 +51,7 @@ import java.util.UUID;
  * Every message is queued (whatsapp_messages) and checked again just before it goes: the number hasn't replied STOP
  * (one list for every salon), the salon is live (APPROVED: a suspended, sent-back or closed salon sends nothing,
  * SALON_NOT_LIVE; nor is anything queued for it: Nikhil's N2), the salon's plan has WhatsApp and its monthly cap isn't used up (Grow 150, Pro 300; the
- * trial has Grow's: counted under the month row's lock, so two servers never pass it together), the salon's yes for
+ * trial, Pro otherwise, keeps Grow's: SalonFeatures.cap(UUID); counted under the month row's lock, so two servers never pass it together), the salon's yes for
  * the number is still there and its words cover the message (the first words cover reminders only: M2), and for T1
  * that the kept time is still the same. No SMS instead, ever (M7). Not set up yet (no provider or no template
  * named: WhatsAppTemplates.ready): nothing is sent, the message is marked NOT_SET_UP, and nothing else changes (app
@@ -151,7 +151,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 || walkIn.status() != AppointmentStatus.CONFIRMED
                 || !walkIn.startsAt().isAfter(now.plus(REMIND_IF_AHEAD))
                 || !store.salon(walkIn.shopId()).map(WalkInWhatsAppStore.Salon::live).orElse(false)
-                || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.plan(walkIn.shopId()), now)
+                || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.cap(walkIn.shopId()), now)
                 || !customers.completedWalkIn(walkIn.shopId(), phone)) {
             return null;   // it wouldn't go: nothing is queued and the screen shows no reminder line
         }
@@ -174,24 +174,59 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         }
         Instant now = clock.instant();
         SalonFeatures.Cache plans = features.cache();
-        java.util.Map<UUID, Boolean> capLeft = new java.util.HashMap<>();
+        java.util.Map<UUID, List<WalkInWhatsAppStore.Waiting>> bySalon = new java.util.LinkedHashMap<>();
         for (WalkInWhatsAppStore.Waiting w : store.remindersFor(walkInIds)) {
-            SalonPlan plan = plans.plan(w.shopId());
-            boolean left = capLeft.computeIfAbsent(w.shopId(), shop -> !capUsedUp(shop, plan, now)
-                    && store.salon(shop).map(WalkInWhatsAppStore.Salon::live).orElse(false));
-            if (left && plan.includes(SalonPlan.GROW) && !optOuts.stopped(w.phone())
-                    && customers.whatsAppYesOf(w.shopId(), w.phone()).isPresent()
-                    && customers.completedWalkIn(w.shopId(), w.phone())) {
-                out.put(w.walkInId(), w.sendAt());
-            }
+            bySalon.computeIfAbsent(w.shopId(), k -> new java.util.ArrayList<>()).add(w);
         }
+        bySalon.forEach((shop, waiting) -> {
+            java.util.Set<String> going = wouldGo(shop, waiting.stream().map(WalkInWhatsAppStore.Waiting::phone)
+                    .toList(), now, plans);
+            for (WalkInWhatsAppStore.Waiting w : waiting) {
+                if (going.contains(w.phone())) {
+                    out.put(w.walkInId(), w.sendAt());
+                }
+            }
+        });
         return out;
     }
 
-    /** Whether the salon's messages for this month (India time) are used up: always on Start (a cap of 0). */
-    private boolean capUsedUp(UUID shopId, SalonPlan plan, Instant now) {
+    @Override
+    public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
+        return live() ? wouldGo(shopId, phones, clock.instant(), features.cache()).size() : 0;
+    }
+
+    /**
+     * The one rule for whether a walk-in message from {@code shopId} to each number would go now (Sneha's A5), as
+     * decide() checks it when it goes: the salon live, its plan with WhatsApp, this month's messages not used up; the
+     * number not STOPped, under {@value #PER_NUMBER_DAY} an India day and {@value #PER_NUMBER_MONTH} an India month
+     * from this salon, with the salon's yes (its latest row) and a completed walk-in there. Few reads for many
+     * numbers. The kept-time reminder lines (remindersFor) and the Dashboard's "Clozest reminds" count use it.
+     */
+    java.util.Set<String> wouldGo(UUID shopId, java.util.Collection<String> phones, Instant now,
+                                  SalonFeatures.Cache plans) {
+        java.util.Set<String> numbers = new java.util.LinkedHashSet<>(phones);
+        if (numbers.isEmpty() || !plans.plan(shopId).includes(SalonPlan.GROW)
+                || !store.salon(shopId).map(WalkInWhatsAppStore.Salon::live).orElse(false)
+                || capUsedUp(shopId, plans.cap(shopId), now)) {
+            return java.util.Set.of();
+        }
+        numbers.removeAll(optOuts.stoppedAmong(numbers));
         LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
-        return store.sentIn(shopId, month) >= SalonFeatures.cap(plan);
+        java.util.Map<String, int[]> sent = store.sentToNumbers(shopId, numbers, dayStart(now),
+                month.atStartOfDay(SalonTime.ZONE).toInstant());
+        numbers.removeIf(p -> {
+            int[] n = sent.get(p);
+            return n != null && (n[0] >= PER_NUMBER_DAY || n[1] >= PER_NUMBER_MONTH);
+        });
+        numbers.retainAll(customers.withWhatsAppYes(shopId, numbers));
+        numbers.retainAll(customers.withCompletedWalkIn(shopId, numbers));
+        return numbers;
+    }
+
+    /** Whether the salon's messages for this month (India time) are used up: always on Start (a cap of 0). */
+    private boolean capUsedUp(UUID shopId, int cap, Instant now) {
+        LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
+        return store.sentIn(shopId, month) >= cap;
     }
 
     /**
@@ -443,6 +478,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 return Decision.skip("NO_VISIT");
             }
             language = yes.get().language();
+            List<String> params = m.params();
             switch (m.kind()) {
                 case "REMINDER" -> {
                     Optional<Appointment> a = appointments.find(m.refId());
@@ -454,6 +490,14 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                         return Decision.skip("LATE");
                     }
                     kind = Kind.REMINDER;
+                    // A1: the barber it is with now (given to another barber since it was kept: his name), never the
+                    // one written when it was queued
+                    String barber = store.barberName(a.get().staffId()).orElse(null);
+                    if (barber != null && params.size() >= 3 && !barber.equals(params.get(2))) {
+                        List<String> current = new java.util.ArrayList<>(params);
+                        current.set(2, barber);
+                        params = List.copyOf(current);
+                    }
                 }
                 case "COME_BACK" -> {
                     if (!sendingHours(now)) {
@@ -487,7 +531,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
             if (!templates.ready(kind, first)) {
                 return Decision.skip("NOT_SET_UP");
             }
-            List<String> values = m.params();
+            List<String> values = params;
             if (first) {
                 // A1: the first message names where the salon is on Clozest and our walk-in privacy notice
                 values = new java.util.ArrayList<>(values);
@@ -495,10 +539,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 values.add("clozest.in/privacy?lang=" + language + "#walk-in");
                 values = List.copyOf(values);
             }
-            if (!store.takeOne(m.shopId(), month, SalonFeatures.cap(plan))) {
+            if (!store.takeOne(m.shopId(), month, plans.cap(m.shopId()))) {
                 return Decision.skip("CAP");
             }
-            if (store.sentIn(m.shopId(), month) >= SalonFeatures.cap(plan)) {
+            if (store.sentIn(m.shopId(), month) >= plans.cap(m.shopId())) {
                 // This one used the month up: the salon's waiting kept-time reminders won't go, so its day screens
                 // drop their reminder lines
                 store.touchWaitingReminders(m.shopId(), null);
@@ -521,7 +565,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
 
     public MonthView month(UUID shopId) {
         LocalDate month = LocalDate.ofInstant(clock.instant(), SalonTime.ZONE).withDayOfMonth(1);
-        return new MonthView(store.sentIn(shopId, month), SalonFeatures.cap(features.plan(shopId)), month, live());
+        return new MonthView(store.sentIn(shopId, month), features.cap(shopId), month, live());
     }
 
     static boolean sendingHours(Instant now) {

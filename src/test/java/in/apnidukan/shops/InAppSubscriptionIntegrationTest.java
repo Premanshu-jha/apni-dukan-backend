@@ -14,6 +14,7 @@ import in.apnidukan.support.TestData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
+import in.apnidukan.shops.repo.SubscriptionStore;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -119,7 +120,9 @@ class InAppSubscriptionIntegrationTest {
                 String query = exchange.getRequestURI().getQuery();
                 String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 GOOGLE.add(exchange.getRequestMethod() + " " + path + (query == null ? "" : "?" + query) + " " + body);
-                if (path.contains("/purchases/subscriptionsv2/tokens/")) {
+                if (path.endsWith(":cancel")) {
+                    answer(exchange, cancelStatus, "{}");   // subscriptionsv2 cancel (Tanvi's P11)
+                } else if (path.contains("/purchases/subscriptionsv2/tokens/")) {
                     String token = path.substring(path.lastIndexOf('/') + 1);
                     String found = PURCHASES.get(token);
                     answer(exchange, found == null ? 404 : 200, found == null ? "{}" : found);
@@ -192,6 +195,8 @@ class InAppSubscriptionIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired PlayReports reports;
     @Autowired PlaySubscriptions play;
+    @Autowired in.apnidukan.shops.service.SubscriptionNoticeJob notices;
+    @Autowired in.apnidukan.shops.service.PaymentFollowUpJob followUpJob;
 
     RestClient http;
     UUID boss;
@@ -240,7 +245,8 @@ class InAppSubscriptionIntegrationTest {
 
     @Test
     void duringTheTrialTheAppCantOpenAPaymentButTheWebsiteStillCan() {
-        Reply r = post("/shops/me/subscription/checkout", Map.of("externalTransactionToken", APP_TOKEN), owner);
+        Reply r = post("/shops/me/subscription/checkout", Map.of("externalTransactionToken", APP_TOKEN, "plan", "GROW"),
+                owner);
         assertThat(r.status()).isEqualTo(409);
         assertThat(r.code()).isEqualTo("PAY_IN_APP_LATER");
         assertThat(checkout(null)).isNotNull();
@@ -631,11 +637,203 @@ class InAppSubscriptionIntegrationTest {
         assertThat(count("salon_subscriptions WHERE play_purchase_token IS NOT NULL")).isZero();
     }
 
+    // ---------- N1: Google Play retrying a failed renewal (its grace period) ----------
+
+    /** A Google Play purchase paid up to {@code paidTo}; then, an hour after it, the renewal fails: Google's grace. */
+    private Instant inGooglesGrace(String token, Instant paidTo) {
+        PURCHASES.put(token, purchase(salon, paidTo, true, true));
+        Reply bought = post("/shops/me/subscription/google-play", Map.of("purchaseToken", token), owner);
+        assertThat(bought.body()).as(bought.text()).containsEntry("state", "AUTOPAY").containsEntry("googlePlay", true);
+        // Google retries the payment for days; its expiry is the grace's end, still renewing, but nothing is paid
+        CLOCK.set(paidTo.plus(Duration.ofHours(1)));
+        PURCHASES.put(token, purchase(salon, paidTo.plus(Duration.ofDays(7)), true, true)
+                .replace("SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"));
+        assertThat(push(PUSH_SECRET, token).body()).containsEntry("result", "UPDATED");
+        assertThat(paidUntil()).isEqualTo(paidTo);
+        return SubscriptionStore.bookableAfter(paidTo);
+    }
+
+    @Test
+    void aGooglePlaySalonWhoseRenewalFailsIsToldAtEachStepAndHiddenOnTheNormalDay() {
+        // Neha's N1: Google's grace period is not AutoPay running: the failed-AutoPay notices go, paying another way
+        // opens, and the salon is hidden on the normal day (as anyone whose AutoPay failed)
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));   // Sat 9 Jan 2027, 10:00 India time
+        Instant hidden = inGooglesGrace("gp-grace-00001", paidTo);
+        Map<String, Object> view = get("/shops/me/subscription", owner).body();
+        assertThat(view).containsEntry("state", "GRACE").containsEntry("googlePlay", false)
+                .containsEntry("autoPayFailed", true).containsEntry("canPay", true);
+        // The end: "Your AutoPay payment didn't go through" with its plan, price and last day
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDED' AND title = 'Your AutoPay payment "
+                + "didn''t go through' AND body = 'Pay ₹999 for Clozest Grow in Clozest by 12 Jan 2027, or customers "
+                + "won''t find your salon from the next day.'")).as(String.valueOf(jdbc.queryForList(
+                        "SELECT title, body FROM notification_jobs WHERE type LIKE 'SUBSCRIPTION_%'"))).isOne();
+        assertThat(notices.runOnce()).as("once").isZero();
+        // Hidden from midnight starting 13 Jan, India time (bookable_until), and told the next morning
+        CLOCK.set(hidden.minusSeconds(1));
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "GRACE");
+        CLOCK.set(hidden);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "HIDDEN")
+                .containsEntry("autoPayFailed", true);
+        assertThat(count("shops s WHERE s.id = '" + salon + "' AND EXISTS (SELECT 1 FROM salon_subscriptions ss "
+                + "WHERE ss.shop_id = s.id AND ss.bookable_until <= '" + CLOCK.instant() + "')")).as("the directory's own test")
+                .isOne();
+        CLOCK.set(hidden.plus(Duration.ofHours(10)));
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_HIDDEN' AND body = 'Your salon is hidden on "
+                + "Clozest and takes no new online bookings. Pay for Clozest Grow (₹999 a month) in Clozest to show it "
+                + "again. Bookings already made stay.'")).isOne();
+    }
+
+    @Test
+    void aGooglePlaySalonsOwnerIsSentToGooglePlayToStopAndNothingIsChanged() {
+        // Pooja's M2: the Play subscription is stopped in Play's subscriptions page, never here
+        PURCHASES.put("gp-stop-000001", purchase(salon, TUESDAY_10_00.plus(Duration.ofDays(60)), true, true));
+        post("/shops/me/subscription/google-play", Map.of("purchaseToken", "gp-stop-000001"), owner);
+        GOOGLE.clear();
+        Reply stop = post("/shops/me/subscription/stop-autopay", null, owner);
+        assertThat(stop.status()).as(stop.text()).isEqualTo(409);
+        assertThat(stop.code()).isEqualTo("STOP_IN_GOOGLE_PLAY");
+        assertThat(GOOGLE).noneMatch(g -> g.contains(":cancel"));
+        assertThat(count("salon_subscriptions WHERE play_purchase_token = 'gp-stop-000001'")).isOne();
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "AUTOPAY")
+                .containsEntry("googlePlay", true);
+    }
+
+    @Test
+    void whileGoogleRetriesTheViewSaysSoAPlanChangeWaitsForThePaymentAndAPlainCheckoutKeepsThePlayPlan() {
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("playRetrying", false);
+        inGooglesGrace("gp-grace-00009", paidTo);
+        Map<String, Object> view = get("/shops/me/subscription", owner).body();
+        // the app no longer guesses: Google is retrying (a Razorpay failure would say playRetrying false)
+        assertThat(view).containsEntry("playRetrying", true).containsEntry("autoPayFailed", true);
+        assertThat(((Map<?, ?>) view.get("plans")).get("changeBlocked")).isEqualTo("PLAN_CHANGE_NEEDS_PAYMENT");
+        // A Razorpay plan change waits until this month is paid another way
+        Reply change = post("/shops/me/subscription/plan", Map.of("plan", "GROW"), owner);   // the one plan set up here
+        assertThat(change.status()).as(change.text()).isEqualTo(409);
+        assertThat(change.code()).isEqualTo("PLAN_CHANGE_NEEDS_PAYMENT");
+        assertThat(count("salon_plan_changes")).isZero();
+        // Pooja's M6, the Play grace: a checkout naming no plan is for the Play purchase's plan (never refused here)
+        Reply pay = post("/shops/me/subscription/checkout", null, owner);
+        assertThat(pay.status()).as(pay.text()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT plan FROM salon_subscriptions WHERE shop_id = ?", String.class, salon))
+                .isEqualTo(jdbc.queryForObject("SELECT coalesce(play_plan, 'GROW') FROM salon_subscriptions "
+                        + "WHERE shop_id = ?", String.class, salon));
+        // Google's retry goes through: no longer retrying
+        CLOCK.set(paidTo.plus(Duration.ofDays(2)));
+        PURCHASES.put("gp-grace-00009", purchase(salon, paidTo.plus(Duration.ofDays(30)), true, true));
+        assertThat(push(PUSH_SECRET, "gp-grace-00009").body()).containsEntry("result", "UPDATED");
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("playRetrying", false);
+    }
+
+    @Test
+    void aGooglePlayRenewalThatGoesThroughInItsGraceShowsTheSalonAgainAndChargesOnce() {
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        inGooglesGrace("gp-grace-00002", paidTo);
+        // The owner opens the website's checkout meanwhile (pay another way), and doesn't finish it
+        String opened = checkout(null);
+        // Day 2 of the grace: Google's retry goes through, a new month
+        CLOCK.set(paidTo.plus(Duration.ofDays(2)));
+        Instant next = paidTo.plus(Duration.ofDays(30));
+        PURCHASES.put("gp-grace-00002", purchase(salon, next, true, true));
+        assertThat(push(PUSH_SECRET, "gp-grace-00002").body()).containsEntry("result", "UPDATED");
+        assertThat(paidUntil()).isEqualTo(next);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "AUTOPAY")
+                .containsEntry("googlePlay", true).containsEntry("autoPayFailed", false);
+        // The Razorpay checkout left open can't charge too
+        assertThat(CANCELLED).contains(opened);
+        assertThat(count("salon_subscriptions WHERE bookable_until > '" + CLOCK.instant() + "'")).isOne();
+        // Google's word again: nothing more paid or said
+        assertThat(push(PUSH_SECRET, "gp-grace-00002").body()).containsEntry("result", "UPDATED");
+        assertThat(paidUntil()).isEqualTo(next);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_PAID'")).isEqualTo(2);
+    }
+
+    @Test
+    void payingAnotherWayInGooglesGraceStopsTheGooglePlayPurchaseSoTheMonthIsNeverChargedTwice() {
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        inGooglesGrace("gp-grace-00003", paidTo);
+        String sub = checkout(null);
+        Reply ok = post("/shops/me/subscription/confirm", Map.of("razorpayPaymentId", "pay_G1",
+                "razorpaySubscriptionId", sub, "razorpaySignature", hmac(KEY_SECRET, "pay_G1|" + sub)), owner);
+        assertThat(ok.body()).as(ok.text()).containsEntry("state", "AUTOPAY").containsEntry("googlePlay", false);
+        // Google's purchase is dropped and stopped at Google (its retries end), Razorpay's AutoPay stays
+        assertThat(GOOGLE).anyMatch(g -> g.contains("gp-grace-00003:cancel"));
+        assertThat(count("salon_subscriptions WHERE play_purchase_token IS NOT NULL")).isZero();
+        assertThat(CANCELLED).doesNotContain(sub);
+        // Google's later word on it never attaches it again or pays the salon from it
+        PURCHASES.put("gp-grace-00003", purchase(salon, paidTo.plus(Duration.ofDays(30)), false, true)
+                .replace("SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_CANCELED"));
+        assertThat(push(PUSH_SECRET, "gp-grace-00003").body()).containsEntry("result", "UNKNOWN");
+        assertThat(paidUntil()).isEqualTo(paidTo);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("razorpayStatus", "AUTHENTICATED");
+    }
+
+    @Test
+    void aLateChargeOfAPurchaseGoogleReplacedIsNeverRefundedWithRevoke() {
+        // Nikhil's F2: a purchase retired by a plan change in Play (REPLACED) is never refunded through the Orders
+        // API with revoke (that could stop the owner's new plan at Google); one dropped before its reason was kept is
+        // left to a person. A purchase dropped for Razorpay keeps its reason (refunded: the test below)
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        inGooglesGrace("gp-repl-000001", paidTo);
+        String sub = checkout(null);
+        assertThat(post("/shops/me/subscription/confirm", Map.of("razorpayPaymentId", "pay_REPL",
+                "razorpaySubscriptionId", sub, "razorpaySignature", hmac(KEY_SECRET, "pay_REPL|" + sub)), owner)
+                .status()).isEqualTo(200);
+        assertThat(count("play_dropped_purchases WHERE purchase_token = 'gp-repl-000001' "
+                + "AND reason = 'SWITCHED_TO_RAZORPAY'")).isOne();
+        for (String reason : new String[] {"REPLACED", null}) {
+            jdbc.update("UPDATE play_dropped_purchases SET reason = ? WHERE purchase_token = 'gp-repl-000001'", reason);
+            String order = "GPA.3300-1111-2222-4444" + (reason == null ? "5" : "4") + "..1";
+            PURCHASES.put("gp-repl-000001", purchase(salon, paidTo.plus(Duration.ofDays(30)), true, true)
+                    .replace("\"autoRenewingPlan\"", "\"latestSuccessfulOrderId\":\"" + order + "\",\"autoRenewingPlan\""));
+            assertThat(push(PUSH_SECRET, "gp-repl-000001").body()).containsEntry("result", "UNKNOWN");
+            assertThat(count("payment_follow_ups WHERE kind = 'PLAY_ORDER_REFUND'")).as(String.valueOf(reason))
+                    .isZero();
+        }
+        assertThat(paidUntil()).isEqualTo(paidTo);
+    }
+
+    @Test
+    void googlesRetryGoingThroughJustAfterTheOwnerPaidAnotherWayIsRefundedAtGoogleAndRazorpaysIsKept() {
+        // Tanvi's P4 (N1's race): the purchase is dropped (Razorpay's AutoPay approved in Google's grace), but Google's
+        // retry went through in that moment: its order is recorded, refunded through Google's Orders API (revoke),
+        // and the Razorpay AutoPay stays
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        inGooglesGrace("gp-race-000001", paidTo);
+        String sub = checkout(null);
+        assertThat(post("/shops/me/subscription/confirm", Map.of("razorpayPaymentId", "pay_RACE",
+                "razorpaySubscriptionId", sub, "razorpaySignature", hmac(KEY_SECRET, "pay_RACE|" + sub)), owner)
+                .status()).isEqualTo(200);
+        assertThat(count("salon_subscriptions WHERE play_purchase_token IS NOT NULL")).isZero();
+        String order = "GPA.3300-1111-2222-33333..1";
+        PURCHASES.put("gp-race-000001", purchase(salon, paidTo.plus(Duration.ofDays(30)), true, true)
+                .replace("\"autoRenewingPlan\"", "\"latestSuccessfulOrderId\":\"" + order + "\",\"autoRenewingPlan\""));
+        assertThat(push(PUSH_SECRET, "gp-race-000001").body()).containsEntry("result", "UNKNOWN");
+        assertThat(count("subscription_payments WHERE kind = 'CHARGE' AND external_id = '" + order + "'")).isOne();
+        assertThat(count("payment_follow_ups WHERE kind = 'PLAY_ORDER_REFUND' AND ref_id = '" + order + "' AND status = 'WAITING'")).isOne();
+        assertThat(paidUntil()).as("Google's month isn't the salon's").isEqualTo(paidTo);
+        // Google's word again, at the same moment as another server's: one order, one refund
+        assertThat(push(PUSH_SECRET, "gp-race-000001").body()).containsEntry("result", "UNKNOWN");
+        assertThat(count("payment_follow_ups WHERE kind = 'PLAY_ORDER_REFUND'")).isOne();
+        GOOGLE.clear();
+        assertThat(followUpJob.runOnce()).isGreaterThanOrEqualTo(1);
+        assertThat(GOOGLE).filteredOn(g -> g.contains("/orders/" + order + ":refund")).singleElement()
+                .satisfies(g -> assertThat(g).startsWith("POST ").contains("revoke=true"));
+        assertThat(count("subscription_payments WHERE kind = 'REFUND' AND charge_id = '" + order + "'")).isOne();
+        followUpJob.runOnce();
+        assertThat(GOOGLE.stream().filter(g -> g.contains(":refund")).count()).as("once").isOne();
+        // Razorpay's AutoPay is the salon's and is kept
+        assertThat(CANCELLED).doesNotContain(sub);
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("razorpayStatus", "AUTHENTICATED");
+    }
+
     // ---------- helpers ----------
 
     private String checkout(String token) {
-        Reply r = post("/shops/me/subscription/checkout", token == null ? null
-                : Map.of("externalTransactionToken", token), owner);
+        Reply r = post("/shops/me/subscription/checkout", token == null ? Map.of("plan", "GROW")
+                : Map.of("externalTransactionToken", token, "plan", "GROW"), owner);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         return (String) r.body().get("subscriptionId");
     }

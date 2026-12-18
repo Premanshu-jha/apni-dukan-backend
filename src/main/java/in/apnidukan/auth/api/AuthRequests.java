@@ -10,7 +10,12 @@ public final class AuthRequests {
     }
 
     /** @param captchaToken the Cloudflare Turnstile widget's token; required once TURNSTILE_SECRET_KEY is set */
-    public record SendOtp(@NotBlank @Size(max = 20) String phone, @Size(max = 2048) String captchaToken) {
+    /**
+     * @param app optional: CUSTOMER or PARTNER, the app that asks, so the SMS carries that app's hash and the app can
+     *            read the code by itself. Missing or anything else: the plain code SMS.
+     */
+    public record SendOtp(@NotBlank @Size(max = 20) String phone, @Size(max = 2048) String captchaToken,
+                          @Size(max = 20) String app) {
     }
 
     /** @param device optional label shown later in "signed-in devices", e.g. "Redmi Note 12" */

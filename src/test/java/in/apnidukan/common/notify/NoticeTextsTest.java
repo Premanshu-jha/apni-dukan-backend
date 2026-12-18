@@ -20,10 +20,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** The message texts of every language say the same things as English, with the same blanks, in 0-9 digits. */
 class NoticeTextsTest {
 
+    /**
+     * English texts waiting for the language reviewer (Lakshmi): in no other language yet, so those messages go in
+     * English, title and body together (NotificationService). Take a key out once it is translated everywhere.
+     */
+    static final Set<String> WAITING_FOR_TRANSLATION = Set.of(
+            // Pooja's M3 (18 Dec 2026)
+            "SUBSCRIPTION_FIRST_CHARGE.title", "SUBSCRIPTION_FIRST_CHARGE.body",
+            "SUBSCRIPTION_FIRST_CHARGE_PAID.title", "SUBSCRIPTION_FIRST_CHARGE_PAID.body");
+
     @Test
     void everyLanguageHasEveryTextWithTheSameBlanks() {
-        Set<String> english = NoticeTexts.keys(Language.EN);
-        assertThat(english).hasSizeGreaterThan(100);
+        Set<String> english = new TreeSet<>(NoticeTexts.keys(Language.EN));
+        assertThat(english).hasSizeGreaterThan(100).containsAll(WAITING_FOR_TRANSLATION);
+        english.removeAll(WAITING_FOR_TRANSLATION);
         for (Language l : Language.values()) {
             if (l == Language.EN) {
                 continue;
@@ -55,9 +65,10 @@ class NoticeTextsTest {
                         + "salon what went well.");
         assertThat(NoticeTexts.render(Language.EN, "SHOP_APPROVED.body", Map.of("name", "N", "trial",
                 Text.of("SHOP_APPROVED.trialPlan", Map.of("day", new Day(LocalDate.of(2026, 12, 20), "d MMM yyyy"),
-                        "price", 999, "plan", "Clozest Grow")))))
-                .contains("N is approved. Customers nearby can find it now. Your free trial runs until 20 Dec 2026; "
-                        + "then Clozest Grow, ₹999 a month. Nothing to pay now.");
+                        "start", "499", "grow", "999", "pro", "1,999")))))
+                .contains("N is approved. Customers nearby can find it now. Your free trial, with everything in "
+                        + "Clozest Pro, runs until 20 Dec 2026, with up to 150 WhatsApp messages a month. Before "
+                        + "then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay now.");
     }
 
     @Test

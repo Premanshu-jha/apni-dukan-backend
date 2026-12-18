@@ -44,6 +44,11 @@ public class PlayReports {
     private static final Logger log = LoggerFactory.getLogger(PlayReports.class);
     static final int BATCH = 50;
     static final Duration MAX_WAIT = Duration.ofHours(1);
+    /**
+     * Siddharth's G3: a refund report Google hasn't answered after this many tries (about a day: 1, 2, 4 ... minutes,
+     * then hourly) is FAILED, with an ERROR: reported by hand. Waiting for the payment's own report isn't a try.
+     */
+    public static final int MAX_REFUND_ATTEMPTS = 30;
     static final Duration LATE = Duration.ofHours(20);
     /** A round's time; its claimed rows wait {@link #CLAIM} before another round may take them. */
     static final Duration ROUND = Duration.ofMinutes(3);
@@ -144,6 +149,50 @@ public class PlayReports {
         reports.queue("d-" + paymentId, paymentId, shopId, subscriptionId, null, token, amount, at, state, now);
     }
 
+    /**
+     * Tanvi's P2: Razorpay refunded (part of) a payment from the app that is reported to Google: queued for
+     * externaltransactions.refundexternaltransaction, in the caller's transaction. {@code refundId}: Razorpay's refund
+     * (null: our own full refund). A refund of the whole reported amount is one full refund per payment, whichever
+     * path tells of it first (our refund job, or refund.processed); a part refund is its own, by Razorpay's refund id.
+     * Nothing for a payment never reported (the website's).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordRefund(String paymentId, String refundId, long amountPaise, Instant at, Instant now) {
+        if (paymentId == null || amountPaise <= 0) {
+            return;
+        }
+        reports.forPayment(paymentId).ifPresent(r -> {
+            boolean full = amountPaise >= r.amountPaise();
+            if (!full && refundId == null) {
+                return;   // only Razorpay's own word names a part refund
+            }
+            int amount = (int) Math.min(amountPaise, Integer.MAX_VALUE);
+            reports.queueRefund(full ? "r-" + paymentId : "r-" + refundId, r.id(), paymentId, r.shopId(), amount,
+                    full, at, now);
+        });
+    }
+
+    /**
+     * Tanvi's P6: a plan change made through Google's choice screen in the Play Store app is a new purchase at Google
+     * from the moment it is approved (its new subscription promoted, or a card's AutoPay changed in place), not weeks
+     * later at its first charge: its first transaction is reported now, for ₹0, with the change's token ("z-" + the
+     * change). Nothing when that token was reported already (an upgrade's difference, "d-": Google takes each token
+     * once). In the caller's transaction; the same change again adds nothing.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordChangeStart(UUID shopId, UUID changeId, String subscriptionId, String token, Instant now) {
+        if (token == null || subscriptionId == null || reports.tokenReported(token)) {
+            return;
+        }
+        String state = subscriptions.pincode(shopId).flatMap(PincodeStates::of).orElse(null);
+        if (state == null) {
+            log.error("Salon {} has a PIN code with no known state: report its in-app plan change to Google by hand",
+                    shopId);
+            return;
+        }
+        reports.queue("z-" + changeId, "z-" + changeId, shopId, subscriptionId, null, token, 0, now, state, now);
+    }
+
     @Scheduled(fixedDelay = 60_000, initialDelay = 90_000)
     public void scheduled() {
         if (enabled && googlePlay.configured()) {
@@ -151,8 +200,60 @@ public class PlayReports {
         }
     }
 
-    /** One round; returns how many Google accepted. Called by tests too. */
+    /** One round; returns how many Google accepted (reports and refunds). Called by tests too. */
     public int runOnce() {
+        int done = reportRound();
+        return done + refundRound();
+    }
+
+    /**
+     * Tanvi's P2: the refunds due, each once Google has the transaction it refunds (DONE); one whose transaction Google
+     * refused can't be reported either (an ERROR, by hand); one whose transaction still waits waits too.
+     */
+    private int refundRound() {
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        List<PlayReportStore.RefundPending> due = transactions.execute(s -> reports.claimRefunds(now,
+                now.plus(CLAIM), BATCH));
+        int done = 0;
+        for (PlayReportStore.RefundPending r : due == null ? List.<PlayReportStore.RefundPending>of() : due) {
+            String of = transactions.execute(s -> reports.initialStatus(r.transactionId()).orElse("REFUSED"));
+            if ("REFUSED".equals(of)) {
+                transactions.executeWithoutResult(s -> reports.refundFinished(r.id(), "REFUSED", clock.instant()));
+                log.error("Refund report {} is of an in-app payment Google refused: report it by hand in Play "
+                        + "Console", r.id());
+                continue;
+            }
+            if (!"DONE".equals(of)) {
+                // Waiting for the payment's own report: not a try (G3)
+                transactions.executeWithoutResult(s -> reports.refundWait(r.id(), now.plus(Duration.ofMinutes(1))));
+                continue;
+            }
+            GooglePlay.Reported answer = googlePlay.refundExternal(r.transactionId(), r.id(), r.amountPaise(),
+                    r.full(), r.refundTime());
+            Instant after = clock.instant();
+            switch (answer) {
+                case DONE -> {
+                    transactions.executeWithoutResult(s -> reports.refundFinished(r.id(), "DONE", after));
+                    done++;
+                }
+                case REFUSED -> {
+                    transactions.executeWithoutResult(s -> reports.refundFinished(r.id(), "REFUSED", after));
+                    log.error("Google refused refund report {}: report it by hand in Play Console", r.id());
+                }
+                default -> {
+                    long minutes = Math.min(MAX_WAIT.toMinutes(), 1L << Math.min(r.attempts(), 6));
+                    if (Boolean.TRUE.equals(transactions.execute(s -> reports.refundRetry(r.id(),
+                            after.plus(Duration.ofMinutes(minutes)), MAX_REFUND_ATTEMPTS)))) {
+                        log.error("Google didn't take refund report {} after {} tries: report it by hand in Play "
+                                + "Console", r.id(), MAX_REFUND_ATTEMPTS);
+                    }
+                }
+            }
+        }
+        return done;
+    }
+
+    private int reportRound() {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         long stopAt = System.nanoTime() + ROUND.toNanos();
         List<PlayReportStore.Pending> due = transactions.execute(s -> reports.claimDue(now, now.plus(CLAIM), BATCH));

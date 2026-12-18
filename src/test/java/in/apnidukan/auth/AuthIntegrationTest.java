@@ -77,7 +77,25 @@ class AuthIntegrationTest {
         });
         LAST_SMS.clear();
         LAST_EMAIL.clear();
+        CapturingSenders.LAST_OTP_APP.clear();
         CapturingSenders.emailDown = false;
+    }
+
+    @Test
+    void theSignInCodeIsSentForTheAppThatAskedAndAnUnknownOrMissingAppGetsThePlainCode() {
+        assertThat(post("/auth/otp/send", Map.of("phone", PHONE, "app", "partner"), null).status()).isEqualTo(202);
+        assertThat(CapturingSenders.LAST_OTP_APP.get(PHONE)).isEqualTo("PARTNER");
+        Reply signIn = post("/auth/otp/verify", Map.of("phone", PHONE, "code", codeSentTo(LAST_SMS, PHONE)), null);
+        assertThat(signIn.status()).isEqualTo(200);
+
+        post("/auth/otp/send", Map.of("phone", PHONE, "app", "CUSTOMER"), null);
+        assertThat(CapturingSenders.LAST_OTP_APP.get(PHONE)).isEqualTo("CUSTOMER");
+
+        // An older app sends no "app"; a value we don't know is no error either: both get the plain code SMS
+        assertThat(post("/auth/otp/send", Map.of("phone", "9848012346"), null).status()).isEqualTo(202);
+        assertThat(CapturingSenders.LAST_OTP_APP.get("9848012346")).isEqualTo("none");
+        assertThat(post("/auth/otp/send", Map.of("phone", "9848012347", "app", "watch"), null).status()).isEqualTo(202);
+        assertThat(CapturingSenders.LAST_OTP_APP.get("9848012347")).isEqualTo("none");
     }
 
     @Test

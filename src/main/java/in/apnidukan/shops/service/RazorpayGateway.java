@@ -117,6 +117,15 @@ public class RazorpayGateway {
      * {@code changeId}: the plan change it is made for (in its notes too), or null.
      */
     public Created createSubscription(UUID shopId, Instant startAt, String razorpayPlanId, UUID changeId) {
+        return createSubscription(shopId, startAt, razorpayPlanId, changeId, null);
+    }
+
+    /**
+     * As above; {@code expireBy}: until when its AutoPay can be approved (Razorpay's expire_by; Tanvi's P9), or null
+     * for Razorpay's default.
+     */
+    public Created createSubscription(UUID shopId, Instant startAt, String razorpayPlanId, UUID changeId,
+                                      Instant expireBy) {
         requireKeys();
         if (razorpayPlanId == null || razorpayPlanId.isBlank()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUBSCRIPTIONS_OFF",
@@ -127,6 +136,11 @@ public class RazorpayGateway {
         body.put("total_count", TOTAL_COUNT);
         body.put("quantity", 1);
         body.put("customer_notify", 0);   // the app opens the checkout itself; Razorpay sends no links of its own
+        // Tanvi's P9: its approval is possible for about an hour only (as long as we offer it again), so a checkout
+        // left open can't be approved days later
+        if (expireBy != null) {
+            body.put("expire_by", expireBy.getEpochSecond());
+        }
         if (startAt != null) {
             body.put("start_at", startAt.getEpochSecond());
         }
@@ -246,6 +260,25 @@ public class RazorpayGateway {
      * caller keeps it due and logs it. 503 PAYMENTS_UNAVAILABLE when Razorpay doesn't answer.
      */
     public RefundResult refund(String paymentId, long amountPaise, String receipt) {
+        return refund(paymentId, amountPaise, receipt, null);
+    }
+
+    /**
+     * Tanvi's P12: the refund's note (notes.reason, shown in Razorpay's dashboard and to the payment's support) gives
+     * the real reason for each kind kept in subscription_refunds_due.
+     */
+    static String refundNote(String reason) {
+        return switch (reason == null ? "" : reason) {
+            case "SAME_MONTH" -> "second charge for the same month";
+            case "AFTER_STOP" -> "charged after AutoPay was stopped";
+            case "SHOP_CLOSED" -> "charged after the salon closed";
+            case "LATE_DIFFERENCE" -> "plan change paid after it was dropped or replaced";
+            default -> "refund by Clozest";
+        };
+    }
+
+    /** As above, with the reason it is given back ({@link #refundNote}). */
+    public RefundResult refund(String paymentId, long amountPaise, String receipt, String reason) {
         // receipt doubles as the X-Refund-Idempotency key (at least 10 letters, digits, '-' or '_')
         requireKeys();
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
@@ -258,7 +291,7 @@ public class RazorpayGateway {
         body.put("amount", amountPaise);
         body.put("speed", "normal");
         body.put("receipt", receipt);
-        body.put("notes", Map.of("reason", "charged twice"));
+        body.put("notes", Map.of("reason", refundNote(reason)));
         try {
             JsonNode answer = send("POST", "/v1/payments/" + paymentId + "/refund", body, "a refund",
                     Map.of("X-Refund-Idempotency", receipt));
@@ -298,6 +331,32 @@ public class RazorpayGateway {
                     "a capture");
         } catch (UnknownToRazorpay e) {
             // Captured already (by Razorpay itself, or an earlier event): nothing to do
+        }
+    }
+
+    private static final java.util.regex.Pattern CAPTURED_ALREADY =
+            java.util.regex.Pattern.compile("(?i)already\\s+(been\\s+)?captured");
+
+    /**
+     * A plan change's capture from the payment_follow_ups queue (Nikhil's F3): done when Razorpay captures it, or
+     * answers that it is captured already ("This payment has already been captured"), or refuses for another reason
+     * while the payment is captured (asked again). Any other refusal throws {@link UnknownToRazorpay} (the queue tries
+     * again, and gives up with an ERROR after its last try); 503 when Razorpay doesn't answer. {@link #capture} keeps
+     * its own rule (every refusal taken as captured) for the kirana checkout's webhook.
+     */
+    public void captureOrConfirm(String paymentId, long amountPaise) {
+        requireKeys();
+        if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
+            throw new IllegalArgumentException("Not a Razorpay payment id");
+        }
+        try {
+            post("/v1/payments/" + paymentId + "/capture", Map.of("amount", amountPaise, "currency", "INR"),
+                    "a capture");
+        } catch (UnknownToRazorpay e) {
+            if (CAPTURED_ALREADY.matcher(e.description()).find() || "captured".equals(payment(paymentId).status())) {
+                return;   // captured already (by Razorpay itself, the checkout's answer, or an earlier try)
+            }
+            throw e;
         }
     }
 

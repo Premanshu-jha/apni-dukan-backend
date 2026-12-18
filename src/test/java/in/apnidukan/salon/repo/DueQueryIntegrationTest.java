@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -235,6 +236,42 @@ class DueQueryIntegrationTest {
                 .isEqualTo(start.stream().sorted().toList());
         // The other chips' counts don't depend on the plan
         assertThat(onGrow.counts().all()).isEqualTo(onStart.counts().all());
+    }
+
+    @Test
+    void theOwnGapIsTheMedianOfTheLastFiveGapsWithin7To180Days() {
+        // D1: VisitFollowUpStore.ownGapAt (the come-back reminder's own gap) and the Dashboard's Due list (DUE with the
+        // own gap) give the same day. Each customer's last visit is set so its own gap lands on 17 Dec (in the range);
+        // the haircut's 21 days would not
+        Map<String, String[]> visits = new java.util.LinkedHashMap<>();
+        visits.put("Gap 9", new String[] {"2026-10-25", "2026-11-24", "2026-11-29", "2026-12-08"});   // 30, 5, 9 -> 9
+        visits.put("Gap 7", new String[] {"2026-12-06", "2026-12-08", "2026-12-10"});                 // 2, 2 -> 7
+        visits.put("Gap 180", new String[] {"2025-04-26", "2025-12-02", "2026-06-20"});               // 220, 200 -> 180
+        // Eight visits, gaps 90, 90, 8, 8, 8, 40, 40: only the last six days (five gaps) count -> 8; all seven -> 40
+        visits.put("Gap 8", new String[] {"2026-02-28", "2026-05-29", "2026-08-27", "2026-09-04", "2026-09-12",
+                "2026-09-20", "2026-10-30", "2026-12-09"});
+        Map<String, UUID> who = new java.util.LinkedHashMap<>();
+        visits.forEach((name, days) -> {
+            UUID customer = person(name);
+            who.put(name, customer);
+            for (String day : days) {
+                visit(customer, null, null, at(day + "T10:00"), haircut);
+            }
+        });
+        Instant expected = at("2026-12-17T10:00");
+        for (Map.Entry<String, UUID> c : who.entrySet()) {
+            UUID last = jdbc.queryForObject("SELECT id FROM appointments WHERE customer_id = ? ORDER BY starts_at DESC "
+                    + "LIMIT 1", UUID.class, c.getValue());
+            java.sql.Timestamp ownGap = jdbc.queryForObject("SELECT " + VisitFollowUpStore.ownGapAt(
+                    VisitFollowUpStore.BOOKING_VISITS) + " FROM appointments a WHERE a.id = ?", java.sql.Timestamp.class,
+                    last);
+            assertThat(ownGap).as(c.getKey() + ": the reminder").isNotNull();
+            assertThat(ownGap.toInstant()).as(c.getKey() + ": the reminder").isEqualTo(expected);
+        }
+        List<String> due = rows(DashboardStore.DUE, true, FROM, TO, 100);
+        for (String name : who.keySet()) {
+            assertThat(due).as(name + ": Due").anyMatch(r -> r.startsWith(name + "|Haircut|2026-12-17|"));
+        }
     }
 
     @Test

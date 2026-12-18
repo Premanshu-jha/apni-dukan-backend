@@ -86,6 +86,8 @@ class LoyaltyIntegrationTest {
     @Autowired AutoEndJob autoEnd;
     @Autowired LoyaltyJob loyaltyJob;
     @Autowired in.apnidukan.salon.repo.LoyaltyStore loyaltyStore;
+    @Autowired in.apnidukan.salon.service.Loyalty loyalty;
+    @Autowired javax.sql.DataSource dataSource;
     @Autowired List<in.apnidukan.common.context.AccountDeletionListener> listeners;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
 
@@ -228,6 +230,21 @@ class LoyaltyIntegrationTest {
         assertThat(none.status()).as(none.text()).isEqualTo(200);
         assertThat(map(none.body()).get("reward")).isNull();
         assertThat(map(list(map(none.body()).get("starts")).get(0)).get("rewardTotalPaise")).isNull();
+        // Pooja's H2: the salon's rule, with this customer's count, for the app's own words. Before loyalty has run at
+        // the salon (no settings row yet: its first booking or walk-in priced makes it) none is shown: one read only
+        assertThat(count("loyalty_settings")).isZero();
+        assertThat(map(none.body()).get("loyalty")).isNull();
+        // Two visits counted for a customer (loyalty running: the settings row): the rule and their count of 2
+        UUID kiran = person("Kiran");
+        counted("9700000077", NOW.minus(Duration.ofDays(9)));
+        counted("9700000077", NOW.minus(Duration.ofDays(4)));
+        jdbc.update("UPDATE loyalty_visits SET who = ? WHERE who = 'P9700000077'", "U" + kiran);
+        Map<String, Object> rule = jdbc.queryForMap("SELECT every_visit, percent FROM loyalty_settings WHERE shop_id = ?",
+                salon);
+        assertThat(map(map(get(times, kiran).body()).get("loyalty"))).isEqualTo(Map.of(
+                "every", ((Number) rule.get("every_visit")).intValue(),
+                "percent", ((Number) rule.get("percent")).intValue(), "count", 2));
+        assertThat(map(map(get(times, venu).body()).get("loyalty"))).containsEntry("count", 0);
         // Earned: 50% off the haircut at every start, nothing held or written by looking
         earnedReward(PHONE, 50);
         jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE status = 'EARNED'", "U" + venu);
@@ -247,7 +264,9 @@ class LoyaltyIntegrationTest {
         // Not on Pro (and never was): no reward shown
         plan("GROW");
         jdbc.update("DELETE FROM loyalty_settings");
-        assertThat(map(get(times, person("Asha")).body()).get("reward")).isNull();
+        Map<String, Object> offPro = map(get(times, person("Asha")).body());
+        assertThat(offPro.get("reward")).isNull();
+        assertThat(offPro.get("loyalty")).as("loyalty isn't counting").isNull();
     }
 
     @Test
@@ -522,24 +541,374 @@ class LoyaltyIntegrationTest {
     }
 
     @Test
-    void aSalonBackOnProLongAfterItLeftShowsAndChargesTheEarnedReward() {
+    void aSalonBackOnProLongAfterItLeftDoesntBringBackARewardEarnedBeforeAndItsVisitsDontCountAgain() {
+        // 3b (the owner's rule): earned rewards are usable for 30 days after leaving Pro, then they expire
+        UUID venu = person("Venu");
+        earnedReward(PHONE, 50);
+        String who = "U" + venu;
+        jdbc.update("UPDATE loyalty_rewards SET who = ?, earned_at = earned_at - INTERVAL '30 days'", who);
+        jdbc.update("UPDATE loyalty_visits SET who = ?, counted_at = counted_at - INTERVAL '30 days', "
+                + "day = day - 30", who);
+        jdbc.update("UPDATE loyalty_settings SET pro_from = ?, pro_until = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.minus(Duration.ofDays(90))), Timestamp.from(NOW.minus(Duration.ofDays(40))), salon);
+        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-18";
+        // Its plan is Pro again (setUp): the reward, earned before it left 40 days ago, is neither shown nor charged
+        Map<String, Object> answer = map(get(times, venu).body());
+        assertThat(answer.get("reward")).isNull();
+        Map<String, Object> slot = map(list(answer.get("starts")).get(0));
+        assertThat(slot.get("rewardTotalPaise")).isNull();
+        Reply booked = book(venu, Instant.parse((String) slot.get("startAt")), 15_000L);
+        assertThat(booked.status()).as(booked.text()).isBetween(200, 201);
+        // F1: the booking only marked it expired (O(1)); LoyaltyJob deletes it, with the visits that earned it, so
+        // they don't earn it again
+        assertThat(count("loyalty_rewards WHERE who = '" + who + "' AND status = 'EARNED'")).isEqualTo(1);
+        assertThat(expiredBefore()).isEqualTo(NOW.minus(Duration.ofDays(10)));
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_rewards WHERE who = '" + who + "'")).isZero();
+        assertThat(count("loyalty_visits WHERE who = '" + who + "'")).isZero();
+        assertThat(expiredBefore()).as("nothing left to delete").isNull();
+        assertThat(map(get("/salon/loyalty", owner).body())).containsEntry("available", true);
+    }
+
+    @Test
+    void theThirtyDaysStartWhenThePlanChangedAndEndToTheSecond() {
+        // The salon's Pro trial ends at 1 PM today, unpaid (its subscription: no salon_plans row)
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        Instant trialEnd = NOW.plus(Duration.ofHours(1));
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?)", salon, Timestamp.from(trialEnd),
+                Timestamp.from(trialEnd.plus(Duration.ofDays(3))), Timestamp.from(NOW), Timestamp.from(NOW));
+        earnedReward(PHONE, 50);
+        String other = "9848012346";
+        earnedReward(other, 50);
+        // ...and an app customer's (Sneha's C2: the customer app's free times follow the same 30 days)
+        UUID venu = person("Venu");
+        earnedReward("9848012347", 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE who = 'P9848012347'", "U" + venu);
+        assertThat(number(PHONE)).as("in the trial: Pro").containsEntry("available", true);
+        // 3a: the hourly check sees it 50 minutes late; the 30 days count from the trial's end, not from then
+        CLOCK.set(trialEnd.plus(Duration.ofMinutes(50)));
+        assertThat(loyaltyJob.checkPlans()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT pro_until FROM loyalty_settings WHERE shop_id = ?", Timestamp.class,
+                salon).toInstant()).isEqualTo(trialEnd);
+        // The owner pays a month of Grow in the grace (the salon stays live)
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, paid_plan = 'GROW', bookable_until = ? "
+                + "WHERE shop_id = ?", Timestamp.from(trialEnd.plus(Duration.ofDays(31))),
+                Timestamp.from(trialEnd.plus(Duration.ofDays(34))), salon);
+        // 3b: 30 days less a second after: still given (the same clock time, no midnight rounding)
+        CLOCK.set(trialEnd.plus(Duration.ofDays(30)).minusSeconds(1));
+        assertThat(number(PHONE)).containsEntry("available", false).containsEntry("reward", Map.of("percent", 50));
+        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date="
+                + java.time.LocalDate.ofInstant(CLOCK.instant(), INDIA).plusDays(1);
+        assertThat(map(get(times, venu).body())).as("C2: shown in the free times")
+                .containsEntry("reward", Map.of("percent", 50));
+        Reply used = walkIn(PHONE, ravi, List.of(haircut), null);
+        assertThat(map(((List<?>) map(used.body()).get("services")).get(0))).containsEntry("pricedAs", "LOYALTY");
+        // 30 days and a second after: expired, list price
+        CLOCK.set(trialEnd.plus(Duration.ofDays(30)).plusSeconds(1));
+        assertThat(number(other)).containsEntry("available", false).containsEntry("reward", null);
+        Map<String, Object> after = map(get(times, venu).body());
+        assertThat(after.get("reward")).as("C2: not shown a second later").isNull();
+        Map<String, Object> slot = map(list(after.get("starts")).get(0));
+        assertThat(slot.get("rewardTotalPaise")).isNull();
+        Reply booked = book(venu, Instant.parse((String) slot.get("startAt")), 15_000L);
+        assertThat(booked.status()).as("C2: a booking pays the list price " + booked.text()).isBetween(200, 201);
+        assertThat(count("loyalty_rewards WHERE who = 'U" + venu + "' AND status = 'HELD'")).isZero();
+        Reply late = walkIn(other, imran, List.of(haircut), null);   // Ravi is with the first walk-in
+        assertThat(late.status()).as(late.text()).isBetween(200, 201);
+        assertThat(map(((List<?>) map(late.body()).get("services")).get(0))).containsEntry("pricedAs", "LIST")
+                .containsEntry("pricePaise", 15000);
+        // Back on Pro later (the month upgraded): the expired reward doesn't come back; the one used stays used
+        jdbc.update("UPDATE salon_subscriptions SET paid_plan = 'PRO' WHERE shop_id = ?", salon);
+        assertThat(number(other)).containsEntry("available", true).containsEntry("reward", null)
+                .containsEntry("count", 0);
+        loyaltyJob.runOnce();   // F1: deleted by the job, not by the request
+        assertThat(count("loyalty_rewards WHERE who = 'P" + other + "'")).isZero();
+        assertThat(count("loyalty_rewards WHERE who = 'P" + PHONE + "' AND status = 'HELD'")).isEqualTo(1);
+    }
+
+    @Test
+    void backOnProADayLessASecondAfterTheThirtyDaysKeepsTheRewardAndAtThirtyDaysItExpires() {
+        // C1: LoyaltyStore.onPro's expiry is at pro_until + 30 days exactly (Loyalty.windowClosed in SQL)
+        earnedReward(PHONE, 50);   // earned 16 days ago, before the salon left Pro (now)
+        jdbc.update("UPDATE loyalty_settings SET pro_until = ? WHERE shop_id = ?", Timestamp.from(NOW), salon);
+        // Its plan is Pro again (setUp) at 30 days less a second: kept, with the visits that earned it
+        CLOCK.set(NOW.plus(Duration.ofDays(30)).minusSeconds(1));
+        assertThat(number(PHONE)).containsEntry("available", true).containsEntry("reward", Map.of("percent", 50));
+        assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).isEqualTo(5);
+        // The same at exactly 30 days: expired, with its visits
+        jdbc.update("UPDATE loyalty_settings SET pro_until = ? WHERE shop_id = ?", Timestamp.from(NOW), salon);
+        CLOCK.set(NOW.plus(Duration.ofDays(30)));
+        assertThat(number(PHONE)).containsEntry("available", true).containsEntry("reward", null)
+                .containsEntry("count", 0);
+        loyaltyJob.runOnce();   // F1: deleted by the job, not by the request
+        assertThat(count("loyalty_rewards WHERE who = 'P" + PHONE + "'")).isZero();
+        assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).isZero();
+    }
+
+    // ---------- Siddharth's database review (fix/db-review) ----------
+
+    @Test
+    void aReturnToProAfterTheThirtyDaysOnlyMarksTheRewardsExpiredAndTheJobDeletesThemInBatches() {
+        // F1: the request that sees the salon on Pro again changes one row; the deletes run in LoyaltyJob
+        String[] phones = {PHONE, "9848012346", "9848012347"};
+        for (String p : phones) {
+            earnedReward(p, 50);
+        }
+        jdbc.update("UPDATE loyalty_settings SET pro_from = ?, pro_until = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.minus(Duration.ofDays(90))), Timestamp.from(NOW.minus(Duration.ofDays(40))), salon);
+        // Its plan is Pro again (setUp): the counter's read marks them expired, as of the moment the 30 days closed
+        assertThat(number(PHONE)).containsEntry("available", true).containsEntry("reward", null)
+                .containsEntry("count", 0);
+        assertThat(expiredBefore()).isEqualTo(NOW.minus(Duration.ofDays(10)));
+        assertThat(count("loyalty_rewards WHERE status = 'EARNED'")).as("nothing deleted in the request").isEqualTo(3);
+        // Two servers at once: the second finds the salon back on Pro and changes nothing
+        Instant proFrom = loyaltyStore.settings(salon).orElseThrow().proFrom();
+        assertThat(loyaltyStore.onPro(salon, NOW.plusSeconds(5)).proFrom()).isEqualTo(proFrom);
+        assertThat(expiredBefore()).isEqualTo(NOW.minus(Duration.ofDays(10)));
+        // A reward earned now, after the return, is not expired
+        String fresh = "9848012348";
+        for (int i = 0; i < 5; i++) {
+            counted(fresh, NOW.minus(Duration.ofDays(5 - i)).plusSeconds(1));
+        }
+        jdbc.update("INSERT INTO loyalty_rewards (id, shop_id, who, percent, status, earned_at) VALUES (?, ?, ?, 50, "
+                + "'EARNED', ?)", UUID.randomUUID(), salon, "P" + fresh, Timestamp.from(NOW));
+        assertThat(number(fresh)).containsEntry("reward", Map.of("percent", 50));
+        // The job, 2 a transaction here (5,000 on a server): every expired reward goes with the visits that earned it
+        assertThat(loyaltyStore.expireBatch(salon, NOW.minus(Duration.ofDays(10)), 2)).isEqualTo(2);
+        assertThat(loyaltyJob.expire()).isEqualTo(1);
+        for (String p : phones) {
+            assertThat(count("loyalty_rewards WHERE who = 'P" + p + "'")).as(p).isZero();
+            assertThat(count("loyalty_visits WHERE who = 'P" + p + "'")).as(p).isZero();
+        }
+        assertThat(count("loyalty_rewards WHERE who = 'P" + fresh + "' AND status = 'EARNED'")).isEqualTo(1);
+        assertThat(count("loyalty_visits WHERE who = 'P" + fresh + "'")).isEqualTo(5);
+        assertThat(expiredBefore()).as("finished").isNull();
+        assertThat(loyaltyJob.expire()).isZero();
+    }
+
+    @Test
+    void aRewardHeldOnDay29IsGoneWhenItsBookingIsCancelledOnDay35AfterTheSalonCameBackOnDay31() {
+        // F2 (the owner's decision: an expired reward never comes back): held on day 29, the 30 days close on day 30,
+        // back on Pro on day 31, the booking cancelled on day 35: no reward, the list price
+        UUID venu = person("Venu");
+        String who = "U" + venu;
+        earnedReward(PHONE, 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE who = ?", who, "P" + PHONE);
+        jdbc.update("UPDATE loyalty_visits SET who = ? WHERE who = ?", who, "P" + PHONE);
+        Instant dropped = india("2027-01-10T09:00");
+        CLOCK.set(dropped);
+        plan("GROW");
+        assertThat(loyaltyJob.checkPlans()).isEqualTo(1);
+        Instant left = jdbc.queryForObject("SELECT pro_until FROM loyalty_settings WHERE shop_id = ?",
+                Timestamp.class, salon).toInstant();
+        // Day 29: booked for day 35 at 8 PM, priced with the reward
+        CLOCK.set(dropped.plus(Duration.ofDays(29)));
+        Reply booked = book(venu, india("2027-02-14T20:00"), 7_500L);
+        assertThat(booked.status()).as(booked.text()).isBetween(200, 201);
+        assertThat(map(booked.body())).containsEntry("totalPricePaise", 7500);
+        assertThat(count("loyalty_rewards WHERE who = '" + who + "' AND status = 'HELD'")).isEqualTo(1);
+        // Day 31: back on Pro; the held reward stays with its booking (it keeps its price if it goes ahead)
+        CLOCK.set(dropped.plus(Duration.ofDays(31)));
+        plan("PRO");
+        assertThat(map(get("/salon/loyalty", owner).body())).containsEntry("available", true);
+        assertThat(expiredBefore()).isEqualTo(left.plus(Duration.ofDays(30)));
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_rewards WHERE who = '" + who + "' AND status = 'HELD'")).isEqualTo(1);
+        assertThat(expiredBefore()).as("a held one is still there").isNotNull();
+        // Day 35: the customer cancels: the reward is not given back, and its visits go with it
+        CLOCK.set(dropped.plus(Duration.ofDays(35)));
+        assertThat(post("/bookings/" + id(booked) + "/cancel", null, venu).status()).isEqualTo(200);
+        assertThat(count("loyalty_rewards WHERE who = '" + who + "'")).isZero();
+        assertThat(count("loyalty_visits WHERE who = '" + who + "'")).isZero();
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_rewards WHERE who = '" + who + "'")).isZero();
+        assertThat(expiredBefore()).isNull();
+        // The next booking: nothing shown, the list price
+        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date=2027-02-15";
+        Map<String, Object> answer = map(get(times, venu).body());
+        assertThat(answer.get("reward")).isNull();
+        Map<String, Object> slot = map(list(answer.get("starts")).get(0));
+        assertThat(slot.get("rewardTotalPaise")).isNull();
+        Reply again = book(venu, Instant.parse((String) slot.get("startAt")), 15_000L);
+        assertThat(again.status()).as(again.text()).isBetween(200, 201);
+        assertThat(map(again.body())).containsEntry("totalPricePaise", 15000);
+    }
+
+    @Test
+    void theJobsGiveBackOfAnExpiredHeldRewardDeletesItAndAnyOtherGoesBackToEarned() {
+        // F2 through LoyaltyStore.giveBack (LoyaltyJob's safety net and a moved booking), the same rule as V245's trigger
+        earnedReward(PHONE, 50);
+        earnedReward("9848012346", 50);
+        UUID expiredId = jdbc.queryForObject("SELECT id FROM loyalty_rewards WHERE who = ?", UUID.class, "P" + PHONE);
+        UUID otherId = jdbc.queryForObject("SELECT id FROM loyalty_rewards WHERE who = 'P9848012346'", UUID.class);
+        jdbc.update("UPDATE loyalty_rewards SET status = 'HELD', appointment_id = ? WHERE id = ?", UUID.randomUUID(),
+                expiredId);
+        jdbc.update("UPDATE loyalty_rewards SET status = 'HELD', appointment_id = ?, earned_at = ? WHERE id = ?",
+                UUID.randomUUID(), Timestamp.from(NOW), otherId);
+        jdbc.update("UPDATE loyalty_settings SET expired_before = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.minus(Duration.ofDays(1))), salon);
+        assertThat(loyaltyStore.giveBack(expiredId)).isTrue();
+        assertThat(count("loyalty_rewards WHERE id = '" + expiredId + "'")).isZero();
+        assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).isZero();
+        assertThat(loyaltyStore.giveBack(otherId)).isTrue();
+        assertThat(count("loyalty_rewards WHERE id = '" + otherId + "' AND status = 'EARNED'")).isEqualTo(1);
+        assertThat(loyaltyStore.giveBack(otherId)).as("not held any more").isFalse();
+    }
+
+    @Test
+    void anEarnedRewardOfAnyDateExpiresOnceTheThirtyDaysCloseAndIsNeverShownBeforeTheReturnIsSeen() {
+        // F6: nobody earns while off Pro, so every EARNED reward expires, not only those earned before pro_until (one
+        // earned just after it, as a stale plan read could make)
+        UUID venu = person("Venu");
+        String who = "U" + venu;
+        earnedReward(PHONE, 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ?, earned_at = ? WHERE who = ?", who,
+                Timestamp.from(NOW.minus(Duration.ofDays(39))), "P" + PHONE);
+        jdbc.update("UPDATE loyalty_visits SET who = ?, counted_at = counted_at - INTERVAL '30 days', day = day - 30 "
+                + "WHERE who = ?", who, "P" + PHONE);
+        jdbc.update("UPDATE loyalty_settings SET pro_from = ?, pro_until = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.minus(Duration.ofDays(90))), Timestamp.from(NOW.minus(Duration.ofDays(40))), salon);
+        // Its plan is Pro again, loyalty hasn't seen it yet: the free times (read only) show nothing
+        assertThat(loyalty.forFreeTimes(salon, who, NOW).reward()).isEmpty();
+        assertThat(loyalty.rewardToShow(salon, who, NOW)).isEmpty();
+        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-18";
+        Map<String, Object> answer = map(get(times, venu).body());
+        assertThat(answer.get("reward")).isNull();
+        Map<String, Object> slot = map(list(answer.get("starts")).get(0));
+        // ...and the booking charges the list price; the return marks it expired, the job deletes it
+        Reply booked = book(venu, Instant.parse((String) slot.get("startAt")), 15_000L);
+        assertThat(booked.status()).as(booked.text()).isBetween(200, 201);
+        assertThat(map(booked.body())).containsEntry("totalPricePaise", 15000);
+        assertThat(expiredBefore()).isEqualTo(NOW.minus(Duration.ofDays(10)));
+        loyaltyJob.runOnce();
+        assertThat(count("loyalty_rewards WHERE who = '" + who + "'")).isZero();
+        assertThat(count("loyalty_visits WHERE who = '" + who + "'")).isZero();
+    }
+
+    @Test
+    void theFreeTimesAndRewardToShowGiveTheSameAnswerInEveryState() {
+        // G6: one rule (Loyalty.shown), read the same way, in each state the salon's loyalty can be in
+        UUID venu = person("Venu");
+        String who = "U" + venu;
+        earnedReward(PHONE, 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE who = ?", who, "P" + PHONE);
+        Timestamp earned = jdbc.queryForObject("SELECT earned_at FROM loyalty_rewards WHERE who = ?", Timestamp.class,
+                who);
+        // On Pro as loyalty knows it
+        assertSameAnswer(who, true);
+        // Left Pro 10 days ago (plan Grow): within the 30 days
+        plan("GROW");
+        setSettings(NOW.minus(Duration.ofDays(90)), NOW.minus(Duration.ofDays(10)), null);
+        assertSameAnswer(who, true);
+        // Left 30 days ago to the second: over (whenever it was earned)
+        setSettings(NOW.minus(Duration.ofDays(90)), NOW.minus(Duration.ofDays(30)), null);
+        assertSameAnswer(who, false);
+        // ...and its plan Pro again before loyalty saw it: still over
+        plan("PRO");
+        assertSameAnswer(who, false);
+        // Back on Pro, the reward marked expired (earned before expired_before), and one earned after the mark
+        setSettings(NOW.minus(Duration.ofDays(1)), null, earned.toInstant().plusSeconds(1));
+        assertSameAnswer(who, false);
+        setSettings(NOW.minus(Duration.ofDays(1)), null, earned.toInstant());
+        assertSameAnswer(who, true);
+        // Loyalty never saw the salon on Pro: the plan decides
+        jdbc.update("UPDATE loyalty_settings SET pro_from = NULL, pro_until = NULL, expired_before = NULL "
+                + "WHERE shop_id = ?", salon);
+        assertSameAnswer(who, true);
+        plan("GROW");
+        assertSameAnswer(who, false);
+    }
+
+    @Test
+    void theNightlyDeleteSkipsARowAnotherTransactionHoldsInsteadOfWaitingForIt() throws Exception {
+        // F3: forgetOld takes its rows FOR UPDATE SKIP LOCKED, so it never waits in a lock cycle (40P01) with the
+        // expiry or a give-back; a row skipped goes the next night
+        String gone = "9848012346";
+        counted(gone, NOW.minus(Duration.ofDays(400)));
+        counted(gone, NOW.minus(Duration.ofDays(380)));
+        UUID held = jdbc.queryForObject("SELECT appointment_id FROM loyalty_visits WHERE who = ? ORDER BY counted_at "
+                + "LIMIT 1", UUID.class, "P" + gone);
+        try (java.sql.Connection other = dataSource.getConnection()) {
+            other.setAutoCommit(false);
+            try (java.sql.PreparedStatement lock = other.prepareStatement(
+                    "SELECT 1 FROM loyalty_visits WHERE appointment_id = ? FOR UPDATE")) {
+                lock.setObject(1, held);
+                lock.executeQuery().close();
+            }
+            // With a 2-second lock limit: waiting for the held row would fail it
+            Integer n = new org.springframework.transaction.support.TransactionTemplate(transactions).execute(t -> {
+                jdbc.execute("SET LOCAL lock_timeout = '2s'");
+                return loyaltyStore.forgetOld(NOW.minus(Duration.ofDays(365)), NOW.minus(Duration.ofDays(7)), 5_000);
+            });
+            assertThat(n).isEqualTo(1);
+            assertThat(count("loyalty_visits WHERE appointment_id = '" + held + "'")).isEqualTo(1);
+            other.rollback();
+        }
+        assertThat(loyaltyStore.forgetOld(NOW.minus(Duration.ofDays(365)), NOW.minus(Duration.ofDays(7)), 5_000))
+                .isEqualTo(1);
+        assertThat(count("loyalty_visits WHERE who = 'P" + gone + "'")).isZero();
+    }
+
+    @Test
+    void aLoweredRuleEarnsFromVisitsTwelveMonthsApartButNotAGapOverAYear() {
+        // C3: LoyaltyStore.earnDue (6 -> 4: 3 counted visits earn), visits within 365 days of each other
+        String apart = "9848012346";    // a gap of 365 days and a day: only the two latest count
+        String exactly = "9848012347";  // a gap of exactly 365 days: all three count
+        for (String phone : List.of(apart, exactly)) {
+            counted(phone, NOW.minus(Duration.ofDays(10)));
+            counted(phone, NOW.minus(Duration.ofDays(20)));
+        }
+        counted(apart, NOW.minus(Duration.ofDays(20 + 366)));
+        counted(exactly, NOW.minus(Duration.ofDays(20 + 365)));
+        Reply lowered = put("/salon/loyalty", Map.of("every", 4, "percent", 50), owner);
+        assertThat(lowered.status()).as(lowered.text()).isEqualTo(200);
+        assertThat(count("loyalty_rewards WHERE who = 'P" + exactly + "' AND status = 'EARNED'")).isEqualTo(1);
+        assertThat(count("loyalty_rewards WHERE who = 'P" + apart + "'")).isZero();
+    }
+
+    @Test
+    void aRewardEarnedInTheProTrialIsUsedOnDay29AfterTheTrialAndRefusedOnDay31() {
+        // The 30-day free trial gives Pro (Premanshu, 18 Dec 2026): the salon's subscription is in its trial
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?)", salon, Timestamp.from(NOW.plus(Duration.ofHours(1))),
+                Timestamp.from(NOW.plus(Duration.ofHours(1)).plus(Duration.ofDays(3))), Timestamp.from(NOW),
+                Timestamp.from(NOW));
         UUID venu = person("Venu");
         earnedReward(PHONE, 50);
         jdbc.update("UPDATE loyalty_rewards SET who = ?", "U" + venu);
-        jdbc.update("UPDATE loyalty_settings SET pro_until = ? WHERE shop_id = ?",
-                Timestamp.from(NOW.minus(Duration.ofDays(40))), salon);   // left 40 days ago, as loyalty saw it
-        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-18";
-        // Its plan is Pro again (setUp): shown, and charged
-        Map<String, Object> slot = map(list(map(get(times, venu).body()).get("starts")).get(0));
+        String day1 = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-18";
+        assertThat(map(get(day1, venu).body())).as("in the trial: Pro").containsEntry("reward", Map.of("percent", 50));
+        // The trial ends; the owner pays for Grow. The hourly check sees the salon left Pro
+        Instant ended = NOW.plus(Duration.ofHours(2));
+        CLOCK.set(ended);
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, paid_plan = 'GROW', plan = 'GROW', "
+                + "bookable_until = ? WHERE shop_id = ?", Timestamp.from(ended.plus(Duration.ofDays(90))),
+                Timestamp.from(ended.plus(Duration.ofDays(93))), salon);
+        assertThat(loyaltyJob.checkPlans()).isEqualTo(1);
+        // Day 29 after: the earned reward still shows struck in the customer app and is charged
+        CLOCK.set(ended.plus(Duration.ofDays(29)));
+        java.time.LocalDate next = java.time.LocalDate.ofInstant(CLOCK.instant(), INDIA).plusDays(1);
+        Map<String, Object> slot = map(list(map(get("/salons/" + salon + "/availability?services=" + haircut
+                + "&date=" + next, venu).body()).get("starts")).get(0));
         assertThat(slot).containsEntry("rewardTotalPaise", 7500);
-        Reply booked = book(venu, Instant.parse((String) slot.get("startAt")), 7_500L);
-        assertThat(booked.status()).as(booked.text()).isBetween(200, 201);
-        // On Grow (not back): neither
-        plan("GROW");
+        Reply used = book(venu, Instant.parse((String) slot.get("startAt")), 7_500L);
+        assertThat(used.status()).as(used.text()).isBetween(200, 201);
+        assertThat(count("loyalty_rewards WHERE status = 'HELD'")).isEqualTo(1);
+        // Day 31: the grace is over; a reward earned in the trial is no longer given
         jdbc.update("UPDATE loyalty_rewards SET status = 'EARNED', appointment_id = NULL, staff_id = NULL, off_paise = NULL");
-        jdbc.update("UPDATE loyalty_settings SET pro_from = ?, pro_until = ? WHERE shop_id = ?",
-                Timestamp.from(NOW.minus(Duration.ofDays(90))), Timestamp.from(NOW.minus(Duration.ofDays(40))), salon);
-        assertThat(map(get(times, venu).body()).get("reward")).isNull();
+        jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_CUSTOMER' WHERE customer_id = ?", venu);
+        CLOCK.set(ended.plus(Duration.ofDays(31)));
+        java.time.LocalDate later = java.time.LocalDate.ofInstant(CLOCK.instant(), INDIA).plusDays(1);
+        Map<String, Object> after = map(get("/salons/" + salon + "/availability?services=" + haircut + "&date=" + later,
+                venu).body());
+        assertThat(after.get("reward")).isNull();
+        Map<String, Object> laterSlot = map(list(after.get("starts")).get(0));
+        assertThat(laterSlot.get("rewardTotalPaise")).isNull();
+        Reply refused = book(venu, Instant.parse((String) laterSlot.get("startAt")), 15_000L);
+        assertThat(refused.status()).as(refused.text()).isBetween(200, 201);
+        assertThat(count("loyalty_rewards WHERE status = 'HELD'")).as("the reward isn't used").isZero();
     }
 
     @Test
@@ -681,6 +1050,27 @@ class LoyaltyIntegrationTest {
     }
 
     // ---------- helpers ----------
+
+    /** The salon's loyalty_settings.expired_before (F1), or null. */
+    private Instant expiredBefore() {
+        Timestamp t = jdbc.queryForObject("SELECT expired_before FROM loyalty_settings WHERE shop_id = ?",
+                Timestamp.class, salon);
+        return t == null ? null : t.toInstant();
+    }
+
+    private void setSettings(Instant proFrom, Instant proUntil, Instant expiredBefore) {
+        jdbc.update("UPDATE loyalty_settings SET pro_from = ?, pro_until = ?, expired_before = ? WHERE shop_id = ?",
+                Timestamp.from(proFrom), proUntil == null ? null : Timestamp.from(proUntil),
+                expiredBefore == null ? null : Timestamp.from(expiredBefore), salon);
+    }
+
+    /** G6: the free times and rewardToShow, read only, in the state the database is in now. */
+    private void assertSameAnswer(String who, boolean shown) {
+        boolean freeTimes = loyalty.forFreeTimes(salon, who, NOW).reward().isPresent();
+        assertThat(loyalty.rewardToShow(salon, who, NOW).isPresent()).isEqualTo(freeTimes);
+        assertThat(freeTimes).as(jdbc.queryForMap("SELECT pro_from, pro_until, expired_before FROM loyalty_settings "
+                + "WHERE shop_id = ?", salon).toString()).isEqualTo(shown);
+    }
 
     /** The visits the count reads (Loyalty.count: those after the latest reward). */
     private int sinceLastReward(String who) {

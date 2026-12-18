@@ -297,7 +297,7 @@ coming back counts as copied; an old device retrying a signed-out token just get
 
 | Call | What it does |
 | --- | --- |
-| `POST /otp/send` `{phone, captchaToken}` | Sends a code. `+91` and a leading `0` are fine. 429 after 3 codes in 10 minutes |
+| `POST /otp/send` `{phone, captchaToken, app}` | Sends a code. `+91` and a leading `0` are fine. 429 after 3 codes in 10 minutes. `app` is optional: `CUSTOMER` or `PARTNER` (any case), the app asking, so the SMS carries that app's hash for SMS Retriever; missing or any other value gets the plain code SMS, never an error |
 | `POST /otp/verify` `{phone, code}` | Signs in (creates the account the first time) |
 | `POST /refresh` `{refreshToken}` | New token pair |
 | `POST /logout` `{refreshToken}` | Ends this session, 204 |
@@ -1627,7 +1627,7 @@ V98 adds an index of salons by pincode (built without locking writes).
 ## Grow and Pro features: WhatsApp to walk-ins, birthdays, own-gap reminders (stream A, V123)
 
 Stream A of the Grow/Pro round (contract: `docs/grow-pro/api.md` §1, §2, §7; split: `docs/grow-pro/split.md`). On
-wherever the salon's plan in effect (`SalonFeatures`: its subscription's plan, the trial is Grow) is Grow or Pro; no
+wherever the salon's plan in effect (`SalonFeatures`: its subscription's plan, the trial is Pro) is Grow or Pro; no
 switch. Scenario rows: `docs/scenarios.md` section 21.
 
 - **The tick** (`POST /salon/walk-ins`): `whatsappOk` true (a yes now, needs `phone`), false (the tick taken off: a
@@ -1641,8 +1641,12 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   (`BirthdayJob`, from 10:00 on the day; 29 Feb on the 28th in other years; once per salon, person and year), T4 the
   answer to START. Each message is queued (`whatsapp_messages`) and checked again just before it goes: not STOPPED,
   the plan has WhatsApp, the salon's yes still there and its words cover it (`V1`: no wishes), the kept time
-  unchanged, the month's cap (Grow and trial 150, Pro 300; counted under the month row's lock, a failed send given
-  back). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
+  unchanged, the month's cap (Grow and the trial 150, a paid Pro month 300; counted under the month row's lock, a failed send given
+  back). The kept-time reminder names the barber the walk-in is with when it goes (given to another
+  barber since: his name). Whether a message would go now is one rule (`WalkInWhatsApp.wouldGo`): the kept-time
+  reminder lines and the Dashboard's "Clozest reminds" count both use it (the cap, the salon live, its plan, STOP,
+  the yes and a completed walk-in, 1 a day and 4 a month from the salon); the cap itself is the subscription's own
+  (`PlanRules.whatsAppCap`, which the plans view shows). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
   each message ends `SKIPPED`/`NOT_SET_UP` and every screen works. `whatsAppReminderAt` on a kept walk-in is shown
   only while its reminder would go (not STOPPED, the yes still there, the month not used up); when that changes the
   walk-in's row is written again so the day screens refresh. Each plan's cap is in the Subscription view
@@ -1731,7 +1735,8 @@ effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
 
 ## The one-time notice about the three plans (V230; Pooja's F5)
 
-`PlanLaunchNoticeJob` tells each live salon (approved, with a trial or paid month) that existed before this release,
+`PlanLaunchNoticeJob` tells each live salon (approved, its free trial in effect: `trial_ends_at` after now, whatever
+was paid, as the notice promises Pro) that existed before this release,
 once: "New plans" / "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro ₹1,999 a
 month. …changed on {day}: read them." in the owner's language (notices/*.properties, `SUBSCRIPTION_NEW_PLANS`), in the
 app and as a push, opening `/terms`.
@@ -1764,12 +1769,23 @@ app and as a push, opening `/terms`.
      (`rediss` with two s = TLS; use `redis://` only if your database has TLS off).
    - `JWT_SECRET`: a long random value, at least 32 characters
      (for example the output of `openssl rand -base64 48`). Changing it signs everyone out.
-   - `MSG91_AUTH_KEY` and `MSG91_OTP_TEMPLATE_ID`: the same values as in the OMR project. OTPs are sent as
-     real SMS through MSG91 with that template until Clozest has its own DLT registration.
+   - `MSG91_AUTH_KEY` and `MSG91_OTP_TEMPLATE_ID`: Clozest's MSG91 account and its own OTP template (DLT
+     1277179742477822807). OTPs are sent as real SMS through MSG91 with that template.
      Later: `SMS_ACCOUNT_MOVED_ENABLED=true` with `MSG91_ACCOUNT_MOVED_TEMPLATE_ID`, the template for
      "your account was moved to a new number ending ##ENDING##" (sent to the old phone after account recovery).
-     Off by default until that DLT template exists; required on the real server.
+     Off by default until that DLT template exists; required on the real server (the server refuses to start with
+     `APP_PRODUCTION=true` while `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` is unset or blank).
+     `MSG91_SUPPORT_CODE_TEMPLATE_ID`: the template of the code that confirms a request to Clozest support ("{#var#}
+     is your code to confirm your request to Clozest support. Give it only to Clozest support on +91 63016 47629.
+     -Clozest", variable `##OTP##`). Unset: support's "send code" is refused (503 `SUPPORT_CODE_SMS_OFF`), never sent
+     on the sign-in template.
      `SMS_PROVIDER=log` prints SMS in the console instead (only if you choose it, e.g. out of MSG91 credit).
+   - Code SMS the app reads by itself (Android SMS Retriever), optional: `MSG91_OTP_HASH_TEMPLATE_ID` (the MSG91 Flow
+     template of DLT 1277179742477822807, variables `##OTP##` and `##HASH##`), `SMS_APP_HASH_CUSTOMER` and
+     `SMS_APP_HASH_PARTNER` (each app's 11-character hash, made from its **Play app-signing** certificate, not the
+     upload key). The sign-in code uses it when the template and the asking app's hash are set; otherwise it goes
+     on `MSG91_OTP_TEMPLATE_ID` as before. **A hash can contain `+` or `/`:** in the DLT template, the hash's
+     variable must then be `{#var#}` (any characters), not `{#numeric#}` or `{#alphanumeric#}`, or DLT blocks the SMS.
    - Email: `RESEND_API_KEY` and `EMAIL_FROM` to send through Resend (see "Email" below). Without a Resend key,
      `MAIL_USERNAME` (your Gmail address) and `MAIL_PASSWORD` (its 16-letter app password), the same as in
      Vidyavriti: email codes then go through Gmail SMTP. `MAIL_ENABLED=false` prints them in the console instead.
@@ -2028,15 +2044,24 @@ offered; with none set the payment screen says "not available yet"
 difference taken as an add-on with the new AutoPay's approval, `PLANS_UPI_UPFRONT`) was removed with its switch. If
 Razorpay's answer to ticket #22411531 says otherwise, it can be added back (see the commit that removed it).
 
-**The rules (`PlanRules`).** The 30-day trial gives Grow. A paid month has the plan it was paid for
+**The rules (`PlanRules`).** The 30-day trial gives Pro (`Plan.TRIAL`, Premanshu, 18 Dec 2026), with Grow's 150
+WhatsApp messages a month (`Plan.TRIAL_WHATSAPP_CAP`, `SalonFeatures.cap(UUID)`), until `trial_ends_at` whatever was
+paid meanwhile (a salon paid past its trial's end, or whose older AutoPay charged on its first start date, keeps Pro
+to the trial's end: Neha's 1a); the 150 stays after it while AutoPay's first charge is on its way (Pro's 300 only
+with a recorded paid month: Neha's 2a); a plan taken when none is picked or
+recorded (a checkout without a choice, a row without a plan, the plan the approval message says follows the trial,
+the Play Store grace) is Grow (`Plan.DEFAULT`). A paid month has the plan it was paid for
 (`salon_subscriptions.paid_plan`). AutoPay's charge on its way: its plan. Unpaid after the trial: Start's features in the
 grace (data kept), except a salon that opened Subscription in the Play Store app (`?app=play`, `play_app_seen_at`),
 which keeps Grow through the 3-day grace; after a paid month, the month's plan through the grace; hidden: Start.
 Nothing is sold or priced at the single ₹500 of before (no salon ever paid it; Premanshu replaced it): only the three
-Razorpay plans and Play products are used, and a row without a plan counts as the trial's plan at its price.
+Razorpay plans and Play products are used, and a row without a plan counts as Grow (`Plan.DEFAULT`) at its price.
 
-**Messages.** The approval message and every subscription notice name the salon's own plan and its
-price ("Clozest Grow, ₹999 a month": its AutoPay's plan, else the trial's), never a generic "from ₹499". Other
+**Messages.** The approval message names the three plans and the trial's "up to 150 WhatsApp messages a month";
+every subscription notice names the salon's own plan and its price ("Clozest Grow, ₹999 a month": its AutoPay's
+plan), never a generic "from ₹499", except for a trial salon that picked no plan: "Pick your plan…", no plan or price,
+a week before, at the end and once hidden (`SUBSCRIPTION_ENDING_PICK`, `SUBSCRIPTION_ENDED_PICK`,
+`SUBSCRIPTION_HIDDEN_PICK`; the last two English only until translated). Other
 languages use the `_PLAN` texts (`notices/*.properties`); the single-price texts they replaced were removed. No policy
 text changed.
 
@@ -2058,7 +2083,9 @@ text changed.
   in: 409 `PLAN_CHANGE_TOO_CLOSE` (`chargeOn`, `changesFrom`). An approval that arrives that late is cancelled
   (`CHANGE_TOO_LATE`), and the job drops waiting changes at that point. Two charges for one month are never kept: the
   second is refunded in full at once (`subscription_refunds_due`, the job retries) and logged as an ERROR; so is a
-  difference paid after its change was replaced.
+  difference paid after its change was replaced. A charge that goes back anyway (made after its subscription's stop
+  was asked, or for a closed shop) is decided first: then only it goes back, and the month's other charge is kept
+  with the month it paid for (Neha's N2: never both refunded).
 - One change waits per salon. The same pick reuses it; a different pick replaces one nothing happened on; one in
   progress (difference paid, or approved and not yet confirmed) refuses it: 409 `PLAN_CHANGE_WAITING` with `plan` and
   `startedAt`.
@@ -2153,7 +2180,7 @@ hours, customers, income, services and barbers, as designed in round 2 (Riya, Fa
 has the tab (`/salon/dashboard/status` says `enabled: true` for the owner, false for helpers and barbers; the field is
 kept for the app).
 
-**The salon's plan.** The salon's own plan, from its subscription (`PlanRules`: the trial's Grow, the plan paid for,
+**The salon's plan.** The salon's own plan, from its subscription (`PlanRules`: the trial's Pro, the plan paid for,
 Start when unpaid). A salon without a subscription yet (not approved) falls back to its `salon_plans` row (V120;
 nothing writes one), else Start. The plan decides only which sections are sent: Start = Visits and Busy hours; Grow
 adds Your customers, Due this week and Who comes back; Pro adds Recorded income, Best services and Each barber.
@@ -2222,7 +2249,7 @@ Neon branch for the largest salon and confirming (Customers 3 + heavy 2) × repl
 
 **What it is.** The Pro features and one Grow change of the Grow/Pro round (design: partner `design/plan-features`
 `7479d12`; contract: `docs/grow-pro/api.md` §2, §4–§6; split: `docs/grow-pro/split.md`, stream C). Everything
-follows the salon's plan in effect (`SalonFeatures`: the trial is Grow): no switch. Scenario rows:
+follows the salon's plan in effect (`SalonFeatures`: the trial is Pro): no switch. Scenario rows:
 `docs/scenarios.md` section 22.
 
 **Loyalty (Pro).** Every 6th visit 50% off by default; the owner changes the two numbers (4–10 visits, 10–100%).
@@ -2236,8 +2263,16 @@ never below ₹1 unless 100%; each service takes the lower of offer and reward; 
 cheaper (else `loyaltyKept: true`, the reward stays). The backend works the money out: the walk-in form's prices for
 a typed number come from `POST /salon/walk-ins/prices`. A reward
 priced into a visit is HELD by it under its row's lock (two walk-ins at once never share one), USED when the visit is
-done, given back when it is cancelled or missed. Leaving Pro (the hourly check): nothing new counts, earned rewards
-are given for 30 days. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
+done, given back when it is cancelled or missed. Leaving Pro (the hourly check, or any loyalty read): nothing new
+counts, earned rewards are given for 30 days from the moment the plan changed (`PlanRules.proEndedAt`: the trial's
+end while no paid month is recorded after it, the paid month's or the grace's end; the moment it was noticed
+when the subscription can't say, e.g. a paid month after the trial, or Google Play), to the same clock time 30 days later. Then every earned reward expires
+(whenever it was earned: nobody earns off Pro): not given, not brought back if the salon comes back to Pro later, and
+not given back if a booking priced with it is cancelled or missed (it is deleted; a booking that goes ahead keeps its
+price). Coming back marks them in one row (`loyalty_settings.expired_before`, V245: `LoyaltyStore.onPro`, O(1), so a
+big salon's booking never waits for it); every read treats them as expired (one rule: `Loyalty.shown`), and
+`LoyaltyJob` deletes them with the visits that earned them, 5,000 a transaction (Siddharth's review, 18 Dec 2026).
+The expiry's deletes are not undone by a rollback, on purpose. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
 
 **Pricing on service lines.** Every booking, walk-in and day answer's service line has `pricedAs` (`OFFER`,
 `LOYALTY`, `LIST`) and, on a `LOYALTY` line, `loyaltyPercent` (read from the reward the visit holds or used, on every
@@ -2281,7 +2316,7 @@ visit's reminder still to go).
 | `GET /admin/tickets?pro=true` | support | only tickets from Pro salons; every summary has `pro`, `callbackAt`, `callbackDoneAt` |
 | `POST /admin/tickets/{id}/called` | support who may open it | marks the call-back done (409 `WRONG_STATUS` if it isn't one waiting) |
 | `GET /admin/tickets` | support | Pro salons' tickets first on every page, then newest activity; next page `before`, `beforeId`, `beforePro` (the last one's `lastMessageAt`, `id`, `pro`; `beforePro` optional) |
-| `GET /admin/tickets/{id}/shop-plan` | support (tickets they hold), super admins | the ticket person's salon: plan, price, state, trial/paid until, AutoPay ON/STOP_PENDING/OFF, Razorpay or Google Play, last payment's date and status (no other amounts, no ids) |
+| `GET /admin/tickets/{id}/shop-plan` | support (tickets they hold), super admins | the ticket person's salon: plan, price (in the free trial: its AutoPay's price, else 0), `autoPayFailed` (the owner's screen's: a payment failed or Google Play is retrying one), state, trial/paid until, AutoPay ON/STOP_PENDING/OFF, Razorpay or Google Play, last payment's date and status (no other amounts, no ids) |
 | `POST /admin/tickets/{id}/no-answer` | support who may open it | a call-back rang and not answered: counted (`attempts`, `lastAttemptAt` in the waiting list), still waiting |
 | `GET /admin/tickets/callbacks?afterDue=&afterId=` | support (their own), super admins | call-backs waiting, oldest due first, 200 a page (next: the last row's `dueAt` and `ticketId`): `[{ticketId, number, status, askedAt, dueAt, overdue, shopId, salonName, phone, requester, assigneeId, assigneeName}]` |
 | `POST /bookings` `{…, expectedPricePaise}` | customer | optional; a different total is 409 `PRICE_CHANGED` (`details.pricePaise`) |
@@ -2294,7 +2329,8 @@ visit's reminder still to go).
 the only lock. `LoyaltyJob` runs on one server at a time (job lease), reads completed visits by an index on
 `completed_at` (V140, V141), 500 a batch keyset by (completed, id), up to a minute ago so a completion still
 committing is never passed by; the plan of each salon is read once a round. The hourly check reads only the salons on
-Pro. The Monday summary finds salons through the index of visits by start, once per Monday (then `salon_summary_done`).
+Pro. Lock order on loyalty's tables, every path: settings, then rewards, then visits; the nightly delete takes its
+rows FOR UPDATE SKIP LOCKED and runs in the same round after the expiry, so none of them can deadlock. The Monday summary finds salons through the index of visits by start, once per Monday (then `salon_summary_done`).
 The Due lists' own gap is a few indexed reads per customer inside the bulkheads (2 Customers lists and 1 heavy
 Dashboard read at once per server: Siddharth, 17 Dec 2026).
 
@@ -2737,10 +2773,26 @@ its payments are never reported.
   take it now the owner sees no error and the recheck tries again within minutes). 400 `PLAY_PURCHASE_INVALID`, 409
   `PLAY_PURCHASE_TAKEN` (a purchase the salon dropped, or another salon's), 409 `SUBSCRIPTION_NOT_STARTED`. While it
   renews by itself it counts as AutoPay (no reminders, the website's checkout says 409 `ALREADY_SUBSCRIBED`, and a
-  Razorpay approval arriving meanwhile is cancelled without any message about it). One purchase per salon: a newer paid
+  Razorpay approval arriving meanwhile is cancelled without any message about it). Not while Google is retrying a
+  failed renewal (its grace period or account hold, Neha's N1): then it is a failed AutoPay like any other (the
+  "didn't go through" notices, `googlePlay` false, the checkout open to pay another way, hidden at `bookable_until`
+  if nothing is paid); if Google's retry goes through the paid end moves on and any Razorpay checkout left open is
+  cancelled; if the owner's Razorpay AutoPay is approved first, Google's purchase is dropped and cancelled at Google
+  so the month isn't charged twice. One purchase per salon: a newer paid
   one that renews and runs later (another Google account), or any paid one once the salon's stops renewing, replaces
-  it, and the older one is dropped (`play_dropped_purchases`) and cancelled at Google; an old cancelled purchase found
-  later never replaces a renewing one and is not acknowledged (Google refunds it).
+  it, and the older one is dropped (`play_dropped_purchases`, with its `reason`: SWITCHED_TO_RAZORPAY, CLOSED,
+  REPLACED by a plan change in Play, or SUPERSEDED, V245) and cancelled at Google (a REPLACED one never is); an old
+  cancelled purchase found later never replaces a renewing one and is not acknowledged (Google refunds it). Google
+  charging a dropped purchase later is refunded with revoke, except a REPLACED one (that could stop the owner's new
+  plan: Nikhil's F2) or one dropped before its reason was kept (an ERROR, by hand).
+- **Payment follow-ups' queues** (`payment_follow_ups`, `play_external_refunds`): a claim's answer counts only while
+  its `claimed_at` is still the row's (a stale claim taken again by another round is never overwritten); 8 a round per
+  kind, so a round's calls (Razorpay 3 s to connect + 8 s to answer; Google 5 + 10 s, its token fetch 10 s) stay
+  inside the 5-minute stale window; a row that goes stale on its 30th try, and a refund report Google hasn't taken
+  after 30 tries (waiting for the payment's own report isn't a try), is FAILED with an ERROR (by hand); finished rows
+  (DONE, REFUSED) go after 90 days (nightly, 3 AM India time). A plan change's capture is asked only while the change
+  is OPEN (otherwise Razorpay refunds the authorised payment by itself after the capture timeout, 3 days by default);
+  Razorpay's "already been captured" counts as done (Siddharth's G1–G5, Nikhil's F3).
 - **Google's notifications:** Real-time developer notifications through Pub/Sub push to
   `POST /api/v1/payments/google-play/notifications?secret=<GOOGLE_PLAY_NOTIFICATION_SECRET>` (403 `BAD_SECRET`
   otherwise). Each one (a subscription's news, or a voided purchase) makes us ask Google again about that purchase (a
@@ -2972,12 +3024,12 @@ owner's language, and the team's own words as an **optional note** (the old `rea
 ### How the salon subscription works (V65; partner app 0.27.0, customer app 0.25.2, admin app 0.18.0)
 
 - **Price and trial.** A salon pays its plan's price a month (Clozest Start ₹499, Grow ₹999, Pro ₹1,999; no GST
-  added; see "Plans") after a **30-day free trial** (on Grow) that starts at its
+  added; see "Plans") after a **30-day free trial** (on Pro, with Grow's WhatsApp cap) that starts at its
   first approval by the field team (`ShopAdminService.approve` → `SubscriptionService.startTrial`, in the approval's
   transaction; the approval message says until when, and that nothing is due now). Approving it again later keeps the
   trial it had. Kiranas have none.
 - **Paying** (owner only, in the partner app): `POST /shops/me/subscription/checkout` creates a Razorpay subscription
-  (the picked plan's `RAZORPAY_PLAN_ID_START`, `_GROW` or `_PRO`, else the salon's own or the trial's Grow; 120 months, `start_at` = the trial's or paid month's end, or at once when it has ended,
+  (the picked plan's `RAZORPAY_PLAN_ID_START`, `_GROW` or `_PRO`, else the salon's own or Grow, the default; 120 months, `start_at` = the trial's or paid month's end, or at once when it has ended,
   `notes.shop_id`) and returns what the app opens Razorpay's checkout with: Clozest's name, logo
   (`app.subscriptions.logo-url`), navy `#0A1F44` (the new brand navy, 10 Dec 2026), the owner's details. The key secret never leaves the backend; the
   app gets only the public key id. Razorpay is called **outside any transaction**: a first transaction locks the
@@ -2986,7 +3038,9 @@ owner's language, and the team's own words as an **optional note** (the old `rea
   charge (unapproved for an hour, a failed AutoPay being retried, an overdue one) is cancelled at Razorpay first (503
   `PAYMENTS_UNAVAILABLE` and nothing new if that fails). If anything changes while the new one is being made (a payment
   arrives, a later tap, the salon closes or changes owner), the new one is never offered and is cancelled (409
-  `SUBSCRIPTION_CHANGED`). After the owner approves, `POST .../confirm` checks Razorpay's
+  `SUBSCRIPTION_CHANGED`). Checkouts and `POST /shops/me/subscription/stop-autopay` together: 10 an hour per owner
+  (one owner per salon; Nikhil's F1), the 11th 429 `TOO_MANY_REQUESTS` with `Retry-After`, so a script can't loop
+  checkout and stop through Clozest's Razorpay quota. After the owner approves, `POST .../confirm` checks Razorpay's
   signature (HMAC-SHA256 of `payment_id|subscription_id` with the key secret; 400 `PAYMENT_NOT_CONFIRMED`) and shows
   AutoPay as on, without a status time of its own, so Razorpay's own events always count after it.
 - **Webhooks** (`POST /api/v1/payments/razorpay/webhook`, no sign-in): checked with `RAZORPAY_WEBHOOK_SECRET`

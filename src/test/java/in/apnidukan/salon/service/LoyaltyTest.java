@@ -136,12 +136,15 @@ class LoyaltyTest {
         when(store.onPro(SHOP, NOW)).thenReturn(new Settings(6, 50, NOW, null));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.PRO);
         verify(store).onPro(SHOP, NOW);
-        // Left Pro: the moment it is seen, and 30 days of earned rewards from then
+        // Left Pro: the moment its plan changed (Neha's 3a: not when it was noticed), and 30 days of earned rewards
+        // from then
         when(features.pro(SHOP)).thenReturn(false);
         Instant from = NOW.minus(Duration.ofDays(40));
+        Instant changed = NOW.minus(Duration.ofMinutes(50));
+        when(features.proEndedAt(SHOP, NOW)).thenReturn(changed);
         when(store.settings(SHOP)).thenReturn(Optional.of(new Settings(6, 50, from, null)));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.HONOUR);
-        verify(store).offPro(SHOP, NOW);
+        verify(store).offPro(SHOP, changed);
         Instant left = NOW.minus(Duration.ofDays(29));
         when(store.settings(SHOP)).thenReturn(Optional.of(new Settings(6, 50, from, left)));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.HONOUR);
@@ -155,6 +158,39 @@ class LoyaltyTest {
         when(store.openReward(SHOP, WHO, true)).thenReturn(Optional.of(earned(50)));
         assertThat(loyalty.price(SHOP, WHO, List.of(line("Haircut", 15_000, null)), NOW).total()).isEqualTo(7_500);
         verify(store, never()).earn(any(), any(), anyInt(), any());
+    }
+
+    @Test
+    void theThirtyDaysKeepTheClockTimeAndCloseExactlyThirtyDaysAfterPro() {
+        Instant left = Instant.parse("2027-01-10T03:30:00Z");   // 9:00 AM India time
+        Settings s = new Settings(6, 50, left.minus(Duration.ofDays(90)), left);
+        assertThat(Loyalty.windowClosed(s, left.plus(Duration.ofDays(30)).minusSeconds(1))).isFalse();
+        assertThat(Loyalty.windowClosed(s, left.plus(Duration.ofDays(30)))).isTrue();
+        assertThat(Loyalty.windowClosed(s, left.plus(Duration.ofDays(30)).plusSeconds(1))).isTrue();
+        assertThat(Loyalty.windowClosed(new Settings(6, 50, left, null), left.plus(Duration.ofDays(400)))).isFalse();
+    }
+
+    @Test
+    void oneRuleSaysWhetherAnEarnedRewardIsStillGiven() {
+        // G6 (Loyalty.shown, for the free times and rewardToShow alike), with F1 and F6
+        Instant from = NOW.minus(Duration.ofDays(90));
+        Instant earned = NOW.minus(Duration.ofDays(50));
+        java.util.function.BooleanSupplier never = () -> {
+            throw new AssertionError("the plan isn't asked here");
+        };
+        assertThat(Loyalty.shown(from, null, null, earned, NOW, never)).as("on Pro").isTrue();
+        assertThat(Loyalty.shown(from, NOW.minus(Duration.ofDays(30)).plusSeconds(1), null, earned, NOW, never))
+                .as("left 30 days less a second ago").isTrue();
+        assertThat(Loyalty.shown(from, NOW.minus(Duration.ofDays(30)), null, earned, NOW, never))
+                .as("left 30 days ago").isFalse();
+        assertThat(Loyalty.shown(from, NOW.minus(Duration.ofDays(40)), null, NOW.minus(Duration.ofDays(39)), NOW,
+                never)).as("F6: earned after it left, the 30 days over").isFalse();
+        assertThat(Loyalty.shown(from, null, earned.plusSeconds(1), earned, NOW, never))
+                .as("F1: earned before expired_before").isFalse();
+        assertThat(Loyalty.shown(from, null, earned, earned, NOW, never)).as("earned at the mark").isTrue();
+        assertThat(Loyalty.shown(null, null, null, earned, NOW, () -> true)).as("never seen on Pro: the plan")
+                .isTrue();
+        assertThat(Loyalty.shown(null, null, null, earned, NOW, () -> false)).isFalse();
     }
 
     @Test

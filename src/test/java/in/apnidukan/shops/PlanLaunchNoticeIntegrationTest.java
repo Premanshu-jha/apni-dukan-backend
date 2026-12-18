@@ -49,8 +49,8 @@ class PlanLaunchNoticeIntegrationTest {
     static final Instant NOW = Instant.parse("2026-12-18T05:30:00Z");
     static final TestClock CLOCK = new TestClock(NOW);
     static final String BODY = "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro "
-            + "₹1,999 a month. Your salon has everything in Clozest Grow, at no extra cost, for at least 30 days from "
-            + "17 Dec 2026. See what each plan gives and pick yours in Subscription before then. Our terms, "
+            + "₹1,999 a month. Your salon has everything in Clozest Pro, at no extra cost, for at least 30 days from "
+            + "17 Dec 2026, with up to 150 WhatsApp messages a month. See what each plan gives and pick yours in Subscription before then. Our terms, "
             + "refund policy and privacy policy changed on 17 Dec 2026: read them.";
 
     @TestConfiguration
@@ -142,6 +142,25 @@ class PlanLaunchNoticeIntegrationTest {
                 Timestamp.from(Instant.parse("2026-01-05T05:30:00Z")), noRow);
         assertThat(job.runOnce()).isZero();
         assertThat(count()).isZero();
+    }
+
+    @Test
+    void onlySalonsWhoseTrialIsInEffectAreToldTheyHavePro() {
+        // Neha's 1a: the notice promises Pro; a salon paid past its trial's end is still in its trial (told), one
+        // whose trial is over isn't
+        UUID paidAhead = salon(person(), true, "APPROVED");
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, bookable_until = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.plusSeconds(86_400L * 40)), Timestamp.from(NOW.plusSeconds(86_400L * 44)),
+                paidAhead);
+        UUID over = salon(person(), true, "APPROVED");
+        jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, paid_until = ?, bookable_until = ? "
+                        + "WHERE shop_id = ?", Timestamp.from(NOW.minusSeconds(60)),
+                Timestamp.from(NOW.plusSeconds(86_400L * 20)), Timestamp.from(NOW.plusSeconds(86_400L * 24)), over);
+        assertThat(job.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForList("SELECT shop_id FROM plan_launch_notices", UUID.class))
+                .containsExactly(paidAhead);
+        assertThat(subscriptions.whatsAppCap(paidAhead)).as("the trial's").contains(150);
+        assertThat(subscriptions.planInEffect(paidAhead)).contains(in.apnidukan.shops.domain.Plan.PRO);
     }
 
     @Test

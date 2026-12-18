@@ -100,6 +100,7 @@ class SupportAccountDeletionIntegrationTest {
                 + "email_verified_at = now() WHERE id = ?", boss);
         ALERTS.clear();
         LAST_SMS.clear();
+        CapturingSenders.supportCodeOff = false;
         owner = person("9848012345", "Sharma");
         customer = person("9000000006", "Asha");
         salon = UUID.randomUUID();
@@ -294,6 +295,23 @@ class SupportAccountDeletionIntegrationTest {
     }
 
     @Test
+    void withoutTheSupportCodesOwnTemplateNoCodeIsSentAndSupportIsToldWhy() {
+        // Pooja's M1: never the sign-in code's words for support's code
+        CapturingSenders.supportCodeOff = true;
+        try {
+            String ticket = ask(customer, "Please delete my Clozest account", "CUSTOMER");
+            jdbc.update("UPDATE tickets SET source = 'EMAIL_MANUAL', phone_confirmed = true WHERE id = ?::uuid", ticket);
+            Reply sent = post("/admin/tickets/" + ticket + "/account-deletion/send-code", Map.of(), boss);
+            assertThat(sent.status()).as(sent.text()).isEqualTo(503);
+            assertThat(sent.code()).isEqualTo("SUPPORT_CODE_SMS_OFF");
+            assertThat(LAST_SMS).doesNotContainKey("9000000006");
+            assertThat(count("ticket_events WHERE event = 'ACCOUNT_CODE_SENT'")).isZero();
+        } finally {
+            CapturingSenders.supportCodeOff = false;
+        }
+    }
+
+    @Test
     void aRequestMadeByHandIsVerifiedOnlyByTheCodeReadBackNeverBySupportsTick() {
         // N1: a ticket made by hand from an email, support ticked "I've confirmed this is their own number"
         String ticket = ask(customer, "Please delete my Clozest account", "CUSTOMER");
@@ -310,6 +328,8 @@ class SupportAccountDeletionIntegrationTest {
         assertThat(map(sent.body())).containsOnlyKeys("userId", "sentTo").containsEntry("userId", customer.toString())
                 .containsEntry("sentTo", "ending 06");
         String code = codeSentTo(LAST_SMS, "9000000006");
+        assertThat(LAST_SMS.get("9000000006")).as("Pooja's M1: on the support code's own template")
+                .startsWith("support code ");
         String wrong = code.equals("111111") ? "222222" : "111111";
         Reply bad = post(path + "/verify-code", Map.of("userId", customer, "code", wrong), boss);
         assertThat(bad.status()).as(bad.text()).isEqualTo(400);
@@ -318,15 +338,21 @@ class SupportAccountDeletionIntegrationTest {
                 .as("the code went to another account").isEqualTo("ACCOUNT_CHANGED");
         assertThat(post(path + "/check", Map.of(), boss).code()).as("a wrong code verifies nothing")
                 .isEqualTo("CODE_NEEDED");
+        Instant verifiedAt = CLOCK.instant();
         Reply right = post(path + "/verify-code", Map.of("userId", customer, "code", code), boss);
         assertThat(right.status()).as(right.text()).isEqualTo(200);
         assertThat(map(right.body())).containsOnlyKeys("userId", "verifiedUntil")
                 .containsEntry("userId", customer.toString());
+        // F1: verified until 30 minutes after the code was read back
+        assertThat(Instant.parse((String) map(right.body()).get("verifiedUntil")))
+                .isEqualTo(verifiedAt.plus(Duration.ofMinutes(30)));
         assertThat(post(path + "/verify-code", Map.of("userId", customer, "code", code), boss).status())
                 .as("a code works once").isEqualTo(400);
-        // Verified for 30 minutes only
-        CLOCK.advance(Duration.ofMinutes(31));
-        assertThat(post(path + "/check", Map.of(), boss).code()).isEqualTo("CODE_NEEDED");
+        // Verified for 30 minutes only: 29:59 after, still; 30:01 after, a code is needed again
+        CLOCK.set(verifiedAt.plus(Duration.ofMinutes(30)).minusSeconds(1));
+        assertThat(post(path + "/check", Map.of(), boss).status()).as("29:59").isEqualTo(200);
+        CLOCK.set(verifiedAt.plus(Duration.ofMinutes(30)).plusSeconds(1));
+        assertThat(post(path + "/check", Map.of(), boss).code()).as("30:01").isEqualTo("CODE_NEEDED");
         CLOCK.set(NOW.plus(Duration.ofMinutes(10)));
         assertThat(post(path + "/check", Map.of(), boss).status()).isEqualTo(200);
         assertThat(count("users WHERE deleted_at IS NOT NULL")).as("nothing deleted yet").isZero();
@@ -348,7 +374,10 @@ class SupportAccountDeletionIntegrationTest {
         assertThat(alert.body()).contains("Ticket: " + label).contains(customer.toString()).contains(boss.toString())
                 .contains("By: Prem (super admin)")
                 .contains("EMAIL_MANUAL").doesNotContain("9000000006").doesNotContain("Asha")
-                .doesNotContainPattern("\\d{10}").doesNotContain("@");
+                .doesNotContain("@");
+        // No phone number in it: the ids (random UUIDs, whose last group can hold 10 digits in a row) left out first
+        assertThat(alert.body().replaceAll("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<id>"))
+                .doesNotContainPattern("\\d{10}");
 
         // A request from the app needs no code
         String fromApp = ask(owner, "Please delete my account", "PARTNER");

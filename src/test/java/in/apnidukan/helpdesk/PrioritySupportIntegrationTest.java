@@ -291,6 +291,32 @@ class PrioritySupportIntegrationTest {
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         List<?> waiting = list(r);
         assertThat(waiting).hasSize(2);
+        // The counts and each ticket's own due time, so the admin keeps no copy of the rule
+        assertThat(map(get("/admin/tickets/counts", boss).body())).containsEntry("callbacksWaiting", 2)
+                .containsEntry("callbacksOverdue", 1);
+        Map<String, String> dueById = new java.util.HashMap<>();
+        for (Object item : list(get("/admin/tickets?pro=true", boss))) {
+            Map<?, ?> m = (Map<?, ?>) item;
+            if (m.get("callbackAt") != null) {
+                dueById.put((String) m.get("requester"), (String) m.get("callbackDueAt"));
+            }
+        }
+        assertThat(dueById).containsEntry("Sharma", india("2026-12-18T10:00").toString());
+        // An older call-back without a stored due time: due at once (its callbackDueAt is when asked)
+        java.sql.Timestamp vermaDue = jdbc.queryForObject("SELECT callback_due_at FROM tickets WHERE requester_id = ? "
+                + "AND callback_done_at IS NULL", java.sql.Timestamp.class, growOwner);
+        jdbc.update("UPDATE tickets SET callback_due_at = NULL WHERE requester_id = ?", growOwner);
+        assertThat(map(get("/admin/tickets/counts", boss).body())).containsEntry("callbacksWaiting", 2)
+                .containsEntry("callbacksOverdue", 2);
+        for (Object item : list(get("/admin/tickets?pro=true", boss))) {
+            Map<?, ?> m = (Map<?, ?>) item;
+            if (m.get("callbackAt") != null) {
+                assertThat(m.get("callbackDueAt")).as(String.valueOf(m.get("requester")))
+                        .isEqualTo(m.get("requester").equals("Sharma") ? india("2026-12-18T10:00").toString()
+                                : m.get("callbackAt"));
+            }
+        }
+        jdbc.update("UPDATE tickets SET callback_due_at = ? WHERE requester_id = ?", vermaDue, growOwner);
         Map<Object, Object> first = new java.util.HashMap<>((Map<?, ?>) waiting.get(0));
         assertThat(first).containsEntry("salonName", nameOf(pro)).containsEntry("shopId", pro.toString())
                 .containsEntry("phone", "98480 12345").containsEntry("requester", "Sharma")
@@ -362,7 +388,9 @@ class PrioritySupportIntegrationTest {
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         Map<String, Object> plan = map(r.body());
         assertThat(plan).containsOnlyKeys("shopName", "role", "plan", "pricePerMonth", "state", "trialEndsAt",
-                "paidUntil", "autoPay", "paysWith", "autoPayMethod", "planChangeWaiting", "lastPayment")
+                "paidUntil", "autoPay", "paysWith", "autoPayMethod", "planChangeWaiting", "lastPayment",
+                "autoPayFailed", "failedWith")
+                .containsEntry("autoPayFailed", false).containsEntry("failedWith", null)
                 // Deepak: how it is paid (what Razorpay's webhooks reported), and no plan change waiting
                 .containsEntry("autoPayMethod", "UPI").containsEntry("planChangeWaiting", null)
                 .containsEntry("role", "OWNER").containsEntry("plan", "PRO").containsEntry("pricePerMonth", 1999)
@@ -401,6 +429,50 @@ class PrioritySupportIntegrationTest {
                 pro);
         assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay", "ON")
                 .containsEntry("paysWith", "GOOGLE_PLAY").containsEntry("autoPayMethod", "GOOGLE_PLAY");
+
+        // Neha's 1c: in the free trial (Pro, nothing charged at Pro's price) support never sees ₹1,999: without AutoPay
+        // 0 (the free trial, state TRIAL), with AutoPay set up the price its AutoPay will charge (Grow's ₹999)
+        jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, paid_until = NULL, paid_plan = NULL, plan = NULL, "
+                + "bookable_until = ?, razorpay_subscription_id = NULL, razorpay_status = NULL, "
+                + "play_purchase_token = NULL, play_auto_renewing = false, play_expires_at = NULL WHERE shop_id = ?",
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(10))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(13))), pro);
+        jdbc.update("DELETE FROM razorpay_cancellations WHERE subscription_id = 'sub_SUPPORT1'");
+        jdbc.update("DELETE FROM play_dropped_purchases");
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("plan", "PRO")
+                .containsEntry("state", "TRIAL").containsEntry("autoPay", "OFF").containsEntry("pricePerMonth", 0);
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = 'sub_SUPPORT2', razorpay_status = "
+                + "'AUTHENTICATED', plan = 'GROW', subscription_made_at = ? WHERE shop_id = ?",
+                java.sql.Timestamp.from(NOW), pro);
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("plan", "PRO")
+                .containsEntry("autoPay", "ON").containsEntry("pricePerMonth", 999);
+
+        // Google Play retrying a failed renewal (its grace period): not running, so OFF, but support sees it failed
+        // (autoPayFailed, as the owner's screen) rather than an AutoPay simply off
+        jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, paid_until = ?, bookable_until = ?, "
+                + "razorpay_subscription_id = NULL, razorpay_status = NULL, play_purchase_token = 'play-sup-2', "
+                + "play_auto_renewing = true, play_expires_at = ?, play_state = 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD', "
+                + "play_plan = 'PRO', paid_plan = 'PRO' WHERE shop_id = ?",
+                java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofDays(40))),
+                java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofHours(1))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(3))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(6))), pro);
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay", "OFF")
+                .containsEntry("paysWith", null).containsEntry("autoPayFailed", true).containsEntry("state", "GRACE")
+                .containsEntry("failedWith", "GOOGLE_PLAY");
+
+        // failedWith names a failed Razorpay charge by its method (UPI here, as Razorpay's webhooks reported it)
+        jdbc.update("UPDATE salon_subscriptions SET play_purchase_token = NULL, play_state = NULL, "
+                + "play_auto_renewing = false, razorpay_subscription_id = 'sub_SUPPORT1', razorpay_status = 'PENDING' "
+                + "WHERE shop_id = ?", pro);
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPayFailed", true)
+                .containsEntry("failedWith", "RAZORPAY_UPI");
+        jdbc.update("UPDATE razorpay_payment_methods SET method = 'card' WHERE subscription_id = 'sub_SUPPORT1'");
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body()))
+                .containsEntry("failedWith", "RAZORPAY_CARD");
+        jdbc.update("UPDATE razorpay_payment_methods SET method = 'emandate' WHERE subscription_id = 'sub_SUPPORT1'");
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body()))
+                .containsEntry("failedWith", "RAZORPAY_NETBANKING");
     }
 
     // ---------- helpers ----------

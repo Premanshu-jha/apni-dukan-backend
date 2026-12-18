@@ -13,7 +13,8 @@ public interface ShopPlanSummaries {
 
     /**
      * @param plan          the plan in effect now (START, GROW, PRO)
-     * @param pricePerMonth that plan's price, in rupees
+     * @param pricePerMonth that plan's price, in rupees; in the free trial (Pro, nothing charged at Pro's price) the
+     *                      price its AutoPay will charge when AutoPay is ON, else 0: the free trial
      * @param state         NONE (not approved yet), TRIAL, PAID, AUTOPAY, GRACE or HIDDEN, as the owner's screen
      * @param trialEndsAt   the free trial's end (null before approval)
      * @param paidUntil     the end of the time paid for (null: never paid)
@@ -25,10 +26,17 @@ public interface ShopPlanSummaries {
      *                      GOOGLE_PLAY, or null (not known, or no AutoPay), from what is stored (no provider call)
      * @param planChangeWaiting a plan change waiting to start, or null
      * @param lastPayment   the latest charge's date and what became of it, or null when none
+     * @param autoPayFailed the salon's AutoPay couldn't take a payment, as the owner's own screen says it (the salon
+     *                      view's autoPayFailed: Razorpay retrying a failed charge or gave up, a charge more than a day
+     *                      overdue, or Google Play retrying a failed renewal in its grace period or account hold). Such
+     *                      an AutoPay isn't running, so {@code autoPay} is then OFF (or STOP_PENDING)
+     * @param failedWith    only with autoPayFailed: what failed, GOOGLE_PLAY (Google retrying its renewal),
+     *                      RAZORPAY_UPI, RAZORPAY_CARD or RAZORPAY_NETBANKING (the method Razorpay's webhooks reported
+     *                      for the subscription); null when autoPayFailed is false or Razorpay's method isn't known
      */
     record PlanSummary(String plan, int pricePerMonth, String state, Instant trialEndsAt, Instant paidUntil,
                        String autoPay, String paysWith, String autoPayMethod, PlanChange planChangeWaiting,
-                       LastPayment lastPayment) {
+                       LastPayment lastPayment, boolean autoPayFailed, String failedWith) {
     }
 
     /** @param to the plan it changes to; {@code from}: when it starts (null: not known yet) */

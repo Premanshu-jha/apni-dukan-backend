@@ -13,7 +13,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Each salon's plan: the one in effect from its subscription (the trial's Grow, the plan paid for, Start when unpaid:
+ * Each salon's plan: the one in effect from its subscription (the trial's Pro, the plan paid for, Start when unpaid:
  * SalonPlanSource, the shops module's); for a salon without a subscription yet (not approved), salon_plans (V120),
  * and without a row there Start (SalonDashboard). The plan decides only which Dashboard sections are sent.
  */
@@ -39,6 +39,28 @@ public class SalonPlanStore {
         return jdbc.query("SELECT plan FROM salon_plans WHERE shop_id = ?",
                 rs -> rs.next() ? Optional.of(SalonPlan.valueOf(rs.getString("plan"))) : Optional.<SalonPlan>empty(),
                 shopId);
+    }
+
+    /** The salon's WhatsApp cap now, as its subscription's source works it out (Sneha's A2); empty without one. */
+    public Optional<Integer> whatsAppCap(UUID shopId) {
+        for (SalonPlanSource source : sources) {
+            Optional<Integer> cap = source.whatsAppCap(shopId);
+            if (cap.isPresent()) {
+                return cap;
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** When the salon's plan stopped being Pro, as its subscription's source says; empty when none can say. */
+    public Optional<java.time.Instant> proEndedAt(UUID shopId) {
+        for (SalonPlanSource source : sources) {
+            Optional<java.time.Instant> ended = source.proEndedAt(shopId);
+            if (ended.isPresent()) {
+                return ended;
+            }
+        }
+        return Optional.empty();
     }
 
     /** The plans of several salons as {@link #planOf} gives them, in one read per source and one of salon_plans. */

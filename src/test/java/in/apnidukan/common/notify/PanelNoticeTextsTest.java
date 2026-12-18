@@ -5,6 +5,7 @@ import in.apnidukan.common.notify.Notifications.Text;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -81,7 +82,39 @@ class PanelNoticeTextsTest {
         Text pick = Text.of("SUBSCRIPTION_ENDING_PICK", Map.of("what", Text.of("sub.freeTrial"), "day", day));
         assertThat(NoticeTexts.title(Language.EN, pick)).contains("Your free trial ends on 10 Dec 2026");
         assertThat(NoticeTexts.body(Language.EN, pick)).contains("Pick your plan and set up AutoPay in Clozest so "
-                + "customers can keep booking you. Nothing is taken before 10 Dec 2026.");
+                + "customers can keep booking you. Your first payment is on 10 Dec 2026.");
+        // Neha's 1b: a trial salon that picked no plan is asked to pick one at the end and once hidden too, with no
+        // plan or price named
+        Text ended = Text.of("SUBSCRIPTION_ENDED_PICK", Map.of("what", Text.of("sub.freeTrial"), "payBy", day));
+        assertThat(NoticeTexts.title(Language.EN, ended)).contains("Your free trial has ended");
+        assertThat(NoticeTexts.body(Language.EN, ended)).contains("Pick your plan and pay in Clozest by 10 Dec 2026, "
+                + "or customers won't find your salon from the next day.");
+        assertThat(NoticeTexts.title(Language.EN, Text.of("SUBSCRIPTION_HIDDEN_PICK")))
+                .contains("Customers can't find your salon");
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_HIDDEN_PICK"))).contains("Your salon is hidden "
+                + "on Clozest and takes no new online bookings. Pick your plan and pay in Clozest to show it again. "
+                + "Bookings already made stay.");
+        for (String key : List.of("SUBSCRIPTION_ENDED_PICK", "SUBSCRIPTION_HIDDEN_PICK")) {
+            assertThat(NoticeTexts.template(Language.EN, key + ".body").orElseThrow()).as(key)
+                    .doesNotContain("Clozest Grow").doesNotContain("Clozest Pro").doesNotContain("₹")
+                    .doesNotContain("{plan}").doesNotContain("{price}");
+        }
+        // And in every language: filled in (the trial's own word, the pay-by day), no plan or price named
+        for (Language l : Language.values()) {
+            String trialWord = NoticeTexts.template(l, "sub.freeTrial").orElseThrow();
+            assertThat(NoticeTexts.title(l, ended)).as(l.code())
+                    .hasValueSatisfying(t -> assertThat(t).contains(trialWord).doesNotContain("{"));
+            assertThat(NoticeTexts.body(l, ended)).as(l.code()).hasValueSatisfying(b -> assertThat(b)
+                    .contains("Clozest").contains("2026").doesNotContain("{"));
+            assertThat(NoticeTexts.title(l, Text.of("SUBSCRIPTION_HIDDEN_PICK"))).as(l.code()).isPresent();
+            assertThat(NoticeTexts.body(l, Text.of("SUBSCRIPTION_HIDDEN_PICK"))).as(l.code())
+                    .hasValueSatisfying(b -> assertThat(b).contains("Clozest").doesNotContain("{"));
+            for (String key : List.of("SUBSCRIPTION_ENDED_PICK", "SUBSCRIPTION_HIDDEN_PICK")) {
+                assertThat(NoticeTexts.template(l, key + ".body").orElseThrow()).as(l.code() + " " + key)
+                        .doesNotContain("Clozest Start").doesNotContain("Clozest Grow").doesNotContain("Clozest Pro")
+                        .doesNotContain("₹").doesNotContain("{plan}").doesNotContain("{price}");
+            }
+        }
         assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_AUTOPAY_PLAN", Map.of("plan", "Clozest Pro",
                 "price", IndianRupees.format(1999)))))
                 .contains("Clozest Pro: ₹1,999 will be paid each month by itself, until you stop it.");
@@ -95,6 +128,23 @@ class PanelNoticeTextsTest {
         for (Language l : Language.values()) {
             assertThat(NoticeTexts.body(l, wish)).as(l.code())
                     .hasValueSatisfying(b -> assertThat(b).contains("Sharma Hair").contains("Clozest"));
+        }
+    }
+
+    @Test
+    void theApprovalsTrialLineNamesProAndAllThreePricesInEveryLanguage() {
+        Text trial = Text.of("SHOP_APPROVED.trialPlan", Map.of("day", new Day(LocalDate.of(2026, 12, 20), "d MMM yyyy"),
+                "start", IndianRupees.format(499), "grow", IndianRupees.format(999), "pro", IndianRupees.format(1999)));
+        assertThat(NoticeTexts.render(Language.EN, "SHOP_APPROVED.trialPlan", trial.values()))
+                .contains(" Your free trial, with everything in Clozest Pro, runs until 20 Dec 2026, with up to 150 "
+                        + "WhatsApp messages a month. Before then, pick "
+                        + "your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a "
+                        + "month. Nothing to pay now.");
+        for (Language l : Language.values()) {
+            assertThat(NoticeTexts.render(l, "SHOP_APPROVED.trialPlan", trial.values())).as(l.code())
+                    .hasValueSatisfying(t -> assertThat(t).startsWith(" ").contains("Clozest Pro")
+                            .contains("₹499").contains("₹999").contains("₹1,999").contains("2026")
+                            .contains("150").contains("WhatsApp").doesNotContain("{"));
         }
     }
 }

@@ -136,6 +136,11 @@ class GooglePlayTest {
                 .isEqualTo("s-sub_1");
         assertThat(later.path("originalPreTaxAmount").path("priceMicros").asString()).isEqualTo("500000000");
         assertThat(later.path("originalTaxAmount").path("priceMicros").asString()).isEqualTo("0");
+        // Tanvi's P1: the product field Google requires on every recurring transaction, the first and each renewal
+        for (JsonNode body : java.util.List.of(first, later)) {
+            assertThat(body.path("recurringTransaction").path("externalSubscription").path("subscriptionType")
+                    .asString()).isEqualTo("RECURRING");
+        }
     }
 
     @Test
@@ -160,8 +165,9 @@ class GooglePlayTest {
         assertThat(calls).containsExactly(
                 "POST /androidpublisher/v3/applications/com.clozest.partner/purchases/subscriptions/p/tokens/"
                         + "tok-123456789:acknowledge {}",
-                "POST /androidpublisher/v3/applications/com.clozest.partner/purchases/subscriptions/p/tokens/"
-                        + "tok-123456789:cancel {}");
+                "POST /androidpublisher/v3/applications/com.clozest.partner/purchases/subscriptionsv2/tokens/"
+                        + "tok-123456789:cancel {\"cancellationContext\":{\"cancellationType\":"
+                        + "\"DEVELOPER_REQUESTED_STOP_PAYMENTS\"}}");
         status = 500;
         assertThat(play.cancel("tok-123456789")).isFalse();
         // Already acknowledged: fine; any other 400 is a failure (tried again later)

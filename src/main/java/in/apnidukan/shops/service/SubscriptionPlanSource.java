@@ -26,6 +26,16 @@ public class SubscriptionPlanSource implements SalonPlanSource {
     }
 
     @Override
+    public Optional<Integer> whatsAppCap(UUID shopId) {
+        return subscriptions.whatsAppCap(shopId);
+    }
+
+    @Override
+    public Optional<java.time.Instant> proEndedAt(UUID shopId) {
+        return subscriptions.proEndedAt(shopId);
+    }
+
+    @Override
     public Map<UUID, String> plansOf(Collection<UUID> shopIds) {
         Map<UUID, String> out = new HashMap<>();
         subscriptions.plansInEffect(shopIds).forEach((id, plan) -> out.put(id, plan.name()));

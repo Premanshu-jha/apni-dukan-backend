@@ -289,6 +289,277 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'CAP'")).isEqualTo(1);
     }
 
+    /**
+     * The salon's plan from a subscription row instead of salon_plans: in its Pro trial to {@code trialEnds} (paid:
+     * null), or a paid Pro month to {@code paidUntil}.
+     */
+    private void subscription(Instant trialEnds, Instant paidUntil) {
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        Instant access = paidUntil != null && paidUntil.isAfter(trialEnds) ? paidUntil : trialEnds;
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, paid_until, paid_plan, plan, "
+                        + "bookable_until, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, now(), now())", salon,
+                Timestamp.from(trialEnds), paidUntil == null ? null : Timestamp.from(paidUntil),
+                paidUntil == null ? null : "PRO", paidUntil == null ? null : "PRO",
+                Timestamp.from(access.plus(Duration.ofDays(4))));
+    }
+
+    @Test
+    void aTrialSalonAt150IsSkippedForTheCapOnTheSendPath() {
+        // Neha's 5a: the free trial has Pro's features and Grow's 150 a month, checked again just before sending
+        cameBefore(PHONE);
+        Instant due = keptTime();
+        subscription(NOW.plus(Duration.ofDays(20)), null);
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("cap", 150);
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        CLOCK.set(due);
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).isEmpty();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'CAP'")).isEqualTo(1);
+    }
+
+    @Test
+    void aPaidProSalonAt150StillSends() {
+        // A paid Pro month: 300 a month, so the 151st goes
+        cameBefore(PHONE);
+        Instant due = keptTime();
+        subscription(NOW.minus(Duration.ofDays(10)), NOW.plus(Duration.ofDays(20)));
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("cap", 300);
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        CLOCK.set(due);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT sent FROM whatsapp_month_counts WHERE shop_id = ? "
+                + "AND month = DATE '2026-12-01'", Integer.class, salon)).isEqualTo(151);
+    }
+
+    @Test
+    void aTrialSalonsMonthStartsAgainAtMidnightIndiaTimeOnTheFirstOnTheSendPath() {
+        cameBefore(PHONE);
+        keptTime();
+        subscription(Instant.parse("2027-01-20T04:30:00Z"), null);
+        String id = jdbc.queryForObject("SELECT ref_id::text FROM whatsapp_messages WHERE kind = 'REMINDER'",
+                String.class);
+        // The kept time moved to 1:01 AM on 1 Jan, India time (still 31 Dec in UTC): its reminder at 12:01 AM
+        Instant start = Instant.parse("2026-12-31T19:31:00Z");
+        jdbc.update("UPDATE appointments SET starts_at = ?, ends_at = ? WHERE id = ?::uuid", Timestamp.from(start),
+                Timestamp.from(start.plus(Duration.ofMinutes(30))), id);
+        jdbc.update("UPDATE whatsapp_messages SET send_at = ? WHERE kind = 'REMINDER'",
+                Timestamp.from(start.minus(Duration.ofHours(1))));
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        // 11:59 PM on 31 Dec India time: December's 150 of the trial's 150 used
+        CLOCK.set(Instant.parse("2026-12-31T18:29:00Z"));
+        assertThat(whatsApp.month(salon)).isEqualTo(new WalkInWhatsApp.MonthView(150, 150,
+                java.time.LocalDate.of(2026, 12, 1), true));
+        // 12:01 AM on 1 Jan India time: January's month, from none; the reminder goes and counts there
+        CLOCK.set(Instant.parse("2026-12-31T18:31:00Z"));
+        assertThat(whatsApp.month(salon)).isEqualTo(new WalkInWhatsApp.MonthView(0, 150,
+                java.time.LocalDate.of(2027, 1, 1), true));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT sent FROM whatsapp_month_counts WHERE shop_id = ? "
+                + "AND month = DATE '2027-01-01'", Integer.class, salon)).isEqualTo(1);
+    }
+
+    // ---------- Sneha's QA review (fix/full-review-qa) ----------
+
+    @Test
+    void aReassignedKeptWalkInsReminderNamesTheNewBarber() {
+        // A1: the barber is named when the reminder goes, not when it was queued
+        cameBefore(PHONE);
+        Instant due = keptTime();   // with Ravi
+        UUID imran = barber("Imran");
+        String id = jdbc.queryForObject("SELECT ref_id::text FROM whatsapp_messages WHERE kind = 'REMINDER'",
+                String.class);
+        Reply moved = post("/salon/appointments/" + id + "/reassign", Map.of("staffId", imran.toString()), owner);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        CLOCK.set(due);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).singleElement().satisfies(m -> assertThat(m.values().get(2)).isEqualTo("Imran"));
+    }
+
+    @Test
+    void aSalonPastItsTrialWithProAutoPayOnItsWayIsSkippedAt150() {
+        // A2: one rule (PlanRules.whatsAppCap): Pro's features from the AutoPay on its way, the trial's 150 until a
+        // paid month is recorded, on the send path too
+        cameBefore(PHONE);
+        Instant due = keptTime();
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        Instant trialEnd = NOW.minus(Duration.ofHours(2));
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, plan, "
+                        + "razorpay_subscription_id, razorpay_status, subscription_made_at, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, 'PRO', 'sub_ONITSWAY', 'AUTHENTICATED', ?, now(), now())", salon,
+                Timestamp.from(trialEnd), Timestamp.from(trialEnd.plus(Duration.ofDays(4))),
+                Timestamp.from(NOW.minus(Duration.ofDays(10))));
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("cap", 150);
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        CLOCK.set(due);
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).isEmpty();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'CAP'")).isEqualTo(1);
+    }
+
+    @Test
+    void theDashboardsRemindCountLeavesOutWalkInsWhenTheMonthIsUsedUp() {
+        // A5: the Dashboard's "Clozest reminds" counts only walk-ins a message would really go to (the sending rule)
+        pastWalkIn(PHONE, NOW.minus(Duration.ofDays(18)));   // Haircut, 21 days: due in 3 days
+        UUID visit = jdbc.queryForObject("SELECT appointment_id FROM walk_in_contacts WHERE phone = ? "
+                + "ORDER BY created_at DESC LIMIT 1", UUID.class, PHONE);
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, remind_at) "
+                + "VALUES (?, ?, ?, ?, ?)", visit, salon, PHONE, Timestamp.from(NOW.minus(Duration.ofDays(18))),
+                Timestamp.from(NOW.plus(Duration.ofDays(3))));
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).containsEntry("auto", 1);
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        CLOCK.advance(Duration.ofMinutes(6));   // past the Dashboard's 5 minutes kept
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).as("the month used up")
+                .containsEntry("auto", 0);
+        // ...and a number at its 4 messages this month is left out the same way
+        jdbc.update("DELETE FROM whatsapp_month_counts");
+        for (String at : List.of("2026-12-02T05:00:00Z", "2026-12-05T05:00:00Z", "2026-12-08T05:00:00Z",
+                "2026-12-11T05:00:00Z")) {
+            sentEarlier("COME_BACK", Instant.parse(at));
+        }
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).as("4 this month")
+                .containsEntry("auto", 0);
+    }
+
+    @Test
+    void aTimeKeptExactly75MinutesAheadGetsNoReminderAndOneKept75MinutesAndASecondAheadDoes() {
+        // A3: only kept MORE than 75 minutes ahead (REMIND_IF_AHEAD)
+        String other = "9848012346";
+        cameBefore(PHONE);
+        cameBefore(other);
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS,
+                "startAt", NOW.plus(Duration.ofMinutes(75)).toString()));
+        assertThat(count("whatsapp_messages WHERE kind = 'REMINDER'")).as("75:00 ahead").isZero();
+        Instant start = NOW.plus(Duration.ofMinutes(105));
+        CLOCK.set(start.minus(Duration.ofMinutes(75)).minusSeconds(1));
+        walkIn(Map.of("phone", other, "whatsappOk", true, "waWords", WORDS, "startAt", start.toString()));
+        assertThat(count("whatsapp_messages WHERE kind = 'REMINDER' AND phone = '" + other + "'"))
+                .as("75:01 ahead").isEqualTo(1);
+    }
+
+    @Test
+    void aKeptWalkInStartedEarlyIsChangedAndOneDueAfterItsStartIsLate() {
+        // A4: started early (in the chair before its reminder): SKIPPED CHANGED
+        cameBefore(PHONE);
+        Instant due = keptTime();
+        jdbc.update("UPDATE appointments SET status = 'IN_SERVICE', started_at = ? WHERE id = (SELECT ref_id FROM "
+                + "whatsapp_messages WHERE kind = 'REMINDER')", Timestamp.from(NOW));
+        CLOCK.set(due);
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'CHANGED'")).isEqualTo(1);
+        // The LATE check: a reminder still waiting at its walk-in's start time (the job was down) never goes
+        jdbc.update("DELETE FROM whatsapp_messages");
+        jdbc.update("UPDATE appointments SET status = 'COMPLETED' WHERE status = 'IN_SERVICE'");
+        String other = "9848012346";
+        cameBefore(other);
+        CLOCK.set(NOW);
+        Instant otherDue = keptTimeFor(other, NOW.plus(Duration.ofHours(4)));
+        CLOCK.set(otherDue.plus(Duration.ofHours(1)));   // the walk-in's own start
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'LATE'")).isEqualTo(1);
+        assertThat(SENT).isEmpty();
+    }
+
+    @Test
+    void comeBacksGoUntil2059ThenWaitForTenTheNextDayAndAWishAfter2059IsLate() {
+        // A4: the sending hours end at 21:00 India time
+        List<String> numbers = List.of("9848012346", "9848012347", "9848012348", "9848012349");
+        numbers.forEach(this::cameBefore);
+        Instant at2059 = india("2026-12-16T20:59");
+        Instant at2100 = india("2026-12-16T21:00");
+        waiting(numbers.get(0), "COME_BACK", List.of("Haircut", "Sharma Hair"), at2059);
+        waiting(numbers.get(2), "BIRTHDAY", List.of("Venu", "Sharma Hair"), india("2026-12-16T10:00"));
+        CLOCK.set(at2059);
+        assertThat(whatsApp.runOnce()).as("20:59: the come-back and the wish").isEqualTo(2);
+        waiting(numbers.get(1), "COME_BACK", List.of("Haircut", "Sharma Hair"), at2059);
+        waiting(numbers.get(3), "BIRTHDAY", List.of("Venu", "Sharma Hair"), india("2026-12-16T10:00"));
+        CLOCK.set(at2100);
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(jdbc.queryForMap("SELECT status, send_at FROM whatsapp_messages WHERE phone = ?", numbers.get(1)))
+                .containsEntry("status", "WAITING")
+                .containsEntry("send_at", Timestamp.from(india("2026-12-17T10:00")));
+        assertThat(jdbc.queryForMap("SELECT status, reason FROM whatsapp_messages WHERE phone = ?", numbers.get(3)))
+                .containsEntry("status", "SKIPPED").containsEntry("reason", "LATE");
+    }
+
+    @Test
+    void messagesGoAfter90DaysComeBacksAfter12MonthsAndWishesBeforeLastYear() {
+        // B1: WalkInRetentionJob's three lines, each a day either side
+        cameBefore(PHONE);
+        for (int days : new int[] {89, 91}) {
+            jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, "
+                            + "status, created_at, updated_at) VALUES (?, ?, ?, 'COME_BACK', ?, 'en', "
+                            + "ARRAY['Haircut', 'Sharma Hair'], ?, 'SENT', ?, ?)", UUID.randomUUID(), salon, PHONE,
+                    UUID.randomUUID(), Timestamp.from(NOW.minus(Duration.ofDays(days))),
+                    Timestamp.from(NOW.minus(Duration.ofDays(days))), Timestamp.from(NOW.minus(Duration.ofDays(days))));
+        }
+        UUID kept = UUID.randomUUID();
+        UUID gone = UUID.randomUUID();
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at) VALUES (?, ?, ?, ?), "
+                        + "(?, ?, ?, ?)", kept, salon, PHONE, Timestamp.from(NOW.minus(Duration.ofDays(364))), gone,
+                salon, PHONE, Timestamp.from(NOW.minus(Duration.ofDays(366))));
+        jdbc.update("INSERT INTO birthday_sent (shop_id, who, year, sent_at) VALUES (?, ?, 2025, ?), (?, ?, 2024, ?)",
+                salon, "P" + PHONE, Timestamp.from(NOW.minus(Duration.ofDays(300))), salon, "P" + PHONE,
+                Timestamp.from(NOW.minus(Duration.ofDays(700))));
+        retention.runOnce();
+        assertThat(jdbc.queryForList("SELECT created_at FROM whatsapp_messages", Timestamp.class))
+                .containsExactly(Timestamp.from(NOW.minus(Duration.ofDays(89))));
+        assertThat(jdbc.queryForList("SELECT appointment_id FROM walk_in_follow_ups", UUID.class)).containsExactly(kept);
+        assertThat(jdbc.queryForList("SELECT year FROM birthday_sent", Integer.class)).as("last year's stays")
+                .containsExactly(2025);
+    }
+
+    @Test
+    void aNumberGoesExactlyTwelveMonthsAfterItsLastVisit() {
+        // B2: 364 days and 23 hours after its last visit it stays; 365 days and a second after, it goes
+        String stays = "9848012346";
+        String goes = "9848012347";
+        pastWalkIn(stays, NOW.minus(Duration.ofDays(364)).minus(Duration.ofHours(23)));
+        pastWalkIn(goes, NOW.minus(Duration.ofDays(365)).minusSeconds(1));
+        retention.runOnce();
+        assertThat(count("walk_in_contacts WHERE phone = '" + stays + "'")).isEqualTo(1);
+        assertThat(count("walk_in_contacts WHERE phone = '" + goes + "'")).isZero();
+    }
+
+    @Test
+    void theHourOfNumbersStartsAtTheFirstAndLaterNumbersDontStretchIt() {
+        // H1: the set's hour runs from its first number (PEXPIRE only when it has none), never pushed on
+        assertThat(post("/salon/walk-ins/number", Map.of("phone", number(1)), owner).status()).isEqualTo(200);
+        String key = "rl:number-set:" + owner;
+        Long first = redis.getExpire(key);
+        assertThat(first).isBetween(3590L, 3600L);
+        redis.expire(key, Duration.ofSeconds(100));   // as if most of the hour had gone
+        assertThat(post("/salon/walk-ins/number", Map.of("phone", number(2)), owner).status()).isEqualTo(200);
+        assertThat(redis.getExpire(key)).as("a later number keeps the first's hour").isBetween(1L, 100L);
+        assertThat(redis.opsForSet().size(key)).isEqualTo(2L);
+    }
+
+    /** A walk-in of {@code phone} kept for {@code start} with Ravi, with its yes; returns when its reminder is due. */
+    private Instant keptTimeFor(String phone, Instant start) {
+        Reply kept = walkIn(Map.of("phone", phone, "whatsappOk", true, "waWords", WORDS, "startAt", start.toString()));
+        assertThat(kept.status()).as(kept.text()).isBetween(200, 201);
+        return start.minus(Duration.ofHours(1));
+    }
+
+    /** A message waiting to go to {@code phone} at {@code sendAt} (as the jobs queue them). */
+    private void waiting(String phone, String kind, List<String> params, Instant sendAt) {
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, status, "
+                        + "created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'en', ?::text[], ?, 'WAITING', ?, ?)",
+                UUID.randomUUID(), salon, phone, kind, "COME_BACK".equals(kind) ? UUID.randomUUID() : null,
+                "{" + String.join(",", params.stream().map(v -> "\"" + v + "\"").toList()) + "}",
+                Timestamp.from(sendAt), Timestamp.from(sendAt), Timestamp.from(sendAt));
+    }
+
+    private static Instant india(String localTime) {
+        return java.time.LocalDateTime.parse(localTime).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant();
+    }
+
     @Test
     void theReminderLineShowsOnlyWhileTheReminderWouldGo() {
         cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)

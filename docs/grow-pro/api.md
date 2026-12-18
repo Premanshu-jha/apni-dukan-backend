@@ -16,7 +16,8 @@ stream B or C: see `split.md`). Names and codes below are final unless marked *o
 - Errors: `{"code": "...", "message": "...", "details": {...}}`. The app shows its own words by `code`; `message` is
   English for logs. 429 and 503 carry `Retry-After` (seconds).
 - Phone numbers go in request bodies, never in a URL.
-- **Plans.** The salon's plan in effect is `plans.plan` in `GET /api/v1/shops/me/subscription` (the trial is Grow).
+- **Plans.** The salon's plan in effect is `plans.plan` in `GET /api/v1/shops/me/subscription` (the 30-day free trial is Pro, with Grow's
+  150 WhatsApp messages a month: Premanshu, 18 Dec 2026).
   A write that needs a higher plan answers **409 `PLAN_FEATURE`** (`details: {}`); reads leave the higher plan's
   fields null or say `"available": false`, as listed. The app hides what the plan doesn't have (spec §2): no pop-ups.
 - **Roles.** Owner; helper; barber (own sign-in). As today: `403 OWNER_ONLY`, `403 NOT_ALLOWED`,
@@ -97,11 +98,12 @@ doesn't have), 409 `BIRTHDAY_NEEDS_YES` (not a walk-in number with `YES`), 409 `
 
 ### 1.5 `GET /api/v1/salon/whatsapp/month` (new)
 
-Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01", "live": true}`. `cap`: Grow and trial 150, Pro
+Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01", "live": true}`. `cap`: Grow and the trial 150, a paid Pro month
 300, Start 0. `live: false` (Deepak 3): WhatsApp isn't set up yet: say messages aren't on yet, never that they go.
 Restarts at 00:00 India time on the 1st. Messages not sent (STOP, cap, not set up) don't count. Every plan's cap is
-also in the Subscription view, `plans.whatsAppCaps`: `{"START": 0, "GROW": 150, "PRO": 300}` (the trial has Grow's),
-so the app keeps no constant of its own.
+also in the Subscription view, `plans.whatsAppCaps`: `{"START": 0, "GROW": 150, "PRO": 300}` (each paid plan's), with
+`plans.trialWhatsAppCap` (150: the trial is Pro but keeps Grow's cap) and `plans.whatsAppCap` (this salon's now: 150 in
+the trial, else its plan's), so the app keeps no constant of its own and never shows 300 in the trial.
 
 ### 1.6 Every salon appointment: `whatsAppReminderAt` (new field)
 
@@ -250,7 +252,11 @@ visit counts once it is done (completed, with a priced service), one a day per c
 online customers by their account, walk-ins only by their number, only while the salon is on Pro, from the day it is
 on Pro (`proFrom`). After `every − 1` counted visits the reward is earned; the next visit is the reward visit. Visits
 count for 12 months after the customer's last one. Leaving Pro: nothing new counts; an earned reward is still given for
-30 days. The backend works every price out; the app never computes money.
+30 days. The backend works every price out; the app never computes money. The free trial is Pro (18 Dec 2026):
+loyalty counts from its first day; when the trial ends (or a downgrade or lapse takes effect) the salon leaves Pro:
+rewards already earned stay usable for 30 days from then (the free times keep their struck `rewardTotalPaise`, a
+booking or walk-in still takes the lower of offer and reward), then they're no longer given; nothing new is earned
+and visits stop counting.
 
 ### 4.1 `GET /api/v1/salon/loyalty`, `PUT /api/v1/salon/loyalty`
 
@@ -331,6 +337,13 @@ visit.
   Shown is charged (N2): both read the same earned reward. A salon back on Pro shows and charges a reward earned
   before it left, however long ago. A visit completed in the last minute or two is counted by LoyaltyJob for both at
   once (it reads completions about a minute late, `LAG`): neither the free times nor the booking use it before then.
+- **The salon's loyalty rule in the customer app** (Pooja's H2; optional, older apps ignore it): the same free times
+  carry `"loyalty": {"every": 6, "percent": 50, "count": 4}` while the salon's loyalty counts (on Pro), else `null`
+  (also in the 30 days after Pro, when nothing new counts, while moving a booking, and at a Pro salon where loyalty
+  hasn't run yet: its first booking or walk-in priced starts it). Read in the same one read as `reward`. `every` and `percent` are the
+  salon's rule (`PUT /salon/loyalty`), for "Every {every}th visit: {percent}% off"; `count` is this customer's visits
+  already counted there since their last reward, not the next one (done visits only, as `count` on
+  `POST /salon/loyalty/number`). `reward` is unchanged. Read only.
 
 ### 4.4 `GET /api/v1/salon/customers/{id}/loyalty` (the customer's page, C08/C09)
 
@@ -369,7 +382,13 @@ null ("Walk-ins count for loyalty only with their number").
 ## 6. Priority support (Pro) — built (stream C)
 
 - Tickets from someone (owner, helper, barber) of a Pro salon get `"pro": true` when made (kept if the salon drops
-  later); admin list items have `pro`, `callbackAt`, `callbackDoneAt`; `GET /api/v1/admin/tickets?pro=true`.
+  later); admin list items (and a ticket's own page) have `pro`, `callbackAt`, `callbackDoneAt` and `callbackDueAt`
+  (when the call-back is due: the stored due time, the next 10 AM after asking; an older call-back without one: its
+  `callbackAt`, so due at once; null for other tickets); `GET /api/v1/admin/tickets?pro=true`.
+  `GET /api/v1/admin/tickets/counts` adds `callbacksWaiting` (call-backs not marked called, on tickets not resolved)
+  and `callbacksOverdue` (those due by now, by `callbackDueAt`), for the same people as its other counts (a support
+  person's own tickets, a super admin's everyone's). Use these, not the admin's own copy of the 10 AM rule. Due soon
+  and Overdue (views and counts) take an older call-back without a stored due time as due at once too.
 - "We reply to Pro salons first": `GET /api/v1/admin/tickets` (every view but `TO_TELL`) lists Pro tickets first on
   every page, then newest activity. The next page: `before`, `beforeId` and `beforePro` — the last item's
   `lastMessageAt`, `id` and `pro` (`beforePro` may be left out: read from that ticket). Read in index order, one
@@ -388,11 +407,17 @@ null ("Walk-ins count for loyalty only with their number").
   the person can't open. Asking again starts the count from 0.
 - **The salon's plan and payments, for support** (Deepak's 1): `GET /api/v1/admin/tickets/{id}/shop-plan` → 200
   `{"shopName", "role" (the ticket person's: OWNER / HELPER / BARBER), "plan" ("START" | "GROW" | "PRO", in effect
-  now), "pricePerMonth" (that plan's, rupees), "state" ("NONE" | "TRIAL" | "PAID" | "AUTOPAY" | "GRACE" | "HIDDEN",
+  now), "pricePerMonth" (that plan's, rupees; in the free trial the price its AutoPay will charge when "autoPay" is
+  "ON", else 0: the free trial), "state" ("NONE" | "TRIAL" | "PAID" | "AUTOPAY" | "GRACE" | "HIDDEN",
   as the owner's screen), "trialEndsAt", "paidUntil", "autoPay" ("ON" | "STOP_PENDING" | "OFF"), "paysWith"
   ("RAZORPAY" | "GOOGLE_PLAY" | null), "autoPayMethod" ("CARD" | "UPI" | "NETBANKING" | "GOOGLE_PLAY" | null),
   "planChangeWaiting": {"to" ("START" | "GROW" | "PRO"), "from" (when it starts, or null)} | null, "lastPayment":
-  {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"), "test"} | null}`. `autoPay` is `ON` whenever the method in
+  {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"), "test"} | null, "autoPayFailed" (boolean), "failedWith" ("GOOGLE_PLAY" | "RAZORPAY_UPI" | "RAZORPAY_CARD" |
+  "RAZORPAY_NETBANKING" | null: only with autoPayFailed, section 11)}`.
+  `autoPayFailed` is the owner's screen's own `autoPayFailed`: the salon's AutoPay couldn't take a payment (Razorpay
+  retrying a failed charge or given up, a charge more than a day overdue, or Google Play retrying a failed renewal in
+  its grace period or account hold). Such an AutoPay isn't running, so `autoPay` is then `OFF` (or `STOP_PENDING`):
+  with `autoPayFailed` true, say "AutoPay payment failed", not "AutoPay off". `autoPay` is `ON` whenever the method in
   use still renews (B3), `STOP_PENDING` only when none does and a stop waits for Razorpay or Google, and `paysWith`
   then names the method whose stop waits. `autoPayMethod` says how that AutoPay is paid, which decides how the owner
   stops it (a card in the bank's app, UPI in the UPI app, Google Play in the Play Store), from what is stored (the
@@ -561,10 +586,10 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 
 ## 8. Who sees what
 
-| Feature | Start | Grow, trial | Pro | Owner | Helper | Barber |
+| Feature | Start | Grow | Pro, trial | Owner | Helper | Barber |
 |---|---|---|---|---|---|---|
 | Tick, number state, birthdays | no tick | yes | yes | yes | yes | with walk-in access |
-| Month count | cap 0 | 150 | 300 | yes | yes | yes |
+| Month count | cap 0 | 150 | 300 (the trial: 150) | yes | yes | yes |
 | Barbers' week | no | yes | yes | yes | yes | no |
 | Answer leave | no | yes | yes | yes | no | no |
 | Ask for leave | no | yes | yes | — | — | yes |
@@ -603,3 +628,34 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
   it is approved there; otherwise the plain English reply, as before.
 - **M13 delete answer** gains `googlePlayStopPending` (the same name as Divya's M3): the Google Play renewal was asked
   to stop and Google hasn't confirmed it yet. Nothing is refunded.
+
+## 11. Legal round (Pooja, `fix/legal-review`, 18 Dec 2026; V244)
+
+- **Stop AutoPay by the owner** (M2): `POST /api/v1/shops/me/subscription/stop-autopay`, no body, owner only → 200
+  the subscription (as `GET /shops/me/subscription`). The salon's Razorpay AutoPay (UPI, card or netbanking) is
+  cancelled right after the commit and retried until Razorpay confirms (`autoPayStopPending` meanwhile); a plan
+  change waiting is dropped; the month paid is kept; a charge Razorpay still makes after the stop is refunded in full
+  (`AFTER_STOP`), as a stop by support. Idempotent under the salon's row lock: a second tap, two servers, or nothing
+  (left) to stop answer 200 with the same view. 403 `OWNER_ONLY`, 409 `SUBSCRIPTION_NOT_STARTED`, 409
+  `STOP_IN_GOOGLE_PLAY` when Google Play renews the salon (or is retrying its renewal): nothing is changed; open
+  Play's page `https://play.google.com/store/account/subscriptions?sku={inAppProductId}&package={the app's package}`.
+- **`playRetrying`** (boolean) on the subscription (`GET /shops/me/subscription` and every answer that returns it):
+  true while Google Play is retrying a failed renewal (its grace period or account hold). With `autoPayFailed` true:
+  Google's failure when `playRetrying`, Razorpay's otherwise.
+- **A plan change while Google retries:** `POST /shops/me/subscription/plan` → 409 `PLAN_CHANGE_NEEDS_PAYMENT`
+  ("Pay for this month another way first…"), and `plans.changeBlocked` / `plans.upgradeBlocked` say
+  `PLAN_CHANGE_NEEDS_PAYMENT`. The checkout (which drops the Play purchase once its AutoPay is approved) still works.
+- **A checkout naming no plan** (M6): `POST /shops/me/subscription/checkout` without `plan` → 409 `PLAN_NEEDED`
+  ("Update the app to pick your plan.") unless the owner picked a plan before (that pick is reopened) or Google Play
+  is retrying the salon's renewal (the Play purchase's plan, Grow if Google gave none). Never Grow by default.
+- **The notice before the first AutoPay charge** (M3): `SUBSCRIPTION_FIRST_CHARGE`, once per Razorpay subscription,
+  from 3 days before an approved AutoPay's first charge, between 9 AM and 9 PM India time: "Your free trial ends on
+  {day}: {plan}, ₹{price}, is taken by AutoPay then. To stop it, open Subscription in the app." ("Your paid month ends
+  on {day}: …" after a paid month). Opens the Subscription page. English only for now.
+- **Support's code SMS** (M1): `…/account-deletion/send-code` sends the code on its own template
+  (`MSG91_SUPPORT_CODE_TEMPLATE_ID`); without it, 503 `SUPPORT_CODE_SMS_OFF` and no code is made or sent (never the
+  sign-in code's SMS).
+- **`failedWith`** on support's shop-plan (`GET /api/v1/admin/tickets/{id}/shop-plan`): set only while
+  `autoPayFailed` is true: `GOOGLE_PLAY` (Google retrying its renewal), `RAZORPAY_UPI`, `RAZORPAY_CARD` or
+  `RAZORPAY_NETBANKING` (the method Razorpay's webhooks reported for the subscription); `null` otherwise, and when
+  Razorpay's method isn't known.

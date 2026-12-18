@@ -35,7 +35,7 @@ import java.util.UUID;
  * 200 salons a transaction, one server at a time (JobLeases), only from 9 AM to 9 PM India time (no messages at night,
  * as the subscription notices). Salons created after the release (release_marks, V230) are never told, and nobody is
  * told before the trials were counted from the release (subscription_enforcement: written by the first server with
- * payments set up; PlanLaunchStore.due).
+ * payments set up; PlanLaunchStore.due), nor a salon whose free trial isn't in effect (the notice promises Pro).
  */
 @Component
 public class PlanLaunchNoticeJob {
@@ -105,7 +105,7 @@ public class PlanLaunchNoticeJob {
         int told = 0;
         List<UUID> batch;
         do {
-            batch = store.due(BATCH);
+            batch = store.due(now, BATCH);
             List<UUID> these = batch;
             Integer sent = transactions.execute(s -> {
                 int n = 0;
@@ -133,8 +133,8 @@ public class PlanLaunchNoticeJob {
         String day = DAY.format(releaseDate);
         subscriptions.tell(shopId, TYPE, URL, "New plans",
                 "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro ₹1,999 a month. "
-                        + "Your salon has everything in Clozest Grow, at no extra cost, for at least 30 days from "
-                        + day + ". See what each plan gives and pick yours in Subscription before then. "
+                        + "Your salon has everything in Clozest Pro, at no extra cost, for at least 30 days from "
+                        + day + ", with up to 150 WhatsApp messages a month. See what each plan gives and pick yours in Subscription before then. "
                         + "Our terms, refund policy and privacy policy changed on " + day + ": read them.",
                 now, Notifications.Text.of(TYPE, Map.of("day", new Notifications.Day(releaseDate, DAY_PATTERN))));
     }

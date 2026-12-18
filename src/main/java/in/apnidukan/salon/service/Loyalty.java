@@ -41,7 +41,10 @@ import java.util.UUID;
  *       The backend works the money out; the app shows it. A reward priced into a visit is HELD by it: used when the
  *       visit is done, given back when it is cancelled or missed (LoyaltyJob).</li>
  *   <li><b>Leaving Pro.</b> No new visits count; an earned reward is still given for 30 days after the salon left Pro
- *       (the terms: "if this reward ends at the salon, a reward you've earned stays for 30 days").</li>
+ *       (the terms: "if this reward ends at the salon, a reward you've earned stays for 30 days"), counted from the
+ *       moment its plan changed (SalonFeatures.proEndedAt), to the same clock time 30 days later. Then the rewards
+ *       earned before it expire: not given, and not brought back if the salon comes back to Pro later (the rewards
+ *       go then, with the visits that earned them: LoyaltyStore.onPro).</li>
  *   <li><b>A change of the rule</b> counts for new visits: visits already counted stay, a reward already earned keeps
  *       its percent (Y06's changeNote). A customer who already has as many visits as the new rule asks gets their
  *       reward at their next visit.</li>
@@ -54,7 +57,7 @@ import java.util.UUID;
 public class Loyalty {
 
     /** An earned reward is given this long after the salon left Pro. */
-    static final Duration HONOUR = Duration.ofDays(30);
+    static final Duration HONOUR = LoyaltyStore.HONOUR;
     /** Visits count for this long after the customer's last visit. */
     static final Duration KEEP = Duration.ofDays(365);
     /** Rewards given per page. */
@@ -344,15 +347,61 @@ public class Loyalty {
      * The customer app's free times: the reward the customer's next booking here would use, read only: nothing is
      * written, locked or held. Shown is charged: a reward is EARNED when the visit that makes it is counted
      * (LoyaltyJob) or when the owner's new rule makes it due (change: LoyaltyStore.earnDue), and price() uses an
-     * EARNED one while the salon is on Pro or within the 30 days after. One indexed read; the plan is read only for a
-     * customer with an EARNED reward at a salon loyalty last saw leave Pro over 30 days ago (back on Pro: shown).
+     * EARNED one while the salon is on Pro or within the 30 days after. The same read and the same rule as
+     * {@link #forFreeTimes} (Siddharth's G6: one rule, {@link #shown}).
      */
     public Optional<Reward> rewardToShow(UUID shopId, String who, Instant now) {
-        Optional<int[]> earned = store.earnedReward(shopId, who, now);
-        if (earned.isEmpty() || earned.get()[1] == 0 && !features.pro(shopId)) {
-            return Optional.empty();
+        return forFreeTimes(shopId, who, now).reward();
+    }
+
+    /** What the customer app's free times show: the reward their next booking uses, and the salon's rule (H2). */
+    public record FreeTimes(Optional<Reward> reward, Optional<in.apnidukan.salon.api.BookingResponses.LoyaltyRule> rule) {
+    }
+
+    /**
+     * The free times' loyalty in one read (Pooja's H2): the reward ({@link #shown}); and the rule with this
+     * customer's count while the salon's loyalty counts (on Pro as loyalty last saw it: loyalty_settings, kept up to
+     * date at each booking, walk-in and loyalty page; a Pro salon whose loyalty was never used yet shows none, H2's
+     * accepted case). Read only.
+     */
+    public FreeTimes forFreeTimes(UUID shopId, String who, Instant now) {
+        LoyaltyStore.FreeTimesRead c = store.freeTimesRead(shopId, who, VISITS_READ);
+        Optional<Reward> reward = Optional.empty();
+        if (c.rewardPercent() != null && shown(c.proFrom(), c.proUntil(), c.expiredBefore(), c.rewardEarnedAt(), now,
+                () -> features.pro(shopId))) {
+            reward = Optional.of(new Reward(null, shopId, who, c.rewardPercent(), "EARNED", now, null));
         }
-        return Optional.of(new Reward(null, shopId, who, earned.get()[0], "EARNED", now, null));
+        Optional<in.apnidukan.salon.api.BookingResponses.LoyaltyRule> rule =
+                c.every() != null && c.proFrom() != null && c.proUntil() == null
+                        ? Optional.of(new in.apnidukan.salon.api.BookingResponses.LoyaltyRule(c.every(), c.percent(),
+                                count(c.visits(), now)))
+                        : Optional.empty();
+        return new FreeTimes(reward, rule);
+    }
+
+    /**
+     * The one rule for whether an EARNED reward (earned at {@code earnedAt}) is still given, from the salon's
+     * loyalty_settings as loyalty last saw them (Siddharth's G6: the free times and every other read go through it):
+     * <ul>
+     *   <li>expired: earned before expired_before (back on Pro after its 30 days closed: LoyaltyStore.onPro, F1);</li>
+     *   <li>given: loyalty knows it is on Pro, or it left less than 30 days ago (Loyalty.HONOUR);</li>
+     *   <li>expired: it left and those 30 days are over, whenever the reward was earned (F6: nobody earns while off
+     *       Pro, so no EARNED reward outlives them), whatever the plan now;</li>
+     *   <li>else (loyalty never saw it on Pro) given only when its plan is Pro now ({@code proNow}, asked only
+     *       then).</li>
+     * </ul>
+     * The same 30 days as {@link #windowClosed}; LoyaltyStore.openReward leaves out the first case in SQL for
+     * pricing, which reads the plan itself (standing).
+     */
+    static boolean shown(Instant proFrom, Instant proUntil, Instant expiredBefore, Instant earnedAt, Instant now,
+                         java.util.function.BooleanSupplier proNow) {
+        if (expiredBefore != null && earnedAt.isBefore(expiredBefore)) {
+            return false;
+        }
+        if (proFrom != null && (proUntil == null || proUntil.isAfter(now.minus(HONOUR)))) {
+            return true;
+        }
+        return proUntil == null && proNow.getAsBoolean();
     }
 
     /** The reward a booking being moved holds (read only), for its free times' prices; empty when none. */
@@ -459,7 +508,11 @@ public class Loyalty {
 
     /** The customer's counted visits since their last reward, within 12 months of each other and of now. */
     int count(UUID shopId, String who, Instant now) {
-        List<Counted> visits = store.visitsAfter(shopId, who, store.lastEarned(shopId, who), VISITS_READ);
+        return count(store.visitsAfter(shopId, who, store.lastEarned(shopId, who), VISITS_READ), now);
+    }
+
+    /** As above, of visits already read (newest first). */
+    static int count(List<Counted> visits, Instant now) {
         int n = 0;
         Instant newer = now;
         for (Counted v : visits) {
@@ -496,10 +549,24 @@ public class Loyalty {
         }
         Settings s = row.get();
         if (s.proUntil() == null) {
-            store.offPro(shopId, now);
-            s = new Settings(s.every(), s.percent(), s.proFrom(), now);
+            // From the moment the plan changed, not when it was noticed (Neha's 3a); another server may have written it
+            Instant ended = features.proEndedAt(shopId, now);
+            store.offPro(shopId, ended);
+            Settings seen = s;
+            s = store.settings(shopId).filter(r -> r.proUntil() != null)
+                    .orElseGet(() -> new Settings(seen.every(), seen.percent(), seen.proFrom(), ended));
         }
-        return new Standing(now.isBefore(s.proUntil().plus(HONOUR)) ? State.HONOUR : State.OFF, s);
+        return new Standing(windowClosed(s, now) ? State.OFF : State.HONOUR, s);
+    }
+
+    /**
+     * The 30 days after the salon left Pro are over (now at or after pro_until + 30 days, the same clock time, no
+     * rounding to midnight): the rewards earned are no longer given, and coming back to Pro later doesn't bring them
+     * back (the owner's rule: "usable for 30 days after leaving Pro"; a HELD one given back after it is deleted).
+     * The same rule: {@link #shown} and, in SQL, LoyaltyStore.onPro.
+     */
+    static boolean windowClosed(Settings s, Instant now) {
+        return s != null && s.proUntil() != null && !now.isBefore(s.proUntil().plus(HONOUR));
     }
 
     static ApiException planFeature() {

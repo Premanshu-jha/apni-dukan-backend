@@ -73,8 +73,7 @@ class SalonDashboardTest {
     }
 
     private SalonDashboard dashboard(int atOnce) {
-        return new SalonDashboard(access, store, plans, mock(in.apnidukan.common.context.WhatsAppOptOuts.class),
-                () -> true, limits, clock, 60, atOnce, 5, 100);
+        return new SalonDashboard(access, store, plans, () -> true, limits, clock, 60, atOnce, 5, 100);
     }
 
     private SalonDashboard on() {
@@ -411,17 +410,49 @@ class SalonDashboardTest {
     }
 
     @Test
-    void dueSaysClozestRemindsTheWalkInsOnWhatsAppButNotTheNumbersThatRepliedStop() {
+    void dueSaysClozestRemindsTheWalkInsOnWhatsAppTheSendingRuleSaysWouldGetOne() {
         when(plans.planOf(SHOP)).thenReturn(Optional.of(in.apnidukan.salon.domain.SalonPlan.GROW));
+        List<String> phones = List.of("9848012345", "9848012346", "9848012347");
         when(store.due(eq(SHOP), any(), any(), any(), anyInt())).thenReturn(new DashboardStore.DueList(5, 1,
-                List.of(), List.of("9848012345", "9848012346", "9848012347")));
-        in.apnidukan.common.context.WhatsAppOptOuts optOuts = mock(in.apnidukan.common.context.WhatsAppOptOuts.class);
-        when(optOuts.stoppedAmong(any())).thenReturn(java.util.Set.of("9848012346"));
-        SalonDashboard d = new SalonDashboard(access, store, plans, optOuts, () -> true, limits, clock, 60, 3, 5, 100);
+                List.of(), phones));
+        // The sending's own rule says two of the three would get one (the third replied STOP, say)
+        List<java.util.Collection<String>> asked = new java.util.ArrayList<>();
+        SalonDashboard d = new SalonDashboard(access, store, plans, live((shop, p) -> {
+            asked.add(p);
+            return 2;
+        }), limits, clock, 60, 3, 5, 100);
         assertThat(d.dashboard(OWNER, null, null).due().auto()).as("1 online + 2 walk-ins").isEqualTo(3);
-        // Deepak 3: before WhatsApp is set up no walk-in is counted as reminded
-        SalonDashboard notLive = new SalonDashboard(access, store, plans, optOuts, () -> false, limits, clock, 60, 3, 5,
-                100);
+        assertThat(asked).containsExactly(phones);
+        // Deepak 3: before WhatsApp is set up no walk-in is counted as reminded (the default: none)
+        SalonDashboard notLive = new SalonDashboard(access, store, plans, () -> false, limits, clock, 60, 3, 5, 100);
         assertThat(notLive.dashboard(OWNER, null, null).due().auto()).as("the online one only").isEqualTo(1);
+    }
+
+    @Test
+    void dueAutoLeavesOutWalkInsWhenTheMonthIsUsedUp() {
+        // Sneha's A5: the count is the sending rule's (WalkInWhatsApp.wouldGo, tested end to end in WWIT
+        // theDashboardsRemindCountLeavesOutWalkInsWhenTheMonthIsUsedUp): this month's messages used up, none would go
+        when(plans.planOf(SHOP)).thenReturn(Optional.of(in.apnidukan.salon.domain.SalonPlan.GROW));
+        when(store.due(eq(SHOP), any(), any(), any(), anyInt())).thenReturn(new DashboardStore.DueList(4, 1,
+                List.of(), List.of("9848012345", "9848012346")));
+        SalonDashboard d = new SalonDashboard(access, store, plans, live((shop, p) -> 0), limits, clock, 60, 3, 5,
+                100);
+        assertThat(d.dashboard(OWNER, null, null).due().auto()).as("the online one only").isEqualTo(1);
+    }
+
+    /** WhatsApp set up, and the sending rule's answer for the Dashboard's walk-ins. */
+    private static in.apnidukan.common.context.WalkInWhatsAppLive live(
+            java.util.function.BiFunction<UUID, java.util.Collection<String>, Integer> rule) {
+        return new in.apnidukan.common.context.WalkInWhatsAppLive() {
+            @Override
+            public boolean live() {
+                return true;
+            }
+
+            @Override
+            public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
+                return rule.apply(shopId, phones);
+            }
+        };
     }
 }

@@ -8,6 +8,7 @@ import in.apnidukan.shops.domain.Plan;
 import in.apnidukan.shops.domain.ShopMember;
 import in.apnidukan.shops.domain.ShopRole;
 import in.apnidukan.shops.repo.PaymentLedger;
+import in.apnidukan.shops.repo.PaymentFollowUpStore;
 import in.apnidukan.shops.repo.PlanChangeStore;
 import in.apnidukan.shops.repo.PlanChangeStore.Change;
 import in.apnidukan.shops.repo.PlayReportStore;
@@ -24,8 +25,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
@@ -130,6 +129,7 @@ public class PlanChanges {
 
     private final SubscriptionStore store;
     private final PlanChangeStore changes;
+    private final PaymentFollowUpStore queue;
     private final PlanCatalog catalog;
     private final PlanCheck planCheck;
     private final RazorpayGateway razorpay;
@@ -149,12 +149,14 @@ public class PlanChanges {
     public PlanChanges(SubscriptionStore store, PlanChangeStore changes, PlanCatalog catalog, PlanCheck planCheck,
                        RazorpayGateway razorpay,
                        ShopMemberRepository members, PaymentLedger ledger, PlayReports reports,
-                       PlayReportStore reportStore, GooglePlay googlePlay,
-                       Notifications notifications, JobLeases leases, PlatformTransactionManager transactions,
+                       PlayReportStore reportStore, GooglePlay googlePlay, PaymentFollowUpStore queue,
+                       PaymentFollowUps followUps, Notifications notifications, JobLeases leases, PlatformTransactionManager transactions,
                        Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs,
                        @Value("${app.subscriptions.logo-url:https://partner.clozest.in/icon-512.png}") String logoUrl) {
         this.store = store;
         this.changes = changes;
+        this.queue = queue;
+        this.followUps = followUps;
         this.catalog = catalog;
         this.planCheck = planCheck;
         this.razorpay = razorpay;
@@ -172,6 +174,9 @@ public class PlanChanges {
         this.jobs = jobs;
         this.logoUrl = logoUrl;
     }
+
+    /** Tanvi's P8: where the calls to Razorpay after a commit go (in the background). */
+    private final PaymentFollowUps followUps;
 
     /** What change() decided under the lock: the change, and what this server must ask Razorpay for (if anything). */
     private record Decided(Change change, Step step, boolean create, Instant markedAt, String liveSubscription) {
@@ -247,7 +252,7 @@ public class PlanChanges {
                 })), null);
             } else if (d.step() == Step.APPROVE_AUTOPAY && d.create()) {
                 RazorpayGateway.Created created = razorpay.createSubscription(shopId, c.periodEnd(),
-                        catalog.razorpayPlan(to), c.id());
+                        catalog.razorpayPlan(to), c.id(), now().plus(SubscriptionService.AUTHORISE_FOR));
                 saved(Boolean.TRUE.equals(transactions.execute(s -> {
                     store.lock(shopId);
                     return changes.saveSubscription(c.id(), created.id(), d.markedAt(), now());
@@ -444,8 +449,77 @@ public class PlanChanges {
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}") || amount <= 0 || !razorpay.keysSet()) {
             return "IGNORED";
         }
-        razorpay.capture(paymentId, amount);
+        // Tanvi's P8: kept (payment_follow_ups) and asked in the background, so the webhook answers at once; the job
+        // asks again until Razorpay has it captured
+        Instant now = now();
+        transactions.executeWithoutResult(s -> {
+            queue.add(PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE, paymentId, null, orderId, null, amount, now);
+            afterCommit(() -> ownTransaction.execute(t ->
+                    queue.claimOne(PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE, paymentId, now())).ifPresent(this::captureNow));
+        });
         return "CAPTURE_ASKED";
+    }
+
+    /**
+     * Asks Razorpay to capture a claimed payment_follow_ups row; never throws (the job tries again). Siddharth's G5:
+     * only while its change is still OPEN (waiting for this difference). A change replaced, dropped or paid meanwhile
+     * (or none) would only be refunded once captured, so it is not captured: Razorpay refunds a payment left
+     * authorised to the owner by itself, once the account's capture timeout has passed (3 days by default, set in
+     * Razorpay's Dashboard, Payment Capture Settings: razorpay.com/docs/payments/refunds/auto-refunds). The row is
+     * done. A paid change was captured already, by the payment that paid it.
+     */
+    void captureNow(PaymentFollowUpStore.Due c) {
+        Optional<Change> change = c.razorpayOrderId() == null ? Optional.empty() : changes.byOrder(c.razorpayOrderId());
+        if (change.isEmpty() || !"OPEN".equals(change.get().status())) {
+            ownTransaction.executeWithoutResult(s -> queue.done(c, now()));
+            log.info("Not capturing payment {}: its plan change is {} (Razorpay refunds it uncaptured)", c.refId(),
+                    change.map(Change::status).orElse("not found"));
+            return;
+        }
+        try {
+            // Nikhil's F3: "already captured" is done, never a "capture it by hand" ERROR
+            razorpay.captureOrConfirm(c.refId(), c.amountPaise());
+            ownTransaction.executeWithoutResult(s -> queue.done(c, now()));
+        } catch (RuntimeException e) {
+            Boolean failed = ownTransaction.execute(s -> queue.notDone(c, now()));
+            if (Boolean.TRUE.equals(failed)) {
+                log.error("Couldn't capture plan-change payment {} after {} tries: capture it by hand in Razorpay, or "
+                        + "it is refunded to the owner by Razorpay", c.refId(), c.attempts());
+            } else {
+                log.warn("Couldn't capture payment {} now; will try again", c.refId());
+            }
+        }
+    }
+
+    /** The captures still to ask (the job's round, every minute); returns how many it asked. */
+    public int retryCaptures(int limit) {
+        if (!razorpay.keysSet()) {
+            return 0;
+        }
+        // G2: a claim gone stale after its last try is given up (done by hand), never taken again
+        List<PaymentFollowUpStore.Due> failed = ownTransaction.execute(s ->
+                queue.failStale(PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE, now()));
+        for (PaymentFollowUpStore.Due f : failed == null ? List.<PaymentFollowUpStore.Due>of() : failed) {
+            log.error("Couldn't capture plan-change payment {} after {} tries (its server stopped each time): capture "
+                    + "it by hand in Razorpay, or it is refunded to the owner by Razorpay", f.refId(), f.attempts());
+        }
+        List<PaymentFollowUpStore.Due> due = ownTransaction.execute(s ->
+                queue.claim(PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE, now(), limit));
+        if (due == null) {
+            return 0;
+        }
+        due.forEach(this::captureNow);
+        return due.size();
+    }
+
+    /** The refunds still due (the job's round, every minute), each claimed before it is sent. */
+    public int retryRefunds(int limit) {
+        if (!razorpay.keysSet()) {
+            return 0;
+        }
+        List<PlanChangeStore.RefundDue> due = changes.refundsDue(now().minus(REFUND_RETRY), limit);
+        due.forEach(r -> refundNow(r.paymentId(), r.amountPaise()));
+        return due.size();
     }
 
     /**
@@ -576,8 +650,11 @@ public class PlanChanges {
         boolean oldLive = old != null && !old.equals(c.subscriptionId()) && !OVER.contains(r.razorpayStatus());
         boolean app = old != null && store.openedInApp(r.shopId(), old);
         // Made in the Play Store app with its own token: the new subscription's charges are reported with it
+        Optional<String> token = changes.appToken(c.id());
         store.promote(r.shopId(), c.subscriptionId(), c.toPlan(), c.subscriptionMadeAt(), status, at, app,
-                changes.appToken(c.id()).orElse(null), now);
+                token.orElse(null), now);
+        // Tanvi's P6: made through Google's choice screen: reported to Google now, as a ₹0 first transaction
+        token.ifPresent(t -> reports.recordChangeStart(r.shopId(), c.id(), c.subscriptionId(), t, now));
         changes.end(c.id(), "DONE", now);
         if (oldLive) {
             cancelAfterCommit(old, r.shopId(), now);
@@ -640,8 +717,13 @@ public class PlanChanges {
         }
         String receipt = PlanChangeStore.receipt(paymentId, failures.get());
         try {
-            if (razorpay.refund(paymentId, amountPaise, receipt) == RazorpayGateway.RefundResult.DONE) {
-                ownTransaction.executeWithoutResult(s -> changes.refunded(paymentId, now()));
+            String reason = ownTransaction.execute(s -> changes.refundReason(paymentId).orElse(null));
+            if (razorpay.refund(paymentId, amountPaise, receipt, reason) == RazorpayGateway.RefundResult.DONE) {
+                ownTransaction.executeWithoutResult(s -> {
+                    changes.refunded(paymentId, now());
+                    // Tanvi's P2: an in-app payment's refund is reported to Google too (whatever its reason)
+                    reports.recordRefund(paymentId, null, amountPaise, now(), now());
+                });
             }
         } catch (ApiException | RazorpayGateway.UnknownToRazorpay e) {
             // The alert: from its 3rd try on, an ERROR each time, and it is on the admin website's failing list
@@ -790,8 +872,10 @@ public class PlanChanges {
                 store.setAutoPayPlan(r.shopId(), to.name(), liveSubscription, now());
                 // Made in the Play Store app: the card's AutoPay is the app's from now on, with this change's token,
                 // so its later charges are reported naming the change's report (as a promoted one's are)
-                changes.appToken(c.id()).ifPresent(t -> store.saveAppBillingToken(r.shopId(), liveSubscription, t,
-                        now()));
+                changes.appToken(c.id()).ifPresent(t -> {
+                    store.saveAppBillingToken(r.shopId(), liveSubscription, t, now());
+                    reports.recordChangeStart(r.shopId(), c.id(), liveSubscription, t, now());   // Tanvi's P6
+                });
                 changes.end(c.id(), "DONE", now());
                 tellAutoPay(r.shopId(), to);
             }
@@ -961,13 +1045,9 @@ public class PlanChanges {
         }
     }
 
-    private static void afterCommit(Runnable r) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                r.run();
-            }
-        });
+    /** Tanvi's P8: after the commit, in the background (each of these is kept in its own queue until done). */
+    private void afterCommit(Runnable r) {
+        followUps.afterCommit(r);
     }
 
     /** "AutoPay is on: Clozest Pro, ₹1999 a month" to the owner (the plan named, as every plan message). */
@@ -1005,6 +1085,8 @@ public class PlanChanges {
             }
             case "PLAN_CHANGE_UNPAID" -> "Please pay this month first; then you can change your plan.";
             case "PLAN_CHANGE_IN_GOOGLE_PLAY" -> "Your AutoPay is through Google Play: change your plan there.";
+            case "PLAN_CHANGE_NEEDS_PAYMENT" -> "Google Play couldn't take this month's payment. Pay for this month "
+                    + "another way first; then you can change your plan.";
             default -> "Set up AutoPay with the plan you pick.";
         };
         return new ApiException(HttpStatus.CONFLICT, code, message, details);
