@@ -548,13 +548,12 @@ class LoyaltyIntegrationTest {
 
     @Test
     void theThirtyDaysStartWhenThePlanChangedAndEndToTheSecond() {
-        // The salon's Pro trial ends at 1 PM today, then a month paid for Grow (its subscription: no salon_plans row)
+        // The salon's Pro trial ends at 1 PM today, unpaid (its subscription: no salon_plans row)
         jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
         Instant trialEnd = NOW.plus(Duration.ofHours(1));
-        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, paid_until, paid_plan, bookable_until, "
-                        + "created_at, updated_at) VALUES (?, ?, ?, 'GROW', ?, ?, ?)", salon, Timestamp.from(trialEnd),
-                Timestamp.from(trialEnd.plus(Duration.ofDays(31))), Timestamp.from(trialEnd.plus(Duration.ofDays(34))),
-                Timestamp.from(NOW), Timestamp.from(NOW));
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?)", salon, Timestamp.from(trialEnd),
+                Timestamp.from(trialEnd.plus(Duration.ofDays(3))), Timestamp.from(NOW), Timestamp.from(NOW));
         earnedReward(PHONE, 50);
         String other = "9848012346";
         earnedReward(other, 50);
@@ -564,6 +563,10 @@ class LoyaltyIntegrationTest {
         assertThat(loyaltyJob.checkPlans()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT pro_until FROM loyalty_settings WHERE shop_id = ?", Timestamp.class,
                 salon).toInstant()).isEqualTo(trialEnd);
+        // The owner pays a month of Grow in the grace (the salon stays live)
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, paid_plan = 'GROW', bookable_until = ? "
+                + "WHERE shop_id = ?", Timestamp.from(trialEnd.plus(Duration.ofDays(31))),
+                Timestamp.from(trialEnd.plus(Duration.ofDays(34))), salon);
         // 3b: 30 days less a second after: still given (the same clock time, no midnight rounding)
         CLOCK.set(trialEnd.plus(Duration.ofDays(30)).minusSeconds(1));
         assertThat(number(PHONE)).containsEntry("available", false).containsEntry("reward", Map.of("percent", 50));

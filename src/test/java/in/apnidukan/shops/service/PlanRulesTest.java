@@ -68,6 +68,20 @@ class PlanRulesTest {
     }
 
     @Test
+    void aProFirstMonthSwitchedToGrowByASecondChargeAndARefundNeverBackdatesToTheTrialsEnd() {
+        // Neha's follow-up: the trial ends 16 Jan, the first month is paid on Pro; on 20 Jan a second charge for the
+        // month, the other refunded (SubscriptionStore.paidByInstead), leaves paid_plan GROW. Pro ended on 20 Jan,
+        // not 16 Jan: the row can't say, so the caller's moment (when it noticed) is used
+        Instant trialEnd = Instant.parse("2027-01-16T04:30:00Z");
+        Instant paidTo = Instant.parse("2027-02-16T04:30:00Z");
+        Instant switched = Instant.parse("2027-01-20T06:00:00Z");
+        Row r = new Row(UUID.randomUUID(), trialEnd, paidTo, paidTo, SubscriptionStore.bookableAfter(paidTo), "sub_1",
+                trialEnd.minus(Duration.ofDays(10)), "ACTIVE", null, null, 0, null).withPlans("GROW", "GROW", null);
+        assertThat(PlanRules.inEffect(r, switched.plus(Duration.ofMinutes(40)))).isEqualTo(Plan.GROW);
+        assertThat(PlanRules.proEndedAt(r, switched.plus(Duration.ofMinutes(40)))).isNull();
+    }
+
+    @Test
     void proEndsWhenThePlanChangedNotWhenItIsNoticed() {
         // Neha's 3a: the trial over without AutoPay: Pro ended at the trial's end
         Row unpaid = row(null, null, null, null, null);
@@ -77,9 +91,10 @@ class PlanRulesTest {
         // A Grow AutoPay set up in the trial, its charge on its way: from the trial's end
         Row growAutoPay = row(null, "AUTHENTICATED", "GROW", null, null);
         assertThat(PlanRules.proEndedAt(growAutoPay, TRIAL_END.plus(Duration.ofMinutes(5)))).isEqualTo(TRIAL_END);
-        // ...and once its first month (Grow) is recorded: still the trial's end
+        // ...but once a paid month is recorded after the trial, the row can't say (its plan may have been rewritten
+        // since): null, the caller takes the moment it noticed (later: the customers' side)
         Row growPaid = row(PAID_TO, "ACTIVE", "GROW", "GROW", null);
-        assertThat(PlanRules.proEndedAt(growPaid, TRIAL_END.plus(Duration.ofMinutes(10)))).isEqualTo(TRIAL_END);
+        assertThat(PlanRules.proEndedAt(growPaid, TRIAL_END.plus(Duration.ofMinutes(10)))).isNull();
         // A paid Pro month over, unpaid: Pro through the grace, so from the grace's end
         Row failed = row(PAID_TO, "HALTED", "PRO", "PRO", null);
         Instant graceEnd = SubscriptionStore.bookableAfter(PAID_TO);
