@@ -1627,7 +1627,7 @@ V98 adds an index of salons by pincode (built without locking writes).
 ## Grow and Pro features: WhatsApp to walk-ins, birthdays, own-gap reminders (stream A, V123)
 
 Stream A of the Grow/Pro round (contract: `docs/grow-pro/api.md` §1, §2, §7; split: `docs/grow-pro/split.md`). On
-wherever the salon's plan in effect (`SalonFeatures`: its subscription's plan, the trial is Grow) is Grow or Pro; no
+wherever the salon's plan in effect (`SalonFeatures`: its subscription's plan, the trial is Pro) is Grow or Pro; no
 switch. Scenario rows: `docs/scenarios.md` section 21.
 
 - **The tick** (`POST /salon/walk-ins`): `whatsappOk` true (a yes now, needs `phone`), false (the tick taken off: a
@@ -1641,7 +1641,7 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   (`BirthdayJob`, from 10:00 on the day; 29 Feb on the 28th in other years; once per salon, person and year), T4 the
   answer to START. Each message is queued (`whatsapp_messages`) and checked again just before it goes: not STOPPED,
   the plan has WhatsApp, the salon's yes still there and its words cover it (`V1`: no wishes), the kept time
-  unchanged, the month's cap (Grow and trial 150, Pro 300; counted under the month row's lock, a failed send given
+  unchanged, the month's cap (Grow and the trial 150, a paid Pro month 300; counted under the month row's lock, a failed send given
   back). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
   each message ends `SKIPPED`/`NOT_SET_UP` and every screen works. `whatsAppReminderAt` on a kept walk-in is shown
   only while its reminder would go (not STOPPED, the yes still there, the month not used up); when that changes the
@@ -2028,12 +2028,15 @@ offered; with none set the payment screen says "not available yet"
 difference taken as an add-on with the new AutoPay's approval, `PLANS_UPI_UPFRONT`) was removed with its switch. If
 Razorpay's answer to ticket #22411531 says otherwise, it can be added back (see the commit that removed it).
 
-**The rules (`PlanRules`).** The 30-day trial gives Grow. A paid month has the plan it was paid for
+**The rules (`PlanRules`).** The 30-day trial gives Pro (`Plan.TRIAL`, Premanshu, 18 Dec 2026), with Grow's 150
+WhatsApp messages a month (`Plan.TRIAL_WHATSAPP_CAP`, `SalonFeatures.cap(UUID)`); a plan taken when none is picked or
+recorded (a checkout without a choice, a row without a plan, the plan the approval message says follows the trial,
+the Play Store grace) is Grow (`Plan.DEFAULT`). A paid month has the plan it was paid for
 (`salon_subscriptions.paid_plan`). AutoPay's charge on its way: its plan. Unpaid after the trial: Start's features in the
 grace (data kept), except a salon that opened Subscription in the Play Store app (`?app=play`, `play_app_seen_at`),
 which keeps Grow through the 3-day grace; after a paid month, the month's plan through the grace; hidden: Start.
 Nothing is sold or priced at the single ₹500 of before (no salon ever paid it; Premanshu replaced it): only the three
-Razorpay plans and Play products are used, and a row without a plan counts as the trial's plan at its price.
+Razorpay plans and Play products are used, and a row without a plan counts as Grow (`Plan.DEFAULT`) at its price.
 
 **Messages.** The approval message and every subscription notice name the salon's own plan and its
 price ("Clozest Grow, ₹999 a month": its AutoPay's plan, else the trial's), never a generic "from ₹499". Other
@@ -2153,7 +2156,7 @@ hours, customers, income, services and barbers, as designed in round 2 (Riya, Fa
 has the tab (`/salon/dashboard/status` says `enabled: true` for the owner, false for helpers and barbers; the field is
 kept for the app).
 
-**The salon's plan.** The salon's own plan, from its subscription (`PlanRules`: the trial's Grow, the plan paid for,
+**The salon's plan.** The salon's own plan, from its subscription (`PlanRules`: the trial's Pro, the plan paid for,
 Start when unpaid). A salon without a subscription yet (not approved) falls back to its `salon_plans` row (V120;
 nothing writes one), else Start. The plan decides only which sections are sent: Start = Visits and Busy hours; Grow
 adds Your customers, Due this week and Who comes back; Pro adds Recorded income, Best services and Each barber.
@@ -2222,7 +2225,7 @@ Neon branch for the largest salon and confirming (Customers 3 + heavy 2) × repl
 
 **What it is.** The Pro features and one Grow change of the Grow/Pro round (design: partner `design/plan-features`
 `7479d12`; contract: `docs/grow-pro/api.md` §2, §4–§6; split: `docs/grow-pro/split.md`, stream C). Everything
-follows the salon's plan in effect (`SalonFeatures`: the trial is Grow): no switch. Scenario rows:
+follows the salon's plan in effect (`SalonFeatures`: the trial is Pro): no switch. Scenario rows:
 `docs/scenarios.md` section 22.
 
 **Loyalty (Pro).** Every 6th visit 50% off by default; the owner changes the two numbers (4–10 visits, 10–100%).
@@ -2972,12 +2975,12 @@ owner's language, and the team's own words as an **optional note** (the old `rea
 ### How the salon subscription works (V65; partner app 0.27.0, customer app 0.25.2, admin app 0.18.0)
 
 - **Price and trial.** A salon pays its plan's price a month (Clozest Start ₹499, Grow ₹999, Pro ₹1,999; no GST
-  added; see "Plans") after a **30-day free trial** (on Grow) that starts at its
+  added; see "Plans") after a **30-day free trial** (on Pro, with Grow's WhatsApp cap) that starts at its
   first approval by the field team (`ShopAdminService.approve` → `SubscriptionService.startTrial`, in the approval's
   transaction; the approval message says until when, and that nothing is due now). Approving it again later keeps the
   trial it had. Kiranas have none.
 - **Paying** (owner only, in the partner app): `POST /shops/me/subscription/checkout` creates a Razorpay subscription
-  (the picked plan's `RAZORPAY_PLAN_ID_START`, `_GROW` or `_PRO`, else the salon's own or the trial's Grow; 120 months, `start_at` = the trial's or paid month's end, or at once when it has ended,
+  (the picked plan's `RAZORPAY_PLAN_ID_START`, `_GROW` or `_PRO`, else the salon's own or Grow, the default; 120 months, `start_at` = the trial's or paid month's end, or at once when it has ended,
   `notes.shop_id`) and returns what the app opens Razorpay's checkout with: Clozest's name, logo
   (`app.subscriptions.logo-url`), navy `#0A1F44` (the new brand navy, 10 Dec 2026), the owner's details. The key secret never leaves the backend; the
   app gets only the public key id. Razorpay is called **outside any transaction**: a first transaction locks the

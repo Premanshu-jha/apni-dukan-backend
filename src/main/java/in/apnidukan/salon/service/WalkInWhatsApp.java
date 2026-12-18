@@ -51,7 +51,7 @@ import java.util.UUID;
  * Every message is queued (whatsapp_messages) and checked again just before it goes: the number hasn't replied STOP
  * (one list for every salon), the salon is live (APPROVED: a suspended, sent-back or closed salon sends nothing,
  * SALON_NOT_LIVE; nor is anything queued for it: Nikhil's N2), the salon's plan has WhatsApp and its monthly cap isn't used up (Grow 150, Pro 300; the
- * trial has Grow's: counted under the month row's lock, so two servers never pass it together), the salon's yes for
+ * trial, Pro otherwise, keeps Grow's: SalonFeatures.cap(UUID); counted under the month row's lock, so two servers never pass it together), the salon's yes for
  * the number is still there and its words cover the message (the first words cover reminders only: M2), and for T1
  * that the kept time is still the same. No SMS instead, ever (M7). Not set up yet (no provider or no template
  * named: WhatsAppTemplates.ready): nothing is sent, the message is marked NOT_SET_UP, and nothing else changes (app
@@ -151,7 +151,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 || walkIn.status() != AppointmentStatus.CONFIRMED
                 || !walkIn.startsAt().isAfter(now.plus(REMIND_IF_AHEAD))
                 || !store.salon(walkIn.shopId()).map(WalkInWhatsAppStore.Salon::live).orElse(false)
-                || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.plan(walkIn.shopId()), now)
+                || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.cap(walkIn.shopId()), now)
                 || !customers.completedWalkIn(walkIn.shopId(), phone)) {
             return null;   // it wouldn't go: nothing is queued and the screen shows no reminder line
         }
@@ -177,7 +177,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         java.util.Map<UUID, Boolean> capLeft = new java.util.HashMap<>();
         for (WalkInWhatsAppStore.Waiting w : store.remindersFor(walkInIds)) {
             SalonPlan plan = plans.plan(w.shopId());
-            boolean left = capLeft.computeIfAbsent(w.shopId(), shop -> !capUsedUp(shop, plan, now)
+            boolean left = capLeft.computeIfAbsent(w.shopId(), shop -> !capUsedUp(shop, plans.cap(shop), now)
                     && store.salon(shop).map(WalkInWhatsAppStore.Salon::live).orElse(false));
             if (left && plan.includes(SalonPlan.GROW) && !optOuts.stopped(w.phone())
                     && customers.whatsAppYesOf(w.shopId(), w.phone()).isPresent()
@@ -189,9 +189,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     }
 
     /** Whether the salon's messages for this month (India time) are used up: always on Start (a cap of 0). */
-    private boolean capUsedUp(UUID shopId, SalonPlan plan, Instant now) {
+    private boolean capUsedUp(UUID shopId, int cap, Instant now) {
         LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
-        return store.sentIn(shopId, month) >= SalonFeatures.cap(plan);
+        return store.sentIn(shopId, month) >= cap;
     }
 
     /**
@@ -495,10 +495,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 values.add("clozest.in/privacy?lang=" + language + "#walk-in");
                 values = List.copyOf(values);
             }
-            if (!store.takeOne(m.shopId(), month, SalonFeatures.cap(plan))) {
+            if (!store.takeOne(m.shopId(), month, plans.cap(m.shopId()))) {
                 return Decision.skip("CAP");
             }
-            if (store.sentIn(m.shopId(), month) >= SalonFeatures.cap(plan)) {
+            if (store.sentIn(m.shopId(), month) >= plans.cap(m.shopId())) {
                 // This one used the month up: the salon's waiting kept-time reminders won't go, so its day screens
                 // drop their reminder lines
                 store.touchWaitingReminders(m.shopId(), null);
@@ -521,7 +521,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
 
     public MonthView month(UUID shopId) {
         LocalDate month = LocalDate.ofInstant(clock.instant(), SalonTime.ZONE).withDayOfMonth(1);
-        return new MonthView(store.sentIn(shopId, month), SalonFeatures.cap(features.plan(shopId)), month, live());
+        return new MonthView(store.sentIn(shopId, month), features.cap(shopId), month, live());
     }
 
     static boolean sendingHours(Instant now) {

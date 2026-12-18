@@ -126,7 +126,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
     /**
      * The plans, for the partner app's Subscription screen (never sent to customers).
      * @param plan          the plan in effect now (its features)
-     * @param trialPlan     the free trial's plan (GROW)
+     * @param trialPlan     the free trial's plan (PRO: everything in Pro, with Grow's WhatsApp cap; 18 Dec 2026)
      * @param prices        the plans on sale on the website and their monthly prices (a plan without its Razorpay plan
      *                      isn't listed)
      * @param autoPayPlan   the plan the next AutoPay charge is on (Razorpay's or Google Play's); null without AutoPay
@@ -152,15 +152,17 @@ public class SubscriptionService implements SmartInitializingSingleton {
      *                      first one reported: its own "s-", or for a promoted one or a card changed in place in the
      *                      app the change's first, PlayReports.initialFor), which the app passes to Google when the
      *                      owner changes plan there; null otherwise, or before its first payment was reported
-     * @param whatsAppCaps  each plan's WhatsApp messages to walk-ins a month: START 0, GROW 150, PRO 300 (the trial
-     *                      is GROW's), so the app shows them without a constant of its own
+     * @param whatsAppCaps  each paid plan's WhatsApp messages to walk-ins a month: START 0, GROW 150, PRO 300, so the
+     *                      app shows them without a constant of its own
+     * @param trialWhatsAppCap the free trial's: 150 (Grow's, though the trial has everything else in Pro)
+     * @param whatsAppCap   this salon's now: its plan's, or 150 in the trial
      */
     public record PlansView(String plan, String trialPlan, Map<String, Integer> prices, String autoPayPlan,
                             String scheduledPlan, Instant scheduledFrom, Map<String, String> inAppProducts,
                             PlanChanges.Waiting change, String changeBlocked, Instant changesFrom,
                             Boolean autoPayCard, PlanChanges.Dropped dropped, String upgradeBlocked,
                             Instant upgradesUntil, String originalExternalTransactionId,
-                            Map<String, Integer> whatsAppCaps) {
+                            Map<String, Integer> whatsAppCaps, int trialWhatsAppCap, int whatsAppCap) {
 
         public PlansView {
             prices = prices == null ? Map.of() : Map.copyOf(prices);
@@ -268,8 +270,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /**
-     * As {@link #mine}, from the Play Store app ({@code ?app=play}) when {@code inPlayApp}: the owner's salon is remembered as paying there (it keeps the trial's Grow through the 3-day grace, as that app can
-     * pay only once the trial is over).
+     * As {@link #mine}, from the Play Store app ({@code ?app=play}) when {@code inPlayApp}: the owner's salon is
+     * remembered as paying there (it keeps Grow, Plan.DEFAULT, through the 3-day grace, as that app can pay only once
+     * the trial is over).
      */
     public View mine(UUID userId, boolean inPlayApp) {
         ShopMember member = membership(userId);
@@ -314,7 +317,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 Map.of("plan", "is not START, GROW or PRO"))) : null;
         // Its Razorpay plan checked (monthly, at its price) before anything is sold on it; asked outside any lock
         planCheck.require(asked != null ? asked
-                : store.find(shopId).flatMap(r -> Plan.of(r.plan())).orElse(Plan.TRIAL));
+                : store.find(shopId).flatMap(r -> Plan.of(r.plan())).orElse(Plan.DEFAULT));
         if (appBillingToken != null && !googlePlay.configured()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "IN_APP_PAYMENTS_OFF",
                     "Paying in the app isn't available yet.");
@@ -343,7 +346,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 throw new ApiException(HttpStatus.CONFLICT, "PAY_IN_APP_LATER",
                         "You can pay here from " + day(r.accessUntil().minus(MIN_START_AHEAD)) + ".");
             }
-            Plan plan = asked != null ? asked : Plan.of(r.plan()).orElse(Plan.TRIAL);
+            Plan plan = asked != null ? asked : Plan.of(r.plan()).orElse(Plan.DEFAULT);
             if (!catalog.offered(plan)) {
                 throw new ApiException(HttpStatus.CONFLICT, "PLAN_NOT_OFFERED", "This plan isn't available yet.");
             }
@@ -758,13 +761,13 @@ public class SubscriptionService implements SmartInitializingSingleton {
 
     /**
      * The salon's own plan, for its messages and price: the one its AutoPay charges next (Razorpay's or Google Play's),
-     * else the trial's (Grow, preselected).
+     * else Grow (Plan.DEFAULT, preselected).
      */
     Plan messagePlan(Row row) {
         if (row.playToken() != null) {
-            return Plan.of(row.playNextPlan()).or(() -> Plan.of(row.playPlan())).orElse(Plan.TRIAL);
+            return Plan.of(row.playNextPlan()).or(() -> Plan.of(row.playPlan())).orElse(Plan.DEFAULT);
         }
-        return Plan.of(row.plan()).orElse(Plan.TRIAL);
+        return Plan.of(row.plan()).orElse(Plan.DEFAULT);
     }
 
     /** "Clozest Grow" + {@code after} (the English of a message). */
@@ -848,12 +851,15 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return catalog.price(messagePlan(row));
     }
 
-    /** The plan a newly approved salon's message names: the trial's, Grow, which it keeps if it pays. */
+    /**
+     * The plan a newly approved salon's message names as following its Pro trial: Grow (Plan.DEFAULT), the plan a
+     * checkout takes when none is picked.
+     */
     public Plan approvalPlan() {
-        return Plan.TRIAL;
+        return Plan.DEFAULT;
     }
 
-    /** The monthly price of {@code plan} (null: the trial's, Grow). */
+    /** The monthly price of {@code plan} (null: Grow, Plan.DEFAULT). */
     public int priceOf(Plan plan) {
         return catalog.price(plan);
     }
@@ -1204,11 +1210,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
         boolean ready = paymentsReady();
         boolean test = ready && razorpay.testMode();
         String inApp = !googlePlay.configured() ? null
-                : catalog.playProducts().getOrDefault(Plan.TRIAL.name(), null);
+                : catalog.playProducts().getOrDefault(Plan.DEFAULT.name(), null);
         if (row == null) {
             PlansView plans = new PlansView(Plan.START.name(), Plan.TRIAL.name(), catalog.prices(), null, null, null,
                     catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null,
-                    "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps());
+                    "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps(), Plan.TRIAL_WHATSAPP_CAP,
+                    Plan.START.whatsAppCap());
             return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), ready, false,
                     ready, test, false, false, inApp, false, null, plans, false, false);
         }
@@ -1237,7 +1244,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         Plan inEffect = PlanRules.inEffect(row, now);
         Plan autoPayPlan = null;
         if (row.playRenewing(now)) {
-            autoPayPlan = Plan.of(row.playNextPlan()).or(() -> Plan.of(row.playPlan())).orElse(Plan.TRIAL);
+            autoPayPlan = Plan.of(row.playNextPlan()).or(() -> Plan.of(row.playPlan())).orElse(Plan.DEFAULT);
         } else if (row.autoPaySetUp()) {
             autoPayPlan = PlanRules.autoPayPlan(row);
         }
@@ -1258,7 +1265,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 later ? row.accessUntil() : null, catalog.playProducts(), planChanges.waiting(row.shopId()), blocked,
                 "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null, card,
                 planChanges.dropped(row.shopId(), now), upgradeBlocked, upgradesUntil,
-                inPlayApp ? originalExternalTransactionId(row) : null, whatsAppCaps());
+                inPlayApp ? originalExternalTransactionId(row) : null, whatsAppCaps(), Plan.TRIAL_WHATSAPP_CAP,
+                PlanRules.trialInEffect(row, now) ? Plan.TRIAL_WHATSAPP_CAP : inEffect.whatsAppCap());
     }
 
     /** See PlansView.whatsAppCaps. */
@@ -1285,6 +1293,22 @@ public class SubscriptionService implements SmartInitializingSingleton {
     @Transactional(readOnly = true)
     public Optional<Plan> planInEffect(UUID shopId) {
         return store.find(shopId).map(r -> PlanRules.inEffect(r, now()));
+    }
+
+    /** Whether the salon is in its free trial now (Pro's features, Grow's WhatsApp cap). */
+    public boolean inFreeTrial(UUID shopId) {
+        Instant now = now();
+        return store.find(shopId).map(r -> PlanRules.trialInEffect(r, now)).orElse(false);
+    }
+
+    /** inFreeTrial for several salons, in one read (those without a subscription row are left out). */
+    public java.util.Map<UUID, Boolean> inFreeTrial(java.util.Collection<UUID> shopIds) {
+        Instant now = now();
+        java.util.Map<UUID, Boolean> out = new java.util.HashMap<>();
+        for (Row r : store.findAll(shopIds)) {
+            out.put(r.shopId(), PlanRules.trialInEffect(r, now));
+        }
+        return out;
     }
 
     /** The plans in effect of several salons, in one read (those without a subscription row are left out). */

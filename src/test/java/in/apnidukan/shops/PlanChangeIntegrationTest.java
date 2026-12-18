@@ -318,13 +318,24 @@ class PlanChangeIntegrationTest {
     // ---------- the trial ----------
 
     @Test
-    void theTrialIsGrowAndSettingUpAutoPayPicksThePlanWithItsOwnRazorpayPlan() {
+    void theTrialIsProWithGrowsWhatsAppCapAndSettingUpAutoPayPicksThePlanWithItsOwnRazorpayPlan() {
         approve();
         Map<String, Object> plans = plans();
-        assertThat(plans).containsEntry("plan", "GROW").containsEntry("trialPlan", "GROW")
-                .containsEntry("changeBlocked", "PLAN_CHANGE_NEEDS_AUTOPAY");
+        // The free trial gives Pro (Premanshu, 18 Dec 2026), with Grow's 150 WhatsApp messages a month
+        assertThat(plans).containsEntry("plan", "PRO").containsEntry("trialPlan", "PRO")
+                .containsEntry("changeBlocked", "PLAN_CHANGE_NEEDS_AUTOPAY")
+                .containsEntry("whatsAppCap", 150).containsEntry("trialWhatsAppCap", 150);
+        assertThat(plans.get("whatsAppCaps")).isEqualTo(Map.of("START", 0, "GROW", 150, "PRO", 300));
         assertThat(plans.get("prices")).isEqualTo(Map.of("START", 499, "GROW", 999, "PRO", 1999));
-        assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "GROW");
+        assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
+        // The month's WhatsApp line counts against the trial's 150; a paid Pro month has 300
+        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 150);
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = trial_ends_at + interval '30 days', paid_plan = 'PRO', "
+                + "bookable_until = trial_ends_at + interval '33 days' WHERE shop_id = ?", salon);
+        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 300);
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 300);
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = NULL, paid_plan = NULL, "
+                + "bookable_until = trial_ends_at + interval '3 days' WHERE shop_id = ?", salon);
         // The approval's message names the salon's plan (the trial's) with its price
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
                 + "'%free trial runs until 10 Dec 2026; then Clozest Grow, ₹999 a month. Nothing to pay now.%'"))
@@ -1279,7 +1290,9 @@ class PlanChangeIntegrationTest {
         return java.sql.Timestamp.from(i);
     }
 
-    /** Approved, AutoPay set up for Grow in the trial, its first month charged on 10 Dec; now mid-month (28 Dec). */
+    /**
+     * Approved, AutoPay set up for Grow in the (Pro) trial, its first month charged on 10 Dec; now mid-month (28 Dec).
+     */
     private void paidGrowMonth() {
         approve();
         Reply checkout = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
@@ -1288,7 +1301,9 @@ class PlanChangeIntegrationTest {
         Reply ok = post("/shops/me/subscription/confirm", Map.of("razorpayPaymentId", "pay_0",
                 "razorpaySubscriptionId", growSub, "razorpaySignature", hmac(KEY_SECRET, "pay_0|" + growSub)), owner);
         assertThat(ok.body()).as(ok.text()).containsEntry("state", "AUTOPAY");
-        assertThat(plans()).containsEntry("plan", "GROW").containsEntry("autoPayPlan", "GROW");
+        // In the trial: Pro (18 Dec 2026), Grow from the trial's end
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("autoPayPlan", "GROW")
+                .containsEntry("scheduledPlan", "GROW");
         CLOCK.set(TRIAL_END.plusSeconds(300));
         Reply charged = webhook(withPayment(event("subscription.charged", growSub, "active", "plan_g",
                 NEXT.getEpochSecond(), now()), "pay_C1", 99900), "evt_c1");

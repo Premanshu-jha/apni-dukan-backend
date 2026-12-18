@@ -16,7 +16,8 @@ stream B or C: see `split.md`). Names and codes below are final unless marked *o
 - Errors: `{"code": "...", "message": "...", "details": {...}}`. The app shows its own words by `code`; `message` is
   English for logs. 429 and 503 carry `Retry-After` (seconds).
 - Phone numbers go in request bodies, never in a URL.
-- **Plans.** The salon's plan in effect is `plans.plan` in `GET /api/v1/shops/me/subscription` (the trial is Grow).
+- **Plans.** The salon's plan in effect is `plans.plan` in `GET /api/v1/shops/me/subscription` (the 30-day free trial is Pro, with Grow's
+  150 WhatsApp messages a month: Premanshu, 18 Dec 2026).
   A write that needs a higher plan answers **409 `PLAN_FEATURE`** (`details: {}`); reads leave the higher plan's
   fields null or say `"available": false`, as listed. The app hides what the plan doesn't have (spec §2): no pop-ups.
 - **Roles.** Owner; helper; barber (own sign-in). As today: `403 OWNER_ONLY`, `403 NOT_ALLOWED`,
@@ -97,11 +98,12 @@ doesn't have), 409 `BIRTHDAY_NEEDS_YES` (not a walk-in number with `YES`), 409 `
 
 ### 1.5 `GET /api/v1/salon/whatsapp/month` (new)
 
-Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01", "live": true}`. `cap`: Grow and trial 150, Pro
+Anyone in the salon. `{"used": 37, "cap": 150, "month": "2026-12-01", "live": true}`. `cap`: Grow and the trial 150, a paid Pro month
 300, Start 0. `live: false` (Deepak 3): WhatsApp isn't set up yet: say messages aren't on yet, never that they go.
 Restarts at 00:00 India time on the 1st. Messages not sent (STOP, cap, not set up) don't count. Every plan's cap is
-also in the Subscription view, `plans.whatsAppCaps`: `{"START": 0, "GROW": 150, "PRO": 300}` (the trial has Grow's),
-so the app keeps no constant of its own.
+also in the Subscription view, `plans.whatsAppCaps`: `{"START": 0, "GROW": 150, "PRO": 300}` (each paid plan's), with
+`plans.trialWhatsAppCap` (150: the trial is Pro but keeps Grow's cap) and `plans.whatsAppCap` (this salon's now: 150 in
+the trial, else its plan's), so the app keeps no constant of its own and never shows 300 in the trial.
 
 ### 1.6 Every salon appointment: `whatsAppReminderAt` (new field)
 
@@ -250,7 +252,11 @@ visit counts once it is done (completed, with a priced service), one a day per c
 online customers by their account, walk-ins only by their number, only while the salon is on Pro, from the day it is
 on Pro (`proFrom`). After `every − 1` counted visits the reward is earned; the next visit is the reward visit. Visits
 count for 12 months after the customer's last one. Leaving Pro: nothing new counts; an earned reward is still given for
-30 days. The backend works every price out; the app never computes money.
+30 days. The backend works every price out; the app never computes money. The free trial is Pro (18 Dec 2026):
+loyalty counts from its first day; when the trial ends (or a downgrade or lapse takes effect) the salon leaves Pro:
+rewards already earned stay usable for 30 days from then (the free times keep their struck `rewardTotalPaise`, a
+booking or walk-in still takes the lower of offer and reward), then they're no longer given; nothing new is earned
+and visits stop counting.
 
 ### 4.1 `GET /api/v1/salon/loyalty`, `PUT /api/v1/salon/loyalty`
 
@@ -561,10 +567,10 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 
 ## 8. Who sees what
 
-| Feature | Start | Grow, trial | Pro | Owner | Helper | Barber |
+| Feature | Start | Grow | Pro, trial | Owner | Helper | Barber |
 |---|---|---|---|---|---|---|
 | Tick, number state, birthdays | no tick | yes | yes | yes | yes | with walk-in access |
-| Month count | cap 0 | 150 | 300 | yes | yes | yes |
+| Month count | cap 0 | 150 | 300 (the trial: 150) | yes | yes | yes |
 | Barbers' week | no | yes | yes | yes | yes | no |
 | Answer leave | no | yes | yes | yes | no | no |
 | Ask for leave | no | yes | yes | — | — | yes |

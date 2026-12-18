@@ -26,11 +26,16 @@ class PlanRulesTest {
     }
 
     @Test
-    void theTrialGivesGrowWhicheverPlanItsAutoPayIsFor() {
+    void theTrialGivesProWhicheverPlanItsAutoPayIsFor() {
+        // Premanshu, 18 Dec 2026: the free trial is Pro (Grow's WhatsApp cap: trialInEffect)
         Instant inTrial = TRIAL_END.minus(Duration.ofDays(5));
-        assertThat(PlanRules.inEffect(row(null, null, null, null, null), inTrial)).isEqualTo(Plan.GROW);
-        assertThat(PlanRules.inEffect(row(null, "AUTHENTICATED", "START", null, null), inTrial)).isEqualTo(Plan.GROW);
-        assertThat(PlanRules.inEffect(row(null, "AUTHENTICATED", "PRO", null, null), inTrial)).isEqualTo(Plan.GROW);
+        assertThat(PlanRules.inEffect(row(null, null, null, null, null), inTrial)).isEqualTo(Plan.PRO);
+        assertThat(PlanRules.inEffect(row(null, "AUTHENTICATED", "START", null, null), inTrial)).isEqualTo(Plan.PRO);
+        assertThat(PlanRules.inEffect(row(null, "AUTHENTICATED", "GROW", null, null), inTrial)).isEqualTo(Plan.PRO);
+        assertThat(PlanRules.trialInEffect(row(null, null, null, null, null), inTrial)).isTrue();
+        // A paid month after it, or the trial over: not the trial
+        assertThat(PlanRules.trialInEffect(row(PAID_TO, "ACTIVE", "PRO", "PRO", null), inTrial)).isFalse();
+        assertThat(PlanRules.trialInEffect(row(null, null, null, null, null), TRIAL_END.plusSeconds(1))).isFalse();
     }
 
     @Test

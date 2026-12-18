@@ -9,15 +9,15 @@ import java.time.Instant;
 /**
  * Premanshu's plan rules, worked out from the salon's subscription row (see "Plans" in the README):
  * <ul>
- *   <li>The 30-day free trial gives Grow ({@link Plan#TRIAL}).</li>
+ *   <li>The 30-day free trial gives Pro ({@link Plan#TRIAL}; Premanshu, 18 Dec 2026), with Grow's WhatsApp cap.</li>
  *   <li>A paid month has the plan it was paid for (salon_subscriptions.paid_plan: the charge's plan, or the higher
- *       one once an upgrade's difference is paid); a row without a plan counts as the trial's (no salon ever paid the
+ *       one once an upgrade's difference is paid); a row without a plan counts as Grow ({@link Plan#DEFAULT}) (no salon ever paid the
  *       single price of before: nobody stays on it once the plans are on). A downgrade starts with the next month's charge, so the higher plan runs to the
  *       next payment date and nothing is refunded.</li>
  *   <li>AutoPay running (its charge on its way): the plan it charges.</li>
  *   <li>Unpaid: in the 3-day grace after a paid month, the month's plan stays (the money question first); after the
  *       trial, Start's features (data kept), except that a salon paying in the Play Store app (which can pay only once
- *       the trial is over) keeps Grow through the grace. Hidden: Start.</li>
+ *       the trial is over) keeps Grow ({@link Plan#DEFAULT}) through the grace. Hidden: Start.</li>
  * </ul>
  * The plan is never shown to customers and never read by search.
  */
@@ -40,14 +40,19 @@ final class PlanRules {
         return r.paidUntil() == null || !r.paidUntil().isAfter(r.trialEndsAt());
     }
 
-    /** The plan the salon's next Razorpay charge is on (its subscription's plan; none recorded: the trial's). */
+    /** The plan the salon's next Razorpay charge is on (its subscription's plan; none recorded: Grow, the default). */
     static Plan autoPayPlan(Row r) {
-        return Plan.of(r.plan()).orElse(Plan.TRIAL);
+        return Plan.of(r.plan()).orElse(Plan.DEFAULT);
     }
 
     /** The plan the paid month was paid for. */
     static Plan paidPlan(Row r) {
-        return Plan.of(r.paidPlan()).orElse(Plan.TRIAL);
+        return Plan.of(r.paidPlan()).orElse(Plan.DEFAULT);
+    }
+
+    /** The free trial is the plan in effect now (Pro's features, Grow's WhatsApp cap). */
+    static boolean trialInEffect(Row r, Instant now) {
+        return r != null && inTrial(r) && now.isBefore(r.accessUntil());
     }
 
     /** The plan in effect now: what the Dashboard (and every plan feature) follows. */
@@ -61,7 +66,7 @@ final class PlanRules {
         }
         if (r.autoPayOn(now)) {
             return r.playRenewing(now) ? Plan.of(r.playNextPlan()).or(() -> Plan.of(r.playPlan()))
-                    .orElse(Plan.TRIAL) : autoPayPlan(r);
+                    .orElse(Plan.DEFAULT) : autoPayPlan(r);
         }
         if (now.isBefore(r.bookableUntil())) {
             if (!trial) {
@@ -69,7 +74,7 @@ final class PlanRules {
             }
             // ?app=play can be sent by anyone signed in as the owner: accepted as is (Nikhil, security review): at most
             // the 3 days of the grace on Grow instead of Start, and nothing is paid or hidden differently
-            return r.playAppSeenAt() != null ? Plan.TRIAL : Plan.START;
+            return r.playAppSeenAt() != null ? Plan.DEFAULT : Plan.START;
         }
         return Plan.START;
     }
