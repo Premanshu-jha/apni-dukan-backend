@@ -24,4 +24,18 @@ public interface AccountMovedAlerts {
      *                   most 20 registered since
      */
     void moved(UUID userId, String last4, java.time.Instant signedInAt);
+
+    /** Message type and notices key of the email-added alert (Nikhil's final round). */
+    String EMAIL_ADDED = "EMAIL_ADDED";
+
+    /**
+     * An email was added to the account or replaced (verified now): in that transaction, the same durable message as
+     * {@link #moved} (one row for exactly the account's devices, as chosen there), "{email} was added to your Clozest
+     * account…", so whoever holds the account's other devices hears of it at once (a SIM swap that adds its own
+     * email, F4).
+     *
+     * @param masked     the email as shown, masked ("pr•••@gmail.com")
+     * @param signedInAt when the sign-in adding it began; null if unknown (every device counts as before it)
+     */
+    void emailAdded(UUID userId, String masked, java.time.Instant signedInAt);
 }

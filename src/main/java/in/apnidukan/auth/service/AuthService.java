@@ -491,7 +491,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
                 && address.equalsIgnoreCase(holder.getEmail());
     }
 
-    public User verifyEmail(UUID userId, String emailInput, String code, String ip) {
+    public User verifyEmail(UUID userId, UUID sessionId, String emailInput, String code, String ip) {
         String address = Emails.normalize(emailInput);
         requireAdminsOwnEmail(me(userId), address);   // before any code is tried (again under the lock below)
         limitVerifies(ip);
@@ -551,6 +551,12 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             detail.put("email", SecurityLog.email(address));
             detail.put("before", SecurityLog.email(user.getEmail()));
             securityLog.record(SecurityLog.Kind.EMAIL_VERIFIED, userId, detail);
+            if (!(user.isEmailVerified() && address.equals(user.getEmail()))) {
+                // Nikhil's final round: an email added or replaced is told on the account's own devices at once
+                // (the same durable message as an account move), so a SIM swap adding its own email is seen
+                movedAlerts.emailAdded(userId, maskDots(address),
+                        sessionId == null ? null : tokenStore.sessionStarted(userId, sessionId).orElse(null));
+            }
             user.verifyEmail(address, Instant.now(clock));
             try {
                 return users.saveAndFlush(user);
@@ -752,13 +758,17 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             .ofPattern("d MMM yyyy, h:mm a", java.util.Locale.ENGLISH).withZone(java.time.ZoneId.of("Asia/Kolkata"));
 
     /**
-     * Nikhil's F1 (option a) and F4: a number moves only once both this sign-in and the account's verified email (if
-     * any) are at least 24 hours old: when max(sign-in start, email verified) + 24 hours has passed. A SIM swap has
-     * the number and its code; with F4, adding and verifying its own email (the first email needs no phone code) no
-     * longer lets it skip the wait. 409 PHONE_CHANGE_TOO_SOON with details.retryAt and Retry-After. A sign-in whose
-     * start can't be found counts as now.
+     * Nikhil's F1 (option a), F4 and final round: a number moves at once when the account's email was verified 24
+     * hours ago or more (the second code goes to that inbox, which a SIM swap doesn't have). Otherwise only once both
+     * this sign-in and the email (if any) are at least 24 hours old: max(sign-in start, email verified) + 24 hours.
+     * With F4, adding or replacing an email (the first email needs no phone code) never lets a SIM swap skip the
+     * wait. 409 PHONE_CHANGE_TOO_SOON with details.retryAt and Retry-After. A sign-in whose start can't be found
+     * counts as now.
      */
     private void requireSettled(User user, UUID sessionId) {
+        if (settledEmail(user)) {
+            return;   // Nikhil's final round: the second code goes to an inbox verified a day or more ago
+        }
         Instant now = Instant.now(clock);
         Instant started = sessionId == null ? now : tokenStore.sessionStarted(user.getId(), sessionId).orElse(now);
         Instant verified = user.getEmailVerifiedAt();
@@ -1285,6 +1295,15 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
     }
 
     /** "shop.owner@gmail.com" → "s***@gmail.com", for notices that must not repeat the full new address. */
+    /** The email as the email-added message shows it: its first 2 letters, then "•••", then the domain. */
+    static String maskDots(String address) {
+        int at = address.indexOf('@');
+        if (at < 0) {
+            return "•••";
+        }
+        return address.substring(0, Math.min(2, at)) + "•••" + address.substring(at);
+    }
+
     static String mask(String address) {
         int at = address.indexOf('@');
         return at <= 1 ? "***" + address.substring(Math.max(at, 0)) : address.charAt(0) + "***" + address.substring(at);

@@ -363,8 +363,9 @@ The customer and partner apps both have it (Profile / More → Mobile → Change
    second code are each bound to this account and that new number (another account's code, or the code sent for
    another number, doesn't work). The second code goes to the verified email, or, without one, by SMS to the
    account's current number, so a borrowed phone with the app open can't move the account alone. A SIM swap would
-   have the number's code, and could add its own email: so the change is allowed only once both this sign-in and
-   the verified email (if any) are at least 24 hours old, max(sign-in start, email verified) + 24 hours
+   have the number's code, and could add its own email: so the change is allowed at once only when the email was
+   verified 24 hours ago or more (its inbox gets the second code), otherwise only once both this sign-in and the
+   email (if any) are at least 24 hours old, max(sign-in start, email verified) + 24 hours
    (`AuthService.requireSettled`: the sign-in's start is the oldest kept token of it; both steps; 409
    `PHONE_CHANGE_TOO_SOON` "For your safety, you can change your number after {time}." with `details.retryAt`;
    Nikhil's F1 and F4). Recovery through an email verified under 24 hours ago is answered as if no account had it.
@@ -2734,9 +2735,11 @@ next to the browsers' Web Push; the website keeps working exactly as before.
   moves to `push_devices_retired` (same id) for the account-moved message only (`MessageCleanupJob` deletes it then,
   and a deleted account's once no account-moved message waits for it); registered again by anyone, it leaves that
   table. A device keeps its first registration (`first_registered_at`, V250) when it registers again, and one first
-  registered before the sign-in registering a new device is never pushed off to make room (F1c; if those fill the
-  ten, the newest stays off). The account-moved message is one row for exactly the devices from before the move
-  (`notification_jobs.to_devices`: every one first registered before the moving sign-in, and at most 20 after it),
+  registered before the sign-in registering a new device is never pushed off to make room (F1c), nor is the device
+  registering (N1: so up to eleven; the trim's DELETE also checks user_id, L1). Deleted accounts' devices go in the
+  nightly clean-up once no waiting message needs them (L2). The account-moved message is one row for exactly the
+  devices from before the move (`notification_jobs.to_devices`: the first 50 first registered before the moving
+  sign-in, L3, and at most 20 after it); an email added or replaced sends the same kind of row (`EMAIL_ADDED`),
   sent by `NotificationSendJob` with its retries, only to devices still its person's (K2); FCM and Web Push keep it
   28 days (`NotificationSendJob.ttl`; every other message 6 hours). Deleting the account doesn't cancel it, empty it
   or forget its devices while it waits (F2b).

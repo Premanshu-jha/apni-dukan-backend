@@ -728,9 +728,10 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 
 ## 12. Account moves (Nikhil's F1–F3, `fix/account-move-hardening`; V249)
 
-- **`POST /api/v1/auth/me/phone/send-code` and `POST /api/v1/auth/me/phone`** (both apps): a number changes only once
-  both this sign-in and the account's verified email (if any) are at least 24 hours old (Nikhil's F1 and F4: an email
-  added a moment ago doesn't skip the wait). Otherwise 409:
+- **`POST /api/v1/auth/me/phone/send-code` and `POST /api/v1/auth/me/phone`** (both apps): a number changes at once
+  when the account's email was verified 24 hours ago or more (the second code goes there); otherwise only once both
+  this sign-in and the email (if any) are at least 24 hours old (Nikhil's F1, F4 and final round: an email added or
+  replaced a moment ago doesn't skip the wait). Otherwise 409:
   ```json
   {"code": "PHONE_CHANGE_TOO_SOON",
    "message": "For your safety, you can change your number after 19 Dec 2026, 3:45 PM.",
@@ -744,5 +745,13 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
   account, both together (sending one the account has already, as after every sign-in, doesn't count). The 6th: 429
   `TOO_MANY_REQUESTS` with `Retry-After`; the app tries again later, nothing to show.
 - **The account-moved message** (`ACCOUNT_MOVED`, no `url`): a push to every device the account had before the move
-  (those pushed off in the last 90 days or signed out in the last 30 too), kept 28 days for a phone that is off. It
-  is in the account's bell as well, which after the move belongs to the new number.
+  (those pushed off in the last 90 days or signed out in the last 30 too; at most 50 from before the moving sign-in
+  and 20 after), kept 28 days for a phone that is off. It is in the account's bell as well, which after the move
+  belongs to the new number.
+- **The email-added message** (`EMAIL_ADDED`, no `url`): when an email is added to the account or replaced (verified),
+  the same push and bell message to the account's devices: title "Email added to your account", body
+  "pr•••@gmail.com was added to your Clozest account. If this wasn't you, contact us at once: +91 63016 47629." (the
+  email masked: its first 2 letters, "•••", the domain). English only for now (notices keys `EMAIL_ADDED.title` and
+  `EMAIL_ADDED.body`, `{email}`: for Lakshmi).
+- **Devices:** with ten devices from before this sign-in, the device registering now still stays on (eleven); a
+  later new one from the same sign-in replaces it.

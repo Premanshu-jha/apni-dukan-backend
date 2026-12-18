@@ -234,7 +234,7 @@ public class NotificationService implements Notifications {
             throw invalid("keys.auth", "must be a 16-byte secret, base64url");
         }
         devices.save(userId, endpoint, p256dh, auth, clock.instant());
-        devices.trim(userId, MAX_DEVICES, signedInAt, clock.instant());
+        devices.trim(userId, MAX_DEVICES, signedInAt, endpoint, clock.instant());
     }
 
     @Transactional

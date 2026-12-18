@@ -25,8 +25,10 @@ class AccountMovedNotices implements AccountMovedAlerts {
 
     static final String TITLE = "Your account moved to a new number";
     static final String SUPPORT_PHONE = "+91 63016 47629";
-    /** At most this many of the devices registered since the moving sign-in began (F1b); all of those before. */
+    /** At most this many of the devices registered since the acting sign-in began (F1b). */
     static final int MAX_TARGETS = 20;
+    /** At most this many of those registered before it (L3), the first registered first. */
+    static final int MAX_BEFORE = 50;
 
     private final NotificationService notifications;
     private final PushSubscriptionStore devices;
@@ -47,19 +49,33 @@ class AccountMovedNotices implements AccountMovedAlerts {
     @Transactional(propagation = Propagation.MANDATORY)
     public void moved(UUID userId, String last4, Instant signedInAt) {
         Instant now = clock.instant();
-        Instant from = signedInAt == null ? now : signedInAt;
-        List<UUID> before = new java.util.ArrayList<>();
-        int since = 0;
-        for (PushSubscriptionStore.Candidate c : devices.beforeMove(userId, now.minus(MessageCleanupJob.RETIRED_KEEP),
-                now.minus(MessageCleanupJob.TRIMMED_KEEP))) {
-            // Nikhil's F1b: every device registered before the moving sign-in (the owner's), however many came after
-            if (c.firstRegistered().isBefore(from)) {
-                before.add(c.device().id());
-            } else if (since++ < MAX_TARGETS) {
-                before.add(c.device().id());
-            }
-        }
         notifications.queueTo(new Notifications.Notice(userId, TYPE, null, now, TITLE, body(last4), null, Map.of())
-                .in(TYPE, Map.of("last4", last4)), before);
+                .in(TYPE, Map.of("last4", last4)), targets(userId, signedInAt, now));
+    }
+
+    static final String EMAIL_TITLE = "Email added to your account";
+
+    static String emailBody(String masked) {
+        return masked + " was added to your Clozest account. If this wasn't you, contact us at once: " + SUPPORT_PHONE
+                + ".";
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void emailAdded(UUID userId, String masked, Instant signedInAt) {
+        Instant now = clock.instant();
+        notifications.queueTo(new Notifications.Notice(userId, EMAIL_ADDED, null, now, EMAIL_TITLE, emailBody(masked),
+                null, Map.of()).in(EMAIL_ADDED, Map.of("email", masked)), targets(userId, signedInAt, now));
+    }
+
+    /**
+     * The devices a security message goes to (F1, F1b, L3): of the account's devices (those pushed off or signed out
+     * and still kept too), the first {@link #MAX_BEFORE} by first registration among those registered before the
+     * acting sign-in began (the owner's), and the first {@link #MAX_TARGETS} registered after it.
+     */
+    private List<UUID> targets(UUID userId, Instant signedInAt, Instant now) {
+        return devices.beforeMove(userId, now.minus(MessageCleanupJob.RETIRED_KEEP),
+                now.minus(MessageCleanupJob.TRIMMED_KEEP), signedInAt == null ? now : signedInAt, MAX_BEFORE,
+                MAX_TARGETS).stream().map(c -> c.device().id()).toList();
     }
 }

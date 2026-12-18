@@ -109,6 +109,12 @@ public class MessageCleanupJob {
                     batch));
             retired += n;
         } while (n == batch);
+        int deletedAccounts = 0;
+        do {   // Siddharth's L2: deleted accounts' devices, once no waiting message needs them
+            n = statements.run(() -> devices.forgetDeletedAccountsDevices(batch));
+            deletedAccounts += n;
+        } while (n == batch);
+        retired += deletedAccounts;
         log.info("Deleted {} SMS rows finished more than {} days ago and {} messages finished more than {} days ago "
                 + "outside the weekly parts, and {} retired devices past their keep ({} days signed out, {} pushed off)",
                 sms, smsKeep.toDays(), other, keep.toDays(), retired, RETIRED_KEEP.toDays(), TRIMMED_KEEP.toDays());

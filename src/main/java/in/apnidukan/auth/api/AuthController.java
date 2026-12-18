@@ -235,8 +235,8 @@ public class AuthController {
 
     @PostMapping("/email/verify")
     public UserResponse verifyEmail(@Valid @RequestBody VerifyEmail body, HttpServletRequest request) {
-        return userResponse(auth.verifyEmail(currentUser.get().userId(), body.email(), body.code(),
-                client.of(request)));
+        return userResponse(auth.verifyEmail(currentUser.get().userId(), currentUser.get().sessionId(), body.email(),
+                body.code(), client.of(request)));
     }
 
     /**

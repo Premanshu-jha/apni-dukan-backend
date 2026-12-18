@@ -93,22 +93,29 @@ public class PushSubscriptionStore {
      * Keeps the person's {@code keep} devices (browsers and apps together): the newest registered go first... except
      * that (Nikhil's F1c) a device first registered before {@code signedInAt}, the sign-in registering one now, is
      * never pushed off to make room for that sign-in's devices: someone who took the number over can't push the
-     * owner's phone off the account. If those alone fill the ten, the newest one stays off. The ones pushed off are
-     * kept 90 days (TRIMMED) for the account-moved message. {@code signedInAt} null: no device is held back.
+     * owner's phone off the account. Nikhil's N1: nor is {@code registering}, the device registering now (the
+     * owner's new phone stays on), so with ten held there can be eleven. The others past {@code keep}, oldest
+     * registered first, are pushed off and kept 90 days (TRIMMED) for the account-moved message. {@code signedInAt}
+     * null: no device is held back.
+     * <p>Siddharth's L1: the DELETE checks user_id too. Its rows are picked by id from the statement's snapshot; if
+     * another request moves one of those devices to someone else meanwhile (a sign-in on that browser: ON CONFLICT
+     * keeps the row id), Postgres re-checks the WHERE on the row's new version, and only user_id leaves it alone.
      */
-    public void trim(UUID userId, int keep, Instant signedInAt, Instant now) {
+    public void trim(UUID userId, int keep, Instant signedInAt, String registering, Instant now) {
         OffsetDateTime before = OffsetDateTime.ofInstant(signedInAt == null ? Instant.EPOCH : signedInAt,
                 ZoneOffset.UTC);
         jdbc.update("""
                 WITH ranked AS (
-                    SELECT id, COALESCE(first_registered_at, created_at) < ? AS held,
-                           row_number() OVER (ORDER BY (COALESCE(first_registered_at, created_at) < ?) DESC,
-                                                       created_at DESC, id) AS n
+                    SELECT id, COALESCE(first_registered_at, created_at) < ? OR endpoint = ? AS held,
+                           row_number() OVER (ORDER BY (COALESCE(first_registered_at, created_at) < ?
+                                                        OR endpoint = ?) DESC, created_at DESC, id) AS n
                     FROM push_subscriptions WHERE user_id = ?),
                 gone AS (
-                    DELETE FROM push_subscriptions WHERE id IN (SELECT id FROM ranked WHERE n > ? AND NOT held)
+                    DELETE FROM push_subscriptions
+                    WHERE user_id = ? AND id IN (SELECT id FROM ranked WHERE n > ? AND NOT held)
                     RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at)
-                """ + RETIRE, before, before, userId, keep, OffsetDateTime.ofInstant(now, ZoneOffset.UTC), "TRIMMED");
+                """ + RETIRE, before, registering, before, registering, userId, userId, keep,
+                OffsetDateTime.ofInstant(now, ZoneOffset.UTC), "TRIMMED");
     }
 
     /** Retires the rows of the CTE {@code gone}: parameters retired_at, then reason (TRIMMED or SIGNED_OUT). */
@@ -135,26 +142,47 @@ public class PushSubscriptionStore {
     }
 
     /**
-     * The account-moved message's candidates (F1): this person's devices now, those signed out since
+     * A security message's devices (F1, F1b; L3 caps both parts): this person's devices now, those signed out since
      * {@code signedOutSince} and those pushed off since {@code trimmedSince} (one now registered again by anyone
-     * is left out), the first registered first.
+     * is left out). Of those first registered before {@code from} (the acting sign-in's start), the first
+     * {@code beforeLimit} by first registration (the owner's long-held phone sorts first); of those after it, the
+     * first {@code afterLimit}. First registered first.
      */
-    public List<Candidate> beforeMove(UUID userId, Instant signedOutSince, Instant trimmedSince) {
+    public List<Candidate> beforeMove(UUID userId, Instant signedOutSince, Instant trimmedSince, Instant from,
+                                      int beforeLimit, int afterLimit) {
+        OffsetDateTime cut = OffsetDateTime.ofInstant(from, ZoneOffset.UTC);
         return jdbc.query("""
                 SELECT id, user_id, endpoint, p256dh, auth, kind, first FROM (
-                    SELECT id, user_id, endpoint, p256dh, auth, kind,
-                           COALESCE(first_registered_at, created_at) AS first FROM push_subscriptions
-                    WHERE user_id = ?
-                    UNION ALL
-                    SELECT id, user_id, endpoint, p256dh, auth, kind,
-                           COALESCE(first_registered_at, created_at) AS first FROM push_devices_retired r
-                    WHERE r.user_id = ?
-                      AND r.retired_at >= CASE WHEN r.reason = 'TRIMMED' THEN ? ELSE ? END
-                      AND NOT EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.endpoint = r.endpoint)
-                ) d ORDER BY first, id""",
+                    SELECT d.*, row_number() OVER (PARTITION BY d.first < ? ORDER BY d.first, d.id) AS n FROM (
+                        SELECT id, user_id, endpoint, p256dh, auth, kind,
+                               COALESCE(first_registered_at, created_at) AS first FROM push_subscriptions
+                        WHERE user_id = ?
+                        UNION ALL
+                        SELECT id, user_id, endpoint, p256dh, auth, kind,
+                               COALESCE(first_registered_at, created_at) AS first FROM push_devices_retired r
+                        WHERE r.user_id = ?
+                          AND r.retired_at >= CASE WHEN r.reason = 'TRIMMED' THEN ? ELSE ? END
+                          AND NOT EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.endpoint = r.endpoint)
+                    ) d
+                ) x WHERE (x.first < ? AND x.n <= ?) OR (x.first >= ? AND x.n <= ?)
+                ORDER BY first, id""",
                 (rs, i) -> new Candidate(device(rs), rs.getObject("first", OffsetDateTime.class).toInstant()),
-                userId, userId, OffsetDateTime.ofInstant(trimmedSince, ZoneOffset.UTC),
-                OffsetDateTime.ofInstant(signedOutSince, ZoneOffset.UTC));
+                cut, userId, userId, OffsetDateTime.ofInstant(trimmedSince, ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(signedOutSince, ZoneOffset.UTC), cut, beforeLimit, cut, afterLimit);
+    }
+
+    /**
+     * Siddharth's L2 (DPDP): the devices of deleted accounts still in push_subscriptions (kept only while a waiting
+     * message for exactly them needs them, F2b), up to {@code limit}; returns how many went.
+     */
+    public int forgetDeletedAccountsDevices(int limit) {
+        return jdbc.update("""
+                DELETE FROM push_subscriptions WHERE id = ANY(ARRAY(
+                    SELECT p.id FROM push_subscriptions p JOIN users u ON u.id = p.user_id
+                    WHERE u.deleted_at IS NOT NULL
+                      AND NOT EXISTS (SELECT 1 FROM notification_jobs j WHERE j.user_id = p.user_id
+                                      AND j.status = 'PENDING' AND p.id = ANY (j.to_devices))
+                    LIMIT ?))""", limit);
     }
 
     /** F2: these devices (ids of push_subscriptions or push_devices_retired), whoever has them now. */
