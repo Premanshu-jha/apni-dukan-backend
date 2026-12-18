@@ -727,6 +727,58 @@ public class PlanChanges {
      * {@link #REFUND_RETRY} is left alone), then Razorpay (which checks the payment before and after, and takes the
      * payment id as its receipt). Refused or not answered: due again after {@link #REFUND_RETRY}.
      */
+    /** Siddharth's J4: how far back the nightly backstop looks at refunds taken as done. */
+    static final Duration BACKSTOP_WINDOW = Duration.ofDays(14);
+    private static final java.util.Set<String> AT_RAZORPAY = java.util.Set.of("processed", "pending", "created");
+
+    /**
+     * Siddharth's J4, the nightly backstop (PaymentFollowUpJob): a refund we made is taken as done when Razorpay
+     * takes it, and only its refund.failed webhook makes it due again. If that webhook is lost (we were down past
+     * Razorpay's 24 hours of retries), a refund that then failed would stay "done". So each night the refunds taken
+     * as done in the last 14 days (not settled by hand) are read at Razorpay, {@code batch} at a time, and one with
+     * no refund processed or on its way (pending, created) is due again (as refund.failed makes it), with an ERROR.
+     * A payment Razorpay doesn't know is left as it is (a WARN). Stops at Razorpay's first silence (the rest next
+     * night). Returns how many were made due again.
+     */
+    public int recheckRefunded(int batch) {
+        if (!razorpay.keysSet()) {
+            return 0;
+        }
+        Instant since = now().minus(BACKSTOP_WINDOW);
+        int reopened = 0;
+        String after = "";
+        while (true) {
+            String from = after;
+            List<String> page = ownTransaction.execute(s -> changes.refundedSince(since, from, batch));
+            if (page == null || page.isEmpty()) {
+                return reopened;
+            }
+            for (String paymentId : page) {
+                List<RazorpayGateway.Refund> there;
+                try {
+                    there = razorpay.refunds(paymentId);
+                } catch (RazorpayGateway.UnknownToRazorpay e) {
+                    log.warn("Refund backstop: Razorpay doesn't know payment {}; left as it is", paymentId);
+                    continue;
+                } catch (ApiException e) {
+                    log.warn("Razorpay isn't answering: the refund backstop stops; the rest are looked at next night");
+                    return reopened;
+                }
+                if (there.stream().noneMatch(r -> AT_RAZORPAY.contains(r.status()))
+                        && Boolean.TRUE.equals(ownTransaction.execute(s -> changes.reopenRefunded(paymentId)))) {
+                    reopened++;
+                    log.error("Refund of payment {} was taken as done but Razorpay has no processed or pending refund "
+                            + "of it (its refund.failed lost?): it is tried again; see Admin > Payments > Refunds "
+                            + "failing", paymentId);
+                }
+            }
+            if (page.size() < batch) {
+                return reopened;
+            }
+            after = page.get(page.size() - 1);
+        }
+    }
+
     /**
      * Claims and sends one refund. Returns false only when Razorpay didn't answer (503: the job's round stops there);
      * a refusal, a part-paid or a waiting one, or one not claimed (another server has it) is true.

@@ -8,6 +8,7 @@ import in.apnidukan.auth.notify.SmsSender;
 import in.apnidukan.auth.repo.AdminPincodeStore;
 import in.apnidukan.auth.repo.RefreshTokenRepository;
 import in.apnidukan.auth.repo.UserRepository;
+import in.apnidukan.common.notify.AccountMovedAlerts;
 import in.apnidukan.common.async.BackgroundTasks;
 import in.apnidukan.common.context.FieldAssignments;
 import in.apnidukan.common.context.PersonDetailsListener;
@@ -89,13 +90,17 @@ public class AdminTeamService {
     /** H3: the super admins are emailed when someone is added, removed, or their access or sign-in details change. */
     private final TeamAlerts teamAlerts;
 
+    /** The account-moved message in the app, to the devices from before the move too (whatever SMS and email do). */
+    private final AccountMovedAlerts movedAlerts;
+
     public AdminTeamService(UserRepository users, JdbcTemplate jdbc, TestModeService testMode,
                             SessionRevocations revocations, RefreshTokenRepository refreshTokens,
                             AdminEvents events, AdminPincodeStore pincodes, FieldAssignments assignments,
                             List<PersonDetailsListener> detailsListeners,
                             List<SignOutEverywhereListener> signOutListeners, EmailSender email, SmsSender sms,
                             BackgroundTasks background, Clock clock, SupportDesk supportDesk,
-                            TeamAlerts teamAlerts) {
+                            TeamAlerts teamAlerts, AccountMovedAlerts movedAlerts) {
+        this.movedAlerts = movedAlerts;
         this.supportDesk = supportDesk;
         this.teamAlerts = teamAlerts;
         this.sms = sms;
@@ -324,6 +329,8 @@ public class AdminTeamService {
         if (!wasSupport && support) {
             supportDesk.joinedSupport(userId, superAdminId);   // the Unassigned ones come to them
         }
+        // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
+        Runnable pushToOld = newPhone ? movedAlerts.moved(userId, in.phone().substring(6)) : null;
         if (newPhone || newEmail) {
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
@@ -331,7 +338,8 @@ public class AdminTeamService {
         }
         if (newPhone) {
             // One email to the old address saying everything that changed (its phone and, if so, its email)
-            phoneNoticeAfterCommit(oldPhone, in.phone(), verifiedEmail, oldVerifiedEmail == null ? null : in.email());
+            phoneNoticeAfterCommit(oldPhone, in.phone(), verifiedEmail, oldVerifiedEmail == null ? null : in.email(),
+                    pushToOld);
         } else {
             noticeAfterCommit(oldVerifiedEmail, in.email());
         }
@@ -512,12 +520,14 @@ public class AdminTeamService {
      * them), so a real owner notices at once if it wasn't asked for. After the change is saved; a failed notice
      * never undoes it.
      */
-    private void phoneNoticeAfterCommit(String oldPhone, String newPhone, String verifiedEmail, String newEmail) {
+    private void phoneNoticeAfterCommit(String oldPhone, String newPhone, String verifiedEmail, String newEmail,
+                                        Runnable pushToOld) {
         String ending = newPhone.substring(6);
         String emailToo = newEmail == null ? "" : " and its email to " + AuthService.mask(newEmail);
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
+                background.runAlways("account-moved push", pushToOld);
                 // Not under the daily SMS cap: this warning must get out
                 background.runAlways("account-moved SMS", () -> sms.sendAccountMoved(oldPhone, ending));
                 if (verifiedEmail != null) {

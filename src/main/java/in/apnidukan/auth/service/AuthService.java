@@ -1,5 +1,6 @@
 package in.apnidukan.auth.service;
 
+import in.apnidukan.common.notify.AccountMovedAlerts;
 import in.apnidukan.common.privacy.PrivacyVault;
 import in.apnidukan.common.privacy.SecurityLog;
 
@@ -119,6 +120,8 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
     private final TeamAlerts teamAlerts;
     /** G1: Google's reviewer signs in with one configured number and a fixed code (off unless both are set). */
     private final PlayReviewNumber playReview;
+    /** The account-moved message in the app, to the devices from before the move too (whatever SMS and email do). */
+    private final AccountMovedAlerts movedAlerts;
     private final SecureRandom random = new SecureRandom();
 
     public AuthService(UserRepository users, RefreshTokenRepository refreshTokens, OtpService otp,
@@ -133,7 +136,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
                        List<PhoneChangeListener> phoneListeners, EditUnlockStore editUnlocks,
                        List<LanguageChangeListener> languageListeners, AdminSessionStore adminSessions,
                        SecurityLog securityLog, PrivacyVault vault, TeamAlerts teamAlerts,
-                       PlayReviewNumber playReview,
+                       PlayReviewNumber playReview, AccountMovedAlerts movedAlerts,
                        @Value("${app.auth.refresh-grace-seconds:30}") long refreshGraceSeconds,
                        @Value("${app.auth.admin-code-hours:12}") long adminCodeHours) {
         if (refreshGraceSeconds < 0 || refreshGraceSeconds > RETRY_GRACE.toSeconds()) {
@@ -150,6 +153,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         this.vault = vault;
         this.teamAlerts = teamAlerts;
         this.playReview = playReview;
+        this.movedAlerts = movedAlerts;
         this.adminCodeWindow = Duration.ofHours(adminCodeHours);
         this.phoneListeners = phoneListeners;
         this.editUnlocks = editUnlocks;
@@ -606,6 +610,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         otp.consume(OtpPurpose.RECOVER_EMAIL, address);
         otp.consume(OtpPurpose.RECOVER_PHONE, newPhone);
         String[] oldPhone = new String[1];
+        Runnable[] pushToOld = new Runnable[1];
         AuthTokens tokens = tx.execute(status -> {
             UUID userId = users.findIdByVerifiedEmail(address)
                     .orElseThrow(() -> ApiException.badRequest("RECOVERY_FAILED", "These details don't match an account"));
@@ -637,6 +642,10 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             } catch (DataIntegrityViolationException e) {
                 throw phoneInUse();
             }
+            // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
+            if (!oldPhone[0].equals(newPhone)) {
+                pushToOld[0] = movedAlerts.moved(userId, newPhone.substring(6));
+            }
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
             revocations.revokeAll(userId);
@@ -645,6 +654,9 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         // Saved: now tell the owner. A failed notice never undoes the recovery.
         String ending = newPhone.substring(6);
         String previousPhone = oldPhone[0];
+        if (pushToOld[0] != null) {
+            background.runAlways("account-moved push", pushToOld[0]);
+        }
         if (!previousPhone.equals(newPhone)) {
             // Not under the daily SMS cap: this warning must get out even if someone used up the cap
             background.runAlways("account-moved SMS", () -> sms.sendAccountMoved(previousPhone, ending));
@@ -773,6 +785,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         otp.check(expected.purpose(), expected.target(), secondCode, ip);
         String[] oldPhone = new String[1];
         String[] address = new String[1];
+        Runnable[] pushToOld = new Runnable[1];
         AuthTokens tokens = tx.execute(status -> {
             // Others' screens (a salon's customer details) are told before the row lock (PersonDetailsListener)
             detailsListeners.forEach(l -> l.detailsChanging(userId));
@@ -802,6 +815,8 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
                 throw phoneInUse();   // taken by a sign-up at this very moment
             }
             phoneListeners.forEach(l -> l.phoneChanged(userId, oldPhone[0], newPhone));
+            // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
+            pushToOld[0] = movedAlerts.moved(userId, newPhone.substring(6));
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
             revocations.revokeAll(userId);
@@ -813,6 +828,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         });
         String ending = newPhone.substring(6);
         String previousPhone = oldPhone[0];
+        background.runAlways("account-moved push", pushToOld[0]);
         // Not under the daily SMS cap: this warning must get out
         background.runAlways("phone-changed SMS", () -> sms.sendAccountMoved(previousPhone, ending));
         if (address[0] != null) {

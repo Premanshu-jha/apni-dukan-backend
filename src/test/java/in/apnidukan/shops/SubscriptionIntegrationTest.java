@@ -94,6 +94,8 @@ class SubscriptionIntegrationTest {
     /** GET /v1/payments/{id}/refunds per payment (none: no refunds), and the body of a cancel that isn't 200. */
     static final Map<String, String> REFUNDS = new java.util.concurrent.ConcurrentHashMap<>();
     static volatile String cancelBody = "{\"error\":{\"code\":\"SERVER_ERROR\"}}";
+    /** Razorpay not answering a payment's refunds list (J4's backstop): tests reset it. */
+    static volatile boolean refundsDown;
     private static final HttpServer RAZORPAY = fakeRazorpay();
 
     private static HttpServer fakeRazorpay() {
@@ -133,6 +135,10 @@ class SubscriptionIntegrationTest {
                 String path = exchange.getRequestURI().getPath();
                 String id = path.split("/")[3];
                 if (path.endsWith("/refunds")) {
+                    if (refundsDown) {
+                        answer(exchange, 503, "{\"error\":{\"code\":\"SERVER_ERROR\"}}");
+                        return;
+                    }
                     answer(exchange, 200, REFUNDS.getOrDefault(id, "{\"items\":[]}"));
                     return;
                 }
@@ -237,6 +243,7 @@ class SubscriptionIntegrationTest {
         invoices = "{\"items\":[]}";
         PAYMENTS.clear();
         REFUNDS.clear();
+        refundsDown = false;
         cancelBody = "{\"error\":{\"code\":\"SERVER_ERROR\"}}";
         boss = person("9000000009");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', name = 'Prem' WHERE id = ?", boss);
@@ -906,6 +913,44 @@ class SubscriptionIntegrationTest {
         List<Map<String, Object>> failing = (List<Map<String, Object>>) get("/admin/subscriptions/refunds/failing",
                 boss).rawBody();
         assertThat(failing).singleElement().satisfies(f -> assertThat(f).containsEntry("paymentId", "pay_PF"));
+    }
+
+    @Test
+    void theNightlyBackstopMakesDueAgainARefundTakenAsDoneThatRazorpayNoLongerHas() {
+        // Siddharth's J4: a refund.failed lost (we were down past Razorpay's retries): the refund stays "done" until
+        // the nightly backstop reads Razorpay's refunds of it
+        approve();
+        Instant twoDaysAgo = TUESDAY_10_00.minus(Duration.ofDays(2));
+        for (String id : new String[] {"pay_BKFAIL", "pay_BKNONE", "pay_BKDONE", "pay_BKPEND", "pay_BKHAND"}) {
+            refundDue(id, 99_900, "SAME_MONTH", 1, 0, twoDaysAgo.minus(Duration.ofHours(1)), twoDaysAgo);
+        }
+        refundDue("pay_BKOLD", 99_900, "SAME_MONTH", 1, 0, TUESDAY_10_00.minus(Duration.ofDays(30)),
+                TUESDAY_10_00.minus(Duration.ofDays(20)));   // outside the 14 days
+        jdbc.update("UPDATE subscription_refunds_due SET settled_by = ? WHERE payment_id = 'pay_BKHAND'", boss);
+        String t = ",\"created_at\":" + twoDaysAgo.getEpochSecond() + ",\"receipt\":\"x\"}]}";
+        REFUNDS.put("pay_BKFAIL", "{\"items\":[{\"id\":\"rfnd_B1\",\"amount\":99900,\"status\":\"failed\"" + t);
+        REFUNDS.put("pay_BKDONE", "{\"items\":[{\"id\":\"rfnd_B2\",\"amount\":99900,\"status\":\"processed\""
+                + t);
+        REFUNDS.put("pay_BKPEND", "{\"items\":[{\"id\":\"rfnd_B3\",\"amount\":99900,\"status\":\"pending\"" + t);
+        // Razorpay not answering: it stops at once, nothing changed
+        refundsDown = true;
+        assertThat(planChanges.recheckRefunded(2)).isZero();
+        assertThat(count("subscription_refunds_due WHERE refunded_at IS NULL")).isZero();
+        refundsDown = false;
+        // Pages of 2: the failed one and the one with none at all are due again (as refund.failed makes them), the
+        // processed and pending ones stay done, the one settled by hand and the one over 14 days old aren't read
+        assertThat(planChanges.recheckRefunded(2)).isEqualTo(2);
+        assertThat(jdbc.queryForList("SELECT payment_id FROM subscription_refunds_due WHERE refunded_at IS NULL "
+                + "AND tried_at IS NULL AND failures = 1 ORDER BY payment_id", String.class))
+                .containsExactly("pay_BKFAIL", "pay_BKNONE");
+        assertThat(count("subscription_refunds_due WHERE refunded_at IS NOT NULL")).isEqualTo(4);
+        // On the failing list, and tried again by the minute's round (here Razorpay doesn't take refunds: still due)
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> failing = (List<Map<String, Object>>) get("/admin/subscriptions/refunds/failing",
+                boss).rawBody();
+        assertThat(failing).extracting(f -> f.get("paymentId")).containsExactlyInAnyOrder("pay_BKFAIL", "pay_BKNONE");
+        // A second night changes nothing more
+        assertThat(planChanges.recheckRefunded(2)).isZero();
     }
 
     @Test

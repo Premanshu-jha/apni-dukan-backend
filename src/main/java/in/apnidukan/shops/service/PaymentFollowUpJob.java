@@ -82,6 +82,20 @@ public class PaymentFollowUpJob {
         }
     }
 
+    /** Siddharth's J4: refunds the nightly backstop reads at Razorpay a page at a time. */
+    static final int BACKSTOP_BATCH = 50;
+
+    /**
+     * J4: each night (4:40 AM India time, after the purge's hour), the refunds taken as done in the last 14 days are
+     * checked at Razorpay (PlanChanges.recheckRefunded), on one server at a time (its own lease).
+     */
+    @Scheduled(cron = "0 40 4 * * *", zone = "Asia/Kolkata")
+    public void nightlyRefundBackstop() {
+        if (enabled) {
+            leases.runExclusively("refund-backstop", LEASE, () -> planChanges.recheckRefunded(BACKSTOP_BATCH));
+        }
+    }
+
     /** One round; returns how many it sent. Called by tests too. */
     public int runOnce() {
         int n = subscriptions.retryCancellations(BATCH) + planChanges.retryRefunds(BATCH)
