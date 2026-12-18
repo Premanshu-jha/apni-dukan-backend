@@ -713,7 +713,7 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 - **Account moved** (`ACCOUNT_MOVED`, every account move: recovery, phone change, the team's change of the phone):
   in the bell, and pushed to the devices from before the move. Title "Your account moved to a new number", body
   "Your Clozest account was moved to a new phone number ending {last4}. If this wasn't you, contact us at once:
-  +91 63016 47629."; no `url`. English only for now (notices key `ACCOUNT_MOVED`, for Lakshmi's translations).
+  +91 63016 47629."; no `url`. In all six languages (notices key `ACCOUNT_MOVED`, Lakshmi's #161).
 - **The notice before the first AutoPay charge** (M3): `SUBSCRIPTION_FIRST_CHARGE`, once per Razorpay subscription,
   from 3 days before an approved AutoPay's first charge, between 9 AM and 9 PM India time: "Your free trial ends on
   {day}: {plan}, ₹{price}, is taken by AutoPay then. To stop it, open Subscription in the app." ("Your paid month ends
@@ -725,3 +725,22 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
   `autoPayFailed` is true: `GOOGLE_PLAY` (Google retrying its renewal), `RAZORPAY_UPI`, `RAZORPAY_CARD` or
   `RAZORPAY_NETBANKING` (the method Razorpay's webhooks reported for the subscription); `null` otherwise, and when
   Razorpay's method isn't known.
+
+## 12. Account moves (Nikhil's F1–F3, `fix/account-move-hardening`; V249)
+
+- **`POST /api/v1/auth/me/phone/send-code` and `POST /api/v1/auth/me/phone`** (both apps): an account **without a
+  verified email** changes its number only from a sign-in at least 24 hours old. Otherwise 409:
+  ```json
+  {"code": "PHONE_CHANGE_TOO_SOON",
+   "message": "For your safety, add and verify your email to change your number now, or try again after 19 Dec 2026, 3:45 PM.",
+   "details": {"retryAt": "2026-12-19T10:15:00Z"}}
+  ```
+  with a `Retry-After` header (seconds). The time in the message is India time; `retryAt` is the same moment (ISO
+  instant) for the app to format itself. Show the message and offer "Add email" (Profile → Email). With a verified
+  email, nothing changes. Account recovery is unchanged.
+- **`POST /api/v1/me/push-devices` and `POST /api/v1/me/push-subscriptions`:** at most 5 new devices an hour per
+  account, both together (sending one the account has already, as after every sign-in, doesn't count). The 6th: 429
+  `TOO_MANY_REQUESTS` with `Retry-After`; the app tries again later, nothing to show.
+- **The account-moved message** (`ACCOUNT_MOVED`, no `url`): a push to every device the account had before the move
+  (those pushed off or signed out in the last 30 days too), kept 28 days for a phone that is off. It is in the
+  account's bell as well, which after the move belongs to the new number.

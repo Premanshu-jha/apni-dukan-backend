@@ -75,6 +75,17 @@ public class NotificationService implements Notifications {
         versions.bumpAfterCommit(List.of(notice.userId()));   // their bell's answer changes
     }
 
+    /**
+     * Nikhil's F2: one push message (no SMS) for exactly these devices (AccountMovedNotices), in the caller's
+     * transaction; also the person's bell message.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void queueTo(Notice notice, List<UUID> deviceIds) {
+        Notice cleaned = clean(inReadersLanguage(List.of(notice)).get(0));
+        jobs.insertTo(cleaned, deviceIds, clock.instant());
+        versions.bumpAfterCommit(List.of(notice.userId()));
+    }
+
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void queueAll(List<Notice> notices) {
@@ -223,7 +234,7 @@ public class NotificationService implements Notifications {
             throw invalid("keys.auth", "must be a 16-byte secret, base64url");
         }
         devices.save(userId, endpoint, p256dh, auth, clock.instant());
-        devices.trim(userId, MAX_DEVICES);
+        devices.trim(userId, MAX_DEVICES, clock.instant());
     }
 
     @Transactional

@@ -49,6 +49,32 @@ public class NotificationStore {
                 n.aboutUserId());
     }
 
+    /**
+     * Nikhil's F2: a push for exactly these devices (ids of push_subscriptions or push_devices_retired), in the caller's
+     * transaction, sent by NotificationSendJob with its retries (a restart in between loses nothing).
+     */
+    public void insertTo(Notice n, List<UUID> deviceIds, Instant now) {
+        Instant sendAt = n.sendAt().isBefore(now) ? now : n.sendAt();
+        Object[] ids = deviceIds.toArray();
+        jdbc.update("INSERT INTO notification_jobs (id, user_id, channel, type, ref_id, title, body, url, "
+                        + "sms_variables, send_at, status, attempts, next_try_at, created_at, about_user_id, to_devices) "
+                        + "VALUES (?, ?, 'PUSH', ?, ?, ?, ?, ?, NULL, ?, 'PENDING', 0, ?, ?, ?, ?)",
+                ps -> {
+                    ps.setObject(1, UUID.randomUUID());
+                    ps.setObject(2, n.userId());
+                    ps.setString(3, n.type());
+                    ps.setObject(4, n.refId());
+                    ps.setString(5, n.title());
+                    ps.setString(6, n.body());
+                    ps.setString(7, n.url());
+                    ps.setObject(8, at(sendAt));
+                    ps.setObject(9, at(sendAt));
+                    ps.setObject(10, at(now));
+                    ps.setObject(11, n.aboutUserId());
+                    ps.setArray(12, ps.getConnection().createArrayOf("uuid", ids));
+                });
+    }
+
     /** One message on one channel for each pair, in batched statements (a salon suspended with 2,000 bookings). */
     public void insertAll(List<Map.Entry<Notice, Channel>> rows, Instant now) {
         if (rows.isEmpty()) {
@@ -416,11 +442,12 @@ public class NotificationStore {
                         UPDATE notification_jobs SET next_try_at = ?, attempts = attempts + 1
                         WHERE id IN (SELECT id FROM due)
                         RETURNING id, user_id, channel, type, title, body, url, sms_variables, attempts,
-                            sent_devices""",
+                            sent_devices, to_devices""",
                 (rs, i) -> new NotificationJob(rs.getObject("id", UUID.class), rs.getObject("user_id", UUID.class),
                         Channel.valueOf(rs.getString("channel")), rs.getString("type"), rs.getString("title"),
                         rs.getString("body"), rs.getString("url"), decode(rs.getString("sms_variables")),
-                        rs.getInt("attempts"), uuids(rs.getArray("sent_devices"))),
+                        rs.getInt("attempts"), uuids(rs.getArray("sent_devices")),
+                        rs.getArray("to_devices") == null ? null : uuids(rs.getArray("to_devices"))),
                 at(now), maxAttempts, max, at(now.plus(lease)));
     }
 

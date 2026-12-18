@@ -60,6 +60,7 @@ class AuthIntegrationTest {
     @Autowired in.apnidukan.auth.service.AuthService authService;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired in.apnidukan.common.security.JwtService jwt;
+    @Autowired in.apnidukan.notifications.service.NotificationSendJob sendJob;
 
     RestClient http;
     String base;
@@ -533,8 +534,18 @@ class AuthIntegrationTest {
         assertMovedInTheApp(userId, "rec", "0002");
     }
 
+    /**
+     * Nikhil's F1: this number's sign-ins began over 24 hours ago (an account without a verified email moves only
+     * from such a sign-in).
+     */
+    private void settle(String phone) {
+        jdbc.update("UPDATE refresh_tokens SET created_at = created_at - interval '25 hours' WHERE user_id = "
+                + "(SELECT id FROM users WHERE phone = ?)", phone);
+    }
+
     /** The account-moved message: pushed to the devices from before the move (now forgotten), and in the bell. */
     private void assertMovedInTheApp(Object userId, String tag, String last4) {
+        sendJob.runOnce();   // the send job sends it (a row written with the move, F2)
         assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-" + tag, "ending " + last4)).as("browser")
                 .isTrue();
         assertThat(in.apnidukan.support.RecordingPushes.pushedTo("app-" + tag, "ACCOUNT_MOVED Your Clozest account "
@@ -555,6 +566,7 @@ class AuthIntegrationTest {
         Object id = ((Map<?, ?>) here.body().get("user")).get("id");
         String newPhone = "9700000003";
         in.apnidukan.support.RecordingPushes.devices(jdbc, java.util.UUID.fromString((String) id), "chg");
+        settle(PHONE);   // no verified email: from a sign-in over 24 hours old (F1)
         LAST_SMS.clear();
         Reply sent = post("/auth/me/phone/send-code", Map.of("newPhone", "+91 97000 00003"), access);
         assertThat(sent.status()).as(sent.body().toString()).isEqualTo(200);
@@ -584,6 +596,125 @@ class AuthIntegrationTest {
         assertMovedInTheApp(id, "chg", "0003");
         assertThat(((Map<?, ?>) signIn(newPhone).body().get("user")).get("id")).isEqualTo(id);
         assertThat(((Map<?, ?>) signIn(PHONE).body().get("user")).get("id")).isNotEqualTo(id);
+    }
+
+    @Test
+    void withoutAVerifiedEmailANumberMovesOnlyFromASignInOver24HoursOld() {
+        // Nikhil's F1 (option a): a SIM swap gets the number and its code, not a day-old sign-in
+        String access = (String) signIn(PHONE).body().get("accessToken");
+        LAST_SMS.clear();
+        java.time.Instant asked = java.time.Instant.now();
+        Reply soon = post("/auth/me/phone/send-code", Map.of("newPhone", "9700000031"), access);
+        assertThat(soon.status()).as(String.valueOf(soon.body())).isEqualTo(409);
+        assertThat(soon.body().get("code")).isEqualTo("PHONE_CHANGE_TOO_SOON");
+        assertThat((String) soon.body().get("message")).matches("For your safety, add and verify your email to change "
+                + "your number now, or try again after \\d{1,2} [A-Z][a-z]{2} \\d{4}, \\d{1,2}:\\d{2} [AP]M\\.");
+        java.time.Instant retryAt = java.time.Instant.parse((String) ((Map<?, ?>) soon.body().get("details"))
+                .get("retryAt"));
+        assertThat(retryAt).isBetween(asked.plus(java.time.Duration.ofHours(24)).minusSeconds(60),
+                asked.plus(java.time.Duration.ofHours(24)).plusSeconds(60));
+        assertThat(LAST_SMS).isEmpty();   // no code sent to either number
+        // Step 2 is refused the same way (codes asked for some other way never move it from this sign-in)
+        Reply step2 = post("/auth/me/phone", Map.of("newPhone", "9700000031", "phoneCode", "123456", "secondCode",
+                "123456"), access);
+        assertThat(step2.body().get("code")).isEqualTo("PHONE_CHANGE_TOO_SOON");
+        // A day on: allowed
+        settle(PHONE);
+        assertThat(post("/auth/me/phone/send-code", Map.of("newPhone", "9700000031"), access).status())
+                .isEqualTo(200);
+        // With a verified email (the second code goes there) a new sign-in may at once
+        Reply other = signIn("9700000032");
+        verifyEmail(other, "other@gmail.com");
+        Reply withEmail = post("/auth/me/phone/send-code", Map.of("newPhone", "9700000033"),
+                (String) other.body().get("accessToken"));
+        assertThat(withEmail.status()).as(String.valueOf(withEmail.body())).isEqualTo(200);
+        assertThat(withEmail.body().get("secondCodeTo")).isEqualTo("EMAIL");
+    }
+
+    @Test
+    void tenDevicesRegisteredToPushTheOwnersPhoneOffDontStopTheAccountMovedMessageReachingIt() {
+        // Nikhil's F1, his scenario: the number is SIM-swapped on an account with no verified email; the newcomer
+        // signs in, registers 10 devices (pushing the owner's phone off the ten), then moves the account
+        Reply owner = signIn(PHONE);
+        java.util.UUID id = java.util.UUID.fromString((String) ((Map<?, ?>) owner.body().get("user")).get("id"));
+        in.apnidukan.support.RecordingPushes.devices(jdbc, id, "owner", java.time.Instant.now()
+                .minus(java.time.Duration.ofDays(20)));
+        Reply swapped = signIn(PHONE);   // the SIM swap: the number's code
+        String access = (String) swapped.body().get("accessToken");
+        String p256dh = "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q";
+        String auth = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[16]);
+        for (int i = 0; i < 10; i++) {
+            if (i == 5) {
+                // 5 new devices an hour at most: the sixth is refused now; an hour on (here: the count cleared)
+                Reply sixth = post("/me/push-subscriptions", Map.of("endpoint", "https://fcm.googleapis.com/fcm/send/"
+                        + "fake-" + i, "keys", Map.of("p256dh", p256dh, "auth", auth)), access);
+                assertThat(sixth.status()).isEqualTo(429);
+                redis.delete("rl:push-devices:" + id);
+            }
+            Reply r = post("/me/push-subscriptions", Map.of("endpoint", "https://fcm.googleapis.com/fcm/send/fake-" + i,
+                    "keys", Map.of("p256dh", p256dh, "auth", auth)), access);
+            assertThat(r.status()).as(String.valueOf(r.body())).isEqualTo(204);
+        }
+        // The owner's phone and browser are off the ten, kept as retired
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM push_subscriptions WHERE user_id = ?", Long.class, id))
+                .isEqualTo(10);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM push_devices_retired WHERE user_id = ? AND endpoint "
+                + "LIKE '%-owner'", Long.class, id)).isEqualTo(2);
+        // A day on (F1 option a), the move: the second code goes to the number, which the newcomer has
+        settle(PHONE);
+        LAST_SMS.clear();
+        String newPhone = "9700000034";
+        assertThat(post("/auth/me/phone/send-code", Map.of("newPhone", newPhone), access).status()).isEqualTo(200);
+        Reply done = post("/auth/me/phone", Map.of("newPhone", newPhone, "phoneCode", codeSentTo(LAST_SMS, newPhone),
+                "secondCode", codeSentTo(LAST_SMS, PHONE)), access);
+        assertThat(done.status()).as(String.valueOf(done.body())).isEqualTo(200);
+        // The owner's own devices get the account-moved message, kept 28 days by the push services (F2)
+        sendJob.runOnce();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-owner", "ttl=2419200 ")).isTrue();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-owner", "ending 0034")).isTrue();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("app-owner", "ACCOUNT_MOVED Your Clozest account was "
+                + "moved to a new phone number ending 0034.")).isTrue();
+    }
+
+    @Test
+    void theAccountMovedMessageIsARowWrittenWithTheMoveSoARestartOrAFailedTryStillSendsIt() {
+        // Nikhil's F2: nothing is held in memory between the commit and the send
+        Reply here = signIn(PHONE);
+        java.util.UUID id = java.util.UUID.fromString((String) ((Map<?, ?>) here.body().get("user")).get("id"));
+        in.apnidukan.support.RecordingPushes.devices(jdbc, id, "restart");
+        settle(PHONE);
+        String access = (String) here.body().get("accessToken");
+        LAST_SMS.clear();
+        String newPhone = "9700000035";
+        post("/auth/me/phone/send-code", Map.of("newPhone", newPhone), access);
+        assertThat(post("/auth/me/phone", Map.of("newPhone", newPhone, "phoneCode", codeSentTo(LAST_SMS, newPhone),
+                "secondCode", codeSentTo(LAST_SMS, PHONE)), access).status()).isEqualTo(200);
+        // Committed with the move: one waiting row for exactly the two devices from before it (now retired)
+        Map<String, Object> row = jdbc.queryForMap("SELECT status, cardinality(to_devices) AS n FROM notification_jobs "
+                + "WHERE user_id = ? AND type = 'ACCOUNT_MOVED'", id);
+        assertThat(row).containsEntry("status", "PENDING").containsEntry("n", 2);
+        assertThat(in.apnidukan.support.RecordingPushes.PUSHED).noneMatch(p -> p.contains("-restart|"));
+        // The push services fail the first try (or the server stops): tried again by the send job, from the row
+        in.apnidukan.support.RecordingPushes.failing = true;
+        try {
+            sendJob.runOnce();
+        } finally {
+            in.apnidukan.support.RecordingPushes.failing = false;
+        }
+        assertThat(jdbc.queryForObject("SELECT status FROM notification_jobs WHERE user_id = ? AND type = "
+                + "'ACCOUNT_MOVED'", String.class, id)).isEqualTo("PENDING");
+        jdbc.update("UPDATE notification_jobs SET next_try_at = now() WHERE user_id = ? AND type = 'ACCOUNT_MOVED'",
+                id);   // its retry is due (a new server's send job, after a restart, reads the same row)
+        sendJob.runOnce();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-restart", "ending 0035")).isTrue();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("app-restart", "ending 0035")).isTrue();
+        long until = System.currentTimeMillis() + 5000;   // its outcome is written just after
+        String status;
+        do {
+            status = jdbc.queryForObject("SELECT status FROM notification_jobs WHERE user_id = ? AND type = "
+                    + "'ACCOUNT_MOVED'", String.class, id);
+        } while (!"SENT".equals(status) && System.currentTimeMillis() < until);
+        assertThat(status).isEqualTo("SENT");
     }
 
     @Test
@@ -625,6 +756,7 @@ class AuthIntegrationTest {
     @Test
     void aTakenSameOrInvalidNumberIsRefusedAndARefusalKeepsTheCodes() {
         String access = (String) signIn(PHONE).body().get("accessToken");
+        settle(PHONE);
         String taken = "9700000005";
         signIn(taken);
         assertThat(post("/auth/me/phone/send-code", Map.of("newPhone", PHONE), access).body().get("code"))
@@ -658,6 +790,8 @@ class AuthIntegrationTest {
         String access = (String) signIn(PHONE).body().get("accessToken");
         String mine = "9700000007";
         String otherAccess = (String) signIn("9700000008").body().get("accessToken");
+        settle(PHONE);
+        settle("9700000008");
         LAST_SMS.clear();
         post("/auth/me/phone/send-code", Map.of("newPhone", mine), otherAccess);
         Reply stolen = post("/auth/me/phone", Map.of("newPhone", mine, "phoneCode", codeSentTo(LAST_SMS, mine),
@@ -681,6 +815,7 @@ class AuthIntegrationTest {
     @Test
     void fivePhoneChangeTriesADayAtMostTakenNumbersIncluded() {
         String access = (String) signIn(PHONE).body().get("accessToken");
+        settle(PHONE);
         signIn("9700000019");
         for (int i = 0; i < 4; i++) {
             assertThat(post("/auth/me/phone/send-code", Map.of("newPhone", "970000001" + i), access).status())
@@ -700,6 +835,7 @@ class AuthIntegrationTest {
     void invitationsAndHandOversWaitingForTheOldNumberAreCancelled() {
         Reply ravi = signIn("9700000020");
         String raviAccess = (String) ravi.body().get("accessToken");
+        settle("9700000020");
         java.util.UUID owner = java.util.UUID.randomUUID();
         java.util.UUID shop = java.util.UUID.randomUUID();
         in.apnidukan.support.TestData.user(jdbc, owner, "9700000021");

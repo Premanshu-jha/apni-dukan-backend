@@ -610,7 +610,6 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         otp.consume(OtpPurpose.RECOVER_EMAIL, address);
         otp.consume(OtpPurpose.RECOVER_PHONE, newPhone);
         String[] oldPhone = new String[1];
-        Runnable[] pushToOld = new Runnable[1];
         AuthTokens tokens = tx.execute(status -> {
             UUID userId = users.findIdByVerifiedEmail(address)
                     .orElseThrow(() -> ApiException.badRequest("RECOVERY_FAILED", "These details don't match an account"));
@@ -644,7 +643,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             }
             // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
             if (!oldPhone[0].equals(newPhone)) {
-                pushToOld[0] = movedAlerts.moved(userId, newPhone.substring(6));
+                movedAlerts.moved(userId, newPhone.substring(6));
             }
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
@@ -654,9 +653,6 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         // Saved: now tell the owner. A failed notice never undoes the recovery.
         String ending = newPhone.substring(6);
         String previousPhone = oldPhone[0];
-        if (pushToOld[0] != null) {
-            background.runAlways("account-moved push", pushToOld[0]);
-        }
         if (!previousPhone.equals(newPhone)) {
             // Not under the daily SMS cap: this warning must get out even if someone used up the cap
             background.runAlways("account-moved SMS", () -> sms.sendAccountMoved(previousPhone, ending));
@@ -698,13 +694,14 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
      *   <li>429 TOO_MANY_CODES past {@value #PHONE_CHANGES_PER_ACCOUNT_PER_DAY} tries a day, and the usual limits.</li>
      * </ul>
      */
-    public PhoneChangeSent sendPhoneChangeCode(UUID userId, String newPhoneInput, String ip) {
+    public PhoneChangeSent sendPhoneChangeCode(UUID userId, UUID sessionId, String newPhoneInput, String ip) {
         User user = me(userId);
         String newPhone = PhoneNumbers.normalize(newPhoneInput);
         if (newPhone.equals(user.getPhone())) {
             throw ApiException.badRequest("SAME_PHONE", "This is already your number.");
         }
         requireMayChangePhone(user, newPhone);
+        requireSettled(user, sessionId);
         limitSends(ip);
         String dayKey = "phone-change-user:" + userId;
         if (!limits.tryHit(dayKey, PHONE_CHANGES_PER_ACCOUNT_PER_DAY, Duration.ofHours(24))) {
@@ -748,6 +745,31 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
     }
 
     /** The refusals that don't depend on the codes (also checked again under the lock). */
+    /** Nikhil's F1: how long a sign-in must have lasted before it may move an account that has no verified email. */
+    static final Duration PHONE_CHANGE_SETTLE = Duration.ofHours(24);
+    private static final java.time.format.DateTimeFormatter INDIA_TIME = java.time.format.DateTimeFormatter
+            .ofPattern("d MMM yyyy, h:mm a", java.util.Locale.ENGLISH).withZone(java.time.ZoneId.of("Asia/Kolkata"));
+
+    /**
+     * Nikhil's F1 (option a): an account without a verified email (its second code goes to the phone it has now,
+     * which a SIM swap also has) moves only from a sign-in at least 24 hours old. 409 PHONE_CHANGE_TOO_SOON with
+     * details.retryAt (when this sign-in may) and Retry-After. A sign-in whose start can't be found counts as now.
+     */
+    private void requireSettled(User user, UUID sessionId) {
+        if (user.isEmailVerified()) {
+            return;
+        }
+        Instant now = Instant.now(clock);
+        Instant started = sessionId == null ? now : tokenStore.sessionStarted(user.getId(), sessionId).orElse(now);
+        Instant retryAt = started.plus(PHONE_CHANGE_SETTLE);
+        if (now.isBefore(retryAt)) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHONE_CHANGE_TOO_SOON",
+                    "For your safety, add and verify your email to change your number now, or try again after "
+                            + INDIA_TIME.format(retryAt) + ".", Map.<String, Object>of("retryAt", retryAt.toString()))
+                    .retryAfter(Math.max(1, Duration.between(now, retryAt).toSeconds()));
+        }
+    }
+
     private void requireMayChangePhone(User user, String newPhone) {
         if (user.isAdmin()) {
             throw new ApiException(HttpStatus.FORBIDDEN, "ADMIN_PHONE",
@@ -771,11 +793,12 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
      * the code errors (WRONG_CODE, CODE_EXPIRED, TOO_MANY_ATTEMPTS); 409 PHONE_IN_USE (taken meanwhile); the step 1
      * refusals.
      */
-    public AuthTokens changePhone(UUID userId, String newPhoneInput, String phoneCode, String secondCode, String device,
-                                  String ip) {
+    public AuthTokens changePhone(UUID userId, UUID sessionId, String newPhoneInput, String phoneCode,
+                                  String secondCode, String device, String ip) {
         String newPhone = PhoneNumbers.normalize(newPhoneInput);
         limitVerifies(ip);
         User me = me(userId);
+        requireSettled(me, sessionId);   // checked again: the codes were asked for from a settled sign-in, or by email
         if (secondCode == null || secondCode.isBlank()) {
             throw ApiException.badRequest("SEND_CODES_AGAIN", "Enter both codes.");
         }
@@ -785,7 +808,6 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         otp.check(expected.purpose(), expected.target(), secondCode, ip);
         String[] oldPhone = new String[1];
         String[] address = new String[1];
-        Runnable[] pushToOld = new Runnable[1];
         AuthTokens tokens = tx.execute(status -> {
             // Others' screens (a salon's customer details) are told before the row lock (PersonDetailsListener)
             detailsListeners.forEach(l -> l.detailsChanging(userId));
@@ -816,7 +838,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             }
             phoneListeners.forEach(l -> l.phoneChanged(userId, oldPhone[0], newPhone));
             // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
-            pushToOld[0] = movedAlerts.moved(userId, newPhone.substring(6));
+            movedAlerts.moved(userId, newPhone.substring(6));
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
             revocations.revokeAll(userId);
@@ -828,7 +850,6 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         });
         String ending = newPhone.substring(6);
         String previousPhone = oldPhone[0];
-        background.runAlways("account-moved push", pushToOld[0]);
         // Not under the daily SMS cap: this warning must get out
         background.runAlways("phone-changed SMS", () -> sms.sendAccountMoved(previousPhone, ending));
         if (address[0] != null) {

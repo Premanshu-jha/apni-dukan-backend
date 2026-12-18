@@ -9,9 +9,17 @@ import java.util.UUID;
  * @param attempts     how many times sending has been tried, this time included
  * @param smsVariables SMS only: the template's variables
  * @param sentDevices  push only: the devices an earlier try reached (not sent to again)
+ * @param toDevices    push only: exactly these devices (Nikhil's F2: the account-moved message, to the devices from
+ *                     before the move, retired ones included); null: the person's devices when it is sent
  */
 public record NotificationJob(UUID id, UUID userId, Channel channel, String type, String title, String body,
-                              String url, Map<String, String> smsVariables, int attempts, List<UUID> sentDevices) {
+                              String url, Map<String, String> smsVariables, int attempts, List<UUID> sentDevices,
+                              List<UUID> toDevices) {
+
+    public NotificationJob(UUID id, UUID userId, Channel channel, String type, String title, String body, String url,
+                           Map<String, String> smsVariables, int attempts, List<UUID> sentDevices) {
+        this(id, userId, channel, type, title, body, url, smsVariables, attempts, sentDevices, null);
+    }
 
     public NotificationJob(UUID id, UUID userId, Channel channel, String type, String title, String body, String url,
                            Map<String, String> smsVariables, int attempts) {

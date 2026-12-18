@@ -1484,6 +1484,7 @@ class SalonBookingIntegrationTest {
     @Test
     void anAppAndBrowsersShareTheTenDevicesLimit() {
         for (int i = 0; i < 10; i++) {
+            redis.delete(redis.keys("rl:push-devices:*"));   // over hours: 5 new devices an hour at most (F1)
             assertThat(post("/me/push-subscriptions", subscription(FCM + "-" + i), customer).status()).isEqualTo(204);
             CLOCK.advance(Duration.ofSeconds(1));
         }
@@ -1494,6 +1495,29 @@ class SalonBookingIntegrationTest {
                 .isOne();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM push_subscriptions WHERE endpoint = ?", Integer.class,
                 FCM + "-0")).isZero();
+        // Nikhil's F1: kept 30 days for the account-moved message only
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM push_devices_retired WHERE endpoint = ?", Integer.class,
+                FCM + "-0")).isOne();
+    }
+
+    @Test
+    void atMostFiveNewDevicesAnHourAndOneAlreadySavedDoesntCount() {
+        // Nikhil's F1: nobody registers device after device to push the owner's phone off the ten in moments
+        // A refused one (not a push service) doesn't use one up
+        assertThat(post("/me/push-subscriptions", subscription("https://evil.example/x"), customer).status())
+                .isEqualTo(400);
+        for (int i = 0; i < 4; i++) {
+            assertThat(post("/me/push-subscriptions", subscription(FCM + "-" + i), customer).status()).isEqualTo(204);
+        }
+        assertThat(post("/me/push-devices", Map.of("token", APP_TOKEN), customer).status()).isEqualTo(204);
+        // The same ones again (the apps send theirs after every sign-in): no new device
+        assertThat(post("/me/push-devices", Map.of("token", APP_TOKEN), customer).status()).isEqualTo(204);
+        assertThat(post("/me/push-subscriptions", subscription(FCM + "-0"), customer).status()).isEqualTo(204);
+        // The 6th new one in the hour is refused
+        Reply sixth = post("/me/push-subscriptions", subscription(FCM + "-5"), customer);
+        assertThat(sixth.status()).isEqualTo(429);
+        assertThat(sixth.text()).contains("TOO_MANY_REQUESTS");
+        assertThat(count("push_subscriptions")).isEqualTo(5);
     }
 
     @Test

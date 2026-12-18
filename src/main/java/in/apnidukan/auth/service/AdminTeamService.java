@@ -330,7 +330,9 @@ public class AdminTeamService {
             supportDesk.joinedSupport(userId, superAdminId);   // the Unassigned ones come to them
         }
         // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
-        Runnable pushToOld = newPhone ? movedAlerts.moved(userId, in.phone().substring(6)) : null;
+        if (newPhone) {
+            movedAlerts.moved(userId, in.phone().substring(6));
+        }
         if (newPhone || newEmail) {
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
@@ -338,8 +340,7 @@ public class AdminTeamService {
         }
         if (newPhone) {
             // One email to the old address saying everything that changed (its phone and, if so, its email)
-            phoneNoticeAfterCommit(oldPhone, in.phone(), verifiedEmail, oldVerifiedEmail == null ? null : in.email(),
-                    pushToOld);
+            phoneNoticeAfterCommit(oldPhone, in.phone(), verifiedEmail, oldVerifiedEmail == null ? null : in.email());
         } else {
             noticeAfterCommit(oldVerifiedEmail, in.email());
         }
@@ -520,14 +521,12 @@ public class AdminTeamService {
      * them), so a real owner notices at once if it wasn't asked for. After the change is saved; a failed notice
      * never undoes it.
      */
-    private void phoneNoticeAfterCommit(String oldPhone, String newPhone, String verifiedEmail, String newEmail,
-                                        Runnable pushToOld) {
+    private void phoneNoticeAfterCommit(String oldPhone, String newPhone, String verifiedEmail, String newEmail) {
         String ending = newPhone.substring(6);
         String emailToo = newEmail == null ? "" : " and its email to " + AuthService.mask(newEmail);
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-                background.runAlways("account-moved push", pushToOld);
                 // Not under the daily SMS cap: this warning must get out
                 background.runAlways("account-moved SMS", () -> sms.sendAccountMoved(oldPhone, ending));
                 if (verifiedEmail != null) {

@@ -61,6 +61,17 @@ public class RefreshTokenStore {
      * The token read fresh (call it under the person's lock: a refresh of the same token that held the lock first is
      * seen), whether its successor is still unused, and the database's clock, in one query.
      */
+    /**
+     * Nikhil's F1 (option a): when this device's sign-in began, as the oldest of its tokens kept (the first is the
+     * sign-in itself; a rotated one is kept app.auth.ended-sign-ins-keep-days, at least a day, so a sign-in older than
+     * that never looks younger than a day). Empty when none is found.
+     */
+    public Optional<Instant> sessionStarted(UUID userId, UUID sessionId) {
+        OffsetDateTime at = jdbc.queryForObject("SELECT min(created_at) FROM refresh_tokens WHERE user_id = ? "
+                + "AND session_id = ?", OffsetDateTime.class, userId, sessionId);
+        return Optional.ofNullable(at).map(OffsetDateTime::toInstant);
+    }
+
     public Optional<Stored> read(String tokenHash) {
         return jdbc.query("SELECT t.id, t.user_id, t.device, t.expires_at, t.revoked_at, t.revoke_reason, "
                         + "t.replaced_by, (s.id IS NOT NULL AND s.revoked_at IS NULL) AS successor_unused, " + DB_NOW
