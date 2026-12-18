@@ -284,7 +284,7 @@ public class RazorpayGateway {
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
             throw new IllegalArgumentException("Not a Razorpay payment id");
         }
-        if (refundedInFull(paymentId)) {
+        if (refundedInFull(paymentId) || refundsCover(paymentId, amountPaise)) {
             return RefundResult.DONE;
         }
         Map<String, Object> body = new LinkedHashMap<>();
@@ -313,6 +313,23 @@ public class RazorpayGateway {
             log.error("Razorpay refused to refund payment {}: {}", paymentId, e.description());
             return RefundResult.REFUSED;
         }
+    }
+
+    /**
+     * Deepak's 4: Razorpay already has refunds of this payment (processed, or still on their way: pending, created),
+     * made from its dashboard or by an earlier try, that add up to {@code amountPaise}: the money is going back, so a
+     * refund kept to make is done (it leaves the failing list at its next try, 10 minutes on) and none is asked twice.
+     */
+    private boolean refundsCover(String paymentId, long amountPaise) {
+        List<Refund> there;
+        try {
+            there = refunds(paymentId);
+        } catch (UnknownToRazorpay e) {
+            return false;   // none Razorpay knows of: the refund is asked
+        }
+        long going = there.stream().filter(r -> java.util.Set.of("processed", "pending", "created")
+                .contains(r.status())).mapToLong(Refund::amountPaise).sum();
+        return amountPaise > 0 && going >= amountPaise;
     }
 
     private boolean refundedInFull(String paymentId) {

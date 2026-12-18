@@ -31,15 +31,42 @@ public class PlayReportStore {
 
     /**
      * Queues the report of Razorpay payment {@code paymentId}; the same payment (or id) again, from a replayed
-     * webhook, adds nothing. Returns whether it was added.
+     * webhook, adds nothing. Returns whether it was added. {@code taxState} null (the salon's PIN code has no known
+     * state): kept as NO_STATE, never sent, until the PIN code is fixed and it is sent again ({@link #resend}).
      */
     public boolean queue(String id, String paymentId, UUID shopId, String subscriptionId, String initialId,
                          String token, int amountPaise, Instant transactionTime, String taxState, Instant now) {
         return jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
-                        + "initial_id, token, amount_paise, transaction_time, tax_state, next_try_at, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                        + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, "
+                        + "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                 id, paymentId, shopId, subscriptionId, initialId, token, amountPaise, ts(transactionTime), taxState,
-                ts(now), ts(now)) == 1;
+                taxState == null ? "NO_STATE" : "PENDING", ts(now), ts(now)) == 1;
+    }
+
+    /**
+     * Deepak's 2: a report sent again by a developer once its cause is fixed (the salon's PIN code, a refusal):
+     * PENDING again, due now, its tries from 0, with the state of the salon's PIN code now. Only a report not DONE.
+     * Returns whether it was waiting.
+     */
+    public boolean resend(String id, String taxState, Instant now) {
+        return jdbc.update("UPDATE play_external_transactions SET status = 'PENDING', tax_state = ?, attempts = 0, "
+                + "next_try_at = ?, reported_at = NULL WHERE id = ? AND status <> 'DONE'", taxState, ts(now), id) == 1;
+    }
+
+    /** A report's salon, if the report is there and not DONE. */
+    public Optional<UUID> waitingShop(String id) {
+        return jdbc.queryForList("SELECT shop_id FROM play_external_transactions WHERE id = ? AND status <> 'DONE'",
+                UUID.class, id).stream().findFirst();
+    }
+
+    /**
+     * Deepak's 2: a refund report sent again (FAILED or REFUSED, its cause fixed): PENDING, due now, its tries and
+     * its day of waiting (R3) from now. Returns whether it was one of those.
+     */
+    public boolean resendRefund(String id, Instant now) {
+        return jdbc.update("UPDATE play_external_refunds SET status = 'PENDING', attempts = 0, next_try_at = ?, "
+                + "created_at = ?, reported_at = NULL WHERE id = ? AND status IN ('FAILED', 'REFUSED')", ts(now),
+                ts(now), id) == 1;
     }
 
     /**

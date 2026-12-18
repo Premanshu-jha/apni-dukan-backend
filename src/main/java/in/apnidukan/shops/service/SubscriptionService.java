@@ -590,8 +590,11 @@ public class SubscriptionService implements SmartInitializingSingleton {
                                 now);
                         return "CREDITED";
                     }
-                    log.error("Razorpay charged subscription {} that no salon has: check it in the dashboard",
+                    log.error("Razorpay charged subscription {} that no salon has: see Admin > Payments > By hand",
                             subscriptionId);
+                    String paid = root.path("payload").path("payment").path("entity").path("id").asString("");
+                    store.needsAttention("CHARGE_NO_SALON", paid.matches("pay_[A-Za-z0-9]{1,36}") ? paid
+                            : subscriptionId, null, "subscription " + subscriptionId, now);
                 }
                 return "UNKNOWN";
             }
@@ -719,12 +722,17 @@ public class SubscriptionService implements SmartInitializingSingleton {
         if (made == null || gone.get().since() == null || !made.isAfter(gone.get().since())) {
             if (made == null || gone.get().since() == null) {
                 log.error("Razorpay charged gone shop {} and when it was made, or when the shop went, isn't known: "
-                        + "kept; check it in the dashboard", shopId);
+                        + "kept; see Admin > Payments > By hand", shopId);
+                store.needsAttention("CHARGE_GONE_SHOP_UNKNOWN", paymentId.isEmpty() ? "shop:" + shopId : paymentId,
+                        shopId, null, now);
             }
             return false;
         }
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}") || amount <= 0) {
-            log.error("Razorpay charged closed shop {} without a usable payment: refund it in the dashboard", shopId);
+            log.error("Razorpay charged closed shop {} without a usable payment: see Admin > Payments > By hand",
+                    shopId);
+            store.needsAttention("CHARGE_CLOSED_NO_PAYMENT", "shop:" + shopId + ":" + root.path("created_at").asLong(0),
+                    shopId, paymentId.isEmpty() ? null : "payment " + paymentId, now);
             return true;
         }
         planChanges.refundAndAlert(shopId, paymentId, amount, "SHOP_CLOSED", now);
@@ -1099,6 +1107,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
             planChanges.dropWaiting(shopId, now, false);   // a plan change waiting: its new AutoPay is cancelled too
             if (stopRazorpay(r, now)) {
                 log.info("Salon {}: AutoPay stopped by its owner in the app", shopId);
+                store.ownerStoppedAutoPay(shopId, userId, now);   // Deepak's 3: on the salon's timeline
             }
         });
         return mine(userId, false);

@@ -37,9 +37,30 @@ public class SubscriptionAdmin {
                                 int attempts, int failures, Instant createdAt, Instant lastTriedAt) {
     }
 
-    /** The menu's alert: how many refunds aren't going through. */
-    public record Waiting(long failingRefunds, long cancelsStuck) {
+    /**
+     * The menu's alert: how many refunds aren't going through, AutoPay cancels aren't confirmed, and other payment
+     * items wait for a person (the By hand list: Deepak's 1).
+     */
+    public record Waiting(long failingRefunds, long cancelsStuck, long byHand) {
     }
+
+    /**
+     * One item of the By hand list (Deepak's 1): {@code kind} and {@code refId} name it (the path of its actions);
+     * {@code status} its state where it is kept; {@code todo} what a person does; {@code actions}: DONE (mark it done,
+     * with a note) and, for Play reports, RESEND (send it again once its cause is fixed: developer).
+     */
+    public record ByHandItem(String kind, String refId, UUID shopId, String shopName, String status, Instant since,
+                             String detail, String todo, List<String> actions) {
+
+        public ByHandItem {
+            actions = List.copyOf(actions);
+        }
+    }
+
+    /** By hand items listed at most (oldest first). */
+    static final int BY_HAND_MAX = 500;
+    /** A Play report still waiting after this long is late (Google wants each within 24 hours). */
+    static final java.time.Duration PLAY_REPORT_LATE = java.time.Duration.ofHours(20);
 
     private final ShopAssignments assignments;
     private final SubscriptionService subscriptions;
@@ -51,12 +72,18 @@ public class SubscriptionAdmin {
     private final in.apnidukan.shops.repo.PaymentLedger ledger;
     private final in.apnidukan.shops.repo.SubscriptionStore subscriptionStore;
     private final in.apnidukan.common.notify.SecurityAlerts alerts;
+    private final in.apnidukan.shops.repo.PaymentAttentionStore attention;
+    private final in.apnidukan.shops.repo.PlayReportStore playReports;
 
     public SubscriptionAdmin(ShopAssignments assignments, SubscriptionService subscriptions, PlanChangeStore changes,
                              ShopReviewStore review, PlatformTransactionManager transactions, Clock clock,
                              RazorpayGateway razorpay, in.apnidukan.shops.repo.PaymentLedger ledger,
                              in.apnidukan.shops.repo.SubscriptionStore subscriptionStore,
-                             in.apnidukan.common.notify.SecurityAlerts alerts) {
+                             in.apnidukan.common.notify.SecurityAlerts alerts,
+                             in.apnidukan.shops.repo.PaymentAttentionStore attention,
+                             in.apnidukan.shops.repo.PlayReportStore playReports) {
+        this.attention = attention;
+        this.playReports = playReports;
         this.alerts = alerts;
         this.subscriptionStore = subscriptionStore;
         this.razorpay = razorpay;
@@ -130,9 +157,11 @@ public class SubscriptionAdmin {
         Long refunds = transactions.execute(s -> changes.failingCount(PlanChanges.REFUND_ALERT_TRIES));
         Long cancels = transactions.execute(s -> subscriptionStore.cancelsStuck(SubscriptionService.CANCEL_ALERT_TRIES,
                 now.minus(SubscriptionService.CANCEL_ALERT_AFTER)));
+        Long hand = transactions.execute(s -> attention.count(now.minus(PLAY_REPORT_LATE)));
         long r = refunds == null ? 0 : refunds;
         long c = cancels == null ? 0 : cancels;
-        if (r == 0 && c == 0) {
+        long h = hand == null ? 0 : hand;
+        if (r == 0 && c == 0 && h == 0) {
             return false;
         }
         if (!Boolean.TRUE.equals(transactions.execute(s -> subscriptionStore.claimDigest("PAYMENTS", now,
@@ -143,7 +172,9 @@ public class SubscriptionAdmin {
                 "As of " + alerts.now() + ":\n\n"
                         + r + (r == 1 ? " refund isn't" : " refunds aren't") + " going through.\n"
                         + c + (c == 1 ? " AutoPay cancel isn't" : " AutoPay cancels aren't")
-                        + " confirmed by Razorpay yet (it may still charge).\n\n"
+                        + " confirmed by Razorpay yet (it may still charge).\n"
+                        + h + (h == 1 ? " other payment item needs" : " other payment items need")
+                        + " a person (More → Payments → By hand).\n\n"
                         + "See More → Payments on the admin website. This email comes at most every 6 hours while "
                         + "anything waits.");
         return true;
@@ -156,7 +187,120 @@ public class SubscriptionAdmin {
         Instant now = clock.instant();
         Long stuck = transactions.execute(s -> subscriptionStore.cancelsStuck(SubscriptionService.CANCEL_ALERT_TRIES,
                 now.minus(SubscriptionService.CANCEL_ALERT_AFTER)));
-        return new Waiting(n == null ? 0 : n, stuck == null ? 0 : stuck);
+        Long hand = transactions.execute(s -> attention.count(now.minus(PLAY_REPORT_LATE)));
+        return new Waiting(n == null ? 0 : n, stuck == null ? 0 : stuck, hand == null ? 0 : hand);
+    }
+
+    /** Deepak's 1: the By hand list (super admins), oldest first, each with what to do. */
+    public List<ByHandItem> byHand(UUID adminId) {
+        assignments.requireSuperAdmin(adminId);
+        Instant late = clock.instant().minus(PLAY_REPORT_LATE);
+        List<in.apnidukan.shops.repo.PaymentAttentionStore.Item> items =
+                transactions.execute(s -> attention.items(late, BY_HAND_MAX));
+        return (items == null ? List.<in.apnidukan.shops.repo.PaymentAttentionStore.Item>of() : items).stream()
+                .map(SubscriptionAdmin::byHandItem).toList();
+    }
+
+    static ByHandItem byHandItem(in.apnidukan.shops.repo.PaymentAttentionStore.Item i) {
+        boolean resend = "PLAY_REPORT".equals(i.kind()) || "PLAY_REFUND_REPORT".equals(i.kind());
+        return new ByHandItem(i.kind(), i.refId(), i.shopId(), i.shopName(), i.status(), i.since(), i.detail(),
+                todo(i.kind(), i.status()), resend ? List.of("RESEND", "DONE") : List.of("DONE"));
+    }
+
+    /** What a person does for each kind of item (the list's "todo"). */
+    static String todo(String kind, String status) {
+        return switch (kind) {
+            case "CAPTURE_FAILED" -> "Razorpay didn't capture this plan change's payment after 30 tries. If the "
+                    + "change should stand, capture it in Razorpay's dashboard; otherwise leave it: Razorpay refunds "
+                    + "an uncaptured payment by itself after the capture timeout (3 days by default). Then mark it done.";
+            case "PLAY_ORDER_REFUND_FAILED" -> "Google didn't refund this order of a dropped purchase after 30 tries. "
+                    + "Refund it with revoke in Play Console › Order management, then mark it done.";
+            case "PLAY_REFUND_REPORT" -> "This refund's report to Google " + ("REFUSED".equals(status)
+                    ? "was refused" : "didn't go through") + ". Fix the cause (often the payment's own report, which "
+                    + "must be at Google first) and send the report again (developer: Resend).";
+            case "PLAY_REPORT" -> switch (status) {
+                case "NO_STATE" -> "The salon's PIN code has no known state, so this in-app payment's report to "
+                        + "Google waits. Fix the salon's PIN code, then send the report again (developer: Resend).";
+                case "LATE" -> "This in-app payment's report has waited over 20 hours (Google wants it within 24). "
+                        + "Check the ERROR log for why, fix the cause and send it again (developer: Resend).";
+                default -> "Google refused this in-app payment's report. Fix the cause (see the ERROR log, e.g. the "
+                        + "salon's PIN code) and send the report again (developer: Resend).";
+            };
+            case "CHARGE_NO_SALON" -> "Razorpay charged a subscription no salon has. Find the payment in Razorpay's "
+                    + "dashboard: refund it there, or tell a developer which salon it belongs to. Then mark it done.";
+            case "CHARGE_GONE_SHOP_UNKNOWN" -> "Razorpay charged a closed or deleted shop, and when the payment was "
+                    + "made (or when the shop went) isn't known, so it was kept. Check it in Razorpay's dashboard and "
+                    + "refund it there if it was made after the shop went. Then mark it done.";
+            case "CHARGE_CLOSED_NO_PAYMENT" -> "Razorpay charged a closed shop, but its event named no usable payment. "
+                    + "Find the payment in Razorpay's dashboard and refund it there, then mark it done.";
+            case "PLAY_DROP_NO_REASON" -> "Google charged a purchase the salon dropped before Clozest kept why. Check "
+                    + "in Play Console whether a plan change replaced it: if not, refund the order there (revoke). "
+                    + "Then mark it done.";
+            default -> "Look into it, then mark it done.";
+        };
+    }
+
+    /**
+     * Deepak's 1: a By hand item finished by a person ({@code note}: how, 3 to 200 characters): off the list, and a
+     * line on the salon's timeline when the salon is known. 404 NOT_WAITING when it isn't on the list.
+     */
+    public void byHandDone(UUID adminId, String kind, String refId, String note) {
+        assignments.requireSuperAdmin(adminId);
+        String how = note == null ? "" : note.strip();
+        if (how.length() < 3 || how.length() > 200) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    java.util.Map.of("note", "3 to 200 characters"));
+        }
+        Instant now = clock.instant();
+        transactions.executeWithoutResult(s -> {
+            in.apnidukan.shops.repo.PaymentAttentionStore.Item item = attention.item(kind, refId,
+                    now.minus(PLAY_REPORT_LATE)).orElseThrow(SubscriptionAdmin::notWaiting);
+            if (attention.done(item, adminId, how, now) && item.shopId() != null) {
+                String line = "Payment item done by hand by a super admin (" + kind + " " + refId + "): " + how;
+                review.addEvent(item.shopId(), now, adminId, true, ShopEventType.NOTE, null,
+                        line.length() <= 500 ? line : line.substring(0, 500), List.of());
+            }
+        });
+    }
+
+    /**
+     * Deepak's 2: a Play report (PLAY_REPORT) or refund report (PLAY_REFUND_REPORT) on the list sent again once its
+     * cause is fixed: PENDING, due now, its tries from 0 (a payment report with the state of the salon's PIN code
+     * now). Google offers no form in Play Console for these: this is the only way. 404 NOT_WAITING; 409
+     * NOT_RESENDABLE (another kind); 409 PIN_HAS_NO_STATE (fix the salon's PIN code first).
+     */
+    public void byHandResend(UUID adminId, String kind, String refId) {
+        assignments.requireSuperAdmin(adminId);
+        Instant now = clock.instant();
+        transactions.executeWithoutResult(s -> {
+            in.apnidukan.shops.repo.PaymentAttentionStore.Item item = attention.item(kind, refId,
+                    now.minus(PLAY_REPORT_LATE)).orElseThrow(SubscriptionAdmin::notWaiting);
+            boolean sent;
+            if ("PLAY_REPORT".equals(kind)) {
+                UUID shop = playReports.waitingShop(refId).orElseThrow(SubscriptionAdmin::notWaiting);
+                String state = subscriptionStore.pincode(shop).flatMap(PincodeStates::of).orElseThrow(() ->
+                        new ApiException(HttpStatus.CONFLICT, "PIN_HAS_NO_STATE",
+                                "The salon's PIN code has no known state: fix it first."));
+                sent = playReports.resend(refId, state, now);
+            } else if ("PLAY_REFUND_REPORT".equals(kind)) {
+                sent = playReports.resendRefund(refId, now);
+            } else {
+                throw new ApiException(HttpStatus.CONFLICT, "NOT_RESENDABLE",
+                        "Only Play reports are sent again; mark this one done when it is finished.");
+            }
+            if (!sent) {
+                throw notWaiting();
+            }
+            attention.forgetDone(kind, refId);
+            if (item.shopId() != null) {
+                review.addEvent(item.shopId(), now, adminId, true, ShopEventType.NOTE, null,
+                        "Google Play report " + refId + " sent again by a super admin", List.of());
+            }
+        });
+    }
+
+    private static ApiException notWaiting() {
+        return new ApiException(HttpStatus.NOT_FOUND, "NOT_WAITING", "This item isn't waiting for a person.");
     }
 
     /**
@@ -184,7 +328,8 @@ public class SubscriptionAdmin {
         for (RazorpayGateway.Refund r : atRazorpay) {
             if (RAZORPAY_REFUNDING.contains(r.status())) {
                 throw new ApiException(HttpStatus.CONFLICT, "REFUND_AT_RAZORPAY",
-                        "Razorpay has a refund of this payment (" + r.status() + "): don't pay it back by hand.",
+                        "Razorpay already has a refund of this payment (" + r.status() + "): nothing more to do, "
+                                + "it leaves this list by itself.",
                         java.util.Map.of("refundId", r.id(), "status", r.status()));
             }
         }

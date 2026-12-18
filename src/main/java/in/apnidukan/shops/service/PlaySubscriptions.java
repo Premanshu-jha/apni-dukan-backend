@@ -321,7 +321,8 @@ public class PlaySubscriptions {
         if (reason == SubscriptionStore.DropReason.REPLACED || reason == null) {
             if (reason == null) {
                 log.error("Google Play charged salon {}'s purchase dropped before V245 (reason unknown), order {}: "
-                        + "check it by hand in Play Console before any refund", dropped.get().shopId(), play.orderId());
+                        + "see Admin > Payments > By hand", dropped.get().shopId(), play.orderId());
+                store.needsAttention("PLAY_DROP_NO_REASON", play.orderId(), dropped.get().shopId(), null, now);
             } else {
                 log.warn("Google Play charged a purchase it replaced for salon {} (order {}): not refunded",
                         dropped.get().shopId(), play.orderId());
