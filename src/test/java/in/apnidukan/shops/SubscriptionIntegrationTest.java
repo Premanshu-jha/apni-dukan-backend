@@ -262,7 +262,9 @@ class SubscriptionIntegrationTest {
         assertThat(Instant.parse((String) mine.body().get("hiddenFrom"))).isEqualTo(HIDDEN);
         assertThat(HIDDEN).isEqualTo(LocalDate.of(2026, 12, 14).atStartOfDay(INDIA).toInstant());
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
-                + "'%free trial runs until 10 Dec 2026; then Clozest Grow, ₹999 a month. Nothing to pay now.%'"))
+                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026. Before then, pick your plan "
+                + "in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
+                + "now.%'"))
                 .isEqualTo(1);
 
         // Suspended and approved again ten days on: the trial isn't given again

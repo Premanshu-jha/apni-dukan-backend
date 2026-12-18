@@ -49,8 +49,8 @@ class PlanLaunchNoticeIntegrationTest {
     static final Instant NOW = Instant.parse("2026-12-18T05:30:00Z");
     static final TestClock CLOCK = new TestClock(NOW);
     static final String BODY = "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro "
-            + "₹1,999 a month. Your salon has everything in Clozest Grow, at no extra cost, for at least 30 days from "
-            + "17 Dec 2026. See what each plan gives and pick yours in Subscription before then. Our terms, "
+            + "₹1,999 a month. Your salon has everything in Clozest Pro, at no extra cost, for at least 30 days from "
+            + "17 Dec 2026, with up to 150 WhatsApp messages a month. See what each plan gives and pick yours in Subscription before then. Our terms, "
             + "refund policy and privacy policy changed on 17 Dec 2026: read them.";
 
     @TestConfiguration

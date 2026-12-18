@@ -133,8 +133,8 @@ public class PlanLaunchNoticeJob {
         String day = DAY.format(releaseDate);
         subscriptions.tell(shopId, TYPE, URL, "New plans",
                 "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro ₹1,999 a month. "
-                        + "Your salon has everything in Clozest Grow, at no extra cost, for at least 30 days from "
-                        + day + ". See what each plan gives and pick yours in Subscription before then. "
+                        + "Your salon has everything in Clozest Pro, at no extra cost, for at least 30 days from "
+                        + day + ", with up to 150 WhatsApp messages a month. See what each plan gives and pick yours in Subscription before then. "
                         + "Our terms, refund policy and privacy policy changed on " + day + ": read them.",
                 now, Notifications.Text.of(TYPE, Map.of("day", new Notifications.Day(releaseDate, DAY_PATTERN))));
     }
