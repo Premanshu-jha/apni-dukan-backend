@@ -485,8 +485,12 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   `NO_AUTOPAY` (no Razorpay subscription), 503 `PAYMENTS_UNAVAILABLE` (Razorpay didn't answer; nothing applied).
 - **Refunds that don't go through** (D6): `GET /api/v1/admin/subscriptions/refunds/failing` → `[{"paymentId",
   "shopId", "shopName", "amountPaise", "reason" ("SAME_MONTH" | "LATE_DIFFERENCE" | "SHOP_CLOSED" | "AFTER_STOP"), "attempts", "failures",
-  "createdAt", "lastTriedAt"}]`, newest first, at most 200: not refunded yet, and Razorpay failed it at least once or
-  it was tried 3 times. `GET /api/v1/admin/subscriptions/waiting` → `{"failingRefunds": 2, "cancelsStuck": 1}` for
+  "createdAt", "lastTriedAt", "paidElsewherePaise", "remainingPaise", "todo"}]`, newest first, at most 200: not
+  refunded yet, and Razorpay failed it at least once, it was tried 3 times, or it is part-paid. `lastTriedAt` null
+  when never tried; `paidElsewherePaise` (V247) null unless a refund made in Razorpay's dashboard covers only part of
+  it (then the row stays here until Razorpay's refunds cover it all); `remainingPaise` = `amountPaise` less it;
+  `todo` the step for support ("Part-paid: … Refund the remaining ₹… in Razorpay's dashboard…").
+  `GET /api/v1/admin/subscriptions/waiting` → `{"failingRefunds": 2, "cancelsStuck": 1, "byHand": 3}` for
   the menu's alert (`cancelsStuck`, M3: AutoPay cancels Razorpay hasn't confirmed after 3 tries or an hour: they may
   still charge). The server also logs an ERROR on each try from then ("see Admin > Payments"), as kirana's, and while
   either count is above 0 the super admins get one security-alert email ("Clozest security: payments need a look":
@@ -500,7 +504,44 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   changes nothing), off the list, and a minus row in the payments ledger marked by hand (M1). 409 `NOT_FAILING` when
   it isn't a refund still to make; 409 `REFUND_IN_PROGRESS` while a try may be on its way to Razorpay (taken in the
   last 10 minutes: check again then); 409 `REFUND_AT_RAZORPAY` (`details.refundId`, `details.status`) when Razorpay
-  has a refund of the payment processed, pending or created (H1).
+  has a refund of the payment processed, pending or created (H1): "Razorpay already has a refund of this payment
+  (…): nothing more to do, it leaves this list by itself." (the next try clears it); for a part refund there, the
+  message names the amounts ("…of ₹500 of this payment's ₹999 (…): don't pay it back by hand. Refund the remaining
+  ₹499 in Razorpay's dashboard…") and `details` adds `paidElsewherePaise` and `remainingPaise`.
+- **By hand** (Deepak's 1 and 2, V246): every payment item only a person can finish, in one list.
+  - `GET /api/v1/admin/subscriptions/by-hand` → 200, oldest first, at most 500:
+    ```json
+    [{"kind": "PLAY_REPORT", "refId": "s-sub_N1x", "shopId": "3f6c…", "shopName": "Sharma Hair",
+      "status": "NO_STATE", "since": "2026-12-18T05:00:00Z", "detail": "pay_N1x",
+      "todo": "The salon's PIN code has no known state, so … send the report again (developer: Resend).",
+      "actions": ["RESEND", "DONE"]}]
+    ```
+    | `kind` | Kept where | `refId` | `status` | `detail` |
+    |---|---|---|---|---|
+    | `CAPTURE_FAILED` | a plan change's capture after 30 tries | the payment (`pay_…`) | `FAILED` | its order |
+    | `PLAY_ORDER_REFUND_FAILED` | a Google order of a dropped purchase, not refunded after 30 tries | the order (`GPA.…`) | `FAILED` | null |
+    | `PLAY_REFUND_REPORT` | a refund's report to Google | the report (`r-…`) | `FAILED` or `REFUSED` | the payment report it refunds |
+    | `PLAY_REPORT` | an in-app payment's report to Google | the report (`s-…`, `p-…`, `d-…`, `z-…`) | `REFUSED`, `NO_STATE` (the PIN code has no state), `LATE` (pending over 20 h) | the payment |
+    | `CHARGE_NO_SALON` | Razorpay charged a subscription no salon has | the payment, else the subscription | `OPEN` | "subscription sub_…" |
+    | `CHARGE_GONE_SHOP_UNKNOWN` | a closed shop's charge kept (its time unknown) | the payment, else `shop:<id>` | `OPEN` | null |
+    | `CHARGE_CLOSED_NO_PAYMENT` | a closed shop's charge with no usable payment | `shop:<id>:<event time>` | `OPEN` | "payment …" or null |
+    | `PLAY_DROP_NO_REASON` | Google charged a purchase dropped before V245 | the order | `OPEN` | null |
+
+    Nullable: `shopId` and `shopName` (not known: a charge no salon has, a capture whose change is gone), `detail`.
+    `todo` is never null. `actions`: `["DONE"]`, or `["RESEND", "DONE"]` for `PLAY_REPORT` and
+    `PLAY_REFUND_REPORT`.
+  - `POST /api/v1/admin/subscriptions/by-hand/{kind}/{refId}/done`, body `{"note": "…"}` → 204: off the list (the
+    row where it is kept is unchanged), a `NOTE` on the salon's timeline when the salon is known ("Payment item done
+    by hand by a super admin ({kind} {refId}): {note}"). 400 `VALIDATION_FAILED` `details.note` (3–200 characters);
+    404 `NOT_WAITING` (not on the list, or done already).
+  - `POST /api/v1/admin/subscriptions/by-hand/{kind}/{refId}/resend`, no body → 204: the Play report sent again
+    (PENDING, due now, its tries from 0; a payment report with the state of the salon's PIN code now; a refund
+    report's 24-hour wait from now), off the list (back on it if it fails again), a `NOTE` on the timeline. Google
+    offers no form for these in Play Console: fix the cause first (e.g. the salon's PIN code). 404 `NOT_WAITING`;
+    409 `NOT_RESENDABLE` (any kind but `PLAY_REPORT` and `PLAY_REFUND_REPORT`: mark those done); 409
+    `PIN_HAS_NO_STATE` (fix the salon's PIN code first).
+  - `byHand` in `GET /api/v1/admin/subscriptions/waiting`: how many items the list holds (0 when none), also in the
+    6-hourly email ("N other payment items need a person").
 
 ## 7. Support deletes one walk-in number (M11) — stream A
 

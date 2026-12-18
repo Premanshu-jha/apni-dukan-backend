@@ -420,10 +420,10 @@ public class LoyaltyStore {
     public int expireBatch(UUID shopId, Instant before, int limit) {
         Integer n = jdbc.queryForObject("""
                 WITH gone AS (
-                    DELETE FROM loyalty_rewards r WHERE r.ctid IN (
+                    DELETE FROM loyalty_rewards r WHERE r.ctid = ANY(ARRAY(
                         SELECT x.ctid FROM loyalty_rewards x
                         WHERE x.shop_id = ? AND x.status = 'EARNED' AND x.earned_at < ?
-                        LIMIT ? FOR UPDATE SKIP LOCKED)
+                        LIMIT ? FOR UPDATE SKIP LOCKED))
                       AND r.status = 'EARNED'
                     RETURNING r.who, r.earned_at
                 ), visits AS (
@@ -454,12 +454,12 @@ public class LoyaltyStore {
      * Parameters: settled before, limit.
      */
     static final String FORGET_BEFORE_LATEST_REWARD = """
-            DELETE FROM loyalty_visits WHERE ctid IN (
+            DELETE FROM loyalty_visits WHERE ctid = ANY(ARRAY(
                 SELECT v.ctid FROM loyalty_visits v
                 WHERE v.counted_at < ?
                   AND EXISTS (SELECT 1 FROM loyalty_rewards r WHERE r.shop_id = v.shop_id AND r.who = v.who
                               AND r.earned_at > v.counted_at)
-                LIMIT ? FOR UPDATE OF v SKIP LOCKED)
+                LIMIT ? FOR UPDATE OF v SKIP LOCKED))
             """;
 
     /**
@@ -479,25 +479,25 @@ public class LoyaltyStore {
     public int forgetOld(Instant before, Instant settledBefore, int limit) {
         int n = jdbc.update(FORGET_BEFORE_LATEST_REWARD, at(settledBefore), limit);
         n += jdbc.update("""
-                DELETE FROM loyalty_visits WHERE ctid IN (
+                DELETE FROM loyalty_visits WHERE ctid = ANY(ARRAY(
                     SELECT v.ctid FROM loyalty_visits v WHERE v.counted_at < ?
                       AND NOT EXISTS (SELECT 1 FROM loyalty_visits x WHERE x.shop_id = v.shop_id AND x.who = v.who
                                       AND x.counted_at >= ?)
-                    LIMIT ? FOR UPDATE OF v SKIP LOCKED)
+                    LIMIT ? FOR UPDATE OF v SKIP LOCKED))
                 """, at(before), at(before), limit);
         n += jdbc.update("""
-                DELETE FROM loyalty_rewards WHERE id IN (
+                DELETE FROM loyalty_rewards WHERE id = ANY(ARRAY(
                     SELECT r.id FROM loyalty_rewards r WHERE r.status = 'EARNED' AND r.earned_at < ?
                       AND NOT EXISTS (SELECT 1 FROM loyalty_visits x WHERE x.shop_id = r.shop_id AND x.who = r.who
                                       AND x.counted_at >= ?)
-                    LIMIT ? FOR UPDATE OF r SKIP LOCKED)
+                    LIMIT ? FOR UPDATE OF r SKIP LOCKED))
                 """, at(before), at(before), limit);
         n += jdbc.update("""
-                DELETE FROM loyalty_rewards WHERE id IN (
+                DELETE FROM loyalty_rewards WHERE id = ANY(ARRAY(
                     SELECT r.id FROM loyalty_rewards r WHERE r.status = 'USED' AND r.used_at < ?
                       AND NOT EXISTS (SELECT 1 FROM loyalty_visits x WHERE x.shop_id = r.shop_id AND x.who = r.who
                                       AND x.counted_at >= ?)
-                    LIMIT ? FOR UPDATE OF r SKIP LOCKED)
+                    LIMIT ? FOR UPDATE OF r SKIP LOCKED))
                 """, at(before), at(before), limit);
         return n;
     }

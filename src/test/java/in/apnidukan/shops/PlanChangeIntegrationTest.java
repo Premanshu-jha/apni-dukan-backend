@@ -195,7 +195,7 @@ class PlanChangeIntegrationTest {
                     RECEIPTS.forEach((receipt, v) -> {
                         if (v.startsWith(id + " ")) {
                             items.append(items.length() == 0 ? "" : ",").append("{\"id\":\"rfnd_X").append(items
-                                    .length()).append("\",\"amount\":100,\"status\":\"").append(v.split(" ")[1])
+                                    .length()).append("\",\"amount\":").append(p[1]).append(",\"status\":\"").append(v.split(" ")[1])
                                     .append("\",\"receipt\":\"").append(receipt).append("\"}");
                         }
                     });
@@ -1219,14 +1219,14 @@ class PlanChangeIntegrationTest {
         webhook(orderPaid(orderId, "pay_F1", 41900, now()), "evt_f1");
         assertThat(RECEIPTS).containsKey("pay_F1-1");
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NULL")).isEqualTo(1);
-        // Retried with the same key (the payment not shown refunded yet): "Duplicate receipt", and the payment's
-        // refunds show ours pending: done, no second refund
+        // The next try (the payment not shown refunded yet): the payment's refunds show ours pending, covering it
+        // (Deepak's 4): done, never asked again
         loseRefundAnswer = false;
         REFUNDED.remove("pay_F1");
         RECEIPTS.put("pay_F1-1", "pay_F1 pending");
         CLOCK.advance(Duration.ofMinutes(11));
         planChanges.runOnce();
-        assertThat(REFUND_TRIES).hasSize(2);
+        assertThat(REFUND_TRIES).hasSize(1);
         assertThat(REFUNDS).hasSize(1);
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NOT NULL"))
                 .isEqualTo(1);
@@ -1234,10 +1234,10 @@ class PlanChangeIntegrationTest {
         RECEIPTS.put("pay_F1-1", "pay_F1 failed");
         assertThat(webhook(refundFailed("pay_F1", 41900), "evt_ff").body()).containsEntry("result", "REFUND_FAILED");
         planChanges.runOnce();
-        assertThat(REFUND_TRIES).hasSize(3);
+        assertThat(REFUND_TRIES).hasSize(2);
         assertThat(REFUNDS).hasSize(2);
         assertThat(REFUNDS.get(1)).contains("\"receipt\":\"pay_F1-2\"");
-        assertThat(IDEMPOTENCY).containsExactly("pay_F1-1", "pay_F1-1", "pay_F1-2");
+        assertThat(IDEMPOTENCY).containsExactly("pay_F1-1", "pay_F1-2");
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NOT NULL "
                 + "AND failures = 1")).isEqualTo(1);
     }
