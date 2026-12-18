@@ -108,18 +108,15 @@ public class PushSubscriptionStore {
                 gone AS (
                     DELETE FROM push_subscriptions WHERE id IN (SELECT id FROM ranked WHERE n > ? AND NOT held)
                     RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at)
-                """ + retire("TRIMMED"), before, before, userId, keep, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
+                """ + RETIRE, before, before, userId, keep, OffsetDateTime.ofInstant(now, ZoneOffset.UTC), "TRIMMED");
     }
 
-    private static String retire(String reason) {
-        return """
-                INSERT INTO push_devices_retired (id, user_id, endpoint, p256dh, auth, kind, created_at,
-                                                  first_registered_at, retired_at, reason)
-                SELECT id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at, ?, '""" + reason
-                + """
-                ' FROM gone
-                ON CONFLICT (id) DO UPDATE SET retired_at = EXCLUDED.retired_at, reason = EXCLUDED.reason""";
-    }
+    /** Retires the rows of the CTE {@code gone}: parameters retired_at, then reason (TRIMMED or SIGNED_OUT). */
+    private static final String RETIRE = """
+            INSERT INTO push_devices_retired (id, user_id, endpoint, p256dh, auth, kind, created_at,
+                                              first_registered_at, retired_at, reason)
+            SELECT id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at, ?, ? FROM gone
+            ON CONFLICT (id) DO UPDATE SET retired_at = EXCLUDED.retired_at, reason = EXCLUDED.reason""";
 
     /**
      * Signed out everywhere: none of this person's devices gets their messages any more (each registers again at its
@@ -130,7 +127,7 @@ public class PushSubscriptionStore {
                 WITH gone AS (
                     DELETE FROM push_subscriptions WHERE user_id = ?
                     RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at)
-                """ + retire("SIGNED_OUT"), userId, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
+                """ + RETIRE, userId, OffsetDateTime.ofInstant(now, ZoneOffset.UTC), "SIGNED_OUT");
     }
 
     /** One of the account-moved message's candidates, with when it was first registered for its person. */
