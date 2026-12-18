@@ -390,10 +390,14 @@ public class PlanChangeStore {
      * Siddharth's J4: the refunds taken as done since {@code since} (not settled by hand), after {@code afterPaymentId}
      * in payment id order, at most {@code limit}: the nightly backstop's page.
      */
-    public List<String> refundedSince(Instant since, String afterPaymentId, int limit) {
-        return jdbc.queryForList("SELECT payment_id FROM subscription_refunds_due WHERE refunded_at >= ? "
-                + "AND settled_by IS NULL AND payment_id > ? ORDER BY payment_id LIMIT ?", String.class, ts(since),
-                afterPaymentId, limit);
+    public List<Refunded> refundedSince(Instant since, String afterPaymentId, int limit) {
+        return jdbc.query("SELECT payment_id, amount_paise, failures FROM subscription_refunds_due WHERE refunded_at >= ? "
+                + "AND settled_by IS NULL AND payment_id > ? ORDER BY payment_id LIMIT ?",
+                (rs, i) -> new Refunded(rs.getString(1), rs.getLong(2), rs.getInt(3)), ts(since), afterPaymentId, limit);
+    }
+
+    /** A refund taken as done: its payment, amount, and refund.failed count (its last receipt: {@link #receipt}). */
+    public record Refunded(String paymentId, long amountPaise, int failures) {
     }
 
     /**

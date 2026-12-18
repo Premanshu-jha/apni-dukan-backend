@@ -97,6 +97,20 @@ class FcmSenderTest {
     }
 
     @Test
+    void aMessageWaitsSixHoursForAPhoneThatIsOffAndTheAccountMovedOne28Days() throws Exception {
+        // Nikhil's F2: the account-moved message reaches a phone switched off for weeks (FCM's longest TTL)
+        sender().send(device(), message());
+        sender().send(device(), new NotificationJob(UUID.randomUUID(), UUID.randomUUID(), Channel.PUSH,
+                "ACCOUNT_MOVED", "Your account moved to a new number", "Text", null, Map.of(), 1));
+        assertThat(JSON.readTree(sends.get(0)).path("message").path("android").path("ttl").asString())
+                .isEqualTo("21600s");
+        assertThat(JSON.readTree(sends.get(1)).path("message").path("android").path("ttl").asString())
+                .isEqualTo("2419200s");
+        assertThat(NotificationSendJob.ttl("ACCOUNT_MOVED")).isEqualTo(java.time.Duration.ofDays(28));
+        assertThat(NotificationSendJob.ttl("BOOKING_CONFIRMED")).isEqualTo(java.time.Duration.ofHours(6));
+    }
+
+    @Test
     void aMessageWithoutAScreenSendsNoUrl() throws Exception {
         NotificationJob noUrl = new NotificationJob(UUID.randomUUID(), UUID.randomUUID(), Channel.PUSH, "SHOP_NEWS",
                 "News", "Text", null, Map.of(), 1);

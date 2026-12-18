@@ -4,6 +4,7 @@ import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
 import in.apnidukan.common.jobs.WeeklyParts;
 import in.apnidukan.notifications.repo.NotificationStore;
+import in.apnidukan.notifications.repo.PushSubscriptionStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -39,6 +40,9 @@ public class MessageCleanupJob {
     static final Duration MAX_RUN = Duration.ofHours(2);
 
     private final NotificationStore jobs;
+    private final PushSubscriptionStore devices;
+    /** Nikhil's F1: how long a device trimmed off or signed out is kept for the account-moved message. */
+    public static final Duration RETIRED_KEEP = Duration.ofDays(30);
     private final JobLeases leases;
     private final LongStatements statements;
     private final WeeklyParts weeks;
@@ -48,8 +52,8 @@ public class MessageCleanupJob {
     private final int batch;
     private final boolean enabled;
 
-    public MessageCleanupJob(NotificationStore jobs, JobLeases leases, LongStatements statements, WeeklyParts weeks,
-                             Clock clock,
+    public MessageCleanupJob(NotificationStore jobs, PushSubscriptionStore devices, JobLeases leases,
+                             LongStatements statements, WeeklyParts weeks, Clock clock,
                              @Value("${app.notifications.keep-days:90}") int keepDays,
                              @Value("${app.notifications.sms-keep-days:7}") int smsKeepDays,
                              @Value("${app.cleanup.batch:10000}") int batch,
@@ -59,6 +63,7 @@ public class MessageCleanupJob {
                     + "be at least 1");
         }
         this.jobs = jobs;
+        this.devices = devices;
         this.leases = leases;
         this.statements = statements;
         this.weeks = weeks;
@@ -96,9 +101,14 @@ public class MessageCleanupJob {
             n = statements.run(() -> jobs.deleteFinishedOutsideWeeksBefore(now.minus(keep), batch));
             other += n;
         } while (n == batch);
+        int retired = 0;
+        do {
+            n = statements.run(() -> devices.forgetRetiredBefore(now.minus(RETIRED_KEEP), batch));
+            retired += n;
+        } while (n == batch);
         log.info("Deleted {} SMS rows finished more than {} days ago and {} messages finished more than {} days ago "
-                + "outside the weekly parts",
-                sms, smsKeep.toDays(), other, keep.toDays());
-        return sms + other;
+                + "outside the weekly parts, and {} devices retired more than {} days ago",
+                sms, smsKeep.toDays(), other, keep.toDays(), retired, RETIRED_KEEP.toDays());
+        return sms + other + retired;
     }
 }

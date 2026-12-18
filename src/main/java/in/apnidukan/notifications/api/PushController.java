@@ -22,8 +22,12 @@ public class PushController {
     private final NotificationService notifications;
     private final AppDevices apps;
     private final CurrentUserProvider currentUser;
+    /** Nikhil's F1: at most 5 new devices an hour per account (429 TOO_MANY_REQUESTS). */
+    private final in.apnidukan.notifications.service.NewDeviceLimit newDevices;
 
-    public PushController(NotificationService notifications, AppDevices apps, CurrentUserProvider currentUser) {
+    public PushController(NotificationService notifications, AppDevices apps, CurrentUserProvider currentUser,
+                          in.apnidukan.notifications.service.NewDeviceLimit newDevices) {
+        this.newDevices = newDevices;
         this.notifications = notifications;
         this.apps = apps;
         this.currentUser = currentUser;
@@ -40,12 +44,14 @@ public class PushController {
 
     /**
      * Save this Android app after the person allowed notifications: its FCM registration token. 204. 409
-     * APP_PUSH_OFF while Firebase isn't set up on the server.
+     * APP_PUSH_OFF while Firebase isn't set up on the server. 429 TOO_MANY_REQUESTS past 5 new devices an hour (this
+     * and push-subscriptions together; one already saved doesn't count).
      */
     @PostMapping("/api/v1/me/push-devices")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void registerApp(@Valid @RequestBody AppDevice body) {
-        apps.register(currentUser.get().userId(), body.token());
+        java.util.UUID userId = currentUser.get().userId();
+        newDevices.register(userId, body.token(), () -> apps.register(userId, body.token()));
     }
 
     /** Stop notifications to this app (sign-out). 204, also if it wasn't saved. */
@@ -55,12 +61,16 @@ public class PushController {
         apps.unregister(currentUser.get().userId(), body.token());
     }
 
-    /** Save this device after the person allowed notifications: the browser's PushSubscription as JSON. 204. */
+    /**
+     * Save this device after the person allowed notifications: the browser's PushSubscription as JSON. 204. 429
+     * TOO_MANY_REQUESTS past 5 new devices an hour (as push-devices).
+     */
     @PostMapping("/api/v1/me/push-subscriptions")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void subscribe(@Valid @RequestBody Subscription body) {
-        notifications.subscribe(currentUser.get().userId(), body.endpoint(), body.keys().p256dh(),
-                body.keys().auth());
+        java.util.UUID userId = currentUser.get().userId();
+        newDevices.register(userId, body.endpoint(), () -> notifications.subscribe(userId, body.endpoint(),
+                body.keys().p256dh(), body.keys().auth()));
     }
 
     /** Stop notifications on this device (e.g. on sign-out). 204, also if it wasn't saved. */

@@ -21,13 +21,26 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class RecordingPushes {
 
     public static final List<String> PUSHED = new CopyOnWriteArrayList<>();
+    /** Set to make every push fail (a push service down, the server stopping mid-send): tests reset it. */
+    public static volatile boolean failing;
 
     @Bean
     @Primary
     PushSender recordingWebPush() {
-        return (device, payload) -> {
-            PUSHED.add(device.endpoint() + "|" + payload);
-            return PushSender.Result.SENT;
+        return new PushSender() {
+            @Override
+            public Result send(PushSubscription device, String payload) {
+                return send(device, payload, java.time.Duration.ofHours(6));
+            }
+
+            @Override
+            public Result send(PushSubscription device, String payload, java.time.Duration ttl) {
+                if (failing) {
+                    return Result.FAILED;
+                }
+                PUSHED.add(device.endpoint() + "|ttl=" + ttl.toSeconds() + " " + payload);
+                return Result.SENT;
+            }
         };
     }
 
@@ -42,6 +55,9 @@ public class RecordingPushes {
 
             @Override
             public PushSender.Result send(PushSubscription device, NotificationJob message) {
+                if (failing) {
+                    return PushSender.Result.FAILED;
+                }
                 PUSHED.add(device.endpoint() + "|" + message.type() + " " + message.body());
                 return PushSender.Result.SENT;
             }
@@ -50,10 +66,17 @@ public class RecordingPushes {
 
     /** Two devices of this person, registered now: a browser ("web-<tag>") and an installed app ("app-<tag>"). */
     public static void devices(org.springframework.jdbc.core.JdbcTemplate jdbc, UUID userId, String tag) {
+        devices(jdbc, userId, tag, java.time.Instant.now());
+    }
+
+    /** As above, registered at {@code at} (an owner's phone registered long before). */
+    public static void devices(org.springframework.jdbc.core.JdbcTemplate jdbc, UUID userId, String tag,
+                               java.time.Instant at) {
+        java.sql.Timestamp t = java.sql.Timestamp.from(at);
         jdbc.update("INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, kind, created_at) "
-                + "VALUES (?, ?, ?, 'p', 'a', 'WEB', now())", UUID.randomUUID(), userId, "web-" + tag);
+                + "VALUES (?, ?, ?, 'p', 'a', 'WEB', ?)", UUID.randomUUID(), userId, "web-" + tag, t);
         jdbc.update("INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, kind, created_at) "
-                + "VALUES (?, ?, ?, NULL, NULL, 'APP', now())", UUID.randomUUID(), userId, "app-" + tag);
+                + "VALUES (?, ?, ?, NULL, NULL, 'APP', ?)", UUID.randomUUID(), userId, "app-" + tag, t);
     }
 
     /** Waits up to 5 seconds (the push goes out in the background) for a push to this endpoint containing text. */

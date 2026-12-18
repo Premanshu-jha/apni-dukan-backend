@@ -55,7 +55,7 @@ public class AppDevices {
                     Map.of("token", "is not an FCM registration token"));
         }
         devices.saveApp(userId, token, clock.instant());
-        devices.trim(userId, NotificationService.MAX_DEVICES);
+        devices.trim(userId, NotificationService.MAX_DEVICES, clock.instant());
     }
 
     /** Stops notifications to this app (sign-out). Also fine if it wasn't saved. */

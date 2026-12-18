@@ -921,7 +921,8 @@ class SubscriptionIntegrationTest {
         // the nightly backstop reads Razorpay's refunds of it
         approve();
         Instant twoDaysAgo = TUESDAY_10_00.minus(Duration.ofDays(2));
-        for (String id : new String[] {"pay_BKFAIL", "pay_BKNONE", "pay_BKDONE", "pay_BKPEND", "pay_BKHAND"}) {
+        for (String id : new String[] {"pay_BKFAIL", "pay_BKNONE", "pay_BKDONE", "pay_BKPEND", "pay_BKHAND",
+                "pay_BKPART", "pay_BKOURS", "pay_BKCRTD"}) {
             refundDue(id, 99_900, "SAME_MONTH", 1, 0, twoDaysAgo.minus(Duration.ofHours(1)), twoDaysAgo);
         }
         refundDue("pay_BKOLD", 99_900, "SAME_MONTH", 1, 0, TUESDAY_10_00.minus(Duration.ofDays(30)),
@@ -932,6 +933,16 @@ class SubscriptionIntegrationTest {
         REFUNDS.put("pay_BKDONE", "{\"items\":[{\"id\":\"rfnd_B2\",\"amount\":99900,\"status\":\"processed\""
                 + t);
         REFUNDS.put("pay_BKPEND", "{\"items\":[{\"id\":\"rfnd_B3\",\"amount\":99900,\"status\":\"pending\"" + t);
+        // Nikhil: ours (our last receipt, pay_BKPART-1) failed; a part refund made by hand doesn't hide it
+        long at = twoDaysAgo.getEpochSecond();
+        REFUNDS.put("pay_BKPART", "{\"items\":[{\"id\":\"rfnd_B4\",\"amount\":99900,\"status\":\"failed\","
+                + "\"created_at\":" + at + ",\"receipt\":\"pay_BKPART-1\"},{\"id\":\"rfnd_B5\",\"amount\":50000,"
+                + "\"status\":\"processed\",\"created_at\":" + at + ",\"receipt\":\"\"}]}");
+        // Ours processed: done, whatever else there is
+        REFUNDS.put("pay_BKOURS", "{\"items\":[{\"id\":\"rfnd_B6\",\"amount\":99900,\"status\":\"processed\","
+                + "\"created_at\":" + at + ",\"receipt\":\"pay_BKOURS-1\"}]}");
+        // "created" is no refund state at Razorpay (pending, processed, failed): not counted
+        REFUNDS.put("pay_BKCRTD", "{\"items\":[{\"id\":\"rfnd_B7\",\"amount\":99900,\"status\":\"created\"" + t);
         // Razorpay not answering: it stops at once, nothing changed
         refundsDown = true;
         assertThat(planChanges.recheckRefunded(2)).isZero();
@@ -939,16 +950,17 @@ class SubscriptionIntegrationTest {
         refundsDown = false;
         // Pages of 2: the failed one and the one with none at all are due again (as refund.failed makes them), the
         // processed and pending ones stay done, the one settled by hand and the one over 14 days old aren't read
-        assertThat(planChanges.recheckRefunded(2)).isEqualTo(2);
+        assertThat(planChanges.recheckRefunded(2)).isEqualTo(4);
         assertThat(jdbc.queryForList("SELECT payment_id FROM subscription_refunds_due WHERE refunded_at IS NULL "
                 + "AND tried_at IS NULL AND failures = 1 ORDER BY payment_id", String.class))
-                .containsExactly("pay_BKFAIL", "pay_BKNONE");
-        assertThat(count("subscription_refunds_due WHERE refunded_at IS NOT NULL")).isEqualTo(4);
+                .containsExactly("pay_BKCRTD", "pay_BKFAIL", "pay_BKNONE", "pay_BKPART");
+        assertThat(count("subscription_refunds_due WHERE refunded_at IS NOT NULL")).isEqualTo(5);
         // On the failing list, and tried again by the minute's round (here Razorpay doesn't take refunds: still due)
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> failing = (List<Map<String, Object>>) get("/admin/subscriptions/refunds/failing",
                 boss).rawBody();
-        assertThat(failing).extracting(f -> f.get("paymentId")).containsExactlyInAnyOrder("pay_BKFAIL", "pay_BKNONE");
+        assertThat(failing).extracting(f -> f.get("paymentId")).containsExactlyInAnyOrder("pay_BKFAIL", "pay_BKNONE",
+                "pay_BKPART", "pay_BKCRTD");
         // A second night changes nothing more
         assertThat(planChanges.recheckRefunded(2)).isZero();
     }

@@ -309,10 +309,17 @@ public class NotificationSendJob {
         // Everything the batch needs, one query each
         Set<UUID> pushTo = new HashSet<>();
         Set<UUID> smsTo = new HashSet<>();
+        Set<UUID> exactDevices = new HashSet<>();
         for (NotificationJob job : batch) {
-            (job.channel() == Channel.SMS ? smsTo : pushTo).add(job.userId());
+            if (job.channel() == Channel.PUSH && job.toDevices() != null) {
+                exactDevices.addAll(job.toDevices());   // F2: exactly these devices, retired ones included
+            } else {
+                (job.channel() == Channel.SMS ? smsTo : pushTo).add(job.userId());
+            }
         }
         Map<UUID, List<PushSubscription>> devicesByUser = devices.forUsers(pushTo);
+        Map<UUID, PushSubscription> devicesById = new java.util.HashMap<>();
+        devices.byIds(exactDevices).forEach(d -> devicesById.putIfAbsent(d.id(), d));
         Map<UUID, UserDirectory.Person> people = smsTo.isEmpty() ? Map.of() : users.find(smsTo);
         Map<UUID, Outcome> overBudget = overSmsBudget(batch, lease);
         jobs.record(List.copyOf(overBudget.values()));   // dropped SMS: recorded at once, never sent
@@ -350,7 +357,7 @@ public class NotificationSendJob {
                     try {
                         running.add(senders.submit(() -> {
                             try {
-                                Sent sent = sendOne(job, mine, devicesByUser, people);
+                                Sent sent = sendOne(job, mine, devicesByUser, devicesById, people);
                                 if (sent != null) {
                                     outcomes.add(sent);
                                 }
@@ -436,11 +443,15 @@ public class NotificationSendJob {
      * Null if it failed unexpectedly (due again when its lease runs out).
      */
     private Sent sendOne(NotificationJob job, Instant lease, Map<UUID, List<PushSubscription>> devicesByUser,
-                         Map<UUID, UserDirectory.Person> people) {
+                         Map<UUID, PushSubscription> devicesById, Map<UUID, UserDirectory.Person> people) {
         try {
-            return job.channel() == Channel.SMS
-                    ? new Sent(deliverSms(job, lease, people.get(job.userId())), List.of())
-                    : deliverPush(job, lease, devicesByUser.getOrDefault(job.userId(), List.of()));
+            if (job.channel() == Channel.SMS) {
+                return new Sent(deliverSms(job, lease, people.get(job.userId())), List.of());
+            }
+            List<PushSubscription> targets = job.toDevices() == null
+                    ? devicesByUser.getOrDefault(job.userId(), List.of())
+                    : job.toDevices().stream().map(devicesById::get).filter(java.util.Objects::nonNull).toList();
+            return deliverPush(job, lease, targets);
         } catch (RuntimeException e) {
             // One bad message must not stop the rest; it becomes due again when its lease runs out
             log.warn("Sending notification {} failed: {}", job.id(), e.getClass().getSimpleName());
@@ -481,14 +492,17 @@ public class NotificationSendJob {
         // Devices an earlier try reached (a browser, while the app's Firebase was down) are not sent to again
         List<UUID> reached = new ArrayList<>(job.sentDevices());
         List<PushSubscription> left = targets.stream().filter(d -> !job.sentDevices().contains(d.id())).toList();
-        for (PushSubscription device : left.subList(0, Math.min(left.size(), MAX_DEVICES))) {
+        // A message for exactly these devices (F2) was capped when it was written: all of them
+        int cap = job.toDevices() != null ? left.size() : Math.min(left.size(), MAX_DEVICES);
+        Duration ttl = ttl(job.type());
+        for (PushSubscription device : left.subList(0, cap)) {
             if (System.nanoTime() - giveUpAt > 0) {
                 failed++;   // out of time for this message: the remaining devices are tried on the next try
                 break;
             }
             PushSender.Result result = device.app()
                     ? atHost(APP_HOST, () -> appSender.send(device, job))
-                    : atHost(hostOf(device.endpoint()), () -> sender.send(device, payload));
+                    : atHost(hostOf(device.endpoint()), () -> sender.send(device, payload, ttl));
             switch (result) {
                 case SENT -> reached.add(device.id());
                 case GONE -> gone.add(device.id());
@@ -609,6 +623,15 @@ public class NotificationSendJob {
     /** Cut to microseconds, what the database stores, so a lease read back compares equal. */
     private Instant now() {
         return clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    }
+
+    /** How long a push service keeps a message for a device that is offline: 6 hours, the account-moved one 28 days. */
+    public static final Duration DEFAULT_TTL = Duration.ofHours(6);
+    public static final Duration ACCOUNT_MOVED_TTL = Duration.ofDays(28);
+
+    /** Nikhil's F2: the account-moved message waits up to 28 days (FCM's longest) for a phone that is off. */
+    public static Duration ttl(String type) {
+        return in.apnidukan.common.notify.AccountMovedAlerts.TYPE.equals(type) ? ACCOUNT_MOVED_TTL : DEFAULT_TTL;
     }
 
     /** What the app's service worker receives: {"type","title","body","url"}. */

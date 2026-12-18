@@ -729,16 +729,20 @@ public class PlanChanges {
      */
     /** Siddharth's J4: how far back the nightly backstop looks at refunds taken as done. */
     static final Duration BACKSTOP_WINDOW = Duration.ofDays(14);
-    private static final java.util.Set<String> AT_RAZORPAY = java.util.Set.of("processed", "pending", "created");
+    /**
+     * Razorpay's refund states that mean the money went back or is going back. Its refund entity has only pending,
+     * processed and failed (razorpay.com/docs/api/refunds/entity): there is no "created".
+     */
+    private static final java.util.Set<String> AT_RAZORPAY = java.util.Set.of("processed", "pending");
 
     /**
      * Siddharth's J4, the nightly backstop (PaymentFollowUpJob): a refund we made is taken as done when Razorpay
      * takes it, and only its refund.failed webhook makes it due again. If that webhook is lost (we were down past
      * Razorpay's 24 hours of retries), a refund that then failed would stay "done". So each night the refunds taken
-     * as done in the last 14 days (not settled by hand) are read at Razorpay, {@code batch} at a time, and one with
-     * no refund processed or on its way (pending, created) is due again (as refund.failed makes it), with an ERROR.
-     * A payment Razorpay doesn't know is left as it is (a WARN). Stops at Razorpay's first silence (the rest next
-     * night). Returns how many were made due again.
+     * as done in the last 14 days (not settled by hand) are read at Razorpay, {@code batch} at a time, and one is due
+     * again (as refund.failed makes it), with an ERROR, by {@link #stillRefunded}. A payment Razorpay doesn't know is
+     * left as it is (a WARN). Stops at Razorpay's first silence (the rest next night). Returns how many were made due
+     * again.
      */
     public int recheckRefunded(int batch) {
         if (!razorpay.keysSet()) {
@@ -749,34 +753,52 @@ public class PlanChanges {
         String after = "";
         while (true) {
             String from = after;
-            List<String> page = ownTransaction.execute(s -> changes.refundedSince(since, from, batch));
+            List<PlanChangeStore.Refunded> page = ownTransaction.execute(s -> changes.refundedSince(since, from, batch));
             if (page == null || page.isEmpty()) {
                 return reopened;
             }
-            for (String paymentId : page) {
+            for (PlanChangeStore.Refunded r : page) {
                 List<RazorpayGateway.Refund> there;
                 try {
-                    there = razorpay.refunds(paymentId);
+                    there = razorpay.refunds(r.paymentId());
                 } catch (RazorpayGateway.UnknownToRazorpay e) {
-                    log.warn("Refund backstop: Razorpay doesn't know payment {}; left as it is", paymentId);
+                    log.warn("Refund backstop: Razorpay doesn't know payment {}; left as it is", r.paymentId());
                     continue;
                 } catch (ApiException e) {
                     log.warn("Razorpay isn't answering: the refund backstop stops; the rest are looked at next night");
                     return reopened;
                 }
-                if (there.stream().noneMatch(r -> AT_RAZORPAY.contains(r.status()))
-                        && Boolean.TRUE.equals(ownTransaction.execute(s -> changes.reopenRefunded(paymentId)))) {
+                if (!stillRefunded(r, there)
+                        && Boolean.TRUE.equals(ownTransaction.execute(s -> changes.reopenRefunded(r.paymentId())))) {
                     reopened++;
                     log.error("Refund of payment {} was taken as done but Razorpay has no processed or pending refund "
-                            + "of it (its refund.failed lost?): it is tried again; see Admin > Payments > Refunds "
-                            + "failing", paymentId);
+                            + "of ours for it (its refund.failed lost?): it is tried again; see Admin > Payments > "
+                            + "Refunds failing", r.paymentId());
                 }
             }
             if (page.size() < batch) {
                 return reopened;
             }
-            after = page.get(page.size() - 1);
+            after = page.get(page.size() - 1).paymentId();
         }
+    }
+
+    /**
+     * Nikhil's backstop precision: whether a refund taken as done still is. Our refund is the one with our last
+     * receipt (paymentId-N, PlanChangeStore.receipt): when Razorpay has it, only its own state counts (processed or
+     * pending), so a part refund made by hand in the dashboard never hides ours having failed. When Razorpay has none
+     * with that receipt, the row was done by refunds made elsewhere (the dashboard, Deepak's 4): it still is while
+     * Razorpay's processed and pending refunds of the payment cover the amount.
+     */
+    static boolean stillRefunded(PlanChangeStore.Refunded r, List<RazorpayGateway.Refund> there) {
+        String ours = PlanChangeStore.receipt(r.paymentId(), r.failures());
+        List<RazorpayGateway.Refund> mine = there.stream().filter(x -> ours.equals(x.receipt())).toList();
+        if (!mine.isEmpty()) {
+            return mine.stream().anyMatch(x -> AT_RAZORPAY.contains(x.status()));
+        }
+        long covered = there.stream().filter(x -> AT_RAZORPAY.contains(x.status()))
+                .mapToLong(RazorpayGateway.Refund::amountPaise).sum();
+        return r.amountPaise() > 0 && covered >= r.amountPaise();
     }
 
     /**

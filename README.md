@@ -311,7 +311,7 @@ coming back counts as copied; an old device retrying a signed-out token just get
 | `POST /recover/complete` | Both codes right: moves the account to the new phone and ends every old session |
 | `POST /admin-code/send` | Admins only (the admin website's second step): a 6-digit code to your verified email, for this device's sign-in (10 min). 202; 403 `NOT_AN_ADMIN`; 409 `EMAIL_REQUIRED`; 401 `SIGN_IN_AGAIN`; 429 past 20 a day; 503 `EMAIL_FAILED`. See "The admin website's email step" |
 | `POST /admin-code/verify` `{code}` | That code right: this device's sign-in gets admin access for 12 hours, across refreshes. 200 `{accessToken, accessExpiresAt, user}` (keep your refresh token). 400 `WRONG_CODE` / `CODE_EXPIRED`, 429, 403 `NOT_AN_ADMIN` |
-| `POST /me/phone/send-code` `{newPhone}` | Signed in, changing the number: a code to the new number and a second code, to the verified email or (without one) to the number the account has now. 200 `{secondCodeTo: EMAIL\|PHONE, sentTo}` (masked). 400 `INVALID_PHONE`, `SAME_PHONE`; 403 `ADMIN_PHONE`; 409 `PHONE_IN_USE`, `TEST_ACCOUNT`, `TEST_PHONE`; 429 `TOO_MANY_CODES` after 5 tries a day per account |
+| `POST /me/phone/send-code` `{newPhone}` | Signed in, changing the number: a code to the new number and a second code, to the verified email or (without one) to the number the account has now. 200 `{secondCodeTo: EMAIL\|PHONE, sentTo}` (masked). 400 `INVALID_PHONE`, `SAME_PHONE`; 403 `ADMIN_PHONE`; 409 `PHONE_IN_USE`, `TEST_ACCOUNT`, `TEST_PHONE`; 409 `PHONE_CHANGE_TOO_SOON` (no verified email and this sign-in is under 24 hours old: `details.retryAt`, Retry-After; Nikhil's F1); 429 `TOO_MANY_CODES` after 5 tries a day per account |
 | `POST /me/phone` `{newPhone, phoneCode, secondCode, device}` | Both codes right: the same account moves to the new number, every other device is signed out, this one gets new tokens (200 as `otp/verify`). 400 `SEND_CODES_AGAIN` (the account's email changed since), the code errors, 409 `PHONE_IN_USE` (taken meanwhile) |
 
 ### The admin website's email step
@@ -362,7 +362,11 @@ The customer and partner apps both have it (Profile / More → Mobile → Change
    already has an account is refused: at most 5 numbers a day can be asked about. The code to the new number and the
    second code are each bound to this account and that new number (another account's code, or the code sent for
    another number, doesn't work). The second code goes to the verified email, or, without one, by SMS to the
-   account's current number, so a borrowed phone with the app open can't move the account alone.
+   account's current number, so a borrowed phone with the app open can't move the account alone. Without a verified
+   email, a SIM swap would have both codes: so then the change is allowed only from a sign-in at least 24 hours old
+   (`AuthService.requireSettled`: the oldest kept token of this device's sign-in; both steps; 409
+   `PHONE_CHANGE_TOO_SOON` "For your safety, add and verify your email to change your number now, or try again after
+   {time}." with `details.retryAt`). Recovery is unchanged (it is done by email).
 2. `POST /me/phone`: both codes are checked first. Then, under the user row's lock, everything is checked again (the
    refusals above, the number still free, the second code still the right kind: an email verified meanwhile answers
    `SEND_CODES_AGAIN`). The number is set; shop invitations and hand-over requests waiting for the old number are
@@ -2722,6 +2726,13 @@ next to the browsers' Web Push; the website keeps working exactly as before.
   10-devices limit, a token moving to whoever signs in next on the phone, signing out
   everywhere and deleting the account all work for both alike. A token must look like one (letters, digits, `:`, `_`,
   `-`, 20 to 1000 characters): anything else is 400 `VALIDATION_FAILED` on `token`.
+- **New devices, and those pushed off (Nikhil's F1, V249):** an account adds at most 5 new devices an hour
+  (`NewDeviceLimit`, both endpoints together; one it has already doesn't count; 429 `TOO_MANY_REQUESTS` with
+  Retry-After). A device pushed off the ten, or signed out everywhere, moves to `push_devices_retired` (same id) and is
+  kept 30 days (`MessageCleanupJob` deletes it then) for the account-moved message only; registered again by anyone,
+  it leaves that table. The account-moved message is one row for exactly the devices from before the move
+  (`notification_jobs.to_devices`, at most 20, the longest registered first), sent by `NotificationSendJob` with its
+  retries; FCM and Web Push keep it 28 days (`NotificationSendJob.ttl`; every other message 6 hours).
 - **Is it on?** `GET /push/public-key` answers `{publicKey, appPush}`: `appPush` is true when Firebase is set up on the
   server (`FIREBASE_SERVICE_ACCOUNT`). Off, `POST /me/push-devices` answers 409 `APP_PUSH_OFF` and the app says
   notifications aren't available yet; nothing else changes.

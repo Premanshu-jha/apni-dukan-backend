@@ -73,6 +73,7 @@ class FieldAgentIntegrationTest {
     }
 
     @Autowired Environment environment;
+    @Autowired in.apnidukan.notifications.service.NotificationSendJob sendJob;
     @Autowired JdbcTemplate jdbc;
     @Autowired StringRedisTemplate redis;
     @Autowired JwtService jwt;
@@ -289,6 +290,7 @@ class FieldAgentIntegrationTest {
         // The old phone is told its account moved, as account recovery tells it
         assertThat(LAST_SMS.get("9800000001")).isEqualTo("account moved to a new number ending 0011");
         // And in the app (the coordinator's decision): to the devices from before the move, and in the bell
+        sendJob.runOnce();
         assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-team", "ending 0011")).isTrue();
         assertThat(in.apnidukan.support.RecordingPushes.pushedTo("app-team", "ACCOUNT_MOVED Your Clozest account was "
                 + "moved to a new phone number ending 0011.")).isTrue();
