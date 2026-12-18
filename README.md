@@ -2323,7 +2323,7 @@ visit's reminder still to go).
 | `POST /admin/shops/{id}/subscription/stop-autopay` `{reason}` | super admins | stops AutoPay (Razorpay cancelled after the commit), timeline note; 409 `NO_AUTOPAY` / `SUBSCRIPTION_NOT_STARTED` |
 | `POST /admin/shops/{id}/subscription/check-payment` | super admins | `{paidInvoices, applied: [{paymentId, periodEnd, result}], subscription}`: a charge whose webhook was lost is applied |
 | `GET /admin/subscriptions/refunds/failing`, `GET /admin/subscriptions/waiting` | super admins | refunds not going through (failed, or 3 tries) and the alert's counts `{failingRefunds, cancelsStuck, byHand}` |
-| `POST /admin/subscriptions/refunds/{paymentId}/settled` `{note}` | super admins | 204: paid back by hand (a minus ledger row, `by_hand`); 409 `NOT_FAILING`, `REFUND_IN_PROGRESS`, `REFUND_AT_RAZORPAY` ("Razorpay already has a refund of this payment (…): nothing more to do, it leaves this list by itself": the next try, 10 minutes on, finds Razorpay's refunds covering it and clears it) |
+| `POST /admin/subscriptions/refunds/{paymentId}/settled` `{note}` | super admins | 204: paid back by hand (a minus ledger row, `by_hand`); 409 `NOT_FAILING`, `REFUND_IN_PROGRESS`, `REFUND_AT_RAZORPAY` ("Razorpay already has a refund of this payment (…): nothing more to do, it leaves this list by itself": the next try, 10 minutes on, finds Razorpay's refunds covering it and clears it; a part refund there: "Razorpay already has a refund of ₹X of this payment's ₹Y (…): don't pay it back by hand. Refund the remaining ₹Z in Razorpay's dashboard…", `details.paidElsewherePaise`, `remainingPaise`). The failing list shows a part-paid one with `paidElsewherePaise`, `remainingPaise` and `todo` (V247) |
 | `GET /admin/subscriptions/by-hand` | super admins | Deepak's 1 (V246): every payment item only a person can finish, oldest first: `[{kind, refId, shopId, shopName, status, since, detail, todo, actions}]`. Kinds: `CAPTURE_FAILED`, `PLAY_ORDER_REFUND_FAILED` (payment_follow_ups FAILED), `PLAY_REFUND_REPORT` (FAILED/REFUSED), `PLAY_REPORT` (REFUSED, NO_STATE: the salon's PIN code has no state, LATE: pending over 20 hours), `CHARGE_NO_SALON`, `CHARGE_GONE_SHOP_UNKNOWN`, `CHARGE_CLOSED_NO_PAYMENT`, `PLAY_DROP_NO_REASON`; `todo` says what to do; `actions` `DONE`, plus `RESEND` for Play reports |
 | `POST /admin/subscriptions/by-hand/{kind}/{refId}/done` `{note}` | super admins | 204: off the list, on the salon's timeline; 400 `VALIDATION_FAILED` (3–200 characters), 404 `NOT_WAITING` |
 | `POST /admin/subscriptions/by-hand/{kind}/{refId}/resend` | super admins | 204: a Play report sent again (PENDING, due now, tries from 0; a payment report with the state of the salon's PIN code now); 404 `NOT_WAITING`, 409 `NOT_RESENDABLE`, `PIN_HAS_NO_STATE` |
@@ -2395,11 +2395,12 @@ its database answering; pair it with `https://api.clozest.in/api/v1/auth/me` exp
 Cloudflare edge check works (the health path skips it).
 
 **For DevOps on Railway (with the founder's OK; not done by this change):**
-1. Railway → the backend service: an alert on logs matching `@level:error` (for example more than 5 in 5 minutes) and
-   one on `"Security alert"` lines, each notifying by email or a webhook (if Railway's monitors can't match log lines
-   on the plan, a log drain to a service that can).
+1. **Railway has no alerts on log lines** (Imran): the logs go through Railway's log drain (Locomotive) to a service
+   that can alert on them, Better Stack or Axiom, with 90 days or more of retention; the alerts (`@level:error`
+   more than 5 in 5 minutes, `"Security alert"`, the payment items for a person, and the rest) are listed in
+   `docs/release/2026-12-18.md` §5b, each string as the code logs it.
 2. Monitors for 5xx replies, CPU and memory, as the audit's H3 (b) says.
-3. An uptime check (Railway's, or UptimeRobot and the like) on the two addresses above, every minute or five.
+3. An uptime check (Better Stack's, UptimeRobot and the like) on the two addresses above, every minute.
 4. Keep logs past Railway's 7 days if the plan allows (DPDP breach reporting needs to look back).
 
 ### The Play review number (G1 of the Play launch plan; V160–V161, no app change)
@@ -2792,12 +2793,20 @@ its payments are never reported.
 - **Payment follow-ups' queues** (`payment_follow_ups`, `play_external_refunds`): a claim's answer counts only while
   its `claimed_at` is still the row's (a stale claim taken again by another round is never overwritten); 8 a round per
   kind, so a round's calls (Razorpay 3 s to connect + 8 s to answer; Google 5 + 10 s, its token fetch 10 s) stay
-  inside the 5-minute stale window; a row that goes stale on its 30th try, and a refund report Google hasn't taken
+  inside the 5-minute stale window; the round (a 10-minute lease) stops at the provider's first connection error, 5xx
+  or 429, the claims it didn't reach going back untried (Imran's F6); a row that goes stale on its 30th try, and a refund report Google hasn't taken
   after 30 tries (waiting for the payment's own report isn't a try, but after 24 hours of waiting it is FAILED too,
   Neha's R3), is FAILED with an ERROR (by hand); finished rows
   (DONE, REFUSED) go after 90 days (nightly, 3 AM India time). A plan change's capture is asked only while the change
   is OPEN (otherwise Razorpay refunds the authorised payment by itself after the capture timeout, 3 days by default);
   Razorpay's "already been captured" counts as done (Siddharth's G1–G5, Nikhil's F3).
+- **Pub/Sub push with OIDC (Imran's F3):** with `GOOGLE_PLAY_PUSH_AUDIENCE` and `GOOGLE_PLAY_PUSH_SERVICE_ACCOUNT`
+  set, a push's `Authorization: Bearer <token>` is checked by `GooglePushTokens` (jjwt 0.13.0, the app's sign-in
+  library, against Google's keys at https://www.googleapis.com/oauth2/v3/certs, kept an hour): RS256 signature,
+  `iss` accounts.google.com (with or without https://), `aud` the audience, `email` the push account with
+  `email_verified`, `exp` ahead; else 403 `BAD_PUSH_TOKEN` (never falling back to the secret). A push without a token
+  still counts with the right `?secret=` while `GOOGLE_PLAY_NOTIFICATION_SECRET` is set (the switch-over); unset it
+  and only OIDC counts.
 - **Google's notifications:** Real-time developer notifications through Pub/Sub push to
   `POST /api/v1/payments/google-play/notifications?secret=<GOOGLE_PLAY_NOTIFICATION_SECRET>` (403 `BAD_SECRET`
   otherwise). Each one (a subscription's news, or a voided purchase) makes us ask Google again about that purchase (a
@@ -3046,8 +3055,9 @@ owner's language, and the team's own words as an **optional note** (the old `rea
   arrives, a later tap, the salon closes or changes owner), the new one is never offered and is cancelled (409
   `SUBSCRIPTION_CHANGED`). Checkouts: 10 an hour per owner (one owner per salon; Nikhil's F1), the 11th 429
   `TOO_MANY_REQUESTS` with `Retry-After`; a 409 `PAYMENT_STARTING` tap isn't counted. `POST
-  /shops/me/subscription/stop-autopay` is never limited (Neha's R2: a stop only cancels what a checkout made, so the
-  checkouts bound a checkout-stop loop). A Razorpay cycle charge for time Google Play has already paid (the owner
+  /shops/me/subscription/stop-autopay` has its own counter, 60 an hour per owner (Neha's R2, Imran's F8: far above
+  real use, so an owner can always stop, but a script can't keep the salon's row lock busy; a stop only cancels
+  what a checkout made, so the checkouts bound a checkout-stop loop). A Razorpay cycle charge for time Google Play has already paid (the owner
   approved Razorpay in Google's grace and Google's retry went through first) is never credited and goes back in full
   (SAME_MONTH: Neha's R1). After the owner approves, `POST .../confirm` checks Razorpay's
   signature (HMAC-SHA256 of `payment_id|subscription_id` with the key secret; 400 `PAYMENT_NOT_CONFIRMED`) and shows

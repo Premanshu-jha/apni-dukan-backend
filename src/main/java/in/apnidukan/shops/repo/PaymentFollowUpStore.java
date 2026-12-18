@@ -112,6 +112,15 @@ public class PaymentFollowUpStore {
         return Boolean.TRUE.equals(failed);
     }
 
+    /**
+     * Imran's F6: a claimed follow-up the round didn't get to (the provider stopped answering): WAITING again, due as
+     * it was, its try not counted; only while it is still this claim.
+     */
+    public void release(Due claim) {
+        jdbc.update("UPDATE payment_follow_ups SET status = 'WAITING', claimed_at = NULL, attempts = attempts - 1 "
+                + "WHERE id = ? AND status = 'SENDING' AND claimed_at = ?", claim.id(), ts(claim.claimedAt()));
+    }
+
     /** G4, the nightly delete: at most {@code limit} DONE follow-ups done before {@code before} (FAILED ones stay). */
     public int forgetDone(Instant before, int limit) {
         return jdbc.update("DELETE FROM payment_follow_ups WHERE ctid IN (SELECT ctid FROM payment_follow_ups "

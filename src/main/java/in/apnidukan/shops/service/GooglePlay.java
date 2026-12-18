@@ -453,25 +453,36 @@ public final class GooglePlay {
      * again.
      */
     public boolean refundOrder(String orderId) {
+        return refundOrderAnswer(orderId) == Refunded.DONE;
+    }
+
+    /** Imran's F6: how Google answered an order's refund: done, refused (try it again later), or not answering. */
+    public enum Refunded { DONE, REFUSED, UNAVAILABLE }
+
+    /**
+     * As {@link #refundOrder}, telling apart Google not answering (a connection error, a 5xx or 429: the caller's
+     * round stops, as recheck's does) from a refusal of this one order.
+     */
+    public Refunded refundOrderAnswer(String orderId) {
         if (!configured() || orderId == null || !orderId.matches("[A-Za-z0-9.\\-]{1,90}")) {
-            return false;
+            return Refunded.REFUSED;
         }
         try {
             HttpResponse<String> answer = call("POST", "/androidpublisher/v3/applications/" + enc(packageName)
                     + "/orders/" + enc(orderId) + ":refund?revoke=true", "");   // Google: an empty body
             int status = answer.statusCode();
             if (status / 100 == 2) {
-                return true;
+                return Refunded.DONE;
             }
             String words = errorMessage(answer.body()).toLowerCase(java.util.Locale.ROOT);
             if (status == 400 && words.contains("already") && words.contains("refund")) {
                 log.warn("Google says order {} is refunded already: {}", orderId, errorMessage(answer.body()));
-                return true;
+                return Refunded.DONE;
             }
             log.warn("Google didn't refund order {} now: HTTP {}", orderId, status);
-            return false;
+            return status >= 500 || status == 429 ? Refunded.UNAVAILABLE : Refunded.REFUSED;
         } catch (ApiException e) {
-            return false;
+            return Refunded.UNAVAILABLE;
         }
     }
 

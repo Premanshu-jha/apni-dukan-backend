@@ -49,6 +49,8 @@ public class LoyaltyJob {
     static final int BATCH = 500;
     /** Expired rewards deleted per transaction (with their visits). */
     static final int EXPIRE_BATCH = 5_000;
+    /** The expiry's share of a round (Imran's F6), inside the round's 5-minute lease. */
+    static final Duration EXPIRE_ROUND = Duration.ofMinutes(2);
     /** Visits are read up to this long ago. */
     static final Duration LAG = Duration.ofMinutes(1);
     /**
@@ -136,14 +138,27 @@ public class LoyaltyJob {
      * never at the same moment as it. Returns how many rewards went.
      */
     public int expire() {
+        return expire(EXPIRE_ROUND);
+    }
+
+    /**
+     * As above, for at most {@code budget} (Imran's F6: the round's own stopAt, as recheck's): what isn't reached goes
+     * on in the next round (each batch is its own transaction; a salon's mark stays until it is finished).
+     */
+    public int expire(Duration budget) {
+        long stopAt = System.nanoTime() + budget.toNanos();
         int gone = 0;
         UUID after = null;
         List<LoyaltyStore.Expiring> page;
+        outer:
         do {
             page = store.expiring(after, 200);
             for (LoyaltyStore.Expiring e : page) {
                 int batch;
                 do {
+                    if (System.nanoTime() - stopAt > 0) {
+                        break outer;   // out of time: the rest next round
+                    }
                     batch = statements.run(() -> store.expireBatch(e.shopId(), e.before(), EXPIRE_BATCH));
                     gone += batch;
                 } while (batch == EXPIRE_BATCH);

@@ -33,8 +33,15 @@ public class SubscriptionAdmin {
     static final int LIST_MAX = 200;
 
     /** A refund that isn't going through, as the admin list shows it. */
+    /**
+     * @param paidElsewherePaise what Razorpay already refunds of it (a refund made in its dashboard for less than the
+     *                           amount); null when none
+     * @param remainingPaise     what is still to refund: the amount less paidElsewherePaise
+     * @param todo               what support does: for a part-paid one, refund the rest in Razorpay's dashboard
+     */
     public record FailingRefund(String paymentId, UUID shopId, String shopName, long amountPaise, String reason,
-                                int attempts, int failures, Instant createdAt, Instant lastTriedAt) {
+                                int attempts, int failures, Instant createdAt, Instant lastTriedAt,
+                                Long paidElsewherePaise, long remainingPaise, String todo) {
     }
 
     /**
@@ -140,8 +147,19 @@ public class SubscriptionAdmin {
     public List<FailingRefund> failingRefunds(UUID adminId) {
         assignments.requireSuperAdmin(adminId);
         return transactions.execute(s -> changes.failing(PlanChanges.REFUND_ALERT_TRIES, LIST_MAX)).stream()
-                .map(f -> new FailingRefund(f.paymentId(), f.shopId(), f.shopName(), f.amountPaise(), f.reason(),
-                        f.attempts(), f.failures(), f.createdAt(), f.triedAt())).toList();
+                .map(f -> {
+                    long remaining = f.amountPaise() - (f.paidElsewherePaise() == null ? 0 : f.paidElsewherePaise());
+                    String todo = f.paidElsewherePaise() == null
+                            ? "Razorpay didn't take this refund. Check it in Razorpay's dashboard; if you pay it back "
+                                    + "another way, mark it paid back by hand."
+                            : "Part-paid: Razorpay already refunds " + rupees(f.paidElsewherePaise()) + " of "
+                                    + rupees(f.amountPaise()) + ". Refund the remaining " + rupees(remaining)
+                                    + " in Razorpay's dashboard; it leaves this list by itself once Razorpay's "
+                                    + "refunds cover it.";
+                    return new FailingRefund(f.paymentId(), f.shopId(), f.shopName(), f.amountPaise(), f.reason(),
+                            f.attempts(), f.failures(), f.createdAt(), f.triedAt(), f.paidElsewherePaise(), remaining,
+                            todo);
+                }).toList();
     }
 
     /** Deepak's 2: the digest goes at most this often while anything waits. */
@@ -299,6 +317,12 @@ public class SubscriptionAdmin {
         });
     }
 
+    /** Paise as the admin reads them: "₹499", or "₹499.50". */
+    static String rupees(long paise) {
+        return paise % 100 == 0 ? "₹" + in.apnidukan.common.notify.IndianRupees.format(paise / 100)
+                : "₹" + java.math.BigDecimal.valueOf(paise, 2).toPlainString();
+    }
+
     private static ApiException notWaiting() {
         return new ApiException(HttpStatus.NOT_FOUND, "NOT_WAITING", "This item isn't waiting for a person.");
     }
@@ -325,8 +349,22 @@ public class SubscriptionAdmin {
         } catch (RazorpayGateway.UnknownToRazorpay e) {
             atRazorpay = List.of();   // a payment Razorpay doesn't know (made with other keys) has no refund there
         }
+        long going = atRazorpay.stream().filter(r -> RAZORPAY_REFUNDING.contains(r.status()))
+                .mapToLong(RazorpayGateway.Refund::amountPaise).sum();
         for (RazorpayGateway.Refund r : atRazorpay) {
             if (RAZORPAY_REFUNDING.contains(r.status())) {
+                long due = transactions.execute(s -> changes.due(paymentId)).map(PlanChangeStore.Due::amountPaise)
+                        .orElse(0L);
+                if (going < due) {
+                    // A part refund in the dashboard: paying it all back by hand would pay twice; the rest goes there
+                    throw new ApiException(HttpStatus.CONFLICT, "REFUND_AT_RAZORPAY",
+                            "Razorpay already has a refund of " + rupees(going) + " of this payment's "
+                                    + rupees(due) + " (" + r.status() + "): don't pay it back by hand. Refund the "
+                                    + "remaining " + rupees(due - going) + " in Razorpay's dashboard; it leaves this "
+                                    + "list by itself once Razorpay's refunds cover it.",
+                            java.util.Map.of("refundId", r.id(), "status", r.status(), "paidElsewherePaise", going,
+                                    "remainingPaise", due - going));
+                }
                 throw new ApiException(HttpStatus.CONFLICT, "REFUND_AT_RAZORPAY",
                         "Razorpay already has a refund of this payment (" + r.status() + "): nothing more to do, "
                                 + "it leaves this list by itself.",

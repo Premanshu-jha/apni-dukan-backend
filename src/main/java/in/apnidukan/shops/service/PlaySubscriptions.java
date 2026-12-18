@@ -143,6 +143,14 @@ public class PlaySubscriptions {
                 || !MessageDigest.isEqual(notificationSecret, secret.strip().getBytes(StandardCharsets.UTF_8))) {
             throw new ApiException(HttpStatus.FORBIDDEN, "BAD_SECRET", "Not from Google Play.");
         }
+        return fromGoogle(body);
+    }
+
+    /**
+     * Imran's F3: one Pub/Sub push whose OIDC token was checked (GooglePushTokens, by the controller): handled as
+     * {@link #notification}.
+     */
+    public String fromGoogle(byte[] body) {
         String token;
         boolean revoked;
         try {
@@ -361,12 +369,27 @@ public class PlaySubscriptions {
         List<PaymentFollowUpStore.Due> due = transactions.execute(s ->
                 queue.claim(PaymentFollowUpStore.Kind.PLAY_ORDER_REFUND, now(), limit));
         int done = 0;
-        for (PaymentFollowUpStore.Due o : due == null ? List.<PaymentFollowUpStore.Due>of() : due) {
-            boolean refunded;
+        List<PaymentFollowUpStore.Due> claimed = due == null ? List.of() : due;
+        for (int i = 0; i < claimed.size(); i++) {
+            PaymentFollowUpStore.Due o = claimed.get(i);
+            GooglePlay.Refunded answer;
             try {
-                refunded = googlePlay.refundOrder(o.refId());
+                answer = googlePlay.refundOrderAnswer(o.refId());
             } catch (RuntimeException e) {
-                refunded = false;
+                answer = GooglePlay.Refunded.UNAVAILABLE;
+            }
+            boolean refunded = answer == GooglePlay.Refunded.DONE;
+            if (answer == GooglePlay.Refunded.UNAVAILABLE) {
+                // Imran's F6: Google isn't answering (a connection error, 5xx or 429): this one tries again later,
+                // the rest go back untried (their try not counted), as recheck stops at Google's first silence
+                if (Boolean.TRUE.equals(transactions.execute(s -> queue.notDone(o, now())))) {
+                    log.error("Google didn't take the refund of order {} (salon {}) after {} tries: refund it by hand "
+                            + "in Play Console › Order management", o.refId(), o.shopId(), o.attempts());
+                }
+                List<PaymentFollowUpStore.Due> rest = claimed.subList(i + 1, claimed.size());
+                transactions.executeWithoutResult(s -> rest.forEach(queue::release));
+                log.warn("Google isn't answering: {} order refunds wait for the next round", rest.size() + 1);
+                break;
             }
             if (refunded) {
                 Instant at = now();

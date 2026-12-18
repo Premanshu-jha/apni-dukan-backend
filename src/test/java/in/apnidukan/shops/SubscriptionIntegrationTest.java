@@ -251,7 +251,7 @@ class SubscriptionIntegrationTest {
     // ---------- the trial ----------
 
     @Test
-    void checkoutsAreTenAnHourPerSalonATapWhileOneOpensIsntCountedAndStoppingAutoPayIsNeverLimited() {
+    void checkoutsAreTenAnHourPerSalonATapWhileOneOpensIsntCountedAndStopsHaveTheirOwnSixtyAnHour() {
         // Nikhil's F1 with Neha's R2: a script looping checkout, stop, checkout can't spend Clozest's Razorpay quota
         // (the checkouts bound it), and the owner can always stop AutoPay
         approve();
@@ -283,11 +283,16 @@ class SubscriptionIntegrationTest {
         assertThat(eleventh.code()).isEqualTo("TOO_MANY_REQUESTS");
         assertThat(Integer.parseInt(eleventh.retryAfter())).isBetween(1, 3600);
         assertThat(RAZORPAY_BODIES).hasSize(made);
-        // ...and stopping still goes through, as often as the owner taps it
-        for (int i = 0; i < 3; i++) {
+        // ...and stopping still goes through, on its own counter (Imran's F8: 60 an hour; 8 used above)
+        for (int i = 0; i < 52; i++) {
             Reply stop = post("/shops/me/subscription/stop-autopay", null, owner);
-            assertThat(stop.status()).as(stop.text()).isEqualTo(200);
+            assertThat(stop.status()).as(i + ": " + stop.text()).isEqualTo(200);
         }
+        // The 61st stop in the hour: 429 with Retry-After (a script can't keep the salon's row lock busy)
+        Reply sixtyFirst = post("/shops/me/subscription/stop-autopay", null, owner);
+        assertThat(sixtyFirst.status()).isEqualTo(429);
+        assertThat(sixtyFirst.code()).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(Integer.parseInt(sixtyFirst.retryAfter())).isBetween(1, 3600);
     }
 
     @Test
@@ -863,6 +868,45 @@ class SubscriptionIntegrationTest {
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_DASH' AND refunded_at IS NOT NULL "
                 + "AND settled_by IS NULL")).isEqualTo(1);
         assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("failingRefunds", 0);
+        assertThat((List<?>) get("/admin/subscriptions/refunds/failing", boss).rawBody()).isEmpty();
+    }
+
+    @Test
+    void aRefundPartPaidInRazorpaysDashboardStaysOnTheListWithWhatRemainsUntilTheRestIsRefundedThere() {
+        // Imran's round (30.6): a dashboard refund for less than is due never clears the row, and paying it all back
+        // by hand is refused with the right words
+        approve();
+        refundDue("pay_PART", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        PAYMENTS.put("pay_PART", "{\"id\":\"pay_PART\",\"amount\":99900,\"amount_refunded\":50000,\"status\":"
+                + "\"captured\"}");
+        REFUNDS.put("pay_PART", "{\"items\":[{\"id\":\"rfnd_P1\",\"amount\":50000,\"status\":\"processed\","
+                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"\"}]}");
+        Reply byHand = post("/admin/subscriptions/refunds/pay_PART/settled", Map.of("note", "Sent by UPI"), boss);
+        assertThat(byHand.code()).isEqualTo("REFUND_AT_RAZORPAY");
+        assertThat(byHand.text()).contains("Razorpay already has a refund of ₹500 of this payment's ₹999 (processed): "
+                + "don't pay it back by hand. Refund the remaining ₹499 in Razorpay's dashboard");
+        CLOCK.advance(Duration.ofMinutes(11));
+        planChanges.retryRefunds(50);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_PART' AND refunded_at IS NULL "
+                + "AND paid_elsewhere_paise = 50000")).isEqualTo(1);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> failing = (List<Map<String, Object>>) get("/admin/subscriptions/refunds/failing",
+                boss).rawBody();
+        assertThat(failing).singleElement().satisfies(f -> {
+            assertThat(f).containsEntry("paymentId", "pay_PART").containsEntry("paidElsewherePaise", 50000)
+                    .containsEntry("remainingPaise", 49900);
+            assertThat((String) f.get("todo")).contains("Part-paid").contains("Refund the remaining ₹499 in "
+                    + "Razorpay's dashboard");
+        });
+        // The rest refunded there: the next try clears it
+        REFUNDS.put("pay_PART", "{\"items\":[{\"id\":\"rfnd_P1\",\"amount\":50000,\"status\":\"processed\","
+                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"\"},{\"id\":\"rfnd_P2\","
+                + "\"amount\":49900,\"status\":\"pending\",\"created_at\":" + TUESDAY_10_00.getEpochSecond()
+                + ",\"receipt\":\"\"}]}");
+        CLOCK.advance(Duration.ofMinutes(11));
+        planChanges.retryRefunds(50);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_PART' AND refunded_at IS NOT NULL"))
+                .isEqualTo(1);
         assertThat((List<?>) get("/admin/subscriptions/refunds/failing", boss).rawBody()).isEmpty();
     }
 

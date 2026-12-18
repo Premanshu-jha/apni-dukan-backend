@@ -701,6 +701,21 @@ class LoyaltyIntegrationTest {
     }
 
     @Test
+    void theExpiryStopsWhenItsTimeInTheRoundIsUpAndGoesOnInTheNext() {
+        // Imran's F6: expire() has its own stopAt; what it didn't reach waits, its mark kept
+        earnedReward(PHONE, 50);
+        jdbc.update("UPDATE loyalty_settings SET pro_from = ?, pro_until = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.minus(Duration.ofDays(90))), Timestamp.from(NOW.minus(Duration.ofDays(40))), salon);
+        assertThat(number(PHONE)).containsEntry("reward", null);   // the return marks it expired
+        assertThat(loyaltyJob.expire(Duration.ZERO)).as("no time left").isZero();
+        assertThat(count("loyalty_rewards WHERE who = 'P" + PHONE + "'")).isEqualTo(1);
+        assertThat(expiredBefore()).isNotNull();
+        assertThat(loyaltyJob.expire()).isEqualTo(1);
+        assertThat(count("loyalty_rewards WHERE who = 'P" + PHONE + "'")).isZero();
+        assertThat(expiredBefore()).isNull();
+    }
+
+    @Test
     void aRewardHeldOnDay29IsGoneWhenItsBookingIsCancelledOnDay35AfterTheSalonCameBackOnDay31() {
         // F2 (the owner's decision: an expired reward never comes back): held on day 29, the 30 days close on day 30,
         // back on Pro on day 31, the booking cancelled on day 35: no reward, the list price

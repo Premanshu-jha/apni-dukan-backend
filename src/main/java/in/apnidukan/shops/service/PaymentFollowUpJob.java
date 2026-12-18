@@ -38,6 +38,11 @@ public class PaymentFollowUpJob {
      * which a claim counts as stale (PaymentFollowUpStore.STALE_CLAIM) and another round could take it.
      */
     static final int QUEUE_BATCH = 8;
+    /**
+     * Imran's F6: the round's lease, longer than a round can take at the worst timeouts (captures and order refunds
+     * at 8 x 30 s each, plus the cancels and refunds), so a second server never starts one alongside it.
+     */
+    public static final Duration LEASE = Duration.ofMinutes(10);
 
     /** Finished rows are kept this long (G4). */
     static final Duration KEEP = Duration.ofDays(90);
@@ -73,7 +78,7 @@ public class PaymentFollowUpJob {
     @Scheduled(fixedDelay = 60_000, initialDelay = 75_000)
     public void scheduled() {
         if (enabled) {
-            leases.runExclusively("payment-follow-ups", Duration.ofMinutes(2), this::runOnce);
+            leases.runExclusively("payment-follow-ups", LEASE, this::runOnce);
         }
     }
 

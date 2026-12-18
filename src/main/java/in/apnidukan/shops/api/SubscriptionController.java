@@ -85,10 +85,16 @@ public class SubscriptionController {
      * Nikhil's F1, Neha's R2: checkouts one owner (the salon's one owner: so one salon) may start in an hour. Each
      * asks Razorpay for a subscription, so a script looping checkout, stop, checkout can't spend Clozest's
      * account-wide Razorpay quota: a stop can only cancel what a checkout made, so this bounds the loop. A reply
-     * 409 PAYMENT_STARTING (a second tap while the first is opening it) isn't counted. Stopping AutoPay is never
-     * limited: the owner must always be able to stop it, and a second stop finds nothing to stop.
+     * 409 PAYMENT_STARTING (a second tap while the first is opening it) isn't counted. Stopping AutoPay has its own,
+     * much higher limit ({@link #STOPS_PER_HOUR}).
      */
     static final int CHECKOUTS_PER_HOUR = 10;
+    /**
+     * Imran's F8: AutoPay stops one owner may ask in an hour, on their own counter: far above any real use (a stop is
+     * idempotent: the second finds nothing), so an owner can always stop, but a script can't keep the salon's row lock
+     * busy. 429 TOO_MANY_REQUESTS with Retry-After past it.
+     */
+    static final int STOPS_PER_HOUR = 60;
 
     public SubscriptionController(SubscriptionService subscriptions, PlaySubscriptions play,
                                   CurrentUserProvider currentUser, PlanChanges planChanges, RateLimiter limits) {
@@ -111,11 +117,13 @@ public class SubscriptionController {
     /**
      * Owner: stops the salon's Razorpay AutoPay (Pooja's M2); the month paid is kept. 200 the subscription after (also
      * when there was nothing to stop: a second tap). 403 OWNER_ONLY, 409 SUBSCRIPTION_NOT_STARTED, 409
-     * STOP_IN_GOOGLE_PLAY (Google Play renews it: stopped in Play's subscriptions page, not here). Never rate
-     * limited (R2: an owner can always stop AutoPay).
+     * STOP_IN_GOOGLE_PLAY (Google Play renews it: stopped in Play's subscriptions page, not here). Its own limit,
+     * never the checkouts' ({@link #STOPS_PER_HOUR}; R2, F8): 429 TOO_MANY_REQUESTS with Retry-After past it.
      */
     @PostMapping("/stop-autopay")
     public View stopAutoPay() {
+        requireLeft("autopay-stops:" + currentUser.get().userId(), STOPS_PER_HOUR,
+                "You've stopped AutoPay many times in the last hour. Please try again a little later.");
         return subscriptions.stopMyAutoPay(currentUser.get().userId());
     }
 
