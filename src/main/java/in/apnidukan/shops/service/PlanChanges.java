@@ -1063,6 +1063,8 @@ public class PlanChanges {
             }
             case "PLAN_CHANGE_UNPAID" -> "Please pay this month first; then you can change your plan.";
             case "PLAN_CHANGE_IN_GOOGLE_PLAY" -> "Your AutoPay is through Google Play: change your plan there.";
+            case "PLAN_CHANGE_NEEDS_PAYMENT" -> "Google Play couldn't take this month's payment. Pay for this month "
+                    + "another way first; then you can change your plan.";
             default -> "Set up AutoPay with the plan you pick.";
         };
         return new ApiException(HttpStatus.CONFLICT, code, message, details);

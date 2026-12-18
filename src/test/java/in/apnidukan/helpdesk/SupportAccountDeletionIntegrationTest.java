@@ -100,6 +100,7 @@ class SupportAccountDeletionIntegrationTest {
                 + "email_verified_at = now() WHERE id = ?", boss);
         ALERTS.clear();
         LAST_SMS.clear();
+        CapturingSenders.supportCodeOff = false;
         owner = person("9848012345", "Sharma");
         customer = person("9000000006", "Asha");
         salon = UUID.randomUUID();
@@ -294,6 +295,23 @@ class SupportAccountDeletionIntegrationTest {
     }
 
     @Test
+    void withoutTheSupportCodesOwnTemplateNoCodeIsSentAndSupportIsToldWhy() {
+        // Pooja's M1: never the sign-in code's words for support's code
+        CapturingSenders.supportCodeOff = true;
+        try {
+            String ticket = ask(customer, "Please delete my Clozest account", "CUSTOMER");
+            jdbc.update("UPDATE tickets SET source = 'EMAIL_MANUAL', phone_confirmed = true WHERE id = ?::uuid", ticket);
+            Reply sent = post("/admin/tickets/" + ticket + "/account-deletion/send-code", Map.of(), boss);
+            assertThat(sent.status()).as(sent.text()).isEqualTo(503);
+            assertThat(sent.code()).isEqualTo("SUPPORT_CODE_SMS_OFF");
+            assertThat(LAST_SMS).doesNotContainKey("9000000006");
+            assertThat(count("ticket_events WHERE event = 'ACCOUNT_CODE_SENT'")).isZero();
+        } finally {
+            CapturingSenders.supportCodeOff = false;
+        }
+    }
+
+    @Test
     void aRequestMadeByHandIsVerifiedOnlyByTheCodeReadBackNeverBySupportsTick() {
         // N1: a ticket made by hand from an email, support ticked "I've confirmed this is their own number"
         String ticket = ask(customer, "Please delete my Clozest account", "CUSTOMER");
@@ -310,6 +328,8 @@ class SupportAccountDeletionIntegrationTest {
         assertThat(map(sent.body())).containsOnlyKeys("userId", "sentTo").containsEntry("userId", customer.toString())
                 .containsEntry("sentTo", "ending 06");
         String code = codeSentTo(LAST_SMS, "9000000006");
+        assertThat(LAST_SMS.get("9000000006")).as("Pooja's M1: on the support code's own template")
+                .startsWith("support code ");
         String wrong = code.equals("111111") ? "222222" : "111111";
         Reply bad = post(path + "/verify-code", Map.of("userId", customer, "code", wrong), boss);
         assertThat(bad.status()).as(bad.text()).isEqualTo(400);

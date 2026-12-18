@@ -363,8 +363,8 @@ class PrioritySupportIntegrationTest {
         Map<String, Object> plan = map(r.body());
         assertThat(plan).containsOnlyKeys("shopName", "role", "plan", "pricePerMonth", "state", "trialEndsAt",
                 "paidUntil", "autoPay", "paysWith", "autoPayMethod", "planChangeWaiting", "lastPayment",
-                "autoPayFailed")
-                .containsEntry("autoPayFailed", false)
+                "autoPayFailed", "failedWith")
+                .containsEntry("autoPayFailed", false).containsEntry("failedWith", null)
                 // Deepak: how it is paid (what Razorpay's webhooks reported), and no plan change waiting
                 .containsEntry("autoPayMethod", "UPI").containsEntry("planChangeWaiting", null)
                 .containsEntry("role", "OWNER").containsEntry("plan", "PRO").containsEntry("pricePerMonth", 1999)
@@ -432,7 +432,21 @@ class PrioritySupportIntegrationTest {
                 java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(3))),
                 java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(6))), pro);
         assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay", "OFF")
-                .containsEntry("paysWith", null).containsEntry("autoPayFailed", true).containsEntry("state", "GRACE");
+                .containsEntry("paysWith", null).containsEntry("autoPayFailed", true).containsEntry("state", "GRACE")
+                .containsEntry("failedWith", "GOOGLE_PLAY");
+
+        // failedWith names a failed Razorpay charge by its method (UPI here, as Razorpay's webhooks reported it)
+        jdbc.update("UPDATE salon_subscriptions SET play_purchase_token = NULL, play_state = NULL, "
+                + "play_auto_renewing = false, razorpay_subscription_id = 'sub_SUPPORT1', razorpay_status = 'PENDING' "
+                + "WHERE shop_id = ?", pro);
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPayFailed", true)
+                .containsEntry("failedWith", "RAZORPAY_UPI");
+        jdbc.update("UPDATE razorpay_payment_methods SET method = 'card' WHERE subscription_id = 'sub_SUPPORT1'");
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body()))
+                .containsEntry("failedWith", "RAZORPAY_CARD");
+        jdbc.update("UPDATE razorpay_payment_methods SET method = 'emandate' WHERE subscription_id = 'sub_SUPPORT1'");
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body()))
+                .containsEntry("failedWith", "RAZORPAY_NETBANKING");
     }
 
     // ---------- helpers ----------

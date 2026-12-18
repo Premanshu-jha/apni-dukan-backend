@@ -1043,11 +1043,15 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         User user = users.findById(userId).filter(u -> !u.isDeleted() && u.getPhone() != null)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ACCOUNT_NOT_FOUND",
                         "This ticket doesn't name a Clozest account (or it was deleted already)."));
+        if (!sms.supportCodeReady()) {
+            // Pooja's M1: its own template or nothing; never the sign-in code's words
+            throw in.apnidukan.auth.notify.Msg91SmsSender.supportCodeOff();
+        }
         limitSends(ip);
         SmsBudget.To to = SmsBudget.To.recovery(user.getPhone());
         smsBudget.requireRoom(to);   // before a new code replaces one they already have
         String code = otp.issue(OtpPurpose.SUPPORT_DELETE, user.getPhone(), ip);
-        sendSms(to, () -> sms.sendOtp(user.getPhone(), code));
+        sendSms(to, () -> sms.sendSupportCode(user.getPhone(), code));
         return user.getPhone().substring(user.getPhone().length() - 2);
     }
 

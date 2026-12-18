@@ -213,9 +213,11 @@ public final class BookingResponses {
      *               these services (the day buttons' colours)
      * @param reward the signed-in customer's loyalty reward earned at this salon (Pro, or within 30 days after), which
      *               their next booking uses; null when none (or when moving a booking)
+     * @param loyalty the salon's loyalty rule, with this customer's count (Pooja's H2); null while the salon's
+     *                loyalty isn't counting (not on Pro, also in the 30 days after Pro), or when moving a booking
      */
     public record Slots(LocalDate date, int durationMinutes, int freeCancelMinutes, List<Slot> starts,
-                        List<DayBusyView> days, RewardShown reward) {
+                        List<DayBusyView> days, RewardShown reward, LoyaltyRule loyalty) {
 
         public Slots {
             starts = List.copyOf(starts);
@@ -225,6 +227,14 @@ public final class BookingResponses {
 
     /** A loyalty reward the customer has earned at the salon: {@code percent}% off (per service, against offers). */
     public record RewardShown(int percent) {
+    }
+
+    /**
+     * The salon's loyalty rule as the customer app words it ("Every {every}th visit: {percent}% off"), Pooja's H2.
+     * @param count this customer's visits already counted since their last reward, not the next one (done visits
+     *              only; as the salon's count for a number)
+     */
+    public record LoyaltyRule(int every, int percent, int count) {
     }
 
     /**

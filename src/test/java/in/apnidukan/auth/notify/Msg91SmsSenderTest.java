@@ -154,4 +154,23 @@ class Msg91SmsSenderTest {
         assertThat(OtpApp.of(null)).isNull();
         assertThat(OtpApp.of("")).isNull();
     }
+
+    @Test
+    void theSupportCodeGoesOnItsOwnTemplateAndWithoutItIsRefusedNeverOnTheSignInOne() {
+        Msg91SmsSender withTemplate = new Msg91SmsSender(builder, "https://control.msg91.com", "test-key",
+                "otp-template", "moved-template", true, "", "", "", "support-template");
+        assertThat(withTemplate.supportCodeReady()).isTrue();
+        expectFlow("""
+                {"template_id":"support-template","short_url":"0",
+                 "recipients":[{"mobiles":"919848012345","OTP":"123456"}]}""");
+        withTemplate.sendSupportCode("9848012345", "123456");
+        msg91.verify();
+
+        msg91.reset();
+        Msg91SmsSender without = sender();
+        assertThat(without.supportCodeReady()).isFalse();
+        assertThatThrownBy(() -> without.sendSupportCode("9848012345", "123456"))
+                .satisfies(e -> assertThat(((ApiException) e).getCode()).isEqualTo("SUPPORT_CODE_SMS_OFF"));
+        msg91.verify();   // nothing was sent
+    }
 }

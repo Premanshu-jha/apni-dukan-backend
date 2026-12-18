@@ -119,7 +119,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                        String razorpayStatus, int pricePerMonth, boolean enforced, boolean canPay,
                        boolean paymentsReady, boolean testMode, boolean autoPayFailed, boolean testSalon,
                        String inAppProductId, boolean googlePlay, Instant inAppPayFrom, PlansView plans,
-                       boolean autoPayStopPending, boolean googlePlayStopPending) {
+                       boolean autoPayStopPending, boolean googlePlayStopPending, boolean playRetrying) {
     }
 
     /** A cancel not confirmed by Razorpay after this many tries, or this long, is an ERROR and on the admin's alert. */
@@ -307,8 +307,21 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /**
-     * As above, for {@code planName} (START, GROW or PRO; null: the plan the salon's AutoPay was set up for, else the
-     * trial's, GROW). 409 PLAN_NOT_OFFERED for a plan whose Razorpay
+     * The plan a checkout that names none is for (Pooja's M6): the one the owner picked before (the salon's last
+     * checkout), or, while Google Play is retrying a renewal, the Play purchase's plan (Grow if Google gave none).
+     * Empty otherwise: the checkout is refused with 409 PLAN_NEEDED, never sold on Grow by default.
+     */
+    static Optional<Plan> checkoutPlan(Row r) {
+        Optional<Plan> picked = Plan.of(r.plan());
+        if (picked.isPresent() || !r.playRetrying()) {
+            return picked;
+        }
+        return Optional.of(Plan.of(r.playPlan()).orElse(Plan.DEFAULT));
+    }
+
+    /**
+     * As above, for {@code planName} (START, GROW or PRO; null: the plan picked before, see {@link #checkoutPlan};
+     * none: 409 PLAN_NEEDED "Update the app to pick your plan"). 409 PLAN_NOT_OFFERED for a plan whose Razorpay
      * plan isn't set up; 409 PLAN_CHANGE_WAITING while a plan change is in progress (PlanChanges). The same pick again
      * within the hour reopens the same checkout; a different pick makes a new one.
      */
@@ -323,9 +336,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
         Plan asked = planName != null ? Plan.of(planName).orElseThrow(() -> new ApiException(
                 HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                 Map.of("plan", "is not START, GROW or PRO"))) : null;
-        // Its Razorpay plan checked (monthly, at its price) before anything is sold on it; asked outside any lock
-        planCheck.require(asked != null ? asked
-                : store.find(shopId).flatMap(r -> Plan.of(r.plan())).orElse(Plan.DEFAULT));
+        // Its Razorpay plan checked (monthly, at its price) before anything is sold on it; asked outside any lock.
+        // Pooja's M6: no plan asked and none picked before: 409 PLAN_NEEDED below, never Grow by default
+        Plan known = asked != null ? asked : store.find(shopId).flatMap(SubscriptionService::checkoutPlan).orElse(null);
+        if (known != null) {
+            planCheck.require(known);
+        }
         if (appBillingToken != null && !googlePlay.configured()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "IN_APP_PAYMENTS_OFF",
                     "Paying in the app isn't available yet.");
@@ -356,7 +372,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 throw new ApiException(HttpStatus.CONFLICT, "PAY_IN_APP_LATER",
                         "You can pay here from " + day(r.accessUntil().minus(MIN_START_AHEAD)) + ".");
             }
-            Plan plan = asked != null ? asked : Plan.of(r.plan()).orElse(Plan.DEFAULT);
+            Plan plan = asked != null ? asked : known == null ? null : checkoutPlan(r).orElse(null);
+            if (plan == null) {
+                throw new ApiException(HttpStatus.CONFLICT, "PLAN_NEEDED", "Update the app to pick your plan.");
+            }
             if (!catalog.offered(plan)) {
                 throw new ApiException(HttpStatus.CONFLICT, "PLAN_NOT_OFFERED", "This plan isn't available yet.");
             }
@@ -1001,9 +1020,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
         // on, else 0 (the free trial; state TRIAL says so)
         int price = row != null && PlanRules.trialInEffect(row, now) ? ("ON".equals(autoPay) ? priceFor(row) : 0)
                 : catalog.price(plan);
+        // What failed (support's "Extra", 18 Dec): Google retrying, else the Razorpay method stored for the subscription
+        String failedWith = !v.autoPayFailed() || row == null ? null : row.playRetrying() ? "GOOGLE_PLAY"
+                : row.subscriptionId() == null ? null
+                : store.method(row.subscriptionId()).map(SubscriptionService::methodName).map(m -> "RAZORPAY_" + m)
+                        .orElse(null);
         return Optional.of(new in.apnidukan.common.context.ShopPlanSummaries.PlanSummary(plan.name(),
                 price, v.state(), v.trialEndsAt(), v.paidUntil(), autoPay, paysWith, method, change,
-                last, v.autoPayFailed()));
+                last, v.autoPayFailed(), failedWith));
     }
 
     /** Razorpay's payment method as support's summary names it: CARD, UPI, NETBANKING (an e-mandate too), else null. */
@@ -1029,6 +1053,37 @@ public class SubscriptionService implements SmartInitializingSingleton {
     }
 
     /**
+     * Pooja's M2: POST /shops/me/subscription/stop-autopay, the owner stops the salon's Razorpay AutoPay (UPI, card or
+     * netbanking) in the app, with the same effects as a stop through support ({@link #stopAutoPay(UUID)}): the
+     * subscription is cancelled at Razorpay right after the commit (razorpay_cancellations, retried until Razorpay
+     * confirms), a plan change waiting is dropped, the month already paid is kept, and a charge Razorpay still makes
+     * after the stop is refunded in full (AFTER_STOP). Idempotent: under the salon's row lock (FOR UPDATE), so a
+     * double tap or two servers stop it once, and a stop with nothing (left) to stop answers the same view. 403
+     * OWNER_ONLY; 409 SUBSCRIPTION_NOT_STARTED; 409 STOP_IN_GOOGLE_PLAY for a salon whose renewal is Google Play's
+     * (nothing changed: the app opens Play's subscriptions page). Answers the subscription after.
+     */
+    public View stopMyAutoPay(UUID userId) {
+        ShopMember member = membership(userId);
+        if (member.getRole() != ShopRole.OWNER) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the salon owner can stop AutoPay.");
+        }
+        UUID shopId = member.getShopId();
+        transactions.executeWithoutResult(s -> {
+            Instant now = now();
+            Row r = store.lock(shopId).orElseThrow(SubscriptionService::notStarted);
+            if (r.playToken() != null && (r.playRenewing(now) || r.playRetrying())) {
+                throw new ApiException(HttpStatus.CONFLICT, "STOP_IN_GOOGLE_PLAY",
+                        "Your AutoPay is through Google Play: stop it in Google Play, under Payments & subscriptions.");
+            }
+            planChanges.dropWaiting(shopId, now, false);   // a plan change waiting: its new AutoPay is cancelled too
+            if (stopRazorpay(r, now)) {
+                log.info("Salon {}: AutoPay stopped by its owner in the app", shopId);
+            }
+        });
+        return mine(userId, false);
+    }
+
+    /**
      * The salon closes or gets a new owner: the owner's AutoPay is cancelled at Razorpay, so he is charged no more
      * (what was paid stays with the salon; a new owner sets up his own). In the caller's transaction, the salon's row
      * locked; Razorpay is asked right after the commit, and SubscriptionNoticeJob tries again until it is done (the
@@ -1050,16 +1105,23 @@ public class SubscriptionService implements SmartInitializingSingleton {
             store.dropPlay(shopId, token, product, false, now);
             cancelPlayAfterCommit(token, product);
         }
-        if (row.get().subscriptionId() == null) {
-            return play;
+        return stopRazorpay(row.get(), now) || play;
+    }
+
+    /**
+     * The salon's Razorpay subscription, if any, is cancelled right after the commit (a live one) and forgotten; the
+     * time paid stays. The row is locked by the caller. Returns whether an approved AutoPay was stopped.
+     */
+    private boolean stopRazorpay(Row row, Instant now) {
+        if (row.subscriptionId() == null) {
+            return false;
         }
-        String subscriptionId = row.get().subscriptionId();
-        boolean live = live(row.get());
+        boolean live = live(row);
         if (live) {
-            cancelAfterCommit(subscriptionId, shopId, now);
+            cancelAfterCommit(row.subscriptionId(), row.shopId(), now);
         }
-        store.forgetSubscription(shopId, now);
-        return live && row.get().autoPaySetUp() || play;
+        store.forgetSubscription(row.shopId(), now);
+        return live && row.autoPaySetUp();
     }
 
     /**
@@ -1231,7 +1293,8 @@ public class SubscriptionService implements SmartInitializingSingleton {
     private static View withTestSalon(View v, boolean test) {
         return new View(v.state(), v.trialEndsAt(), v.paidUntil(), v.accessUntil(), v.hiddenFrom(), v.razorpayStatus(),
                 v.pricePerMonth(), v.enforced(), v.canPay(), v.paymentsReady(), v.testMode(), v.autoPayFailed(), test,
-                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans(), v.autoPayStopPending(), v.googlePlayStopPending());
+                v.inAppProductId(), v.googlePlay(), v.inAppPayFrom(), v.plans(), v.autoPayStopPending(), v.googlePlayStopPending(),
+                v.playRetrying());
     }
 
     /**
@@ -1270,7 +1333,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                     "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps(), Plan.TRIAL_WHATSAPP_CAP,
                     Plan.START.whatsAppCap());
             return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), ready, false,
-                    ready, test, false, false, inApp, false, null, plans, false, false);
+                    ready, test, false, false, inApp, false, null, plans, false, false, false);
         }
         String state;
         boolean autoPay = row.autoPayOn(now);
@@ -1289,7 +1352,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 inApp == null ? null : row.accessUntil().minus(MIN_START_AHEAD), plansView(row, now, inPlayApp),
                 store.autoPayStopPending(row.shopId()),
                 // B3: a Google Play stop is pending only while no Play purchase of the salon still renews
-                !row.playRenewing(now) && store.googlePlayStopPending(row.shopId()));
+                !row.playRenewing(now) && store.googlePlayStopPending(row.shopId()),
+                // Google Play is retrying a failed renewal (grace or hold): so the app never blames Google for a
+                // Razorpay failure
+                row.playRetrying());
     }
 
     /** The plans part of the view. */

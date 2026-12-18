@@ -337,6 +337,12 @@ visit.
   Shown is charged (N2): both read the same earned reward. A salon back on Pro shows and charges a reward earned
   before it left, however long ago. A visit completed in the last minute or two is counted by LoyaltyJob for both at
   once (it reads completions about a minute late, `LAG`): neither the free times nor the booking use it before then.
+- **The salon's loyalty rule in the customer app** (Pooja's H2; optional, older apps ignore it): the same free times
+  carry `"loyalty": {"every": 6, "percent": 50, "count": 4}` while the salon's loyalty counts (on Pro), else `null`
+  (also in the 30 days after Pro, when nothing new counts, and while moving a booking). `every` and `percent` are the
+  salon's rule (`PUT /salon/loyalty`), for "Every {every}th visit: {percent}% off"; `count` is this customer's visits
+  already counted there since their last reward, not the next one (done visits only, as `count` on
+  `POST /salon/loyalty/number`). `reward` is unchanged. Read only.
 
 ### 4.4 `GET /api/v1/salon/customers/{id}/loyalty` (the customer's page, C08/C09)
 
@@ -399,7 +405,8 @@ null ("Walk-ins count for loyalty only with their number").
   as the owner's screen), "trialEndsAt", "paidUntil", "autoPay" ("ON" | "STOP_PENDING" | "OFF"), "paysWith"
   ("RAZORPAY" | "GOOGLE_PLAY" | null), "autoPayMethod" ("CARD" | "UPI" | "NETBANKING" | "GOOGLE_PLAY" | null),
   "planChangeWaiting": {"to" ("START" | "GROW" | "PRO"), "from" (when it starts, or null)} | null, "lastPayment":
-  {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"), "test"} | null, "autoPayFailed" (boolean)}`.
+  {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"), "test"} | null, "autoPayFailed" (boolean), "failedWith" ("GOOGLE_PLAY" | "RAZORPAY_UPI" | "RAZORPAY_CARD" |
+  "RAZORPAY_NETBANKING" | null: only with autoPayFailed, section 11)}`.
   `autoPayFailed` is the owner's screen's own `autoPayFailed`: the salon's AutoPay couldn't take a payment (Razorpay
   retrying a failed charge or given up, a charge more than a day overdue, or Google Play retrying a failed renewal in
   its grace period or account hold). Such an AutoPay isn't running, so `autoPay` is then `OFF` (or `STOP_PENDING`):
@@ -614,3 +621,34 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
   it is approved there; otherwise the plain English reply, as before.
 - **M13 delete answer** gains `googlePlayStopPending` (the same name as Divya's M3): the Google Play renewal was asked
   to stop and Google hasn't confirmed it yet. Nothing is refunded.
+
+## 11. Legal round (Pooja, `fix/legal-review`, 18 Dec 2026; V244)
+
+- **Stop AutoPay by the owner** (M2): `POST /api/v1/shops/me/subscription/stop-autopay`, no body, owner only → 200
+  the subscription (as `GET /shops/me/subscription`). The salon's Razorpay AutoPay (UPI, card or netbanking) is
+  cancelled right after the commit and retried until Razorpay confirms (`autoPayStopPending` meanwhile); a plan
+  change waiting is dropped; the month paid is kept; a charge Razorpay still makes after the stop is refunded in full
+  (`AFTER_STOP`), as a stop by support. Idempotent under the salon's row lock: a second tap, two servers, or nothing
+  (left) to stop answer 200 with the same view. 403 `OWNER_ONLY`, 409 `SUBSCRIPTION_NOT_STARTED`, 409
+  `STOP_IN_GOOGLE_PLAY` when Google Play renews the salon (or is retrying its renewal): nothing is changed; open
+  Play's page `https://play.google.com/store/account/subscriptions?sku={inAppProductId}&package={the app's package}`.
+- **`playRetrying`** (boolean) on the subscription (`GET /shops/me/subscription` and every answer that returns it):
+  true while Google Play is retrying a failed renewal (its grace period or account hold). With `autoPayFailed` true:
+  Google's failure when `playRetrying`, Razorpay's otherwise.
+- **A plan change while Google retries:** `POST /shops/me/subscription/plan` → 409 `PLAN_CHANGE_NEEDS_PAYMENT`
+  ("Pay for this month another way first…"), and `plans.changeBlocked` / `plans.upgradeBlocked` say
+  `PLAN_CHANGE_NEEDS_PAYMENT`. The checkout (which drops the Play purchase once its AutoPay is approved) still works.
+- **A checkout naming no plan** (M6): `POST /shops/me/subscription/checkout` without `plan` → 409 `PLAN_NEEDED`
+  ("Update the app to pick your plan.") unless the owner picked a plan before (that pick is reopened) or Google Play
+  is retrying the salon's renewal (the Play purchase's plan, Grow if Google gave none). Never Grow by default.
+- **The notice before the first AutoPay charge** (M3): `SUBSCRIPTION_FIRST_CHARGE`, once per Razorpay subscription,
+  from 3 days before an approved AutoPay's first charge, between 9 AM and 9 PM India time: "Your free trial ends on
+  {day}: {plan}, ₹{price}, is taken by AutoPay then. To stop it, open Subscription in the app." ("Your paid month ends
+  on {day}: …" after a paid month). Opens the Subscription page. English only for now.
+- **Support's code SMS** (M1): `…/account-deletion/send-code` sends the code on its own template
+  (`MSG91_SUPPORT_CODE_TEMPLATE_ID`); without it, 503 `SUPPORT_CODE_SMS_OFF` and no code is made or sent (never the
+  sign-in code's SMS).
+- **`failedWith`** on support's shop-plan (`GET /api/v1/admin/tickets/{id}/shop-plan`): set only while
+  `autoPayFailed` is true: `GOOGLE_PLAY` (Google retrying its renewal), `RAZORPAY_UPI`, `RAZORPAY_CARD` or
+  `RAZORPAY_NETBANKING` (the method Razorpay's webhooks reported for the subscription); `null` otherwise, and when
+  Razorpay's method isn't known.

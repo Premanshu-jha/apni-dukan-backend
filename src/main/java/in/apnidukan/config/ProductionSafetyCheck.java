@@ -34,13 +34,28 @@ public class ProductionSafetyCheck {
                                  PushSender push, ClientAddress client, HumanCheck humans,
                                  @Value("${spring.flyway.url:}") String migrationUrl,
                                  @Value("${spring.datasource.url:}") String appUrl, AddressLocator addresses,
-                                 @Value("${spring.flyway.enabled:true}") boolean migrateOnStart) {
+                                 @Value("${spring.flyway.enabled:true}") boolean migrateOnStart,
+                                 @Value("${app.sms.msg91.account-moved-template-id:}") String accountMovedTemplateId) {
         check(production, sms, email, corsOrigins, accountMovedSms, push);
+        checkAccountMovedTemplate(production, accountMovedTemplateId);
         noteAddressSearch(production, addresses.enabled());
         checkSignInAbuse(production, client.configured(), humans.enabled());
         checkEdge(production, client.header());
         checkMigrationUrl(production, migrateOnStart, migrationUrl, appUrl);
         noteMigrationUser(production, migrateOnStart);
+    }
+
+    /**
+     * Pooja's H3: on the real server the account-moved SMS's own MSG91 template (MSG91_ACCOUNT_MOVED_TEMPLATE_ID, its
+     * own DLT template) must be set and not blank (spaces only count as blank). The check is only that a value is
+     * there: whether MSG91 knows the id is seen at the first send (MSG91 then refuses, and the error is logged).
+     */
+    static void checkAccountMovedTemplate(boolean production, String templateId) {
+        if (production && (templateId == null || templateId.isBlank())) {
+            throw new IllegalStateException("APP_PRODUCTION=true but MSG91_ACCOUNT_MOVED_TEMPLATE_ID is not set: the "
+                    + "old phone must be told when an account is moved, on its own DLT template. Set the MSG91 "
+                    + "template id of the account-moved SMS.");
+        }
     }
 
     /**

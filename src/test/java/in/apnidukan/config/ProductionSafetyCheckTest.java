@@ -20,6 +20,9 @@ class ProductionSafetyCheckTest {
 
         @Override
         public void sendAccountMoved(String phone, String newPhoneEnding) { }
+
+        @Override
+        public void sendSupportCode(String phone, String code) { }
     };
     private final EmailSender realEmail = (to, subject, body) -> { };
     private final PushSender realPush = (device, payload) -> PushSender.Result.SENT;
@@ -134,5 +137,19 @@ class ProductionSafetyCheckTest {
         assertThat(ProductionSafetyCheck.noteMigrationUser(true, true)).isTrue();
         assertThat(ProductionSafetyCheck.noteMigrationUser(true, false)).isFalse();
         assertThat(ProductionSafetyCheck.noteMigrationUser(false, true)).isFalse();
+    }
+
+    @Test
+    void theRealServerNeedsTheAccountMovedSmsTemplateSetAndNotBlank() {
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, null))
+                .hasMessageContaining("MSG91_ACCOUNT_MOVED_TEMPLATE_ID");
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, ""))
+                .hasMessageContaining("MSG91_ACCOUNT_MOVED_TEMPLATE_ID");
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, "   "))
+                .hasMessageContaining("MSG91_ACCOUNT_MOVED_TEMPLATE_ID");
+        assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(true, "64f0a1b2c3d4e5f6a7b8c9d0"))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(false, ""))
+                .as("not the real server").doesNotThrowAnyException();
     }
 }

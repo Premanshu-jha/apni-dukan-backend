@@ -416,7 +416,8 @@ public class BookingService {
                     return Slot.of(t, t.minus(LATE_CANCEL), priced,
                             reward.map(r -> Loyalty.totalWith(priced, r)).orElse(null));
                 }).toList(), days,
-                reward.map(r -> new in.apnidukan.salon.api.BookingResponses.RewardShown(r.percent())).orElse(null));
+                reward.map(r -> new in.apnidukan.salon.api.BookingResponses.RewardShown(r.percent())).orElse(null),
+                except != null ? null : loyalty.rule(salonId, Loyalty.online(customerId), now).orElse(null));
     }
 
     /**

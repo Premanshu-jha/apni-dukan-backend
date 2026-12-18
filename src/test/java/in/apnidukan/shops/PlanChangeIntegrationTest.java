@@ -343,6 +343,13 @@ class PlanChangeIntegrationTest {
         assertThat(plans.get("whatsAppCaps")).isEqualTo(Map.of("START", 0, "GROW", 150, "PRO", 300));
         assertThat(plans.get("prices")).isEqualTo(Map.of("START", 499, "GROW", 999, "PRO", 1999));
         assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
+        // The Dashboard itself in the trial: Pro's sections (income, best services and each barber), never
+        // "Available on Grow/Pro" (PlanRules.inEffect through SalonPlanSource)
+        Reply dashboard = get("/salon/dashboard", owner);
+        assertThat(dashboard.status()).as(dashboard.text()).isEqualTo(200);
+        assertThat(dashboard.body()).containsEntry("plan", "PRO");
+        assertThat(dashboard.body().get("income")).as("Recorded income").isNotNull();
+        assertThat(dashboard.body().get("month")).as("Best services and Each barber").isNotNull();
         // The month's WhatsApp line counts against the trial's 150; a paid Pro month has 300
         assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 150);
         // (a paid Pro month after the trial: the trial runs to its end whatever was paid, Neha's 1a)

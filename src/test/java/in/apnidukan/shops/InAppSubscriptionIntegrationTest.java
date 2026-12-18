@@ -245,7 +245,8 @@ class InAppSubscriptionIntegrationTest {
 
     @Test
     void duringTheTrialTheAppCantOpenAPaymentButTheWebsiteStillCan() {
-        Reply r = post("/shops/me/subscription/checkout", Map.of("externalTransactionToken", APP_TOKEN), owner);
+        Reply r = post("/shops/me/subscription/checkout", Map.of("externalTransactionToken", APP_TOKEN, "plan", "GROW"),
+                owner);
         assertThat(r.status()).isEqualTo(409);
         assertThat(r.code()).isEqualTo("PAY_IN_APP_LATER");
         assertThat(checkout(null)).isNotNull();
@@ -685,6 +686,48 @@ class InAppSubscriptionIntegrationTest {
     }
 
     @Test
+    void aGooglePlaySalonsOwnerIsSentToGooglePlayToStopAndNothingIsChanged() {
+        // Pooja's M2: the Play subscription is stopped in Play's subscriptions page, never here
+        PURCHASES.put("gp-stop-000001", purchase(salon, TUESDAY_10_00.plus(Duration.ofDays(60)), true, true));
+        post("/shops/me/subscription/google-play", Map.of("purchaseToken", "gp-stop-000001"), owner);
+        GOOGLE.clear();
+        Reply stop = post("/shops/me/subscription/stop-autopay", null, owner);
+        assertThat(stop.status()).as(stop.text()).isEqualTo(409);
+        assertThat(stop.code()).isEqualTo("STOP_IN_GOOGLE_PLAY");
+        assertThat(GOOGLE).noneMatch(g -> g.contains(":cancel"));
+        assertThat(count("salon_subscriptions WHERE play_purchase_token = 'gp-stop-000001'")).isOne();
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "AUTOPAY")
+                .containsEntry("googlePlay", true);
+    }
+
+    @Test
+    void whileGoogleRetriesTheViewSaysSoAPlanChangeWaitsForThePaymentAndAPlainCheckoutKeepsThePlayPlan() {
+        Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("playRetrying", false);
+        inGooglesGrace("gp-grace-00009", paidTo);
+        Map<String, Object> view = get("/shops/me/subscription", owner).body();
+        // the app no longer guesses: Google is retrying (a Razorpay failure would say playRetrying false)
+        assertThat(view).containsEntry("playRetrying", true).containsEntry("autoPayFailed", true);
+        assertThat((Map<?, ?>) view.get("plans")).containsEntry("changeBlocked", "PLAN_CHANGE_NEEDS_PAYMENT");
+        // A Razorpay plan change waits until this month is paid another way
+        Reply change = post("/shops/me/subscription/plan", Map.of("plan", "GROW"), owner);   // the one plan set up here
+        assertThat(change.status()).as(change.text()).isEqualTo(409);
+        assertThat(change.code()).isEqualTo("PLAN_CHANGE_NEEDS_PAYMENT");
+        assertThat(count("salon_plan_changes")).isZero();
+        // Pooja's M6, the Play grace: a checkout naming no plan is for the Play purchase's plan (never refused here)
+        Reply pay = post("/shops/me/subscription/checkout", null, owner);
+        assertThat(pay.status()).as(pay.text()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT plan FROM salon_subscriptions WHERE shop_id = ?", String.class, salon))
+                .isEqualTo(jdbc.queryForObject("SELECT coalesce(play_plan, 'GROW') FROM salon_subscriptions "
+                        + "WHERE shop_id = ?", String.class, salon));
+        // Google's retry goes through: no longer retrying
+        CLOCK.set(paidTo.plus(Duration.ofDays(2)));
+        PURCHASES.put("gp-grace-00009", purchase(salon, paidTo.plus(Duration.ofDays(30)), true, true));
+        assertThat(push(PUSH_SECRET, "gp-grace-00009").body()).containsEntry("result", "UPDATED");
+        assertThat(get("/shops/me/subscription", owner).body()).containsEntry("playRetrying", false);
+    }
+
+    @Test
     void aGooglePlayRenewalThatGoesThroughInItsGraceShowsTheSalonAgainAndChargesOnce() {
         Instant paidTo = TUESDAY_10_00.plus(Duration.ofDays(60));
         inGooglesGrace("gp-grace-00002", paidTo);
@@ -764,8 +807,8 @@ class InAppSubscriptionIntegrationTest {
     // ---------- helpers ----------
 
     private String checkout(String token) {
-        Reply r = post("/shops/me/subscription/checkout", token == null ? null
-                : Map.of("externalTransactionToken", token), owner);
+        Reply r = post("/shops/me/subscription/checkout", token == null ? Map.of("plan", "GROW")
+                : Map.of("externalTransactionToken", token, "plan", "GROW"), owner);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         return (String) r.body().get("subscriptionId");
     }

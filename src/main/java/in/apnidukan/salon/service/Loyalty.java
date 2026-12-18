@@ -359,6 +359,21 @@ public class Loyalty {
         return Optional.of(new Reward(null, shopId, who, earned.get()[0], "EARNED", now, null));
     }
 
+    /**
+     * Pooja's H2: the salon's loyalty rule for the customer app, with this customer's count; empty while visits
+     * don't count (the salon not on Pro). Read only: never writes the settings (a salon on Pro that loyalty hasn't
+     * seen yet shows the default rule and its count).
+     */
+    public Optional<in.apnidukan.salon.api.BookingResponses.LoyaltyRule> rule(UUID shopId, String who, Instant now) {
+        if (!features.pro(shopId)) {
+            return Optional.empty();
+        }
+        Optional<Settings> s = store.settings(shopId);
+        return Optional.of(new in.apnidukan.salon.api.BookingResponses.LoyaltyRule(
+                s.map(Settings::every).orElse(LoyaltyStore.DEFAULT_EVERY),
+                s.map(Settings::percent).orElse(LoyaltyStore.DEFAULT_PERCENT), count(shopId, who, now)));
+    }
+
     /** The reward a booking being moved holds (read only), for its free times' prices; empty when none. */
     public Optional<Reward> heldToShow(UUID appointmentId) {
         return store.heldReadOnly(appointmentId);

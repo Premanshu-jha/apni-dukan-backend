@@ -19,13 +19,14 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Sends SMS through MSG91's Flow API with DLT-approved templates, the same way as the OMR (ScoreLens) project.
- * Until Apni Dukan has its own DLT registration this uses the existing MSG91 template, so the SMS text is that
- * template's text. Each kind of SMS has its own template:
+ * Sends SMS through MSG91's Flow API with Clozest's own DLT-approved templates (the OTP one is DLT
+ * 1277179742477822807), so the SMS text is that template's text. Each kind of SMS has its own template:
  * - OTP (MSG91_OTP_TEMPLATE_ID): variable OTP
  * - OTP with the app hash (MSG91_OTP_HASH_TEMPLATE_ID, DLT 1277179742477822807): variables OTP and HASH, the
  *   asking app's SMS Retriever hash (SMS_APP_HASH_CUSTOMER / SMS_APP_HASH_PARTNER). Used only when the template
  *   and that app's hash are both set; otherwise the plain OTP template is sent.
+ * - support code (MSG91_SUPPORT_CODE_TEMPLATE_ID, Pooja's M1): variable OTP; not set: refused, never the sign-in
+ *   template
  * - account moved (MSG91_ACCOUNT_MOVED_TEMPLATE_ID): variable ENDING, e.g.
  *   "Your Apni Dukan account was moved to a new number ending ##ENDING##. Not you? Contact support."
  * The OTP template is required. The account-moved SMS is switched off until its template exists
@@ -44,6 +45,7 @@ public class Msg91SmsSender implements SmsSender, TextMessages {
     private final String otpHashTemplateId;
     private final Map<OtpApp, String> appHashes;
     private final String accountMovedTemplateId;
+    private final String supportCodeTemplateId;
     private final boolean accountMovedEnabled;
 
     @Autowired
@@ -54,21 +56,22 @@ public class Msg91SmsSender implements SmsSender, TextMessages {
                           @Value("${app.sms.account-moved.enabled:false}") boolean accountMovedEnabled,
                           @Value("${app.sms.msg91.otp-hash-template-id:}") String otpHashTemplateId,
                           @Value("${app.sms.app-hash.customer:}") String customerHash,
-                          @Value("${app.sms.app-hash.partner:}") String partnerHash) {
+                          @Value("${app.sms.app-hash.partner:}") String partnerHash,
+                          @Value("${app.sms.msg91.support-code-template-id:}") String supportCodeTemplateId) {
         this(RestClient.builder().requestFactory(timeouts()), baseUrl, authKey, otpTemplateId, accountMovedTemplateId,
-                accountMovedEnabled, otpHashTemplateId, customerHash, partnerHash);
+                accountMovedEnabled, otpHashTemplateId, customerHash, partnerHash, supportCodeTemplateId);
     }
 
     /** For tests: a builder bound to a fake MSG91, without the app-hash template. */
     Msg91SmsSender(RestClient.Builder builder, String baseUrl, String authKey, String otpTemplateId,
                    String accountMovedTemplateId, boolean accountMovedEnabled) {
-        this(builder, baseUrl, authKey, otpTemplateId, accountMovedTemplateId, accountMovedEnabled, "", "", "");
+        this(builder, baseUrl, authKey, otpTemplateId, accountMovedTemplateId, accountMovedEnabled, "", "", "", "");
     }
 
     /** For tests: a builder bound to a fake MSG91. */
     Msg91SmsSender(RestClient.Builder builder, String baseUrl, String authKey, String otpTemplateId,
                    String accountMovedTemplateId, boolean accountMovedEnabled, String otpHashTemplateId,
-                   String customerHash, String partnerHash) {
+                   String customerHash, String partnerHash, String supportCodeTemplateId) {
         if (authKey.isBlank() || otpTemplateId.isBlank()) {
             throw new IllegalStateException("SMS: set MSG91_AUTH_KEY and MSG91_OTP_TEMPLATE_ID "
                     + "(MSG91 → Templates), or SMS_PROVIDER=log to print SMS in the console.");
@@ -85,6 +88,7 @@ public class Msg91SmsSender implements SmsSender, TextMessages {
         putHash(OtpApp.CUSTOMER, customerHash);
         putHash(OtpApp.PARTNER, partnerHash);
         this.accountMovedTemplateId = accountMovedTemplateId;
+        this.supportCodeTemplateId = supportCodeTemplateId == null ? "" : supportCodeTemplateId.trim();
     }
 
     private void putHash(OtpApp app, String hash) {
@@ -113,6 +117,26 @@ public class Msg91SmsSender implements SmsSender, TextMessages {
             return;
         }
         send(otpHashTemplateId, Map.of("mobiles", "91" + phone, "OTP", code, "HASH", hash));
+    }
+
+    @Override
+    public boolean supportCodeReady() {
+        return !supportCodeTemplateId.isEmpty();
+    }
+
+    @Override
+    public void sendSupportCode(String phone, String code) {
+        if (!supportCodeReady()) {
+            throw supportCodeOff();   // never on the sign-in template: its words say "sign in"
+        }
+        send(supportCodeTemplateId, Map.of("mobiles", "91" + phone, "OTP", code));
+    }
+
+    /** 503 SUPPORT_CODE_SMS_OFF: the support code's own template (MSG91_SUPPORT_CODE_TEMPLATE_ID) isn't set. */
+    public static ApiException supportCodeOff() {
+        return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SUPPORT_CODE_SMS_OFF",
+                "The support code SMS isn't set up yet (MSG91_SUPPORT_CODE_TEMPLATE_ID). Verify this request another "
+                        + "way, or ask the owner to set it up.");
     }
 
     @Override

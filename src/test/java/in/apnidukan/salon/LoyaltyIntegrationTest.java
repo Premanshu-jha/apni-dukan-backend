@@ -228,6 +228,17 @@ class LoyaltyIntegrationTest {
         assertThat(none.status()).as(none.text()).isEqualTo(200);
         assertThat(map(none.body()).get("reward")).isNull();
         assertThat(map(list(map(none.body()).get("starts")).get(0)).get("rewardTotalPaise")).isNull();
+        // Pooja's H2: the salon's rule, with this customer's count, for the app's own words
+        Map<String, Object> rule = jdbc.queryForMap("SELECT coalesce(max(every_visit), 6) AS every, "
+                + "coalesce(max(percent), 50) AS percent FROM loyalty_settings WHERE shop_id = ?", salon);
+        assertThat(map(none.body())).containsEntry("loyalty", Map.of("every", ((Number) rule.get("every")).intValue(),
+                "percent", ((Number) rule.get("percent")).intValue(), "count", 0));
+        // Two visits counted for another customer: their count is 2
+        UUID kiran = person("Kiran");
+        counted("9700000077", NOW.minus(Duration.ofDays(9)));
+        counted("9700000077", NOW.minus(Duration.ofDays(4)));
+        jdbc.update("UPDATE loyalty_visits SET who = ? WHERE who = 'P9700000077'", "U" + kiran);
+        assertThat(map(map(get(times, kiran).body()).get("loyalty"))).containsEntry("count", 2);
         // Earned: 50% off the haircut at every start, nothing held or written by looking
         earnedReward(PHONE, 50);
         jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE status = 'EARNED'", "U" + venu);
@@ -247,7 +258,9 @@ class LoyaltyIntegrationTest {
         // Not on Pro (and never was): no reward shown
         plan("GROW");
         jdbc.update("DELETE FROM loyalty_settings");
-        assertThat(map(get(times, person("Asha")).body()).get("reward")).isNull();
+        Map<String, Object> offPro = map(get(times, person("Asha")).body());
+        assertThat(offPro.get("reward")).isNull();
+        assertThat(offPro.get("loyalty")).as("loyalty isn't counting").isNull();
     }
 
     @Test
