@@ -399,7 +399,11 @@ null ("Walk-ins count for loyalty only with their number").
   as the owner's screen), "trialEndsAt", "paidUntil", "autoPay" ("ON" | "STOP_PENDING" | "OFF"), "paysWith"
   ("RAZORPAY" | "GOOGLE_PLAY" | null), "autoPayMethod" ("CARD" | "UPI" | "NETBANKING" | "GOOGLE_PLAY" | null),
   "planChangeWaiting": {"to" ("START" | "GROW" | "PRO"), "from" (when it starts, or null)} | null, "lastPayment":
-  {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"), "test"} | null}`. `autoPay` is `ON` whenever the method in
+  {"paidAt", "status" ("PAID" | "REFUNDING" | "REFUNDED"), "test"} | null, "autoPayFailed" (boolean)}`.
+  `autoPayFailed` is the owner's screen's own `autoPayFailed`: the salon's AutoPay couldn't take a payment (Razorpay
+  retrying a failed charge or given up, a charge more than a day overdue, or Google Play retrying a failed renewal in
+  its grace period or account hold). Such an AutoPay isn't running, so `autoPay` is then `OFF` (or `STOP_PENDING`):
+  with `autoPayFailed` true, say "AutoPay payment failed", not "AutoPay off". `autoPay` is `ON` whenever the method in
   use still renews (B3), `STOP_PENDING` only when none does and a stop waits for Razorpay or Google, and `paysWith`
   then names the method whose stop waits. `autoPayMethod` says how that AutoPay is paid, which decides how the owner
   stops it (a card in the bank's app, UPI in the UPI app, Google Play in the Play Store), from what is stored (the

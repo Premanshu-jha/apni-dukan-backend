@@ -41,27 +41,15 @@ public class SalonPlanStore {
                 shopId);
     }
 
-    /** Whether the salon is in its free trial (its subscription's source says so): Grow's WhatsApp cap. */
-    public boolean inFreeTrial(UUID shopId) {
+    /** The salon's WhatsApp cap now, as its subscription's source works it out (Sneha's A2); empty without one. */
+    public Optional<Integer> whatsAppCap(UUID shopId) {
         for (SalonPlanSource source : sources) {
-            if (source.inFreeTrial(shopId)) {
-                return true;
+            Optional<Integer> cap = source.whatsAppCap(shopId);
+            if (cap.isPresent()) {
+                return cap;
             }
         }
-        return false;
-    }
-
-    /** inFreeTrial for several salons: those in their trial (one read per source). */
-    public java.util.Set<UUID> inFreeTrial(Collection<UUID> shopIds) {
-        java.util.Set<UUID> out = new java.util.HashSet<>();
-        for (SalonPlanSource source : sources) {
-            source.inFreeTrial(shopIds).forEach((id, yes) -> {
-                if (Boolean.TRUE.equals(yes)) {
-                    out.add(id);
-                }
-            });
-        }
-        return out;
+        return Optional.empty();
     }
 
     /** When the salon's plan stopped being Pro, as its subscription's source says; empty when none can say. */

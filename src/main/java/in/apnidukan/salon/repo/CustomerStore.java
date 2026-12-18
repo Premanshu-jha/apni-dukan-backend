@@ -687,6 +687,36 @@ public class CustomerStore {
                 shopId, phone));
     }
 
+    /** Of these numbers, those whose latest walk-in row at the salon has the yes ({@link #whatsAppYesOf}), in one read. */
+    public java.util.Set<String> withWhatsAppYes(UUID shopId, java.util.Collection<String> phones) {
+        if (phones.isEmpty()) {
+            return java.util.Set.of();
+        }
+        return new java.util.HashSet<>(main.query("""
+                        SELECT phone FROM (SELECT DISTINCT ON (phone) phone, whatsapp_ok FROM walk_in_contacts
+                                           WHERE shop_id = ? AND phone = ANY(?)
+                                           ORDER BY phone, created_at DESC, appointment_id DESC) x
+                        WHERE whatsapp_ok""",
+                ps -> {
+                    ps.setObject(1, shopId);
+                    ps.setArray(2, ps.getConnection().createArrayOf("varchar", phones.toArray()));
+                }, (rs, i) -> rs.getString(1)));
+    }
+
+    /** Of these numbers, those with a completed walk-in at the salon ({@link #completedWalkIn}), in one read. */
+    public java.util.Set<String> withCompletedWalkIn(UUID shopId, java.util.Collection<String> phones) {
+        if (phones.isEmpty()) {
+            return java.util.Set.of();
+        }
+        return new java.util.HashSet<>(main.query("""
+                        SELECT DISTINCT w.phone FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
+                        WHERE w.shop_id = ? AND w.phone = ANY(?) AND a.status = 'COMPLETED'""",
+                ps -> {
+                    ps.setObject(1, shopId);
+                    ps.setArray(2, ps.getConnection().createArrayOf("varchar", phones.toArray()));
+                }, (rs, i) -> rs.getString(1)));
+    }
+
     /** Whether any salon still holds a walk-in row for the number (the first-notice record goes with the last). */
     public boolean heldAnywhere(String phone) {
         return Boolean.TRUE.equals(main.queryForObject("SELECT EXISTS (SELECT 1 FROM walk_in_contacts "

@@ -26,13 +26,8 @@ public class SubscriptionPlanSource implements SalonPlanSource {
     }
 
     @Override
-    public boolean inFreeTrial(UUID shopId) {
-        return subscriptions.inFreeTrial(shopId);
-    }
-
-    @Override
-    public Map<UUID, Boolean> inFreeTrial(Collection<UUID> shopIds) {
-        return subscriptions.inFreeTrial(shopIds);
+    public Optional<Integer> whatsAppCap(UUID shopId) {
+        return subscriptions.whatsAppCap(shopId);
     }
 
     @Override

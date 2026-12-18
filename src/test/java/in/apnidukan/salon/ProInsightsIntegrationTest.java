@@ -257,6 +257,24 @@ class ProInsightsIntegrationTest {
     }
 
     @Test
+    void theMondaySummaryGoesUntil1059AndToASalonInItsProTrial() {
+        // I: the window is 8:00 to 10:59 India time; a salon in its free trial is on Pro (its subscription, no
+        // salon_plans row) and gets it
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, now(), now())", salon, java.sql.Timestamp.from(india("2027-01-10T10:00")),
+                java.sql.Timestamp.from(india("2027-01-14T00:00")));
+        visit("Venu", india("2026-12-16T10:00"));
+        CLOCK.set(india("2026-12-21T11:00"));
+        summaries.runOnce();
+        assertThat(count("notification_jobs WHERE type = 'SALON_WEEK_SUMMARY'")).as("11:00: too late").isZero();
+        CLOCK.set(india("2026-12-21T10:59"));
+        summaries.runOnce();
+        assertThat(count("notification_jobs WHERE type = 'SALON_WEEK_SUMMARY' AND user_id = '" + owner + "'"))
+                .as("10:59, in the Pro trial").isEqualTo(1);
+    }
+
+    @Test
     void notSentWithoutVisitsLastWeekNorBelowProNorWhenTheOwnerSwitchedItOff() {
         // A Pro salon closed all last week (visits only the week before): nothing to say
         visit("Venu", india("2026-12-08T10:00"));

@@ -1642,7 +1642,11 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   answer to START. Each message is queued (`whatsapp_messages`) and checked again just before it goes: not STOPPED,
   the plan has WhatsApp, the salon's yes still there and its words cover it (`V1`: no wishes), the kept time
   unchanged, the month's cap (Grow and the trial 150, a paid Pro month 300; counted under the month row's lock, a failed send given
-  back). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
+  back). The kept-time reminder names the barber the walk-in is with when it goes (given to another
+  barber since: his name). Whether a message would go now is one rule (`WalkInWhatsApp.wouldGo`): the kept-time
+  reminder lines and the Dashboard's "Clozest reminds" count both use it (the cap, the salon live, its plan, STOP,
+  the yes and a completed walk-in, 1 a day and 4 a month from the salon); the cap itself is the subscription's own
+  (`PlanRules.whatsAppCap`, which the plans view shows). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
   each message ends `SKIPPED`/`NOT_SET_UP` and every screen works. `whatsAppReminderAt` on a kept walk-in is shown
   only while its reminder would go (not STOPPED, the yes still there, the month not used up); when that changes the
   walk-in's row is written again so the day screens refresh. Each plan's cap is in the Subscription view
@@ -2297,7 +2301,7 @@ visit's reminder still to go).
 | `GET /admin/tickets?pro=true` | support | only tickets from Pro salons; every summary has `pro`, `callbackAt`, `callbackDoneAt` |
 | `POST /admin/tickets/{id}/called` | support who may open it | marks the call-back done (409 `WRONG_STATUS` if it isn't one waiting) |
 | `GET /admin/tickets` | support | Pro salons' tickets first on every page, then newest activity; next page `before`, `beforeId`, `beforePro` (the last one's `lastMessageAt`, `id`, `pro`; `beforePro` optional) |
-| `GET /admin/tickets/{id}/shop-plan` | support (tickets they hold), super admins | the ticket person's salon: plan, price (in the free trial: its AutoPay's price, else 0), state, trial/paid until, AutoPay ON/STOP_PENDING/OFF, Razorpay or Google Play, last payment's date and status (no other amounts, no ids) |
+| `GET /admin/tickets/{id}/shop-plan` | support (tickets they hold), super admins | the ticket person's salon: plan, price (in the free trial: its AutoPay's price, else 0), `autoPayFailed` (the owner's screen's: a payment failed or Google Play is retrying one), state, trial/paid until, AutoPay ON/STOP_PENDING/OFF, Razorpay or Google Play, last payment's date and status (no other amounts, no ids) |
 | `POST /admin/tickets/{id}/no-answer` | support who may open it | a call-back rang and not answered: counted (`attempts`, `lastAttemptAt` in the waiting list), still waiting |
 | `GET /admin/tickets/callbacks?afterDue=&afterId=` | support (their own), super admins | call-backs waiting, oldest due first, 200 a page (next: the last row's `dueAt` and `ticketId`): `[{ticketId, number, status, askedAt, dueAt, overdue, shopId, salonName, phone, requester, assigneeId, assigneeName}]` |
 | `POST /bookings` `{…, expectedPricePaise}` | customer | optional; a different total is 409 `PRICE_CHANGED` (`details.pricePaise`) |

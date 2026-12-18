@@ -154,6 +154,37 @@ public class WalkInWhatsAppStore {
     public record Salon(long code, boolean live) {
     }
 
+    /**
+     * The salon's messages to each of these numbers since {@code daySince} and since {@code monthSince} (as
+     * sentToNumberSince counts them), in one read: numbers without any are left out.
+     */
+    public java.util.Map<String, int[]> sentToNumbers(UUID shopId, java.util.Collection<String> phones,
+                                                     Instant daySince, Instant monthSince) {
+        java.util.Map<String, int[]> out = new java.util.HashMap<>();
+        if (phones.isEmpty()) {
+            return out;
+        }
+        jdbc.query("SELECT phone, count(*) FILTER (WHERE updated_at >= ?), count(*) FILTER (WHERE updated_at >= ?) "
+                        + "FROM whatsapp_messages WHERE shop_id = ? AND phone = ANY(?) AND status IN ('SENT', 'UNKNOWN') "
+                        + "AND updated_at >= ? AND kind IN ('REMINDER', 'COME_BACK', 'BIRTHDAY') GROUP BY phone",
+                ps -> {
+                    ps.setObject(1, at(daySince));
+                    ps.setObject(2, at(monthSince));
+                    ps.setObject(3, shopId);
+                    ps.setArray(4, ps.getConnection().createArrayOf("varchar", phones.toArray()));
+                    ps.setObject(5, at(daySince.isBefore(monthSince) ? daySince : monthSince));
+                },
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> out.put(rs.getString(1),
+                        new int[] {rs.getInt(2), rs.getInt(3)}));
+        return out;
+    }
+
+    /** A barber's name as the salon has it now (a kept walk-in's reminder names its barber when it goes: A1). */
+    public java.util.Optional<String> barberName(UUID staffId) {
+        return jdbc.queryForList("SELECT name FROM salon_staff WHERE id = ?", String.class, staffId).stream()
+                .findFirst();
+    }
+
     /** The salon, if its row is there (one read by the primary key). */
     public java.util.Optional<Salon> salon(UUID shopId) {
         return jdbc.query("SELECT shop_code, status = 'APPROVED' FROM shops WHERE id = ?",

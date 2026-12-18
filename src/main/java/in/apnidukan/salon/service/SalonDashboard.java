@@ -108,7 +108,6 @@ public class SalonDashboard {
     private final DashboardStore store;
     private final SalonPlanStore plans;
     /** The numbers that replied STOP: not reminded on WhatsApp (Due's "Clozest reminds" count). */
-    private final in.apnidukan.common.context.WhatsAppOptOuts optOuts;
     /** Deepak 3: no walk-in is counted as reminded on WhatsApp before WhatsApp is set up. */
     private final in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive;
     private final RateLimiter limits;
@@ -144,7 +143,6 @@ public class SalonDashboard {
     }
 
     public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans,
-                          in.apnidukan.common.context.WhatsAppOptOuts optOuts,
                           in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive, RateLimiter limits, Clock clock,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.dashboard.heavy-reads-at-once:1}") int heavyAtOnce,
@@ -153,7 +151,6 @@ public class SalonDashboard {
         this.access = access;
         this.store = store;
         this.plans = plans;
-        this.optOuts = optOuts;
         this.whatsAppLive = whatsAppLive;
         this.limits = limits;
         this.clock = clock;
@@ -262,10 +259,10 @@ public class SalonDashboard {
             DashboardStore.Ring r = store.ring(shopId, now);
             ring = new RingView(r.total() >= MIN_CUSTOMERS, r.total(), r.fresh(), r.away(), r.regular(), r.other());
             DashboardStore.DueList d = store.due(shopId, now, today, today.plusDays(DUE_DAYS - 1L), DUE_SHOWN);
-            // Walk-ins Clozest reminds on WhatsApp too (Grow and Pro), less the numbers that replied STOP; none while
-            // WhatsApp isn't set up (Deepak 3)
-            int onWhatsApp = !whatsAppLive.live() ? 0
-                    : d.walkInPhones().size() - optOuts.stoppedAmong(d.walkInPhones()).size();
+            // Walk-ins Clozest reminds on WhatsApp too (Grow and Pro): those a message would really go to now, by the
+            // sending's own rule (Sneha's A5: the month's cap, the salon live, STOP, the yes, 1 a day and 4 a month);
+            // none while WhatsApp isn't set up (Deepak 3)
+            int onWhatsApp = whatsAppLive.wouldMessage(shopId, d.walkInPhones());
             due = new DueView(d.count(), d.auto() + onWhatsApp, d.items().stream()
                     .map(i -> new DueItem(i.id(), i.name(), i.service(), i.dueOn())).toList());
             List<DashboardStore.Cohort> cohorts = store.back(shopId, now, today);

@@ -19,4 +19,13 @@ class CallbackDueTest {
         assertThat(CallbackService.dueBy(Instant.parse("2026-12-17T18:25:00Z")))
                 .isEqualTo(Instant.parse("2026-12-18T04:30:00Z"));
     }
+
+    @Test
+    void askedASecondBeforeTenItIsDueAtTenThatDayAndAskedAtTenTheNextMorning() {
+        // G1: 9:59:59 AM on 18 Dec, India time: due 10:00 the same day; 10:00:00: due 10:00 on the 19th
+        assertThat(CallbackService.dueBy(Instant.parse("2026-12-18T04:29:59Z")))
+                .isEqualTo(Instant.parse("2026-12-18T04:30:00Z"));
+        assertThat(CallbackService.dueBy(Instant.parse("2026-12-18T04:30:00Z")))
+                .isEqualTo(Instant.parse("2026-12-19T04:30:00Z"));
+    }
 }
