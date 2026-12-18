@@ -677,6 +677,32 @@ class AuthIntegrationTest {
     }
 
     @Test
+    void aWaitingAccountMovedPushNeverGoesToADeviceSomeoneElseHoldsNow() {
+        // Siddharth's K2: the message goes only to devices still its person's
+        Reply here = signIn(PHONE);
+        java.util.UUID id = java.util.UUID.fromString((String) ((Map<?, ?>) here.body().get("user")).get("id"));
+        in.apnidukan.support.RecordingPushes.devices(jdbc, id, "k2");
+        settle(PHONE);
+        String access = (String) here.body().get("accessToken");
+        LAST_SMS.clear();
+        String newPhone = "9700000036";
+        post("/auth/me/phone/send-code", Map.of("newPhone", newPhone), access);
+        assertThat(post("/auth/me/phone", Map.of("newPhone", newPhone, "phoneCode", codeSentTo(LAST_SMS, newPhone),
+                "secondCode", codeSentTo(LAST_SMS, PHONE)), access).status()).isEqualTo(200);
+        // Before the send: the browser's row (the same id) is another person's now
+        java.util.UUID someoneElse = java.util.UUID.randomUUID();
+        in.apnidukan.support.TestData.user(jdbc, someoneElse, "9700000037");
+        java.util.UUID browser = jdbc.queryForObject("SELECT id FROM push_devices_retired WHERE endpoint = 'web-k2'",
+                java.util.UUID.class);
+        jdbc.update("DELETE FROM push_devices_retired WHERE id = ?", browser);
+        jdbc.update("INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, kind, created_at) VALUES "
+                + "(?, ?, 'web-k2', 'p', 'a', 'WEB', now())", browser, someoneElse);
+        sendJob.runOnce();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("app-k2", "ending 0036")).isTrue();
+        assertThat(in.apnidukan.support.RecordingPushes.PUSHED).noneMatch(p -> p.startsWith("web-k2|"));
+    }
+
+    @Test
     void theAccountMovedMessageIsARowWrittenWithTheMoveSoARestartOrAFailedTryStillSendsIt() {
         // Nikhil's F2: nothing is held in memory between the commit and the send
         Reply here = signIn(PHONE);
