@@ -572,7 +572,8 @@ class LoyaltyIntegrationTest {
         // 30 days and a second after: expired, list price
         CLOCK.set(trialEnd.plus(Duration.ofDays(30)).plusSeconds(1));
         assertThat(number(other)).containsEntry("available", false).containsEntry("reward", null);
-        Reply late = walkIn(other, ravi, List.of(haircut), null);
+        Reply late = walkIn(other, imran, List.of(haircut), null);   // Ravi is with the first walk-in
+        assertThat(late.status()).as(late.text()).isBetween(200, 201);
         assertThat(map(((List<?>) map(late.body()).get("services")).get(0))).containsEntry("pricedAs", "LIST")
                 .containsEntry("pricePaise", 15000);
         // Back on Pro later (the month upgraded): the expired reward doesn't come back; the one used stays used
