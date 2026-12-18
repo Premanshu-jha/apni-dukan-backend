@@ -59,7 +59,7 @@ import java.util.function.Supplier;
  * are read from DashboardStore (and CustomerStore's people).
  *
  * <p><b>The salon's plan</b> decides which sections are sent: the one in effect from its subscription (SalonPlanStore:
- * the trial's Grow, the plan paid for, Start when unpaid). A salon without a subscription yet (not approved) and
+ * the trial's Pro, the plan paid for, Start when unpaid). A salon without a subscription yet (not approved) and
  * without a salon_plans row (V120) has Start.
  *
  * <p><b>Fresh or cached:</b> this week's Visits is read every time (a walk-in added a moment ago shows at once). Every

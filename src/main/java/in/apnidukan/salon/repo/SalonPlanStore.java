@@ -13,7 +13,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Each salon's plan: the one in effect from its subscription (the trial's Grow, the plan paid for, Start when unpaid:
+ * Each salon's plan: the one in effect from its subscription (the trial's Pro, the plan paid for, Start when unpaid:
  * SalonPlanSource, the shops module's); for a salon without a subscription yet (not approved), salon_plans (V120),
  * and without a row there Start (SalonDashboard). The plan decides only which Dashboard sections are sent.
  */
@@ -39,6 +39,29 @@ public class SalonPlanStore {
         return jdbc.query("SELECT plan FROM salon_plans WHERE shop_id = ?",
                 rs -> rs.next() ? Optional.of(SalonPlan.valueOf(rs.getString("plan"))) : Optional.<SalonPlan>empty(),
                 shopId);
+    }
+
+    /** Whether the salon is in its free trial (its subscription's source says so): Grow's WhatsApp cap. */
+    public boolean inFreeTrial(UUID shopId) {
+        for (SalonPlanSource source : sources) {
+            if (source.inFreeTrial(shopId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** inFreeTrial for several salons: those in their trial (one read per source). */
+    public java.util.Set<UUID> inFreeTrial(Collection<UUID> shopIds) {
+        java.util.Set<UUID> out = new java.util.HashSet<>();
+        for (SalonPlanSource source : sources) {
+            source.inFreeTrial(shopIds).forEach((id, yes) -> {
+                if (Boolean.TRUE.equals(yes)) {
+                    out.add(id);
+                }
+            });
+        }
+        return out;
     }
 
     /** The plans of several salons as {@link #planOf} gives them, in one read per source and one of salon_plans. */

@@ -89,7 +89,7 @@ public class PlanCatalog {
 
     /** The Razorpay plan to subscribe to: the plan's own (null: the trial's). */
     public String razorpayPlan(Plan plan) {
-        return razorpayPlans.getOrDefault(plan == null ? Plan.TRIAL : plan, "");
+        return razorpayPlans.getOrDefault(plan == null ? Plan.DEFAULT : plan, "");
     }
 
     /** The plan of a Razorpay plan id (from a webhook's subscription); empty for an unknown one. */
@@ -97,9 +97,9 @@ public class PlanCatalog {
         return find(razorpayPlans, razorpayPlanId);
     }
 
-    /** The monthly price: the plan's (null: the trial's, Grow). */
+    /** The monthly price: the plan's (null: Grow, Plan.DEFAULT). */
     public int price(Plan plan) {
-        return (plan == null ? Plan.TRIAL : plan).priceRupees();
+        return (plan == null ? Plan.DEFAULT : plan).priceRupees();
     }
 
     /** The plans offered on the website and their prices, cheapest first. */
@@ -120,7 +120,7 @@ public class PlanCatalog {
                 return p;
             }
         }
-        return Plan.TRIAL;
+        return Plan.DEFAULT;
     }
 
     // ---------- Google Play ----------

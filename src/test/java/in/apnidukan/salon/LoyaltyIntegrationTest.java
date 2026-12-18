@@ -543,6 +543,50 @@ class LoyaltyIntegrationTest {
     }
 
     @Test
+    void aRewardEarnedInTheProTrialIsUsedOnDay29AfterTheTrialAndRefusedOnDay31() {
+        // The 30-day free trial gives Pro (Premanshu, 18 Dec 2026): the salon's subscription is in its trial
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?)", salon, Timestamp.from(NOW.plus(Duration.ofHours(1))),
+                Timestamp.from(NOW.plus(Duration.ofHours(1)).plus(Duration.ofDays(3))), Timestamp.from(NOW),
+                Timestamp.from(NOW));
+        UUID venu = person("Venu");
+        earnedReward(PHONE, 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ?", "U" + venu);
+        String day1 = "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-12-18";
+        assertThat(map(get(day1, venu).body())).as("in the trial: Pro").containsEntry("reward", Map.of("percent", 50));
+        // The trial ends; the owner pays for Grow. The hourly check sees the salon left Pro
+        Instant ended = NOW.plus(Duration.ofHours(2));
+        CLOCK.set(ended);
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, paid_plan = 'GROW', plan = 'GROW', "
+                + "bookable_until = ? WHERE shop_id = ?", Timestamp.from(ended.plus(Duration.ofDays(90))),
+                Timestamp.from(ended.plus(Duration.ofDays(93))), salon);
+        assertThat(loyaltyJob.checkPlans()).isEqualTo(1);
+        // Day 29 after: the earned reward still shows struck in the customer app and is charged
+        CLOCK.set(ended.plus(Duration.ofDays(29)));
+        java.time.LocalDate next = java.time.LocalDate.ofInstant(CLOCK.instant(), INDIA).plusDays(1);
+        Map<String, Object> slot = map(list(map(get("/salons/" + salon + "/availability?services=" + haircut
+                + "&date=" + next, venu).body()).get("starts")).get(0));
+        assertThat(slot).containsEntry("rewardTotalPaise", 7500);
+        Reply used = book(venu, Instant.parse((String) slot.get("startAt")), 7_500L);
+        assertThat(used.status()).as(used.text()).isBetween(200, 201);
+        assertThat(count("loyalty_rewards WHERE status = 'HELD'")).isEqualTo(1);
+        // Day 31: the grace is over; a reward earned in the trial is no longer given
+        jdbc.update("UPDATE loyalty_rewards SET status = 'EARNED', appointment_id = NULL, staff_id = NULL, off_paise = NULL");
+        jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_CUSTOMER' WHERE customer_id = ?", venu);
+        CLOCK.set(ended.plus(Duration.ofDays(31)));
+        java.time.LocalDate later = java.time.LocalDate.ofInstant(CLOCK.instant(), INDIA).plusDays(1);
+        Map<String, Object> after = map(get("/salons/" + salon + "/availability?services=" + haircut + "&date=" + later,
+                venu).body());
+        assertThat(after.get("reward")).isNull();
+        Map<String, Object> laterSlot = map(list(after.get("starts")).get(0));
+        assertThat(laterSlot.get("rewardTotalPaise")).isNull();
+        Reply refused = book(venu, Instant.parse((String) laterSlot.get("startAt")), 15_000L);
+        assertThat(refused.status()).as(refused.text()).isBetween(200, 201);
+        assertThat(count("loyalty_rewards WHERE status = 'HELD'")).as("the reward isn't used").isZero();
+    }
+
+    @Test
     void aMovedBookingKeepsTheRewardWhenStillLowerElseGivesItBack() {
         UUID venu = person("Venu");
         earnedReward(PHONE, 50);

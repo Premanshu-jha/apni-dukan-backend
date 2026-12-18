@@ -277,17 +277,18 @@ class SubscriptionIntegrationTest {
     }
 
     @Test
-    void thePlansAreAlwaysOnTheTrialIsGrowAndThePlanPickedIsTheOneSold() {
+    void thePlansAreAlwaysOnTheTrialIsProAndThePlanPickedIsTheOneSold() {
         approve();
         Reply mine = get("/shops/me/subscription?app=play", owner);
         assertThat(mine.body()).containsEntry("pricePerMonth", 999);
         @SuppressWarnings("unchecked")
         Map<String, Object> plans = (Map<String, Object>) mine.body().get("plans");
-        assertThat(plans).containsEntry("plan", "GROW").containsEntry("trialPlan", "GROW");
+        assertThat(plans).containsEntry("plan", "PRO").containsEntry("trialPlan", "PRO")
+                .containsEntry("whatsAppCap", 150);
         @SuppressWarnings("unchecked")
         Map<String, Object> prices = (Map<String, Object>) plans.get("prices");
         assertThat(prices).containsEntry("START", 499).containsEntry("GROW", 999).containsEntry("PRO", 1999);
-        // The owner opened the Play Store app: remembered (it keeps the trial's Grow through the grace)
+        // The owner opened the Play Store app: remembered (it keeps Grow, the default, through the grace)
         assertThat(count("salon_subscriptions WHERE play_app_seen_at IS NOT NULL")).isEqualTo(1);
         // The plan the owner picks is the one sold, never a single price of before
         Reply r = post("/shops/me/subscription/checkout", Map.of("plan", "PRO"), owner);

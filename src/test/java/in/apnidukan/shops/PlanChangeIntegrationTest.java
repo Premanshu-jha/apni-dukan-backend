@@ -318,13 +318,24 @@ class PlanChangeIntegrationTest {
     // ---------- the trial ----------
 
     @Test
-    void theTrialIsGrowAndSettingUpAutoPayPicksThePlanWithItsOwnRazorpayPlan() {
+    void theTrialIsProWithGrowsWhatsAppCapAndSettingUpAutoPayPicksThePlanWithItsOwnRazorpayPlan() {
         approve();
         Map<String, Object> plans = plans();
-        assertThat(plans).containsEntry("plan", "GROW").containsEntry("trialPlan", "GROW")
-                .containsEntry("changeBlocked", "PLAN_CHANGE_NEEDS_AUTOPAY");
+        // The free trial gives Pro (Premanshu, 18 Dec 2026), with Grow's 150 WhatsApp messages a month
+        assertThat(plans).containsEntry("plan", "PRO").containsEntry("trialPlan", "PRO")
+                .containsEntry("changeBlocked", "PLAN_CHANGE_NEEDS_AUTOPAY")
+                .containsEntry("whatsAppCap", 150).containsEntry("trialWhatsAppCap", 150);
+        assertThat(plans.get("whatsAppCaps")).isEqualTo(Map.of("START", 0, "GROW", 150, "PRO", 300));
         assertThat(plans.get("prices")).isEqualTo(Map.of("START", 499, "GROW", 999, "PRO", 1999));
-        assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "GROW");
+        assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
+        // The month's WhatsApp line counts against the trial's 150; a paid Pro month has 300
+        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 150);
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = trial_ends_at + interval '30 days', paid_plan = 'PRO', "
+                + "bookable_until = trial_ends_at + interval '33 days' WHERE shop_id = ?", salon);
+        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 300);
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 300);
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = NULL, paid_plan = NULL, "
+                + "bookable_until = trial_ends_at + interval '3 days' WHERE shop_id = ?", salon);
         // The approval's message names the salon's plan (the trial's) with its price
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
                 + "'%free trial runs until 10 Dec 2026; then Clozest Grow, ₹999 a month. Nothing to pay now.%'"))

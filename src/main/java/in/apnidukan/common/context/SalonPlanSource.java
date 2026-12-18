@@ -15,6 +15,23 @@ public interface SalonPlanSource {
 
     Optional<String> planOf(UUID shopId);
 
+    /**
+     * Whether the salon is in its free trial now (Pro's features, but Grow's WhatsApp cap: Premanshu, 18 Dec 2026).
+     * False for a salon this source knows nothing of.
+     */
+    default boolean inFreeTrial(UUID shopId) {
+        return false;
+    }
+
+    /** inFreeTrial for several salons (those in their trial; the others left out or false), for a job's batch. */
+    default Map<UUID, Boolean> inFreeTrial(Collection<UUID> shopIds) {
+        Map<UUID, Boolean> out = new HashMap<>();
+        for (UUID id : shopIds) {
+            out.put(id, inFreeTrial(id));
+        }
+        return out;
+    }
+
     /** The plans of several salons (those with a subscription; the others left out), for a job's batch. */
     default Map<UUID, String> plansOf(Collection<UUID> shopIds) {
         Map<UUID, String> out = new HashMap<>();
