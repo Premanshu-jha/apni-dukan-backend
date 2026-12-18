@@ -406,23 +406,30 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void aNumberMessagedTodayHasNoReminderLineAndIsNotCountedUntilTheNextIndiaDay() {
-        // Sneha's A5a: wouldGo's 1-an-India-day check, for the kept time's line, Due's count and the send itself
+        // Sneha's A5a: wouldGo's 1-an-India-day check, for Due's count, the kept time's line and the send itself
         dueComeBack();
-        Instant at = NOW.plus(Duration.ofHours(3));   // 3 PM India time; its reminder at 2 PM
-        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
-        String id = (String) map(kept.body()).get("id");
-        assertThat(reminderLine(id)).isNotNull();
         assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).containsEntry("auto", 1);
         // A message went to the number an hour ago (11 AM India time, the same India day)
         sentEarlier("COME_BACK", NOW.minus(Duration.ofHours(1)));
         CLOCK.advance(Duration.ofMinutes(6));   // past the Dashboard's 5 minutes kept
-        assertThat(reminderLine(id)).as("1 a day: no line").isNull();
-        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).as("not counted").containsEntry("auto", 0);
-        // 00:01 India time the next day: a new India day, the line (read as the screens do) and the count are back
+        assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).as("1 a day: not counted")
+                .containsEntry("auto", 0);
+        // 00:01 India time the next day: counted again
         CLOCK.set(india("2026-12-17T00:01"));
-        assertThat(whatsApp.remindersFor(List.of(UUID.fromString(id)))).containsKey(UUID.fromString(id));
         assertThat(map(map(get("/salon/dashboard", owner).body()).get("due"))).containsEntry("auto", 1);
-        // ...while at its send time on the same day as that message, the reminder is skipped: LIMIT
+        // A kept time later that first day (3 PM; its reminder at 2 PM): no line while the day's message is there
+        CLOCK.set(NOW.plus(Duration.ofMinutes(7)));
+        Instant at = NOW.plus(Duration.ofHours(3));
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        assertThat(kept.status()).as(kept.text()).isBetween(200, 201);
+        String id = (String) map(kept.body()).get("id");
+        UUID walkIn = UUID.fromString(id);
+        assertThat(count("whatsapp_messages WHERE kind = 'REMINDER' AND status = 'WAITING'")).isEqualTo(1);
+        assertThat(reminderLine(id)).as("1 a day: no line").isNull();
+        // ...back at 00:01 India time the next day (read as the screens do)
+        CLOCK.set(india("2026-12-17T00:01"));
+        assertThat(whatsApp.remindersFor(List.of(walkIn))).containsKey(walkIn);
+        // At its send time on the day of that message: skipped, LIMIT
         CLOCK.set(at.minus(Duration.ofHours(1)));
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE kind = 'REMINDER' AND status = 'SKIPPED' AND reason = 'LIMIT'"))
