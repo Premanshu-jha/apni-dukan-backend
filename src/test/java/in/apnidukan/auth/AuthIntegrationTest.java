@@ -841,7 +841,7 @@ class AuthIntegrationTest {
                 "x@gmail.com")), access).status()).isEqualTo(200);
         assertThat(jdbc.queryForList("SELECT body FROM notification_jobs WHERE user_id = ? AND type = 'EMAIL_ADDED' "
                 + "ORDER BY created_at", String.class, id)).hasSize(2).last().asString()
-                .startsWith("x•••@gmail.com was added");
+                .startsWith("x•••@g•••.com was added");   // a short address: its domain masked too
     }
 
     @Test
@@ -894,9 +894,10 @@ class AuthIntegrationTest {
         post("/auth/me/phone/send-code", Map.of("newPhone", newPhone), access);
         assertThat(post("/auth/me/phone", Map.of("newPhone", newPhone, "phoneCode", codeSentTo(LAST_SMS, newPhone),
                 "secondCode", codeSentTo(LAST_SMS, PHONE)), access).status()).isEqualTo(200);
-        // 64 devices from before the sign-in: the first 50 by first registration, the owner's two first
+        // 64 devices from before the sign-in: the first 50 by first registration (the owner's two first), and the
+        // 10 registered most recently (last Lows): 60
         assertThat(jdbc.queryForObject("SELECT cardinality(to_devices) FROM notification_jobs WHERE user_id = ? AND "
-                + "type = 'ACCOUNT_MOVED'", Integer.class, id)).isEqualTo(50);
+                + "type = 'ACCOUNT_MOVED'", Integer.class, id)).isEqualTo(60);
         sendJob.runOnce();
         assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-oldest", "ending 0043")).isTrue();
         assertThat(in.apnidukan.support.RecordingPushes.pushedTo("app-oldest", "ending 0043")).isTrue();
