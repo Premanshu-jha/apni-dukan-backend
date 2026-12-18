@@ -334,8 +334,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         "AutoPay is already on for your salon. Nothing more to do.");
             }
             // Google Play renews the salon's subscription: nothing to pay here (a second subscription would charge
-            // twice)
-            if (r.playExpiresAt() != null && r.playExpiresAt().isAfter(now) && r.playAutoRenewing()) {
+            // twice). Not while Google is retrying a failed renewal (N1): the owner may pay another way, and Google's
+            // purchase stops once that AutoPay is approved (dropRetryingPlay)
+            if (r.playExpiresAt() != null && r.playExpiresAt().isAfter(now) && r.playAutoRenewing()
+                    && !r.playRetrying()) {
                 throw new ApiException(HttpStatus.CONFLICT, "ALREADY_SUBSCRIBED",
                         "AutoPay is already on for your salon. Nothing more to do.");
             }
@@ -435,6 +437,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         }
         // No status time: Razorpay's own events about it (a failed first charge, say) still count after this
         store.confirmAuthenticated(row.shopId(), now);
+        dropRetryingPlay(row, now);
         return view(store.find(row.shopId()).orElseThrow(), true, now);
     }
 
@@ -546,6 +549,9 @@ public class SubscriptionService implements SmartInitializingSingleton {
                         if (rec == Recorded.REFUND_THIS) {
                             return "REFUNDING";   // a second charge for a month already paid: going back
                         }
+                        if (rec == Recorded.REFUNDING_CLOSED || rec == Recorded.REFUNDING_AFTER_STOP) {
+                            return rec.name();
+                        }
                         if (refundIfClosed(salon.get().shopId(), root, now)) {
                             return "REFUNDING_CLOSED";
                         }
@@ -584,9 +590,15 @@ public class SubscriptionService implements SmartInitializingSingleton {
             boolean play = row.playRenewing(now);
             if (play && kept && ("subscription.authenticated".equals(event) || "subscription.activated".equals(event))) {
                 cancelAfterCommit(subscriptionId, row.shopId(), now);
+            } else if (kept && subscriptionId.equals(row.subscriptionId()) && ("subscription.authenticated".equals(event)
+                    || "subscription.activated".equals(event))) {
+                dropRetryingPlay(row, now);
             }
             switch (event) {
                 case "subscription.charged" -> {
+                    if (recorded == Recorded.REFUNDING_CLOSED || recorded == Recorded.REFUNDING_AFTER_STOP) {
+                        return recorded.name();   // decided when it was recorded (N2)
+                    }
                     if (recorded != Recorded.REFUND_THIS && refundIfClosed(row.shopId(), root, now)) {
                         return "REFUNDING_CLOSED";
                     }
@@ -644,7 +656,21 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * paid for, website or app. In the webhook's transaction; a charge without a payment id is only logged.
      */
     /** What a charge came to: it pays (as usual), it is refunded, or it pays and the other charge of its month is. */
-    enum Recorded { PAID, REFUND_THIS, REFUNDED_OTHER }
+    /**
+     * What recording a charge did: it pays (PAID), it goes back as the second charge of its month (REFUND_THIS), the
+     * other charge of its month goes back and this one pays (REFUNDED_OTHER), or it goes back anyway, for a closed
+     * shop (REFUNDING_CLOSED) or as made after its subscription's stop (REFUNDING_AFTER_STOP): then the other charge
+     * of its month is kept and keeps its month (Neha's N2: never both refunded; decided before the other is refunded).
+     */
+    enum Recorded { PAID, REFUND_THIS, REFUNDED_OTHER, REFUNDING_CLOSED, REFUNDING_AFTER_STOP }
+
+    /** N2: whether this charge goes back anyway (closed shop, made after the stop), decided before the month's. */
+    private Recorded refundAnyway(UUID shopId, String subscriptionId, JsonNode root, Instant now) {
+        if (refundIfClosed(shopId, root, now)) {
+            return Recorded.REFUNDING_CLOSED;
+        }
+        return refundIfAfterStop(shopId, subscriptionId, root, now) ? Recorded.REFUNDING_AFTER_STOP : null;
+    }
 
     /**
      * Deepak's 5: a charge for a shop that is closed, or whose owner deleted their account, is never kept: given back
@@ -742,6 +768,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
         PaymentLedger.OtherCharge o = other.get();
         if (subscriptionId.equals(salonSubscription) && o.subscriptionId() != null
                 && !o.subscriptionId().equals(salonSubscription)) {
+            // N2: this charge going back anyway (a closed shop, made after its stop) is decided first: then the
+            // other is kept, with the month it paid for, and only this one goes back (never both)
+            Recorded anyway = refundAnyway(shopId, subscriptionId, root, now);
+            if (anyway != null) {
+                return anyway;
+            }
             planChanges.refundAndAlert(shopId, o.paymentId(), o.amountPaise(), "SAME_MONTH", now);
             return Recorded.REFUNDED_OTHER;
         }
@@ -873,6 +905,19 @@ public class SubscriptionService implements SmartInitializingSingleton {
         planChanges.dropWaiting(row.shopId(), now, true);   // a plan change's new AutoPay too
         if (live(row)) {
             cancelAfterCommit(row.subscriptionId(), row.shopId(), now);
+        }
+    }
+
+    /**
+     * N1: the owner paid another way (Razorpay's AutoPay approved) while Google Play is still retrying the
+     * salon's failed renewal (its grace period or account hold): Google's purchase is dropped and stopped at Google
+     * right after the commit (tried again until done, as when a salon closes), so it can't charge the same month too.
+     * The row locked.
+     */
+    private void dropRetryingPlay(Row row, Instant now) {
+        if (row.playToken() != null && row.playRetrying()) {
+            store.dropPlay(row.shopId(), row.playToken(), row.playProduct(), false, now);
+            cancelPlayAfterCommit(row.playToken(), row.playProduct());
         }
     }
 

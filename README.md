@@ -2068,7 +2068,9 @@ text changed.
   in: 409 `PLAN_CHANGE_TOO_CLOSE` (`chargeOn`, `changesFrom`). An approval that arrives that late is cancelled
   (`CHANGE_TOO_LATE`), and the job drops waiting changes at that point. Two charges for one month are never kept: the
   second is refunded in full at once (`subscription_refunds_due`, the job retries) and logged as an ERROR; so is a
-  difference paid after its change was replaced.
+  difference paid after its change was replaced. A charge that goes back anyway (made after its subscription's stop
+  was asked, or for a closed shop) is decided first: then only it goes back, and the month's other charge is kept
+  with the month it paid for (Neha's N2: never both refunded).
 - One change waits per salon. The same pick reuses it; a different pick replaces one nothing happened on; one in
   progress (difference paid, or approved and not yet confirmed) refuses it: 409 `PLAN_CHANGE_WAITING` with `plan` and
   `startedAt`.
@@ -2751,7 +2753,12 @@ its payments are never reported.
   take it now the owner sees no error and the recheck tries again within minutes). 400 `PLAY_PURCHASE_INVALID`, 409
   `PLAY_PURCHASE_TAKEN` (a purchase the salon dropped, or another salon's), 409 `SUBSCRIPTION_NOT_STARTED`. While it
   renews by itself it counts as AutoPay (no reminders, the website's checkout says 409 `ALREADY_SUBSCRIBED`, and a
-  Razorpay approval arriving meanwhile is cancelled without any message about it). One purchase per salon: a newer paid
+  Razorpay approval arriving meanwhile is cancelled without any message about it). Not while Google is retrying a
+  failed renewal (its grace period or account hold, Neha's N1): then it is a failed AutoPay like any other (the
+  "didn't go through" notices, `googlePlay` false, the checkout open to pay another way, hidden at `bookable_until`
+  if nothing is paid); if Google's retry goes through the paid end moves on and any Razorpay checkout left open is
+  cancelled; if the owner's Razorpay AutoPay is approved first, Google's purchase is dropped and cancelled at Google
+  so the month isn't charged twice. One purchase per salon: a newer paid
   one that renews and runs later (another Google account), or any paid one once the salon's stops renewing, replaces
   it, and the older one is dropped (`play_dropped_purchases`) and cancelled at Google; an old cancelled purchase found
   later never replaces a renewing one and is not acknowledged (Google refunds it).

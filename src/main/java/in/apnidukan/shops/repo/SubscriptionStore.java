@@ -36,12 +36,14 @@ public class SubscriptionStore {
             + "notice_level = 0, notice_for = NULL, updated_at = ? WHERE trial_ends_at < ?";
     /**
      * In SQL: AutoPay set up and not overdue as of the ? (now), or a Google Play subscription renewing by itself and
-     * not more than a day past its end as of the second ? (now again).
+     * not more than a day past its end as of the second ? (now again), and not in Google's grace period or account
+     * hold (the renewal failed and Google is retrying it: Neha's N1, as {@link Row#playRenewing}).
      */
     private static final String AUTOPAY_RUNNING = "((COALESCE(razorpay_status, '') IN ('AUTHENTICATED', 'ACTIVE') "
             + "AND GREATEST(trial_ends_at, COALESCE(paid_until, trial_ends_at), "
             + "COALESCE(subscription_made_at, trial_ends_at)) + INTERVAL '1 day' > ?) "
-            + "OR (play_auto_renewing AND play_expires_at + INTERVAL '1 day' > ?))";
+            + "OR (play_auto_renewing AND play_expires_at + INTERVAL '1 day' > ? "
+            + "AND COALESCE(play_state, '') NOT IN ('" + Row.PLAY_GRACE + "', '" + Row.PLAY_HOLD + "')))";
 
     /**
      * When customers stop finding a salon whose access ends at {@code access}: the end of the third day after it,
@@ -80,12 +82,24 @@ public class SubscriptionStore {
                     playNextPlan, playProduct, playAppSeenAt);
         }
 
+        /** Google Play's states while a renewal failed and Google is retrying it. */
+        public static final String PLAY_GRACE = "SUBSCRIPTION_STATE_IN_GRACE_PERIOD";
+        public static final String PLAY_HOLD = "SUBSCRIPTION_STATE_ON_HOLD";
+
         /**
          * A Google Play subscription renews by itself and isn't more than {@link #AUTOPAY_LATE} past its end (Google
-         * tells us of each renewal within minutes): counts as AutoPay running.
+         * tells us of each renewal within minutes): counts as AutoPay running. Not while Google is retrying a failed
+         * renewal ({@link #playRetrying}: Neha's N1): the paid time doesn't move then, so the salon gets the
+         * failed-AutoPay notices, may pay another way, and is hidden on the normal day if nothing is paid.
          */
         public boolean playRenewing(Instant now) {
-            return playAutoRenewing && playExpiresAt != null && now.isBefore(playExpiresAt.plus(AUTOPAY_LATE));
+            return playAutoRenewing && !playRetrying() && playExpiresAt != null
+                    && now.isBefore(playExpiresAt.plus(AUTOPAY_LATE));
+        }
+
+        /** Google Play couldn't take the renewal and is retrying it: its grace period or account hold. */
+        public boolean playRetrying() {
+            return PLAY_GRACE.equals(playState) || PLAY_HOLD.equals(playState);
         }
 
         /** AutoPay was approved and Razorpay hasn't said it stopped (AUTHENTICATED or ACTIVE). */
@@ -112,8 +126,7 @@ public class SubscriptionStore {
         public boolean autoPayFailed(Instant now) {
             return "PENDING".equals(razorpayStatus) || "HALTED".equals(razorpayStatus)
                     || autoPaySetUp() && !autoPayOn(now)
-                    || "SUBSCRIPTION_STATE_IN_GRACE_PERIOD".equals(playState)
-                    || "SUBSCRIPTION_STATE_ON_HOLD".equals(playState);
+                    || playToken != null && playRetrying();
         }
     }
 
