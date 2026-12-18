@@ -92,7 +92,7 @@ class Msg91SmsSenderTest {
 
     private Msg91SmsSender withHashTemplate(String customerHash, String partnerHash) {
         return new Msg91SmsSender(builder, "https://control.msg91.com", "test-key", "otp-template", "moved-template",
-                true, "hash-template", customerHash, partnerHash);
+                true, "hash-template", customerHash, partnerHash, "");
     }
 
     private void expectFlow(String json) {
@@ -140,7 +140,7 @@ class Msg91SmsSenderTest {
         // hashes set but no hash template
         msg91.reset();
         Msg91SmsSender noTemplate = new Msg91SmsSender(builder, "https://control.msg91.com", "test-key",
-                "otp-template", "moved-template", true, "", "Ab+cD/eF12x", "Zz9/yY+8wQp");
+                "otp-template", "moved-template", true, "", "Ab+cD/eF12x", "Zz9/yY+8wQp", "");
         expectFlow(plain);
         noTemplate.sendOtp("9848012345", "123456", OtpApp.CUSTOMER);
         msg91.verify();

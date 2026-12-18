@@ -708,7 +708,7 @@ class InAppSubscriptionIntegrationTest {
         Map<String, Object> view = get("/shops/me/subscription", owner).body();
         // the app no longer guesses: Google is retrying (a Razorpay failure would say playRetrying false)
         assertThat(view).containsEntry("playRetrying", true).containsEntry("autoPayFailed", true);
-        assertThat((Map<?, ?>) view.get("plans")).containsEntry("changeBlocked", "PLAN_CHANGE_NEEDS_PAYMENT");
+        assertThat(((Map<?, ?>) view.get("plans")).get("changeBlocked")).isEqualTo("PLAN_CHANGE_NEEDS_PAYMENT");
         // A Razorpay plan change waits until this month is paid another way
         Reply change = post("/shops/me/subscription/plan", Map.of("plan", "GROW"), owner);   // the one plan set up here
         assertThat(change.status()).as(change.text()).isEqualTo(409);
