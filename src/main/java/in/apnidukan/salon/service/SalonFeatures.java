@@ -53,9 +53,12 @@ public class SalonFeatures {
         return capNow(shopId, plan(shopId));
     }
 
-    /** The one rule for cap(UUID) and Cache.cap: {@code plan}'s cap, the trial's on Pro in the free trial. */
+    /**
+     * The one rule for cap(UUID) and Cache.cap: the subscription's own cap (PlanRules.whatsAppCap, which the plans
+     * view shows too: the trial's 150 on Pro in the free trial; Sneha's A2), else, before approval, {@code plan}'s.
+     */
     private int capNow(UUID shopId, SalonPlan plan) {
-        return plan.includes(SalonPlan.PRO) && plans.inFreeTrial(shopId) ? TRIAL_CAP : cap(plan);
+        return plans.whatsAppCap(shopId).orElseGet(() -> cap(plan));
     }
 
     /**

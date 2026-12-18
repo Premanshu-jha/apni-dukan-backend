@@ -557,6 +557,10 @@ class LoyaltyIntegrationTest {
         earnedReward(PHONE, 50);
         String other = "9848012346";
         earnedReward(other, 50);
+        // ...and an app customer's (Sneha's C2: the customer app's free times follow the same 30 days)
+        UUID venu = person("Venu");
+        earnedReward("9848012347", 50);
+        jdbc.update("UPDATE loyalty_rewards SET who = ? WHERE who = 'P9848012347'", "U" + venu);
         assertThat(number(PHONE)).as("in the trial: Pro").containsEntry("available", true);
         // 3a: the hourly check sees it 50 minutes late; the 30 days count from the trial's end, not from then
         CLOCK.set(trialEnd.plus(Duration.ofMinutes(50)));
@@ -570,11 +574,22 @@ class LoyaltyIntegrationTest {
         // 3b: 30 days less a second after: still given (the same clock time, no midnight rounding)
         CLOCK.set(trialEnd.plus(Duration.ofDays(30)).minusSeconds(1));
         assertThat(number(PHONE)).containsEntry("available", false).containsEntry("reward", Map.of("percent", 50));
+        String times = "/salons/" + salon + "/availability?services=" + haircut + "&date="
+                + java.time.LocalDate.ofInstant(CLOCK.instant(), INDIA).plusDays(1);
+        assertThat(map(get(times, venu).body())).as("C2: shown in the free times")
+                .containsEntry("reward", Map.of("percent", 50));
         Reply used = walkIn(PHONE, ravi, List.of(haircut), null);
         assertThat(map(((List<?>) map(used.body()).get("services")).get(0))).containsEntry("pricedAs", "LOYALTY");
         // 30 days and a second after: expired, list price
         CLOCK.set(trialEnd.plus(Duration.ofDays(30)).plusSeconds(1));
         assertThat(number(other)).containsEntry("available", false).containsEntry("reward", null);
+        Map<String, Object> after = map(get(times, venu).body());
+        assertThat(after.get("reward")).as("C2: not shown a second later").isNull();
+        Map<String, Object> slot = map(list(after.get("starts")).get(0));
+        assertThat(slot.get("rewardTotalPaise")).isNull();
+        Reply booked = book(venu, Instant.parse((String) slot.get("startAt")), 15_000L);
+        assertThat(booked.status()).as("C2: a booking pays the list price " + booked.text()).isBetween(200, 201);
+        assertThat(count("loyalty_rewards WHERE who = 'U" + venu + "' AND status = 'HELD'")).isZero();
         Reply late = walkIn(other, imran, List.of(haircut), null);   // Ravi is with the first walk-in
         assertThat(late.status()).as(late.text()).isBetween(200, 201);
         assertThat(map(((List<?>) map(late.body()).get("services")).get(0))).containsEntry("pricedAs", "LIST")
@@ -585,6 +600,41 @@ class LoyaltyIntegrationTest {
                 .containsEntry("count", 0);
         assertThat(count("loyalty_rewards WHERE who = 'P" + other + "'")).isZero();
         assertThat(count("loyalty_rewards WHERE who = 'P" + PHONE + "' AND status = 'HELD'")).isEqualTo(1);
+    }
+
+    @Test
+    void backOnProADayLessASecondAfterTheThirtyDaysKeepsTheRewardAndAtThirtyDaysItExpires() {
+        // C1: LoyaltyStore.onPro's expiry is at pro_until + 30 days exactly (Loyalty.windowClosed in SQL)
+        earnedReward(PHONE, 50);   // earned 16 days ago, before the salon left Pro (now)
+        jdbc.update("UPDATE loyalty_settings SET pro_until = ? WHERE shop_id = ?", Timestamp.from(NOW), salon);
+        // Its plan is Pro again (setUp) at 30 days less a second: kept, with the visits that earned it
+        CLOCK.set(NOW.plus(Duration.ofDays(30)).minusSeconds(1));
+        assertThat(number(PHONE)).containsEntry("available", true).containsEntry("reward", Map.of("percent", 50));
+        assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).isEqualTo(5);
+        // The same at exactly 30 days: expired, with its visits
+        jdbc.update("UPDATE loyalty_settings SET pro_until = ? WHERE shop_id = ?", Timestamp.from(NOW), salon);
+        CLOCK.set(NOW.plus(Duration.ofDays(30)));
+        assertThat(number(PHONE)).containsEntry("available", true).containsEntry("reward", null)
+                .containsEntry("count", 0);
+        assertThat(count("loyalty_rewards WHERE who = 'P" + PHONE + "'")).isZero();
+        assertThat(count("loyalty_visits WHERE who = 'P" + PHONE + "'")).isZero();
+    }
+
+    @Test
+    void aLoweredRuleEarnsFromVisitsTwelveMonthsApartButNotAGapOverAYear() {
+        // C3: LoyaltyStore.earnDue (6 -> 4: 3 counted visits earn), visits within 365 days of each other
+        String apart = "9848012346";    // a gap of 365 days and a day: only the two latest count
+        String exactly = "9848012347";  // a gap of exactly 365 days: all three count
+        for (String phone : List.of(apart, exactly)) {
+            counted(phone, NOW.minus(Duration.ofDays(10)));
+            counted(phone, NOW.minus(Duration.ofDays(20)));
+        }
+        counted(apart, NOW.minus(Duration.ofDays(20 + 366)));
+        counted(exactly, NOW.minus(Duration.ofDays(20 + 365)));
+        Reply lowered = put("/salon/loyalty", Map.of("every", 4, "percent", 50), owner);
+        assertThat(lowered.status()).as(lowered.text()).isEqualTo(200);
+        assertThat(count("loyalty_rewards WHERE who = 'P" + exactly + "' AND status = 'EARNED'")).isEqualTo(1);
+        assertThat(count("loyalty_rewards WHERE who = 'P" + apart + "'")).isZero();
     }
 
     @Test

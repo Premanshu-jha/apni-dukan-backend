@@ -1642,7 +1642,11 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   answer to START. Each message is queued (`whatsapp_messages`) and checked again just before it goes: not STOPPED,
   the plan has WhatsApp, the salon's yes still there and its words cover it (`V1`: no wishes), the kept time
   unchanged, the month's cap (Grow and the trial 150, a paid Pro month 300; counted under the month row's lock, a failed send given
-  back). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
+  back). The kept-time reminder names the barber the walk-in is with when it goes (given to another
+  barber since: his name). Whether a message would go now is one rule (`WalkInWhatsApp.wouldGo`): the kept-time
+  reminder lines and the Dashboard's "Clozest reminds" count both use it (the cap, the salon live, its plan, STOP,
+  the yes and a completed walk-in, 1 a day and 4 a month from the salon); the cap itself is the subscription's own
+  (`PlanRules.whatsAppCap`, which the plans view shows). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
   each message ends `SKIPPED`/`NOT_SET_UP` and every screen works. `whatsAppReminderAt` on a kept walk-in is shown
   only while its reminder would go (not STOPPED, the yes still there, the month not used up); when that changes the
   walk-in's row is written again so the day screens refresh. Each plan's cap is in the Subscription view

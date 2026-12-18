@@ -348,6 +348,10 @@ class BarbersWeekIntegrationTest {
         assertThat(count("leave_requests")).isZero();
         assertThat(ask(rajuLogin, TODAY.toString(), "2027-01-15").status()).as("30 days from today")
                 .isEqualTo(201);
+        // E1: the last day can be today + 90 days exactly (17 Mar 2027); the 91st is refused above
+        jdbc.update("DELETE FROM leave_requests");
+        assertThat(ask(rajuLogin, TODAY.plusDays(88).toString(), TODAY.plusDays(90).toString()).status())
+                .as("to today + 90").isEqualTo(201);
     }
 
     @Test

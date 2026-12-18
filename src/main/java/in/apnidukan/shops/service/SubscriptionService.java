@@ -1315,7 +1315,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null, card,
                 planChanges.dropped(row.shopId(), now), upgradeBlocked, upgradesUntil,
                 inPlayApp ? originalExternalTransactionId(row) : null, whatsAppCaps(), Plan.TRIAL_WHATSAPP_CAP,
-                PlanRules.trialInEffect(row, now) ? Plan.TRIAL_WHATSAPP_CAP : inEffect.whatsAppCap());
+                PlanRules.whatsAppCap(row, now));
     }
 
     /** See PlansView.whatsAppCaps. */
@@ -1344,10 +1344,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
         return store.find(shopId).map(r -> PlanRules.inEffect(r, now()));
     }
 
-    /** Whether the salon is in its free trial now (Pro's features, Grow's WhatsApp cap). */
-    public boolean inFreeTrial(UUID shopId) {
+    /**
+     * The salon's WhatsApp messages to walk-ins a month now (PlanRules.whatsAppCap: the trial's 150 on Pro in the free
+     * trial, else its plan's), what the plans view shows and the sending counts against; empty before approval.
+     */
+    @Transactional(readOnly = true)
+    public Optional<Integer> whatsAppCap(UUID shopId) {
         Instant now = now();
-        return store.find(shopId).map(r -> PlanRules.trialInEffect(r, now)).orElse(false);
+        return store.find(shopId).map(r -> PlanRules.whatsAppCap(r, now));
     }
 
     /**
@@ -1358,16 +1362,6 @@ public class SubscriptionService implements SmartInitializingSingleton {
     public Optional<Instant> proEndedAt(UUID shopId) {
         Instant now = now();
         return store.find(shopId).map(r -> PlanRules.proEndedAt(r, now));
-    }
-
-    /** inFreeTrial for several salons, in one read (those without a subscription row are left out). */
-    public java.util.Map<UUID, Boolean> inFreeTrial(java.util.Collection<UUID> shopIds) {
-        Instant now = now();
-        java.util.Map<UUID, Boolean> out = new java.util.HashMap<>();
-        for (Row r : store.findAll(shopIds)) {
-            out.put(r.shopId(), PlanRules.trialInEffect(r, now));
-        }
-        return out;
     }
 
     /** The plans in effect of several salons, in one read (those without a subscription row are left out). */

@@ -318,15 +318,21 @@ class SupportAccountDeletionIntegrationTest {
                 .as("the code went to another account").isEqualTo("ACCOUNT_CHANGED");
         assertThat(post(path + "/check", Map.of(), boss).code()).as("a wrong code verifies nothing")
                 .isEqualTo("CODE_NEEDED");
+        Instant verifiedAt = CLOCK.instant();
         Reply right = post(path + "/verify-code", Map.of("userId", customer, "code", code), boss);
         assertThat(right.status()).as(right.text()).isEqualTo(200);
         assertThat(map(right.body())).containsOnlyKeys("userId", "verifiedUntil")
                 .containsEntry("userId", customer.toString());
+        // F1: verified until 30 minutes after the code was read back
+        assertThat(Instant.parse((String) map(right.body()).get("verifiedUntil")))
+                .isEqualTo(verifiedAt.plus(Duration.ofMinutes(30)));
         assertThat(post(path + "/verify-code", Map.of("userId", customer, "code", code), boss).status())
                 .as("a code works once").isEqualTo(400);
-        // Verified for 30 minutes only
-        CLOCK.advance(Duration.ofMinutes(31));
-        assertThat(post(path + "/check", Map.of(), boss).code()).isEqualTo("CODE_NEEDED");
+        // Verified for 30 minutes only: 29:59 after, still; 30:01 after, a code is needed again
+        CLOCK.set(verifiedAt.plus(Duration.ofMinutes(30)).minusSeconds(1));
+        assertThat(post(path + "/check", Map.of(), boss).status()).as("29:59").isEqualTo(200);
+        CLOCK.set(verifiedAt.plus(Duration.ofMinutes(30)).plusSeconds(1));
+        assertThat(post(path + "/check", Map.of(), boss).code()).as("30:01").isEqualTo("CODE_NEEDED");
         CLOCK.set(NOW.plus(Duration.ofMinutes(10)));
         assertThat(post(path + "/check", Map.of(), boss).status()).isEqualTo(200);
         assertThat(count("users WHERE deleted_at IS NOT NULL")).as("nothing deleted yet").isZero();
