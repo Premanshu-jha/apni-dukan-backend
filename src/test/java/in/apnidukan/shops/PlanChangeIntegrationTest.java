@@ -1290,7 +1290,9 @@ class PlanChangeIntegrationTest {
         return java.sql.Timestamp.from(i);
     }
 
-    /** Approved, AutoPay set up for Grow in the trial, its first month charged on 10 Dec; now mid-month (28 Dec). */
+    /**
+     * Approved, AutoPay set up for Grow in the (Pro) trial, its first month charged on 10 Dec; now mid-month (28 Dec).
+     */
     private void paidGrowMonth() {
         approve();
         Reply checkout = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
@@ -1299,7 +1301,9 @@ class PlanChangeIntegrationTest {
         Reply ok = post("/shops/me/subscription/confirm", Map.of("razorpayPaymentId", "pay_0",
                 "razorpaySubscriptionId", growSub, "razorpaySignature", hmac(KEY_SECRET, "pay_0|" + growSub)), owner);
         assertThat(ok.body()).as(ok.text()).containsEntry("state", "AUTOPAY");
-        assertThat(plans()).containsEntry("plan", "GROW").containsEntry("autoPayPlan", "GROW");
+        // In the trial: Pro (18 Dec 2026), Grow from the trial's end
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("autoPayPlan", "GROW")
+                .containsEntry("scheduledPlan", "GROW");
         CLOCK.set(TRIAL_END.plusSeconds(300));
         Reply charged = webhook(withPayment(event("subscription.charged", growSub, "active", "plan_g",
                 NEXT.getEpochSecond(), now()), "pay_C1", 99900), "evt_c1");
