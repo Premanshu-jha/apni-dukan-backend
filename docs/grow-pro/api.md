@@ -751,7 +751,9 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 - **The email-added message** (`EMAIL_ADDED`, no `url`): when an email is added to the account or replaced (verified),
   the same push and bell message to the account's devices: title "Email added to your account", body
   "pr•••@gmail.com was added to your Clozest account. If this wasn't you, contact us at once: +91 63016 47629." (the
-  email masked: its first 2 letters, "•••", the domain). English only for now (notices keys `EMAIL_ADDED.title` and
-  `EMAIL_ADDED.body`, `{email}`: for Lakshmi).
+  email masked: its first 2 letters, "•••", the domain; a local part of 3 letters or fewer shows 1 and masks the
+  domain's first label too: "a•••@g•••.com"). In all six languages (Lakshmi's #165). Verifying the same address
+  again sends nothing and keeps when it was first verified.
 - **Devices:** with ten devices from before this sign-in, the device registering now still stays on (eleven); a
-  later new one from the same sign-in replaces it.
+  later new one from the same sign-in replaces it. At most 15 live devices: past that the one registered longest ago
+  goes, never the one registering. Ordinary messages go to the ten registered most recently.

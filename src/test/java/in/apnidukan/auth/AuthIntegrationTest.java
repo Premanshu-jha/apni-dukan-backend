@@ -61,6 +61,7 @@ class AuthIntegrationTest {
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired in.apnidukan.common.security.JwtService jwt;
     @Autowired in.apnidukan.notifications.service.NotificationSendJob sendJob;
+    @Autowired in.apnidukan.notifications.repo.NotificationStore notificationStore;
     @Autowired in.apnidukan.notifications.service.AccountWipeJob accountWipe;
     @Autowired in.apnidukan.notifications.service.MessageCleanupJob messageCleanup;
 
@@ -920,6 +921,100 @@ class AuthIntegrationTest {
                 .isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM push_subscriptions WHERE user_id = ?", Long.class,
                 waiting)).isEqualTo(2);
+    }
+
+    @Test
+    void atMost15LiveDevicesTheOneRegisteringStaysAndOrdinaryMessagesGoToTheNewestTen() {
+        // Siddharth's and Nikhil's last Lows
+        Reply here = signIn(PHONE);
+        java.util.UUID id = java.util.UUID.fromString((String) ((Map<?, ?>) here.body().get("user")).get("id"));
+        for (int i = 0; i < 15; i++) {   // held from earlier sign-ins (F1c, N1 let them add up)
+            jdbc.update("INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, kind, created_at) VALUES "
+                    + "(?, ?, ?, 'p', 'a', 'WEB', now() - ?::interval)", java.util.UUID.randomUUID(), id, "web-cap" + i,
+                    (30 - i) + " days");
+        }
+        Reply again = signIn(PHONE);
+        String access = (String) again.body().get("accessToken");
+        String p256dh = "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q";
+        String auth = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[16]);
+        String phone = "https://fcm.googleapis.com/fcm/send/in-use";
+        assertThat(post("/me/push-subscriptions", Map.of("endpoint", phone, "keys", Map.of("p256dh", p256dh, "auth",
+                auth)), access).status()).isEqualTo(204);
+        // 16 would be live: the held one registered longest ago goes, never the one registering
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM push_subscriptions WHERE user_id = ?", Long.class, id))
+                .isEqualTo(15);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM push_subscriptions WHERE endpoint = ?", Long.class, phone))
+                .isOne();
+        assertThat(jdbc.queryForObject("SELECT reason FROM push_devices_retired WHERE endpoint = 'web-cap0'",
+                String.class)).isEqualTo("TRIMMED");
+        // An ordinary message goes to the ten registered most recently: the phone in use among them
+        jdbc.update("INSERT INTO notification_jobs (id, user_id, channel, type, title, body, send_at, status, attempts, "
+                + "next_try_at, created_at) VALUES (?, ?, 'PUSH', 'SHOP_NEWS', 'News', 'ordinary-news', now(), "
+                + "'PENDING', 0, now(), now())", java.util.UUID.randomUUID(), id);
+        sendJob.runOnce();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo(phone, "ordinary-news")).isTrue();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-cap14", "ordinary-news")).isTrue();
+        assertThat(in.apnidukan.support.RecordingPushes.PUSHED).noneMatch(p -> p.startsWith("web-cap5|")
+                && p.contains("ordinary-news"));
+    }
+
+    @Test
+    void aPhoneRegisteredLateStillGetsTheAccountMovedMessageAmongTheTenMostRecent() {
+        // Siddharth's last Lows: past the first 50 by first registration, the 10 registered most recently count too
+        Reply here = signIn(PHONE);
+        java.util.UUID id = java.util.UUID.fromString((String) ((Map<?, ?>) here.body().get("user")).get("id"));
+        for (int i = 0; i < 59; i++) {
+            jdbc.update("INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, kind, created_at) VALUES "
+                    + "(?, ?, ?, 'p', 'a', 'WEB', now() - ?::interval)", java.util.UUID.randomUUID(), id, "web-late" + i,
+                    (90 - i) + " days");
+        }
+        jdbc.update("INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, kind, created_at) VALUES "
+                + "(?, ?, 'web-late-phone', 'p', 'a', 'WEB', now() - interval '26 hours')", java.util.UUID.randomUUID(),
+                id);
+        settle(PHONE);
+        String access = (String) here.body().get("accessToken");
+        LAST_SMS.clear();
+        String newPhone = "9700000046";
+        post("/auth/me/phone/send-code", Map.of("newPhone", newPhone), access);
+        assertThat(post("/auth/me/phone", Map.of("newPhone", newPhone, "phoneCode", codeSentTo(LAST_SMS, newPhone),
+                "secondCode", codeSentTo(LAST_SMS, PHONE)), access).status()).isEqualTo(200);
+        // 60 from before the sign-in: the first 50 by first registration, and the 10 most recent (the late phone)
+        assertThat(jdbc.queryForObject("SELECT cardinality(to_devices) FROM notification_jobs WHERE user_id = ? AND "
+                + "type = 'ACCOUNT_MOVED'", Integer.class, id)).isEqualTo(60);
+        sendJob.runOnce();
+        assertThat(in.apnidukan.support.RecordingPushes.pushedTo("web-late-phone", "ending 0046")).isTrue();
+    }
+
+    @Test
+    void verifyingTheSameEmailAgainKeepsWhenItWasVerified() {
+        // Nikhil's last Lows: re-verifying never makes a day-old email look new (nor tells "email added" again)
+        Reply here = signIn(PHONE);
+        verifyEmail(here, "shop@gmail.com");
+        jdbc.update("UPDATE users SET email_verified_at = now() - interval '30 hours' WHERE phone = ?", PHONE);
+        java.sql.Timestamp before = jdbc.queryForObject("SELECT email_verified_at FROM users WHERE phone = ?",
+                java.sql.Timestamp.class, PHONE);
+        verifyEmail(here, "shop@gmail.com");
+        assertThat(jdbc.queryForObject("SELECT email_verified_at FROM users WHERE phone = ?", java.sql.Timestamp.class,
+                PHONE)).isEqualTo(before);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM notification_jobs WHERE type = 'EMAIL_ADDED' AND user_id = "
+                + "(SELECT id FROM users WHERE phone = ?)", Long.class, PHONE)).isOne();
+    }
+
+    @Test
+    void aCancelledMessageForExactlySomeDevicesOfADeletedAccountIsEmptied() {
+        // Siddharth's M2: the cancels blank it as record and giveUp do
+        java.util.UUID gone = java.util.UUID.randomUUID();
+        in.apnidukan.support.TestData.user(jdbc, gone, "9700000047");
+        jdbc.update("UPDATE users SET deleted_at = now(), phone = NULL WHERE id = ?", gone);
+        java.util.UUID ref = java.util.UUID.randomUUID();
+        jdbc.update("INSERT INTO notification_jobs (id, user_id, channel, type, ref_id, title, body, url, send_at, "
+                + "status, attempts, next_try_at, created_at, to_devices) VALUES (?, ?, 'PUSH', 'ACCOUNT_MOVED', ?, 't', "
+                + "'b', '/x', now(), 'PENDING', 0, now(), now(), ARRAY[gen_random_uuid()])", java.util.UUID.randomUUID(),
+                gone, ref);
+        assertThat(notificationStore.cancelPending(ref, java.time.Instant.now())).isOne();
+        assertThat(jdbc.queryForMap("SELECT status, title, body, url FROM notification_jobs WHERE ref_id = ?", ref))
+                .containsEntry("status", "CANCELLED").containsEntry("title", "").containsEntry("body", "")
+                .containsEntry("url", null);
     }
 
     @Test

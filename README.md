@@ -2736,10 +2736,12 @@ next to the browsers' Web Push; the website keeps working exactly as before.
   and a deleted account's once no account-moved message waits for it); registered again by anyone, it leaves that
   table. A device keeps its first registration (`first_registered_at`, V250) when it registers again, and one first
   registered before the sign-in registering a new device is never pushed off to make room (F1c), nor is the device
-  registering (N1: so up to eleven; the trim's DELETE also checks user_id, L1). Deleted accounts' devices go in the
+  registering (N1: so up to eleven; the trim's DELETE also checks user_id, L1); a hard cap of 15 live devices then
+  pushes off the held one registered longest ago, never the one registering. Ordinary messages go to the ten
+  registered most recently (`forUsers` orders by created_at, newest first). Deleted accounts' devices go in the
   nightly clean-up once no waiting message needs them (L2). The account-moved message is one row for exactly the
   devices from before the move (`notification_jobs.to_devices`: the first 50 first registered before the moving
-  sign-in, L3, and at most 20 after it); an email added or replaced sends the same kind of row (`EMAIL_ADDED`),
+  sign-in, L3, plus the 10 of those registered most recently, and at most 20 after it); an email added or replaced sends the same kind of row (`EMAIL_ADDED`),
   sent by `NotificationSendJob` with its retries, only to devices still its person's (K2); FCM and Web Push keep it
   28 days (`NotificationSendJob.ttl`; every other message 6 hours). Deleting the account doesn't cancel it, empty it
   or forget its devices while it waits (F2b).

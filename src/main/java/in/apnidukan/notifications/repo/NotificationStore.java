@@ -98,7 +98,7 @@ public class NotificationStore {
         if (refIds.isEmpty()) {
             return 0;
         }
-        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? "
+        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ?" + BLANK_IF_DELETED
                 + "WHERE ref_id = ANY (?) AND status = 'PENDING'", ps -> {
                     ps.setObject(1, at(now));
                     ps.setArray(2, ps.getConnection().createArrayOf("uuid", refIds.toArray()));
@@ -106,15 +106,27 @@ public class NotificationStore {
     }
 
     public int cancelPending(UUID refId, Instant now) {
-        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? "
+        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ?" + BLANK_IF_DELETED
                 + "WHERE ref_id = ? AND status = 'PENDING'", at(now), refId);
     }
 
     /** cancelPending for one type of message about that subject (through ix_notification_jobs_ref as well). */
     public int cancelPending(UUID refId, String type, Instant now) {
-        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? "
+        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ?" + BLANK_IF_DELETED
                 + "WHERE ref_id = ? AND type = ? AND status = 'PENDING'", at(now), refId, type);
     }
+
+    /**
+     * Siddharth's M2: a cancelled message for exactly some devices (account moved, email added) of a deleted account
+     * is emptied as it ends, as in record and giveUp (the account's wipe passes over it while it waits).
+     */
+    private static final String BLANK_IF_DELETED = ", "
+            + "title = CASE WHEN to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = notification_jobs.user_id "
+            + "AND u.deleted_at IS NOT NULL) THEN '' ELSE title END, "
+            + "body = CASE WHEN to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = notification_jobs.user_id "
+            + "AND u.deleted_at IS NOT NULL) THEN '' ELSE body END, "
+            + "url = CASE WHEN to_devices IS NOT NULL AND EXISTS (SELECT 1 FROM users u WHERE u.id = notification_jobs.user_id "
+            + "AND u.deleted_at IS NOT NULL) THEN NULL ELSE url END ";
 
     // ---------- the in-app list ----------
 
@@ -285,8 +297,8 @@ public class NotificationStore {
      * ix_notification_jobs_user_pending.
      */
     public int cancelPendingSalon(java.util.Collection<UUID> userIds, Instant now) {
-        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? WHERE user_id = ANY (?) "
-                + "AND status = 'PENDING' AND type LIKE 'SALON\\_%'", ps -> {
+        return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ?" + BLANK_IF_DELETED
+                + "WHERE user_id = ANY (?) AND status = 'PENDING' AND type LIKE 'SALON\\_%'", ps -> {
                     ps.setObject(1, at(now));
                     ps.setArray(2, ps.getConnection().createArrayOf("uuid", userIds.toArray()));
                 });
