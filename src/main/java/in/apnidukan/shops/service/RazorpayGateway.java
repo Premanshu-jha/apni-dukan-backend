@@ -248,7 +248,8 @@ public class RazorpayGateway {
     }
 
     /** What a refund came to: done (taken now, or the payment is refunded already), or refused (kept, and looked at). */
-    public enum RefundResult { DONE, REFUSED }
+    /** PART_PAID: Razorpay's refunds of it (made in its dashboard) cover only part of the amount; nothing asked. */
+    public enum RefundResult { DONE, REFUSED, PART_PAID }
 
     /**
      * Refunds {@code amountPaise} of a payment in full (normal speed), with {@code receipt} (Razorpay's idempotency
@@ -284,8 +285,15 @@ public class RazorpayGateway {
         if (!paymentId.matches("pay_[A-Za-z0-9]{1,36}")) {
             throw new IllegalArgumentException("Not a Razorpay payment id");
         }
-        if (refundedInFull(paymentId) || refundsCover(paymentId, amountPaise)) {
+        if (refundedInFull(paymentId)) {
             return RefundResult.DONE;
+        }
+        long going = refundsGoing(paymentId);
+        if (amountPaise > 0 && going >= amountPaise) {
+            return RefundResult.DONE;
+        }
+        if (going > 0) {
+            return RefundResult.PART_PAID;   // a part refunded in the dashboard: the rest is for a person there
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("amount", amountPaise);
@@ -316,20 +324,19 @@ public class RazorpayGateway {
     }
 
     /**
-     * Deepak's 4: Razorpay already has refunds of this payment (processed, or still on their way: pending, created),
-     * made from its dashboard or by an earlier try, that add up to {@code amountPaise}: the money is going back, so a
-     * refund kept to make is done (it leaves the failing list at its next try, 10 minutes on) and none is asked twice.
+     * What Razorpay's refunds of this payment add up to (processed, or on their way: pending, created), made from its
+     * dashboard or by us; 0 when it knows none. 503 when Razorpay doesn't answer. Deepak's 4: refunds covering the
+     * amount make a refund we keep done (it leaves the failing list at its next try, 10 minutes on); less: PART_PAID.
      */
-    private boolean refundsCover(String paymentId, long amountPaise) {
+    public long refundsGoing(String paymentId) {
         List<Refund> there;
         try {
             there = refunds(paymentId);
         } catch (UnknownToRazorpay e) {
-            return false;   // none Razorpay knows of: the refund is asked
+            return 0;   // none Razorpay knows of
         }
-        long going = there.stream().filter(r -> java.util.Set.of("processed", "pending", "created")
-                .contains(r.status())).mapToLong(Refund::amountPaise).sum();
-        return amountPaise > 0 && going >= amountPaise;
+        return there.stream().filter(r -> java.util.Set.of("processed", "pending", "created").contains(r.status()))
+                .mapToLong(Refund::amountPaise).sum();
     }
 
     private boolean refundedInFull(String paymentId) {

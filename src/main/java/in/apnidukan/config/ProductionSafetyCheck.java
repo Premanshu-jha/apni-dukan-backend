@@ -35,7 +35,9 @@ public class ProductionSafetyCheck {
                                  @Value("${spring.flyway.url:}") String migrationUrl,
                                  @Value("${spring.datasource.url:}") String appUrl, AddressLocator addresses,
                                  @Value("${spring.flyway.enabled:true}") boolean migrateOnStart,
-                                 @Value("${app.sms.msg91.account-moved-template-id:}") String accountMovedTemplateId) {
+                                 @Value("${app.sms.msg91.account-moved-template-id:}") String accountMovedTemplateId,
+                                 @Value("${app.payments.follow-ups.inline:false}") boolean followUpsInline) {
+        checkFollowUpsInline(production, followUpsInline);
         check(production, sms, email, corsOrigins, accountMovedSms, push);
         checkAccountMovedTemplate(production, accountMovedTemplateId);
         noteAddressSearch(production, addresses.enabled());
@@ -43,6 +45,17 @@ public class ProductionSafetyCheck {
         checkEdge(production, client.header());
         checkMigrationUrl(production, migrateOnStart, migrationUrl, appUrl);
         noteMigrationUser(production, migrateOnStart);
+    }
+
+    /**
+     * Imran's F7: app.payments.follow-ups.inline (APP_PAYMENTS_FOLLOWUPS_INLINE) is for tests only: on the real server
+     * it would make Razorpay's webhook wait for the calls it starts (and time out). Refused there.
+     */
+    static void checkFollowUpsInline(boolean production, boolean inline) {
+        if (production && inline) {
+            throw new IllegalStateException("APP_PRODUCTION=true but app.payments.follow-ups.inline is true "
+                    + "(APP_PAYMENTS_FOLLOWUPS_INLINE): that is for tests only; unset it.");
+        }
     }
 
     /**

@@ -468,18 +468,19 @@ public class PlanChanges {
      * Razorpay's Dashboard, Payment Capture Settings: razorpay.com/docs/payments/refunds/auto-refunds). The row is
      * done. A paid change was captured already, by the payment that paid it.
      */
-    void captureNow(PaymentFollowUpStore.Due c) {
+    boolean captureNow(PaymentFollowUpStore.Due c) {
         Optional<Change> change = c.razorpayOrderId() == null ? Optional.empty() : changes.byOrder(c.razorpayOrderId());
         if (change.isEmpty() || !"OPEN".equals(change.get().status())) {
             ownTransaction.executeWithoutResult(s -> queue.done(c, now()));
             log.info("Not capturing payment {}: its plan change is {} (Razorpay refunds it uncaptured)", c.refId(),
                     change.map(Change::status).orElse("not found"));
-            return;
+            return true;
         }
         try {
             // Nikhil's F3: "already captured" is done, never a "capture it by hand" ERROR
             razorpay.captureOrConfirm(c.refId(), c.amountPaise());
             ownTransaction.executeWithoutResult(s -> queue.done(c, now()));
+            return true;
         } catch (RuntimeException e) {
             Boolean failed = ownTransaction.execute(s -> queue.notDone(c, now()));
             if (Boolean.TRUE.equals(failed)) {
@@ -488,6 +489,9 @@ public class PlanChanges {
             } else {
                 log.warn("Couldn't capture payment {} now; will try again", c.refId());
             }
+            // Imran's F6: Razorpay not answering (a connection error, 5xx or 429: ApiException) stops the round;
+            // a refusal of this one payment (UnknownToRazorpay) doesn't
+            return !(e instanceof ApiException);
         }
     }
 
@@ -508,7 +512,15 @@ public class PlanChanges {
         if (due == null) {
             return 0;
         }
-        due.forEach(this::captureNow);
+        for (int i = 0; i < due.size(); i++) {
+            if (!captureNow(due.get(i))) {
+                // Imran's F6: Razorpay isn't answering: the rest go back untried (their try not counted), as recheck
+                List<PaymentFollowUpStore.Due> rest = due.subList(i + 1, due.size());
+                ownTransaction.executeWithoutResult(s -> rest.forEach(queue::release));
+                log.warn("Razorpay isn't answering: {} captures wait for the next round", rest.size());
+                return i + 1;
+            }
+        }
         return due.size();
     }
 
@@ -718,7 +730,17 @@ public class PlanChanges {
         String receipt = PlanChangeStore.receipt(paymentId, failures.get());
         try {
             String reason = ownTransaction.execute(s -> changes.refundReason(paymentId).orElse(null));
-            if (razorpay.refund(paymentId, amountPaise, receipt, reason) == RazorpayGateway.RefundResult.DONE) {
+            RazorpayGateway.RefundResult result = razorpay.refund(paymentId, amountPaise, receipt, reason);
+            if (result == RazorpayGateway.RefundResult.PART_PAID) {
+                // Part of it refunded at Razorpay already (its dashboard): never asked again in full (Razorpay would
+                // refuse, or it would pay twice); on the failing list as part-paid, the rest refunded there by hand
+                long going = razorpay.refundsGoing(paymentId);
+                ownTransaction.executeWithoutResult(s -> changes.paidElsewhere(paymentId, going));
+                log.error("Refund of payment {} is part-paid at Razorpay ({} of {} paise): refund the rest in "
+                        + "Razorpay's dashboard; see Admin > Payments > Refunds failing", paymentId, going, amountPaise);
+                return;
+            }
+            if (result == RazorpayGateway.RefundResult.DONE) {
                 ownTransaction.executeWithoutResult(s -> {
                     changes.refunded(paymentId, now());
                     // Tanvi's P2: an in-app payment's refund is reported to Google too (whatever its reason)

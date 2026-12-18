@@ -309,19 +309,31 @@ public class PlanChangeStore {
      * A refund that isn't going through: not refunded, and Razorpay failed it at least once or it was tried
      * {@code tries} times or more (the admin website's list, newest first).
      */
+    /** @param paidElsewherePaise what Razorpay already refunds of it, when less than the amount (V247); else null */
     public record Failing(String paymentId, UUID shopId, String shopName, long amountPaise, String reason, int attempts,
-                          int failures, Instant createdAt, Instant triedAt) {
+                          int failures, Instant createdAt, Instant triedAt, Long paidElsewherePaise) {
     }
 
     private static final String FAILING = "FROM subscription_refunds_due d LEFT JOIN shops s ON s.id = d.shop_id "
-            + "WHERE d.refunded_at IS NULL AND (d.failures > 0 OR d.attempts >= ?)";
+            + "WHERE d.refunded_at IS NULL AND d.settled_by IS NULL "
+            + "AND (d.failures > 0 OR d.attempts >= ? OR d.paid_elsewhere_paise IS NOT NULL)";
 
     public List<Failing> failing(int tries, int limit) {
         return jdbc.query("SELECT d.payment_id, d.shop_id, s.name, d.amount_paise, d.reason, d.attempts, d.failures, "
-                        + "d.created_at, d.tried_at " + FAILING + " ORDER BY d.created_at DESC LIMIT ?",
+                        + "d.created_at, d.tried_at, d.paid_elsewhere_paise " + FAILING
+                        + " ORDER BY d.created_at DESC LIMIT ?",
                 (rs, i) -> new Failing(rs.getString(1), rs.getObject(2, UUID.class), rs.getString(3), rs.getLong(4),
                         rs.getString(5), rs.getInt(6), rs.getInt(7), instant(rs.getTimestamp(8)),
-                        instant(rs.getTimestamp(9))), tries, limit);
+                        instant(rs.getTimestamp(9)), (Long) rs.getObject(10)), tries, limit);
+    }
+
+    /**
+     * A part of this payment's refund is already at Razorpay (made in its dashboard): {@code paise} of it. The row
+     * stays to make, on the failing list as part-paid; it is done once Razorpay's refunds cover it.
+     */
+    public void paidElsewhere(String paymentId, long paise) {
+        jdbc.update("UPDATE subscription_refunds_due SET paid_elsewhere_paise = ? WHERE payment_id = ? "
+                + "AND refunded_at IS NULL", paise, paymentId);
     }
 
     public long failingCount(int tries) {

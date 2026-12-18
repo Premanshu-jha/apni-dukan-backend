@@ -152,4 +152,14 @@ class ProductionSafetyCheckTest {
         assertThatCode(() -> ProductionSafetyCheck.checkAccountMovedTemplate(false, ""))
                 .as("not the real server").doesNotThrowAnyException();
     }
+
+    @Test
+    void theRealServerRefusesToRunPaymentFollowUpsInline() {
+        // Imran's F7: inline follow-ups are for tests; on the real server the webhook would wait for its calls
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkFollowUpsInline(true, true))
+                .hasMessageContaining("APP_PAYMENTS_FOLLOWUPS_INLINE");
+        assertThatCode(() -> ProductionSafetyCheck.checkFollowUpsInline(true, false)).doesNotThrowAnyException();
+        assertThatCode(() -> ProductionSafetyCheck.checkFollowUpsInline(false, true)).as("tests")
+                .doesNotThrowAnyException();
+    }
 }

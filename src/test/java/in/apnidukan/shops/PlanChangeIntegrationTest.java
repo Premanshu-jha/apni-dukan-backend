@@ -94,6 +94,8 @@ class PlanChangeIntegrationTest {
     static final java.util.Set<String> CAPTURED_ALREADY = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Payments whose capture the fake refuses for another reason (400). */
     static final java.util.Set<String> CAPTURE_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Payments whose capture the fake answers 503 (Razorpay not answering). */
+    static final java.util.Set<String> CAPTURE_DOWN = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Every refund request the fake got (taken or refused). */
     static final List<String> REFUND_TRIES = new CopyOnWriteArrayList<>();
     /** How the fake answers a refund: 200, or 400 with this description. */
@@ -157,6 +159,10 @@ class PlanChangeIntegrationTest {
                 String[] p = PAYMENTS.getOrDefault(id, "order_none 99900 captured").split(" ");
                 if (path.endsWith("/capture")) {
                     CAPTURES.add(id);
+                    if (CAPTURE_DOWN.contains(id)) {
+                        answer(exchange, 503, "{\"error\":{\"code\":\"SERVER_ERROR\"}}");
+                        return;
+                    }
                     if (CAPTURED_ALREADY.contains(id) || CAPTURE_REFUSED.contains(id)) {
                         answer(exchange, 400, "{\"error\":{\"code\":\"BAD_REQUEST_ERROR\",\"description\":\""
                                 + (CAPTURED_ALREADY.contains(id) ? "This payment has already been captured"
@@ -189,7 +195,7 @@ class PlanChangeIntegrationTest {
                     RECEIPTS.forEach((receipt, v) -> {
                         if (v.startsWith(id + " ")) {
                             items.append(items.length() == 0 ? "" : ",").append("{\"id\":\"rfnd_X").append(items
-                                    .length()).append("\",\"amount\":100,\"status\":\"").append(v.split(" ")[1])
+                                    .length()).append("\",\"amount\":").append(p[1]).append(",\"status\":\"").append(v.split(" ")[1])
                                     .append("\",\"receipt\":\"").append(receipt).append("\"}");
                         }
                     });
@@ -295,6 +301,7 @@ class PlanChangeIntegrationTest {
     @Autowired in.apnidukan.shops.service.PaymentFollowUpJob followUpJob;
     @Autowired in.apnidukan.shops.repo.PaymentFollowUpStore queue;
     @Autowired in.apnidukan.shops.repo.PlayReportStore playReportStore;
+    @Autowired in.apnidukan.shops.service.PlaySubscriptions playSubscriptions;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
 
     RestClient http;
@@ -328,6 +335,7 @@ class PlanChangeIntegrationTest {
         CAPTURES.clear();
         CAPTURED_ALREADY.clear();
         CAPTURE_REFUSED.clear();
+        CAPTURE_DOWN.clear();
         REFUND_TRIES.clear();
         RECEIPTS.clear();
         IDEMPOTENCY.clear();
@@ -529,6 +537,43 @@ class PlanChangeIntegrationTest {
         // The claim that holds it decides
         assertThat(queue.done(again.get(0), now.plus(Duration.ofMinutes(7)))).isTrue();
         assertThat(count("payment_follow_ups WHERE ref_id = 'pay_G1' AND status = 'DONE'")).isEqualTo(1);
+    }
+
+    @Test
+    void aRoundStopsAtRazorpaysOrGooglesFirstSilenceAndTheRestWaitUntriedWithinATenMinuteLease() {
+        // Imran's F6, as recheck: a connection error, 5xx or 429 stops the round; the claims not reached go back
+        assertThat(in.apnidukan.shops.service.PaymentFollowUpJob.LEASE).isEqualTo(Duration.ofMinutes(10));
+        approve();
+        Instant now = CLOCK.instant();
+        planChange(salon, "order_F6", "OPEN");
+        var capture = in.apnidukan.shops.repo.PaymentFollowUpStore.Kind.RAZORPAY_CAPTURE;
+        for (int i = 1; i <= 3; i++) {
+            queue.add(capture, "pay_F6" + i, null, "order_F6", null, 41900, now.minusSeconds(4 - i));
+        }
+        CAPTURE_DOWN.add("pay_F61");
+        planChanges.retryCaptures(8);
+        assertThat(CAPTURES).containsExactly("pay_F61");
+        assertThat(count("payment_follow_ups WHERE ref_id = 'pay_F61' AND status = 'WAITING' AND attempts = 1"))
+                .as("tried, again later").isEqualTo(1);
+        assertThat(count("payment_follow_ups WHERE ref_id IN ('pay_F62', 'pay_F63') AND status = 'WAITING' "
+                + "AND attempts = 0 AND claimed_at IS NULL")).as("not reached: untried").isEqualTo(2);
+        // A refusal of one payment (400) doesn't stop the round
+        CAPTURE_DOWN.clear();
+        CAPTURE_REFUSED.add("pay_F62");
+        PAYMENTS.put("pay_F62", "order_F6 41900 authorized");
+        planChanges.retryCaptures(8);
+        assertThat(CAPTURES).contains("pay_F62", "pay_F63");
+        // Google's order refunds the same way
+        var refund = in.apnidukan.shops.repo.PaymentFollowUpStore.Kind.PLAY_ORDER_REFUND;
+        queue.add(refund, "GPA.F6-1", salon, null, "tok-f6", 99900, now.minusSeconds(2));
+        queue.add(refund, "GPA.F6-2", salon, null, "tok-f6", 99900, now.minusSeconds(1));
+        GOOGLE.clear();
+        googleStatus = 503;
+        playSubscriptions.retryOrderRefunds(8);
+        assertThat(GOOGLE).filteredOn(g -> g.startsWith("revoke=true")).hasSize(1);
+        assertThat(count("payment_follow_ups WHERE kind = 'PLAY_ORDER_REFUND' AND status = 'WAITING' "
+                + "AND attempts = 0 AND claimed_at IS NULL")).as("the second not reached").isEqualTo(1);
+        googleStatus = 200;
     }
 
     @Test
@@ -1174,14 +1219,14 @@ class PlanChangeIntegrationTest {
         webhook(orderPaid(orderId, "pay_F1", 41900, now()), "evt_f1");
         assertThat(RECEIPTS).containsKey("pay_F1-1");
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NULL")).isEqualTo(1);
-        // Retried with the same key (the payment not shown refunded yet): "Duplicate receipt", and the payment's
-        // refunds show ours pending: done, no second refund
+        // The next try (the payment not shown refunded yet): the payment's refunds show ours pending, covering it
+        // (Deepak's 4): done, never asked again
         loseRefundAnswer = false;
         REFUNDED.remove("pay_F1");
         RECEIPTS.put("pay_F1-1", "pay_F1 pending");
         CLOCK.advance(Duration.ofMinutes(11));
         planChanges.runOnce();
-        assertThat(REFUND_TRIES).hasSize(2);
+        assertThat(REFUND_TRIES).hasSize(1);
         assertThat(REFUNDS).hasSize(1);
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NOT NULL"))
                 .isEqualTo(1);
@@ -1189,10 +1234,10 @@ class PlanChangeIntegrationTest {
         RECEIPTS.put("pay_F1-1", "pay_F1 failed");
         assertThat(webhook(refundFailed("pay_F1", 41900), "evt_ff").body()).containsEntry("result", "REFUND_FAILED");
         planChanges.runOnce();
-        assertThat(REFUND_TRIES).hasSize(3);
+        assertThat(REFUND_TRIES).hasSize(2);
         assertThat(REFUNDS).hasSize(2);
         assertThat(REFUNDS.get(1)).contains("\"receipt\":\"pay_F1-2\"");
-        assertThat(IDEMPOTENCY).containsExactly("pay_F1-1", "pay_F1-1", "pay_F1-2");
+        assertThat(IDEMPOTENCY).containsExactly("pay_F1-1", "pay_F1-2");
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NOT NULL "
                 + "AND failures = 1")).isEqualTo(1);
     }

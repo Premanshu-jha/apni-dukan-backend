@@ -61,10 +61,13 @@ public class PaymentFollowUpStore {
      * twice. A stale claim that has had its last try is never taken again ({@link #failStale}).
      */
     public List<Due> claim(Kind kind, Instant now, int limit) {
-        return jdbc.query("UPDATE payment_follow_ups SET status = 'SENDING', claimed_at = ?, attempts = attempts + 1 "
-                + "WHERE id IN (SELECT id FROM payment_follow_ups WHERE kind = ? AND (status = 'WAITING' AND run_at <= ? "
-                + "OR status = 'SENDING' AND claimed_at < ?::timestamptz - INTERVAL '" + STALE_CLAIM + "' "
-                + "AND attempts < ?) ORDER BY run_at LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING " + COLUMNS, DUE,
+        // RETURNING keeps no order: the claimed rows are put in run_at order after (Imran's F6: a round stopped at
+        // the provider's first silence has tried the oldest)
+        return jdbc.query("WITH c AS (UPDATE payment_follow_ups SET status = 'SENDING', claimed_at = ?, "
+                + "attempts = attempts + 1 WHERE id = ANY(ARRAY(SELECT id FROM payment_follow_ups WHERE kind = ? "
+                + "AND (status = 'WAITING' AND run_at <= ? OR status = 'SENDING' AND claimed_at < ?::timestamptz - "
+                + "INTERVAL '" + STALE_CLAIM + "' AND attempts < ?) ORDER BY run_at LIMIT ? FOR UPDATE SKIP LOCKED)) "
+                + "RETURNING " + COLUMNS + ", run_at) SELECT " + COLUMNS + " FROM c ORDER BY run_at, id", DUE,
                 ts(now), kind.name(), ts(now), ts(now), MAX_ATTEMPTS, limit);
     }
 
@@ -110,6 +113,15 @@ public class PaymentFollowUpStore {
                 (rs, i) -> rs.getBoolean(1), MAX_ATTEMPTS, ts(now), claim.id(), ts(claim.claimedAt())).stream()
                 .findFirst().orElse(false);
         return Boolean.TRUE.equals(failed);
+    }
+
+    /**
+     * Imran's F6: a claimed follow-up the round didn't get to (the provider stopped answering): WAITING again, due as
+     * it was, its try not counted; only while it is still this claim.
+     */
+    public void release(Due claim) {
+        jdbc.update("UPDATE payment_follow_ups SET status = 'WAITING', claimed_at = NULL, attempts = attempts - 1 "
+                + "WHERE id = ? AND status = 'SENDING' AND claimed_at = ?", claim.id(), ts(claim.claimedAt()));
     }
 
     /** G4, the nightly delete: at most {@code limit} DONE follow-ups done before {@code before} (FAILED ones stay). */

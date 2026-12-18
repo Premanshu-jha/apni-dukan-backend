@@ -87,6 +87,26 @@ class InAppSubscriptionIntegrationTest {
     /** The Google Play purchases the fake knows: token → its subscriptionsv2 JSON. */
     static final Map<String, String> PURCHASES = new ConcurrentHashMap<>();
     private static final HttpServer FAKE = fake();
+    /** The Pub/Sub push's OIDC tokens are signed with this (Google's key "k1" at the fake's certs). */
+    static final java.security.KeyPair PUSH_KEYS = rsa();
+    static final java.security.KeyPair OTHER_KEYS = rsa();
+    static final String PUSH_AUDIENCE = "https://api.clozest.test/play-push";
+    static final String PUSH_ACCOUNT = "play-push@clozest-test.iam.gserviceaccount.com";
+
+    private static java.security.KeyPair rsa() {
+        try {
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("RSA");
+            g.initialize(2048);
+            return g.generateKeyPair();
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static byte[] unsigned(java.math.BigInteger n) {
+        byte[] b = n.toByteArray();
+        return b.length > 1 && b[0] == 0 ? java.util.Arrays.copyOfRange(b, 1, b.length) : b;
+    }
     private static final String KEY_FILE = keyFile();
 
     private static HttpServer fake() {
@@ -110,6 +130,15 @@ class InAppSubscriptionIntegrationTest {
                 String id = exchange.getRequestURI().getPath().split("/")[3];
                 answer(exchange, "plan_g".equals(id) ? 200 : 400, "{\"id\":\"" + id + "\",\"period\":\"monthly\","
                         + "\"interval\":1,\"item\":{\"amount\":99900,\"currency\":\"INR\"}}");
+            });
+            // Google's OIDC certs (Imran's F3): the push token's key as a JWK set
+            server.createContext("/oauth2/v3/certs", exchange -> {
+                exchange.getRequestBody().readAllBytes();
+                java.security.interfaces.RSAPublicKey k = (java.security.interfaces.RSAPublicKey) PUSH_KEYS.getPublic();
+                Base64.Encoder url = Base64.getUrlEncoder().withoutPadding();
+                answer(exchange, 200, "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\",\"kid\":\"k1\","
+                        + "\"n\":\"" + url.encodeToString(unsigned(k.getModulus())) + "\",\"e\":\""
+                        + url.encodeToString(unsigned(k.getPublicExponent())) + "\"}]}");
             });
             server.createContext("/token", exchange -> {
                 exchange.getRequestBody().readAllBytes();
@@ -186,6 +215,9 @@ class InAppSubscriptionIntegrationTest {
         registry.add("app.google-play.product-id-grow", () -> PRODUCT);
         registry.add("app.google-play.endpoint", () -> base);
         registry.add("app.google-play.notification-secret", () -> PUSH_SECRET);
+        registry.add("app.google-play.push-audience", () -> PUSH_AUDIENCE);
+        registry.add("app.google-play.push-service-account", () -> PUSH_ACCOUNT);
+        registry.add("app.google-play.push-certs-url", () -> base + "/oauth2/v3/certs");
     }
 
     @Autowired Environment environment;
@@ -894,6 +926,62 @@ class InAppSubscriptionIntegrationTest {
                 + "\",\"externalAccountIdentifiers\":{\"obfuscatedExternalAccountId\":\"" + shop + "\"},"
                 + "\"lineItems\":[{\"productId\":\"" + PRODUCT + "\",\"expiryTime\":\"" + expires + "\","
                 + "\"autoRenewingPlan\":{\"autoRenewEnabled\":" + autoRenew + "}}]}";
+    }
+
+    @Test
+    void aPushWithGooglesOidcTokenForOurAudienceAndAccountIsTakenAndAnyOtherIsRefused() {
+        // Imran's F3: Pub/Sub's OIDC token, checked against Google's certs
+        Instant exp = CLOCK.instant().plus(Duration.ofMinutes(30));
+        assertThat(pushWith(oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true, exp), null)
+                .status()).as("valid").isEqualTo(200);
+        assertThat(pushWith(oidc(PUSH_KEYS, "accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true, exp), null)
+                .status()).as("the other issuer form").isEqualTo(200);
+        java.util.Map<String, String> bad = new java.util.LinkedHashMap<>();
+        bad.put("wrong aud", oidc(PUSH_KEYS, "https://accounts.google.com", "https://other.example/push", PUSH_ACCOUNT,
+                true, exp));
+        bad.put("wrong email", oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE,
+                "someone@else.iam.gserviceaccount.com", true, exp));
+        bad.put("email not verified", oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, false,
+                exp));
+        bad.put("expired", oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true,
+                CLOCK.instant().minusSeconds(1)));
+        bad.put("wrong issuer", oidc(PUSH_KEYS, "https://evil.example", PUSH_AUDIENCE, PUSH_ACCOUNT, true, exp));
+        bad.put("another key", oidc(OTHER_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true, exp));
+        bad.put("not a token", "not-a-jwt");
+        bad.forEach((why, token) -> {
+            Reply r = pushWith(token, null);
+            assertThat(r.status()).as(why).isEqualTo(403);
+            assertThat(r.code()).as(why).isEqualTo("BAD_PUSH_TOKEN");
+        });
+        // A bad token never falls back to the secret
+        assertThat(pushWith(bad.get("wrong aud"), PUSH_SECRET).status()).isEqualTo(403);
+        // The switch-over: a push without a token still counts with the right ?secret=, not without
+        assertThat(pushWith(null, PUSH_SECRET).status()).isEqualTo(200);
+        assertThat(pushWith(null, "wrong").code()).isEqualTo("BAD_SECRET");
+    }
+
+    /** A Pub/Sub push's OIDC token as Google signs it (RS256, key id k1). */
+    private static String oidc(java.security.KeyPair keys, String issuer, String audience, String email,
+                               boolean verified, Instant expires) {
+        return io.jsonwebtoken.Jwts.builder().header().keyId("k1").and()
+                .issuer(issuer).audience().add(audience).and().subject("1234567890")
+                .claim("email", email).claim("email_verified", verified)
+                .issuedAt(java.util.Date.from(expires.minus(Duration.ofHours(1))))
+                .expiration(java.util.Date.from(expires))
+                .signWith(keys.getPrivate()).compact();
+    }
+
+    private Reply pushWith(String token, String secret) {
+        String note = "{\"version\":\"1.0\",\"packageName\":\"com.clozest.partner\",\"testNotification\":"
+                + "{\"version\":\"1.0\"}}";
+        String body = "{\"message\":{\"data\":\"" + Base64.getEncoder().encodeToString(
+                note.getBytes(StandardCharsets.UTF_8)) + "\",\"messageId\":\"2\"},\"subscription\":\"s\"}";
+        return http.post().uri("/payments/google-play/notifications" + (secret == null ? "" : "?secret=" + secret))
+                .contentType(MediaType.APPLICATION_JSON).headers(h -> {
+                    if (token != null) {
+                        h.setBearerAuth(token);
+                    }
+                }).body(body.getBytes(StandardCharsets.UTF_8)).exchange((rq, res) -> read(res));
     }
 
     private Reply push(String secret, String token) {
