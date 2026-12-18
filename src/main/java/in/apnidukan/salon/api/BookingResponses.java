@@ -182,7 +182,7 @@ public final class BookingResponses {
                                BigDecimal latitude, BigDecimal longitude, String mapLink, List<DayHours> hours,
                                Instant pausedUntil, String photoUrl, int maxDaysAhead, List<LocalDate> closedDates,
                                RatingSummary rating, List<OfferView> offers, Boolean offerMessages,
-                               LocalDate licensedUntil, boolean notTakingBookings) {
+                               LocalDate licensedUntil, boolean notTakingBookings, RewardShown myReward) {
 
         public SalonDetails {
             hours = List.copyOf(hours);
@@ -233,8 +233,10 @@ public final class BookingResponses {
      * The salon's loyalty rule as the customer app words it ("Every {every}th visit: {percent}% off"), Pooja's H2.
      * @param count this customer's visits already counted since their last reward, not the next one (done visits
      *              only; as the salon's count for a number)
+     * @param countedSince the India day the count started for this customer here: the later of the salon's start on
+     *              Pro and their last reward (Kavya)
      */
-    public record LoyaltyRule(int every, int percent, int count) {
+    public record LoyaltyRule(int every, int percent, int count, LocalDate countedSince) {
     }
 
     /**
@@ -281,6 +283,9 @@ public final class BookingResponses {
      * @param totalListPricePaise the total before the salon's offer or loyalty reward; null if booked without one
      * @param loyaltyKept  the answer of a new booking only: the customer had an earned loyalty reward, but the offer
      *                     gave the lower price, so the reward stays for their next visit (W10); false otherwise
+     * @param rewardEnds   a booking holding a loyalty reward: when that reward stops being valid (the salon left Pro:
+     *                     30 days after; or it expired already), so the cancel sheet can say it won't come back;
+     *                     null when no end is set (the salon on Pro) or no reward is held (Kavya)
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -288,14 +293,14 @@ public final class BookingResponses {
                               Instant startsAt, Instant endsAt, Instant heldUntil, AppointmentStatus status,
                               String startCode, String cancelReason, boolean canChange,
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
-                              MyRating rating, Instant rateUntil, boolean loyaltyKept) {
+                              MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds) {
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink,
                     ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
-                    lateCancelFrom, earlierAlert, rating, rateUntil, kept);
+                    lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds);
         }
     }
 

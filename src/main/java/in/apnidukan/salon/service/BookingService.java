@@ -21,6 +21,7 @@ import in.apnidukan.salon.api.BookingResponses.MyRating;
 import in.apnidukan.salon.api.BookingResponses.OfferBadge;
 import in.apnidukan.salon.api.BookingResponses.OfferMessagesView;
 import in.apnidukan.salon.api.BookingResponses.PriceLine;
+import in.apnidukan.salon.api.BookingResponses.RewardShown;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
 import in.apnidukan.salon.api.BookingResponses.SalonDetails;
 import in.apnidukan.salon.api.BookingResponses.SalonPreferencesView;
@@ -327,7 +328,10 @@ public class BookingService {
                 current.pausedAt(now) ? current.pausedUntil() : null, photo(card), current.setup().maxDaysAhead(),
                 closed, ratingSummary(ratings.totals(salonId), true), running, offerMessages,
                 cards.licensedUntil(salonId, LocalDate.ofInstant(now, SalonTime.ZONE)).orElse(null),
-                current.lapsedAt(now));
+                current.lapsedAt(now),
+                // Kavya: the customer's earned reward here, before picking services (one read, this page only)
+                loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
+                        .map(r -> new RewardShown(r.percent())).orElse(null));
     }
 
     /** The salon's active services that at least one active barber does, in the salon's order. */
@@ -1055,6 +1059,8 @@ public class BookingService {
         }
         // A booking priced with a loyalty reward: its percent on those lines, on every read (Loyalty.percents)
         Map<UUID, Integer> rewarded = loyalty.percents(booked);
+        // Kavya: when a held reward stops being valid (read only for visits priced with one)
+        Map<UUID, Instant> rewardEnds = loyalty.heldEnds(rewarded.keySet());
         return list.stream().map(a -> {
             ShopCard s = salons.get(a.shopId());
             List<BookedService> lines = booked.getOrDefault(a.id(), List.of());
@@ -1073,7 +1079,7 @@ public class BookingService {
                     a.status() == AppointmentStatus.CONFIRMED && alertOn.contains(a.id()),
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
-                            && !a.shopId().equals(worksAt) ? rateUntil(a) : null, false)
+                            && !a.shopId().equals(worksAt) ? rateUntil(a) : null, false, rewardEnds.get(a.id()))
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

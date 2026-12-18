@@ -90,7 +90,8 @@ public class Loyalty {
     // ---------- answers ----------
 
     /** A reward given, as the owner's list shows it. */
-    public record RewardItem(String name, int percent, long offPaise, LocalDate day, String barber) {
+    /** {@code customerId}: opens the customer as on Customers (the visit it was used on); null once their number went. */
+    public record RewardItem(String name, int percent, long offPaise, LocalDate day, String barber, UUID customerId) {
     }
 
     /** The next page of rewards given, after this one's last. */
@@ -244,7 +245,7 @@ public class Loyalty {
         List<LoyaltyStore.Given> shown = more ? rows.subList(0, PAGE) : rows;
         LoyaltyStore.Given last = shown.isEmpty() ? null : shown.get(shown.size() - 1);
         return new RewardsPage(shown.stream().map(g -> new RewardItem(g.name(), g.percent(), g.offPaise(), g.day(),
-                g.barber())).toList(), more && last != null ? new RewardsNext(last.usedAt(), last.id()) : null);
+                g.barber(), g.customerId())).toList(), more && last != null ? new RewardsNext(last.usedAt(), last.id()) : null);
     }
 
     // ---------- the counter ----------
@@ -374,7 +375,7 @@ public class Loyalty {
         Optional<in.apnidukan.salon.api.BookingResponses.LoyaltyRule> rule =
                 c.every() != null && c.proFrom() != null && c.proUntil() == null
                         ? Optional.of(new in.apnidukan.salon.api.BookingResponses.LoyaltyRule(c.every(), c.percent(),
-                                count(c.visits(), now)))
+                                count(c.visits(), now), countedSince(c.proFrom(), c.lastEarned())))
                         : Optional.empty();
         return new FreeTimes(reward, rule);
     }
@@ -402,6 +403,23 @@ public class Loyalty {
             return true;
         }
         return proUntil == null && proNow.getAsBoolean();
+    }
+
+    /**
+     * Kavya's countedSince: the India day this customer's count started at the salon, the later of its time on Pro's
+     * start and their last reward (of any status).
+     */
+    static LocalDate countedSince(Instant proFrom, Instant lastEarned) {
+        Instant from = lastEarned != null && lastEarned.isAfter(proFrom) ? lastEarned : proFrom;
+        return LocalDate.ofInstant(from, in.apnidukan.salon.domain.SalonTime.ZONE);
+    }
+
+    /**
+     * Kavya's rewardEnds: when the reward each of these visits holds stops being valid (LoyaltyStore.heldEnds); only
+     * the visits with an end set are in the map.
+     */
+    public Map<UUID, Instant> heldEnds(java.util.Collection<UUID> appointmentIds) {
+        return appointmentIds.isEmpty() ? Map.of() : store.heldEnds(appointmentIds);
     }
 
     /** The reward a booking being moved holds (read only), for its free times' prices; empty when none. */

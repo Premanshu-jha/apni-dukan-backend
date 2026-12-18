@@ -167,8 +167,14 @@ class LoyaltyIntegrationTest {
         assertThat(screen).containsEntry("available", true).containsEntry("every", 6).containsEntry("percent", 50)
                 .containsEntry("rewardsNext", null);
         assertThat(Instant.parse((String) screen.get("proFrom"))).isEqualTo(india("2026-12-18T10:00"));   // the first walk-in seen on Pro
-        assertThat(list(screen.get("rewards"))).containsExactly(Map.of("name", "Venu", "percent", 50,
-                "offPaise", 7500, "day", "2026-12-23", "barber", "Ravi"));
+        assertThat(list(screen.get("rewards"))).singleElement().satisfies(r -> assertThat(map(r))
+                .containsAllEntriesOf(Map.of("name", "Venu", "percent", 50, "offPaise", 7500, "day", "2026-12-23",
+                        "barber", "Ravi")).containsKey("customerId"));
+        // Kavya: the row opens the customer (as on Customers)
+        String customerId = (String) map(list(screen.get("rewards")).get(0)).get("customerId");
+        Reply customer = get("/salon/customers/" + customerId + "/loyalty", owner);
+        assertThat(customer.status()).as(customer.text()).isEqualTo(200);
+        assertThat(map(customer.body())).containsEntry("countsForLoyalty", true).containsEntry("given", 1);
         // Later reads of the visit still say how it was priced
         Reply history = get("/salon/history?from=2026-12-23&to=2026-12-23", owner);
         assertThat(history.status()).as(history.text()).isEqualTo(200);
@@ -243,7 +249,8 @@ class LoyaltyIntegrationTest {
                 salon);
         assertThat(map(map(get(times, kiran).body()).get("loyalty"))).isEqualTo(Map.of(
                 "every", ((Number) rule.get("every_visit")).intValue(),
-                "percent", ((Number) rule.get("percent")).intValue(), "count", 2));
+                "percent", ((Number) rule.get("percent")).intValue(), "count", 2,
+                "countedSince", "2026-10-18"));   // Kavya: the salon's start on Pro (60 days ago), no reward yet
         assertThat(map(map(get(times, venu).body()).get("loyalty"))).containsEntry("count", 0);
         // Earned: 50% off the haircut at every start, nothing held or written by looking
         earnedReward(PHONE, 50);
@@ -252,6 +259,10 @@ class LoyaltyIntegrationTest {
         Reply shown = get(times, venu);
         assertThat(shown.status()).as(shown.text()).isEqualTo(200);
         assertThat(map(shown.body())).containsEntry("reward", Map.of("percent", 50));
+        // Kavya: counted since the reward (1 Dec), and on the salon's page before picking services
+        assertThat(map(map(shown.body()).get("loyalty"))).containsEntry("countedSince", "2026-12-01");
+        assertThat(map(get("/salons/" + salon, venu).body())).containsEntry("myReward", Map.of("percent", 50));
+        assertThat(map(get("/salons/" + salon, kiran).body())).containsEntry("myReward", null);
         Map<String, Object> first = map(list(map(shown.body()).get("starts")).get(0));
         assertThat(first).containsEntry("pricePaise", 15000).containsEntry("rewardTotalPaise", 7500);
         assertThat(count("loyalty_rewards WHERE status = 'HELD'")).isZero();
@@ -260,7 +271,8 @@ class LoyaltyIntegrationTest {
         Reply booked = call(HttpMethod.POST, "/bookings", Map.of("salonId", salon.toString(), "serviceIds",
                 List.of(haircut), "startAt", first.get("startAt")), venu, UUID.randomUUID());
         assertThat(booked.status()).as(booked.text()).isBetween(200, 201);
-        assertThat(map(booked.body())).containsEntry("totalPricePaise", 7500);
+        assertThat(map(booked.body())).containsEntry("totalPricePaise", 7500)
+                .as("on Pro: no end set").containsEntry("rewardEnds", null);
         // Not on Pro (and never was): no reward shown
         plan("GROW");
         jdbc.update("DELETE FROM loyalty_settings");
@@ -395,8 +407,9 @@ class LoyaltyIntegrationTest {
         Reply second = get("/salon/loyalty/rewards?afterAt=" + next.get("afterAt") + "&afterId=" + next.get("afterId"),
                 owner);
         assertThat(second.status()).as(second.text()).isEqualTo(200);
-        assertThat(list(map(second.body()).get("rewards"))).containsExactly(Map.of("name", "Customer 30",
-                "percent", 50, "offPaise", 7500, "day", "2026-12-16", "barber", "Ravi"));
+        assertThat(list(map(second.body()).get("rewards"))).singleElement().satisfies(r -> assertThat(map(r))
+                .containsAllEntriesOf(Map.of("name", "Customer 30", "percent", 50, "offPaise", 7500,
+                        "day", "2026-12-16", "barber", "Ravi")).containsKey("customerId"));
         assertThat(map(second.body()).get("rewardsNext")).isNull();
     }
 
@@ -708,6 +721,8 @@ class LoyaltyIntegrationTest {
         assertThat(booked.status()).as(booked.text()).isBetween(200, 201);
         assertThat(map(booked.body())).containsEntry("totalPricePaise", 7500);
         assertThat(count("loyalty_rewards WHERE who = '" + who + "' AND status = 'HELD'")).isEqualTo(1);
+        // Kavya: the booking says when its reward stops being valid (30 days after the salon left Pro)
+        assertThat(Instant.parse((String) map(booked.body()).get("rewardEnds"))).isEqualTo(left.plus(Duration.ofDays(30)));
         // Day 31: back on Pro; the held reward stays with its booking (it keeps its price if it goes ahead)
         CLOCK.set(dropped.plus(Duration.ofDays(31)));
         plan("PRO");
@@ -716,6 +731,8 @@ class LoyaltyIntegrationTest {
         loyaltyJob.runOnce();
         assertThat(count("loyalty_rewards WHERE who = '" + who + "' AND status = 'HELD'")).isEqualTo(1);
         assertThat(expiredBefore()).as("a held one is still there").isNotNull();
+        assertThat(Instant.parse((String) map(get("/bookings/" + id(booked), venu).body()).get("rewardEnds")))
+                .as("expired already: it won't come back").isEqualTo(left.plus(Duration.ofDays(30)));
         // Day 35: the customer cancels: the reward is not given back, and its visits go with it
         CLOCK.set(dropped.plus(Duration.ofDays(35)));
         assertThat(post("/bookings/" + id(booked) + "/cancel", null, venu).status()).isEqualTo(200);

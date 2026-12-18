@@ -44,9 +44,13 @@ public class LoyaltyStore {
     public record Counted(Instant at, boolean reward) {
     }
 
-    /** A reward given, for the owner's list ("Rewards given"). */
+    /**
+     * A reward given, for the owner's list ("Rewards given"). {@code customerId}: the visit it was used on, which
+     * opens that customer as on Customers (the customer page takes any of their completed visits' ids); null once the
+     * walk-in's number was deleted (M11) or the salon retired (M10).
+     */
     public record Given(UUID id, String name, int percent, long offPaise, LocalDate day, String barber,
-                        Instant usedAt) {
+                        Instant usedAt, UUID customerId) {
     }
 
     /**
@@ -178,6 +182,34 @@ public class LoyaltyStore {
     public boolean hold(UUID rewardId, UUID appointmentId, UUID staffId, long offPaise) {
         return jdbc.update("UPDATE loyalty_rewards SET status = 'HELD', appointment_id = ?, staff_id = ?, "
                 + "off_paise = ? WHERE id = ? AND status = 'EARNED'", appointmentId, staffId, offPaise, rewardId) == 1;
+    }
+
+    /**
+     * Kavya's rewardEnds: for each of these visits holding a reward (HELD), when that reward stops being valid: the
+     * salon's expired_before when it was earned before it (expired already: a cancel never gives it back), else 30
+     * days after the salon left Pro (pro_until); visits whose reward has no end set (the salon on Pro) aren't in the
+     * map. One indexed read, only for visits priced with a reward.
+     */
+    public java.util.Map<UUID, Instant> heldEnds(java.util.Collection<UUID> appointmentIds) {
+        java.util.Map<UUID, Instant> out = new java.util.HashMap<>();
+        if (appointmentIds.isEmpty()) {
+            return out;
+        }
+        jdbc.query("""
+                SELECT r.appointment_id,
+                       CASE WHEN s.expired_before IS NOT NULL AND r.earned_at < s.expired_before THEN s.expired_before
+                            WHEN s.pro_until IS NOT NULL THEN s.pro_until + ?::interval END AS ends
+                FROM loyalty_rewards r LEFT JOIN loyalty_settings s ON s.shop_id = r.shop_id
+                WHERE r.status = 'HELD' AND r.appointment_id = ANY(?)""", ps -> {
+                    ps.setString(1, HONOUR.toSeconds() + " seconds");
+                    ps.setArray(2, ps.getConnection().createArrayOf("uuid", appointmentIds.toArray()));
+                }, rs -> {
+                    Instant ends = instant(rs, "ends");
+                    if (ends != null) {
+                        out.put(rs.getObject("appointment_id", UUID.class), ends);
+                    }
+                });
+        return out;
     }
 
     /** The reward held by this visit, if any, read only (no lock). */
@@ -349,7 +381,8 @@ public class LoyaltyStore {
                 SELECT r.id, r.percent, coalesce(r.off_paise, 0) AS off_paise, r.used_at,
                        (a.starts_at AT TIME ZONE 'Asia/Kolkata')::date AS day,
                        CASE WHEN a.kind = 'BOOKING' THEN u.name ELSE nullif(btrim(a.guest_name), '') END AS name,
-                       st.name AS barber
+                       st.name AS barber,
+                       CASE WHEN r.who LIKE 'D%' THEN NULL ELSE a.id END AS customer_id
                 FROM loyalty_rewards r
                 JOIN appointments a ON a.id = r.appointment_id
                 LEFT JOIN users u ON u.id = a.customer_id
@@ -360,7 +393,8 @@ public class LoyaltyStore {
                 LIMIT ?
                 """, (rs, n) -> new Given(rs.getObject("id", UUID.class), rs.getString("name"), rs.getInt("percent"),
                 rs.getLong("off_paise"), rs.getObject("day", LocalDate.class), rs.getString("barber"),
-                instant(rs, "used_at")), shopId, at(afterAt), at(afterAt), afterId, limit);
+                instant(rs, "used_at"), rs.getObject("customer_id", UUID.class)), shopId, at(afterAt), at(afterAt),
+                afterId, limit);
     }
 
     // ---------- the expiry (Siddharth's F1) ----------
@@ -483,7 +517,7 @@ public class LoyaltyStore {
      */
     public record FreeTimesRead(Integer every, Integer percent, Instant proFrom, Instant proUntil,
                                 Instant expiredBefore, Integer rewardPercent, Instant rewardEarnedAt,
-                                List<Counted> visits) {
+                                Instant lastEarned, List<Counted> visits) {
 
         public FreeTimesRead {
             visits = List.copyOf(visits);
@@ -494,16 +528,17 @@ public class LoyaltyStore {
         return jdbc.query("""
                 WITH s AS (SELECT every_visit, percent, pro_from, pro_until, expired_before FROM loyalty_settings
                            WHERE shop_id = ?),
+                     le AS (SELECT max(earned_at) AS at FROM loyalty_rewards WHERE shop_id = ? AND who = ?),
                      r AS (SELECT percent, earned_at FROM loyalty_rewards
                            WHERE shop_id = ? AND who = ? AND status = 'EARNED' LIMIT 1),
                      v AS (SELECT counted_at, reward FROM loyalty_visits WHERE shop_id = ? AND who = ?
-                           AND counted_at > coalesce((SELECT max(earned_at) FROM loyalty_rewards
-                                                      WHERE shop_id = ? AND who = ?), '-infinity'::timestamptz)
+                           AND counted_at > coalesce((SELECT at FROM le), '-infinity'::timestamptz)
                            ORDER BY counted_at DESC LIMIT ?)
                 SELECT (SELECT every_visit FROM s) AS every_visit, (SELECT percent FROM s) AS percent,
                        (SELECT pro_from FROM s) AS pro_from, (SELECT pro_until FROM s) AS pro_until,
                        (SELECT expired_before FROM s) AS expired_before,
                        (SELECT percent FROM r) AS reward_percent, (SELECT earned_at FROM r) AS reward_earned_at,
+                       (SELECT at FROM le) AS last_earned,
                        ARRAY(SELECT counted_at FROM v ORDER BY counted_at DESC) AS visit_at,
                        ARRAY(SELECT reward FROM v ORDER BY counted_at DESC) AS visit_reward""",
                 rs -> {
@@ -517,7 +552,7 @@ public class LoyaltyStore {
                     return new FreeTimesRead((Integer) rs.getObject("every_visit"), (Integer) rs.getObject("percent"),
                             instant(rs, "pro_from"), instant(rs, "pro_until"), instant(rs, "expired_before"),
                             (Integer) rs.getObject("reward_percent"), instant(rs, "reward_earned_at"),
-                            List.copyOf(visits));
+                            instant(rs, "last_earned"), List.copyOf(visits));
                 }, shopId, shopId, who, shopId, who, shopId, who, limit);
     }
 
