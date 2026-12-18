@@ -24,7 +24,7 @@ class NoticeTextsTest {
      * English texts waiting for the language reviewer (Lakshmi): in no other language yet, so those messages go in
      * English, title and body together (NotificationService). Take a key out once it is translated everywhere.
      */
-    static final Set<String> WAITING_FOR_TRANSLATION = Set.of("ACCOUNT_MOVED.title", "ACCOUNT_MOVED.body");
+    static final Set<String> WAITING_FOR_TRANSLATION = Set.of();
 
     @Test
     void everyLanguageHasEveryTextWithTheSameBlanks() {
