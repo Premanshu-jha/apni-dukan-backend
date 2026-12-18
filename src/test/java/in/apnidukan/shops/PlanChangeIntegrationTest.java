@@ -773,15 +773,16 @@ class PlanChangeIntegrationTest {
                 + "'FAILED', ?, 30, ?)", salon, ts(now), ts(now));
         String report = "INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
                 + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
-                + "VALUES (?, ?, ?, 'sub_BH', NULL, NULL, 99900, ?, ?, ?, ?, ?)";
-        jdbc.update(report, "s-sub_REF", "pay_REF", salon, ts(now), "TELANGANA", "REFUSED", ts(now), ts(now));
-        jdbc.update(report, "s-sub_LATE", "pay_LATE", salon, ts(now), "TELANGANA", "PENDING",
+                + "VALUES (?, ?, ?, 'sub_BH', NULL, 'tok-' || ?, 99900, ?, ?, ?, ?, ?)";
+        jdbc.update(report, "s-sub_REF", "pay_REF", salon, "ref", ts(now), "TELANGANA", "REFUSED", ts(now), ts(now));
+        jdbc.update(report, "s-sub_LATE", "pay_LATE", salon, "late", ts(now), "TELANGANA", "PENDING",
                 ts(now.plus(Duration.ofDays(1))), ts(now.minus(Duration.ofHours(21))));
-        jdbc.update(report, "s-sub_NEW", "pay_NEW", salon, ts(now), "TELANGANA", "PENDING",
+        jdbc.update(report, "s-sub_NEW", "pay_NEW", salon, "new", ts(now), "TELANGANA", "PENDING",
                 ts(now.plus(Duration.ofDays(1))), ts(now.minus(Duration.ofHours(1))));
         // A salon whose PIN code has no state: the report is kept (NO_STATE), not lost
         jdbc.update("UPDATE shops SET pincode = '990001' WHERE id = ?", salon);
-        assertThat(playReportStore.queue("s-sub_PIN", "pay_PIN", salon, "sub_BH", null, null, 99900, now, null, now))
+        assertThat(playReportStore.queue("s-sub_PIN", "pay_PIN", salon, "sub_BH", null, "tok-pin", 99900, now, null,
+                now))
                 .isTrue();
         assertThat(count("play_external_transactions WHERE id = 's-sub_PIN' AND status = 'NO_STATE' "
                 + "AND tax_state IS NULL")).isEqualTo(1);
