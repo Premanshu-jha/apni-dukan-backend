@@ -1295,13 +1295,25 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
     }
 
     /** "shop.owner@gmail.com" → "s***@gmail.com", for notices that must not repeat the full new address. */
-    /** The email as the email-added message shows it: its first 2 letters, then "•••", then the domain. */
+    /**
+     * The email as the email-added message shows it: its first 2 letters, "•••", then the domain
+     * ("pr•••@gmail.com"). Nikhil's last Lows: a local part of 3 letters or fewer shows 1, and its domain's first label
+     * is masked too ("a•••@g•••.com"), so a short address can't be read back from the message.
+     */
     static String maskDots(String address) {
         int at = address.indexOf('@');
         if (at < 0) {
             return "•••";
         }
-        return address.substring(0, Math.min(2, at)) + "•••" + address.substring(at);
+        String domain = address.substring(at + 1);
+        if (at > 3) {
+            return address.substring(0, 2) + "•••@" + domain;
+        }
+        int dot = domain.indexOf('.');
+        String label = dot < 0 ? domain : domain.substring(0, dot);
+        String rest = dot < 0 ? "" : domain.substring(dot);
+        return address.substring(0, Math.min(1, at)) + "•••@" + label.substring(0, Math.min(1, label.length()))
+                + "•••" + rest;
     }
 
     static String mask(String address) {

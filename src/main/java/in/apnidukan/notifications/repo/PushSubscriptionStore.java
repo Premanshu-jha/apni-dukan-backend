@@ -116,7 +116,25 @@ public class PushSubscriptionStore {
                     RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at)
                 """ + RETIRE, before, registering, before, registering, userId, userId, keep,
                 OffsetDateTime.ofInstant(now, ZoneOffset.UTC), "TRIMMED");
+        // Nikhil's last Lows: a hard cap of HARD_CAP live devices (devices held from earlier sign-ins add up sign-in
+        // after sign-in): past it the held one registered longest ago goes, never the one registering
+        jdbc.update("""
+                WITH ranked AS (
+                    SELECT id, endpoint = ? AS registering,
+                           row_number() OVER (ORDER BY (endpoint = ?) DESC, created_at DESC, id) AS n
+                    FROM push_subscriptions WHERE user_id = ?),
+                gone AS (
+                    DELETE FROM push_subscriptions
+                    WHERE user_id = ? AND id IN (SELECT id FROM ranked WHERE n > ? AND NOT registering)
+                    RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at)
+                """ + RETIRE, registering, registering, userId, userId, HARD_CAP,
+                OffsetDateTime.ofInstant(now, ZoneOffset.UTC), "TRIMMED");
     }
+
+    /** At most this many live devices per person, held ones included (the ten, plus those held by F1c and N1). */
+    public static final int HARD_CAP = 15;
+    /** The most recently registered devices from before the acting sign-in that a security message always reaches. */
+    public static final int RECENT_BEFORE = 10;
 
     /** Retires the rows of the CTE {@code gone}: parameters retired_at, then reason (TRIMMED or SIGNED_OUT). */
     private static final String RETIRE = """
@@ -145,30 +163,36 @@ public class PushSubscriptionStore {
      * A security message's devices (F1, F1b; L3 caps both parts): this person's devices now, those signed out since
      * {@code signedOutSince} and those pushed off since {@code trimmedSince} (one now registered again by anyone
      * is left out). Of those first registered before {@code from} (the acting sign-in's start), the first
-     * {@code beforeLimit} by first registration (the owner's long-held phone sorts first); of those after it, the
-     * first {@code afterLimit}. First registered first.
+     * {@code beforeLimit} by first registration (the owner's long-held phone sorts first) and, Siddharth's last Lows,
+     * the {@link #RECENT_BEFORE} registered most recently (a phone the owner uses but registered late); of those after
+     * it, the first {@code afterLimit}. First registered first.
      */
     public List<Candidate> beforeMove(UUID userId, Instant signedOutSince, Instant trimmedSince, Instant from,
                                       int beforeLimit, int afterLimit) {
         OffsetDateTime cut = OffsetDateTime.ofInstant(from, ZoneOffset.UTC);
         return jdbc.query("""
                 SELECT id, user_id, endpoint, p256dh, auth, kind, first FROM (
-                    SELECT d.*, row_number() OVER (PARTITION BY d.first < ? ORDER BY d.first, d.id) AS n FROM (
+                    SELECT d.*, row_number() OVER (PARTITION BY d.first < ? ORDER BY d.first, d.id) AS n,
+                           row_number() OVER (PARTITION BY d.first < ? ORDER BY d.created DESC, d.id) AS recent
+                    FROM (
                         SELECT id, user_id, endpoint, p256dh, auth, kind,
-                               COALESCE(first_registered_at, created_at) AS first FROM push_subscriptions
+                               COALESCE(first_registered_at, created_at) AS first, created_at AS created
+                        FROM push_subscriptions
                         WHERE user_id = ?
                         UNION ALL
                         SELECT id, user_id, endpoint, p256dh, auth, kind,
-                               COALESCE(first_registered_at, created_at) AS first FROM push_devices_retired r
+                               COALESCE(first_registered_at, created_at) AS first, created_at AS created
+                        FROM push_devices_retired r
                         WHERE r.user_id = ?
                           AND r.retired_at >= CASE WHEN r.reason = 'TRIMMED' THEN ? ELSE ? END
                           AND NOT EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.endpoint = r.endpoint)
                     ) d
-                ) x WHERE (x.first < ? AND x.n <= ?) OR (x.first >= ? AND x.n <= ?)
+                ) x WHERE (x.first < ? AND (x.n <= ? OR x.recent <= ?)) OR (x.first >= ? AND x.n <= ?)
                 ORDER BY first, id""",
                 (rs, i) -> new Candidate(device(rs), rs.getObject("first", OffsetDateTime.class).toInstant()),
-                cut, userId, userId, OffsetDateTime.ofInstant(trimmedSince, ZoneOffset.UTC),
-                OffsetDateTime.ofInstant(signedOutSince, ZoneOffset.UTC), cut, beforeLimit, cut, afterLimit);
+                cut, cut, userId, userId, OffsetDateTime.ofInstant(trimmedSince, ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(signedOutSince, ZoneOffset.UTC), cut, beforeLimit, RECENT_BEFORE, cut,
+                afterLimit);
     }
 
     /**
@@ -182,7 +206,10 @@ public class PushSubscriptionStore {
                     WHERE u.deleted_at IS NOT NULL
                       AND NOT EXISTS (SELECT 1 FROM notification_jobs j WHERE j.user_id = p.user_id
                                       AND j.status = 'PENDING' AND p.id = ANY (j.to_devices))
-                    LIMIT ?))""", limit);
+                    LIMIT ?))
+                  -- M1: re-checked on the row as deleted (a device moved meanwhile to a live account stays)
+                  AND EXISTS (SELECT 1 FROM users u WHERE u.id = push_subscriptions.user_id
+                              AND u.deleted_at IS NOT NULL)""", limit);
     }
 
     /** F2: these devices (ids of push_subscriptions or push_devices_retired), whoever has them now. */
@@ -235,7 +262,9 @@ public class PushSubscriptionStore {
             return out;
         }
         Object[] ids = userIds.toArray();
-        jdbc.query("SELECT id, user_id, endpoint, p256dh, auth, kind FROM push_subscriptions WHERE user_id = ANY (?)",
+        // Siddharth's last Lows: the most recently registered first (the phone in use), as the send caps at ten
+        jdbc.query("SELECT id, user_id, endpoint, p256dh, auth, kind FROM push_subscriptions WHERE user_id = ANY (?) "
+                        + "ORDER BY created_at DESC, id",
                 ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", ids)),
                 (java.sql.ResultSet rs) -> {
                     PushSubscription device = new PushSubscription(rs.getObject("id", UUID.class),
