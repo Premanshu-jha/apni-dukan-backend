@@ -331,7 +331,7 @@ public class AdminTeamService {
         }
         // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
         if (newPhone) {
-            movedAlerts.moved(userId, in.phone().substring(6));
+            movedAlerts.moved(userId, in.phone().substring(6), null);   // the team moves it, not a sign-in
         }
         if (newPhone || newEmail) {
             refreshTokens.revokeAllForUser(userId, now);

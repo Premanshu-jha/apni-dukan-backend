@@ -24,10 +24,14 @@ public class PushController {
     private final CurrentUserProvider currentUser;
     /** Nikhil's F1: at most 5 new devices an hour per account (429 TOO_MANY_REQUESTS). */
     private final in.apnidukan.notifications.service.NewDeviceLimit newDevices;
+    /** Nikhil's F1c: devices registered before this sign-in are never pushed off for this sign-in's devices. */
+    private final in.apnidukan.common.security.SignInStarts signIns;
 
     public PushController(NotificationService notifications, AppDevices apps, CurrentUserProvider currentUser,
-                          in.apnidukan.notifications.service.NewDeviceLimit newDevices) {
+                          in.apnidukan.notifications.service.NewDeviceLimit newDevices,
+                          in.apnidukan.common.security.SignInStarts signIns) {
         this.newDevices = newDevices;
+        this.signIns = signIns;
         this.notifications = notifications;
         this.apps = apps;
         this.currentUser = currentUser;
@@ -51,7 +55,8 @@ public class PushController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void registerApp(@Valid @RequestBody AppDevice body) {
         java.util.UUID userId = currentUser.get().userId();
-        newDevices.register(userId, body.token(), () -> apps.register(userId, body.token()));
+        java.time.Instant signedInAt = signedInAt();
+        newDevices.register(userId, body.token(), () -> apps.register(userId, body.token(), signedInAt));
     }
 
     /** Stop notifications to this app (sign-out). 204, also if it wasn't saved. */
@@ -69,8 +74,15 @@ public class PushController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void subscribe(@Valid @RequestBody Subscription body) {
         java.util.UUID userId = currentUser.get().userId();
+        java.time.Instant signedInAt = signedInAt();
         newDevices.register(userId, body.endpoint(), () -> notifications.subscribe(userId, body.endpoint(),
-                body.keys().p256dh(), body.keys().auth()));
+                body.keys().p256dh(), body.keys().auth(), signedInAt));
+    }
+
+    /** When this request's sign-in began; null when it can't be found (then no device is held back). */
+    private java.time.Instant signedInAt() {
+        var who = currentUser.get();
+        return signIns.started(who.userId(), who.sessionId()).orElse(null);
     }
 
     /** Stop notifications on this device (e.g. on sign-out). 204, also if it wasn't saved. */

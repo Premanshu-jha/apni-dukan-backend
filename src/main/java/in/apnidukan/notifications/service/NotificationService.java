@@ -223,7 +223,7 @@ public class NotificationService implements Notifications {
      * and the keys must have the right sizes.
      */
     @Transactional
-    public void subscribe(UUID userId, String endpoint, String p256dh, String auth) {
+    public void subscribe(UUID userId, String endpoint, String p256dh, String auth, Instant signedInAt) {
         if (!PushEndpoints.allowed(endpoint)) {
             throw invalid("endpoint", "is not a known push service address");
         }
@@ -234,7 +234,7 @@ public class NotificationService implements Notifications {
             throw invalid("keys.auth", "must be a 16-byte secret, base64url");
         }
         devices.save(userId, endpoint, p256dh, auth, clock.instant());
-        devices.trim(userId, MAX_DEVICES, clock.instant());
+        devices.trim(userId, MAX_DEVICES, signedInAt, clock.instant());
     }
 
     @Transactional

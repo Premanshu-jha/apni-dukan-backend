@@ -362,11 +362,12 @@ The customer and partner apps both have it (Profile / More → Mobile → Change
    already has an account is refused: at most 5 numbers a day can be asked about. The code to the new number and the
    second code are each bound to this account and that new number (another account's code, or the code sent for
    another number, doesn't work). The second code goes to the verified email, or, without one, by SMS to the
-   account's current number, so a borrowed phone with the app open can't move the account alone. Without a verified
-   email, a SIM swap would have both codes: so then the change is allowed only from a sign-in at least 24 hours old
-   (`AuthService.requireSettled`: the oldest kept token of this device's sign-in; both steps; 409
-   `PHONE_CHANGE_TOO_SOON` "For your safety, add and verify your email to change your number now, or try again after
-   {time}." with `details.retryAt`). Recovery is unchanged (it is done by email).
+   account's current number, so a borrowed phone with the app open can't move the account alone. A SIM swap would
+   have the number's code, and could add its own email: so the change is allowed only once both this sign-in and
+   the verified email (if any) are at least 24 hours old, max(sign-in start, email verified) + 24 hours
+   (`AuthService.requireSettled`: the sign-in's start is the oldest kept token of it; both steps; 409
+   `PHONE_CHANGE_TOO_SOON` "For your safety, you can change your number after {time}." with `details.retryAt`;
+   Nikhil's F1 and F4). Recovery through an email verified under 24 hours ago is answered as if no account had it.
 2. `POST /me/phone`: both codes are checked first. Then, under the user row's lock, everything is checked again (the
    refusals above, the number still free, the second code still the right kind: an email verified meanwhile answers
    `SEND_CODES_AGAIN`). The number is set; shop invitations and hand-over requests waiting for the old number are
@@ -2729,11 +2730,16 @@ next to the browsers' Web Push; the website keeps working exactly as before.
   `-`, 20 to 1000 characters): anything else is 400 `VALIDATION_FAILED` on `token`.
 - **New devices, and those pushed off (Nikhil's F1, V249):** an account adds at most 5 new devices an hour
   (`NewDeviceLimit`, both endpoints together; one it has already doesn't count; 429 `TOO_MANY_REQUESTS` with
-  Retry-After). A device pushed off the ten, or signed out everywhere, moves to `push_devices_retired` (same id) and is
-  kept 30 days (`MessageCleanupJob` deletes it then) for the account-moved message only; registered again by anyone,
-  it leaves that table. The account-moved message is one row for exactly the devices from before the move
-  (`notification_jobs.to_devices`, at most 20, the longest registered first), sent by `NotificationSendJob` with its
-  retries; FCM and Web Push keep it 28 days (`NotificationSendJob.ttl`; every other message 6 hours).
+  Retry-After). A device pushed off the ten (TRIMMED, kept 90 days) or signed out everywhere (SIGNED_OUT, 30 days)
+  moves to `push_devices_retired` (same id) for the account-moved message only (`MessageCleanupJob` deletes it then,
+  and a deleted account's once no account-moved message waits for it); registered again by anyone, it leaves that
+  table. A device keeps its first registration (`first_registered_at`, V250) when it registers again, and one first
+  registered before the sign-in registering a new device is never pushed off to make room (F1c; if those fill the
+  ten, the newest stays off). The account-moved message is one row for exactly the devices from before the move
+  (`notification_jobs.to_devices`: every one first registered before the moving sign-in, and at most 20 after it),
+  sent by `NotificationSendJob` with its retries, only to devices still its person's (K2); FCM and Web Push keep it
+  28 days (`NotificationSendJob.ttl`; every other message 6 hours). Deleting the account doesn't cancel it, empty it
+  or forget its devices while it waits (F2b).
 - **Is it on?** `GET /push/public-key` answers `{publicKey, appPush}`: `appPush` is true when Firebase is set up on the
   server (`FIREBASE_SERVICE_ACCOUNT`). Off, `POST /me/push-devices` answers 409 `APP_PUSH_OFF` and the app says
   notifications aren't available yet; nothing else changes.

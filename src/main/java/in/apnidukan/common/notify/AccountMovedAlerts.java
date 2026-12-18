@@ -15,10 +15,13 @@ public interface AccountMovedAlerts {
     /**
      * In the move's own transaction, <b>before</b> the account is signed out everywhere: one message row (Nikhil's F2)
      * that is the bell's message and a push to exactly the devices from before the move: the account's devices now
-     * and those trimmed off or signed out in the last 30 days (F1), never only the new phone. Sent by the send job
-     * with its retries (a restart after the commit loses nothing), kept by the push services up to 28 days.
+     * and those pushed off (90 days) or signed out (30 days) since (F1), never only the new phone. Sent by the send
+     * job with its retries (a restart after the commit loses nothing), kept by the push services up to 28 days.
      *
-     * @param last4 the last 4 digits of the new phone number
+     * @param last4      the last 4 digits of the new phone number
+     * @param signedInAt when the sign-in moving it began (a phone change); null when no sign-in of the account moves
+     *                   it (recovery, the team): every device registered before it gets the message (F1b), and at
+     *                   most 20 registered since
      */
-    void moved(UUID userId, String last4);
+    void moved(UUID userId, String last4, java.time.Instant signedInAt);
 }

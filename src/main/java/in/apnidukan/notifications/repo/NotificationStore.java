@@ -257,8 +257,11 @@ public class NotificationStore {
      * out empty.
      */
     public int cancelPendingForUser(UUID userId, Instant now) {
+        // Nikhil's F2b: never an account-moved message (to the devices from before a move): deleting the account
+        // straight after moving it doesn't stop the warning to the old owner's devices
         return jdbc.update("UPDATE notification_jobs SET status = 'CANCELLED', finished_at = ? "
-                + "WHERE (user_id = ? OR about_user_id = ?) AND status = 'PENDING'", at(now), userId, userId);
+                + "WHERE (user_id = ? OR about_user_id = ?) AND status = 'PENDING' AND to_devices IS NULL", at(now),
+                userId, userId);
     }
 
     // ---------- salon messages of people who left a salon (SalonMessagePurgeJob) ----------
@@ -381,7 +384,8 @@ public class NotificationStore {
                 emptied AS (
                     UPDATE notification_jobs SET title = '', body = '', url = NULL, sms_variables = NULL
                     WHERE id IN (SELECT id FROM slice)
-                    AND NOT (title = '' AND body = '' AND url IS NULL AND sms_variables IS NULL))
+                    AND NOT (title = '' AND body = '' AND url IS NULL AND sms_variables IS NULL)
+                    AND NOT (status = 'PENDING' AND to_devices IS NOT NULL))
                 SELECT id FROM slice ORDER BY id DESC LIMIT 1""", UUID.class, userId, afterId, max);
         return last.stream().findFirst();
     }

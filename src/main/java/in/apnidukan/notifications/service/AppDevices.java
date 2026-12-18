@@ -45,7 +45,7 @@ public class AppDevices {
      * before). 409 APP_PUSH_OFF while Firebase isn't set up; 400 for something that isn't a token.
      */
     @Transactional
-    public void register(UUID userId, String token) {
+    public void register(UUID userId, String token, java.time.Instant signedInAt) {
         if (!sender.configured()) {
             throw new ApiException(HttpStatus.CONFLICT, "APP_PUSH_OFF",
                     "Notifications for the app aren't available yet");
@@ -55,7 +55,7 @@ public class AppDevices {
                     Map.of("token", "is not an FCM registration token"));
         }
         devices.saveApp(userId, token, clock.instant());
-        devices.trim(userId, NotificationService.MAX_DEVICES, clock.instant());
+        devices.trim(userId, NotificationService.MAX_DEVICES, signedInAt, clock.instant());
     }
 
     /** Stops notifications to this app (sign-out). Also fine if it wasn't saved. */
