@@ -291,6 +291,32 @@ class PrioritySupportIntegrationTest {
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         List<?> waiting = list(r);
         assertThat(waiting).hasSize(2);
+        // The counts and each ticket's own due time, so the admin keeps no copy of the rule
+        assertThat(map(get("/admin/tickets/counts", boss).body())).containsEntry("callbacksWaiting", 2)
+                .containsEntry("callbacksOverdue", 1);
+        Map<String, String> dueById = new java.util.HashMap<>();
+        for (Object item : list(get("/admin/tickets?pro=true", boss))) {
+            Map<?, ?> m = (Map<?, ?>) item;
+            if (m.get("callbackAt") != null) {
+                dueById.put((String) m.get("requester"), (String) m.get("callbackDueAt"));
+            }
+        }
+        assertThat(dueById).containsEntry("Sharma", india("2026-12-18T10:00").toString());
+        // An older call-back without a stored due time: due at once (its callbackDueAt is when asked)
+        java.sql.Timestamp vermaDue = jdbc.queryForObject("SELECT callback_due_at FROM tickets WHERE requester_id = ? "
+                + "AND callback_done_at IS NULL", java.sql.Timestamp.class, growOwner);
+        jdbc.update("UPDATE tickets SET callback_due_at = NULL WHERE requester_id = ?", growOwner);
+        assertThat(map(get("/admin/tickets/counts", boss).body())).containsEntry("callbacksWaiting", 2)
+                .containsEntry("callbacksOverdue", 2);
+        for (Object item : list(get("/admin/tickets?pro=true", boss))) {
+            Map<?, ?> m = (Map<?, ?>) item;
+            if (m.get("callbackAt") != null) {
+                assertThat(m.get("callbackDueAt")).as(String.valueOf(m.get("requester")))
+                        .isEqualTo(m.get("requester").equals("Sharma") ? india("2026-12-18T10:00").toString()
+                                : m.get("callbackAt"));
+            }
+        }
+        jdbc.update("UPDATE tickets SET callback_due_at = ? WHERE requester_id = ?", vermaDue, growOwner);
         Map<Object, Object> first = new java.util.HashMap<>((Map<?, ?>) waiting.get(0));
         assertThat(first).containsEntry("salonName", nameOf(pro)).containsEntry("shopId", pro.toString())
                 .containsEntry("phone", "98480 12345").containsEntry("requester", "Sharma")

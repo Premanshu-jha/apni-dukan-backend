@@ -381,7 +381,13 @@ null ("Walk-ins count for loyalty only with their number").
 ## 6. Priority support (Pro) — built (stream C)
 
 - Tickets from someone (owner, helper, barber) of a Pro salon get `"pro": true` when made (kept if the salon drops
-  later); admin list items have `pro`, `callbackAt`, `callbackDoneAt`; `GET /api/v1/admin/tickets?pro=true`.
+  later); admin list items (and a ticket's own page) have `pro`, `callbackAt`, `callbackDoneAt` and `callbackDueAt`
+  (when the call-back is due: the stored due time, the next 10 AM after asking; an older call-back without one: its
+  `callbackAt`, so due at once; null for other tickets); `GET /api/v1/admin/tickets?pro=true`.
+  `GET /api/v1/admin/tickets/counts` adds `callbacksWaiting` (call-backs not marked called, on tickets not resolved)
+  and `callbacksOverdue` (those due by now, by `callbackDueAt`), for the same people as its other counts (a support
+  person's own tickets, a super admin's everyone's). Use these, not the admin's own copy of the 10 AM rule. Due soon
+  and Overdue (views and counts) take an older call-back without a stored due time as due at once too.
 - "We reply to Pro salons first": `GET /api/v1/admin/tickets` (every view but `TO_TELL`) lists Pro tickets first on
   every page, then newest activity. The next page: `before`, `beforeId` and `beforePro` — the last item's
   `lastMessageAt`, `id` and `pro` (`beforePro` may be left out: read from that ticket). Read in index order, one
