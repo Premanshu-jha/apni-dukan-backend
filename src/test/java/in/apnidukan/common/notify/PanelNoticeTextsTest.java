@@ -90,6 +90,26 @@ class PanelNoticeTextsTest {
         assertThat(NoticeTexts.body(Language.EN, ending)).contains("Set up AutoPay (Clozest Grow, ₹999 a month) in "
                 + "Clozest so customers can keep booking you. Your first payment is on 10 Dec 2026, or on the day you "
                 + "set up AutoPay if that's later.");
+        // Pooja's M3, and the first-payment day in every language (Lakshmi): filled in, the plan and its price named
+        for (String key : List.of("SUBSCRIPTION_FIRST_CHARGE", "SUBSCRIPTION_FIRST_CHARGE_PAID")) {
+            Text first = Text.of(key, Map.of("day", day, "plan", "Clozest Grow", "price", IndianRupees.format(999)));
+            for (Language l : Language.values()) {
+                assertThat(NoticeTexts.title(l, first)).as(l.code() + " " + key)
+                        .hasValueSatisfying(t -> assertThat(t).contains("AutoPay").contains("2026").doesNotContain("{"));
+                assertThat(NoticeTexts.body(l, first)).as(l.code() + " " + key).hasValueSatisfying(b -> assertThat(b)
+                        .contains("Clozest Grow").contains("₹999").contains("AutoPay").contains("2026")
+                        .doesNotContain("{"));
+            }
+        }
+        assertThat(NoticeTexts.body(Language.EN, Text.of("SUBSCRIPTION_FIRST_CHARGE_PAID", Map.of("day", day, "plan",
+                "Clozest Grow", "price", IndianRupees.format(999))))).contains("Your paid month ends on 10 Dec 2026: "
+                + "Clozest Grow, ₹999, is taken by AutoPay then. To stop it, open Subscription in the app.");
+        for (Language l : Language.values()) {
+            assertThat(NoticeTexts.body(l, pick)).as(l.code()).hasValueSatisfying(b -> assertThat(b)
+                    .contains("AutoPay").contains("2026").doesNotContain("{"));
+            assertThat(NoticeTexts.body(l, ending)).as(l.code()).hasValueSatisfying(b -> assertThat(b)
+                    .contains("Clozest Grow, ₹999 a month").contains("2026").doesNotContain("{"));
+        }
         // Neha's 1b: a trial salon that picked no plan is asked to pick one at the end and once hidden too, with no
         // plan or price named
         Text ended = Text.of("SUBSCRIPTION_ENDED_PICK", Map.of("what", Text.of("sub.freeTrial"), "payBy", day));
