@@ -148,6 +148,18 @@ class PanelNoticeTextsTest {
     }
 
     @Test
+    void theAccountMovedWarningNamesTheNewNumbersEndAndOurNumberInEveryLanguage() {
+        Text moved = Text.of("ACCOUNT_MOVED", Map.of("last4", "4821"));
+        assertThat(NoticeTexts.body(Language.EN, moved)).contains("Your Clozest account was moved to a new phone number "
+                + "ending 4821. If this wasn't you, contact us at once: +91 63016 47629.");
+        for (Language l : Language.values()) {
+            assertThat(NoticeTexts.title(l, moved)).as(l.code()).isPresent();
+            assertThat(NoticeTexts.body(l, moved)).as(l.code()).hasValueSatisfying(b -> assertThat(b).contains("4821")
+                    .contains("Clozest").contains("+91 63016 47629").doesNotContain("{"));
+        }
+    }
+
+    @Test
     void theAppBirthdayWishIsInTheReadersLanguage() {
         Text wish = Text.of("BOOKING_BIRTHDAY", Map.of("salon", "Sharma Hair"));
         assertThat(NoticeTexts.title(Language.EN, wish)).contains("Happy birthday!");
