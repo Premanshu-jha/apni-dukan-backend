@@ -294,6 +294,8 @@ class PlanChangeIntegrationTest {
     @Autowired in.apnidukan.shops.service.PaymentFollowUps followUps;
     @Autowired in.apnidukan.shops.service.PaymentFollowUpJob followUpJob;
     @Autowired in.apnidukan.shops.repo.PaymentFollowUpStore queue;
+    @Autowired in.apnidukan.shops.repo.PlayReportStore playReportStore;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactionManager;
 
     RestClient http;
     UUID boss;
@@ -755,6 +757,94 @@ class PlanChangeIntegrationTest {
                 .containsExactly("pay_BAD", "pay_NEW");
         assertThat(jdbc.queryForList("SELECT id FROM play_external_refunds ORDER BY id", String.class))
                 .containsExactly("r-3", "r-4");
+    }
+
+    @Test
+    void everyPaymentItemOnlyAPersonCanFinishIsOnTheByHandListWithWhatToDoAndLeavesItWhenDone() {
+        // Deepak's 1 and 2: one list (with ids, what to do, and its actions), counted for the menu's alert
+        approve();
+        Instant now = CLOCK.instant();
+        planChange(salon, "order_BH", "OPEN");
+        jdbc.update("INSERT INTO payment_follow_ups (kind, ref_id, razorpay_order_id, amount_paise, status, run_at, "
+                + "attempts, created_at) VALUES ('RAZORPAY_CAPTURE', 'pay_BH', 'order_BH', 41900, 'FAILED', ?, 30, ?)",
+                ts(now), ts(now));
+        jdbc.update("INSERT INTO payment_follow_ups (kind, ref_id, shop_id, purchase_token, amount_paise, status, "
+                + "run_at, attempts, created_at) VALUES ('PLAY_ORDER_REFUND', 'GPA.1111-BH..0', ?, 'tok-bh', 99900, "
+                + "'FAILED', ?, 30, ?)", salon, ts(now), ts(now));
+        String report = "INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                + "VALUES (?, ?, ?, 'sub_BH', NULL, NULL, 99900, ?, ?, ?, ?, ?)";
+        jdbc.update(report, "s-sub_REF", "pay_REF", salon, ts(now), "TELANGANA", "REFUSED", ts(now), ts(now));
+        jdbc.update(report, "s-sub_LATE", "pay_LATE", salon, ts(now), "TELANGANA", "PENDING",
+                ts(now.plus(Duration.ofDays(1))), ts(now.minus(Duration.ofHours(21))));
+        jdbc.update(report, "s-sub_NEW", "pay_NEW", salon, ts(now), "TELANGANA", "PENDING",
+                ts(now.plus(Duration.ofDays(1))), ts(now.minus(Duration.ofHours(1))));
+        // A salon whose PIN code has no state: the report is kept (NO_STATE), not lost
+        jdbc.update("UPDATE shops SET pincode = '990001' WHERE id = ?", salon);
+        assertThat(playReportStore.queue("s-sub_PIN", "pay_PIN", salon, "sub_BH", null, null, 99900, now, null, now))
+                .isTrue();
+        assertThat(count("play_external_transactions WHERE id = 's-sub_PIN' AND status = 'NO_STATE' "
+                + "AND tax_state IS NULL")).isEqualTo(1);
+        jdbc.update("INSERT INTO play_external_refunds (id, transaction_id, payment_id, shop_id, amount_paise, "
+                + "full_refund, refund_time, status, attempts, next_try_at, created_at) VALUES ('r-pay_REF', "
+                + "'s-sub_REF', 'pay_REF', ?, 99900, true, ?, 'FAILED', 30, ?, ?)", salon, ts(now), ts(now), ts(now));
+        // Met by the code with nothing else to keep it: a charge no salon has
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(t ->
+                subscriptionStore.needsAttention("CHARGE_NO_SALON", "pay_NS", null, "subscription sub_NS", now));
+
+        Reply list = get("/admin/subscriptions/by-hand", boss);
+        assertThat(list.status()).as(list.text()).isEqualTo(200);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> items = (List<Map<String, Object>>) list.rawBody();
+        assertThat(items).extracting(i -> i.get("kind") + " " + i.get("refId") + " " + i.get("status"))
+                .containsExactlyInAnyOrder("CAPTURE_FAILED pay_BH FAILED",
+                        "PLAY_ORDER_REFUND_FAILED GPA.1111-BH..0 FAILED", "PLAY_REPORT s-sub_REF REFUSED",
+                        "PLAY_REPORT s-sub_LATE LATE", "PLAY_REPORT s-sub_PIN NO_STATE",
+                        "PLAY_REFUND_REPORT r-pay_REF FAILED", "CHARGE_NO_SALON pay_NS OPEN");
+        assertThat(items).filteredOn(i -> "pay_BH".equals(i.get("refId"))).singleElement().satisfies(i -> {
+            assertThat(i).containsEntry("shopId", salon.toString()).containsEntry("actions", List.of("DONE"));
+            assertThat((String) i.get("todo")).contains("capture it in Razorpay's dashboard");
+        });
+        assertThat(items).filteredOn(i -> "s-sub_PIN".equals(i.get("refId"))).singleElement().satisfies(i -> {
+            assertThat(i).containsEntry("actions", List.of("RESEND", "DONE"));
+            assertThat((String) i.get("todo")).contains("Fix the salon's PIN code, then send the report again");
+        });
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("byHand", 7);
+
+        // Done (with how): off the list, on the salon's timeline; a second time: 404 NOT_WAITING
+        assertThat(post("/admin/subscriptions/by-hand/CAPTURE_FAILED/pay_BH/done", Map.of("note", "no"), boss).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThat(post("/admin/subscriptions/by-hand/CAPTURE_FAILED/pay_BH/done",
+                Map.of("note", "Captured in the dashboard"), boss).status()).isEqualTo(204);
+        assertThat(count("shop_events WHERE shop_id = '" + salon + "' AND note LIKE 'Payment item done by hand%"
+                + "pay_BH): Captured in the dashboard'")).isEqualTo(1);
+        assertThat(post("/admin/subscriptions/by-hand/CAPTURE_FAILED/pay_BH/done",
+                Map.of("note", "Captured in the dashboard"), boss).code()).isEqualTo("NOT_WAITING");
+        assertThat(post("/admin/subscriptions/by-hand/CHARGE_NO_SALON/pay_NS/done",
+                Map.of("note", "Refunded in the dashboard"), boss).status()).isEqualTo(204);
+        // Resend: only Play reports; the PIN code fixed first
+        assertThat(post("/admin/subscriptions/by-hand/PLAY_ORDER_REFUND_FAILED/GPA.1111-BH..0/resend", null, boss)
+                .code()).isEqualTo("NOT_RESENDABLE");
+        assertThat(post("/admin/subscriptions/by-hand/PLAY_REPORT/s-sub_PIN/resend", null, boss).code())
+                .isEqualTo("PIN_HAS_NO_STATE");
+        jdbc.update("UPDATE shops SET pincode = '500087' WHERE id = ?", salon);
+        assertThat(post("/admin/subscriptions/by-hand/PLAY_REPORT/s-sub_PIN/resend", null, boss).status())
+                .isEqualTo(204);
+        assertThat(count("play_external_transactions WHERE id = 's-sub_PIN' AND status = 'PENDING' "
+                + "AND tax_state = 'TELANGANA' AND attempts = 0")).isEqualTo(1);
+        assertThat(post("/admin/subscriptions/by-hand/PLAY_REFUND_REPORT/r-pay_REF/resend", null, boss).status())
+                .isEqualTo(204);
+        assertThat(count("play_external_refunds WHERE id = 'r-pay_REF' AND status = 'PENDING' AND attempts = 0"))
+                .isEqualTo(1);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> left = (List<Map<String, Object>>) get("/admin/subscriptions/by-hand", boss).rawBody();
+        assertThat(left).extracting(i -> i.get("kind") + " " + i.get("refId")).containsExactlyInAnyOrder(
+                "PLAY_ORDER_REFUND_FAILED GPA.1111-BH..0", "PLAY_REPORT s-sub_REF", "PLAY_REPORT s-sub_LATE");
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("byHand", 3);
+        // Super admins only
+        UUID agent = person("9000000010");
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT' WHERE id = ?", agent);
+        assertThat(get("/admin/subscriptions/by-hand", agent).code()).isEqualTo("SUPER_ADMIN_ONLY");
     }
 
     // ---------- upgrade: the difference, then the new AutoPay ----------

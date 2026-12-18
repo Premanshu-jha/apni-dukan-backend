@@ -873,6 +873,23 @@ public class SubscriptionStore {
                 + "WHERE received_at < ? LIMIT ?)", ts(before), limit);
     }
 
+    /**
+     * Deepak's 1: something only a person can finish, met where nothing else keeps it (payment_attention, V246): on
+     * the admin's By hand list until someone marks it done. Once per (kind, refId). In the caller's transaction.
+     */
+    public void needsAttention(String kind, String refId, UUID shopId, String detail, Instant now) {
+        jdbc.update("INSERT INTO payment_attention (kind, ref_id, shop_id, detail, created_at) VALUES (?, ?, ?, ?, ?) "
+                + "ON CONFLICT (kind, ref_id) DO NOTHING", kind, refId, shopId,
+                detail == null || detail.length() <= 300 ? detail : detail.substring(0, 300), ts(now));
+    }
+
+    /** Deepak's 3: the owner stopped AutoPay in the app: a line on the salon's timeline (shop_events). */
+    public void ownerStoppedAutoPay(UUID shopId, UUID ownerId, Instant now) {
+        jdbc.update("INSERT INTO shop_events (id, shop_id, at, by_user, by_admin, event, note) "
+                + "VALUES (?, ?, ?, ?, false, 'NOTE', 'AutoPay stopped by the owner in the app')", UUID.randomUUID(),
+                shopId, ts(now), ownerId);
+    }
+
     private static Timestamp ts(Instant i) {
         return i == null ? null : Timestamp.from(i);
     }
