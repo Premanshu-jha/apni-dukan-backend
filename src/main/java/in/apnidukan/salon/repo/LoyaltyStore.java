@@ -417,6 +417,10 @@ public class LoyaltyStore {
      */
     public record FreeTimesRead(Integer every, Integer percent, Instant proFrom, Instant proUntil,
                                 Integer rewardPercent, Instant rewardEarnedAt, List<Counted> visits) {
+
+        public FreeTimesRead {
+            visits = List.copyOf(visits);
+        }
     }
 
     public FreeTimesRead freeTimesRead(UUID shopId, String who, int limit) {
