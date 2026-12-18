@@ -941,8 +941,12 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 .map(c -> new in.apnidukan.common.context.ShopPlanSummaries.LastPayment(c.paidAt(),
                         c.refunded() ? "REFUNDED" : c.refunding() ? "REFUNDING" : "PAID", c.test()))
                 .orElse(null);
+        // Neha's 1c: in the free trial nothing is charged at Pro's price: the price its AutoPay will charge when one is
+        // on, else 0 (the free trial; state TRIAL says so)
+        int price = row != null && PlanRules.trialInEffect(row, now) ? ("ON".equals(autoPay) ? priceFor(row) : 0)
+                : catalog.price(plan);
         return Optional.of(new in.apnidukan.common.context.ShopPlanSummaries.PlanSummary(plan.name(),
-                catalog.price(plan), v.state(), v.trialEndsAt(), v.paidUntil(), autoPay, paysWith, method, change,
+                price, v.state(), v.trialEndsAt(), v.paidUntil(), autoPay, paysWith, method, change,
                 last));
     }
 
@@ -1299,6 +1303,16 @@ public class SubscriptionService implements SmartInitializingSingleton {
     public boolean inFreeTrial(UUID shopId) {
         Instant now = now();
         return store.find(shopId).map(r -> PlanRules.trialInEffect(r, now)).orElse(false);
+    }
+
+    /**
+     * When the salon's plan in effect stopped being Pro, as its subscription row shows it (PlanRules.proEndedAt), for
+     * loyalty's 30 days; empty when it can't say (the caller takes the moment it noticed) or Pro is in effect.
+     */
+    @Transactional(readOnly = true)
+    public Optional<Instant> proEndedAt(UUID shopId) {
+        Instant now = now();
+        return store.find(shopId).map(r -> PlanRules.proEndedAt(r, now));
     }
 
     /** inFreeTrial for several salons, in one read (those without a subscription row are left out). */

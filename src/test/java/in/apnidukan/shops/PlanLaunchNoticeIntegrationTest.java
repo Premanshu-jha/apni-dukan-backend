@@ -145,6 +145,25 @@ class PlanLaunchNoticeIntegrationTest {
     }
 
     @Test
+    void onlySalonsWhoseTrialIsInEffectAreToldTheyHavePro() {
+        // Neha's 1a: the notice promises Pro; a salon paid past its trial's end is still in its trial (told), one
+        // whose trial is over isn't
+        UUID paidAhead = salon(person(), true, "APPROVED");
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, bookable_until = ? WHERE shop_id = ?",
+                Timestamp.from(NOW.plusSeconds(86_400L * 40)), Timestamp.from(NOW.plusSeconds(86_400L * 44)),
+                paidAhead);
+        UUID over = salon(person(), true, "APPROVED");
+        jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, paid_until = ?, bookable_until = ? "
+                        + "WHERE shop_id = ?", Timestamp.from(NOW.minusSeconds(60)),
+                Timestamp.from(NOW.plusSeconds(86_400L * 20)), Timestamp.from(NOW.plusSeconds(86_400L * 24)), over);
+        assertThat(job.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForList("SELECT shop_id FROM plan_launch_notices", UUID.class))
+                .containsExactly(paidAhead);
+        assertThat(subscriptions.inFreeTrial(paidAhead)).isTrue();
+        assertThat(subscriptions.planInEffect(paidAhead)).contains(in.apnidukan.shops.domain.Plan.PRO);
+    }
+
+    @Test
     void noMessagesAtNight() {
         salon(person(), true, "APPROVED");
         CLOCK.set(LocalDate.of(2026, 12, 18).atTime(21, 30).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());

@@ -401,6 +401,23 @@ class PrioritySupportIntegrationTest {
                 pro);
         assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay", "ON")
                 .containsEntry("paysWith", "GOOGLE_PLAY").containsEntry("autoPayMethod", "GOOGLE_PLAY");
+
+        // Neha's 1c: in the free trial (Pro, nothing charged at Pro's price) support never sees ₹1,999: without AutoPay
+        // 0 (the free trial, state TRIAL), with AutoPay set up the price its AutoPay will charge (Grow's ₹999)
+        jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, paid_until = NULL, paid_plan = NULL, plan = NULL, "
+                + "bookable_until = ?, razorpay_subscription_id = NULL, razorpay_status = NULL, "
+                + "play_purchase_token = NULL, play_auto_renewing = false, play_expires_at = NULL WHERE shop_id = ?",
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(10))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(13))), pro);
+        jdbc.update("DELETE FROM razorpay_cancellations WHERE subscription_id = 'sub_SUPPORT1'");
+        jdbc.update("DELETE FROM play_dropped_purchases");
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("plan", "PRO")
+                .containsEntry("state", "TRIAL").containsEntry("autoPay", "OFF").containsEntry("pricePerMonth", 0);
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = 'sub_SUPPORT2', razorpay_status = "
+                + "'AUTHENTICATED', plan = 'GROW', subscription_made_at = ? WHERE shop_id = ?",
+                java.sql.Timestamp.from(NOW), pro);
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("plan", "PRO")
+                .containsEntry("autoPay", "ON").containsEntry("pricePerMonth", 999);
     }
 
     // ---------- helpers ----------

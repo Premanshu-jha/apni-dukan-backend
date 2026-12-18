@@ -35,7 +35,7 @@ import java.util.UUID;
  * 200 salons a transaction, one server at a time (JobLeases), only from 9 AM to 9 PM India time (no messages at night,
  * as the subscription notices). Salons created after the release (release_marks, V230) are never told, and nobody is
  * told before the trials were counted from the release (subscription_enforcement: written by the first server with
- * payments set up; PlanLaunchStore.due).
+ * payments set up; PlanLaunchStore.due), nor a salon whose free trial isn't in effect (the notice promises Pro).
  */
 @Component
 public class PlanLaunchNoticeJob {
@@ -105,7 +105,7 @@ public class PlanLaunchNoticeJob {
         int told = 0;
         List<UUID> batch;
         do {
-            batch = store.due(BATCH);
+            batch = store.due(now, BATCH);
             List<UUID> these = batch;
             Integer sent = transactions.execute(s -> {
                 int n = 0;

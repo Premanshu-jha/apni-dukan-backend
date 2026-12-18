@@ -32,6 +32,14 @@ public interface SalonPlanSource {
         return out;
     }
 
+    /**
+     * When the salon's plan in effect stopped being Pro, from its subscription, for loyalty's 30 days (Neha's 3a);
+     * empty when this source can't say (the salon module then takes the moment it noticed).
+     */
+    default Optional<java.time.Instant> proEndedAt(UUID shopId) {
+        return Optional.empty();
+    }
+
     /** The plans of several salons (those with a subscription; the others left out), for a job's batch. */
     default Map<UUID, String> plansOf(Collection<UUID> shopIds) {
         Map<UUID, String> out = new HashMap<>();

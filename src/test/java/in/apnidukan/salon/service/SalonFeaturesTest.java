@@ -43,4 +43,26 @@ class SalonFeaturesTest {
         plans.load(List.of(grow, none));
         verify(store, times(1)).plansOf(any());
     }
+
+    @Test
+    void theCapIsTheSameOneAtATimeAndForAJobsRound() {
+        // Neha's 5a: SalonFeatures.cap(UUID) and Cache.cap take the one rule: the trial's 150 on Pro in the free trial
+        SalonPlanStore store = mock(SalonPlanStore.class);
+        UUID trial = UUID.randomUUID();
+        UUID paidPro = UUID.randomUUID();
+        UUID grow = UUID.randomUUID();
+        UUID start = UUID.randomUUID();
+        when(store.planOf(trial)).thenReturn(java.util.Optional.of(SalonPlan.PRO));
+        when(store.planOf(paidPro)).thenReturn(java.util.Optional.of(SalonPlan.PRO));
+        when(store.planOf(grow)).thenReturn(java.util.Optional.of(SalonPlan.GROW));
+        when(store.planOf(start)).thenReturn(java.util.Optional.of(SalonPlan.START));
+        when(store.inFreeTrial(trial)).thenReturn(true);
+        SalonFeatures features = new SalonFeatures(store);
+        SalonFeatures.Cache round = features.cache();
+        Map<UUID, Integer> expected = Map.of(trial, 150, paidPro, 300, grow, 150, start, 0);
+        expected.forEach((shop, cap) -> {
+            assertThat(features.cap(shop)).as("one at a time").isEqualTo(cap);
+            assertThat(round.cap(shop)).as("a job's round").isEqualTo(cap);
+        });
+    }
 }

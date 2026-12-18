@@ -262,8 +262,8 @@ class SubscriptionIntegrationTest {
         assertThat(Instant.parse((String) mine.body().get("hiddenFrom"))).isEqualTo(HIDDEN);
         assertThat(HIDDEN).isEqualTo(LocalDate.of(2026, 12, 14).atStartOfDay(INDIA).toInstant());
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
-                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026. Before then, pick your plan "
-                + "in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
+                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026, with up to 150 "
+                + "WhatsApp messages a month. Before then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
                 + "now.%'"))
                 .isEqualTo(1);
 
@@ -1240,6 +1240,11 @@ class SubscriptionIntegrationTest {
         // "Pay by" names the grace's last day: hidden from midnight starting the day after
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDED' AND body LIKE '%by 13 Dec 2026, or "
                 + "customers won''t find your salon from the next day.'")).isEqualTo(1);
+        // Neha's 1b: no plan picked, so none is named or priced at the end either
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDED' AND title = 'Your free trial has ended' "
+                + "AND body = 'Pick your plan and pay in Clozest by 13 Dec 2026, or customers won''t find your salon "
+                + "from the next day.'")).as(String.valueOf(jdbc.queryForList("SELECT body FROM notification_jobs "
+                        + "WHERE type = 'SUBSCRIPTION_ENDED'"))).isEqualTo(1);
         // The grace's last day, evening: still not hidden, nothing new
         CLOCK.set(HIDDEN.minus(Duration.ofHours(4)));
         assertThat(notices.runOnce()).isZero();
@@ -1249,11 +1254,32 @@ class SubscriptionIntegrationTest {
         assertThat(notices.runOnce()).isZero();
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_HIDDEN'")).isEqualTo(1);
         assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_HIDDEN' AND body = 'Your salon is hidden on "
-                + "Clozest and takes no new online bookings. Pay for Clozest Grow (₹999 a month) in Clozest to show it "
-                + "again. Bookings already made stay.'")).isEqualTo(1);
+                + "Clozest and takes no new online bookings. Pick your plan and pay in Clozest to show it again. "
+                + "Bookings already made stay.'")).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type LIKE 'SUBSCRIPTION_%' AND (body LIKE '%Clozest Grow%' "
+                + "OR body LIKE '%₹%')")).as("no plan pushed on a salon that picked none").isZero();
         // The helper is never told: only the owner pays
         assertThat(count("notification_jobs WHERE type LIKE 'SUBSCRIPTION_%' AND user_id = '" + helper + "'"))
                 .isZero();
+    }
+
+    @Test
+    void aTrialSalonThatPickedAPlanIsToldThatPlanAndItsPriceAtTheEndAndWhenHidden() {
+        approve();
+        // A checkout for Pro opened in the trial and never approved: the plan was picked, AutoPay isn't running
+        jdbc.update("UPDATE salon_subscriptions SET razorpay_subscription_id = 'sub_PICKED', subscription_made_at = ?, "
+                + "razorpay_status = 'CREATED', plan = 'PRO' WHERE shop_id = ?", Timestamp.from(TUESDAY_10_00), salon);
+        Instant end = TUESDAY_10_00.plus(Duration.ofDays(30));
+        CLOCK.set(end.plusSeconds(60));
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_ENDED' AND body = 'Pay ₹1,999 for Clozest Pro "
+                + "in Clozest by 13 Dec 2026, or customers won''t find your salon from the next day.'"))
+                .as(String.valueOf(jdbc.queryForList("SELECT body FROM notification_jobs"))).isEqualTo(1);
+        CLOCK.set(HIDDEN.plus(Duration.ofHours(10)));
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SUBSCRIPTION_HIDDEN' AND body = 'Your salon is hidden on "
+                + "Clozest and takes no new online bookings. Pay for Clozest Pro (₹1,999 a month) in Clozest to show it "
+                + "again. Bookings already made stay.'")).isEqualTo(1);
     }
 
     @Test

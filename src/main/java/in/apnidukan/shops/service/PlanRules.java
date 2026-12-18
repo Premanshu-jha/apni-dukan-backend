@@ -1,6 +1,7 @@
 package in.apnidukan.shops.service;
 
 import in.apnidukan.shops.domain.Plan;
+import in.apnidukan.shops.repo.SubscriptionStore;
 import in.apnidukan.shops.repo.SubscriptionStore.Row;
 
 import java.time.Duration;
@@ -9,7 +10,11 @@ import java.time.Instant;
 /**
  * Premanshu's plan rules, worked out from the salon's subscription row (see "Plans" in the README):
  * <ul>
- *   <li>The 30-day free trial gives Pro ({@link Plan#TRIAL}; Premanshu, 18 Dec 2026), with Grow's WhatsApp cap.</li>
+ *   <li>The 30-day free trial gives Pro ({@link Plan#TRIAL}; Premanshu, 18 Dec 2026), with Grow's WhatsApp cap, until
+ *       trial_ends_at whatever was paid meanwhile (a salon that paid before the trials were counted again, or whose
+ *       older AutoPay charged on its first start date, keeps Pro until then, as the plans notice promises: Neha's
+ *       1a). The WhatsApp cap stays the trial's until a paid month is recorded (an AutoPay charge on its way after
+ *       the trial isn't one yet: Neha's 2a).</li>
  *   <li>A paid month has the plan it was paid for (salon_subscriptions.paid_plan: the charge's plan, or the higher
  *       one once an upgrade's difference is paid); a row without a plan counts as Grow ({@link Plan#DEFAULT}) (no salon ever paid the
  *       single price of before: nobody stays on it once the plans are on). A downgrade starts with the next month's charge, so the higher plan runs to the
@@ -50,15 +55,22 @@ final class PlanRules {
         return Plan.of(r.paidPlan()).orElse(Plan.DEFAULT);
     }
 
-    /** The free trial is the plan in effect now (Pro's features, Grow's WhatsApp cap). */
+    /**
+     * The free trial is the plan in effect now (Pro's features, Grow's WhatsApp cap): before trial_ends_at, whatever
+     * was paid (Neha's 1a); and after it while nothing was ever paid and AutoPay's first charge is on its way (Neha's
+     * 2a: Pro's 300 messages come only with a recorded paid month).
+     */
     static boolean trialInEffect(Row r, Instant now) {
-        return r != null && inTrial(r) && now.isBefore(r.accessUntil());
+        return r != null && (now.isBefore(r.trialEndsAt()) || inTrial(r) && r.autoPayOn(now));
     }
 
     /** The plan in effect now: what the Dashboard (and every plan feature) follows. */
     static Plan inEffect(Row r, Instant now) {
         if (r == null) {
             return Plan.START;
+        }
+        if (now.isBefore(r.trialEndsAt())) {
+            return Plan.TRIAL;   // the trial runs to its end whatever was paid meanwhile (Neha's 1a)
         }
         boolean trial = inTrial(r);
         if (now.isBefore(r.accessUntil())) {
@@ -107,6 +119,50 @@ final class PlanRules {
             return "PLAN_CHANGE_NEEDS_AUTOPAY";
         }
         return null;
+    }
+
+    /**
+     * The first paid month after the trial ends at most this long after it (a month of 28-31 days, and a little more):
+     * only then is the trial's end the moment that paid month's plan took over ({@link #proEndedAt}).
+     */
+    static final Duration FIRST_MONTH = Duration.ofDays(32);
+
+    /**
+     * When the plan in effect stopped being Pro, as the row shows it, for loyalty's 30 days (Neha's 3a): the latest of
+     * the row's own moments (the trial's end when the first paid month follows it, the end of the time paid for, the
+     * day AutoPay's charge was due by, Google Play's renewal due by, the grace's end) at or before {@code now} with Pro
+     * just before it; or the time of Razorpay's latest status if that came between it and now (a charge that failed,
+     * an AutoPay stopped: it may be what changed the plan, so the 30 days never start before it). Null when Pro is in
+     * effect now, when the row can't say (a later month already recorded, a downgrade's charge in, say) or when the
+     * salon pays through Google Play (Google's changes carry no time here): the caller then takes the moment it
+     * noticed.
+     */
+    static Instant proEndedAt(Row r, Instant now) {
+        if (r == null || inEffect(r, now) == Plan.PRO || r.playToken() != null) {
+            return null;
+        }
+        java.util.List<Instant> moments = new java.util.ArrayList<>();
+        moments.add(r.accessUntil());
+        moments.add(r.bookableUntil());
+        Instant autoPayFrom = r.subscriptionMadeAt() != null && r.subscriptionMadeAt().isAfter(r.accessUntil())
+                ? r.subscriptionMadeAt() : r.accessUntil();
+        moments.add(autoPayFrom.plus(SubscriptionStore.AUTOPAY_LATE));
+        if (r.paidUntil() != null && r.paidUntil().isAfter(r.trialEndsAt())
+                && !r.paidUntil().isAfter(r.trialEndsAt().plus(FIRST_MONTH))) {
+            moments.add(r.trialEndsAt());
+        }
+        Instant ended = null;
+        for (Instant m : moments) {
+            if (!m.isAfter(now) && (ended == null || m.isAfter(ended))
+                    && inEffect(r, m.minus(1, java.time.temporal.ChronoUnit.MICROS)) == Plan.PRO) {
+                ended = m;
+            }
+        }
+        if (ended != null && r.razorpayStatusAt() != null && r.razorpayStatusAt().isAfter(ended)
+                && !r.razorpayStatusAt().isAfter(now)) {
+            ended = r.razorpayStatusAt();
+        }
+        return ended;
     }
 
     /** From when a change may start again, when it is too close: the day after the next charge. */

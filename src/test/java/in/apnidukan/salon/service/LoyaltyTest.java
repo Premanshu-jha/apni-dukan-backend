@@ -136,12 +136,15 @@ class LoyaltyTest {
         when(store.onPro(SHOP, NOW)).thenReturn(new Settings(6, 50, NOW, null));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.PRO);
         verify(store).onPro(SHOP, NOW);
-        // Left Pro: the moment it is seen, and 30 days of earned rewards from then
+        // Left Pro: the moment its plan changed (Neha's 3a: not when it was noticed), and 30 days of earned rewards
+        // from then
         when(features.pro(SHOP)).thenReturn(false);
         Instant from = NOW.minus(Duration.ofDays(40));
+        Instant changed = NOW.minus(Duration.ofMinutes(50));
+        when(features.proEndedAt(SHOP, NOW)).thenReturn(changed);
         when(store.settings(SHOP)).thenReturn(Optional.of(new Settings(6, 50, from, null)));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.HONOUR);
-        verify(store).offPro(SHOP, NOW);
+        verify(store).offPro(SHOP, changed);
         Instant left = NOW.minus(Duration.ofDays(29));
         when(store.settings(SHOP)).thenReturn(Optional.of(new Settings(6, 50, from, left)));
         assertThat(loyalty.standing(SHOP, NOW).state()).isEqualTo(Loyalty.State.HONOUR);
@@ -155,6 +158,16 @@ class LoyaltyTest {
         when(store.openReward(SHOP, WHO, true)).thenReturn(Optional.of(earned(50)));
         assertThat(loyalty.price(SHOP, WHO, List.of(line("Haircut", 15_000, null)), NOW).total()).isEqualTo(7_500);
         verify(store, never()).earn(any(), any(), anyInt(), any());
+    }
+
+    @Test
+    void theThirtyDaysKeepTheClockTimeAndCloseExactlyThirtyDaysAfterPro() {
+        Instant left = Instant.parse("2027-01-10T03:30:00Z");   // 9:00 AM India time
+        Settings s = new Settings(6, 50, left.minus(Duration.ofDays(90)), left);
+        assertThat(Loyalty.windowClosed(s, left.plus(Duration.ofDays(30)).minusSeconds(1))).isFalse();
+        assertThat(Loyalty.windowClosed(s, left.plus(Duration.ofDays(30)))).isTrue();
+        assertThat(Loyalty.windowClosed(s, left.plus(Duration.ofDays(30)).plusSeconds(1))).isTrue();
+        assertThat(Loyalty.windowClosed(new Settings(6, 50, left, null), left.plus(Duration.ofDays(400)))).isFalse();
     }
 
     @Test

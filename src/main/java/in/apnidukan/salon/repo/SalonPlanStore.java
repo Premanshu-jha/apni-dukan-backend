@@ -64,6 +64,17 @@ public class SalonPlanStore {
         return out;
     }
 
+    /** When the salon's plan stopped being Pro, as its subscription's source says; empty when none can say. */
+    public Optional<java.time.Instant> proEndedAt(UUID shopId) {
+        for (SalonPlanSource source : sources) {
+            Optional<java.time.Instant> ended = source.proEndedAt(shopId);
+            if (ended.isPresent()) {
+                return ended;
+            }
+        }
+        return Optional.empty();
+    }
+
     /** The plans of several salons as {@link #planOf} gives them, in one read per source and one of salon_plans. */
     public Map<UUID, SalonPlan> plansOf(Collection<UUID> shopIds) {
         Map<UUID, SalonPlan> out = new HashMap<>();

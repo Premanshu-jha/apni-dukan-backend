@@ -271,6 +271,7 @@ class PlanChangeIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired PlanChanges planChanges;
     @Autowired in.apnidukan.shops.service.PlayReports reports;
+    @Autowired in.apnidukan.shops.repo.SubscriptionStore subscriptionStore;
 
     RestClient http;
     UUID boss;
@@ -330,16 +331,20 @@ class PlanChangeIntegrationTest {
         assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
         // The month's WhatsApp line counts against the trial's 150; a paid Pro month has 300
         assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 150);
+        // (a paid Pro month after the trial: the trial runs to its end whatever was paid, Neha's 1a)
         jdbc.update("UPDATE salon_subscriptions SET paid_until = trial_ends_at + interval '30 days', paid_plan = 'PRO', "
                 + "bookable_until = trial_ends_at + interval '33 days' WHERE shop_id = ?", salon);
+        assertThat(get("/salon/whatsapp/month", owner).body()).as("still the trial").containsEntry("cap", 150);
+        CLOCK.set(TRIAL_END.plusSeconds(60));
         assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 300);
         assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 300);
+        CLOCK.set(APPROVED);
         jdbc.update("UPDATE salon_subscriptions SET paid_until = NULL, paid_plan = NULL, "
                 + "bookable_until = trial_ends_at + interval '3 days' WHERE shop_id = ?", salon);
         // The approval's message names the salon's plan (the trial's) with its price
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
-                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026. Before then, pick your plan "
-                + "in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
+                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026, with up to 150 "
+                + "WhatsApp messages a month. Before then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
                 + "now.%'"))
                 .isEqualTo(1);
 
@@ -356,6 +361,55 @@ class PlanChangeIntegrationTest {
         assertThat(CANCELLED).containsExactly((String) start.body().get("subscriptionId"));
         assertThat(post("/shops/me/subscription/checkout", Map.of("plan", "PLATINUM"), owner).code())
                 .isEqualTo("VALIDATION_FAILED");
+    }
+
+    @Test
+    void aSalonThatPaidBeyondItsTrialsEndKeepsTheProTrialUntilThenWithTheTrialsCap() {
+        // Neha's 1a: paid before the trials were counted again (a row without a plan: Grow, Plan.DEFAULT), up to
+        // after the trial's end; no AutoPay running
+        approve();
+        jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, bookable_until = ? WHERE shop_id = ?",
+                ts(TRIAL_END.plus(Duration.ofDays(20))), ts(TRIAL_END.plus(Duration.ofDays(23))), salon);
+        CLOCK.set(TRIAL_END.minus(Duration.ofDays(1)));
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 150);
+        assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
+        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 150);
+        // The trial's last second: still Pro; then the month paid for (Grow)
+        CLOCK.set(TRIAL_END.minusSeconds(1));
+        assertThat(plans()).containsEntry("plan", "PRO");
+        CLOCK.set(TRIAL_END);
+        assertThat(plans()).containsEntry("plan", "GROW").containsEntry("whatsAppCap", 150);
+        assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "GROW");
+    }
+
+    @Test
+    void anAutoPayChargedOnItsOldStartDateKeepsTheProTrialUntilTheTrialsNewEnd() {
+        // Neha's 1a: AutoPay for Grow approved with the first start date (10 Dec); then the trials are counted again
+        // from 30 Nov (SubscriptionStore.trialsFrom: to 30 Dec); Razorpay still charges on 10 Dec, for the month to
+        // 10 Jan, past the trial's new end
+        approve();
+        Reply checkout = post("/shops/me/subscription/checkout", Map.of("plan", "GROW"), owner);
+        assertThat(checkout.status()).as(checkout.text()).isEqualTo(200);
+        String sub = (String) checkout.body().get("subscriptionId");
+        Reply ok = post("/shops/me/subscription/confirm", Map.of("razorpayPaymentId", "pay_0",
+                "razorpaySubscriptionId", sub, "razorpaySignature", hmac(KEY_SECRET, "pay_0|" + sub)), owner);
+        assertThat(ok.body()).as(ok.text()).containsEntry("state", "AUTOPAY");
+        CLOCK.set(APPROVED.plus(Duration.ofDays(20)));
+        Instant newEnd = CLOCK.instant().plus(Duration.ofDays(30));
+        assertThat(subscriptionStore.trialsFrom(CLOCK.instant(), Duration.ofDays(30))).isPositive();
+        CLOCK.set(TRIAL_END.plusSeconds(300));
+        Reply charged = webhook(withPayment(event("subscription.charged", sub, "active", "plan_g",
+                NEXT.getEpochSecond(), now()), "pay_OLD1", 99900), "evt_old1");
+        assertThat(charged.body()).as(charged.text()).containsEntry("result", "UPDATED");
+        assertThat(paidUntil()).isEqualTo(NEXT);
+        // Still in the trial (to 30 Dec): Pro, with the trial's 150 messages
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 150);
+        assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
+        CLOCK.set(newEnd.minusSeconds(1));
+        assertThat(plans()).containsEntry("plan", "PRO");
+        // From the trial's end: the month paid for, Grow
+        CLOCK.set(newEnd);
+        assertThat(plans()).containsEntry("plan", "GROW").containsEntry("whatsAppCap", 150);
     }
 
     // ---------- upgrade: the difference, then the new AutoPay ----------

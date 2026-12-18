@@ -446,7 +446,8 @@ public class ShopAdminService {
             tellOwner(shop, "SHOP_APPROVED", "Your shop is live",
                     name + " is approved. Customers nearby can find it now."
                             + trialEnds.map(ends -> " Your free trial, with everything in Clozest Pro, runs until "
-                                    + SubscriptionService.day(ends) + ". Before then, pick your plan in Subscription: "
+                                    + SubscriptionService.day(ends) + ", with up to 150 WhatsApp messages a month. "
+                                    + "Before then, pick your plan in Subscription: "
                                     + "Clozest Start ₹" + start + ", Clozest Grow ₹" + grow + " or Clozest Pro ₹" + pro
                                     + " a month. Nothing to pay now.")
                                     .orElse(""),
