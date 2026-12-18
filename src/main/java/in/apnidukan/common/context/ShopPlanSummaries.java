@@ -26,10 +26,14 @@ public interface ShopPlanSummaries {
      *                      GOOGLE_PLAY, or null (not known, or no AutoPay), from what is stored (no provider call)
      * @param planChangeWaiting a plan change waiting to start, or null
      * @param lastPayment   the latest charge's date and what became of it, or null when none
+     * @param autoPayFailed the salon's AutoPay couldn't take a payment, as the owner's own screen says it (the salon
+     *                      view's autoPayFailed: Razorpay retrying a failed charge or gave up, a charge more than a day
+     *                      overdue, or Google Play retrying a failed renewal in its grace period or account hold). Such
+     *                      an AutoPay isn't running, so {@code autoPay} is then OFF (or STOP_PENDING)
      */
     record PlanSummary(String plan, int pricePerMonth, String state, Instant trialEndsAt, Instant paidUntil,
                        String autoPay, String paysWith, String autoPayMethod, PlanChange planChangeWaiting,
-                       LastPayment lastPayment) {
+                       LastPayment lastPayment, boolean autoPayFailed) {
     }
 
     /** @param to the plan it changes to; {@code from}: when it starts (null: not known yet) */

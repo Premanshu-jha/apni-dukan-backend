@@ -992,7 +992,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 : catalog.price(plan);
         return Optional.of(new in.apnidukan.common.context.ShopPlanSummaries.PlanSummary(plan.name(),
                 price, v.state(), v.trialEndsAt(), v.paidUntil(), autoPay, paysWith, method, change,
-                last));
+                last, v.autoPayFailed()));
     }
 
     /** Razorpay's payment method as support's summary names it: CARD, UPI, NETBANKING (an e-mandate too), else null. */

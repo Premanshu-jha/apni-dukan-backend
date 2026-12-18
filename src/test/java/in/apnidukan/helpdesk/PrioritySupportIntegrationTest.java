@@ -362,7 +362,9 @@ class PrioritySupportIntegrationTest {
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         Map<String, Object> plan = map(r.body());
         assertThat(plan).containsOnlyKeys("shopName", "role", "plan", "pricePerMonth", "state", "trialEndsAt",
-                "paidUntil", "autoPay", "paysWith", "autoPayMethod", "planChangeWaiting", "lastPayment")
+                "paidUntil", "autoPay", "paysWith", "autoPayMethod", "planChangeWaiting", "lastPayment",
+                "autoPayFailed")
+                .containsEntry("autoPayFailed", false)
                 // Deepak: how it is paid (what Razorpay's webhooks reported), and no plan change waiting
                 .containsEntry("autoPayMethod", "UPI").containsEntry("planChangeWaiting", null)
                 .containsEntry("role", "OWNER").containsEntry("plan", "PRO").containsEntry("pricePerMonth", 1999)
@@ -418,6 +420,19 @@ class PrioritySupportIntegrationTest {
                 java.sql.Timestamp.from(NOW), pro);
         assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("plan", "PRO")
                 .containsEntry("autoPay", "ON").containsEntry("pricePerMonth", 999);
+
+        // Google Play retrying a failed renewal (its grace period): not running, so OFF, but support sees it failed
+        // (autoPayFailed, as the owner's screen) rather than an AutoPay simply off
+        jdbc.update("UPDATE salon_subscriptions SET trial_ends_at = ?, paid_until = ?, bookable_until = ?, "
+                + "razorpay_subscription_id = NULL, razorpay_status = NULL, play_purchase_token = 'play-sup-2', "
+                + "play_auto_renewing = true, play_expires_at = ?, play_state = 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD', "
+                + "play_plan = 'PRO', paid_plan = 'PRO' WHERE shop_id = ?",
+                java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofDays(40))),
+                java.sql.Timestamp.from(NOW.minus(java.time.Duration.ofHours(1))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(3))),
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(6))), pro);
+        assertThat(map(get("/admin/tickets/" + ticket + "/shop-plan", boss).body())).containsEntry("autoPay", "OFF")
+                .containsEntry("paysWith", null).containsEntry("autoPayFailed", true).containsEntry("state", "GRACE");
     }
 
     // ---------- helpers ----------
