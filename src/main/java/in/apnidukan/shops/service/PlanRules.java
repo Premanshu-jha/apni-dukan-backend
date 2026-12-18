@@ -122,18 +122,15 @@ final class PlanRules {
     }
 
     /**
-     * The first paid month after the trial ends at most this long after it (a month of 28-31 days, and a little more):
-     * only then is the trial's end the moment that paid month's plan took over ({@link #proEndedAt}).
-     */
-    static final Duration FIRST_MONTH = Duration.ofDays(32);
-
-    /**
      * When the plan in effect stopped being Pro, as the row shows it, for loyalty's 30 days (Neha's 3a): the latest of
-     * the row's own moments (the trial's end when the first paid month follows it, the end of the time paid for, the
+     * the row's own moments (the trial's end only while no paid month is recorded after it, the end of the time paid
+     * for, the
      * day AutoPay's charge was due by, Google Play's renewal due by, the grace's end) at or before {@code now} with Pro
      * just before it; or the time of Razorpay's latest status if that came between it and now (a charge that failed,
      * an AutoPay stopped: it may be what changed the plan, so the 30 days never start before it). Null when Pro is in
-     * effect now, when the row can't say (a later month already recorded, a downgrade's charge in, say) or when the
+     * effect now, when the row can't say (a paid month recorded after the trial: its plan may have been rewritten
+     * since, by a second charge and a refund (SubscriptionStore.paidByInstead), so the trial's end could backdate
+     * the 30 days, Neha's follow-up; a downgrade's charge in, say) or when the
      * salon pays through Google Play (Google's changes carry no time here): the caller then takes the moment it
      * noticed.
      */
@@ -147,9 +144,8 @@ final class PlanRules {
         Instant autoPayFrom = r.subscriptionMadeAt() != null && r.subscriptionMadeAt().isAfter(r.accessUntil())
                 ? r.subscriptionMadeAt() : r.accessUntil();
         moments.add(autoPayFrom.plus(SubscriptionStore.AUTOPAY_LATE));
-        if (r.paidUntil() != null && r.paidUntil().isAfter(r.trialEndsAt())
-                && !r.paidUntil().isAfter(r.trialEndsAt().plus(FIRST_MONTH))) {
-            moments.add(r.trialEndsAt());
+        if (r.paidUntil() == null || !r.paidUntil().isAfter(r.trialEndsAt())) {
+            moments.add(r.trialEndsAt());   // no paid month after the trial: its end is the row's own word
         }
         Instant ended = null;
         for (Instant m : moments) {

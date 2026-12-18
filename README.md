@@ -2248,8 +2248,8 @@ a typed number come from `POST /salon/walk-ins/prices`. A reward
 priced into a visit is HELD by it under its row's lock (two walk-ins at once never share one), USED when the visit is
 done, given back when it is cancelled or missed. Leaving Pro (the hourly check, or any loyalty read): nothing new
 counts, earned rewards are given for 30 days from the moment the plan changed (`PlanRules.proEndedAt`: the trial's
-end, the paid month's or the grace's end; the moment it was noticed when the subscription can't say, e.g. Google
-Play), to the same clock time 30 days later. Then the rewards earned before it expire: not given, and not brought
+end while no paid month is recorded after it, the paid month's or the grace's end; the moment it was noticed
+when the subscription can't say, e.g. a paid month after the trial, or Google Play), to the same clock time 30 days later. Then the rewards earned before it expire: not given, and not brought
 back if the salon comes back to Pro later (they go then with the visits that earned them, `LoyaltyStore.onPro`;
 `Loyalty.windowClosed` and the same rule in SQL). Visits count for 12 months after the customer's last visit; their rows go then (nightly).
 
