@@ -359,19 +359,33 @@ public class Loyalty {
         return Optional.of(new Reward(null, shopId, who, earned.get()[0], "EARNED", now, null));
     }
 
+    /** What the customer app's free times show: the reward their next booking uses, and the salon's rule (H2). */
+    public record FreeTimes(Optional<Reward> reward, Optional<in.apnidukan.salon.api.BookingResponses.LoyaltyRule> rule) {
+    }
+
     /**
-     * Pooja's H2: the salon's loyalty rule for the customer app, with this customer's count; empty while visits
-     * don't count (the salon not on Pro). Read only: never writes the settings (a salon on Pro that loyalty hasn't
-     * seen yet shows the default rule and its count).
+     * The free times' loyalty in one read (Pooja's H2): the reward, exactly as {@link #rewardToShow}; and the rule with
+     * this customer's count while the salon's loyalty counts (on Pro as loyalty last saw it: loyalty_settings, kept up
+     * to date at each booking, walk-in and loyalty page; a Pro salon whose loyalty was never used yet shows none).
+     * Read only.
      */
-    public Optional<in.apnidukan.salon.api.BookingResponses.LoyaltyRule> rule(UUID shopId, String who, Instant now) {
-        if (!features.pro(shopId)) {
-            return Optional.empty();
+    public FreeTimes forFreeTimes(UUID shopId, String who, Instant now) {
+        LoyaltyStore.FreeTimesRead c = store.freeTimesRead(shopId, who, VISITS_READ);
+        Optional<Reward> reward = Optional.empty();
+        if (c.rewardPercent() != null) {
+            int honoured = c.proFrom() != null && (c.proUntil() == null || c.proUntil().isAfter(now.minus(LoyaltyStore.HONOUR)))
+                    ? 1 : c.proUntil() != null && c.rewardEarnedAt().isBefore(c.proUntil()) ? 2 : 0;
+            // as rewardToShow: 2 never given again; 0 only when the salon is on Pro now
+            if (honoured == 1 || honoured == 0 && features.pro(shopId)) {
+                reward = Optional.of(new Reward(null, shopId, who, c.rewardPercent(), "EARNED", now, null));
+            }
         }
-        Optional<Settings> s = store.settings(shopId);
-        return Optional.of(new in.apnidukan.salon.api.BookingResponses.LoyaltyRule(
-                s.map(Settings::every).orElse(LoyaltyStore.DEFAULT_EVERY),
-                s.map(Settings::percent).orElse(LoyaltyStore.DEFAULT_PERCENT), count(shopId, who, now)));
+        Optional<in.apnidukan.salon.api.BookingResponses.LoyaltyRule> rule =
+                c.every() != null && c.proFrom() != null && c.proUntil() == null
+                        ? Optional.of(new in.apnidukan.salon.api.BookingResponses.LoyaltyRule(c.every(), c.percent(),
+                                count(c.visits(), now)))
+                        : Optional.empty();
+        return new FreeTimes(reward, rule);
     }
 
     /** The reward a booking being moved holds (read only), for its free times' prices; empty when none. */
@@ -478,7 +492,11 @@ public class Loyalty {
 
     /** The customer's counted visits since their last reward, within 12 months of each other and of now. */
     int count(UUID shopId, String who, Instant now) {
-        List<Counted> visits = store.visitsAfter(shopId, who, store.lastEarned(shopId, who), VISITS_READ);
+        return count(store.visitsAfter(shopId, who, store.lastEarned(shopId, who), VISITS_READ), now);
+    }
+
+    /** As above, of visits already read (newest first). */
+    static int count(List<Counted> visits, Instant now) {
         int n = 0;
         Instant newer = now;
         for (Counted v : visits) {

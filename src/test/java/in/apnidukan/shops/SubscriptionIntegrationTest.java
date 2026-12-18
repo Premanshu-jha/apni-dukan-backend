@@ -1053,7 +1053,9 @@ class SubscriptionIntegrationTest {
         long paidTo = TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond();
         String charged = withPayment(event("subscription.charged", sub, "active", paidTo, t - 3_500, salon),
                 "pay_M2PAID", 99_900, 1_180, t - 3_600);
-        assertThat(webhook(charged, sign(charged), "evt_m2b").body()).containsEntry("result", "CREDITED");
+        assertThat(webhook(charged, sign(charged), "evt_m2b").body()).containsEntry("result", "UPDATED");
+        assertThat(jdbc.queryForObject("SELECT paid_until FROM salon_subscriptions WHERE shop_id = ?",
+                java.sql.Timestamp.class, salon).toInstant()).isEqualTo(Instant.ofEpochSecond(paidTo));
         assertThat(post("/shops/me/subscription/stop-autopay", null, helper).code()).isEqualTo("OWNER_ONLY");
         // Two taps at once (two servers): stopped once, Razorpay asked once
         ExecutorService pool = Executors.newFixedThreadPool(2);
