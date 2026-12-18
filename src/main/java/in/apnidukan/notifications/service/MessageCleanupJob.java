@@ -41,8 +41,10 @@ public class MessageCleanupJob {
 
     private final NotificationStore jobs;
     private final PushSubscriptionStore devices;
-    /** Nikhil's F1: how long a device trimmed off or signed out is kept for the account-moved message. */
+    /** Nikhil's F1: how long a device signed out everywhere is kept for the account-moved message. */
     public static final Duration RETIRED_KEEP = Duration.ofDays(30);
+    /** F1c: a device pushed off the ten by newer ones is kept longer (waiting it out takes 90 days). */
+    public static final Duration TRIMMED_KEEP = Duration.ofDays(90);
     private final JobLeases leases;
     private final LongStatements statements;
     private final WeeklyParts weeks;
@@ -103,12 +105,13 @@ public class MessageCleanupJob {
         } while (n == batch);
         int retired = 0;
         do {
-            n = statements.run(() -> devices.forgetRetiredBefore(now.minus(RETIRED_KEEP), batch));
+            n = statements.run(() -> devices.forgetRetiredBefore(now.minus(RETIRED_KEEP), now.minus(TRIMMED_KEEP),
+                    batch));
             retired += n;
         } while (n == batch);
         log.info("Deleted {} SMS rows finished more than {} days ago and {} messages finished more than {} days ago "
-                + "outside the weekly parts, and {} devices retired more than {} days ago",
-                sms, smsKeep.toDays(), other, keep.toDays(), retired, RETIRED_KEEP.toDays());
+                + "outside the weekly parts, and {} retired devices past their keep ({} days signed out, {} pushed off)",
+                sms, smsKeep.toDays(), other, keep.toDays(), retired, RETIRED_KEEP.toDays(), TRIMMED_KEEP.toDays());
         return sms + other + retired;
     }
 }

@@ -581,7 +581,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         String newPhone = PhoneNumbers.normalize(newPhoneInput);
         limitSends(ip);
         humans.require(captchaToken, ip);
-        boolean exists = users.findByVerifiedEmail(address).isPresent();
+        boolean exists = users.findByVerifiedEmail(address).filter(this::settledEmail).isPresent();   // F4
         SmsBudget.To to = SmsBudget.To.recovery(newPhone);
         smsBudget.requireRoom(to);   // before a new code replaces the one they already have
         String emailCode = otp.issue(OtpPurpose.RECOVER_EMAIL, address, ip);
@@ -619,7 +619,8 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
                 detailsListeners.forEach(l -> l.detailsChanging(userId));
             }
             // Locked and read fresh: an account deleted a moment ago is never brought back by moving it
-            User user = users.lockById(userId).filter(u -> !u.isDeleted())
+            // F4: nor one whose email was verified less than 24 hours ago (answered as if no account had it)
+            User user = users.lockById(userId).filter(u -> !u.isDeleted()).filter(this::settledEmail)
                     .orElseThrow(() -> ApiException.badRequest("RECOVERY_FAILED", "These details don't match an account"));
             if (!told && !newPhone.equals(user.getPhone())) {
                 throw tryAgain();   // moved by another request in between: start again, so the screens are told
@@ -643,7 +644,7 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             }
             // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
             if (!oldPhone[0].equals(newPhone)) {
-                movedAlerts.moved(userId, newPhone.substring(6));
+                movedAlerts.moved(userId, newPhone.substring(6), null);   // no sign-in of the account moves it
             }
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
@@ -751,23 +752,30 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             .ofPattern("d MMM yyyy, h:mm a", java.util.Locale.ENGLISH).withZone(java.time.ZoneId.of("Asia/Kolkata"));
 
     /**
-     * Nikhil's F1 (option a): an account without a verified email (its second code goes to the phone it has now,
-     * which a SIM swap also has) moves only from a sign-in at least 24 hours old. 409 PHONE_CHANGE_TOO_SOON with
-     * details.retryAt (when this sign-in may) and Retry-After. A sign-in whose start can't be found counts as now.
+     * Nikhil's F1 (option a) and F4: a number moves only once both this sign-in and the account's verified email (if
+     * any) are at least 24 hours old: when max(sign-in start, email verified) + 24 hours has passed. A SIM swap has
+     * the number and its code; with F4, adding and verifying its own email (the first email needs no phone code) no
+     * longer lets it skip the wait. 409 PHONE_CHANGE_TOO_SOON with details.retryAt and Retry-After. A sign-in whose
+     * start can't be found counts as now.
      */
     private void requireSettled(User user, UUID sessionId) {
-        if (user.isEmailVerified()) {
-            return;
-        }
         Instant now = Instant.now(clock);
         Instant started = sessionId == null ? now : tokenStore.sessionStarted(user.getId(), sessionId).orElse(now);
-        Instant retryAt = started.plus(PHONE_CHANGE_SETTLE);
+        Instant verified = user.getEmailVerifiedAt();
+        Instant latest = verified != null && verified.isAfter(started) ? verified : started;
+        Instant retryAt = latest.plus(PHONE_CHANGE_SETTLE);
         if (now.isBefore(retryAt)) {
             throw new ApiException(HttpStatus.CONFLICT, "PHONE_CHANGE_TOO_SOON",
-                    "For your safety, add and verify your email to change your number now, or try again after "
-                            + INDIA_TIME.format(retryAt) + ".", Map.<String, Object>of("retryAt", retryAt.toString()))
+                    "For your safety, you can change your number after " + INDIA_TIME.format(retryAt) + ".",
+                    Map.<String, Object>of("retryAt", retryAt.toString()))
                     .retryAfter(Math.max(1, Duration.between(now, retryAt).toSeconds()));
         }
+    }
+
+    /** F4: an email verified less than 24 hours ago doesn't recover an account (someone may have just added it). */
+    private boolean settledEmail(User user) {
+        return user.getEmailVerifiedAt() != null
+                && !user.getEmailVerifiedAt().isAfter(Instant.now(clock).minus(PHONE_CHANGE_SETTLE));
     }
 
     private void requireMayChangePhone(User user, String newPhone) {
@@ -838,7 +846,8 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             }
             phoneListeners.forEach(l -> l.phoneChanged(userId, oldPhone[0], newPhone));
             // The app's message, read with the devices from before the move (sign-out everywhere forgets them)
-            movedAlerts.moved(userId, newPhone.substring(6));
+            movedAlerts.moved(userId, newPhone.substring(6),
+                    sessionId == null ? null : tokenStore.sessionStarted(userId, sessionId).orElse(null));
             refreshTokens.revokeAllForUser(userId, now);
             signOutListeners.forEach(l -> l.signedOutEverywhere(userId));   // the old phone stops getting messages
             revocations.revokeAll(userId);

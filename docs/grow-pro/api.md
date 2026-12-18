@@ -728,19 +728,21 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 
 ## 12. Account moves (Nikhil's F1–F3, `fix/account-move-hardening`; V249)
 
-- **`POST /api/v1/auth/me/phone/send-code` and `POST /api/v1/auth/me/phone`** (both apps): an account **without a
-  verified email** changes its number only from a sign-in at least 24 hours old. Otherwise 409:
+- **`POST /api/v1/auth/me/phone/send-code` and `POST /api/v1/auth/me/phone`** (both apps): a number changes only once
+  both this sign-in and the account's verified email (if any) are at least 24 hours old (Nikhil's F1 and F4: an email
+  added a moment ago doesn't skip the wait). Otherwise 409:
   ```json
   {"code": "PHONE_CHANGE_TOO_SOON",
-   "message": "For your safety, add and verify your email to change your number now, or try again after 19 Dec 2026, 3:45 PM.",
+   "message": "For your safety, you can change your number after 19 Dec 2026, 3:45 PM.",
    "details": {"retryAt": "2026-12-19T10:15:00Z"}}
   ```
-  with a `Retry-After` header (seconds). The time in the message is India time; `retryAt` is the same moment (ISO
-  instant) for the app to format itself. Show the message and offer "Add email" (Profile → Email). With a verified
-  email, nothing changes. Account recovery is unchanged.
+  with a `Retry-After` header (seconds). `retryAt` is the later of sign-in start + 24 h and email verified + 24 h
+  (ISO instant); the message's time is the same moment in India time. Show the message as it is (no "add email"
+  action: a new email doesn't help). Account recovery through an email verified under 24 hours ago is answered as if
+  no account had it.
 - **`POST /api/v1/me/push-devices` and `POST /api/v1/me/push-subscriptions`:** at most 5 new devices an hour per
   account, both together (sending one the account has already, as after every sign-in, doesn't count). The 6th: 429
   `TOO_MANY_REQUESTS` with `Retry-After`; the app tries again later, nothing to show.
 - **The account-moved message** (`ACCOUNT_MOVED`, no `url`): a push to every device the account had before the move
-  (those pushed off or signed out in the last 30 days too), kept 28 days for a phone that is off. It is in the
-  account's bell as well, which after the move belongs to the new number.
+  (those pushed off in the last 90 days or signed out in the last 30 too), kept 28 days for a phone that is off. It
+  is in the account's bell as well, which after the move belongs to the new number.

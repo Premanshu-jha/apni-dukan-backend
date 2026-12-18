@@ -21,7 +21,7 @@ import java.util.UUID;
  * share, read in the same statement as the row they are compared with.
  */
 @Repository
-public class RefreshTokenStore {
+public class RefreshTokenStore implements in.apnidukan.common.security.SignInStarts {
 
     private static final String DB_NOW = "(extract(epoch FROM clock_timestamp()) * 1000000)::bigint";
 
@@ -67,9 +67,17 @@ public class RefreshTokenStore {
      * that never looks younger than a day). Empty when none is found.
      */
     public Optional<Instant> sessionStarted(UUID userId, UUID sessionId) {
+        if (sessionId == null) {
+            return Optional.empty();
+        }
         OffsetDateTime at = jdbc.queryForObject("SELECT min(created_at) FROM refresh_tokens WHERE user_id = ? "
                 + "AND session_id = ?", OffsetDateTime.class, userId, sessionId);
         return Optional.ofNullable(at).map(OffsetDateTime::toInstant);
+    }
+
+    @Override
+    public Optional<Instant> started(UUID userId, UUID sessionId) {
+        return sessionStarted(userId, sessionId);
     }
 
     public Optional<Stored> read(String tokenHash) {

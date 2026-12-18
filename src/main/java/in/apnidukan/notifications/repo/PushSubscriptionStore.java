@@ -33,15 +33,31 @@ public class PushSubscriptionStore {
      * before, the address now belongs to this person (the browser keeps one address per site).
      */
     public void save(UUID userId, String endpoint, String p256dh, String auth, Instant now) {
+        OffsetDateTime at = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
         jdbc.update("""
-                        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?)
+                        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, created_at,
+                                                        first_registered_at)
+                        VALUES (?, ?, ?, ?, ?, ?, """ + FIRST + """
+                        )
                         ON CONFLICT (endpoint) DO UPDATE
                         SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth,
-                            kind = 'WEB', created_at = EXCLUDED.created_at""",
-                UUID.randomUUID(), userId, endpoint, p256dh, auth, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
+                            kind = 'WEB', created_at = EXCLUDED.created_at, """ + KEEP_FIRST,
+                UUID.randomUUID(), userId, endpoint, p256dh, auth, at, userId, endpoint, at);
         forgetRetired(endpoint);
     }
+
+    /**
+     * Nikhil's F1b: when the device was first registered for its person: kept when it registers again (the apps
+     * send theirs after every sign-in), and taken from its retired copy when it comes back after a sign-out; new for
+     * a person the device moves to.
+     */
+    private static final String FIRST = """
+            COALESCE((SELECT min(COALESCE(r.first_registered_at, r.created_at)) FROM push_devices_retired r
+                      WHERE r.user_id = ? AND r.endpoint = ?), ?)""";
+    private static final String KEEP_FIRST = """
+            first_registered_at = CASE WHEN push_subscriptions.user_id = EXCLUDED.user_id
+                THEN COALESCE(push_subscriptions.first_registered_at, push_subscriptions.created_at)
+                ELSE EXCLUDED.first_registered_at END""";
 
     /** Registered again (by this person or another): no longer one of anyone's retired devices. */
     private void forgetRetired(String endpoint) {
@@ -60,32 +76,47 @@ public class PushSubscriptionStore {
      * someone else signed in on the same phone before, the token now belongs to this person.
      */
     public void saveApp(UUID userId, String token, Instant now) {
+        OffsetDateTime at = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
         jdbc.update("""
-                        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, kind, created_at)
-                        VALUES (?, ?, ?, NULL, NULL, 'APP', ?)
+                        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, kind, created_at,
+                                                        first_registered_at)
+                        VALUES (?, ?, ?, NULL, NULL, 'APP', ?, """ + FIRST + """
+                        )
                         ON CONFLICT (endpoint) DO UPDATE
                         SET user_id = EXCLUDED.user_id, p256dh = NULL, auth = NULL, kind = 'APP',
-                            created_at = EXCLUDED.created_at""",
-                UUID.randomUUID(), userId, token, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
+                            created_at = EXCLUDED.created_at, """ + KEEP_FIRST,
+                UUID.randomUUID(), userId, token, at, userId, token, at);
         forgetRetired(token);
     }
 
-    /** Keeps only the person's newest {@code keep} devices (browsers and apps together). */
-    public void trim(UUID userId, int keep, Instant now) {
-        // F1: the ones pushed out are kept 30 days for the account-moved message (an owner's phone pushed out by a
-        // newcomer's devices still hears of a move)
+    /**
+     * Keeps the person's {@code keep} devices (browsers and apps together): the newest registered go first... except
+     * that (Nikhil's F1c) a device first registered before {@code signedInAt}, the sign-in registering one now, is
+     * never pushed off to make room for that sign-in's devices: someone who took the number over can't push the
+     * owner's phone off the account. If those alone fill the ten, the newest one stays off. The ones pushed off are
+     * kept 90 days (TRIMMED) for the account-moved message. {@code signedInAt} null: no device is held back.
+     */
+    public void trim(UUID userId, int keep, Instant signedInAt, Instant now) {
+        OffsetDateTime before = OffsetDateTime.ofInstant(signedInAt == null ? Instant.EPOCH : signedInAt,
+                ZoneOffset.UTC);
         jdbc.update("""
-                WITH gone AS (
-                    DELETE FROM push_subscriptions WHERE user_id = ? AND id NOT IN (
-                        SELECT id FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC, id LIMIT ?)
-                    RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at)
-                """ + RETIRE, userId, userId, keep, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
+                WITH ranked AS (
+                    SELECT id, COALESCE(first_registered_at, created_at) < ? AS held,
+                           row_number() OVER (ORDER BY (COALESCE(first_registered_at, created_at) < ?) DESC,
+                                                       created_at DESC, id) AS n
+                    FROM push_subscriptions WHERE user_id = ?),
+                gone AS (
+                    DELETE FROM push_subscriptions WHERE id IN (SELECT id FROM ranked WHERE n > ? AND NOT held)
+                    RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at)
+                """ + RETIRE, before, before, userId, keep, OffsetDateTime.ofInstant(now, ZoneOffset.UTC), "TRIMMED");
     }
 
+    /** Retires the rows of the CTE {@code gone}: parameters retired_at, then reason (TRIMMED or SIGNED_OUT). */
     private static final String RETIRE = """
-            INSERT INTO push_devices_retired (id, user_id, endpoint, p256dh, auth, kind, created_at, retired_at)
-            SELECT id, user_id, endpoint, p256dh, auth, kind, created_at, ? FROM gone
-            ON CONFLICT (id) DO UPDATE SET retired_at = EXCLUDED.retired_at""";
+            INSERT INTO push_devices_retired (id, user_id, endpoint, p256dh, auth, kind, created_at,
+                                              first_registered_at, retired_at, reason)
+            SELECT id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at, ?, ? FROM gone
+            ON CONFLICT (id) DO UPDATE SET retired_at = EXCLUDED.retired_at, reason = EXCLUDED.reason""";
 
     /**
      * Signed out everywhere: none of this person's devices gets their messages any more (each registers again at its
@@ -95,26 +126,35 @@ public class PushSubscriptionStore {
         jdbc.update("""
                 WITH gone AS (
                     DELETE FROM push_subscriptions WHERE user_id = ?
-                    RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at)
-                """ + RETIRE, userId, OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
+                    RETURNING id, user_id, endpoint, p256dh, auth, kind, created_at, first_registered_at)
+                """ + RETIRE, userId, OffsetDateTime.ofInstant(now, ZoneOffset.UTC), "SIGNED_OUT");
+    }
+
+    /** One of the account-moved message's candidates, with when it was first registered for its person. */
+    public record Candidate(PushSubscription device, Instant firstRegistered) {
     }
 
     /**
-     * F1: the devices the account-moved message goes to: this person's devices now, and those trimmed or signed out
-     * since {@code retiredSince}; the longest-registered first (an owner's phone before devices registered minutes ago
-     * by someone who took the number over), at most {@code limit}.
+     * The account-moved message's candidates (F1): this person's devices now, those signed out since
+     * {@code signedOutSince} and those pushed off since {@code trimmedSince} (one now registered again by anyone
+     * is left out), the first registered first.
      */
-    public List<PushSubscription> beforeMove(UUID userId, Instant retiredSince, int limit) {
+    public List<Candidate> beforeMove(UUID userId, Instant signedOutSince, Instant trimmedSince) {
         return jdbc.query("""
-                SELECT id, user_id, endpoint, p256dh, auth, kind FROM (
-                    SELECT id, user_id, endpoint, p256dh, auth, kind, created_at FROM push_subscriptions
+                SELECT id, user_id, endpoint, p256dh, auth, kind, first FROM (
+                    SELECT id, user_id, endpoint, p256dh, auth, kind,
+                           COALESCE(first_registered_at, created_at) AS first FROM push_subscriptions
                     WHERE user_id = ?
                     UNION ALL
-                    SELECT id, user_id, endpoint, p256dh, auth, kind, created_at FROM push_devices_retired r
-                    WHERE r.user_id = ? AND r.retired_at >= ?
+                    SELECT id, user_id, endpoint, p256dh, auth, kind,
+                           COALESCE(first_registered_at, created_at) AS first FROM push_devices_retired r
+                    WHERE r.user_id = ?
+                      AND r.retired_at >= CASE WHEN r.reason = 'TRIMMED' THEN ? ELSE ? END
                       AND NOT EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.endpoint = r.endpoint)
-                ) d ORDER BY created_at, id LIMIT ?""",
-                (rs, i) -> device(rs), userId, userId, OffsetDateTime.ofInstant(retiredSince, ZoneOffset.UTC), limit);
+                ) d ORDER BY first, id""",
+                (rs, i) -> new Candidate(device(rs), rs.getObject("first", OffsetDateTime.class).toInstant()),
+                userId, userId, OffsetDateTime.ofInstant(trimmedSince, ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(signedOutSince, ZoneOffset.UTC));
     }
 
     /** F2: these devices (ids of push_subscriptions or push_devices_retired), whoever has them now. */
@@ -134,10 +174,21 @@ public class PushSubscriptionStore {
                 (rs, i) -> device(rs));
     }
 
-    /** Retired devices kept past {@code before}, up to {@code limit} (MessageCleanupJob); returns how many went. */
-    public int forgetRetiredBefore(Instant before, int limit) {
-        return jdbc.update("DELETE FROM push_devices_retired WHERE id = ANY(ARRAY(SELECT id FROM push_devices_retired "
-                + "WHERE retired_at < ? LIMIT ?))", OffsetDateTime.ofInstant(before, ZoneOffset.UTC), limit);
+    /**
+     * Retired devices past their keep (signed out before {@code signedOutBefore}, pushed off before
+     * {@code trimmedBefore}), and those of deleted accounts, up to {@code limit} (MessageCleanupJob); never one a
+     * waiting account-moved message is for (F2b). Returns how many went.
+     */
+    public int forgetRetiredBefore(Instant signedOutBefore, Instant trimmedBefore, int limit) {
+        return jdbc.update("""
+                DELETE FROM push_devices_retired WHERE id = ANY(ARRAY(
+                    SELECT r.id FROM push_devices_retired r
+                    WHERE (r.retired_at < CASE WHEN r.reason = 'TRIMMED' THEN ? ELSE ? END
+                           OR EXISTS (SELECT 1 FROM users u WHERE u.id = r.user_id AND u.deleted_at IS NOT NULL))
+                      AND NOT EXISTS (SELECT 1 FROM notification_jobs j WHERE j.user_id = r.user_id
+                                      AND j.status = 'PENDING' AND r.id = ANY (j.to_devices))
+                    LIMIT ?))""", OffsetDateTime.ofInstant(trimmedBefore, ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(signedOutBefore, ZoneOffset.UTC), limit);
     }
 
     private static PushSubscription device(java.sql.ResultSet rs) throws java.sql.SQLException {
@@ -167,11 +218,20 @@ public class PushSubscriptionStore {
         return out;
     }
 
-    /** Forgets every device of this person, retired ones too (their account was deleted). */
+    /**
+     * Forgets every device of this person, retired ones too (their account was deleted), except (Nikhil's F2b) the
+     * devices a waiting account-moved message is for: deleting the account right after moving it never stops the
+     * warning to the devices from before the move (MessageCleanupJob forgets them once it has gone).
+     */
     public void deleteAll(UUID userId) {
-        jdbc.update("DELETE FROM push_subscriptions WHERE user_id = ?", userId);
-        jdbc.update("DELETE FROM push_devices_retired WHERE user_id = ?", userId);
+        jdbc.update("DELETE FROM push_subscriptions WHERE user_id = ? AND id NOT IN (" + WAITING_MOVED + ")", userId,
+                userId);
+        jdbc.update("DELETE FROM push_devices_retired WHERE user_id = ? AND id NOT IN (" + WAITING_MOVED + ")", userId,
+                userId);
     }
+
+    private static final String WAITING_MOVED = "SELECT unnest(to_devices) FROM notification_jobs WHERE user_id = ? "
+            + "AND status = 'PENDING' AND to_devices IS NOT NULL";
 
     /** Forgets these devices (their push service said they unsubscribed), in one statement. */
     public void delete(Collection<UUID> ids) {

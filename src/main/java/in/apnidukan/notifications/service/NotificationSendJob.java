@@ -450,7 +450,7 @@ public class NotificationSendJob {
             }
             List<PushSubscription> targets = job.toDevices() == null
                     ? devicesByUser.getOrDefault(job.userId(), List.of())
-                    : job.toDevices().stream().map(devicesById::get).filter(java.util.Objects::nonNull).toList();
+                    : ownDevices(job, devicesById);
             return deliverPush(job, lease, targets);
         } catch (RuntimeException e) {
             // One bad message must not stop the rest; it becomes due again when its lease runs out
@@ -623,6 +623,30 @@ public class NotificationSendJob {
     /** Cut to microseconds, what the database stores, so a lease read back compares equal. */
     private Instant now() {
         return clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+    }
+
+    /**
+     * Siddharth's K2: a message for exactly these devices (F2) goes only to those still the message's person's: the
+     * devices were read as theirs when it was written (PushSubscriptionStore.beforeMove), and one whose row now
+     * belongs to someone else (signed in on that browser or phone since) is skipped, with a WARN, so a security
+     * warning never reaches another person. Today a device registered again gets a new id and its retired copy goes,
+     * so this guards the rule rather than a known path.
+     */
+    static List<PushSubscription> ownDevices(NotificationJob job, Map<UUID, PushSubscription> devicesById) {
+        List<PushSubscription> out = new ArrayList<>();
+        for (UUID id : job.toDevices()) {
+            PushSubscription d = devicesById.get(id);
+            if (d == null) {
+                continue;   // gone (unsubscribed, or registered again: a new row)
+            }
+            if (!job.userId().equals(d.userId())) {
+                log.warn("Notification {} ({}): device {} belongs to another person now; skipped", job.id(),
+                        job.type(), d.id());
+                continue;
+            }
+            out.add(d);
+        }
+        return out;
     }
 
     /** How long a push service keeps a message for a device that is offline: 6 hours, the account-moved one 28 days. */
