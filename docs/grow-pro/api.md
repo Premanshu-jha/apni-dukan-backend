@@ -269,7 +269,8 @@ GET: owner and helpers (barbers 403 `NOT_ALLOWED`); PUT: owner (helpers 403 `OWN
   "every": 6,
   "percent": 50,
   "proFrom": "2026-12-01T00:00:00Z",
-  "rewards": [{"name": "Venu", "percent": 50, "offPaise": 7500, "day": "2026-12-15", "barber": "Raju"}],
+  "rewards": [{"name": "Venu", "percent": 50, "offPaise": 7500, "day": "2026-12-15", "barber": "Raju",
+               "customerId": "5b1e…"}],
   "rewardsNext": null
 }
 ```
@@ -280,7 +281,9 @@ the same save (N2), so the customer app's free times show it at once and the boo
 `rewards` (rewards given): 30 a page, newest first; `rewardsNext` `{"afterAt": "…", "afterId": "…"}` or null; more with
 `GET /api/v1/salon/loyalty/rewards?afterAt=…&afterId=…` → `{"rewards": […], "rewardsNext": …}` (not on Pro: `[]`).
 `offPaise`: what the reward took off the list prices; `day`: the visit's India date; `name`: an online customer's name,
-a walk-in's typed name (null if none).
+a walk-in's typed name (null if none); `customerId` (optional, Kavya): opens that customer as on Customers
+(`GET /salon/customers/{customerId}…`; it is the visit the reward was used on, which the customer page takes like any of
+their visits' ids), null once the walk-in's number was deleted or the salon retired.
 
 ### 4.2 `POST /api/v1/salon/loyalty/number`
 
@@ -325,6 +328,13 @@ visit.
   given back when it is cancelled or a no-show — in the same transaction as the cancel or no-show, by every path
   (customer, salon, support, the automatic no-show), so a booking made again at once uses it (N1). A booking moved to
   another time is priced again (the reward stays where it is still lower, else it is given back).
+- **A booking holding a reward** (every read of it: the answer, `GET /bookings/{id}`, my bookings) has
+  `"rewardEnds"` (optional, Kavya): when that reward stops being valid, 30 days after the salon left Pro (or already
+  past, the salon having come back after those 30 days), so the cancel sheet can warn "your reward doesn't come back";
+  `null` when no end is set (the salon on Pro) or the booking holds no reward.
+- **The salon's page** (`GET /api/v1/salons/{id}`, signed in) has `"myReward": {"percent": 50}` (optional, Kavya): the
+  customer's earned reward there, as the free times' `reward` (the same one read, the same rule), before any service
+  is picked; `null` without one. Only on this page, never in lists.
 - `POST /bookings` takes an optional `expectedPricePaise` (the total the app showed: `rewardTotalPaise` when set, else
   `pricePaise`); a different total is 409 `PRICE_CHANGED` with `details.pricePaise` (N3). Leaving it out books at the
   price of now, as before.
@@ -334,11 +344,14 @@ visit.
   service the lower of offer and reward), `null` when there's no reward or it lowers nothing at that start (the reward
   is then kept). Show `pricePaise` struck and `rewardTotalPaise` beside it. Nothing is held by looking. While moving a
   booking (`moving=`) they show the reward that booking holds, priced at each start as the move charges it (N2c).
-  Shown is charged (N2): both read the same earned reward. A salon back on Pro shows and charges a reward earned
-  before it left, however long ago. A visit completed in the last minute or two is counted by LoyaltyJob for both at
+  Shown is charged (N2): both read the same earned reward. A salon back on Pro within the 30 days after it left shows
+  and charges a reward earned before; after them, every earned reward has expired and never comes back (not even
+  when a booking priced with it is cancelled). A visit completed in the last minute or two is counted by LoyaltyJob for both at
   once (it reads completions about a minute late, `LAG`): neither the free times nor the booking use it before then.
 - **The salon's loyalty rule in the customer app** (Pooja's H2; optional, older apps ignore it): the same free times
-  carry `"loyalty": {"every": 6, "percent": 50, "count": 4}` while the salon's loyalty counts (on Pro), else `null`
+  carry `"loyalty": {"every": 6, "percent": 50, "count": 4, "countedSince": "2026-12-01"}` while the salon's loyalty
+  counts (on Pro), else `null`; `countedSince` (optional, Kavya): the India day this customer's count started there,
+  the later of the salon's start on Pro and their last reward
   (also in the 30 days after Pro, when nothing new counts, while moving a booking, and at a Pro salon where loyalty
   hasn't run yet: its first booking or walk-in priced starts it). Read in the same one read as `reward`. `every` and `percent` are the
   salon's rule (`PUT /salon/loyalty`), for "Every {every}th visit: {percent}% off"; `count` is this customer's visits

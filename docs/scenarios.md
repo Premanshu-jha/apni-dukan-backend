@@ -1426,3 +1426,12 @@ Tests: `LIT` = `LoyaltyIntegrationTest`, `LT` = `LoyaltyTest`, `PCIT` = `PlanCha
 | 30.5 | The owner stops AutoPay in the app | "AutoPay stopped by the owner in the app" on the salon's timeline, once | SIT `theOwnerStopsAutoPayInTheAppOnce…` | OK-tested |
 | 30.6 | A failing refund refunded in Razorpay's dashboard | Settling it by hand: 409 `REFUND_AT_RAZORPAY` "Razorpay already has a refund of this payment (…): nothing more to do, it leaves this list by itself."; the next try (10 minutes on) finds Razorpay's refunds covering it: done, off the list. A dashboard refund for less than the amount due doesn't clear it (and still blocks paying it back by hand) | SIT `aRefundMadeInRazorpaysDashboardLeavesTheFailingListAtTheNextTry` | OK-tested (the part case: OK-untested) |
 | 30.7 | A refund made in Razorpay's dashboard for an in-app payment | Reported to Google from `refund.processed` (README corrected); a refund paid outside Razorpay is never reported | PCIT `everyKindOfRefundOfAnInAppPayment…` | OK-tested |
+
+## 31. Customer app fields (Kavya; `fix/kavya-fields` from `feat/grow-pro` `0f2c897`)
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 31.1 | A booking holding a reward, the salon on Pro / left Pro / back after the 30 days | `rewardEnds`: null / pro_until + 30 days / expired_before (already past) | LIT `theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing`, `aRewardHeldOnDay29IsGone…` | OK-tested |
+| 31.2 | The free times' `loyalty` for a customer with no reward / after a reward | `countedSince`: the salon's start on Pro / the reward's day | LIT `theCustomerAppsFreeTimes…` | OK-tested |
+| 31.3 | "Rewards given": open the customer | `customerId` (the reward's visit) opens their loyalty page | LIT `everySixthVisitIsHalfOff…`, `rewardsGivenComeThirtyAPage…` | OK-tested |
+| 31.4 | The salon's page for a customer with / without an earned reward | `myReward: {percent}` / null, in the same one read | LIT `theCustomerAppsFreeTimes…` | OK-tested |
