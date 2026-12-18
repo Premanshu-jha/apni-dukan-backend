@@ -713,7 +713,7 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 - **Account moved** (`ACCOUNT_MOVED`, every account move: recovery, phone change, the team's change of the phone):
   in the bell, and pushed to the devices from before the move. Title "Your account moved to a new number", body
   "Your Clozest account was moved to a new phone number ending {last4}. If this wasn't you, contact us at once:
-  +91 63016 47629."; no `url`. English only for now (notices key `ACCOUNT_MOVED`, for Lakshmi's translations).
+  +91 63016 47629."; no `url`. In all six languages (notices key `ACCOUNT_MOVED`, Lakshmi's #161).
 - **The notice before the first AutoPay charge** (M3): `SUBSCRIPTION_FIRST_CHARGE`, once per Razorpay subscription,
   from 3 days before an approved AutoPay's first charge, between 9 AM and 9 PM India time: "Your free trial ends on
   {day}: {plan}, ₹{price}, is taken by AutoPay then. To stop it, open Subscription in the app." ("Your paid month ends

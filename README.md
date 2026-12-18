@@ -1782,11 +1782,12 @@ app and as a push, opening `/terms`.
      verified email) and in the app (always: `ACCOUNT_MOVED`, below; release doc §8). Once it is on, `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` is required (the server
      refuses to start while it is unset or blank).
      **Every account move is also told in the app** (`AccountMovedNotices`, the coordinator's decision): recovery to a
-     new number, a phone change and a support team change of the phone each queue the message `ACCOUNT_MOVED`
+     new number, a phone change and a support team change of the phone each write the message `ACCOUNT_MOVED`
      ("Your Clozest account was moved to a new phone number ending {last4}. If this wasn't you, contact us at once:
-     +91 63016 47629.", English only for now) into the bell, and push it straight to every device the account had
-     before the move (read in the move's transaction before sign-out everywhere forgets them; up to 3 tries a device),
-     so it never goes only to the new phone.
+     +91 63016 47629.", in all six languages, Lakshmi) as one row for exactly the devices the account had before the
+     move, those pushed off or signed out in the last 30 days included (Nikhil's F1/F2; see "New devices, and those
+     pushed off"), sent by the send job with its retries, so it never goes only to the new phone. The row is the
+     account's bell message too, but after the move the account is the new number's.
      `MSG91_SUPPORT_CODE_TEMPLATE_ID`: the template of the code that confirms a request to Clozest support ("{#var#}
      is your code to confirm your request to Clozest support. Give it only to Clozest support on +91 63016 47629.
      -Clozest", variable `##OTP##`). Unset: support's "send code" is refused (503 `SUPPORT_CODE_SMS_OFF`), never sent

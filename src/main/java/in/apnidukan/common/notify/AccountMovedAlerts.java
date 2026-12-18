@@ -9,7 +9,7 @@ import java.util.UUID;
  */
 public interface AccountMovedAlerts {
 
-    /** Message type and notices key of the alert (English only for now: NoticeTextsTest's WAITING_FOR_TRANSLATION). */
+    /** Message type and notices key of the alert (in all six languages: notices/*.properties). */
     String TYPE = "ACCOUNT_MOVED";
 
     /**
