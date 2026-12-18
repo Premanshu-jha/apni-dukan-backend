@@ -27,6 +27,8 @@ import java.util.Map;
  *   <li>at the end: "ended: pay within 3 days to stay visible";</li>
  *   <li>3 days later: "your salon is hidden from customers until you pay".</li>
  * </ol>
+ * Each names the salon's plan and its price, except for a trial salon that hasn't picked a plan: "pick your plan",
+ * with no plan or price (the _PICK texts), at every level.
  * A salon that passed several steps between two rounds gets only the latest. Every hour between 9:00 and 21:00 India
  * time, on one server at a time, while payments are set up (PaymentsReady: a guard, not a switch). Every round, at
  * any hour, it also cancels at Razorpay the subscriptions still waiting for it (razorpay_cancellations: a salon closed or handed over, a replaced checkout) and forgets Razorpay webhook ids
@@ -125,7 +127,16 @@ public class SubscriptionNoticeJob {
                                                 "price", priceText)));
                             }
                         }
-                        case 2 -> subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDED",
+                        // Neha's 1b: no plan picked, no plan named or priced at levels 2 and 3 either (as level 1)
+                        case 2 -> {
+                            if (noPlanPicked) {
+                                subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDED", "Your " + what + " has ended",
+                                        "Pick your plan and pay in Clozest by " + payBy
+                                                + ", or customers won't find your salon from the next day.", now,
+                                        Text.of("SUBSCRIPTION_ENDED_PICK", Map.of("what", whatText, "payBy",
+                                                SubscriptionService.dayValue(r.bookableUntil().minusSeconds(1)))));
+                            } else {
+                                subscriptions.tell(r.shopId(), "SUBSCRIPTION_ENDED",
                                 r.autoPayFailed(now) ? "Your AutoPay payment didn't go through"
                                         : "Your " + what + " has ended",
                                 "Pay ₹" + shown + forPlan + " in Clozest by " + payBy
@@ -134,13 +145,25 @@ public class SubscriptionNoticeJob {
                                         : "SUBSCRIPTION_ENDED", plan, Map.of("what", whatText, "price", shown,
                                                 "payBy", SubscriptionService.dayValue(
                                                         r.bookableUntil().minusSeconds(1)))));
-                        default -> subscriptions.tell(r.shopId(), "SUBSCRIPTION_HIDDEN",
-                                "Customers can't find your salon",
-                                "Your salon is hidden on Clozest and takes no new online bookings. Pay for "
-                                        + PlanChanges.label(plan) + " (₹" + shown + " a month) in Clozest to show it "
-                                        + "again. Bookings already made stay.", now,
-                                Text.of("SUBSCRIPTION_HIDDEN", Map.of("plan", PlanChanges.label(plan),
-                                        "price", shown)));
+                            }
+                        }
+                        default -> {
+                            if (noPlanPicked) {
+                                subscriptions.tell(r.shopId(), "SUBSCRIPTION_HIDDEN",
+                                        "Customers can't find your salon",
+                                        "Your salon is hidden on Clozest and takes no new online bookings. Pick your "
+                                                + "plan and pay in Clozest to show it again. Bookings already made "
+                                                + "stay.", now, Text.of("SUBSCRIPTION_HIDDEN_PICK"));
+                            } else {
+                                subscriptions.tell(r.shopId(), "SUBSCRIPTION_HIDDEN",
+                                        "Customers can't find your salon",
+                                        "Your salon is hidden on Clozest and takes no new online bookings. Pay for "
+                                                + PlanChanges.label(plan) + " (₹" + shown + " a month) in Clozest to "
+                                                + "show it again. Bookings already made stay.", now,
+                                        Text.of("SUBSCRIPTION_HIDDEN", Map.of("plan", PlanChanges.label(plan),
+                                                "price", shown)));
+                            }
+                        }
                     }
                     return true;
                 });

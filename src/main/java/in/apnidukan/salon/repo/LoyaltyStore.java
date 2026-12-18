@@ -24,6 +24,8 @@ public class LoyaltyStore {
     /** The default rule: every 6th visit 50% off (Premanshu, 17 Dec 2026). */
     public static final int DEFAULT_EVERY = 6;
     public static final int DEFAULT_PERCENT = 50;
+    /** Loyalty.HONOUR: earned rewards are given this long after the salon left Pro (the same 30 days in SQL). */
+    public static final java.time.Duration HONOUR = java.time.Duration.ofDays(30);
 
     /**
      * A salon's rule and time on Pro.
@@ -81,6 +83,7 @@ public class LoyaltyStore {
      * Pro: a new start); a salon already on Pro keeps its start. Returns the row as it is after.
      */
     public Settings onPro(UUID shopId, Instant now) {
+        expireClosed(shopId, now);
         jdbc.update("""
                 INSERT INTO loyalty_settings (shop_id, pro_from, updated_at) VALUES (?, ?, ?)
                 ON CONFLICT (shop_id) DO UPDATE SET pro_from = EXCLUDED.pro_from, pro_until = NULL
@@ -89,10 +92,36 @@ public class LoyaltyStore {
         return settings(shopId).orElseThrow();
     }
 
-    /** The salon is not on Pro (any more): its row says since when, if it was on Pro and didn't say so yet. */
-    public void offPro(UUID shopId, Instant now) {
-        jdbc.update("UPDATE loyalty_settings SET pro_until = ? WHERE shop_id = ? AND pro_from IS NOT NULL "
-                + "AND pro_until IS NULL", at(now), shopId);
+    /**
+     * Back on Pro after the 30 days that followed leaving it (Loyalty.windowClosed: now at or after pro_until + 30
+     * days): the EARNED rewards earned before pro_until expire, with the counted visits that earned them (those up to
+     * the reward's earning), so they neither come back nor count again. Runs under the settings row's lock and only
+     * while pro_until is still there: with two servers at once, the second finds the row already back on Pro and
+     * does nothing. A HELD reward (priced into a booking within the 30 days) stays with its visit.
+     */
+    private void expireClosed(UUID shopId, Instant now) {
+        jdbc.update("""
+                WITH closed AS (
+                    SELECT pro_until FROM loyalty_settings
+                    WHERE shop_id = ? AND pro_until IS NOT NULL AND pro_until <= ?
+                    FOR UPDATE
+                ), gone AS (
+                    DELETE FROM loyalty_rewards r USING closed c
+                    WHERE r.shop_id = ? AND r.status = 'EARNED' AND r.earned_at < c.pro_until
+                    RETURNING r.who, r.earned_at
+                )
+                DELETE FROM loyalty_visits v USING gone g
+                WHERE v.shop_id = ? AND v.who = g.who AND v.counted_at <= g.earned_at
+                """, shopId, at(now.minus(HONOUR)), shopId, shopId);
+    }
+
+    /**
+     * The salon is not on Pro (any more): its row says since when ({@code since}: when its plan changed, never before
+     * its time on Pro started), if it was on Pro and didn't say so yet.
+     */
+    public void offPro(UUID shopId, Instant since) {
+        jdbc.update("UPDATE loyalty_settings SET pro_until = GREATEST(?, pro_from) WHERE shop_id = ? "
+                + "AND pro_from IS NOT NULL AND pro_until IS NULL", at(since), shopId);
     }
 
     /** The owner's change of the two numbers (kept when the salon leaves Pro, for when it comes back). */
@@ -383,17 +412,21 @@ public class LoyaltyStore {
 
     /**
      * The customer's EARNED reward at the salon for the customer app's free times, in one indexed read with the salon's
-     * loyalty_settings: its percent, and whether loyalty already knows the salon is on Pro or within the 30 days after
-     * it left (Loyalty.HONOUR). When it doesn't (it left Pro over 30 days ago as far as loyalty saw), the caller asks
-     * the plan: a salon back on Pro uses the reward at the booking. Empty without an EARNED reward.
+     * loyalty_settings: its percent, and 1 when loyalty already knows the salon is on Pro or within the 30 days after
+     * it left (Loyalty.HONOUR); 2 when the reward was earned before the salon left Pro and those 30 days are over
+     * (Loyalty.windowClosed: expired, never given again, whatever the plan now); else 0 (the caller asks the plan).
+     * Empty without an EARNED reward.
      */
     public Optional<int[]> earnedReward(UUID shopId, String who, Instant now) {
         return jdbc.query("""
-                SELECT r.percent, s.pro_from IS NOT NULL AND (s.pro_until IS NULL OR s.pro_until > ?) AS honoured
+                SELECT r.percent,
+                       CASE WHEN s.pro_from IS NOT NULL AND (s.pro_until IS NULL OR s.pro_until > ?) THEN 1
+                            WHEN s.pro_until IS NOT NULL AND r.earned_at < s.pro_until THEN 2
+                            ELSE 0 END AS honoured
                 FROM loyalty_rewards r LEFT JOIN loyalty_settings s ON s.shop_id = r.shop_id
                 WHERE r.shop_id = ? AND r.who = ? AND r.status = 'EARNED'""",
-                (rs, n) -> new int[] {rs.getInt(1), rs.getBoolean(2) ? 1 : 0},
-                at(now.minus(java.time.Duration.ofDays(30))), shopId, who).stream().findFirst();
+                (rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)},
+                at(now.minus(HONOUR)), shopId, who).stream().findFirst();
     }
 
     /**

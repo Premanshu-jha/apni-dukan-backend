@@ -13,7 +13,8 @@ public interface ShopPlanSummaries {
 
     /**
      * @param plan          the plan in effect now (START, GROW, PRO)
-     * @param pricePerMonth that plan's price, in rupees
+     * @param pricePerMonth that plan's price, in rupees; in the free trial (Pro, nothing charged at Pro's price) the
+     *                      price its AutoPay will charge when AutoPay is ON, else 0: the free trial
      * @param state         NONE (not approved yet), TRIAL, PAID, AUTOPAY, GRACE or HIDDEN, as the owner's screen
      * @param trialEndsAt   the free trial's end (null before approval)
      * @param paidUntil     the end of the time paid for (null: never paid)

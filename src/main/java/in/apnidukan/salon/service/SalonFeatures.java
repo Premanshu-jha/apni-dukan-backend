@@ -50,8 +50,20 @@ public class SalonFeatures {
 
     /** The salon's WhatsApp messages a month now: its plan's, except the free trial's Grow cap (Pro's features). */
     public int cap(UUID shopId) {
-        SalonPlan plan = plan(shopId);
+        return capNow(shopId, plan(shopId));
+    }
+
+    /** The one rule for cap(UUID) and Cache.cap: {@code plan}'s cap, the trial's on Pro in the free trial. */
+    private int capNow(UUID shopId, SalonPlan plan) {
         return plan.includes(SalonPlan.PRO) && plans.inFreeTrial(shopId) ? TRIAL_CAP : cap(plan);
+    }
+
+    /**
+     * When the salon's plan stopped being Pro (its subscription's own moment: Neha's 3a), never after {@code now};
+     * {@code now} when its subscription can't say (the moment it was noticed).
+     */
+    public java.time.Instant proEndedAt(UUID shopId, java.time.Instant now) {
+        return plans.proEndedAt(shopId).filter(t -> !t.isAfter(now)).orElse(now);
     }
 
     /** The salons' plans for one round of a job (each read once). */
@@ -74,8 +86,7 @@ public class SalonFeatures {
             if (known != null) {
                 return known;
             }
-            SalonPlan p = plan(shopId);
-            int cap = p.includes(SalonPlan.PRO) && plans.inFreeTrial(shopId) ? TRIAL_CAP : SalonFeatures.cap(p);
+            int cap = capNow(shopId, plan(shopId));
             caps.put(shopId, cap);
             return cap;
         }

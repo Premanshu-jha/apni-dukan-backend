@@ -394,7 +394,8 @@ null ("Walk-ins count for loyalty only with their number").
   the person can't open. Asking again starts the count from 0.
 - **The salon's plan and payments, for support** (Deepak's 1): `GET /api/v1/admin/tickets/{id}/shop-plan` → 200
   `{"shopName", "role" (the ticket person's: OWNER / HELPER / BARBER), "plan" ("START" | "GROW" | "PRO", in effect
-  now), "pricePerMonth" (that plan's, rupees), "state" ("NONE" | "TRIAL" | "PAID" | "AUTOPAY" | "GRACE" | "HIDDEN",
+  now), "pricePerMonth" (that plan's, rupees; in the free trial the price its AutoPay will charge when "autoPay" is
+  "ON", else 0: the free trial), "state" ("NONE" | "TRIAL" | "PAID" | "AUTOPAY" | "GRACE" | "HIDDEN",
   as the owner's screen), "trialEndsAt", "paidUntil", "autoPay" ("ON" | "STOP_PENDING" | "OFF"), "paysWith"
   ("RAZORPAY" | "GOOGLE_PLAY" | null), "autoPayMethod" ("CARD" | "UPI" | "NETBANKING" | "GOOGLE_PLAY" | null),
   "planChangeWaiting": {"to" ("START" | "GROW" | "PRO"), "from" (when it starts, or null)} | null, "lastPayment":

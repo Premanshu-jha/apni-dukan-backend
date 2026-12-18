@@ -289,6 +289,79 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'CAP'")).isEqualTo(1);
     }
 
+    /**
+     * The salon's plan from a subscription row instead of salon_plans: in its Pro trial to {@code trialEnds} (paid:
+     * null), or a paid Pro month to {@code paidUntil}.
+     */
+    private void subscription(Instant trialEnds, Instant paidUntil) {
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        Instant access = paidUntil != null && paidUntil.isAfter(trialEnds) ? paidUntil : trialEnds;
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, paid_until, paid_plan, plan, "
+                        + "bookable_until, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, now(), now())", salon,
+                Timestamp.from(trialEnds), paidUntil == null ? null : Timestamp.from(paidUntil),
+                paidUntil == null ? null : "PRO", paidUntil == null ? null : "PRO",
+                Timestamp.from(access.plus(Duration.ofDays(4))));
+    }
+
+    @Test
+    void aTrialSalonAt150IsSkippedForTheCapOnTheSendPath() {
+        // Neha's 5a: the free trial has Pro's features and Grow's 150 a month, checked again just before sending
+        cameBefore(PHONE);
+        Instant due = keptTime();
+        subscription(NOW.plus(Duration.ofDays(20)), null);
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("cap", 150);
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        CLOCK.set(due);
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).isEmpty();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'CAP'")).isEqualTo(1);
+    }
+
+    @Test
+    void aPaidProSalonAt150StillSends() {
+        // A paid Pro month: 300 a month, so the 151st goes
+        cameBefore(PHONE);
+        Instant due = keptTime();
+        subscription(NOW.minus(Duration.ofDays(10)), NOW.plus(Duration.ofDays(20)));
+        assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("cap", 300);
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        CLOCK.set(due);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT sent FROM whatsapp_month_counts WHERE shop_id = ? "
+                + "AND month = DATE '2026-12-01'", Integer.class, salon)).isEqualTo(151);
+    }
+
+    @Test
+    void aTrialSalonsMonthStartsAgainAtMidnightIndiaTimeOnTheFirstOnTheSendPath() {
+        cameBefore(PHONE);
+        keptTime();
+        subscription(Instant.parse("2027-01-20T04:30:00Z"), null);
+        String id = jdbc.queryForObject("SELECT ref_id::text FROM whatsapp_messages WHERE kind = 'REMINDER'",
+                String.class);
+        // The kept time moved to 1:01 AM on 1 Jan, India time (still 31 Dec in UTC): its reminder at 12:01 AM
+        Instant start = Instant.parse("2026-12-31T19:31:00Z");
+        jdbc.update("UPDATE appointments SET starts_at = ?, ends_at = ? WHERE id = ?::uuid", Timestamp.from(start),
+                Timestamp.from(start.plus(Duration.ofMinutes(30))), id);
+        jdbc.update("UPDATE whatsapp_messages SET send_at = ? WHERE kind = 'REMINDER'",
+                Timestamp.from(start.minus(Duration.ofHours(1))));
+        jdbc.update("INSERT INTO whatsapp_month_counts (shop_id, month, sent) VALUES (?, DATE '2026-12-01', 150)",
+                salon);
+        // 11:59 PM on 31 Dec India time: December's 150 of the trial's 150 used
+        CLOCK.set(Instant.parse("2026-12-31T18:29:00Z"));
+        assertThat(whatsApp.month(salon)).isEqualTo(new WalkInWhatsApp.MonthView(150, 150,
+                java.time.LocalDate.of(2026, 12, 1), true));
+        // 12:01 AM on 1 Jan India time: January's month, from none; the reminder goes and counts there
+        CLOCK.set(Instant.parse("2026-12-31T18:31:00Z"));
+        assertThat(whatsApp.month(salon)).isEqualTo(new WalkInWhatsApp.MonthView(0, 150,
+                java.time.LocalDate.of(2027, 1, 1), true));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT sent FROM whatsapp_month_counts WHERE shop_id = ? "
+                + "AND month = DATE '2027-01-01'", Integer.class, salon)).isEqualTo(1);
+    }
+
     @Test
     void theReminderLineShowsOnlyWhileTheReminderWouldGo() {
         cameBefore(PHONE);   // a regular: messages go only to numbers with a completed walk-in here (F2)

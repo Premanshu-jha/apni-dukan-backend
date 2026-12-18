@@ -1731,7 +1731,8 @@ effect (`SalonFeatures`) is Grow or Pro, the trial included; no switch.
 
 ## The one-time notice about the three plans (V230; Pooja's F5)
 
-`PlanLaunchNoticeJob` tells each live salon (approved, with a trial or paid month) that existed before this release,
+`PlanLaunchNoticeJob` tells each live salon (approved, its free trial in effect: `trial_ends_at` after now, whatever
+was paid, as the notice promises Pro) that existed before this release,
 once: "New plans" / "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro ₹1,999 a
 month. …changed on {day}: read them." in the owner's language (notices/*.properties, `SUBSCRIPTION_NEW_PLANS`), in the
 app and as a push, opening `/terms`.
@@ -2029,7 +2030,10 @@ difference taken as an add-on with the new AutoPay's approval, `PLANS_UPI_UPFRON
 Razorpay's answer to ticket #22411531 says otherwise, it can be added back (see the commit that removed it).
 
 **The rules (`PlanRules`).** The 30-day trial gives Pro (`Plan.TRIAL`, Premanshu, 18 Dec 2026), with Grow's 150
-WhatsApp messages a month (`Plan.TRIAL_WHATSAPP_CAP`, `SalonFeatures.cap(UUID)`); a plan taken when none is picked or
+WhatsApp messages a month (`Plan.TRIAL_WHATSAPP_CAP`, `SalonFeatures.cap(UUID)`), until `trial_ends_at` whatever was
+paid meanwhile (a salon paid past its trial's end, or whose older AutoPay charged on its first start date, keeps Pro
+to the trial's end: Neha's 1a); the 150 stays after it while AutoPay's first charge is on its way (Pro's 300 only
+with a recorded paid month: Neha's 2a); a plan taken when none is picked or
 recorded (a checkout without a choice, a row without a plan, the plan the approval message says follows the trial,
 the Play Store grace) is Grow (`Plan.DEFAULT`). A paid month has the plan it was paid for
 (`salon_subscriptions.paid_plan`). AutoPay's charge on its way: its plan. Unpaid after the trial: Start's features in the
@@ -2038,8 +2042,11 @@ which keeps Grow through the 3-day grace; after a paid month, the month's plan t
 Nothing is sold or priced at the single ₹500 of before (no salon ever paid it; Premanshu replaced it): only the three
 Razorpay plans and Play products are used, and a row without a plan counts as Grow (`Plan.DEFAULT`) at its price.
 
-**Messages.** The approval message and every subscription notice name the salon's own plan and its
-price ("Clozest Grow, ₹999 a month": its AutoPay's plan, else the trial's), never a generic "from ₹499". Other
+**Messages.** The approval message names the three plans and the trial's "up to 150 WhatsApp messages a month";
+every subscription notice names the salon's own plan and its price ("Clozest Grow, ₹999 a month": its AutoPay's
+plan), never a generic "from ₹499", except for a trial salon that picked no plan: "Pick your plan…", no plan or price,
+a week before, at the end and once hidden (`SUBSCRIPTION_ENDING_PICK`, `SUBSCRIPTION_ENDED_PICK`,
+`SUBSCRIPTION_HIDDEN_PICK`; the last two English only until translated). Other
 languages use the `_PLAN` texts (`notices/*.properties`); the single-price texts they replaced were removed. No policy
 text changed.
 
@@ -2239,8 +2246,12 @@ never below ₹1 unless 100%; each service takes the lower of offer and reward; 
 cheaper (else `loyaltyKept: true`, the reward stays). The backend works the money out: the walk-in form's prices for
 a typed number come from `POST /salon/walk-ins/prices`. A reward
 priced into a visit is HELD by it under its row's lock (two walk-ins at once never share one), USED when the visit is
-done, given back when it is cancelled or missed. Leaving Pro (the hourly check): nothing new counts, earned rewards
-are given for 30 days. Visits count for 12 months after the customer's last visit; their rows go then (nightly).
+done, given back when it is cancelled or missed. Leaving Pro (the hourly check, or any loyalty read): nothing new
+counts, earned rewards are given for 30 days from the moment the plan changed (`PlanRules.proEndedAt`: the trial's
+end, the paid month's or the grace's end; the moment it was noticed when the subscription can't say, e.g. Google
+Play), to the same clock time 30 days later. Then the rewards earned before it expire: not given, and not brought
+back if the salon comes back to Pro later (they go then with the visits that earned them, `LoyaltyStore.onPro`;
+`Loyalty.windowClosed` and the same rule in SQL). Visits count for 12 months after the customer's last visit; their rows go then (nightly).
 
 **Pricing on service lines.** Every booking, walk-in and day answer's service line has `pricedAs` (`OFFER`,
 `LOYALTY`, `LIST`) and, on a `LOYALTY` line, `loyaltyPercent` (read from the reward the visit holds or used, on every
@@ -2284,7 +2295,7 @@ visit's reminder still to go).
 | `GET /admin/tickets?pro=true` | support | only tickets from Pro salons; every summary has `pro`, `callbackAt`, `callbackDoneAt` |
 | `POST /admin/tickets/{id}/called` | support who may open it | marks the call-back done (409 `WRONG_STATUS` if it isn't one waiting) |
 | `GET /admin/tickets` | support | Pro salons' tickets first on every page, then newest activity; next page `before`, `beforeId`, `beforePro` (the last one's `lastMessageAt`, `id`, `pro`; `beforePro` optional) |
-| `GET /admin/tickets/{id}/shop-plan` | support (tickets they hold), super admins | the ticket person's salon: plan, price, state, trial/paid until, AutoPay ON/STOP_PENDING/OFF, Razorpay or Google Play, last payment's date and status (no other amounts, no ids) |
+| `GET /admin/tickets/{id}/shop-plan` | support (tickets they hold), super admins | the ticket person's salon: plan, price (in the free trial: its AutoPay's price, else 0), state, trial/paid until, AutoPay ON/STOP_PENDING/OFF, Razorpay or Google Play, last payment's date and status (no other amounts, no ids) |
 | `POST /admin/tickets/{id}/no-answer` | support who may open it | a call-back rang and not answered: counted (`attempts`, `lastAttemptAt` in the waiting list), still waiting |
 | `GET /admin/tickets/callbacks?afterDue=&afterId=` | support (their own), super admins | call-backs waiting, oldest due first, 200 a page (next: the last row's `dueAt` and `ticketId`): `[{ticketId, number, status, askedAt, dueAt, overdue, shopId, salonName, phone, requester, assigneeId, assigneeName}]` |
 | `POST /bookings` `{…, expectedPricePaise}` | customer | optional; a different total is 409 `PRICE_CHANGED` (`details.pricePaise`) |
