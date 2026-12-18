@@ -24,7 +24,7 @@ class NoticeTextsTest {
      * English texts waiting for the language reviewer (Lakshmi): in no other language yet, so those messages go in
      * English, title and body together (NotificationService). Take a key out once it is translated everywhere.
      */
-    static final Set<String> WAITING_FOR_TRANSLATION = Set.of("EMAIL_ADDED.title", "EMAIL_ADDED.body");
+    static final Set<String> WAITING_FOR_TRANSLATION = Set.of();
 
     @Test
     void everyLanguageHasEveryTextWithTheSameBlanks() {

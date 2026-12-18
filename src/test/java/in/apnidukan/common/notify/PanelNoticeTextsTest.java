@@ -160,6 +160,18 @@ class PanelNoticeTextsTest {
     }
 
     @Test
+    void theEmailAddedWarningNamesTheMaskedEmailAndOurNumberInEveryLanguage() {
+        Text added = Text.of("EMAIL_ADDED", Map.of("email", "pr•••@gmail.com"));
+        assertThat(NoticeTexts.body(Language.EN, added)).contains("pr•••@gmail.com was added to your Clozest account. If "
+                + "this wasn't you, contact us at once: +91 63016 47629.");
+        for (Language l : Language.values()) {
+            assertThat(NoticeTexts.title(l, added)).as(l.code()).isPresent();
+            assertThat(NoticeTexts.body(l, added)).as(l.code()).hasValueSatisfying(b -> assertThat(b)
+                    .contains("pr•••@gmail.com").contains("Clozest").contains("+91 63016 47629").doesNotContain("{"));
+        }
+    }
+
+    @Test
     void theAppBirthdayWishIsInTheReadersLanguage() {
         Text wish = Text.of("BOOKING_BIRTHDAY", Map.of("salon", "Sharma Hair"));
         assertThat(NoticeTexts.title(Language.EN, wish)).contains("Happy birthday!");
