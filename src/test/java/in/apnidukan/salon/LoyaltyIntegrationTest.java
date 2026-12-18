@@ -161,6 +161,11 @@ class LoyaltyIntegrationTest {
         finish(india("2026-12-23T10:00"));
         assertThat(count("loyalty_rewards WHERE status = 'USED' AND off_paise = 7500")).isEqualTo(1);
         assertThat(number(PHONE)).containsEntry("count", 0).containsEntry("reward", null);
+        // Kavya: the salon side's countedSince, the India day of their last reward (later than the Pro start)
+        String lastReward = java.time.LocalDate.ofInstant(jdbc.queryForObject("SELECT max(earned_at) FROM loyalty_rewards",
+                Timestamp.class).toInstant(), java.time.ZoneId.of("Asia/Kolkata")).toString();
+        assertThat(lastReward).isGreaterThanOrEqualTo("2026-12-18");
+        assertThat(number(PHONE)).containsEntry("countedSince", lastReward);
 
         // The owner's check: who, how much, which day, which barber
         Map<String, Object> screen = map(get("/salon/loyalty", owner).body());
@@ -174,7 +179,8 @@ class LoyaltyIntegrationTest {
         String customerId = (String) map(list(screen.get("rewards")).get(0)).get("customerId");
         Reply customer = get("/salon/customers/" + customerId + "/loyalty", owner);
         assertThat(customer.status()).as(customer.text()).isEqualTo(200);
-        assertThat(map(customer.body())).containsEntry("countsForLoyalty", true).containsEntry("given", 1);
+        assertThat(map(customer.body())).containsEntry("countsForLoyalty", true).containsEntry("given", 1)
+                .containsEntry("countedSince", lastReward);
         // Later reads of the visit still say how it was priced
         Reply history = get("/salon/history?from=2026-12-23&to=2026-12-23", owner);
         assertThat(history.status()).as(history.text()).isEqualTo(200);

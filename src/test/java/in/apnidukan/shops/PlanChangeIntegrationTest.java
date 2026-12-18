@@ -684,10 +684,12 @@ class PlanChangeIntegrationTest {
 
     @Test
     void aClaimNeverTakesMoreThanItsLimitEvenOnAPlanThatRunsItsSubqueryAgain() {
-        // Siddharth's J1: the claims take their ids once (= ANY(ARRAY(...)), an InitPlan run one time). Hash, merge
-        // and materialize turned off here push the planner to a nested loop, the plan where an IN (subquery LIMIT
-        // FOR UPDATE SKIP LOCKED) is run again for each row and skips the rows this statement has just updated,
-        // taking more than the limit; whatever the plan, 2 asked are 2 taken, in order
+        // Siddharth's J1: the claims take their ids once (= ANY(ARRAY(...)), an InitPlan run one time), so 2 asked
+        // are 2 taken, in order, whatever the plan (here with hash, merge and materialize off). This can't show the
+        // old IN (subquery LIMIT) form over-claiming: a probe on this branch's first CI run found Postgres 16 made
+        // it a join with the subquery on the outer side (HashAggregate, run once) with and without these settings,
+        // and it claimed exactly 2. None of the settings tried puts it on the inner, rescanned side of an UPDATE by
+        // primary key; the over-claim seen before (LoyaltyStore) was a ctid join
         approve();
         Instant now = CLOCK.instant();
         for (int i = 0; i < 4; i++) {
@@ -728,38 +730,6 @@ class PlanChangeIntegrationTest {
                     + "OR t.status = 'PENDING' AND t.created_at < ?)", String.class, ts(now.minus(Duration.ofHours(20))));
             assertThat(String.join("\n", plan)).as(String.join("\n", plan)).contains("ix_play_external_open");
         });
-    }
-
-    @Test
-    void j1ProbeTheOldFormOnTheForcedPlan() {
-        // TEMPORARY probe (removed before merge): what the old IN (subquery) form does on the forced plan
-        approve();
-        Instant now = CLOCK.instant();
-        for (int i = 0; i < 4; i++) {
-            jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
-                    + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
-                    + "VALUES (?, ?, ?, ?, NULL, ?, 99900, ?, 'TELANGANA', 'PENDING', ?, ?)", "s-sub_P" + i,
-                    "pay_P" + i, salon, "sub_P" + i, "ext-P" + i, ts(now.minusSeconds(400 - i)),
-                    ts(now.minusSeconds(300 - i)), ts(now));
-        }
-        String old = "UPDATE play_external_transactions SET next_try_at = ? WHERE id IN (SELECT id FROM "
-                + "play_external_transactions WHERE status = 'PENDING' AND next_try_at <= ? ORDER BY "
-                + "(initial_id IS NOT NULL), next_try_at LIMIT 2 FOR UPDATE SKIP LOCKED)";
-        for (boolean forced : new boolean[] {false, true}) {
-            new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(t -> {
-                if (forced) {
-                    jdbc.execute("SET LOCAL enable_hashjoin = off");
-                    jdbc.execute("SET LOCAL enable_mergejoin = off");
-                    jdbc.execute("SET LOCAL enable_material = off");
-                }
-                List<String> plan = jdbc.queryForList("EXPLAIN " + old, String.class, ts(now.plusSeconds(600)),
-                        ts(now));
-                int n = jdbc.update(old, ts(now.plusSeconds(600)), ts(now));
-                System.out.println("J1-PROBE forced=" + forced + " claimed=" + n + " plan=" + String.join(" | ",
-                        plan));
-                t.setRollbackOnly();
-            });
-        }
     }
 
     @Test
