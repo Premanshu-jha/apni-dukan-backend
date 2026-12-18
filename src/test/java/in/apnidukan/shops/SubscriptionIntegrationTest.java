@@ -863,12 +863,87 @@ class SubscriptionIntegrationTest {
         assertThat(byHand.code()).isEqualTo("REFUND_AT_RAZORPAY");
         assertThat(byHand.text()).contains("Razorpay already has a refund of this payment (pending): nothing more to "
                 + "do, it leaves this list by itself.");
+        // Siddharth's J2: still pending at Razorpay: left alone (nothing asked, not done) until it is processed
+        CLOCK.advance(Duration.ofMinutes(11));
+        assertThat(planChanges.retryRefunds(50)).isEqualTo(1);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_DASH' AND refunded_at IS NULL "
+                + "AND paid_elsewhere_paise IS NULL")).isEqualTo(1);
+        assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("failingRefunds", 1);
+        REFUNDS.put("pay_DASH", "{\"items\":[{\"id\":\"rfnd_D1\",\"amount\":99900,\"status\":\"processed\","
+                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"\"}]}");
         CLOCK.advance(Duration.ofMinutes(11));
         assertThat(planChanges.retryRefunds(50)).isEqualTo(1);
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_DASH' AND refunded_at IS NOT NULL "
                 + "AND settled_by IS NULL")).isEqualTo(1);
         assertThat(get("/admin/subscriptions/waiting", boss).body()).containsEntry("failingRefunds", 0);
         assertThat((List<?>) get("/admin/subscriptions/refunds/failing", boss).rawBody()).isEmpty();
+    }
+
+    @Test
+    void aPendingDashboardRefundThatThenFailsStaysOnTheFailingList() {
+        // Siddharth's J2: a pending refund made in Razorpay's dashboard isn't counted as done; once it fails the row
+        // is still due (our own refund is asked again: here Razorpay doesn't answer it) and on the failing list
+        approve();
+        refundDue("pay_PF", 99_900, "SAME_MONTH", 3, 1, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        PAYMENTS.put("pay_PF", "{\"id\":\"pay_PF\",\"amount\":99900,\"amount_refunded\":99900,\"status\":"
+                + "\"captured\"}");   // amount_refunded may count a pending refund: not trusted while one is
+        REFUNDS.put("pay_PF", "{\"items\":[{\"id\":\"rfnd_F1\",\"amount\":99900,\"status\":\"pending\","
+                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"\"}]}");
+        CLOCK.advance(Duration.ofMinutes(11));
+        planChanges.retryRefunds(50);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_PF' AND refunded_at IS NULL "
+                + "AND paid_elsewhere_paise IS NULL")).isEqualTo(1);
+        // It fails at Razorpay (and the payment shows nothing refunded): still due, on the failing list
+        REFUNDS.put("pay_PF", "{\"items\":[{\"id\":\"rfnd_F1\",\"amount\":99900,\"status\":\"failed\","
+                + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"\"}]}");
+        PAYMENTS.put("pay_PF", "{\"id\":\"pay_PF\",\"amount\":99900,\"amount_refunded\":0,\"status\":"
+                + "\"captured\"}");
+        CLOCK.advance(Duration.ofMinutes(11));
+        planChanges.retryRefunds(50);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_PF' AND refunded_at IS NULL "
+                + "AND settled_by IS NULL")).isEqualTo(1);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> failing = (List<Map<String, Object>>) get("/admin/subscriptions/refunds/failing",
+                boss).rawBody();
+        assertThat(failing).singleElement().satisfies(f -> assertThat(f).containsEntry("paymentId", "pay_PF"));
+    }
+
+    @Test
+    void aRefundRoundStopsAtRazorpaysFirst503AndLeavesTheRestUntried() {
+        // Imran's re-check 3: Razorpay not answering refunds: one tried, the rest not touched (their try not counted)
+        approve();
+        refundDue("pay_RA", 99_900, "SAME_MONTH", 0, 0, TUESDAY_10_00.minus(Duration.ofHours(3)), null);
+        refundDue("pay_RB", 99_900, "SAME_MONTH", 0, 0, TUESDAY_10_00.minus(Duration.ofHours(2)), null);
+        for (String id : new String[] {"pay_RA", "pay_RB"}) {
+            PAYMENTS.put(id, "{\"id\":\"" + id + "\",\"amount\":99900,\"amount_refunded\":0,\"status\":"
+                    + "\"captured\"}");
+        }
+        assertThat(planChanges.retryRefunds(50)).isEqualTo(1);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_RA' AND attempts = 1")).isEqualTo(1);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_RB' AND attempts = 0 AND tried_at = '"
+                + TUESDAY_10_00.minus(Duration.ofHours(2)).plus(Duration.ofMinutes(5)) + "'")).isEqualTo(1);
+    }
+
+    @Test
+    void aCancelRoundStopsAtRazorpaysFirst503AndTheOneTriedGoesToTheBack() {
+        // Imran's re-check 3: the rest aren't tried while Razorpay isn't answering; the next round starts with them
+        approve();
+        for (String id : new String[] {"sub_CA", "sub_CB"}) {
+            jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at) VALUES (?, ?, ?)",
+                    id, salon, java.sql.Timestamp.from(TUESDAY_10_00.minus(Duration.ofHours("sub_CA".equals(id) ? 2
+                            : 1))));
+        }
+        cancelStatus = 503;
+        assertThat(subscriptions.retryCancellations(10)).isZero();
+        assertThat(count("razorpay_cancellations WHERE subscription_id = 'sub_CA' AND tries = 1")).isEqualTo(1);
+        assertThat(count("razorpay_cancellations WHERE subscription_id = 'sub_CB' AND tries = 0")).isEqualTo(1);
+        CLOCK.advance(Duration.ofMinutes(5));
+        assertThat(subscriptions.retryCancellations(10)).isZero();
+        assertThat(count("razorpay_cancellations WHERE subscription_id = 'sub_CB' AND tries = 1")).isEqualTo(1);
+        assertThat(count("razorpay_cancellations WHERE subscription_id = 'sub_CA' AND tries = 1")).isEqualTo(1);
+        cancelStatus = 200;
+        assertThat(subscriptions.retryCancellations(10)).isEqualTo(2);
+        assertThat(CANCELLED).contains("sub_CA", "sub_CB");
     }
 
     @Test
@@ -898,11 +973,17 @@ class SubscriptionIntegrationTest {
             assertThat((String) f.get("todo")).contains("Part-paid").contains("Refund the remaining ₹499 in "
                     + "Razorpay's dashboard");
         });
-        // The rest refunded there: the next try clears it
+        // The rest refunded there, still pending: left alone (J2: only processed ones make it done)
         REFUNDS.put("pay_PART", "{\"items\":[{\"id\":\"rfnd_P1\",\"amount\":50000,\"status\":\"processed\","
                 + "\"created_at\":" + TUESDAY_10_00.getEpochSecond() + ",\"receipt\":\"\"},{\"id\":\"rfnd_P2\","
                 + "\"amount\":49900,\"status\":\"pending\",\"created_at\":" + TUESDAY_10_00.getEpochSecond()
                 + ",\"receipt\":\"\"}]}");
+        CLOCK.advance(Duration.ofMinutes(11));
+        planChanges.retryRefunds(50);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_PART' AND refunded_at IS NULL "
+                + "AND paid_elsewhere_paise = 50000")).isEqualTo(1);
+        // Processed: the next try clears it
+        REFUNDS.put("pay_PART", REFUNDS.get("pay_PART").replace("\"pending\"", "\"processed\""));
         CLOCK.advance(Duration.ofMinutes(11));
         planChanges.retryRefunds(50);
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_PART' AND refunded_at IS NOT NULL"))

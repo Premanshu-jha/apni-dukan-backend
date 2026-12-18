@@ -463,10 +463,13 @@ public class SubscriptionStore {
         return n == null ? 0 : n;
     }
 
-    /** Cancellations still to make, oldest first. */
+    /**
+     * Cancellations still to make: never tried first, then the longest since their last try, oldest first (a round
+     * stops at Razorpay's first 503, and one it keeps refusing goes to the back instead of holding up the rest).
+     */
     public List<String> cancellationsDue(int limit) {
         return jdbc.queryForList("SELECT subscription_id FROM razorpay_cancellations WHERE confirmed_at IS NULL "
-                        + "ORDER BY wanted_at LIMIT ?",
+                        + "ORDER BY last_tried_at NULLS FIRST, wanted_at LIMIT ?",
                 String.class, limit);
     }
 
@@ -814,9 +817,11 @@ public class SubscriptionStore {
 
     /** Dropped purchases still to cancel at Google, claimed until {@code claimedUntil} (SKIP LOCKED). */
     public List<String> dropsDue(Instant now, Instant claimedUntil, int limit) {
-        return jdbc.queryForList("UPDATE play_dropped_purchases SET next_try_at = ?, attempts = attempts + 1 "
-                + "WHERE purchase_token IN (SELECT purchase_token FROM play_dropped_purchases WHERE NOT cancelled "
-                + "AND next_try_at <= ? ORDER BY next_try_at LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING purchase_token",
+        // Siddharth's J1: = ANY(ARRAY(...)) takes the tokens once (never more than the limit); ordered by the CTE
+        return jdbc.queryForList("WITH c AS (UPDATE play_dropped_purchases SET next_try_at = ?, attempts = attempts + 1 "
+                + "WHERE purchase_token = ANY(ARRAY(SELECT purchase_token FROM play_dropped_purchases WHERE NOT "
+                + "cancelled AND next_try_at <= ? ORDER BY next_try_at LIMIT ? FOR UPDATE SKIP LOCKED)) "
+                + "RETURNING purchase_token, created_at) SELECT purchase_token FROM c ORDER BY created_at, purchase_token",
                 String.class, ts(claimedUntil), ts(now), limit);
     }
 

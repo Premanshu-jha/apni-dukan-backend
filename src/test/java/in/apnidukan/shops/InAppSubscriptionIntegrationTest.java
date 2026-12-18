@@ -90,6 +90,8 @@ class InAppSubscriptionIntegrationTest {
     /** The Pub/Sub push's OIDC tokens are signed with this (Google's key "k1" at the fake's certs). */
     static final java.security.KeyPair PUSH_KEYS = rsa();
     static final java.security.KeyPair OTHER_KEYS = rsa();
+    /** Imran's re-check 4: Google's certs answering with no keys (the ones known are kept). */
+    static volatile boolean certsEmpty;
     static final String PUSH_AUDIENCE = "https://api.clozest.test/play-push";
     static final String PUSH_ACCOUNT = "play-push@clozest-test.iam.gserviceaccount.com";
 
@@ -136,6 +138,10 @@ class InAppSubscriptionIntegrationTest {
                 exchange.getRequestBody().readAllBytes();
                 java.security.interfaces.RSAPublicKey k = (java.security.interfaces.RSAPublicKey) PUSH_KEYS.getPublic();
                 Base64.Encoder url = Base64.getUrlEncoder().withoutPadding();
+                if (certsEmpty) {
+                    answer(exchange, 200, "{\"keys\":[]}");
+                    return;
+                }
                 answer(exchange, 200, "{\"keys\":[{\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\",\"kid\":\"k1\","
                         + "\"n\":\"" + url.encodeToString(unsigned(k.getModulus())) + "\",\"e\":\""
                         + url.encodeToString(unsigned(k.getPublicExponent())) + "\"}]}");
@@ -944,10 +950,21 @@ class InAppSubscriptionIntegrationTest {
         bad.put("email not verified", oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, false,
                 exp));
         bad.put("expired", oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true,
-                CLOCK.instant().minusSeconds(1)));
+                CLOCK.instant().minusSeconds(61)));   // past the 60 seconds of skew
         bad.put("wrong issuer", oidc(PUSH_KEYS, "https://evil.example", PUSH_AUDIENCE, PUSH_ACCOUNT, true, exp));
         bad.put("another key", oidc(OTHER_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true, exp));
         bad.put("not a token", "not-a-jwt");
+        // Imran's re-check 4: only RS256 with one of Google's key ids
+        bad.put("alg none", claims(io.jsonwebtoken.Jwts.builder().header().keyId("k1").and(), PUSH_AUDIENCE, exp)
+                .compact());
+        bad.put("HS256 with the public key's bytes as its secret", claims(io.jsonwebtoken.Jwts.builder().header()
+                .keyId("k1").and(), PUSH_AUDIENCE, exp).signWith(new javax.crypto.spec.SecretKeySpec(
+                        PUSH_KEYS.getPublic().getEncoded(), "HmacSHA256"), io.jsonwebtoken.Jwts.SIG.HS256).compact());
+        bad.put("unknown key id", claims(io.jsonwebtoken.Jwts.builder().header().keyId("k9").and(), PUSH_AUDIENCE,
+                exp).signWith(PUSH_KEYS.getPrivate()).compact());
+        bad.put("no exp", io.jsonwebtoken.Jwts.builder().header().keyId("k1").and()
+                .issuer("https://accounts.google.com").audience().add(PUSH_AUDIENCE).and()
+                .claim("email", PUSH_ACCOUNT).claim("email_verified", true).signWith(PUSH_KEYS.getPrivate()).compact());
         bad.forEach((why, token) -> {
             Reply r = pushWith(token, null);
             assertThat(r.status()).as(why).isEqualTo(403);
@@ -958,6 +975,36 @@ class InAppSubscriptionIntegrationTest {
         // The switch-over: a push without a token still counts with the right ?secret=, not without
         assertThat(pushWith(null, PUSH_SECRET).status()).isEqualTo(200);
         assertThat(pushWith(null, "wrong").code()).isEqualTo("BAD_SECRET");
+    }
+
+    @Test
+    void googlesCertsAnsweringWithNoKeysKeepTheKeysKnownAndAMinutesSkewIsAllowed() {
+        // Imran's re-check 4
+        Instant exp = CLOCK.instant().plus(Duration.ofMinutes(30));
+        String good = oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true, exp);
+        assertThat(pushWith(good, null).status()).isEqualTo(200);
+        certsEmpty = true;
+        try {
+            CLOCK.advance(Duration.ofMinutes(61));   // the keys kept an hour: read again, an empty set
+            String later = oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true,
+                    CLOCK.instant().plus(Duration.ofMinutes(30)));
+            assertThat(pushWith(later, null).status()).isEqualTo(200);
+        } finally {
+            certsEmpty = false;
+        }
+        // Expired 30 seconds ago: within the skew; 2 minutes ago: refused
+        assertThat(pushWith(oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true,
+                CLOCK.instant().minusSeconds(30)), null).status()).isEqualTo(200);
+        assertThat(pushWith(oidc(PUSH_KEYS, "https://accounts.google.com", PUSH_AUDIENCE, PUSH_ACCOUNT, true,
+                CLOCK.instant().minusSeconds(120)), null).code()).isEqualTo("BAD_PUSH_TOKEN");
+    }
+
+    /** A push token's claims (Google's issuer and our account) on a builder, its header set by the caller. */
+    private static io.jsonwebtoken.JwtBuilder claims(io.jsonwebtoken.JwtBuilder b, String audience, Instant expires) {
+        return b.issuer("https://accounts.google.com").audience().add(audience).and().subject("1234567890")
+                .claim("email", PUSH_ACCOUNT).claim("email_verified", true)
+                .issuedAt(java.util.Date.from(expires.minus(Duration.ofHours(1))))
+                .expiration(java.util.Date.from(expires));
     }
 
     /** A Pub/Sub push's OIDC token as Google signs it (RS256, key id k1). */

@@ -1181,15 +1181,23 @@ public class SubscriptionService implements SmartInitializingSingleton {
      * Never throws: false when Razorpay can't be reached (tried again by SubscriptionNoticeJob).
      */
     boolean cancelNow(String subscriptionId) {
+        return cancelTry(subscriptionId) == CancelTry.DONE;
+    }
+
+    /** How one cancel went: UNANSWERED is Razorpay's 503 (or a refusal it gives as one): a round stops there. */
+    enum CancelTry { DONE, NOT_DONE, UNANSWERED }
+
+    CancelTry cancelTry(String subscriptionId) {
         try {
             if (razorpay.cancelSubscription(subscriptionId)) {
                 ownTransaction.executeWithoutResult(s -> store.cancelled(subscriptionId));
-                return true;
+                return CancelTry.DONE;
             }
         } catch (RuntimeException e) {
             cancelNotDone(store, ownTransaction, subscriptionId, now());
+            return e instanceof ApiException ? CancelTry.UNANSWERED : CancelTry.NOT_DONE;
         }
-        return false;
+        return CancelTry.NOT_DONE;
     }
 
     /**
@@ -1213,7 +1221,20 @@ public class SubscriptionService implements SmartInitializingSingleton {
             return 0;
         }
         List<String> due = store.cancellationsDue(limit);
-        return (int) due.stream().filter(this::cancelNow).count();
+        int done = 0;
+        for (int i = 0; i < due.size(); i++) {
+            CancelTry t = cancelTry(due.get(i));
+            if (t == CancelTry.DONE) {
+                done++;
+            } else if (t == CancelTry.UNANSWERED) {
+                // Imran's re-check 3: Razorpay isn't answering: the rest wait for the next round, their try not
+                // counted (nothing is claimed up front). The one tried goes to the back of the list (last_tried_at),
+                // so one Razorpay keeps refusing never holds up the rest
+                log.warn("Razorpay isn't answering: {} cancels wait for the next round", due.size() - i - 1);
+                break;
+            }
+        }
+        return done;
     }
 
     /** One paid invoice read back from Razorpay, and what applying it did (as the webhook's answer: CREDITED...). */

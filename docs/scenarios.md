@@ -1357,7 +1357,7 @@ Tests: `SIT` = `SubscriptionIntegrationTest`, `IA` = `InAppSubscriptionIntegrati
 |---|---|---|---|---|
 | 27.1 | H1: a week before the trial's (or paid month's) end, no AutoPay | "… Your first payment is on {day}, or on the day you set up AutoPay if that's later." (Neha's R4; English; the five languages go to Lakshmi) | PNT, SIT `ownersAreToldAWeekBefore…` | OK-tested (words: English) |
 | 27.2 | H2: the customer app's free times at a salon on Pro | `loyalty: {every, percent, count}` (the rule and this customer's count), in the same one read as the reward; not on Pro, in the 30 days after, or before loyalty first ran at the salon: null | LIT `theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing` | OK-tested |
-| 27.3 | H3: the real server without `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` (unset, empty or spaces) | Refuses to start, naming the variable | PSC `theRealServerNeedsTheAccountMovedSmsTemplateSetAndNotBlank` | OK-tested |
+| 27.3 | H3: the real server without `MSG91_ACCOUNT_MOVED_TEMPLATE_ID` (unset, empty or spaces) | Refuses to start, naming the variable, while the account-moved SMS is on (off: starts, 33.1) | PSC `theRealServerNeedsTheAccountMovedSmsTemplateSetAndNotBlankOnlyWhileTheSmsIsOn` | OK-tested |
 | 27.4 | M1: support sends the confirm code, its template set | The code on its own template (variable OTP) | MSG `theSupportCodeGoesOnItsOwnTemplate…`, SADIT `aRequestMadeByHand…` | OK-tested |
 | 27.5 | M1: its template not set | 503 `SUPPORT_CODE_SMS_OFF`, no code made or sent, nothing on the ticket | SADIT `withoutTheSupportCodesOwnTemplate…`, MSG same | OK-tested |
 | 27.6 | M2: the owner taps Stop AutoPay (twice at once, two servers) | Stopped once (row lock), cancelled at Razorpay once, the month paid kept, 200 both; a third tap: 200, nothing more | SIT `theOwnerStopsAutoPayInTheAppOnce…` | OK-tested |
@@ -1447,3 +1447,21 @@ Tests: `LIT` = `LoyaltyIntegrationTest`, `LT` = `LoyaltyTest`, `PCIT` = `PlanCha
 | 32.5 | F6: the loyalty expiry's time in a round is up | Stops; the rest next round, the salon's mark kept | LIT `theExpiryStopsWhenItsTimeInTheRoundIsUpAndGoesOnInTheNext` | OK-tested |
 | 32.6 | F7: `app.payments.follow-ups.inline=true` with `APP_PRODUCTION=true` | Refuses to start | PSC `theRealServerRefusesToRunPaymentFollowUpsInline` | OK-tested |
 | 32.7 | A failing refund part-refunded in Razorpay's dashboard | Never asked again in full; on the failing list part-paid (`paidElsewherePaise`, `remainingPaise`, `todo`: refund the rest in the dashboard); "Paid back by hand" refused with the amounts; cleared once Razorpay's refunds cover it | SIT `aRefundPartPaidInRazorpaysDashboardStaysOnTheListWithWhatRemains…` | OK-tested |
+
+## 33. Infrastructure and payments re-check (Imran, Siddharth; `fix/infra-recheck` from `feat/grow-pro` `36352fb`; V248)
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 33.1 | Imran 1: `APP_PRODUCTION=true`, `SMS_ACCOUNT_MOVED_ENABLED=false` | Starts, with the WARN "account-moved SMS off: email notice only"; the template id is required only while the SMS is on | PSC `productionStartsWithTheAccountMovedSmsOffAndSaysTheNoticeIsEmailOnly`, `theRealServerNeedsTheAccountMovedSmsTemplateSetAndNotBlankOnlyWhileTheSmsIsOn` | OK-tested |
+| 33.2 | Imran 1: an account moves with the SMS off (recovery; phone change or team move with / without a verified email) | Recovery: the email always; phone change and team move: the email only with a verified email; without one, no notice (accepted risk, release doc §8) | read in AuthService and AdminTeamService | Accepted |
+| 33.3 | Imran 3: Razorpay stops answering refunds (503) mid-round | The round stops; the one tried counts its try, the rest are untouched (claimed only as each is sent) | SIT `aRefundRoundStopsAtRazorpaysFirst503AndLeavesTheRestUntried` | OK-tested |
+| 33.4 | Imran 3: Razorpay stops answering cancels mid-round | The round stops; the one tried goes to the back (last tried), so one Razorpay keeps refusing never holds up the rest | SIT `aCancelRoundStopsAtRazorpaysFirst503AndTheOneTriedGoesToTheBack` | OK-tested |
+| 33.5 | Imran 4: a push token with alg none, HS256 signed with Google's public key's bytes, an unknown key id, no exp, expired past 60 s | 403 `BAD_PUSH_TOKEN` | IA `aPushWithGooglesOidcTokenForOurAudienceAndAccountIsTakenAndAnyOtherIsRefused` | OK-tested |
+| 33.6 | Imran 4: Google's certs answer with no keys; a token expired 30 s ago | The keys known are kept (taken); within the skew (taken), 2 minutes: refused | IA `googlesCertsAnsweringWithNoKeysKeepTheKeysKnownAndAMinutesSkewIsAllowed` | OK-tested |
+| 33.7 | Imran 4: an unknown key id while another thread reads Google's keys | Refused at once (never waits); Pub/Sub sends it again | read (a lock taken with tryLock) | OK-reviewed |
+| 33.8 | J2: a refund pending in Razorpay's dashboard covering the amount | Left alone (nothing asked, not done) until it is processed; then done | SIT `aRefundMadeInRazorpaysDashboardLeavesTheFailingListAtTheNextTry` | OK-tested |
+| 33.9 | J2: that pending refund then fails | Still due, on the failing list (our own refund asked again) | SIT `aPendingDashboardRefundThatThenFailsStaysOnTheFailingList` | OK-tested |
+| 33.10 | J2: a part-paid refund, the rest pending, then processed | Part-paid kept while pending, done once processed; its ERROR only when the figure changes | SIT `aRefundPartPaidInRazorpaysDashboard…`; PlanChanges.refundNow | OK-tested |
+| 33.11 | J2: our own refund whose answer was lost, found pending by its receipt | Never asked again, not done until processed (a refund.failed sends it again with a new key) | PCIT `aRefundWhoseAnswerWasLostIsFoundByItsReceipt…` | OK-tested |
+| 33.12 | J1: a claim for 2 on a plan with hash, merge and materialize off (a nested loop) | Exactly 2 taken, in order (Play reports, dropped purchases) | PCIT `aClaimNeverTakesMoreThanItsLimitEvenOnAPlanThatRunsItsSubqueryAgain` | OK-tested |
+| 33.13 | J3: the By hand list's Play reports | Read by `ix_play_external_open` (status <> 'DONE', by created_at) | PCIT `theByHandListsPlayReportsCanBeReadByTheIndexOfReportsNotDone` | OK-tested |

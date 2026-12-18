@@ -505,7 +505,9 @@ All super admin only: 403 `SUPER_ADMIN_ONLY` for others on the team, 404 for any
   it isn't a refund still to make; 409 `REFUND_IN_PROGRESS` while a try may be on its way to Razorpay (taken in the
   last 10 minutes: check again then); 409 `REFUND_AT_RAZORPAY` (`details.refundId`, `details.status`) when Razorpay
   has a refund of the payment processed, pending or created (H1): "Razorpay already has a refund of this payment
-  (…): nothing more to do, it leaves this list by itself." (the next try clears it); for a part refund there, the
+  (…): nothing more to do, it leaves this list by itself." (the next try after Razorpay has **processed** it clears
+  it; Siddharth's J2: while it is pending or created the row is left alone, and if it then fails the row stays due
+  and on the list, our own refund asked again); for a part refund there, the
   message names the amounts ("…of ₹500 of this payment's ₹999 (…): don't pay it back by hand. Refund the remaining
   ₹499 in Razorpay's dashboard…") and `details` adds `paidElsewherePaise` and `remainingPaise`.
 - **By hand** (Deepak's 1 and 2, V246): every payment item only a person can finish, in one list.

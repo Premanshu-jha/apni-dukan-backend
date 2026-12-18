@@ -101,9 +101,11 @@ public class LeaveRequestStore {
      * up to {@code limit}; returns those changed. By ix_leave_requests_lapse.
      */
     public List<Row> lapse(LocalDate today, Instant now, int limit) {
-        return jdbc.query("UPDATE leave_requests SET status = 'LAPSED', decided_at = ? WHERE id IN ("
+        // Siddharth's J1: = ANY(ARRAY(...)) takes the ids once (never more than the limit); ordered by the CTE
+        return jdbc.query("WITH c AS (UPDATE leave_requests SET status = 'LAPSED', decided_at = ? WHERE id = ANY(ARRAY("
                 + "SELECT id FROM leave_requests WHERE status = 'WAITING' AND to_day < ? ORDER BY to_day, id LIMIT ? "
-                + "FOR UPDATE SKIP LOCKED) AND status = 'WAITING' RETURNING " + COLUMNS, ROW, at(now), today, limit);
+                + "FOR UPDATE SKIP LOCKED)) AND status = 'WAITING' RETURNING " + COLUMNS + ") SELECT " + COLUMNS
+                + " FROM c ORDER BY to_day, id", ROW, at(now), today, limit);
     }
 
     /**

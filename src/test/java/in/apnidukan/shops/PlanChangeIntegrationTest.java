@@ -683,6 +683,86 @@ class PlanChangeIntegrationTest {
     }
 
     @Test
+    void aClaimNeverTakesMoreThanItsLimitEvenOnAPlanThatRunsItsSubqueryAgain() {
+        // Siddharth's J1: the claims take their ids once (= ANY(ARRAY(...)), an InitPlan run one time). Hash, merge
+        // and materialize turned off here push the planner to a nested loop, the plan where an IN (subquery LIMIT
+        // FOR UPDATE SKIP LOCKED) is run again for each row and skips the rows this statement has just updated,
+        // taking more than the limit; whatever the plan, 2 asked are 2 taken, in order
+        approve();
+        Instant now = CLOCK.instant();
+        for (int i = 0; i < 4; i++) {
+            jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                    + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                    + "VALUES (?, ?, ?, ?, NULL, ?, 99900, ?, 'TELANGANA', 'PENDING', ?, ?)", "s-sub_J" + i,
+                    "pay_J" + i, salon, "sub_J" + i, "ext-J" + i, ts(now.minusSeconds(400 - i)),
+                    ts(now.minusSeconds(300 - i)), ts(now));
+            jdbc.update("INSERT INTO play_dropped_purchases (purchase_token, shop_id, next_try_at, created_at) "
+                    + "VALUES (?, ?, ?, ?)", "drop-J" + i, salon, ts(now.minusSeconds(300 - i)),
+                    ts(now.minusSeconds(300 - i)));
+        }
+        Instant until = now.plus(Duration.ofMinutes(10));
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(t -> {
+            jdbc.execute("SET LOCAL enable_hashjoin = off");
+            jdbc.execute("SET LOCAL enable_mergejoin = off");
+            jdbc.execute("SET LOCAL enable_material = off");
+            assertThat(playReportStore.claimDue(now, until, 2)).extracting(in.apnidukan.shops.repo.PlayReportStore
+                    .Pending::id).containsExactly("s-sub_J0", "s-sub_J1");
+            assertThat(count("play_external_transactions WHERE id LIKE 's-sub_J%' AND next_try_at = '" + until + "'"))
+                    .isEqualTo(2);
+            assertThat(subscriptionStore.dropsDue(now, until, 2)).containsExactly("drop-J0", "drop-J1");
+            assertThat(count("play_dropped_purchases WHERE purchase_token LIKE 'drop-J%' AND attempts = 1"))
+                    .isEqualTo(2);
+        });
+    }
+
+    @Test
+    void theByHandListsPlayReportsCanBeReadByTheIndexOfReportsNotDone() {
+        // Siddharth's J3: V248's partial index matches the by-hand list's Play report part (PaymentAttentionStore,
+        // copied here as it is written there); with sequential scans off the planner takes it
+        approve();
+        Instant now = CLOCK.instant();
+        new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(t -> {
+            jdbc.execute("SET LOCAL enable_seqscan = off");
+            List<String> plan = jdbc.queryForList("EXPLAIN SELECT t.id FROM play_external_transactions t "
+                    + "WHERE t.status <> 'DONE' AND (t.status IN ('REFUSED', 'NO_STATE') "
+                    + "OR t.status = 'PENDING' AND t.created_at < ?)", String.class, ts(now.minus(Duration.ofHours(20))));
+            assertThat(String.join("\n", plan)).as(String.join("\n", plan)).contains("ix_play_external_open");
+        });
+    }
+
+    @Test
+    void j1ProbeTheOldFormOnTheForcedPlan() {
+        // TEMPORARY probe (removed before merge): what the old IN (subquery) form does on the forced plan
+        approve();
+        Instant now = CLOCK.instant();
+        for (int i = 0; i < 4; i++) {
+            jdbc.update("INSERT INTO play_external_transactions (id, payment_id, shop_id, razorpay_subscription_id, "
+                    + "initial_id, token, amount_paise, transaction_time, tax_state, status, next_try_at, created_at) "
+                    + "VALUES (?, ?, ?, ?, NULL, ?, 99900, ?, 'TELANGANA', 'PENDING', ?, ?)", "s-sub_P" + i,
+                    "pay_P" + i, salon, "sub_P" + i, "ext-P" + i, ts(now.minusSeconds(400 - i)),
+                    ts(now.minusSeconds(300 - i)), ts(now));
+        }
+        String old = "UPDATE play_external_transactions SET next_try_at = ? WHERE id IN (SELECT id FROM "
+                + "play_external_transactions WHERE status = 'PENDING' AND next_try_at <= ? ORDER BY "
+                + "(initial_id IS NOT NULL), next_try_at LIMIT 2 FOR UPDATE SKIP LOCKED)";
+        for (boolean forced : new boolean[] {false, true}) {
+            new org.springframework.transaction.support.TransactionTemplate(transactionManager).executeWithoutResult(t -> {
+                if (forced) {
+                    jdbc.execute("SET LOCAL enable_hashjoin = off");
+                    jdbc.execute("SET LOCAL enable_mergejoin = off");
+                    jdbc.execute("SET LOCAL enable_material = off");
+                }
+                List<String> plan = jdbc.queryForList("EXPLAIN " + old, String.class, ts(now.plusSeconds(600)),
+                        ts(now));
+                int n = jdbc.update(old, ts(now.plusSeconds(600)), ts(now));
+                System.out.println("J1-PROBE forced=" + forced + " claimed=" + n + " plan=" + String.join(" | ",
+                        plan));
+                t.setRollbackOnly();
+            });
+        }
+    }
+
+    @Test
     void everyKindOfRefundOfAnInAppPaymentIsReportedToGoogleFullOrPart() {
         // P2: our refunds of Razorpay payments made from the Play Store app are reported to Google, whatever their
         // reason; a part refund (Razorpay's refund.processed for less than the payment) as a partial refund
@@ -1219,8 +1299,8 @@ class PlanChangeIntegrationTest {
         webhook(orderPaid(orderId, "pay_F1", 41900, now()), "evt_f1");
         assertThat(RECEIPTS).containsKey("pay_F1-1");
         assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NULL")).isEqualTo(1);
-        // The next try (the payment not shown refunded yet): the payment's refunds show ours pending, covering it
-        // (Deepak's 4): done, never asked again
+        // The next try (the payment not shown refunded yet): the payment's refunds show ours pending, covering it:
+        // never asked again, and (Siddharth's J2) not done either until Razorpay has processed it
         loseRefundAnswer = false;
         REFUNDED.remove("pay_F1");
         RECEIPTS.put("pay_F1-1", "pay_F1 pending");
@@ -1228,8 +1308,8 @@ class PlanChangeIntegrationTest {
         planChanges.runOnce();
         assertThat(REFUND_TRIES).hasSize(1);
         assertThat(REFUNDS).hasSize(1);
-        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NOT NULL"))
-                .isEqualTo(1);
+        assertThat(count("subscription_refunds_due WHERE payment_id = 'pay_F1' AND refunded_at IS NULL "
+                + "AND paid_elsewhere_paise IS NULL")).isEqualTo(1);
         // Then Razorpay says that refund failed: sent again with a new key (a failed refund's key isn't reused)
         RECEIPTS.put("pay_F1-1", "pay_F1 failed");
         assertThat(webhook(refundFailed("pay_F1", 41900), "evt_ff").body()).containsEntry("result", "REFUND_FAILED");
