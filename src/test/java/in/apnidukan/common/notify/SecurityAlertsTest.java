@@ -37,7 +37,7 @@ class SecurityAlertsTest {
         RateLimiter limits = mock(RateLimiter.class);
         when(limits.tryHit(anyString(), anyInt(), any())).thenThrow(new RedisConnectionFailureException("down"));
         TestClock clock = new TestClock(Instant.parse("2026-12-17T08:00:00Z"));
-        SecurityAlerts alerts = new SecurityAlerts(null, null, limits, clock);
+        SecurityAlerts alerts = new SecurityAlerts(null, null, limits, clock, null);
         SecurityAlerts.Kind kind = SecurityAlerts.Kind.TOKEN_REUSED;
         for (int i = 0; i < kind.perHour(); i++) {
             assertThat(alerts.allowed(kind)).isTrue();

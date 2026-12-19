@@ -1,5 +1,9 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.shops.repo.BrandStore;
+import in.apnidukan.shops.domain.PhotoState;
+import in.apnidukan.shops.domain.PhotoKind;
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.SalonFacts;
 import in.apnidukan.common.context.ShopChangeListener;
 import in.apnidukan.common.context.TeamRole;
@@ -92,13 +96,18 @@ public class ShopAdminService {
     private final LicenceAiWatch licenceAi;
     private final SubscriptionService subscriptions;
     private final in.apnidukan.common.context.KiranaFacts kiranas;
+    private final ShopPhotos photos;
+    private final BrandStore brands;
 
     public ShopAdminService(ShopRepository shops, ShopMemberRepository members, UserDirectory users, FileRefs files,
                             Notifications notifications, List<ShopChangeListener> listeners, ShopReviewStore review,
                             SalonFacts salons, DashboardCounts dashboardCounts, ShopAssignments assignments,
                             ShopService shopService, AddressRequestStore addressRequests, Clock clock,
                             in.apnidukan.shops.repo.LicenceCheckStore licences, LicenceAiWatch licenceAi,
-                            SubscriptionService subscriptions, in.apnidukan.common.context.KiranaFacts kiranas) {
+                            SubscriptionService subscriptions, in.apnidukan.common.context.KiranaFacts kiranas,
+                            ShopPhotos photos, BrandStore brands) {
+        this.photos = photos;
+        this.brands = brands;
         this.kiranas = kiranas;
         this.subscriptions = subscriptions;
         this.licences = licences;
@@ -229,7 +238,10 @@ public class ShopAdminService {
         }
         return new AdminShopDetail(views(List.of(shop)).get(0), salon, kirana, changes, moved, oldOwnerPhoto,
                 oldShopPhoto,
-                video, doc, addressRequest, timeline.items(), timeline.next());
+                video, doc, addressRequest, timeline.items(), timeline.next(), photos.views(photos.now(shop)),
+                photos.videoFromCamera(shop), shop.getType() != ShopType.SALON ? null
+                        : new AdminShopDetail.Level(shop.salonLevel(), shop.salonLevelRequested(), shop.salonBrandName(),
+                                shop.salonBranchName(), brands.find(shop.getBrandId()).orElse(null)));
     }
 
     /**
@@ -252,7 +264,7 @@ public class ShopAdminService {
         ShopReviewStore.Event last = shown.isEmpty() ? null : shown.get(shown.size() - 1);
         return new TimelinePage(shown.stream()
                 .map(e -> new TimelineEntry(e.at(), e.event(), e.byName(), e.byAdmin(), e.reason(), e.note(),
-                        e.checklist(), e.reasonCodes()))
+                        e.checklist(), e.reasonCodes(), e.ownerChecked()))
                 .toList(), events.size() > page ? new TimelineNext(last.at(), last.seq()) : null);
     }
 
@@ -297,6 +309,10 @@ public class ShopAdminService {
         if (shop.getRegistrationDocFileId() == null) {
             throw new ApiException(HttpStatus.CONFLICT, "NO_DOCUMENT", "This salon has no registration document.");
         }
+        if (shop.getType() == ShopType.SALON) {
+            throw new ApiException(HttpStatus.CONFLICT, "LICENCE_NOT_NEEDED",
+                    "Salons don't need a trade licence any more, so it isn't checked.");
+        }
         if (!shop.restartLicenceCheck(now())) {
             throw new ApiException(HttpStatus.CONFLICT, "NOT_TRADE_LICENCE", "Only a trade licence is checked; this is "
                     + "a " + shop.getRegistrationDocType().label().toLowerCase(java.util.Locale.ROOT) + ".");
@@ -319,7 +335,7 @@ public class ShopAdminService {
     }
 
     /**
-     * Salons whose trade licence wasn't accepted, or has waited more than half an hour for its check (no AI key, the
+     * Kiranas whose trade licence wasn't accepted, or has waited more than half an hour for its check (no AI key, the
      * AI down), longest first, at most 100 (super admins): to follow up with the owner or look at the AI.
      */
     @Transactional(readOnly = true)
@@ -389,6 +405,18 @@ public class ShopAdminService {
      */
     @Transactional
     public AdminShopResponse approve(UUID adminId, UUID shopId, long version, String noteInput) {
+        return approve(adminId, shopId, version, noteInput, null);
+    }
+
+    /**
+     * @param sameOwner the approver compared the owner's photo with him, on a call or the video: needed (true) for a salon
+     *                  whose owner's photo nobody approved yet, else 409 OWNER_NOT_CHECKED. The photo is asked for only for
+     *                  this. 409 PHOTOS_NOT_CHECKED while a photo sent back is still there; 409 BRAND_NOT_LINKED when a
+     *                  brand level was asked for and nobody linked the brand. Approved, every photo counts as checked and
+     *                  the level asked for is the salon's
+     */
+    @Transactional
+    public AdminShopResponse approve(UUID adminId, UUID shopId, long version, String noteInput, Boolean sameOwner) {
         assignments.lockForAssignment();   // first: an approved new address may change the pincode
         Shop shop = checkedWaiting(adminId, shopId, version, "approved");
         if (!shop.visitBookable()) {
@@ -419,11 +447,27 @@ public class ShopAdminService {
         }
         boolean wasLive = shop.getStatus() == ShopStatus.APPROVED;
         String note = optionalNote(noteInput);
+        Boolean ownerChecked = null;
+        if (shop.getType() == ShopType.SALON) {
+            if (photos.now(shop).stream().anyMatch(p -> p.kind() == PhotoKind.OWNER && p.state() != PhotoState.OK)) {
+                if (!Boolean.TRUE.equals(sameOwner)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "OWNER_NOT_CHECKED", "Compare the owner's photo first: is it "
+                            + "the same person as on our call or video? Tick it when it is.");
+                }
+                ownerChecked = true;
+            }
+            if (shop.salonLevelRequested() != null) {
+                requireBrandFor(shop, shop.salonLevelRequested());
+                shop.setLevel(shop.salonLevelRequested(), now());
+            }
+        }
+        photos.approve(shop, now());
         shop.approve(now());
         save(shop);   // the row is locked from here: the owner's request can't change under us
         // A salon's first approval: its free trial starts (later ones keep the trial it had)
         java.util.Optional<java.time.Instant> trialEnds = subscriptions.startTrial(shop);
-        review.addEvent(shopId, now(), adminId, true, ShopEventType.APPROVED, null, note, List.of());
+        review.addEvent(shopId, now(), adminId, true, ShopEventType.APPROVED, null, note, List.of(), List.of(),
+                ownerChecked);
         if (shop.getType() == in.apnidukan.shops.domain.ShopType.KIRANA) {
             kiranas.shareCheckedPhotos(shopId);   // its photos checked while registering may now be shared
         }
@@ -504,8 +548,21 @@ public class ShopAdminService {
     @Transactional
     public AdminShopResponse reject(UUID adminId, UUID shopId, long version, String reasonInput, String noteInput,
                                     Collection<VisitIssue> checklist, List<String> reasonCodes) {
-        Reasons reasons = reasons(reasonCodes, reasonInput);
+        return reject(adminId, shopId, version, reasonInput, noteInput, checklist, reasonCodes, null);
+    }
+
+    /**
+     * @param marked the photos the owner must take again, each with its reasons (ShopPhotos.marked); with some, the other
+     *               reasons and the words are optional. The photos not marked are fine now, except the owner's own. Null (an
+     *               admin website from before): nothing is said of any photo
+     */
+    @Transactional
+    public AdminShopResponse reject(UUID adminId, UUID shopId, long version, String reasonInput, String noteInput,
+                                    Collection<VisitIssue> checklist, List<String> reasonCodes,
+                                    List<ShopPhotos.Marked> marked) {
+        Reasons own = reasonsWith(marked, reasonCodes, reasonInput);
         Shop shop = checked(adminId, shopId, version, "sent back", false, ShopStatus.PENDING_VISIT);
+        Reasons reasons = own.and(decidePhotos(shop, marked));
         String note = optionalNote(noteInput);
         shop.reject(reasons.words(), reasons.codes(), now());
         save(shop);
@@ -534,12 +591,21 @@ public class ShopAdminService {
     @Transactional
     public AdminShopResponse askToFix(UUID adminId, UUID shopId, long version, String reasonInput, String noteInput,
                                       Collection<VisitIssue> checklist, List<String> reasonCodes) {
-        Reasons reasons = reasons(reasonCodes, reasonInput);
+        return askToFix(adminId, shopId, version, reasonInput, noteInput, checklist, reasonCodes, null);
+    }
+
+    /** @param marked as for reject: a photo not marked shows to customers from now on */
+    @Transactional
+    public AdminShopResponse askToFix(UUID adminId, UUID shopId, long version, String reasonInput, String noteInput,
+                                      Collection<VisitIssue> checklist, List<String> reasonCodes,
+                                      List<ShopPhotos.Marked> marked) {
+        Reasons own = reasonsWith(marked, reasonCodes, reasonInput);
         Shop shop = checkedWaiting(adminId, shopId, version, "asked for a fix");
         if (shop.getStatus() != ShopStatus.APPROVED) {
             throw new ApiException(HttpStatus.CONFLICT, "WRONG_STATUS", "A shop that is " + shop.getStatus()
                     + " is sent back, not asked for a fix.", Map.of("status", shop.getStatus().name()));
         }
+        Reasons reasons = own.and(decidePhotos(shop, marked));
         String note = optionalNote(noteInput);
         shop.askToFix(reasons.words(), reasons.codes(), now());
         save(shop);
@@ -757,12 +823,121 @@ public class ShopAdminService {
                 });
     }
 
+    /** What was marked on the shop's photos, done; the general reasons that say the same, for older apps. */
+    private List<String> decidePhotos(Shop shop, List<ShopPhotos.Marked> marked) {
+        if (marked == null) {
+            return List.of();
+        }
+        List<in.apnidukan.shops.repo.ShopPhotoStore.Photo> now = photos.now(shop);
+        Map<UUID, List<String>> byPhoto = ShopPhotos.marked(marked, now);
+        photos.decide(shop, now, byPhoto, now());
+        return ShopPhotos.general(byPhoto, now);
+    }
+
+    /** reasons(), which may be empty when a photo is marked: that says it. */
+    private static Reasons reasonsWith(List<ShopPhotos.Marked> marked, List<String> codes, String words) {
+        boolean nothingElse = (codes == null || codes.isEmpty()) && (words == null || words.isBlank());
+        return marked != null && !marked.isEmpty() && nothingElse ? new Reasons(List.of(), null) : reasons(codes, words);
+    }
+
+    /**
+     * Our team sets a salon's level (any status but CLOSED; a field agent for a business assigned to them, never their own):
+     * also a brand level the owner asked for, or another instead of it. The owner is told when it isn't what he said. 409
+     * BRAND_NOT_LINKED for a brand level before its brand is linked; SHOP_CHANGED / WRONG_STATUS as every decision.
+     */
+    @Transactional
+    public AdminShopResponse setLevel(UUID adminId, UUID shopId, long version, SalonLevel level) {
+        Shop shop = salonToSet(adminId, shopId, version);
+        requireBrandFor(shop, level);
+        SalonLevel before = shop.salonLevelRequested() != null ? shop.salonLevelRequested() : shop.salonLevel();
+        if (level == before && shop.salonLevelRequested() == null) {
+            return view(shop);
+        }
+        shop.setLevel(level, now());
+        shopService.endRecheckIfNothingLeft(shop);   // a brand he asked for was all that waited
+        save(shop);
+        review.addEvent(shopId, now(), adminId, true, ShopEventType.NOTE, null, "Level set to " + level.label()
+                + (before == null ? "" : " (the owner's: " + before.label() + ")"), List.of());
+        if (level != before) {
+            String name = shop.details().name();
+            String was = before == null ? "" : " (it was " + before.label() + ")";
+            tellOwner(shop, "SHOP_LEVEL_CHANGED", "Your salon's level changed", "We set the level of " + name + " to "
+                            + level.label() + was + ". Questions? Write to us in the app.", "/setup",
+                    Text.of("SHOP_LEVEL_CHANGED", Map.of("name", name, "level", Text.of("level." + level.name()), "was",
+                            before == null ? "" : Text.of("SHOP_LEVEL_CHANGED.was", Map.of("level",
+                                    Text.of("level." + before.name()))))));
+        }
+        return view(shop);
+    }
+
+    /** Our team links a salon to its brand (null: to none, 409 BRAND_NEEDED while its level is a brand's). 404 no such brand. */
+    @Transactional
+    public AdminShopResponse linkBrand(UUID adminId, UUID shopId, long version, UUID brandId) {
+        Shop shop = salonToSet(adminId, shopId, version);
+        in.apnidukan.shops.domain.Brand brand = brandId == null ? null
+                : brands.find(brandId).orElseThrow(() -> ApiException.notFound("Brand"));
+        if (brand == null && shop.salonLevel() != null && shop.salonLevel().isBrand()) {
+            throw new ApiException(HttpStatus.CONFLICT, "BRAND_NEEDED", "Set another level first: customers see this salon as "
+                    + shop.salonLevel().label() + ".");
+        }
+        if (!Objects.equals(brandId, shop.getBrandId())) {
+            shop.linkBrand(brandId, now());
+            save(shop);
+            review.addEvent(shopId, now(), adminId, true, ShopEventType.NOTE, null, brand == null ? "Not linked to a brand now"
+                    : "Linked to the brand " + brand.name(), List.of());
+        }
+        return view(shop);
+    }
+
+    /** Brands whose name holds these words (2 letters or more), at most 20. For the whole team that checks businesses. */
+    @Transactional(readOnly = true)
+    public List<in.apnidukan.shops.domain.Brand> brands(UUID adminId, String q) {
+        requireAdmin(adminId);
+        if (q == null || q.strip().length() < 2) {
+            throw invalid("q", "type at least 2 letters");
+        }
+        return brands.search(q, 20);
+    }
+
+    /** A new brand. 409 BRAND_EXISTS (details.id) when there is one with this name, whatever its capitals and spaces. */
+    @Transactional
+    public in.apnidukan.shops.domain.Brand addBrand(UUID adminId, String nameInput) {
+        requireAdmin(adminId);
+        String name = TextCleaner.clean(new TextField("name", 2, 60), nameInput == null ? "" : nameInput);
+        UUID id = brands.add(name, adminId, now()).orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "BRAND_EXISTS",
+                "This brand is there already.", Map.of("id", brands.byName(name).map(UUID::toString).orElse(""))));
+        return brands.find(id).orElseThrow();
+    }
+
+    private Shop salonToSet(UUID adminId, UUID shopId, long version) {
+        Shop shop = checked(adminId, shopId, version, "changed", false, ShopStatus.DRAFT, ShopStatus.PENDING_VISIT,
+                ShopStatus.APPROVED, ShopStatus.SUSPENDED);
+        if (shop.getType() != ShopType.SALON) {
+            throw new ApiException(HttpStatus.CONFLICT, "NOT_A_SALON", "Only a salon has a level and a brand.");
+        }
+        return shop;
+    }
+
+    private static void requireBrandFor(Shop shop, SalonLevel level) {
+        if (level.isBrand() && shop.getBrandId() == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "BRAND_NOT_LINKED", "Link the salon to its brand first, or set another "
+                    + "level.");
+        }
+    }
+
     /**
      * What the field team asks the owner to fix: fixed reasons (ReviewReason names, each once, in the order picked)
      * and/or their words (the old "reason" field, now the owner's note: optional with reasons).
      * @param words the words, cleaned; null when there are none
      */
     record Reasons(List<String> codes, String words) {
+
+        /** With these codes first, each once. */
+        Reasons and(List<String> more) {
+            java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>(more);
+            all.addAll(codes);
+            return new Reasons(List.copyOf(all), words);
+        }
 
         /** The reasons for the message's text: "the licence has expired, the PIN code is wrong." and the words. */
         Object value() {

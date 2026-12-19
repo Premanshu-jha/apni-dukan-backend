@@ -2,6 +2,7 @@ package in.apnidukan.helpdesk.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.helpdesk.domain.TicketSource;
+import in.apnidukan.helpdesk.service.SupportChat;
 import in.apnidukan.helpdesk.service.TicketService;
 import in.apnidukan.helpdesk.service.TicketService.Created;
 import jakarta.validation.Valid;
@@ -26,9 +27,11 @@ import java.util.UUID;
 public class HelpController {
 
     private final TicketService tickets;
+    private final SupportChat chat;
     private final CurrentUserProvider currentUser;
 
-    public HelpController(TicketService tickets, CurrentUserProvider currentUser) {
+    public HelpController(TicketService tickets, SupportChat chat, CurrentUserProvider currentUser) {
+        this.chat = chat;
         this.tickets = tickets;
         this.currentUser = currentUser;
     }
@@ -53,10 +56,15 @@ public class HelpController {
         return open ? tickets.mineOpen(currentUser.get().userId()) : tickets.mine(currentUser.get().userId());
     }
 
-    /** One of their own tickets with the conversation. 404 when it isn't theirs. */
+    /**
+     * One of their own tickets with the conversation. 404 when it isn't theirs; 429 TOO_MANY_REQUESTS with the support
+     * chat's calls a minute (Retry-After).
+     */
     @GetMapping("/tickets/{id}")
     public TicketService.MyDetail one(@PathVariable UUID id) {
-        return tickets.myTicket(currentUser.get().userId(), id);
+        UUID userId = currentUser.get().userId();
+        chat.requireCalm(userId);
+        return tickets.myTicket(userId, id);
     }
 
     /**

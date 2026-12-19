@@ -12,6 +12,7 @@ import in.apnidukan.salon.api.SalonRequests.CreateService;
 import in.apnidukan.salon.api.SalonRequests.CreateStaff;
 import in.apnidukan.salon.api.SalonRequests.SalonDayIn;
 import in.apnidukan.salon.api.SalonRequests.SetSalonHours;
+import in.apnidukan.salon.api.SalonRequests.SetBestAt;
 import in.apnidukan.salon.api.SalonRequests.SetHours;
 import in.apnidukan.salon.api.SalonRequests.SetServices;
 import in.apnidukan.salon.api.SalonRequests.ShiftIn;
@@ -264,8 +265,20 @@ public class SalonSetupService {
         if (updated.active() && !old.active()) {
             requireRoomForService(salon, 1);   // switching one back on counts like adding it
         }
+        boolean switchedOff = old.active() && !updated.active();
+        if (switchedOff) {
+            appointments.lockSalonCalendar(salon.shopId());   // as setBestAt: one of the two sees the other
+        }
         item.apply(updated, now());
         saveService(item);
+        if (switchedOff) {
+            // Nobody is "Best at" a service the salon no longer offers (switched on again, the owner ticks it again)
+            List<UUID> barbers = staff.findByShopIdOrderByCreatedAtAscIdAsc(salon.shopId()).stream()
+                    .map(SalonStaff::getId).toList();
+            if (!barbers.isEmpty()) {
+                skills.notBestAt(barbers, item.getId());
+            }
+        }
         return ServiceResponse.from(item);
     }
 
@@ -306,7 +319,11 @@ public class SalonSetupService {
         List<SalonStaff> barbers = staff.findByShopIdOrderByCreatedAtAscIdAsc(salon.shopId()).stream()
                 .filter(b -> !b.isRemoved()).toList();   // removed for good: out of the list
         List<UUID> ids = barbers.stream().map(SalonStaff::getId).toList();
-        Map<UUID, List<UUID>> servicesOf = skills.findByStaffIdIn(ids).stream()
+        List<StaffSkill> allSkills = skills.findByStaffIdIn(ids);
+        Map<UUID, List<UUID>> servicesOf = allSkills.stream()
+                .collect(Collectors.groupingBy(StaffSkill::getStaffId,
+                        Collectors.mapping(StaffSkill::getServiceId, Collectors.toList())));
+        Map<UUID, List<UUID>> bestOf = allSkills.stream().filter(StaffSkill::isBestAt)
                 .collect(Collectors.groupingBy(StaffSkill::getStaffId,
                         Collectors.mapping(StaffSkill::getServiceId, Collectors.toList())));
         Map<UUID, List<Shift>> weekOf = shifts.findByStaffIdIn(ids).stream()
@@ -321,7 +338,8 @@ public class SalonSetupService {
                 .map(b -> StaffResponse.from(b, sorted(servicesOf.getOrDefault(b.getId(), List.of())),
                         weekOf.getOrDefault(b.getId(), List.of()),
                         b.getUserId() == null || !logins.containsKey(b.getUserId()) ? null
-                                : logins.get(b.getUserId()).phone(), invited.get(b.getId())))
+                                : logins.get(b.getUserId()).phone(), invited.get(b.getId()),
+                        sorted(bestOf.getOrDefault(b.getId(), List.of()))))
                 .toList();
     }
 
@@ -628,6 +646,39 @@ public class SalonSetupService {
         skills.saveAll(added);
         skills.flush();
         if (!removed.isEmpty() || !added.isEmpty()) {
+            touch(barber);
+        }
+        return staffResponse(barber);
+    }
+
+    /**
+     * Replaces what a barber is "Best at": up to 3 (checked on the request) active services he does, for customers
+     * choosing a barber. Under the salon's calendar lock, then his row's: a service switched off, or taken from him, at
+     * the same moment is either seen here (400) or takes this away after. The same list again changes nothing.
+     */
+    @Transactional
+    public StaffResponse setBestAt(UUID userId, UUID staffId, SetBestAt in) {
+        Membership salon = owner(userId);
+        appointments.lockSalonCalendar(salon.shopId());   // before the barber's row lock (see joinClosedDays)
+        SalonStaff barber = lockedBarber(salon, staffId, in.version());
+        Set<UUID> wanted = Set.copyOf(new LinkedHashSet<>(in.serviceIds()));
+        List<StaffSkill> his = skills.findByStaffId(barber.getId());
+        Set<UUID> does = his.stream().map(StaffSkill::getServiceId).collect(Collectors.toSet());
+        Set<UUID> active = services.findAllById(wanted).stream()
+                .filter(s -> s.getShopId().equals(salon.shopId()) && s.isActive())
+                .map(SalonServiceItem::getId)
+                .collect(Collectors.toSet());
+        for (UUID serviceId : wanted) {
+            if (!does.contains(serviceId) || !active.contains(serviceId)) {
+                throw invalid("serviceIds", "has a service this barber doesn't do, or one switched off: " + serviceId);
+            }
+        }
+        List<StaffSkill> changed = his.stream().filter(s -> s.isBestAt() != wanted.contains(s.getServiceId()))
+                .toList();
+        if (!changed.isEmpty()) {
+            changed.forEach(s -> s.setBestAt(!s.isBestAt()));
+            skills.saveAll(changed);
+            skills.flush();
             touch(barber);
         }
         return staffResponse(barber);
@@ -1007,8 +1058,9 @@ public class SalonSetupService {
     }
 
     private StaffResponse staffResponse(SalonStaff barber) {
-        List<UUID> serviceIds = sorted(skills.findByStaffId(barber.getId()).stream()
-                .map(StaffSkill::getServiceId).toList());
+        List<StaffSkill> his = skills.findByStaffId(barber.getId());
+        List<UUID> serviceIds = sorted(his.stream().map(StaffSkill::getServiceId).toList());
+        List<UUID> bestAt = sorted(his.stream().filter(StaffSkill::isBestAt).map(StaffSkill::getServiceId).toList());
         List<Shift> week = shifts.findByStaffId(barber.getId()).stream().map(StaffShift::shift).toList();
         String phone = barber.getUserId() == null ? null
                 : users.find(List.of(barber.getUserId())).values().stream().findFirst().map(Person::phone)
@@ -1016,7 +1068,7 @@ public class SalonSetupService {
         // Only the owner changes a barber, so only the owner gets this answer
         String invited = barber.getUserId() != null ? null
                 : memberships.waitingBarberInvites(barber.getShopId()).get(barber.getId());
-        return StaffResponse.from(barber, serviceIds, week, phone, invited);
+        return StaffResponse.from(barber, serviceIds, week, phone, invited, bestAt);
     }
 
     /** Same order every time, so the app's list doesn't jump around. */

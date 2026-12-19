@@ -145,6 +145,10 @@ class WalkInWhatsAppIntegrationTest {
     @Autowired BirthdayJob birthdayJob;
     @Autowired WalkInRetentionJob retention;
     @Autowired TicketService tickets;
+    @Autowired in.apnidukan.helpdesk.service.TicketAssigner assigner;
+    @Autowired in.apnidukan.helpdesk.repo.TicketStore ticketStore;
+    @Autowired in.apnidukan.helpdesk.repo.WhatsAppStore helpdeskWhatsApp;
+    @Autowired org.springframework.transaction.support.TransactionOperations ticketTransactions;
     @Autowired java.util.List<in.apnidukan.common.context.AccountDeletionListener> deletions;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
 
@@ -1061,9 +1065,10 @@ class WalkInWhatsAppIntegrationTest {
         keptTime();
         jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
                 + "VALUES (?, ?, 1, 1, ?, now())", UUID.randomUUID(), PHONE, owner);
-        // Their question to support makes a ticket; support marks it "Don't WhatsApp"
-        tickets.receiveWhatsApp(new TicketService.WhatsAppIn("91" + PHONE, "Venu", "wamid.Q1", CLOCK.instant(),
-                "Please stop the salon's messages", true), List.of(), null);
+        // A ticket from when WhatsApp messages made them; support marks it "Don't WhatsApp"
+        in.apnidukan.helpdesk.service.WhatsAppTickets.open(ticketStore, helpdeskWhatsApp, assigner, ticketTransactions,
+                null, in.apnidukan.common.notify.Language.EN, new TicketService.WhatsAppIn("91" + PHONE, "Venu",
+                        "wamid.Q1", CLOCK.instant(), "Please stop the salon's messages"), CLOCK.instant());
         UUID ticket = jdbc.queryForObject("SELECT id FROM tickets", UUID.class);
         UUID boss = person("Boss");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
@@ -1077,7 +1082,7 @@ class WalkInWhatsAppIntegrationTest {
         tickets.setWhatsAppOptOut(boss, ticket, false);
         for (int i = 0; i < 31; i++) {
             tickets.receiveWhatsApp(new TicketService.WhatsAppIn("91" + PHONE, "Venu", "wamid.F" + i,
-                    CLOCK.instant(), "hello " + i, true), List.of(), null);
+                    CLOCK.instant(), "hello " + i), List.of(), null);
         }
         stopOrStart("STOP");
         assertThat(state(PHONE)).containsEntry("whatsApp", "STOPPED");
@@ -1807,7 +1812,7 @@ class WalkInWhatsAppIntegrationTest {
 
     private void stopOrStart(String phone, String word) {
         tickets.receiveWhatsApp(new TicketService.WhatsAppIn("91" + phone, "Venu", "wamid." + UUID.randomUUID(),
-                CLOCK.instant(), word, true), List.of(), null);
+                CLOCK.instant(), word), List.of(), null);
     }
 
     private Map<String, Object> state(String phone) {

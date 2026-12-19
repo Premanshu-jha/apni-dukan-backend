@@ -454,6 +454,7 @@ public class SalonDayService {
                 && a.status() == AppointmentStatus.CONFIRMED).map(Appointment::id).toList();
         Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
         Map<UUID, Integer> rewarded = loyalty.percents(services);   // loyalty lines' percent (Loyalty.percents)
+        Map<UUID, String> requested = requestedNames(all);
         List<BarberColumn> columns = barbers.stream().map(b -> new BarberColumn(b.getId(), b.getName(),
                 Availability.working(weeks.getOrDefault(b.getId(), List.of()).stream().map(StaffShift::shift)
                         .toList(), day).stream().map(i -> hours(i, day)).toList(),
@@ -461,7 +462,8 @@ public class SalonDayService {
                         .map(a -> {
                             AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
                                     reminders.get(a.id()));
-                            return rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v;
+                            return named(rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false)
+                                    : v, requested);
                         })
                         .toList()))
                 .toList();
@@ -1507,11 +1509,24 @@ public class SalonDayService {
         Instant now = now();
         // A visit priced with a loyalty reward: its percent on those lines, on every read (Loyalty.percents)
         Map<UUID, Integer> rewarded = loyalty.percents(services);
+        Map<UUID, String> requested = requestedNames(list);
         return list.stream().map(a -> {
             AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
                     reminders.get(a.id()));
-            return rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v;
+            return named(rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v, requested);
         }).toList();
+    }
+
+    /** The barbers customers asked for on these appointments, by id: one read, none when nobody asked for one. */
+    private Map<UUID, String> requestedNames(List<Appointment> list) {
+        Set<UUID> asked = list.stream().map(Appointment::requestedStaffId).filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        return asked.isEmpty() ? Map.of() : staff.findAllById(asked).stream()
+                .collect(Collectors.toMap(SalonStaff::getId, SalonStaff::getName));
+    }
+
+    private static AppointmentView named(AppointmentView v, Map<UUID, String> requested) {
+        return v.requestedStaffId() == null ? v : v.withRequestedName(requested.get(v.requestedStaffId()));
     }
 
     /**

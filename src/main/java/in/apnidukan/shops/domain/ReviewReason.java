@@ -35,6 +35,8 @@ public enum ReviewReason {
     VIDEO_UNCLEAR,
     /** The owner's name doesn't match (the licence, the person met at the visit). */
     OWNER_NAME,
+    /** The owner's own photo isn't clear, or isn't him. */
+    OWNER_PHOTO_UNCLEAR,
     /** Something else: the note says what. */
     OTHER
 }

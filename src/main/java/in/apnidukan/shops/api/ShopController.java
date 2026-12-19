@@ -196,8 +196,17 @@ public class ShopController {
     }
 
     /**
-     * Set the owner's and/or the shop's photo (owner): ids of photos uploaded to POST /files with purpose
-     * OWNER_PHOTO and SHOP_PHOTO. Send the version from GET /shops/me.
+     * The shop's photos one by one, with what our team said of each: CHECKING, OK, or SENT_BACK with its reasons. For everyone
+     * who works there; the owner's own photo only for the owner.
+     */
+    @GetMapping("/me/photos")
+    public ShopService.MyPhotos photos() {
+        return shops.photos(currentUser.get().userId());
+    }
+
+    /**
+     * Set the owner's, the shop's and a salon's inside photos (owner): ids of photos uploaded to POST /files with purpose
+     * OWNER_PHOTO, and SHOP_PHOTO for the rest. Send the version from GET /shops/me.
      */
     @PutMapping("/me/photos")
     public ShopResponse setPhotos(@Valid @RequestBody SetPhotos body) {

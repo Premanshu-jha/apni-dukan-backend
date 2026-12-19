@@ -256,6 +256,8 @@ public class EarlierSlotAlerts {
      *       booked or moved to before);</li>
      *   <li>and it doesn't clash with the customer's other bookings.</li>
      * </ul>
+     * A customer who asked for a barber is offered his freed time only, and whether the others were free doesn't
+     * matter: it was no choice of theirs. Once he no longer works here, theirs counts as any other booking.
      * Whether it was offered to them last time is decided when it is recorded (EarlierSlotAlertStore.recordOffers).
      */
     static Optional<Instant> earliest(Candidate c, List<BookedService> services, SalonSetups.Barber freedBarber,
@@ -263,6 +265,11 @@ public class EarlierSlotAlerts {
                                       Instant from, List<Interval> otherBookings) {
         List<UUID> serviceIds = SalonDayService.ids(services);
         if (services.isEmpty() || !freedBarber.serviceIds().containsAll(serviceIds)) {
+            return Optional.empty();
+        }
+        boolean wantsOne = c.wantedStaffId() != null
+                && barbers.stream().anyMatch(b -> b.id().equals(c.wantedStaffId()));
+        if (wantsOne && !freedBarber.id().equals(c.wantedStaffId())) {
             return Optional.empty();
         }
         Duration length = SalonCalendar.length(services);
@@ -277,7 +284,7 @@ public class EarlierSlotAlerts {
         for (BarberDay d : days) {
             if (d.staffId().equals(freedBarber.id())) {
                 freedDay = withoutOwnTime(d, c);
-            } else if (doTheServices.contains(d.staffId())) {
+            } else if (!wantsOne && doTheServices.contains(d.staffId())) {
                 otherDays.add(withoutOwnTime(d, c));
             }
         }

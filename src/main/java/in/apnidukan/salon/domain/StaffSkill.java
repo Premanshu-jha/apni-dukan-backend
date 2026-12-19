@@ -7,6 +7,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import org.hibernate.envers.Audited;
+import org.hibernate.envers.NotAudited;
 
 import java.util.UUID;
 
@@ -33,6 +34,12 @@ public class StaffSkill {
     @Column(name = "service_id", nullable = false, updatable = false)
     private UUID serviceId;
 
+    /** One of the (at most 3) services the owner says he is best at; gone with the row when he no longer does it.
+     *  Not kept in the history: it is only a hint for customers. */
+    @NotAudited
+    @Column(name = "best_at", nullable = false)
+    private boolean bestAt;
+
     protected StaffSkill() {
         // for JPA
     }
@@ -43,7 +50,12 @@ public class StaffSkill {
         this.serviceId = serviceId;
     }
 
+    public void setBestAt(boolean bestAt) {
+        this.bestAt = bestAt;
+    }
+
     public UUID getId() { return id; }
     public UUID getStaffId() { return staffId; }
     public UUID getServiceId() { return serviceId; }
+    public boolean isBestAt() { return bestAt; }
 }

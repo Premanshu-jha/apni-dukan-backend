@@ -284,6 +284,49 @@ class ShopIntegrationTest {
     }
 
     @Test
+    void aSalonsCategoryAndStaffNumberAreOptionalChangeableAndIgnoredForAKirana() {
+        String access = token("9876500041");
+        Map<String, Object> salon = new HashMap<>(validShop());
+        salon.put("type", "SALON");
+        salon.put("category", "UNISEX_SALON");
+        Map<?, ?> made = post("/shops", salon, access).body();
+        assertThat(made.get("category")).isEqualTo("UNISEX_SALON");
+        assertThat(made.get("staffCount")).isNull();   // left out, as an older app does
+        // Only what changes is sent; the rest stays
+        Reply more = patch("/shops/me", Map.of("version", made.get("version"), "staffCount", "FROM_3_TO_5"), access);
+        assertThat(more.status()).as(more.body().toString()).isEqualTo(200);
+        assertThat(more.body().get("staffCount")).isEqualTo("FROM_3_TO_5");
+        assertThat(more.body().get("category")).isEqualTo("UNISEX_SALON");
+        assertThat(more.body().get("name")).isEqualTo(made.get("name"));
+        // An old version, and a category that isn't one
+        assertThat(patch("/shops/me", Map.of("version", made.get("version"), "category", "SPA_WELLNESS"), access)
+                .body().get("code")).isEqualTo("SHOP_CHANGED");
+        assertThat(patch("/shops/me", Map.of("version", more.body().get("version"), "category", "BARBER"), access)
+                .status()).isEqualTo(400);
+
+        // Approved, its name and address locked: what kind of salon it is needs no code and no new check
+        jdbc.update("UPDATE shops SET status = 'APPROVED', ever_approved = true WHERE id = ?::uuid", made.get("id"));
+        assertThat(patch("/shops/me", Map.of("version", more.body().get("version"), "name", "Another name"), access)
+                .status()).isEqualTo(403);
+        Reply live = patch("/shops/me", Map.of("version", more.body().get("version"), "category", "SPA_WELLNESS",
+                "staffCount", "OVER_10"), access);
+        assertThat(live.status()).as(live.body().toString()).isEqualTo(200);
+        assertThat(live.body().get("category")).isEqualTo("SPA_WELLNESS");
+        assertThat(live.body().get("staffCount")).isEqualTo("OVER_10");
+        assertThat(jdbc.queryForObject("SELECT status = 'APPROVED' AND recheck_since IS NULL FROM shops WHERE id = ?::uuid",
+                Boolean.class, made.get("id"))).isTrue();
+
+        String kirana = token("9876500042");
+        Map<String, Object> shop = new HashMap<>(validShop());
+        shop.put("category", "MENS_SALON");
+        shop.put("type", "KIRANA");
+        Map<?, ?> grocer = post("/shops", shop, kirana).body();
+        assertThat(grocer.get("category")).as(grocer.toString()).isNull();
+        assertThat(patch("/shops/me", Map.of("version", grocer.get("version"), "category", "MENS_SALON"), kirana)
+                .body().get("category")).isNull();
+    }
+
+    @Test
     void ownerEditsMyShopAndEveryVersionIsKeptWithWhoChangedIt() {
         Map<?, ?> session = signIn(OWNER_PHONE);
         String access = (String) session.get("accessToken");
@@ -412,7 +455,7 @@ class ShopIntegrationTest {
     }
 
     @Test
-    void theVideoAndATradeLicenceStayAndAreCheckedAgainWhileAShopsAndEstablishmentsCertificateLeavesASalon() {
+    void theVideoStaysASalonsOldLicenceIsCheckedForAKiranaAndAKiranasCertificateLeavesASalon() {
         Map<?, ?> session = signIn(OWNER_PHONE);
         String access = (String) session.get("accessToken");
         UUID owner = UUID.fromString((String) ((Map<?, ?>) session.get("user")).get("id"));
@@ -434,7 +477,7 @@ class ShopIntegrationTest {
         assertThat(r.body().get("licenceCheckReason")).isNull();
         assertThat(jdbc.queryForObject("SELECT licence_check_due_at IS NOT NULL FROM shops", Boolean.class)).isTrue();
 
-        // A kirana's Shops and Establishments certificate, then back to a salon: it goes (a salon's can't be one)
+        // A kirana's Shops and Establishments certificate, then back to a salon: it goes (a salon needs none)
         UUID certificate = file(shopId, owner, "REG_DOC", "image/jpeg");
         Reply se = put("/shops/me/registration-document", Map.of("version", 1, "type", "SHOPS_ESTABLISHMENT",
                 "fileId", certificate.toString()), access);

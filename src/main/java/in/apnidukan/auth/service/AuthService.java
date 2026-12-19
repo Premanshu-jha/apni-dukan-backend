@@ -506,6 +506,41 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
         if (!testCode) {
             otp.verify(OtpPurpose.EMAIL_VERIFY, userId + ":" + address, code, ip);
         }
+        return saveVerifiedEmail(userId, sessionId, address, testCode, !testCode);
+    }
+
+    /**
+     * An email Google vouched for (GoogleEmail has checked the token) becomes this person's verified one, by the steps of
+     * an emailed code: an admin's own email only; replacing a verified one needs the code sent to their phone (403
+     * PHONE_CODE_REQUIRED); 409 EMAIL_IN_USE; told on their devices and to the address before.
+     * @param useUp uses up the one-time value, last before saving; throws when it is gone
+     */
+    User verifyEmailByGoogle(UUID userId, UUID sessionId, String emailInput, String phoneCode, String ip,
+                             Runnable useUp) {
+        String address = Emails.normalize(emailInput);
+        User user = me(userId);
+        requireAdminsOwnEmail(user, address);
+        limitVerifies(ip);
+        boolean replacing = user.isEmailVerified() && !address.equals(user.getEmail());
+        if (replacing) {
+            if (phoneCode == null || phoneCode.isBlank()) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "PHONE_CODE_REQUIRED",
+                        "To change your verified email, first confirm with a code sent to your phone.");
+            }
+            otp.verify(OtpPurpose.CHANGE_EMAIL, user.getPhone(), phoneCode, ip);
+        }
+        useUp.run();
+        return saveVerifiedEmail(userId, sessionId, address, false, replacing);
+    }
+
+    /**
+     * Saves an email just proven.
+     * @param testCode   OTP test mode's any-code path
+     * @param mayReplace the phone code was given (or the emailed code was only sent after one): a verified email they
+     *                   have may be replaced; read again under the row's lock
+     */
+    private User saveVerifiedEmail(UUID userId, UUID sessionId, String address, boolean testCode,
+                                   boolean mayReplace) {
         String[] previous = new String[1];
         boolean[] testAccount = new boolean[1];
         User saved = tx.execute(status -> {
@@ -520,9 +555,9 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
                 // in between
                 throw new ApiException(HttpStatus.BAD_REQUEST, "WRONG_CODE", "That code is not correct");
             }
-            if (testCode && user.isEmailVerified() && !address.equals(user.getEmail())) {
+            if (!mayReplace && user.isEmailVerified() && !address.equals(user.getEmail())) {
                 // Replacing a verified email needs the phone code first (sendEmailCode); the test path skips that
-                // step, so it never replaces one
+                // step, so it never replaces one; with Google, one verified by another phone a moment ago
                 throw new ApiException(HttpStatus.FORBIDDEN, "PHONE_CODE_REQUIRED",
                         "To change your verified email, first confirm with a code sent to your phone.");
             }

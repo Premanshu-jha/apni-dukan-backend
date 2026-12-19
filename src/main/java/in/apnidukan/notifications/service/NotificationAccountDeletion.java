@@ -3,6 +3,7 @@ package in.apnidukan.notifications.service;
 import in.apnidukan.common.context.AccountDeletionListener;
 import in.apnidukan.notifications.repo.NotificationStore;
 import in.apnidukan.notifications.repo.PushSubscriptionStore;
+import in.apnidukan.notifications.repo.TeamDeviceStore;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -24,8 +25,11 @@ class NotificationAccountDeletion implements AccountDeletionListener {
     private final NotificationStore jobs;
     private final PushSubscriptionStore devices;
     private final InboxVersions versions;
+    private final TeamDeviceStore teamDevices;
 
-    NotificationAccountDeletion(NotificationStore jobs, PushSubscriptionStore devices, InboxVersions versions) {
+    NotificationAccountDeletion(NotificationStore jobs, PushSubscriptionStore devices, InboxVersions versions,
+                                TeamDeviceStore teamDevices) {
+        this.teamDevices = teamDevices;
         this.versions = versions;
         this.jobs = jobs;
         this.devices = devices;
@@ -38,5 +42,6 @@ class NotificationAccountDeletion implements AccountDeletionListener {
         versions.bumpAfterCommit(jobs.blankAbout(userId));   // others' lists changed
         jobs.queueWipe(userId, now);   // their own messages: emptied by AccountWipeJob within a minute
         devices.deleteAll(userId);
+        teamDevices.deleteAll(userId);
     }
 }

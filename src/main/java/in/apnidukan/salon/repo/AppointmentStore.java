@@ -36,7 +36,8 @@ public class AppointmentStore {
 
     private static final String COLUMNS = "id, shop_id, staff_id, kind, block_type, closure_id, customer_id, "
             + "booking_no, guest_name, start_code, starts_at, ends_at, status, started_at, "
-            + "started_with_code, cancel_reason, created_by, client_request_id, created_at, updated_at";
+            + "started_with_code, cancel_reason, created_by, client_request_id, created_at, updated_at, "
+            + "requested_staff_id, barber_kept_id";
     private static final String HOLDING = "status IN ('CONFIRMED', 'IN_SERVICE', 'BLOCKED')";
     // Whole statements as constants: no SQL is ever built from values (they always go in as ? parameters)
     /**
@@ -47,7 +48,7 @@ public class AppointmentStore {
     private static final String HOLDING_SQL = "SELECT a.id, a.shop_id, a.staff_id, a.kind, a.block_type, "
             + "a.closure_id, a.customer_id, a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, "
             + "a.started_at, a.started_with_code, a.cancel_reason, a.created_by, a.client_request_id, a.created_at, "
-            + "a.updated_at FROM unnest(?::uuid[]) AS b(id) "
+            + "a.updated_at, a.requested_staff_id, a.barber_kept_id FROM unnest(?::uuid[]) AS b(id) "
             + "JOIN appointments a ON a.staff_id = b.id AND a.time_range && tstzrange(?, ?, '[)') "
             + "WHERE a." + HOLDING + " AND a.id <> ? ORDER BY a.starts_at";
     /** What free-time checks read of the same rows: the barber, the times and whether it is a block (4 columns). */
@@ -117,13 +118,14 @@ public class AppointmentStore {
      */
     public boolean insertIfFree(Appointment a) {
         List<UUID> saved = jdbc.query("INSERT INTO appointments (" + COLUMNS + ") VALUES "
-                        + "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT ON CONSTRAINT ex_appointments_no_overlap DO NOTHING RETURNING id",
                 (rs, i) -> rs.getObject(1, UUID.class),
                 a.id(), a.shopId(), a.staffId(), a.kind().name(), a.blockType() == null ? null : a.blockType().name(),
                 a.closureId(), a.customerId(), a.bookingNo(), a.guestName(), a.startCode(),
                 at(a.startsAt()), at(a.endsAt()), a.status().name(), at(a.startedAt()), a.startedWithCode(),
-                a.cancelReason(), a.createdBy(), a.clientRequestId(), at(a.createdAt()), at(a.updatedAt()));
+                a.cancelReason(), a.createdBy(), a.clientRequestId(), at(a.createdAt()), at(a.updatedAt()),
+                a.requestedStaffId(), a.barberKeptId());
         return !saved.isEmpty();
     }
 
@@ -304,8 +306,24 @@ public class AppointmentStore {
      * database refuses it with SQL state 23P01, and the caller turns that into a 409 (the whole change is undone).
      */
     public boolean move(UUID id, UUID staffId, Instant startsAt, Instant endsAt, Instant now) {
-        return jdbc.update("UPDATE appointments SET staff_id = ?, starts_at = ?, ends_at = ?, updated_at = ? "
-                + "WHERE id = ? AND status = 'CONFIRMED'", staffId, at(startsAt), at(endsAt), at(now), id) == 1;
+        // With another barber, a "Keep it" said about the one before is over: given back to him later, they are asked again
+        return jdbc.update("UPDATE appointments SET barber_kept_id = CASE WHEN staff_id = ? THEN barber_kept_id END, "
+                + "staff_id = ?, starts_at = ?, ends_at = ?, updated_at = ? "
+                + "WHERE id = ? AND status = 'CONFIRMED'", staffId, staffId, at(startsAt), at(endsAt), at(now), id) == 1;
+    }
+
+    /**
+     * The barber the customer asks for now (null: any), when they move their booking; a "Keep it" from before is over.
+     * The booking row is locked.
+     */
+    public void request(UUID id, UUID requestedStaffId, Instant now) {
+        jdbc.update("UPDATE appointments SET requested_staff_id = ?, barber_kept_id = NULL, updated_at = ? WHERE id = ?",
+                requestedStaffId, at(now), id);
+    }
+
+    /** The customer keeps the booking with the barber it was given to; the booking row is locked. */
+    public void keepBarber(UUID id, UUID staffId, Instant now) {
+        jdbc.update("UPDATE appointments SET barber_kept_id = ?, updated_at = ? WHERE id = ?", staffId, at(now), id);
     }
 
     /**
@@ -392,6 +410,13 @@ public class AppointmentStore {
 
     public Optional<Appointment> find(UUID id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM appointments WHERE id = ?", ROW, id).stream().findFirst();
+    }
+
+    /** These bookings, by id (unknown ones are left out). */
+    public List<Appointment> findAll(Collection<UUID> ids) {
+        return ids.isEmpty() ? List.of() : jdbc.query("SELECT " + COLUMNS + " FROM appointments "
+                + "WHERE id = ANY (string_to_array(?, ',')::uuid[])", ROW,
+                String.join(",", ids.stream().map(UUID::toString).toList()));
     }
 
     /** Like find, and locks the row (FOR UPDATE) until the transaction ends. */
@@ -844,7 +869,8 @@ public class AppointmentStore {
         return jdbc.query("SELECT r.i, a.id, a.shop_id, a.staff_id, a.kind, a.block_type, a.closure_id, a.customer_id, "
                         + "a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, a.started_at, "
                         + "a.started_with_code, a.cancel_reason, a.created_by, a.client_request_id, a.created_at, "
-                        + "a.updated_at FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS r(s, e, i) "
+                        + "a.updated_at, a.requested_staff_id, a.barber_kept_id "
+                        + "FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS r(s, e, i) "
                         + "JOIN appointments a ON a.staff_id = ? "
                         + "AND a.time_range && tstzrange(r.s::timestamptz, r.e::timestamptz, '[)') "
                         + "WHERE a." + HOLDING + " ORDER BY r.i, a.starts_at", ps -> {
@@ -913,7 +939,8 @@ public class AppointmentStore {
                 instant(rs, "ends_at"), AppointmentStatus.valueOf(rs.getString("status")),
                 instant(rs, "started_at"), withCode == null ? null : (Boolean) withCode,
                 rs.getString("cancel_reason"), rs.getObject("created_by", UUID.class),
-                rs.getObject("client_request_id", UUID.class), instant(rs, "created_at"), instant(rs, "updated_at"));
+                rs.getObject("client_request_id", UUID.class), instant(rs, "created_at"), instant(rs, "updated_at"),
+                rs.getObject("requested_staff_id", UUID.class), rs.getObject("barber_kept_id", UUID.class));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

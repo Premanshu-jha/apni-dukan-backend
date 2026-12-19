@@ -65,8 +65,53 @@ public interface ShopDirectory {
      * As above; {@code withTestSalons} false (Deepak 7, a real customer): shops whose owner is a test account (the
      * Play review salon) are left out in the query, so a page is never cut short by them.
      */
+    default List<ShopCard> nearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int limit,
+                                  Cursor after, boolean skipPausedSalons, Search search, boolean withTestSalons) {
+        return nearby(type, latitude, longitude, radiusMetres, limit, after, skipPausedSalons, search, withTestSalons,
+                Reach.NEARBY);
+    }
+
+    /** As above, reaching further or narrowed ({@code reach}): the same order, cursor and pages. */
     List<ShopCard> nearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int limit,
-                          Cursor after, boolean skipPausedSalons, Search search, boolean withTestSalons);
+                          Cursor after, boolean skipPausedSalons, Search search, boolean withTestSalons, Reach reach);
+
+    /**
+     * @param cityPincodes salons in these pincodes are found too, outside the radius, when their own name matches the
+     *                     search (never by a service); used only with a search, for salons. Empty: the radius only
+     * @param categories   only salons of these categories (one without a category is left out); empty: all
+     * @param levels       the same for levels
+     */
+    record Reach(List<String> cityPincodes, Set<SalonCategory> categories, Set<SalonLevel> levels) {
+
+        public static final Reach NEARBY = new Reach(List.of(), Set.of(), Set.of());
+
+        public Reach {
+            cityPincodes = List.copyOf(cityPincodes);
+            categories = Set.copyOf(categories);
+            levels = Set.copyOf(levels);
+        }
+    }
+
+    /** How many shops nearby() would give in all, counted up to {@code most}. */
+    int countNearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int most,
+                    boolean skipPausedSalons, Search search, boolean withTestSalons, Reach reach);
+
+    /** What a salon's page shows of it besides its card. */
+    SalonLooks salonLooks(UUID shopId);
+
+    /**
+     * @param insidePhotoFileIds those a person approved, in order
+     * @param brand              the one our team linked it to; null for none, and while its level isn't a brand's
+     */
+    record SalonLooks(List<UUID> insidePhotoFileIds, Brand brand) {
+        public SalonLooks {
+            insidePhotoFileIds = List.copyOf(insidePhotoFileIds);
+        }
+    }
+
+    /** @param branches the brand's live salons */
+    record Brand(String name, String branchName, int branches) {
+    }
 
     /** Where a page of nearby shops ended: the last card's exact distance and id. */
     record Cursor(double distanceMetres, UUID id) {
@@ -136,13 +181,24 @@ public interface ShopDirectory {
     /**
      * @param status     DRAFT, PENDING_VISIT, APPROVED or SUSPENDED
      * @param type       KIRANA or SALON
-     * @param shopPhotoFileId the shop's photo, or null
+     * @param shopPhotoFileId the shop's photo as customers see it (a salon's: the last one a person approved), or null
      * @param distanceKm     from the point asked about in nearby(), rounded to 0.1 km; null from find()
      * @param distanceMetres the exact distance, for the next page's Cursor; null from find()
+     * @param category       a salon's, as its owner said; null for none or a kirana
+     * @param level          a salon's, a brand's only once approved; null for none or a kirana
+     * @param brandName      the brand it is linked to, from nearby() only
      */
     record ShopCard(UUID id, String name, String addressLine, String area, String city, String pincode,
                     BigDecimal latitude, BigDecimal longitude, String status, String type, UUID shopPhotoFileId,
-                    Double distanceKm, Double distanceMetres) {
+                    Double distanceKm, Double distanceMetres, SalonCategory category, SalonLevel level,
+                    String brandName) {
+
+        public ShopCard(UUID id, String name, String addressLine, String area, String city, String pincode,
+                        BigDecimal latitude, BigDecimal longitude, String status, String type, UUID shopPhotoFileId,
+                        Double distanceKm, Double distanceMetres) {
+            this(id, name, addressLine, area, city, pincode, latitude, longitude, status, type, shopPhotoFileId,
+                    distanceKm, distanceMetres, null, null, null);
+        }
 
         /**
          * The address as people read it ("Shop 4, Main Road, Kompally, Hyderabad 500014"); a closed shop whose

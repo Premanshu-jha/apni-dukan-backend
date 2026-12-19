@@ -510,7 +510,7 @@ class SalonVideoIntegrationTest {
         TestData.setUpForVisit(jdbc, SALON, OWNER);
         Reply submitted = post("/shops/me/submit", Map.of("version", version()), OWNER);
         assertThat(submitted.status()).as(submitted.text()).isEqualTo(200);
-        Reply approved = post("/admin/shops/" + SALON + "/approve", Map.of("version", version()), ADMIN);
+        Reply approved = post("/admin/shops/" + SALON + "/approve", Map.of("version", version(), "sameOwner", true), ADMIN);
         assertThat(approved.status()).as(approved.text()).isEqualTo(200);
 
         String second = uploadedVideo();
