@@ -1,5 +1,7 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.CityAreas;
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.common.context.ShopMemberships;
@@ -159,6 +161,7 @@ public class BookingService {
     private final SalonCardStore cards;
     private final SalonOpenDayRepository openDays;
     private final SalonStaffRepository staff;
+    private final CityAreas cities;
     private final VisitFollowUpStore followUps;
     private final Notifications notifications;
     private final ShopMemberships memberships;
@@ -182,10 +185,11 @@ public class BookingService {
                           SalonCardStore cards, SalonOpenDayRepository openDays, VisitFollowUpStore followUps,
                           Notifications notifications, ShopMemberships memberships, SalonOfferStore offers,
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
-                          SalonStaffRepository staff,
+                          SalonStaffRepository staff, CityAreas cities,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
         this.staff = staff;
+        this.cities = cities;
         this.memberships = memberships;
         this.reviewAccounts = reviewAccounts;
         this.offers = offers;
@@ -226,12 +230,16 @@ public class BookingService {
      * the services it matched named first on each card. A search counts towards the person's searches (429
      * TOO_MANY_REQUESTS with Retry-After past app.salon.searches-per-minute); the list without one never does.
      *
+     * A search also finds, further away, the salons of the customer's city whose own name matches (someone looking for
+     * a salon by name knows which one they want); a service is only looked for within 2 km. Nearest first all the same.
+     * With {@code categories}, only salons of those kinds.
+     *
      * No transaction around the three: each is one statement anyway (each saw its own moment before too), and the
      * page and its cards' facts are read from the read copy when there is one (ReadCopy), so a busy list then holds
      * none of the main database's connections.
      */
     public List<SalonSummary> salonsNear(UUID customerId, BigDecimal latitude, BigDecimal longitude,
-                                         ShopDirectory.Cursor after, String q) {
+                                         ShopDirectory.Cursor after, String q, Set<SalonCategory> categories) {
         if (latitude.doubleValue() < 6 || latitude.doubleValue() > 37.6
                 || longitude.doubleValue() < 68 || longitude.doubleValue() > 97.5) {
             throw SalonCalendar.invalid("lat", "the point must be in India");
@@ -242,7 +250,8 @@ public class BookingService {
         }
         // Deepak 7: test salons (the Play review salon) only for test accounts
         List<ShopCard> page = shops.nearby("SALON", latitude, longitude, RADIUS_METRES, SALONS_PAGE, after, true,
-                search, reviewAccounts.seesTestSalons(customerId));
+                search, reviewAccounts.seesTestSalons(customerId), new ShopDirectory.Reach(search == null ? List.of()
+                        : cities.pincodesAround(latitude.doubleValue(), longitude.doubleValue()), categories));
         Map<UUID, String> photos = files.links(page.stream().map(ShopCard::shopPhotoFileId)
                 .filter(java.util.Objects::nonNull).toList());
         Instant now = now();
@@ -341,7 +350,7 @@ public class BookingService {
                 current.lapsedAt(now),
                 // Kavya: the customer's earned reward here, before picking services (one read, this page only)
                 loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
-                        .map(r -> new RewardShown(r.percent())).orElse(null));
+                        .map(r -> new RewardShown(r.percent())).orElse(null), card.category());
     }
 
     /** The salon's active services that at least one active barber does, in the salon's order. */

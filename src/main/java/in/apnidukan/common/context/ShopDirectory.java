@@ -65,8 +65,30 @@ public interface ShopDirectory {
      * As above; {@code withTestSalons} false (Deepak 7, a real customer): shops whose owner is a test account (the
      * Play review salon) are left out in the query, so a page is never cut short by them.
      */
+    default List<ShopCard> nearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int limit,
+                                  Cursor after, boolean skipPausedSalons, Search search, boolean withTestSalons) {
+        return nearby(type, latitude, longitude, radiusMetres, limit, after, skipPausedSalons, search, withTestSalons,
+                Reach.NEARBY);
+    }
+
+    /** As above, reaching further or narrowed ({@code reach}): the same order, cursor and pages. */
     List<ShopCard> nearby(String type, BigDecimal latitude, BigDecimal longitude, int radiusMetres, int limit,
-                          Cursor after, boolean skipPausedSalons, Search search, boolean withTestSalons);
+                          Cursor after, boolean skipPausedSalons, Search search, boolean withTestSalons, Reach reach);
+
+    /**
+     * @param cityPincodes salons in these pincodes are found too, outside the radius, when their own name matches the
+     *                     search (never by a service); used only with a search, for salons. Empty: the radius only
+     * @param categories   only salons of these categories (one without a category is left out); empty: all
+     */
+    record Reach(List<String> cityPincodes, Set<SalonCategory> categories) {
+
+        public static final Reach NEARBY = new Reach(List.of(), Set.of());
+
+        public Reach {
+            cityPincodes = List.copyOf(cityPincodes);
+            categories = Set.copyOf(categories);
+        }
+    }
 
     /** Where a page of nearby shops ended: the last card's exact distance and id. */
     record Cursor(double distanceMetres, UUID id) {
@@ -139,10 +161,18 @@ public interface ShopDirectory {
      * @param shopPhotoFileId the shop's photo, or null
      * @param distanceKm     from the point asked about in nearby(), rounded to 0.1 km; null from find()
      * @param distanceMetres the exact distance, for the next page's Cursor; null from find()
+     * @param category       a salon's, as its owner said; null for none or a kirana
      */
     record ShopCard(UUID id, String name, String addressLine, String area, String city, String pincode,
                     BigDecimal latitude, BigDecimal longitude, String status, String type, UUID shopPhotoFileId,
-                    Double distanceKm, Double distanceMetres) {
+                    Double distanceKm, Double distanceMetres, SalonCategory category) {
+
+        public ShopCard(UUID id, String name, String addressLine, String area, String city, String pincode,
+                        BigDecimal latitude, BigDecimal longitude, String status, String type, UUID shopPhotoFileId,
+                        Double distanceKm, Double distanceMetres) {
+            this(id, name, addressLine, area, city, pincode, latitude, longitude, status, type, shopPhotoFileId,
+                    distanceKm, distanceMetres, null);
+        }
 
         /**
          * The address as people read it ("Shop 4, Main Road, Kompally, Hyderabad 500014"); a closed shop whose

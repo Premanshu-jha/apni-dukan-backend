@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.api.BookingRequests.RateVisit;
@@ -39,6 +40,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** The customer app: find a salon, see free times, book, and manage my bookings. Sign-in needed. */
@@ -59,13 +61,16 @@ public class BookingController {
      * is the last one. With `q`, only the salons whose name or one of whose services matches it ("facial",
      * "raju"): 2 to 60 characters once trimmed (else 400 VALIDATION_FAILED on "q"), blank for all; send the same q
      * with the next page's cursor. A request with q counts towards the person's searches (429 TOO_MANY_REQUESTS
-     * with Retry-After past 30 a minute); without q it never does.
+     * with Retry-After past 30 a minute); without q it never does. A salon whose own name matches is found in the
+     * whole city, not only within 2 km; by a service, only within 2 km. With `category` (one or more), only salons
+     * of those kinds.
      */
     @GetMapping("/api/v1/salons")
     public List<SalonSummary> salons(@RequestParam BigDecimal lat, @RequestParam BigDecimal lng,
                                      @RequestParam(required = false) Double afterDistance,
                                      @RequestParam(required = false) UUID afterId,
-                                     @RequestParam(required = false) String q) {
+                                     @RequestParam(required = false) String q,
+                                     @RequestParam(required = false) Set<SalonCategory> category) {
         if ((afterDistance == null) != (afterId == null)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                     Map.of("afterId", "send afterDistance and afterId together"));
@@ -75,7 +80,7 @@ public class BookingController {
                     Map.of("afterDistance", "must be a distance in metres from the last salon of the page before"));
         }
         ShopDirectory.Cursor after = afterId == null ? null : new ShopDirectory.Cursor(afterDistance, afterId);
-        return bookings.salonsNear(me(), lat, lng, after, q);
+        return bookings.salonsNear(me(), lat, lng, after, q, category == null ? Set.of() : category);
     }
 
     /** A salon's page. Counts towards the person's salon reads (429 TOO_MANY_REQUESTS past 60 a minute). */

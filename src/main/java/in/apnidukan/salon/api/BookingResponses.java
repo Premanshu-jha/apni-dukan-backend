@@ -1,5 +1,6 @@
 package in.apnidukan.salon.api;
 
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
@@ -74,11 +75,13 @@ public final class BookingResponses {
     /**
      * @param load how busy the salon is (SalonLoads): null when it has no barber doing a service, or no working time
      *             in its booking window this week
+     * @param category what kind of salon it is, as its owner said; null until he picks one
      */
     public record SalonSummary(UUID id, String name, String addressLine, String area, String city, double distanceKm,
                                String photoUrl, double distanceMetres, RatingSummary rating,
                                List<PriceLine> topServices, int serviceCount, DayHours today, Boolean openNow,
-                               boolean closedToday, boolean registered, OfferBadge offer, LoadView load) {
+                               boolean closedToday, boolean registered, OfferBadge offer, LoadView load,
+                               SalonCategory category) {
 
         public SalonSummary {
             topServices = List.copyOf(topServices);
@@ -89,7 +92,7 @@ public final class BookingResponses {
                     card.distanceKm() == null ? 0 : card.distanceKm(), photoUrl,
                     card.distanceMetres() == null ? 0 : card.distanceMetres(), facts.rating(), facts.topServices(),
                     facts.serviceCount(), facts.today(), facts.openNow(), facts.closedToday(), facts.registered(),
-                    facts.offer(), load);
+                    facts.offer(), load, card.category());
         }
     }
 
@@ -182,7 +185,8 @@ public final class BookingResponses {
                                BigDecimal latitude, BigDecimal longitude, String mapLink, List<DayHours> hours,
                                Instant pausedUntil, String photoUrl, int maxDaysAhead, List<LocalDate> closedDates,
                                RatingSummary rating, List<OfferView> offers, Boolean offerMessages,
-                               LocalDate licensedUntil, boolean notTakingBookings, RewardShown myReward) {
+                               LocalDate licensedUntil, boolean notTakingBookings, RewardShown myReward,
+                               SalonCategory category) {
 
         public SalonDetails {
             hours = List.copyOf(hours);
