@@ -239,8 +239,9 @@ class GoogleEmailIntegrationTest {
             assertThat(send(ravi, "abc").status()).isEqualTo(400);
         }
         assertThat(send(ravi, "abc").status()).isEqualTo(429);
-        assertThat(http.post().uri("/auth/email/google/start").exchange((rq, res) -> res.getStatusCode().value()))
-                .isEqualTo(401);
+        Integer signedOut = http.post().uri("/auth/email/google/start")
+                .exchange((rq, res) -> res.getStatusCode().value());
+        assertThat(signedOut).isEqualTo(401);
     }
 
     // ---------- helpers ----------
