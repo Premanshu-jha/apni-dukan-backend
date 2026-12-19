@@ -19,6 +19,7 @@ import in.apnidukan.salon.api.BookingResponses.BarberChoice;
 import in.apnidukan.salon.api.BookingResponses.BarberShown;
 import in.apnidukan.salon.api.BookingResponses.BestAt;
 import in.apnidukan.salon.api.BookingResponses.BookingView;
+import in.apnidukan.salon.api.BookingResponses.BrandShown;
 import in.apnidukan.salon.api.BookingResponses.CancelResult;
 import in.apnidukan.salon.api.BookingResponses.CardFacts;
 import in.apnidukan.salon.api.BookingResponses.DayHours;
@@ -387,7 +388,7 @@ public class BookingService {
                 // Kavya: the customer's earned reward here, before picking services (one read, this page only)
                 loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
                         .map(r -> new RewardShown(r.percent())).orElse(null), card.category(), card.level(),
-                looks.brand() == null ? null : new BookingResponses.BrandShown(looks.brand().name(),
+                looks.brand() == null ? null : new BrandShown(looks.brand().name(),
                         looks.brand().branchName(), looks.brand().branches()),
                 looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList());
     }
