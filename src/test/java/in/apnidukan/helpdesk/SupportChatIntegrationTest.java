@@ -161,6 +161,126 @@ class SupportChatIntegrationTest {
     }
 
     @Test
+    void solvedOpenedAgainAndANewRequestAreLinesBetweenTheMessages() {
+        String first = ticket(write(ravi, "The price was wrong"));
+        assertThat(events(get("/helpdesk/chat", ravi))).isEmpty();   // the very first request has no line
+        CLOCK.advance(Duration.ofMinutes(5));
+        answer(first, "Corrected.", true);
+        Reply solved = get("/helpdesk/chat", ravi);
+        assertThat(events(solved)).containsExactly("SOLVED above null");
+        assertThat(field(((List<?>) field(solved.body(), "events")).get(0), "number")).isEqualTo(number(first));
+
+        CLOCK.advance(Duration.ofDays(1));
+        Object again = field(field(write(ravi, "Wrong again").body(), "message"), "seq");
+        assertThat(events(get("/helpdesk/chat", ravi))).containsExactly("SOLVED above " + again, "REOPENED above " + again);
+        CLOCK.advance(Duration.ofMinutes(5));
+        answer(first, "Corrected again.", true);
+        CLOCK.advance(Duration.ofDays(8));
+        Reply later = write(ravi, "Another question");
+        Object newest = field(field(later.body(), "message"), "seq");
+        Reply all = get("/helpdesk/chat", ravi);
+        assertThat(events(all)).containsExactly("SOLVED above " + again, "REOPENED above " + again,
+                "SOLVED above " + newest, "NEW_REQUEST above " + newest);
+        assertThat(field(((List<?>) field(all.body(), "events")).get(3), "number")).isEqualTo(number(ticket(later)));
+
+        // Reading back, each line is on one page: those above a message come with it, or with the page before
+        assertThat(events(get("/helpdesk/chat?before=" + again, ravi))).containsExactly("SOLVED above " + again);
+        assertThat(events(get("/helpdesk/chat?before=" + newest, ravi))).containsExactly("SOLVED above " + again,
+                "REOPENED above " + again, "SOLVED above " + newest);
+        // A screen that stays open is told of a solve though nothing was written
+        CLOCK.advance(Duration.ofMinutes(5));
+        String second = ticket(later);
+        Object detail = get("/admin/tickets/" + second, boss).body();
+        assertThat(call(HttpMethod.POST, "/admin/tickets/" + second + "/close", Map.of("seenSeq",
+                field(detail, "lastIncomingSeq"), "version", field(detail, "version")), token(boss)).status()).isEqualTo(200);
+        assertThat(events(get("/helpdesk/chat?after=" + newest, ravi))).endsWith("SOLVED above null");
+        // Nobody else's
+        assertThat(events(get("/helpdesk/chat", person("9000000003")))).isEmpty();
+    }
+
+    @Test
+    void theHomePageIsToldHowManyAnswersAreUnreadOnEveryPhoneUntilTheyAreRead() {
+        Object none = get("/helpdesk/chat/state", ravi).body();
+        assertThat(field(none, "unread")).isEqualTo(0);
+        assertThat(field(none, "lastReply")).isNull();
+        assertThat(field(none, "request")).isNull();
+
+        Reply sent = write(ravi, "Hi");
+        String ticket = ticket(sent);
+        CLOCK.advance(Duration.ofMinutes(1));
+        answer(ticket, "Which booking is it?", false);
+        answer(ticket, "Please tell us its number.", false);
+        Object two = get("/helpdesk/chat/state", ravi).body();
+        assertThat(field(two, "unread")).isEqualTo(2);
+        assertThat(field(two, "readSeq")).isEqualTo(field(field(sent.body(), "message"), "seq"));
+        Object last = field(two, "lastReply");
+        assertThat(field(last, "supportName")).isEqualTo("Prem");
+        assertThat(field(last, "preview")).isEqualTo("Please tell us its number.");
+        assertThat(field(last, "hasFiles")).isEqualTo(false);
+        assertThat(field(field(two, "request"), "status")).isEqualTo("WAITING");
+
+        // Read up to the first answer, then past the end: never further than what is there, never back
+        List<?> messages = messages(get("/helpdesk/chat", ravi));
+        Object first = field(messages.get(1), "seq");
+        assertThat(field(read(ravi, first).body(), "unread")).isEqualTo(1);
+        assertThat(field(read(ravi, 9_999_999).body(), "unread")).isEqualTo(0);
+        assertThat(field(read(ravi, first).body(), "readSeq")).isEqualTo(field(messages.get(2), "seq"));
+        answer(ticket, "Are you there?", false);
+        assertThat(field(get("/helpdesk/chat/state", ravi).body(), "unread")).isEqualTo(1);   // came after it
+        // Writing is having read
+        write(ravi, "Yes");
+        assertThat(field(get("/helpdesk/chat/state", ravi).body(), "unread")).isEqualTo(0);
+        assertThat(call(HttpMethod.PUT, "/helpdesk/chat/read", Map.of(), token(ravi)).status()).isEqualTo(400);
+        assertThat(call(HttpMethod.GET, "/helpdesk/chat/state", null, null).status()).isEqualTo(401);
+
+        // Nobody is greeted with "99+ new" for answers from before this was kept: the last 7 days at most
+        UUID asha = person("9000000003");
+        String hers = ticket(write(asha, "Hello"));
+        answer(hers, "Answered long ago", false);
+        assertThat(field(get("/helpdesk/chat/state", asha).body(), "unread")).isEqualTo(1);
+        CLOCK.advance(Duration.ofDays(8));
+        assertThat(field(get("/helpdesk/chat/state", asha).body(), "unread")).isEqualTo(0);
+        // Counted to 100, and gone with the account
+        for (int i = 0; i < 130; i++) {
+            jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, created_at) VALUES "
+                    + "(?, ?, 'OUT', ?, 'Answer', ?)", UUID.randomUUID(), UUID.fromString(ticket), boss,
+                    Timestamp.from(CLOCK.instant()));
+        }
+        assertThat(field(get("/helpdesk/chat/state", ravi).body(), "unread")).isEqualTo(100);
+        assertThat(count("support_chat_reads")).isEqualTo(1);
+        transactions.executeWithoutResult(s -> deletion.accountDeleted(ravi, CLOCK.instant()));
+        assertThat(count("support_chat_reads")).isZero();
+    }
+
+    private Reply read(UUID who, Object seq) {
+        Reply r = call(HttpMethod.PUT, "/helpdesk/chat/read", Map.of("seq", seq), token(who));
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return r;
+    }
+
+    private String number(String ticket) {
+        return "CLZ-" + jdbc.queryForObject("SELECT number FROM tickets WHERE id = ?", Long.class, UUID.fromString(ticket));
+    }
+
+    /** "TYPE above seq" of each line. */
+    private static List<String> events(Reply chat) {
+        assertThat(chat.status()).as(chat.text()).isEqualTo(200);
+        return ((List<?>) field(chat.body(), "events")).stream()
+                .map(e -> field(e, "type") + " above " + field(e, "beforeSeq")).toList();
+    }
+
+    @Test
+    void aChatMessageNeverGoesOnACallMeBackRequest() {
+        String call = ticket(write(ravi, "Please call me back"));
+        jdbc.update("UPDATE tickets SET callback_at = ?, callback_due_at = ?", Timestamp.from(NOW), Timestamp.from(NOW));
+        Reply chat = write(ravi, "My booking is not showing");
+        assertThat(field(chat.body(), "outcome")).isEqualTo("STARTED");
+        assertThat(ticket(chat)).isNotEqualTo(call);
+        assertThat(field(write(ravi, "And one more thing").body(), "outcome")).isEqualTo("ADDED");
+        assertThat(count("ticket_messages WHERE ticket_id = '" + call + "'")).isEqualTo(1);
+    }
+
+    @Test
     void twoPhonesWritingTheFirstMessageAtTheSameMomentStartOneRequest() throws Exception {
         List<Reply> both = atOnce(() -> write(ravi, "From my phone"), () -> write(ravi, "From my other phone"));
         assertThat(both).allMatch(r -> r.status() == 201);
@@ -206,6 +326,36 @@ class SupportChatIntegrationTest {
         write(ravi, "Message 66");
         assertThat(bodies(get("/helpdesk/chat?after=" + last, ravi))).endsWith("Message 66").hasSizeLessThan(30);
         assertThat(get("/helpdesk/chat?after=1&before=9", ravi).status()).isEqualTo(400);
+    }
+
+    @Test
+    void exactlyOnePageHasNoMoreAndAScreenLeftOpenCatchesUpOnAHundredAtATime() {
+        Reply start = write(ravi, "The first");
+        String ticket = ticket(start);
+        wrote(ticket, ravi, 29, Duration.ZERO);
+        Reply full = get("/helpdesk/chat", ravi);
+        assertThat(messages(full)).hasSize(30);
+        assertThat(field(full.body(), "hasMore")).isEqualTo(false);
+        wrote(ticket, ravi, 1, Duration.ZERO);
+        assertThat(field(get("/helpdesk/chat", ravi).body(), "hasMore")).isEqualTo(true);
+
+        List<?> shown = messages(get("/helpdesk/chat", ravi));
+        long last = ((Number) field(shown.get(29), "seq")).longValue();
+        wrote(ticket, ravi, 130, Duration.ZERO);
+        Reply some = get("/helpdesk/chat?after=" + last, ravi);
+        List<Long> got = newer(some, last);
+        assertThat(got).hasSize(100);
+        assertThat(field(some.body(), "hasMore")).isEqualTo(true);
+        long reached = got.get(99);
+        Reply rest = get("/helpdesk/chat?after=" + reached, ravi);
+        got.addAll(newer(rest, reached));
+        assertThat(field(rest.body(), "hasMore")).isEqualTo(false);
+        assertThat(got).hasSize(130).doesNotHaveDuplicates().isSorted();
+    }
+
+    private static List<Long> newer(Reply chat, long than) {
+        return new ArrayList<>(messages(chat).stream().map(m -> ((Number) field(m, "seq")).longValue())
+                .filter(seq -> seq > than).toList());
     }
 
     @Test
@@ -287,6 +437,11 @@ class SupportChatIntegrationTest {
         Object visit = field(field(sent.body(), "message"), "visit");
         assertThat(field(visit, "bookingNo")).isEqualTo("SBAAAA11");
         assertThat(field(visit, "salonName")).isEqualTo("Raju Hair Salon");
+        assertThat(field(visit, "barberName")).isEqualTo("Raju");
+        assertThat(field(visit, "status")).isEqualTo("COMPLETED");
+        assertThat(field(visit, "bookedAt")).isEqualTo(NOW.toString());
+        assertThat(field(visit, "startedAt")).isNull();
+        assertThat(field(visit, "finishedAt")).isEqualTo(NOW.minus(Duration.ofDays(2)).plusSeconds(1800).toString());
         // For the team: the choice on the list, the visit on the message
         Reply detail = get("/admin/tickets/" + ticket(sent), boss);
         assertThat(field(field(detail.body(), "ticket"), "topic")).isEqualTo("SALON_PROBLEM");
@@ -308,6 +463,23 @@ class SupportChatIntegrationTest {
         m.put("app", "PARTNER");
         assertThat(write(ravi, m).status()).isEqualTo(400);
         assertThat(count("ticket_messages")).isEqualTo(1);
+    }
+
+    @Test
+    void eachAppHasItsOwnChoices() {
+        for (List<String> one : List.of(List.of("PARTNER", "MY_SALON", "201"), List.of("PARTNER", "BOOKING", "201"),
+                List.of("PARTNER", "OTHER", "201"), List.of("PARTNER", "SALON_PROBLEM", "400"),
+                List.of("CUSTOMER", "SALON_PROBLEM", "201"), List.of("CUSTOMER", "MY_SALON", "400"))) {
+            Map<String, Object> m = message("About this", UUID.randomUUID());
+            m.put("app", one.get(0));
+            m.put("topic", one.get(1));
+            Reply r = write(ravi, m);
+            assertThat(r.status()).as(one + r.text()).isEqualTo(Integer.parseInt(one.get(2)));
+            if (r.status() == 201) {
+                assertThat(field(field(r.body(), "message"), "topic")).isEqualTo(one.get(1));
+                assertThat(jdbc.queryForObject("SELECT topic FROM tickets", String.class)).isEqualTo(one.get(1));
+            }
+        }
     }
 
     @Test
@@ -372,6 +544,29 @@ class SupportChatIntegrationTest {
     }
 
     @Test
+    void myRequestsInAnOlderAppSharesTheDaysMessagesAndTheCallsAMinute() {
+        String ticket = ticket(write(ravi, "The first"));
+        wrote(ticket, ravi, 98, Duration.ofHours(3));
+        String add = "/helpdesk/tickets/" + ticket + "/messages";
+        assertThat(call(HttpMethod.POST, add, Map.of("message", "The 100th"), token(ravi)).status()).isEqualTo(200);
+        Reply over = call(HttpMethod.POST, add, Map.of("message", "The 101st"), token(ravi));
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_MESSAGES");
+        assertThat(Long.parseLong(over.retryAfter())).isGreaterThan(3_600);
+        assertThat(write(ravi, "In the chat").status()).isEqualTo(429);
+        // With a verified email: 150
+        jdbc.update("UPDATE users SET email = 'ravi@test.in', email_verified_at = now() WHERE id = ?", ravi);
+        assertThat(call(HttpMethod.POST, add, Map.of("message", "The 101st"), token(ravi)).status()).isEqualTo(200);
+
+        redis.opsForValue().set("rl:support-chat:" + ravi, "119", Duration.ofSeconds(40));
+        assertThat(get("/helpdesk/tickets/" + ticket, ravi).status()).isEqualTo(200);
+        Reply busy = get("/helpdesk/tickets/" + ticket, ravi);
+        assertThat(busy.status()).isEqualTo(429);
+        assertThat(field(busy.body(), "code")).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(get("/helpdesk/chat", ravi).status()).isEqualTo(429);
+    }
+
+    @Test
     void aRepeatedSendAndOnePastTheLimitNeverWaitForTheHelpdeskLock() throws Exception {
         UUID id = UUID.randomUUID();
         wrote(ticket(write(ravi, message("Hello", id))), ravi, 59, Duration.ZERO);
@@ -397,8 +592,18 @@ class SupportChatIntegrationTest {
 
     @Test
     void aMessageWrittenWhileTheAccountIsBeingDeletedLeavesNothingBehind() throws Exception {
+        writtenWhileDeleted(asha -> write(asha, "One last thing"));
+    }
+
+    @Test
+    void aRequestFromAnOlderAppWhileTheAccountIsBeingDeletedLeavesNothingBehind() throws Exception {
+        writtenWhileDeleted(asha -> call(HttpMethod.POST, "/helpdesk/tickets", Map.of("app", "CUSTOMER", "message",
+                "One last question about my booking"), token(asha)));
+    }
+
+    private void writtenWhileDeleted(java.util.function.Function<UUID, Reply> writing) throws Exception {
         UUID asha = person("9000000003");
-        jdbc.update("UPDATE users SET email = 'asha@test.in', email_verified_at = now() WHERE id = ?", asha);
+        jdbc.update("UPDATE users SET email = 'asha@test.in', email_verified_at = now(), name = 'Asha' WHERE id = ?", asha);
         CountDownLatch forgotten = new CountDownLatch(1);
         CountDownLatch go = new CountDownLatch(1);
         CompletableFuture<Void> deleting = CompletableFuture.runAsync(() -> transactions.executeWithoutResult(s -> {
@@ -410,7 +615,7 @@ class SupportChatIntegrationTest {
         }));
         passed(forgotten);
         // Her message arrives now: it waits for the deletion, then finds no account
-        CompletableFuture<Reply> late = CompletableFuture.supplyAsync(() -> write(asha, "One last thing"));
+        CompletableFuture<Reply> late = CompletableFuture.supplyAsync(() -> writing.apply(asha));
         Thread.sleep(700);
         assertThat(late).isNotDone();
         go.countDown();
@@ -506,6 +711,7 @@ class SupportChatIntegrationTest {
         none.put("messages", List.of());
         none.put("hasMore", false);
         none.put("request", null);
+        none.put("events", List.of());
         return none;
     }
 

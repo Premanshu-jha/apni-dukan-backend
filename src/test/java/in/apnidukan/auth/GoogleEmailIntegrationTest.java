@@ -255,6 +255,8 @@ class GoogleEmailIntegrationTest {
         Reply r = post("/auth/email/google/start", Map.of(), who);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         assertThat(r.body().get("expiresAt")).isEqualTo(NOW.plus(Duration.ofMinutes(10)).toString());
+        // Kept in Redis no longer than that, so a nonce left behind is never good later
+        assertThat(redis.getExpire("google-email-nonce:" + who)).isBetween(590L, 600L);
         return (String) r.body().get("nonce");
     }
 

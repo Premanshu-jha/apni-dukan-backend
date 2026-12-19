@@ -304,6 +304,18 @@ class ShopIntegrationTest {
         assertThat(patch("/shops/me", Map.of("version", more.body().get("version"), "category", "BARBER"), access)
                 .status()).isEqualTo(400);
 
+        // Approved, its name and address locked: what kind of salon it is needs no code and no new check
+        jdbc.update("UPDATE shops SET status = 'APPROVED', ever_approved = true WHERE id = ?::uuid", made.get("id"));
+        assertThat(patch("/shops/me", Map.of("version", more.body().get("version"), "name", "Another name"), access)
+                .status()).isEqualTo(403);
+        Reply live = patch("/shops/me", Map.of("version", more.body().get("version"), "category", "SPA_WELLNESS",
+                "staffCount", "OVER_10"), access);
+        assertThat(live.status()).as(live.body().toString()).isEqualTo(200);
+        assertThat(live.body().get("category")).isEqualTo("SPA_WELLNESS");
+        assertThat(live.body().get("staffCount")).isEqualTo("OVER_10");
+        assertThat(jdbc.queryForObject("SELECT status = 'APPROVED' AND recheck_since IS NULL FROM shops WHERE id = ?::uuid",
+                Boolean.class, made.get("id"))).isTrue();
+
         String kirana = token("9876500042");
         Map<String, Object> shop = new HashMap<>(validShop());
         shop.put("category", "MENS_SALON");

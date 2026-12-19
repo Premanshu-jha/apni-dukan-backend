@@ -336,6 +336,13 @@ class SalonSearchIntegrationTest {
         UUID farMens = salonIn("Raju Far Mens", "17.440", "78.500", "500003");
         jdbc.update("UPDATE shops SET category = 'MENS_SALON' WHERE id IN (?, ?)", mens, farMens);
         jdbc.update("UPDATE shops SET category = 'BEAUTY_PARLOUR' WHERE id = ?", parlour);
+        // How many work there is for our team: never in a customer's answer
+        jdbc.update("UPDATE shops SET staff_count = 'FROM_3_TO_5'");
+        for (String path : List.of("/salons?lat=17.466&lng=78.365", "/salons/" + mens)) {
+            Reply shown = get(path);
+            assertThat(shown.status()).as(shown.text()).isEqualTo(200);
+            assertThat(shown.text()).contains("MENS_SALON").doesNotContain("staffCount").doesNotContain("FROM_3_TO_5");
+        }
 
         String near = "/salons?lat=17.466&lng=78.365";
         assertThat(ids((List<?>) get(near).body())).containsExactly(mens.toString(), parlour.toString(),

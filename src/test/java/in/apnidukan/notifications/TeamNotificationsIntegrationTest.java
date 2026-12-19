@@ -78,6 +78,8 @@ class TeamNotificationsIntegrationTest {
     @Autowired TeamWorkJob job;
     @Autowired NotificationSendJob sendJob;
     @Autowired SecurityAlerts alerts;
+    @Autowired in.apnidukan.helpdesk.service.StrandedTicketJob stranded;
+    @Autowired org.springframework.transaction.support.TransactionOperations transactions;
     @Autowired in.apnidukan.notifications.repo.TeamDeviceStore store;
 
     RestClient http;
@@ -161,6 +163,66 @@ class TeamNotificationsIntegrationTest {
     }
 
     @Test
+    void aTicketReadBeforeNotificationsWereTurnedOnIsNotToldAndOneGivenButNeverOpenedIs() {
+        jdbc.update("INSERT INTO support_away (user_id, since) VALUES (?, now())", neha);
+        for (String who : List.of("9000000101", "9000000102", "9000000103")) {
+            UUID id = UUID.randomUUID();
+            TestData.user(jdbc, id, who);
+            write(id, "Question from " + who);
+        }
+        List<String> tickets = jdbc.queryForList("SELECT id::text FROM tickets ORDER BY number", String.class);
+        jdbc.update("DELETE FROM support_away");
+        tickets.forEach(t -> giveTo(neha, t));
+        get("/admin/tickets/" + tickets.get(0), neha);   // opened it: she knows
+        // Read by whoever held it, before who read it was kept: nobody can say it was news to her
+        jdbc.update("UPDATE tickets SET support_seen_by = NULL WHERE id = ?::uuid", tickets.get(1));
+        subscribe(neha, "neha");
+        assertThat(round()).containsExactly("neha TEAM_TICKET A ticket for you|/tickets/" + tickets.get(2));
+        assertThat(round()).isEmpty();
+    }
+
+    @Test
+    void aTicketTheHelpdeskGivesOnWhenSomeoneIsAwayIsToldToItsNewHolder() {
+        write(anil, "My refund did not come");
+        get("/admin/tickets/" + ticket(), neha);   // Neha holds it and has read it
+        UUID kiran = member("9800000003", "Kiran", "ADMIN", "SUPPORT");
+        subscribe(kiran, "kiran");
+        assertThat(round()).isEmpty();
+        jdbc.update("INSERT INTO support_away (user_id, since) VALUES (?, now())", neha);
+        assertThat(stranded.runOnce()).isEqualTo(1);
+        assertThat(round()).containsExactly("kiran TEAM_TICKET A ticket for you|/tickets/" + ticket());
+        get("/admin/tickets/" + ticket(), kiran);
+        assertThat(round()).isEmpty();
+    }
+
+    /** A super admin opens it and gives it to this person. */
+    private void giveTo(UUID who, String ticket) {
+        Object version = field(get("/admin/tickets/" + ticket, boss).body(), "version");
+        assertThat(post("/admin/tickets/" + ticket + "/assign", Map.of("version", version, "assigneeId", who), boss)
+                .status()).isEqualTo(200);
+    }
+
+    @Test
+    void twoServersLookingAtOnceTakeTurnsAndTellItOnce() throws Exception {
+        subscribe(neha, "neha");
+        write(anil, "Question");
+        java.util.concurrent.CompletableFuture<Integer> other = new java.util.concurrent.CompletableFuture<>();
+        transactions.executeWithoutResult(s -> {
+            store.lockRound();
+            new Thread(() -> other.complete(job.runOnce())).start();
+            try {
+                Thread.sleep(700);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            assertThat(other).isNotDone();
+            assertThat(count("notification_jobs WHERE type = 'TEAM_TICKET'")).isZero();
+        });
+        assertThat(other.get(30, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(1);
+        assertThat(job.runOnce()).isZero();
+    }
+
+    @Test
     void manyAtOnceAreOneNotification() {
         subscribe(neha, "neha");
         for (int i = 0; i < 5; i++) {
@@ -200,6 +262,29 @@ class TeamNotificationsIntegrationTest {
                 Timestamp.from(NOW.plus(Duration.ofHours(22))));
         assertThat(round()).containsExactly("neha TEAM_CALL_BACK Call back asked|/tickets/" + ticket());
         assertThat(PUSHED.toString()).contains("Anil wants a call by 20 Dec, 10:00 AM, ticket CLZ-1001.");
+        assertThat(round()).isEmpty();
+        // He writes more on that request (My requests in an older app): the call still waits, and the message is told too
+        CLOCK.advance(Duration.ofMinutes(5));
+        assertThat(post("/helpdesk/tickets/" + ticket() + "/messages", Map.of("message", "After 5 pm please"), anil)
+                .status()).isEqualTo(200);
+        assertThat(round()).containsExactly("neha TEAM_TICKET Anil wrote in ticket CLZ-1001|/tickets/" + ticket());
+        assertThat(round()).isEmpty();
+        get("/admin/tickets/" + ticket(), neha);
+        assertThat(round()).isEmpty();
+        assertThat(count("team_told WHERE kind = 'TEAM_CALL_BACK'")).isEqualTo(1);
+    }
+
+    @Test
+    void aNameWithALinkOrANumberIsNeverOnALockScreen() {
+        subscribe(neha, "neha");
+        subscribe(boss, "boss");
+        jdbc.update("UPDATE users SET name = 'Anil at win.example.com' WHERE id = ?", anil);
+        write(anil, "Question");
+        assertThat(round()).containsExactly("neha TEAM_TICKET Someone wrote in ticket CLZ-1001|/tickets/" + ticket());
+        UUID shop = salon("Call 98765 43210 now");
+        jdbc.update("UPDATE shops SET status = 'PENDING_VISIT', status_since = ? WHERE id = ?", Timestamp.from(NOW), shop);
+        assertThat(round()).hasSize(1);
+        assertThat(PUSHED.toString()).contains("A new business waits for approval.").doesNotContain("98765");
     }
 
     // ---------- salons, payments, security ----------
@@ -222,6 +307,31 @@ class TeamNotificationsIntegrationTest {
         jdbc.update("UPDATE shops SET recheck_since = ? WHERE id = ?", Timestamp.from(NOW.plusSeconds(60)), shop);
         assertThat(round()).containsExactly("boss TEAM_SHOP_CHECK To check|/shops/" + shop);
         assertThat(PUSHED.toString()).contains("Royal Cuts sent something again to check.");
+    }
+
+    @Test
+    void paymentsAreToldAgainOnlyWhenThereAreMoreThanLastTime() {
+        subscribe(boss, "boss");
+        subscribe(neha, "neha");
+        UUID shop = salon("Royal Cuts");
+        stuck(shop, "sub_1");
+        stuck(shop, "sub_2");
+        assertThat(round()).containsExactly("boss TEAM_REFUNDS Refunds need a look|/payments/refunds");
+        assertThat(PUSHED.toString()).contains("2 refunds or cancels aren't going through.");
+        assertThat(round()).isEmpty();
+        jdbc.update("UPDATE razorpay_cancellations SET confirmed_at = now() WHERE subscription_id = 'sub_1'");
+        assertThat(round()).isEmpty();   // one left: better, not news
+        stuck(shop, "sub_3");
+        assertThat(round()).containsExactly("boss TEAM_REFUNDS Refunds need a look|/payments/refunds");
+        jdbc.update("UPDATE razorpay_cancellations SET confirmed_at = now()");
+        assertThat(round()).isEmpty();
+        assertThat(count("team_told")).isZero();
+    }
+
+    /** An AutoPay cancel Razorpay never confirmed, wanted long ago. */
+    private void stuck(UUID shop, String id) {
+        jdbc.update("INSERT INTO razorpay_cancellations (subscription_id, shop_id, wanted_at, tries) VALUES (?, ?, ?, 99)",
+                id, shop, Timestamp.from(NOW.minus(Duration.ofDays(5))));
     }
 
     @Test
@@ -259,6 +369,44 @@ class TeamNotificationsIntegrationTest {
         assertThat(round()).isEmpty();
         assertThat(store.forgetDead(CLOCK.instant(), 100)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT user_id FROM admin_push_devices", UUID.class)).isEqualTo(boss);
+    }
+
+    @Test
+    void signingOutOnOneBrowserStopsThatOneAndTheOtherGoesOn() {
+        subscribe(neha, "laptop");
+        UUID laptop = signIns.get(neha);
+        signIn(neha);
+        subscribe(neha, "phone");
+        write(anil, "Question one");
+        assertThat(round()).containsExactlyInAnyOrder("laptop TEAM_TICKET Anil wrote in ticket CLZ-1001|/tickets/" + ticket(),
+                "phone TEAM_TICKET Anil wrote in ticket CLZ-1001|/tickets/" + ticket());
+        get("/admin/tickets/" + ticket(), neha);
+        assertThat(round()).isEmpty();
+        // Signed out on the laptop as the website does it
+        jdbc.update("UPDATE refresh_tokens SET token_hash = encode(sha256('laptops-own-refresh-token'::bytea), 'hex') "
+                + "WHERE session_id = ?", laptop);
+        assertThat(http.post().uri("/auth/logout").contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("refreshToken", "laptops-own-refresh-token"))
+                .exchange((rq, res) -> res.getStatusCode().value())).isEqualTo(204);
+        write(anil, "Question two");
+        assertThat(round()).containsExactly("phone TEAM_TICKET Anil wrote in ticket CLZ-1001|/tickets/" + ticket());
+    }
+
+    @Test
+    void tenBrowsersAPersonAndWhatTheTeamIsToldIsNeverInTheirOwnAppsList() {
+        for (int i = 1; i <= 11; i++) {
+            redis.delete("rl:team-push:" + neha);
+            CLOCK.advance(Duration.ofSeconds(1));
+            subscribe(neha, "browser" + i);
+        }
+        assertThat(count("admin_push_devices")).isEqualTo(10);
+        assertThat(count("admin_push_devices WHERE endpoint LIKE '%/browser1'")).isZero();   // the oldest went
+        write(anil, "Question");
+        assertThat(round()).hasSize(10);
+        Reply bell = get("/me/notifications", neha);
+        assertThat(bell.status()).as(bell.text()).isEqualTo(200);
+        assertThat(bell.text()).doesNotContain("TEAM_").doesNotContain("CLZ-1001");
+        assertThat(get("/me/notifications/unread-count", neha).text()).doesNotContain("1");
     }
 
     @Test
