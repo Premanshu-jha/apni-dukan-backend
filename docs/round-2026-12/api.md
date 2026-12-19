@@ -256,8 +256,7 @@ until an admin approves it, and only `level` is shown to customers or filtered b
 - **Sent back photo by photo** (waits for the designs):
   - Each photo has `{id, kind, url, state, reasons}`; `kind`: `OWNER`, `FRONT`, `INSIDE`; `state`: `CHECKING`, `OK`,
     `SENT_BACK`; `reasons` only when sent back.
-  - `POST /api/v1/admin/shops/{id}/send-back {version, reasonCodes, note, photos: [{photoId, reasons}]}`: today's call with
-    `photos` added. 1 to 3 reasons a photo: `BOARD_NOT_VISIBLE` (front only), `OWNER_PHOTO_UNCLEAR` (owner only), `TOO_DARK`,
+  - `POST /api/v1/admin/shops/{id}/reject` and `/ask-to-fix`, as today, gain `photos: [{photoId, reasons}]`. 1 to 3 reasons a photo: `BOARD_NOT_VISIBLE` (front only), `OWNER_PHOTO_UNCLEAR` (owner only), `TOO_DARK`,
     `SHAKY`, `SHOWS_A_FACE` (front and inside), `NOT_THIS_SALON`; a reason that doesn't fit the photo, or a photo that isn't
     this salon's: 400. The other reasons stay for the whole business; the four licence reasons go.
   - The owner sees each wrong photo with its reasons, and takes only those again; the others keep `OK`. Submitting while one

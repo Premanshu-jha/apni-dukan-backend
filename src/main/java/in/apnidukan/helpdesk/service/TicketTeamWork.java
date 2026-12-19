@@ -36,6 +36,8 @@ public class TicketTeamWork implements TeamWork {
     static final String DUE = "TEAM_TICKET_DUE";
     /** An acknowledgement still to be sent is told this long before its 24 hours run out. */
     static final Duration BEFORE_ACKNOWLEDGE = Duration.ofHours(4);
+    /** Read up to nothing: told only to someone who wasn't told about this ticket at all. */
+    private static final long NEVER_TOLD = -1;
     private static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH)
             .withZone(INDIA);
@@ -82,7 +84,7 @@ public class TicketTeamWork implements TeamWork {
         } else if (t.open()) {
             boolean read = t.lastIn() <= t.seen();
             if (read && t.givenByHand() && t.assigneeId() != null) {
-                out.add(new Item(userId, WROTE, t.id().toString(), t.lastIn(), t.seen(), false, "A ticket for you",
+                out.add(new Item(userId, WROTE, t.id().toString(), t.lastIn(), NEVER_TOLD, false, "A ticket for you",
                         "Ticket " + label + " was given to you.", url(t)));
             } else {
                 out.add(new Item(userId, WROTE, t.id().toString(), t.lastIn(), t.seen(), read, who + " wrote in ticket " + label,

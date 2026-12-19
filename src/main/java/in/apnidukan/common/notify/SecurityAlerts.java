@@ -4,6 +4,7 @@ import in.apnidukan.common.async.BackgroundTasks;
 import in.apnidukan.common.security.RateLimiter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -77,19 +78,16 @@ public final class SecurityAlerts {
     private final Clock clock;
     /** While Redis doesn't answer: this server's own count per kind, {window start (epoch ms), count}. */
     private final Map<Kind, long[]> localCounts = new EnumMap<>(Kind.class);
-    private volatile TeamAlarm alarm;
+    /** The super admins' admin website browsers, told too (looked up when needed: it uses the modules' own beans). */
+    private final ObjectProvider<TeamAlarm> alarm;
 
-    public SecurityAlerts(TeamEmails emails, BackgroundTasks background, RateLimiter limits, Clock clock) {
+    public SecurityAlerts(TeamEmails emails, BackgroundTasks background, RateLimiter limits, Clock clock,
+                          ObjectProvider<TeamAlarm> alarm) {
+        this.alarm = alarm;
         this.emails = emails;
         this.background = background;
         this.limits = limits;
         this.clock = clock;
-    }
-
-    /** The super admins' admin website browsers, told too (set by Spring; none in a plain unit test). */
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void alsoTell(TeamAlarm teamAlarm) {
-        this.alarm = teamAlarm;
     }
 
     /**
@@ -176,10 +174,9 @@ public final class SecurityAlerts {
                     log.error("Security alert {}: the email reached no super admin", kind);
                 }
             });
-            TeamAlarm to = alarm;
             String words = shortly(kind);
-            if (to != null && words != null) {
-                background.runAlways("security alert push " + kind, () -> to.superAdmins("TEAM_SECURITY",
+            if (words != null) {
+                background.runAlways("security alert push " + kind, () -> alarm.getObject().superAdmins("TEAM_SECURITY",
                         "Clozest security", words + " Details are in the email.", null));
             }
         } catch (RuntimeException e) {   // never let the alert fail what it reports

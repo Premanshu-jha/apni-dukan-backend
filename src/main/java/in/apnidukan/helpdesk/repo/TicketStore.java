@@ -787,7 +787,7 @@ public class TicketStore {
                                  ORDER BY m.seq DESC LIMIT 1), 0) AS last_in,
                        COALESCE(t.support_seen_seq, 0) AS seen,
                        COALESCE((SELECT e.actor_id IS NOT NULL AND e.actor_id <> t.assignee_id FROM ticket_events e
-                                 WHERE e.ticket_id = t.id AND e.event = 'ASSIGNED'
+                                 WHERE e.ticket_id = t.id AND e.event IN ('ASSIGNED', 'REASSIGNED', 'UNASSIGNED')
                                  ORDER BY e.id DESC LIMIT 1), false) AS by_hand,
                        COALESCE(t.reopened_at, t.created_at) AS due_from, t.not_acknowledged,
                        CASE WHEN t.callback_done_at IS NULL THEN t.callback_at END AS asked_at,

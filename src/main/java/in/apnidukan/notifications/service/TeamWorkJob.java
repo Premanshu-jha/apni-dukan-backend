@@ -112,7 +112,7 @@ public class TeamWorkJob {
             Told key = new Told(i.userId(), i.kind(), i.item());
             still.add(key);
             Long before = had.get(key);
-            boolean tell = before == null ? !i.known() : i.mark() > before && before <= i.readUpTo();
+            boolean tell = !i.known() && (before == null || (i.mark() > before && before <= i.readUpTo()));
             if (tell) {
                 news.computeIfAbsent(List.of(i.userId(), i.kind()), k -> new ArrayList<>()).add(i);
             }

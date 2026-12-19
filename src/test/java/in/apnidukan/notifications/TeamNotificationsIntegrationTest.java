@@ -153,6 +153,11 @@ class TeamNotificationsIntegrationTest {
         List<String> told = round();
         assertThat(told).containsExactly("neha TEAM_TICKET A ticket for you|/tickets/" + ticket());
         assertThat(round()).isEmpty();
+        // Given by hand, and he writes: a message again, once
+        write(anil, "Any news?");
+        assertThat(round()).containsExactly("neha TEAM_TICKET Anil wrote in ticket CLZ-1001|/tickets/" + ticket());
+        get("/admin/tickets/" + ticket(), neha);
+        assertThat(round()).isEmpty();
     }
 
     @Test

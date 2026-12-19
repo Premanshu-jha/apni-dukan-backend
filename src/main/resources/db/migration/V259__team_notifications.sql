@@ -1,3 +1,7 @@
+-- On a live database: wait at most 3 s for each table's lock (see V17 and "Database changes" in the README). The keys to
+-- users lock it for a moment.
+SET LOCAL lock_timeout = '3s';
+
 -- Notifications on the admin website (docs/round-2026-12/api.md, part 9). Two new, small tables; nothing else is touched.
 
 -- The team's browsers that allowed notifications. Apart from push_subscriptions, which are the same people's customer and
