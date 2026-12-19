@@ -77,7 +77,14 @@ public class GoogleIdTokens {
                             if (!"RS256".equals(header.getAlgorithm())) {
                                 throw new io.jsonwebtoken.security.SecurityException("Not RS256");
                             }
-                            return keys.key(header.getKeyId());
+                            try {
+                                return keys.key(header.getKeyId());
+                            } catch (JwtException unknownKey) {
+                                if (!keys.known()) {
+                                    throw new Unavailable();   // Google didn't answer: not the token's fault
+                                }
+                                throw unknownKey;
+                            }
                         }
                     })
                     .clock(() -> Date.from(clock.instant()))
@@ -100,10 +107,7 @@ public class GoogleIdTokens {
                     || (domain != null && !domain.isBlank());
             return Optional.of(new Proven(email, nonce, ours));
         } catch (JwtException | IllegalArgumentException e) {
-            if (!keys.known()) {
-                throw new Unavailable();
-            }
-            return Optional.empty();
+            return Optional.empty();   // also a text that isn't a token, before any key was ever needed
         }
     }
 }
