@@ -151,6 +151,11 @@ public class TicketStore {
                 .findFirst();
     }
 
+    /** By its number (CLZ-1042 → 1042), not locked. */
+    public Optional<Ticket> findByNumber(long number) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE number = ?", TICKET, number).stream().findFirst();
+    }
+
     /** By its number (CLZ-1042 → 1042), its row locked until the transaction ends. */
     public Optional<Ticket> lockByNumber(long number) {
         return jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE number = ? FOR UPDATE", TICKET, number).stream()
@@ -1041,12 +1046,6 @@ public class TicketStore {
         return n == null ? 0 : n;
     }
 
-    /** Emails queued since then, all tickets together (a cap on acknowledgements against floods). */
-    public long emailsQueuedSince(Instant since) {
-        Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_emails WHERE created_at >= ?", Long.class, ts(since));
-        return n == null ? 0 : n;
-    }
-
     /** Per assignee (null key = Unassigned): how many tickets in each status. */
     public Map<UUID, Map<TicketStatus, Long>> countsByAssignee() {
         Map<UUID, Map<TicketStatus, Long>> out = new HashMap<>();
@@ -1068,20 +1067,6 @@ public class TicketStore {
                 : jdbc.queryForObject("SELECT count(*) FROM tickets WHERE lower(requester_email) = lower(?) "
                 + "AND source <> 'EMAIL_MANUAL' AND created_at >= ?", Long.class, requesterEmail, ts(since));
         return n == null ? 0 : n;
-    }
-
-    /**
-     * This sender's most recently active ticket (open ones first), its row locked: their account's, or (no proven
-     * account) only one emailed from that address by nobody's account.
-     */
-    public Optional<Ticket> lockLatestOf(UUID requesterId, String requesterEmail) {
-        return (requesterId != null
-                ? jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE requester_id = ? "
-                + "ORDER BY (status = 'RESOLVED'), last_message_at DESC LIMIT 1 FOR UPDATE", TICKET, requesterId)
-                : jdbc.query("SELECT " + COLUMNS + " FROM tickets WHERE requester_id IS NULL "
-                + "AND lower(requester_email) = lower(?) "
-                + "ORDER BY (status = 'RESOLVED'), last_message_at DESC LIMIT 1 FOR UPDATE", TICKET,
-                requesterEmail)).stream().findFirst();
     }
 
     /** How many tickets this account opened (shown on a ticket: "3 earlier tickets"). */

@@ -22,7 +22,8 @@ import java.util.concurrent.TimeUnit;
 /**
  * A support email from the Email Worker, with its files. Over 1 MB the worker parks the whole email in storage
  * ({@code inbound/<uuid>.eml}) and posts only its headers, naming the key in a header of its own (signed with the
- * rest); it is read from there. Its photos (JPEG, PNG), PDFs and videos (MP4, MOV, WebM) are stored as ticket files
+ * rest); it is read from there. Only a reply to one of our emails goes on a ticket ({@link TicketService#receive}): any
+ * other email is left in the support Gmail, its files not stored and its parked copy deleted. A reply's photos (JPEG, PNG), PDFs and videos (MP4, MOV, WebM) are stored as ticket files
  * first, outside any transaction (storage is slow; the helpdesk lock is held only by {@link TicketService#receive}),
  * at most {@value #MAX_FILES}; any other file stays only in the support Gmail, and the message names them. A file
  * that can't be read or kept never loses the email: it stays in Gmail like the rest.
@@ -59,8 +60,8 @@ public class InboundMail {
             return truncated ? tickets.receive(email, List.of()) : withFiles(email, raw);
         }
         Optional<String> key = InboundEmail.header(raw, PARKED_HEADER);
-        if (key.isEmpty() || email.automated() || tickets.hasEmail(email.messageId())
-                || tickets.floods(email.fromAddress())) {
+        if (key.isEmpty() || !wanted(email)) {
+            key.ifPresent(files::dropInbound);   // nobody will read it here: the whole email is in the support Gmail
             return tickets.receive(email, List.of());
         }
         // A big email is read whole (up to 25 MB, several copies while it is read): a few at a time
@@ -86,9 +87,14 @@ public class InboundMail {
         }
     }
 
+    /** Whether it will be saved on a ticket: only then are its files read and stored. */
+    private boolean wanted(InboundEmail email) {
+        return tickets.joins(email) && !tickets.hasEmail(email.messageId()) && !tickets.floods(email.fromAddress());
+    }
+
     /** The email with its files kept (stored first, outside the helpdesk lock); the rest named in its text. */
     private Received withFiles(InboundEmail email, byte[] raw) {
-        if (email.automated() || tickets.hasEmail(email.messageId()) || tickets.floods(email.fromAddress())) {
+        if (!wanted(email)) {
             return tickets.receive(email, List.of());
         }
         List<EmailAttachment> attached;

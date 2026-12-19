@@ -101,7 +101,6 @@ public class TicketService {
     private final List<ProfileFacts> facts;
     private final Clock clock;
     private final int newPerHour;
-    private final int emailsPerHour;
     private final WhatsAppStore whatsapp;
     private final WhatsAppSettings whatsappSettings;
     private final ShopMemberships memberships;
@@ -117,7 +116,7 @@ public class TicketService {
     public TicketService(TicketStore store, TicketAssigner assigner, UserDirectory users, List<ProfileFacts> facts,
                          Notifications notifications, FileRefs files,
                          Clock clock, @Value("${app.helpdesk.new-per-hour}") int newPerHour,
-                         @Value("${app.helpdesk.emails-per-hour}") int emailsPerHour, WhatsAppStore whatsapp,
+                         WhatsAppStore whatsapp,
                          WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault,
                          List<in.apnidukan.common.context.WhatsAppReplies> replies,
                          List<in.apnidukan.common.context.ProSalons> proSalons, SupportVisits visits,
@@ -130,10 +129,9 @@ public class TicketService {
         this.whatsapp = whatsapp;
         this.whatsappSettings = whatsappSettings;
         this.memberships = memberships;
-        if (newPerHour < 1 || emailsPerHour < 1) {
-            throw new IllegalStateException("app.helpdesk.new-per-hour and emails-per-hour must be at least 1");
+        if (newPerHour < 1) {
+            throw new IllegalStateException("app.helpdesk.new-per-hour must be at least 1");
         }
-        this.emailsPerHour = emailsPerHour;
         this.store = store;
         this.assigner = assigner;
         this.users = users;
@@ -196,14 +194,13 @@ public class TicketService {
     // ---------- from the support inbox ----------
 
     /**
-     * An email to the support address. Ignored (nothing saved, nothing sent): an auto-reply, bounce or our own
-     * email, and the same email from the same sender a second time. A reply to one of our emails (its CLZ number in
-     * the subject, from the address the ticket's replies go to, or proven from the account's current email) goes into
-     * that ticket and opens it again if it was resolved. Anything else is a new ticket, linked to the sender's account
-     * only when Cloudflare proved the From (InboundEmail.senderVerified); past app.helpdesk.new-per-hour new tickets
-     * in an hour from one sender, it goes into their latest ticket instead (reopened), never a new one. An unproven
-     * message is never written as an account's own. Its files kept from the email ({@code fileIds}, stored by
-     * InboundMail beforehand) go with its message; when nothing is saved they are deleted after a day as unsent.
+     * An email to the support address. Only a reply to one of our emails is kept (its CLZ number in the subject, from
+     * the address the ticket's replies go to, or proven from the account's current email): it goes into that ticket
+     * and opens it again if it was resolved. Any other email makes no ticket and gets no answer from here (people
+     * write in the app; the email itself is in the support Gmail), as do an auto-reply, a bounce, our own email and
+     * the same email a second time. An unproven message is never written as an account's own. Its files kept from the
+     * email ({@code fileIds}, stored by InboundMail beforehand) go with its message; when nothing is saved they are
+     * deleted after a day as unsent.
      */
     @Transactional
     public Received receive(InboundEmail e, List<Emailed> fileIds) {
@@ -214,6 +211,10 @@ public class TicketService {
         if (store.hasEmail(e.messageId())) {
             return Received.DUPLICATE;
         }
+        if (!joins(e)) {   // before the helpdesk lock: most emails end here
+            log.info("Support email makes no ticket: it stays in the support inbox");
+            return Received.IGNORED;
+        }
         Instant now = clock.instant();
         assigner.lock();
         if (store.hasEmail(e.messageId())) {
@@ -223,46 +224,41 @@ public class TicketService {
             log.warn("Support email dropped: over {} an hour from one sender", EMAILS_PER_SENDER_HOUR);
             return Received.IGNORED;   // still in the support Gmail
         }
-        // Their account only when Cloudflare proved the From address: a forged From never shows someone's profile
-        UUID requesterId = e.senderVerified() ? users.findByVerifiedEmail(e.fromAddress()).orElse(null) : null;
-        if (e.ticketNumber() != null) {
-            Ticket t = store.lockByNumber(e.ticketNumber()).orElse(null);
-            if (t != null && fromRequester(t, e.fromAddress(), requesterId)) {
-                // Written as the account's own only when it is proven from that account's verified email now: an
-                // address they gave up (and someone else verified since) is never them
-                UUID author = e.senderVerified() && t.requesterId() != null && t.requesterId().equals(requesterId)
-                        ? t.requesterId() : null;
-                if (!incoming(t, author, e.text(), e.attachments(), e.messageId(), e.senderVerified(), now)) {
-                    return Received.DUPLICATE;
-                }
-                attachEmailed(t, fileIds);
-                if (t.status() == TicketStatus.RESOLVED) {
-                    acknowledgeReturn(store.find(t.id()).orElse(t), "EMAIL", e.text(), true, now);
-                }
-                return Received.ADDED;
-            }
+        UUID account = provenAccount(e);
+        Ticket t = store.lockByNumber(e.ticketNumber()).orElse(null);
+        if (t == null || !fromRequester(t, e.fromAddress(), account)) {
+            return Received.IGNORED;   // their account was deleted meanwhile
         }
-        if (store.openedSince(requesterId, e.fromAddress(), now.minus(Duration.ofHours(1))) >= newPerHour) {
-            // Past the hourly limit: into their latest ticket (opened again if resolved), never a new one
-            Ticket latest = store.lockLatestOf(requesterId, e.fromAddress()).orElse(null);
-            if (latest == null || latest.requesterEmail() == null) {
-                log.warn("Support email dropped: over the hourly limit");
-                return Received.IGNORED;
-            }
-            if (!incoming(latest, requesterId, e.text(), e.attachments(), e.messageId(), e.senderVerified(), now)) {
-                return Received.DUPLICATE;
-            }
-            attachEmailed(latest, fileIds);
-            if (latest.status() == TicketStatus.RESOLVED) {
-                acknowledgeReturn(store.find(latest.id()).orElse(latest), "EMAIL", e.text(), true, now);
-            }
-            return Received.ADDED;
+        // Written as the account's own only when it is proven from that account's verified email now: an address they
+        // gave up (and someone else verified since) is never them
+        UUID author = e.senderVerified() && t.requesterId() != null && t.requesterId().equals(account)
+                ? t.requesterId() : null;
+        if (!incoming(t, author, e.text(), e.attachments(), e.messageId(), e.senderVerified(), now)) {
+            return Received.DUPLICATE;
         }
-        Ticket t = open(TicketSource.EMAIL, e.subject().isBlank() ? "(no subject)" : e.subject(), requesterId,
-                e.fromAddress(), requesterId == null && !e.fromName().isBlank() ? e.fromName() : null,
-                e.text(), e.attachments(), e.messageId(), e.senderVerified(), null, now);
         attachEmailed(t, fileIds);
-        return Received.CREATED;
+        if (t.status() == TicketStatus.RESOLVED) {
+            acknowledgeReturn(store.find(t.id()).orElse(t), "EMAIL", e.text(), true, now);
+        }
+        return Received.ADDED;
+    }
+
+    /**
+     * Whether this email is a reply that goes into a ticket (see {@link #receive}); any other is left in the support
+     * Gmail, its files never even stored.
+     */
+    @Transactional(readOnly = true)
+    public boolean joins(InboundEmail e) {
+        if (e.automated() || e.ticketNumber() == null) {
+            return false;
+        }
+        return store.findByNumber(e.ticketNumber())
+                .filter(t -> fromRequester(t, e.fromAddress(), provenAccount(e))).isPresent();
+    }
+
+    /** The sender's account, only when Cloudflare proved the From address: a forged From is never someone's account. */
+    private UUID provenAccount(InboundEmail e) {
+        return e.senderVerified() ? users.findByVerifiedEmail(e.fromAddress()).orElse(null) : null;
     }
 
     /**
@@ -278,7 +274,7 @@ public class TicketService {
         return store.emailsFromSince(fromAddress, now.minus(Duration.ofHours(1))) >= EMAILS_PER_SENDER_HOUR;
     }
 
-    /** Emails one sender may add in an hour (new tickets have their own limit too). */
+    /** Emails one sender may add to their tickets in an hour. */
     static final int EMAILS_PER_SENDER_HOUR = 30;
 
     /** Whether this email (by InboundEmail.messageId) was saved already: its files needn't even be stored. */
@@ -349,11 +345,6 @@ public class TicketService {
                 to == null ? "Nobody is in support yet" : "Given to " + name(to), now);
         if (email == null) {
             toldInTheApp(t, now);   // the support chat of someone without a verified email
-        } else if (source == TicketSource.EMAIL && store.emailsQueuedSince(now.minus(Duration.ofHours(1))) >= emailsPerHour) {
-            // A flood (many senders at once): the ticket is kept, but we don't answer every one by email
-            store.addEvent(t.id(), null, "EMAIL_SKIPPED", "Too many emails this hour: no acknowledgement sent", now);
-            store.notAcknowledged(t.id());
-            log.warn("Support acknowledgement skipped: over app.helpdesk.emails-per-hour");
         } else {
             // A From we couldn't prove may be someone else's address: their own words are never quoted back to it
             Language language = emailLanguage(t);
