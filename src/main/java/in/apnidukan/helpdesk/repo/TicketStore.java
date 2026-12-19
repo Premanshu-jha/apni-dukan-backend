@@ -1,5 +1,6 @@
 package in.apnidukan.helpdesk.repo;
 
+import in.apnidukan.helpdesk.domain.SupportTopic;
 import in.apnidukan.helpdesk.domain.Ticket;
 import in.apnidukan.helpdesk.domain.TicketEvent;
 import in.apnidukan.helpdesk.domain.TicketMessage;
@@ -30,7 +31,8 @@ public class TicketStore {
 
     private static final String COLUMNS = "id, number, source, status, subject, requester_id, requester_email, "
             + "requester_name, assignee_id, created_at, last_message_at, resolved_at, version, sender_verified, "
-            + "requester_phone, not_acknowledged, phone_confirmed, reopened_at, pro, callback_at, callback_done_at, callback_due_at";
+            + "requester_phone, not_acknowledged, phone_confirmed, reopened_at, pro, callback_at, callback_done_at, "
+            + "callback_due_at, topic";
     private static final RowMapper<Ticket> TICKET = (rs, i) -> new Ticket(rs.getObject("id", UUID.class),
             rs.getLong("number"), source(rs.getString("source")),
             TicketStatus.valueOf(rs.getString("status")), rs.getString("subject"),
@@ -43,7 +45,12 @@ public class TicketStore {
             rs.getTimestamp("reopened_at") == null ? null : rs.getTimestamp("reopened_at").toInstant(),
             rs.getBoolean("pro"), rs.getTimestamp("callback_at") == null ? null : rs.getTimestamp("callback_at").toInstant(),
             rs.getTimestamp("callback_done_at") == null ? null : rs.getTimestamp("callback_done_at").toInstant(),
-            rs.getTimestamp("callback_due_at") == null ? null : rs.getTimestamp("callback_due_at").toInstant());
+            rs.getTimestamp("callback_due_at") == null ? null : rs.getTimestamp("callback_due_at").toInstant(),
+            topic(rs.getString("topic")));
+
+    private static SupportTopic topic(String saved) {
+        return saved == null ? null : SupportTopic.valueOf(saved);
+    }
 
     private static final Logger log = LoggerFactory.getLogger(TicketStore.class);
     /** The unknown sources already warned about (once each, not on every row read). */
@@ -415,7 +422,7 @@ public class TicketStore {
 
     /** A file a message carries (as the files module described it when it was sent). */
     public record MessageFile(UUID fileId, UUID messageId, int position, String contentType, long sizeBytes,
-                              String name, Instant removedAt) {
+                              String name, Instant removedAt, Integer durationSeconds) {
     }
 
     /** Whether this file is on a message already (each file goes with one message only). */
@@ -446,9 +453,16 @@ public class TicketStore {
     /** @param sha256 of an emailed file as it came (null for the app's): the same one again is kept once */
     public boolean addFile(UUID fileId, UUID messageId, UUID ticketId, int position, String contentType,
                            long sizeBytes, String name, String sha256) {
+        return addFile(fileId, messageId, ticketId, position, contentType, sizeBytes, name, sha256, null);
+    }
+
+    /** @param durationSeconds how long a voice message plays; null for any other file */
+    public boolean addFile(UUID fileId, UUID messageId, UUID ticketId, int position, String contentType,
+                           long sizeBytes, String name, String sha256, Integer durationSeconds) {
         return jdbc.update("INSERT INTO ticket_message_files (file_id, message_id, ticket_id, position, content_type, "
-                + "size_bytes, name, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (file_id) DO NOTHING", fileId,
-                messageId, ticketId, position, contentType, sizeBytes, name, sha256) == 1;
+                + "size_bytes, name, sha256, duration_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                + "ON CONFLICT (file_id) DO NOTHING", fileId, messageId, ticketId, position, contentType, sizeBytes,
+                name, sha256, durationSeconds) == 1;
     }
 
     /** The fingerprints of the emailed files a ticket has (removed ones too: sent again, it isn't kept again). */
@@ -459,16 +473,28 @@ public class TicketStore {
 
     /** The files of a ticket's messages, by message, in order (removed ones too: "removed" shows in their place). */
     public Map<UUID, List<MessageFile>> files(UUID ticketId) {
+        return byMessage(jdbc.query(FILES + "ticket_id = ? ORDER BY message_id, position", FILE, ticketId));
+    }
+
+    /** As files, of these messages only (a page of a conversation over several tickets). */
+    public Map<UUID, List<MessageFile>> filesOf(Collection<UUID> messageIds) {
+        return messageIds.isEmpty() ? Map.of() : byMessage(jdbc.query(FILES + "message_id = ANY (CAST(? AS uuid[])) "
+                + "ORDER BY message_id, position", FILE,
+                "{" + String.join(",", messageIds.stream().map(UUID::toString).toList()) + "}"));
+    }
+
+    private static final String FILES = "SELECT file_id, message_id, position, content_type, size_bytes, name, "
+            + "removed_at, duration_seconds FROM ticket_message_files WHERE ";
+    private static final RowMapper<MessageFile> FILE = (rs, i) -> {
+        Timestamp removed = rs.getTimestamp("removed_at");
+        return new MessageFile(rs.getObject("file_id", UUID.class), rs.getObject("message_id", UUID.class),
+                rs.getInt("position"), rs.getString("content_type"), rs.getLong("size_bytes"), rs.getString("name"),
+                removed == null ? null : removed.toInstant(), rs.getObject("duration_seconds", Integer.class));
+    };
+
+    private static Map<UUID, List<MessageFile>> byMessage(List<MessageFile> files) {
         Map<UUID, List<MessageFile>> out = new HashMap<>();
-        jdbc.query("SELECT file_id, message_id, position, content_type, size_bytes, name, removed_at "
-                + "FROM ticket_message_files WHERE ticket_id = ? ORDER BY message_id, position", rs -> {
-                    Timestamp removed = rs.getTimestamp("removed_at");
-                    MessageFile f = new MessageFile(rs.getObject("file_id", UUID.class),
-                            rs.getObject("message_id", UUID.class), rs.getInt("position"),
-                            rs.getString("content_type"), rs.getLong("size_bytes"), rs.getString("name"),
-                            removed == null ? null : removed.toInstant());
-                    out.computeIfAbsent(f.messageId(), k -> new ArrayList<>()).add(f);
-                }, ticketId);
+        files.forEach(f -> out.computeIfAbsent(f.messageId(), k -> new ArrayList<>()).add(f));
         return out;
     }
 
@@ -520,7 +546,7 @@ public class TicketStore {
 
     public List<TicketMessage> messages(UUID ticketId) {
         return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
-                        + "whatsapp_id IS NOT NULL AS whatsapp, about, about_app "
+                        + "whatsapp_id IS NOT NULL AS whatsapp, about, about_app, topic, booking_id "
                         + "FROM ticket_messages WHERE ticket_id = ? ORDER BY seq", MESSAGE, ticketId);
     }
 
@@ -528,7 +554,8 @@ public class TicketStore {
             rs.getObject("id", UUID.class), rs.getLong("seq"), rs.getString("direction"),
             rs.getObject("author_id", UUID.class), rs.getString("body"), rs.getInt("attachments"),
             rs.getBoolean("sender_verified"), rs.getTimestamp("created_at").toInstant(), rs.getBoolean("whatsapp"),
-            rs.getString("about"), rs.getString("about_app"));
+            rs.getString("about"), rs.getString("about_app"), topic(rs.getString("topic")),
+            rs.getObject("booking_id", UUID.class));
 
     /** The seq of the person's latest message (0 when none). */
     public long lastIncomingSeq(UUID ticketId) {
@@ -1091,7 +1118,8 @@ public class TicketStore {
     /** The newest message on this ticket, if any (a send repeated after a lost answer is the same as it). */
     public Optional<TicketMessage> lastMessage(UUID ticketId) {
         return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
-                + "whatsapp_id IS NOT NULL AS whatsapp, about, about_app FROM ticket_messages WHERE ticket_id = ? "
+                + "whatsapp_id IS NOT NULL AS whatsapp, about, about_app, topic, booking_id "
+                + "FROM ticket_messages WHERE ticket_id = ? "
                 + "ORDER BY seq DESC LIMIT 1", MESSAGE, ticketId)
                 .stream().findFirst();
     }
@@ -1160,6 +1188,9 @@ public class TicketStore {
                 + "ELSE status END, to_phone = '', body = '' WHERE ticket_id = ANY (CAST(? AS uuid[]))", in);
         jdbc.update("UPDATE ticket_emails SET status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' ELSE status END, "
                 + "to_address = '', body = '' WHERE ticket_id = ANY (CAST(? AS uuid[]))", in);
+        // The visits they named: their support messages no longer lead to their bookings
+        jdbc.update("UPDATE ticket_messages SET booking_id = NULL WHERE ticket_id = ANY (CAST(? AS uuid[])) "
+                + "AND booking_id IS NOT NULL", in);
         return ids;
     }
 

@@ -1,0 +1,278 @@
+package in.apnidukan.helpdesk.service;
+
+import in.apnidukan.common.context.SupportVisits;
+import in.apnidukan.common.context.UserDirectory;
+import in.apnidukan.common.error.ApiException;
+import in.apnidukan.helpdesk.domain.SupportTopic;
+import in.apnidukan.helpdesk.domain.Ticket;
+import in.apnidukan.helpdesk.domain.TicketSource;
+import in.apnidukan.helpdesk.domain.TicketStatus;
+import in.apnidukan.helpdesk.repo.SupportChatStore;
+import in.apnidukan.helpdesk.repo.SupportChatStore.ChatRow;
+import in.apnidukan.helpdesk.repo.TicketStore;
+import in.apnidukan.helpdesk.service.TicketService.MessageFile;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * "Chat with Clozest support", one conversation per person in both apps, over the helpdesk's tickets: the person never
+ * picks or sees a ticket to write. The first message makes one by itself; while it isn't resolved every message goes
+ * into it; resolved, a message within 7 days opens it again, and a later one makes a new one, all in the same
+ * conversation. Our team answers as any ticket on the admin website, and a person reads every case: nothing here decides
+ * anything about a salon. Nobody needs an email or a name to write.
+ *
+ * <p><b>Two messages at the same moment</b> (two phones, a double tap, two servers): which ticket a message goes to is
+ * decided under the person's lock, so they can never start two; the app's own id of a message makes the same send
+ * twice one message (also a unique index, V256). The locks are the helpdesk's, in its order (TicketAssigner): a message
+ * on a ticket somebody in support holds takes only shared ones, so people writing never wait on each other.
+ */
+@Service
+public class SupportChat {
+
+    /** Messages one person may write in an hour, here and on "My requests" together: a fast talker, not a script. */
+    static final int PER_HOUR = 60;
+    /** A page of the conversation; and the most a screen that stayed open is given at once. */
+    static final int PAGE = 30;
+    static final int NEWER_PAGE = 100;
+    /**
+     * A screen asking for what is new gets the last few numbers again: a message saved a moment earlier than another
+     * can become visible a moment after it. The app keeps each number once.
+     */
+    static final int OVERLAP = 20;
+
+    private final SupportChatStore chat;
+    private final TicketStore store;
+    private final TicketService tickets;
+    private final TicketAssigner assigner;
+    private final UserDirectory users;
+    private final SupportVisits visits;
+    private final Clock clock;
+
+    public SupportChat(SupportChatStore chat, TicketStore store, TicketService tickets, TicketAssigner assigner,
+                       UserDirectory users, SupportVisits visits, Clock clock) {
+        this.chat = chat;
+        this.store = store;
+        this.tickets = tickets;
+        this.assigner = assigner;
+        this.users = users;
+        this.visits = visits;
+        this.clock = clock;
+    }
+
+    /**
+     * A page of the conversation, oldest message first.
+     * @param before the 30 before this number; null: the newest 30
+     * @param after  at most 100 after this number, for a screen that stays open (a few already given may come again);
+     *               not with before (400 VALIDATION_FAILED)
+     */
+    @Transactional(readOnly = true)
+    public ChatView read(UUID userId, Long before, Long after) {
+        if (before != null && after != null) {
+            throw invalid("after", "send before or after, not both");
+        }
+        int page = after == null ? PAGE : NEWER_PAGE;
+        // One more than the page: whether there is another
+        List<ChatRow> rows = after != null ? chat.after(userId, Math.max(0, after - OVERLAP), page + 1)
+                : chat.before(userId, before == null ? Long.MAX_VALUE : before, page + 1);
+        boolean more = rows.size() > page;
+        if (more) {
+            rows = after != null ? rows.subList(0, page) : rows.subList(1, rows.size());
+        }
+        Instant now = clock.instant();
+        Optional<Ticket> current = chat.current(userId, Instant.EPOCH).flatMap(store::find);
+        return new ChatView(shown(rows), more, current.map(t -> RequestView.of(t, now)).orElse(null));
+    }
+
+    /**
+     * Writes a message (see the class). In this order: 400 VALIDATION_FAILED; 404 BOOKING_NOT_FOUND (not their own
+     * booking, whether or not it exists); the same send again: the message already saved ({@code REPEATED}); 429
+     * TOO_MANY_MESSAGES with Retry-After past 60 an hour; 400 FILE_NOT_FOUND, 409 FILE_ALREADY_SENT.
+     */
+    @Transactional
+    public Sent write(UUID userId, Message in) {
+        if (in.app() != TicketSource.CUSTOMER && in.app() != TicketSource.PARTNER) {
+            throw invalid("app", "must be CUSTOMER or PARTNER");
+        }
+        List<UUID> files = TicketService.checkFiles(in.fileIds());
+        String screen = TicketService.about(in.about());
+        // With files the words may be left out (a voice message says it itself)
+        String text = MessageText.clean("message", in.message(), files.isEmpty() ? 1 : 0, TicketService.MESSAGE_MAX);
+        requireVisitAllowed(in);
+        if (in.bookingId() != null && visits.ofCustomer(userId, in.bookingId()).isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "BOOKING_NOT_FOUND", "No such booking.");
+        }
+        // Only a message that may need somebody given to it takes the helpdesk-wide lock (as TicketService.addToMine)
+        Optional<Ticket> seen = current(userId, clock.instant());
+        boolean mayAssign = seen.isEmpty() || !assigner.mayReceive(seen.get().assigneeId());
+        if (mayAssign) {
+            assigner.lock();
+        } else {
+            assigner.lockTeam();
+        }
+        store.lockPerson(userId);
+        Instant now = clock.instant();   // after the locks: never earlier than a message saved while we waited
+        Optional<ChatRow> again = chat.byClientId(userId, in.clientMessageId());
+        if (again.isPresent()) {
+            return sent(Outcome.REPEATED, again.get(), now);
+        }
+        if (!users.isActive(userId)) {   // deleted while this waited
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
+        }
+        requireRoom(userId, now);
+        Ticket t = current(userId, now).flatMap(x -> store.lock(x.id())).orElse(null);
+        Outcome outcome;
+        if (t == null) {
+            if (!mayAssign) {
+                // Its ticket went a moment ago (its 7 days ran out while we waited): sent again, it starts a new one
+                throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
+                        "We're having a short problem. Try again in a few seconds.").retryAfter(1);
+            }
+            t = tickets.open(in.app(), title(in, text), userId, users.verifiedEmail(userId).orElse(null), null, text,
+                    0, null, true, screen, now);
+            outcome = Outcome.STARTED;
+        } else {
+            outcome = t.status() == TicketStatus.RESOLVED ? Outcome.REOPENED : Outcome.ADDED;
+            tickets.addFromChat(t, userId, text, screen, now);
+        }
+        UUID message = store.lastMessage(t.id()).orElseThrow().id();
+        chat.describe(t.id(), message, in.clientMessageId(), in.app().name(), in.topic(), in.bookingId());
+        tickets.attach(t, userId, files);
+        return sent(outcome, chat.byClientId(userId, in.clientMessageId()).orElseThrow(), now);
+    }
+
+    /** Not resolved, or resolved within 7 days. */
+    private Optional<Ticket> current(UUID userId, Instant now) {
+        return chat.current(userId, now.minus(TicketService.CLOSED_AFTER)).flatMap(store::find);
+    }
+
+    /** A visit goes with "My booking" or "Problem with a salon", from the app people book in. */
+    private static void requireVisitAllowed(Message in) {
+        if (in.bookingId() != null && (in.app() != TicketSource.CUSTOMER
+                || (in.topic() != SupportTopic.BOOKING && in.topic() != SupportTopic.SALON_PROBLEM))) {
+            throw invalid("bookingId", "only with the topic BOOKING or SALON_PROBLEM, from the customer app");
+        }
+    }
+
+    private void requireRoom(UUID userId, Instant now) {
+        Duration hour = Duration.ofHours(1);
+        Instant first = chat.fullSince(userId, now.minus(hour), PER_HOUR);
+        if (first != null) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_MESSAGES",
+                    "You've written a lot in the last hour. We'll read those first.")
+                    .retryAfter(Math.max(1, Duration.between(now, first.plus(hour)).toSeconds() + 1));
+        }
+    }
+
+    /** The team's title for a new ticket: the first words, else what was tapped, else that it is a voice message or file. */
+    private static String title(Message in, String text) {
+        if (text.length() >= 2) {
+            return MessageText.subjectFrom(text, TicketService.SUBJECT_MAX);
+        }
+        return in.topic() != null ? in.topic().label() : "A message from the app";
+    }
+
+    private Sent sent(Outcome outcome, ChatRow row, Instant now) {
+        Ticket t = store.find(row.ticketId()).orElseThrow();
+        return new Sent(outcome, RequestView.of(t, now), shown(List.of(row)).get(0));
+    }
+
+    /** The rows as the apps show them: one read each for the files, the team's names and the visits named. */
+    private List<MessageView> shown(List<ChatRow> rows) {
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, List<MessageFile>> files = tickets.shownFiles(rows.stream().map(ChatRow::id).toList());
+        Set<UUID> team = rows.stream().filter(ChatRow::fromSupport).map(ChatRow::authorId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<UUID, String> names = new HashMap<>();
+        if (!team.isEmpty()) {
+            users.find(team).forEach((id, p) -> names.put(id, TicketService.firstName(p.name())));
+        }
+        Set<UUID> booked = rows.stream().map(ChatRow::bookingId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<UUID, SupportVisits.Visit> named = booked.isEmpty() ? Map.of() : visits.find(booked);
+        return rows.stream().map(r -> new MessageView(r.seq(), r.fromSupport(),
+                r.fromSupport() && r.authorId() != null ? names.get(r.authorId()) : null, r.body(), r.at(),
+                files.getOrDefault(r.id(), List.of()), Ticket.label(r.number()), r.topic(),
+                r.bookingId() == null ? null : named.get(r.bookingId()))).toList();
+    }
+
+    private static ApiException invalid(String field, String problem) {
+        return new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                Map.of(field, problem));
+    }
+
+    /** A message to write. See SupportChatController.Write for its fields. */
+    public record Message(TicketSource app, UUID clientMessageId, String message, List<UUID> fileIds,
+                          SupportTopic topic, UUID bookingId, String about) {
+
+        public Message {
+            fileIds = fileIds == null ? List.of() : List.copyOf(fileIds);
+        }
+    }
+
+    /** What a message did: started a request, was added to the open one, opened a resolved one again, or was there. */
+    public enum Outcome { STARTED, ADDED, REOPENED, REPEATED }
+
+    /**
+     * The answer to a message.
+     * @param request the request it is on now
+     */
+    public record Sent(Outcome outcome, RequestView request, MessageView message) {
+    }
+
+    /**
+     * A page of the conversation.
+     * @param messages oldest first
+     * @param hasMore  there are more, further in the direction asked
+     * @param request  the request the next message goes to, or the last one; null when nothing was written in an app yet
+     */
+    public record ChatView(List<MessageView> messages, boolean hasMore, RequestView request) {
+        public ChatView {
+            messages = List.copyOf(messages);
+        }
+    }
+
+    /**
+     * One message.
+     * @param seq           its place in the conversation (for before and after)
+     * @param supportName   the first name of who answered; null on their own messages and when unknown
+     * @param requestNumber the request it is on ("CLZ-1042")
+     * @param visit         the visit they picked with it; null for none
+     */
+    public record MessageView(long seq, boolean fromSupport, String supportName, String body, Instant at,
+                              List<MessageFile> files, String requestNumber, SupportTopic topic,
+                              SupportVisits.Visit visit) {
+        public MessageView {
+            files = List.copyOf(files);
+        }
+    }
+
+    /**
+     * A request behind the conversation.
+     * @param dueBy          by when it is resolved, as we promise; null once it is
+     * @param writingReopens resolved less than 7 days ago: the next message opens it again (later: a new one)
+     */
+    public record RequestView(UUID id, String number, TicketStatus status, Instant dueBy, Instant resolvedAt,
+                              boolean writingReopens) {
+        static RequestView of(Ticket t, Instant now) {
+            boolean resolved = t.status() == TicketStatus.RESOLVED;
+            return new RequestView(t.id(), t.label(), t.status(),
+                    resolved ? null : t.dueFrom().plus(Duration.ofDays(TicketService.DUE_DAYS)),
+                    resolved ? t.resolvedAt() : null, resolved && t.resolvedAt() != null
+                    && !t.resolvedAt().isBefore(now.minus(TicketService.CLOSED_AFTER)));
+        }
+    }
+}

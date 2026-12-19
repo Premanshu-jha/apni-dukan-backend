@@ -21,13 +21,26 @@ import java.util.UUID;
  * @param callbackAt      a "Call me back" (the owner of a Pro salon): when they asked; null for any other ticket
  * @param callbackDoneAt  when support marked it called (or it was resolved); null while it waits
  * @param callbackDueAt   by when to call: the next 10 AM India time after it was asked; null for other tickets
+ * @param topic          the quick choice last tapped in the support chat; null for none
  */
 public record Ticket(UUID id, long number, TicketSource source, TicketStatus status, String subject,
                      UUID requesterId, String requesterEmail, String requesterName, UUID assigneeId,
                      Instant createdAt, Instant lastMessageAt, Instant resolvedAt, long version,
                      boolean senderVerified, String requesterPhone,
                      boolean notAcknowledged, boolean phoneConfirmed, Instant reopenedAt, boolean pro,
-                     Instant callbackAt, Instant callbackDoneAt, Instant callbackDueAt) {
+                     Instant callbackAt, Instant callbackDoneAt, Instant callbackDueAt, SupportTopic topic) {
+
+    /** Without a topic. */
+    public Ticket(UUID id, long number, TicketSource source, TicketStatus status, String subject,
+                  UUID requesterId, String requesterEmail, String requesterName, UUID assigneeId,
+                  Instant createdAt, Instant lastMessageAt, Instant resolvedAt, long version,
+                  boolean senderVerified, String requesterPhone,
+                  boolean notAcknowledged, boolean phoneConfirmed, Instant reopenedAt, boolean pro,
+                  Instant callbackAt, Instant callbackDoneAt, Instant callbackDueAt) {
+        this(id, number, source, status, subject, requesterId, requesterEmail, requesterName, assigneeId, createdAt,
+                lastMessageAt, resolvedAt, version, senderVerified, requesterPhone, notAcknowledged, phoneConfirmed,
+                reopenedAt, pro, callbackAt, callbackDoneAt, callbackDueAt, null);
+    }
 
     /** The prefix of every ticket number, in the apps and in email subjects. */
     public static final String PREFIX = "CLZ-";
@@ -46,7 +59,7 @@ public record Ticket(UUID id, long number, TicketSource source, TicketStatus sta
     public Ticket withPro() {
         return new Ticket(id, number, source, status, subject, requesterId, requesterEmail, requesterName, assigneeId,
                 createdAt, lastMessageAt, resolvedAt, version, senderVerified, requesterPhone, notAcknowledged,
-                phoneConfirmed, reopenedAt, true, callbackAt, callbackDoneAt, callbackDueAt);
+                phoneConfirmed, reopenedAt, true, callbackAt, callbackDoneAt, callbackDueAt, topic);
     }
 
     public String label() {

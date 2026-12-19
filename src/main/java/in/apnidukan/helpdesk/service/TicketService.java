@@ -2,6 +2,7 @@ package in.apnidukan.helpdesk.service;
 
 import in.apnidukan.common.context.ProfileFacts;
 import in.apnidukan.common.context.ShopMemberships;
+import in.apnidukan.common.context.SupportVisits;
 import in.apnidukan.common.context.TeamRole;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.notify.Language;
@@ -9,11 +10,13 @@ import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.privacy.PrivacyVault;
 import in.apnidukan.common.notify.Notifications;
+import in.apnidukan.helpdesk.domain.SupportTopic;
 import in.apnidukan.helpdesk.domain.Ticket;
 import in.apnidukan.helpdesk.domain.TicketEvent;
 import in.apnidukan.helpdesk.domain.TicketMessage;
 import in.apnidukan.helpdesk.domain.TicketSource;
 import in.apnidukan.helpdesk.domain.TicketStatus;
+import in.apnidukan.helpdesk.repo.SupportChatStore;
 import in.apnidukan.helpdesk.repo.TicketStore;
 import in.apnidukan.helpdesk.repo.WhatsAppStore;
 import org.slf4j.Logger;
@@ -107,6 +110,9 @@ public class TicketService {
     private final List<in.apnidukan.common.context.WhatsAppReplies> replies;
     /** Whether a salon is on Pro (the salon module's plans): its people's tickets are tagged Pro when made. */
     private final List<in.apnidukan.common.context.ProSalons> proSalons;
+    /** The visits people name in the support chat. */
+    private final SupportVisits visits;
+    private final SupportChatStore chats;
 
     public TicketService(TicketStore store, TicketAssigner assigner, UserDirectory users, List<ProfileFacts> facts,
                          Notifications notifications, FileRefs files,
@@ -114,7 +120,10 @@ public class TicketService {
                          @Value("${app.helpdesk.emails-per-hour}") int emailsPerHour, WhatsAppStore whatsapp,
                          WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault,
                          List<in.apnidukan.common.context.WhatsAppReplies> replies,
-                         List<in.apnidukan.common.context.ProSalons> proSalons) {
+                         List<in.apnidukan.common.context.ProSalons> proSalons, SupportVisits visits,
+                         SupportChatStore chats) {
+        this.visits = visits;
+        this.chats = chats;
         this.vault = vault;
         this.replies = List.copyOf(replies);
         this.proSalons = List.copyOf(proSalons);
@@ -324,7 +333,7 @@ public class TicketService {
     }
 
     /** A new ticket with its first message, given to someone, its acknowledgement queued. Holds the assigner's locks. */
-    private Ticket open(TicketSource source, String subject, UUID requesterId, String email, String name, String text,
+    Ticket open(TicketSource source, String subject, UUID requesterId, String email, String name, String text,
                         int attachments, String messageId, boolean verified, String about, Instant now) {
         UUID to = assigner.next(requesterId);
         Ticket t = tagged(store.insert(source, subject, requesterId, email, name, to, verified, now));
@@ -338,7 +347,9 @@ public class TicketService {
         }, now);
         store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
                 to == null ? "Nobody is in support yet" : "Given to " + name(to), now);
-        if (source == TicketSource.EMAIL && store.emailsQueuedSince(now.minus(Duration.ofHours(1))) >= emailsPerHour) {
+        if (email == null) {
+            toldInTheApp(t, now);   // the support chat of someone without a verified email
+        } else if (source == TicketSource.EMAIL && store.emailsQueuedSince(now.minus(Duration.ofHours(1))) >= emailsPerHour) {
             // A flood (many senders at once): the ticket is kept, but we don't answer every one by email
             store.addEvent(t.id(), null, "EMAIL_SKIPPED", "Too many emails this hour: no acknowledgement sent", now);
             store.notAcknowledged(t.id());
@@ -350,6 +361,29 @@ public class TicketService {
                     TicketEmails.ackBody(t, requesterName(t), verified ? text : null, language), now);
         }
         return t;
+    }
+
+    /** Acknowledged where they wrote: the app showed it was received, with the number and the resolve-by day. */
+    private void toldInTheApp(Ticket t, Instant now) {
+        store.addEvent(t.id(), null, "ACK_IN_APP", "Told in the app we have it (due by "
+                + shownTime(t.dueFrom().plus(Duration.ofDays(DUE_DAYS))) + ")", now);
+    }
+
+    /**
+     * A support chat message on one of their tickets, its row locked: added as any message of theirs. A resolved ticket
+     * opens again, a new complaint from now: by email as for "My requests" when they have a verified one, else the
+     * app's own answer is the acknowledgement. A message on an open ticket sends no copy: it is a chat.
+     */
+    void addFromChat(Ticket t, UUID userId, String text, String screen, Instant now) {
+        incoming(t, userId, text, 0, null, true, screen, now);
+        if (t.status() == TicketStatus.RESOLVED) {
+            Ticket again = store.find(t.id()).orElse(t);
+            if (emailTo(again) != null) {
+                acknowledgeReturn(again, "APP", text, true, now);
+            } else {
+                toldInTheApp(again, now);
+            }
+        }
     }
 
     /**
@@ -1409,6 +1443,13 @@ public class TicketService {
      * for someone in a salon's team, else the customer app; an app's own ticket to that app.
      */
     private String noticeType(Ticket t) {
+        if (t.source() == TicketSource.CUSTOMER || t.source() == TicketSource.PARTNER) {
+            // One chat in both apps: the answer is told in the one they last wrote in
+            Optional<String> app = chats.lastApp(t.id());
+            if (app.isPresent()) {
+                return app.get().equals(TicketSource.PARTNER.name()) ? PARTNER_REPLIED : CUSTOMER_REPLIED;
+            }
+        }
         boolean partner = t.source() == TicketSource.PARTNER
                 || ((t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
                 && memberships.find(t.requesterId()).isPresent());
@@ -1887,7 +1928,7 @@ public class TicketService {
     }
 
     /** The app screen a message came from: null when not sent; 400 VALIDATION_FAILED when it isn't a screen key. */
-    private static String about(String about) {
+    static String about(String about) {
         if (about == null || about.isBlank()) {
             return null;
         }
@@ -1924,7 +1965,7 @@ public class TicketService {
     }
 
     /** The file ids a message comes with: at most {@value #MAX_FILES}, each once. 400 VALIDATION_FAILED. */
-    private static List<UUID> checkFiles(List<UUID> fileIds) {
+    static List<UUID> checkFiles(List<UUID> fileIds) {
         List<UUID> ids = fileIds == null ? List.of() : List.copyOf(fileIds);
         if (ids.size() > MAX_FILES || new HashSet<>(ids).size() != ids.size()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
@@ -1938,7 +1979,7 @@ public class TicketService {
      * and not on a message yet. It is then kept (taken off the deletion queue). 400 FILE_NOT_FOUND (gone after a
      * day unsent, or someone else's), 409 FILE_ALREADY_SENT, 409 UPLOAD_GONE (deleted at this very moment).
      */
-    private void attach(Ticket t, UUID authorId, List<UUID> fileIds) {
+    void attach(Ticket t, UUID authorId, List<UUID> fileIds) {
         if (fileIds.isEmpty()) {
             return;
         }
@@ -1960,7 +2001,8 @@ public class TicketService {
                 }
                 throw e;
             }
-            if (!store.addFile(id, message.id(), t.id(), position++, f.contentType(), f.sizeBytes(), f.name())) {
+            if (!store.addFile(id, message.id(), t.id(), position++, f.contentType(), f.sizeBytes(), f.name(), null,
+                    f.durationSeconds())) {
                 throw alreadySent(f);   // sent with another message at the same moment
             }
         }
@@ -1976,6 +2018,15 @@ public class TicketService {
         String which = f.name() == null ? "A file you added" : "\"" + f.name() + "\"";
         return new ApiException(HttpStatus.CONFLICT, "FILE_ALREADY_SENT",
                 which + " was sent already. Remove it and add it again to send it once more.");
+    }
+
+    /** The files of these messages as the apps and the admin website show them, by message. */
+    Map<UUID, List<MessageFile>> shownFiles(java.util.Collection<UUID> messageIds) {
+        Map<UUID, List<TicketStore.MessageFile>> attached = store.filesOf(messageIds);
+        FileLinks links = links(attached);
+        Map<UUID, List<MessageFile>> out = new HashMap<>();
+        attached.forEach((message, files) -> out.put(message, files(files, links)));
+        return out;
     }
 
     /** Links (valid at least 15 minutes) for the files still kept: to open (shown kinds) and to download (all). */
@@ -2005,11 +2056,11 @@ public class TicketService {
             String download = links.download().get(f.fileId());
             String open = DOWNLOAD_ONLY.equals(f.contentType()) ? download : links.open().get(f.fileId());
             return new MessageFile(f.fileId(), f.contentType(), f.sizeBytes(), f.name(), open, download,
-                    f.removedAt() != null || download == null);
+                    f.removedAt() != null || download == null, f.durationSeconds());
         }).toList();
     }
 
-    private static String firstName(String name) {
+    static String firstName(String name) {
         if (name == null || name.isBlank()) {
             return null;
         }
@@ -2092,6 +2143,9 @@ public class TicketService {
         deliveries.stream().filter(d -> d.messageId() != null).forEach(d -> byMessage
                 .computeIfAbsent(d.messageId(), k -> new ArrayList<>()).add(Delivery.of(d)));
         String via = replyVia(t);
+        Set<UUID> named = new HashSet<>();
+        messages.forEach(m -> addIfSet(named, m.bookingId()));
+        Map<UUID, SupportVisits.Visit> visited = named.isEmpty() ? Map.of() : visits.find(named);
         return new Detail(summary(t, names), t.requesterId(), t.requesterEmail(),
                 messages.stream().map(m -> new Message(m.seq(), m.direction(), m.direction().equals("OUT")
                         ? (m.authorId() == null && m.whatsapp() ? OWNER_ON_PHONE
@@ -2102,7 +2156,8 @@ public class TicketService {
                         files(attached.get(m.id()), links), m.whatsapp(),
                         byMessage.getOrDefault(m.id(), List.of()), m.about(), m.aboutApp(),
                         theirs(t, m) && !Objects.equals(firstIn, m.seq()),
-                        theirs(t, m) ? movedVia(t, m) : null)).toList(),
+                        theirs(t, m) ? movedVia(t, m) : null, m.topic(),
+                        m.bookingId() == null ? null : visited.get(m.bookingId()))).toList(),
                 events.stream().map(e -> new Event(e.event(), e.actorId() == null ? null
                         : names.getOrDefault(e.actorId(), DELETED), e.detail(), e.at())).toList(),
                 profile, earlier, emails.getOrDefault("PENDING", 0L), emails.getOrDefault("FAILED", 0L),
@@ -2537,7 +2592,7 @@ public class TicketService {
                 // "Tell them yourself": by when the acknowledgement is due (24 hours from when it came in or was
                 // opened again by them), while it isn't sent
                 t.notAcknowledged() ? t.dueFrom().plus(ACK_WITHIN) : null, t.pro(), t.callbackAt(), t.callbackDoneAt(),
-                callbackDue(t));
+                callbackDue(t), t.topic());
     }
 
     /** Summaries for a list page, each with its newest message and unread mark (one query for the page). */
@@ -2667,13 +2722,14 @@ public class TicketService {
      * @param callbackDueAt when the call-back is due (the stored due time, the next 10 AM after asking; an older one
      *                      without it: when asked, so due at once, as CallbackService and the counts take it); null
      *                      for other tickets
+     * @param topic        the quick choice last tapped in the support chat; null for none
      */
     public record Summary(UUID id, String number, String subject, TicketStatus status, TicketSource source,
                           String requester, UUID assigneeId, String assigneeName, Instant createdAt,
                           Instant lastMessageAt, String requesterPhone, Instant dueBy, boolean notAcknowledged,
                           Instant reopenedAt, String preview, String previewFrom, boolean unread, String previewBy,
                           UUID previewById, Instant tellBy, boolean pro, Instant callbackAt, Instant callbackDoneAt,
-                          Instant callbackDueAt) {
+                          Instant callbackDueAt, SupportTopic topic) {
     }
 
     /** A call-back's due time as the backend takes it: its stored one, else when asked (due at once). */
@@ -2728,12 +2784,14 @@ public class TicketService {
      *                  bookings"); null otherwise
      * @param movable   "Move to a new ticket" may be offered: their own message (an account's, or proven), not the
      *                  first one
+     * @param topic     the quick choice tapped in the support chat; null for none
+     * @param visit     the visit they picked with it (their own booking); null for none
      * @param moveVia   how they'd be told it moved: WHATSAPP, EMAIL (and their app), APP or BY_HAND; null when not theirs
      */
     public record Message(long seq, String direction, String author, String body, int attachments,
                           boolean senderVerified, Instant at, List<MessageFile> files, boolean whatsapp,
                           List<Delivery> whatsappDeliveries, String about, String aboutApp, boolean movable,
-                          String moveVia) {
+                          String moveVia, SupportTopic topic, SupportVisits.Visit visit) {
         public Message {
             files = List.copyOf(files);
             whatsappDeliveries = List.copyOf(whatsappDeliveries);
@@ -2779,9 +2837,10 @@ public class TicketService {
      *                    download link); null once removed
      * @param downloadUrl a link that saves it under its name; null once removed
      * @param removed     deleted (6 months after the ticket was resolved or last written on, or the account deleted)
+     * @param durationSeconds how long a voice message plays; null for every other file
      */
     public record MessageFile(UUID id, String contentType, long sizeBytes, String name, String url, String downloadUrl,
-                              boolean removed) {
+                              boolean removed, Integer durationSeconds) {
     }
 
     /** @param actor null for the system */
