@@ -3366,7 +3366,7 @@ The contract is in `docs/round-2026-12/api.md`, part 9. A browser turns them on 
 `NotificationSendJob` sends only to the admin website's browsers. Security alerts come beside their email (`TeamAlarm`). A new
 kind of work needs only another `TeamWork`. No new settings: the VAPID keys there are.
 Rounds take turns across servers (an advisory lock besides the job's lease). A name with a link or a long number never goes on a
-lock screen (`LockScreenName`). Before a rollback cancel the waiting `TEAM_` messages (api.md, section 0).
+lock screen (`LockScreenName`). Cancel the waiting `TEAM_` messages just before a rollback and again after it (api.md, section 0).
 
 ### Support chat (V257–V259, V261–V262; round 2026-12)
 
@@ -3396,7 +3396,7 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
   nothing is saved, no file is stored and nobody is answered. It must come from a proven sender who is the ticket's own
   person. **The copy in the company inbox is then the only one**:
   before deploying, check that `GMAIL_COPY` works. When it can't be made, the worker hands the email to the backend and then
-  fails, so the sender's mail server tries again, and the super admins are alerted (`SUPPORT_INBOX`). **The new
+  fails, so the sender's mail server tries again, and the super admins are alerted (`SUPPORT_INBOX`; `SUPPORT_INBOX_DOWN` from 3 different emails in an hour). **The new
   `support-email-worker/worker.js` has to be pasted and deployed in Cloudflare by hand**, after the backend. Emails over 1 MB
   are read for one ticket at most 10 times an hour; the rest stay in the inbox. `HELPDESK_EMAILS_PER_HOUR` is gone (remove it from Railway if set).
 - **Rollback:** the old code reads every chat ticket; one from someone without an email has no address for its emails, so it

@@ -35,7 +35,9 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
     the app).
   - **Before a rollback, cancel the team's waiting notifications** (the old code doesn't know the admin website's browsers, and
     would send them to the same person's own customer app): `UPDATE notification_jobs SET status = 'CANCELLED', finished_at = now() WHERE type
-    LIKE 'TEAM!_%' ESCAPE '!' AND status = 'PENDING';`, once the new servers have stopped.
+    LIKE 'TEAM!_%' ESCAPE '!' AND status = 'PENDING';`. Run it **twice**: just
+    before the rollback (an old server may start while a new one still runs), and again once the new servers have stopped (they
+    may have added more).
   - "Best at" ticks stay in the database, unseen. The old code doesn't know the rule that a service switched off leaves the
     list, so after coming back an owner may find a tick on a service he switched off and on meanwhile; he unticks it.
   - The worker's new `X-Helpdesk-Copy-Failed` header is ignored by the old backend: no alert, the sender still tries again.
@@ -132,7 +134,9 @@ file is stored. A message to our WhatsApp number makes no ticket either (STOP an
   worker wrote a line in its log and let the email go. Now it still hands it to the backend, then fails on purpose: Cloudflare
   answers "try again later" and the sender's mail server does, usually for a few days, and tells the sender if it never works. A
   reply that reached its ticket the first time is not added twice. The backend is told (`X-Helpdesk-Copy-Failed: 1`) and alerts
-  the super admins by email and on the admin website, once an hour.
+  the super admins by email and on the admin website, at most once an hour: that one email's copy failed. From 3 different
+  emails within an hour, also once, the stronger words: support emails aren't reaching the inbox. The same email tried again
+  counts once.
 - **The worker is put live by hand** in Cloudflare (`support-email-worker/`), after the backend. Until then it loses as before.
 - An email over 1 MB that names a ticket is read whole before its sender is known, so at most 10 an hour are read for one
   ticket. Past that it isn't read and goes on no ticket: it is in the mailbox.
@@ -179,7 +183,9 @@ if it lands with someone else the request is dropped, because the customer chose
 ### `POST /api/v1/bookings/{id}/keep-barber {barberId}`
 "Keep it", after the salon gave the booking to another barber; `barberId` is the one shown. 200 with the booking,
 `barberChanged` false. Again: the same. 409 `BARBER_CHANGED` when it is with yet another one by now: read it again. Given on
-once more, they are asked once more. After "Keep" the ordinary rule for a late cancel counts again (my assumption).
+once more, they are asked once more. A "Keep" ends as soon as the booking goes to another barber or they ask for
+another, also when it later comes back to the one they kept. After "Keep" the ordinary rule for a late cancel counts again
+(decided).
 
 ### "Tell me if an earlier slot opens"
 A booking that asked for a barber (or kept the one it was given) is told of **his** freed times only, also when another barber

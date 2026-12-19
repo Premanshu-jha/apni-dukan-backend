@@ -811,6 +811,58 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void aBookingGivenBackAndAwayAgainIsAskedAboutAgainThoughTheSameBarberWasKeptBefore() {
+        UUID b = keptWithSunil();
+        give(b, raju);
+        assertThat(field(get("/bookings/" + b, customer).body(), "barberChanged")).isEqualTo(false);
+        give(b, sunil);
+        askedAgainAndACancelIsNotLate(b);
+    }
+
+    @Test
+    void aBookingMovedBackToTheBarberAskedForAndGivenAwayAgainIsAskedAboutAgain() {
+        UUID b = keptWithSunil();
+        Reply moved = post("/bookings/" + b + "/reschedule", Map.of("startAt", at("12:15").toString(), "staffId",
+                raju.toString()), customer);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        assertThat(staffOf(b)).isEqualTo(raju);
+        give(b, sunil);
+        askedAgainAndACancelIsNotLate(b);
+    }
+
+    @Test
+    void movingToAnotherTimeWithTheBarberKeptDoesntAskAgain() {
+        UUID b = keptWithSunil();
+        Reply moved = post("/bookings/" + b + "/reschedule", Map.of("startAt", at("13:00").toString()), customer);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        assertThat(staffOf(b)).isEqualTo(sunil);
+        assertThat(field(moved.body(), "barberChanged")).isEqualTo(false);
+    }
+
+    /** Asked for Raju at 12:00, given to Sunil, and the customer said "Keep it". */
+    private UUID keptWithSunil() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        give(b, sunil);
+        Reply kept = post("/bookings/" + b + "/keep-barber", Map.of("barberId", sunil.toString()), customer);
+        assertThat(kept.status()).as(kept.text()).isEqualTo(200);
+        assertThat(field(kept.body(), "barberChanged")).isEqualTo(false);
+        return b;
+    }
+
+    private void give(UUID booking, UUID staffId) {
+        Reply r = post("/salon/appointments/" + booking + "/reassign", Map.of("staffId", staffId.toString()), owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+    }
+
+    private void askedAgainAndACancelIsNotLate(UUID b) {
+        assertThat(field(get("/bookings/" + b, customer).body(), "barberChanged")).isEqualTo(true);
+        CLOCK.set(at("11:30"));
+        Reply cancelled = post("/bookings/" + b + "/cancel", Map.of(), customer);
+        assertThat(field(cancelled.body(), "countedAsLate")).as(cancelled.text()).isEqualTo(false);
+        assertThat(count("customer_strikes")).isZero();
+    }
+
+    @Test
     void theBarberAskedForCanBeRemovedOnceTheBookingIsWithAnotherAndIsStillNamed() {
         UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
         assertThat(field(delete("/salon/staff/" + raju, owner).body(), "code")).isEqualTo("STAFF_HAS_BOOKINGS");

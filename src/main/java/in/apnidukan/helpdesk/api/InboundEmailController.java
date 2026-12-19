@@ -1,10 +1,10 @@
 package in.apnidukan.helpdesk.api;
 
+import in.apnidukan.helpdesk.service.InboundCopyAlert;
 import in.apnidukan.helpdesk.service.InboundMail;
 import in.apnidukan.helpdesk.service.InboundSignature;
 import in.apnidukan.helpdesk.service.TicketService.Received;
 import in.apnidukan.common.error.ApiException;
-import in.apnidukan.common.notify.SecurityAlerts;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -30,10 +30,10 @@ public class InboundEmailController {
 
     private final InboundMail mail;
     private final InboundSignature signature;
-    private final SecurityAlerts alerts;
+    private final InboundCopyAlert copyAlert;
 
-    public InboundEmailController(InboundMail mail, InboundSignature signature, SecurityAlerts alerts) {
-        this.alerts = alerts;
+    public InboundEmailController(InboundMail mail, InboundSignature signature, InboundCopyAlert copyAlert) {
+        this.copyAlert = copyAlert;
         this.mail = mail;
         this.signature = signature;
     }
@@ -46,12 +46,7 @@ public class InboundEmailController {
                                        @RequestBody byte[] raw) {
         signature.check(timestamp, sig, raw);
         if ("1".equals(lost)) {
-            alerts.send(SecurityAlerts.Kind.SUPPORT_INBOX, "support emails aren't reaching the support inbox",
-                    "A support email's copy couldn't be put in the support Gmail at " + alerts.now() + ".\n\nNothing is lost "
-                            + "yet: the sender's mail server tries again for some hours, usually up to a few days, and the "
-                            + "sender is told if it never works. Until it is fixed, emails to support reach nobody.\n\n"
-                            + "Check in Cloudflare, Email Routing, that the support Gmail is still a verified destination "
-                            + "address, and that the worker's GMAIL_COPY is that address.");
+            copyAlert.copyFailed(raw, "1".equals(truncated), OUR_DOMAIN);
         }
         Received result;
         try {

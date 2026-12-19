@@ -8,8 +8,8 @@ SET LOCAL lock_timeout = '3s';
 -- requested_staff_id: the barber the customer asked for when booking; null = "Any barber" (every booking before this,
 -- and every one from an older app). It stays when the salon gives the booking to someone else (staff_id is who it is
 -- with now). barber_kept_id: given to another barber, and the customer answered "keep it": the barber they said it
--- about. Given on again, it no longer matches staff_id and they are asked again; only ever compared with staff_id, so
--- no key. Nullable columns without a default: no rewrite. The check is added NOT VALID, so this short lock isn't held
+-- about. Cleared whenever the booking goes to another barber or another is asked for, so they are asked again; only ever
+-- compared with staff_id, so no key. Nullable columns without a default: no rewrite. The check is added NOT VALID, so this short lock isn't held
 -- while every appointment is read; V254 validates it. Neither is looked up by: no index.
 ALTER TABLE appointments ADD COLUMN requested_staff_id UUID;
 ALTER TABLE appointments ADD COLUMN barber_kept_id UUID;

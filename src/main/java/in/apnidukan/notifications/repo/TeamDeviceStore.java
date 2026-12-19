@@ -96,9 +96,12 @@ public class TeamDeviceStore {
                 limit);
     }
 
+    /** Its own advisory lock (7201 TeamLock, 7301 TicketAssigner, 7303 WhatsAppStore; 7302 and 7304 are seeds there). */
+    static final int ROUND_LOCK = 7305;
+
     /** One round of telling at a time, on all servers, until the transaction ends. */
     public void lockRound() {
-        jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(7303)) l", Long.class);
+        jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(?)) l", Long.class, ROUND_LOCK);
     }
 
     /** One thing a person was told about. */

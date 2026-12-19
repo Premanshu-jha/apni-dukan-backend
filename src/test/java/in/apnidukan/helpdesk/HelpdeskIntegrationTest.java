@@ -1794,16 +1794,20 @@ class HelpdeskIntegrationTest {
         emailTicket("vikram@gmail.com", null, "Files", "My haircut went wrong");
         emailTicket("meena@gmail.com", null, "Files", "The price was wrong");
         // Anyone can write his address and number; only the whole email proves who sent it
-        for (int i = 1; i <= 11; i++) {
+        for (int i = 1; i <= 9; i++) {
             String key = parked("forged" + i, "vikram@gmail.com", "CLZ-1001", false);
             assertThat(truncatedInbound(bigHeaders("vikram@gmail.com", "CLZ-1001", "<forged" + i + "@x>", key)).body())
                     .isEqualTo(Map.of("result", "IGNORED"));
             assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).isEqualTo(1);   // never left behind
         }
-        // Even his own proven one isn't read now: it is in the support inbox
+        // The tenth is his own, and is read; the eleventh isn't, though it is his too: it is in the support inbox
+        String tenth = parked("tenth", "vikram@gmail.com", "CLZ-1001", true);
+        assertThat(truncatedInbound(bigHeaders("vikram@gmail.com", "CLZ-1001", "<tenth@x>", tenth)).body())
+                .isEqualTo(Map.of("result", "ADDED"));
         String his = parked("his", "vikram@gmail.com", "CLZ-1001", true);
         assertThat(truncatedInbound(bigHeaders("vikram@gmail.com", "CLZ-1001", "<his@x>", his)).body())
                 .isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("file_deletions WHERE storage_key = '" + his + "'")).isEqualTo(1);
         // Another ticket's are read, and his an hour later
         String hers = parked("hers", "meena@gmail.com", "CLZ-1002", true);
         assertThat(truncatedInbound(bigHeaders("meena@gmail.com", "CLZ-1002", "<hers@x>", hers)).body())
@@ -1812,7 +1816,7 @@ class HelpdeskIntegrationTest {
         String later = parked("later", "vikram@gmail.com", "CLZ-1001", true);
         assertThat(truncatedInbound(bigHeaders("vikram@gmail.com", "CLZ-1001", "<later@x>", later)).body())
                 .isEqualTo(Map.of("result", "ADDED"));
-        assertThat(count("ticket_messages")).isEqualTo(4);
+        assertThat(count("ticket_messages")).isEqualTo(5);
     }
 
     /** A whole email parked as the worker parks it; its key. */
@@ -1843,20 +1847,36 @@ class HelpdeskIntegrationTest {
         assertThat(copyFailed(raw, false).body()).isEqualTo(Map.of("result", "ADDED"));
         // The sender's server tries again, as the worker asked: the reply is there once
         assertThat(copyFailed(raw, false).body()).isEqualTo(Map.of("result", "DUPLICATE"));
-        long until = System.currentTimeMillis() + 5_000;
-        while (inboxAlerts().isEmpty() && System.currentTimeMillis() < until) {
-            Thread.onSpinWait();
-        }
-        assertThat(inboxAlerts()).singleElement().satisfies(e -> assertThat(e.body())
-                .contains("copy couldn't be put in the support Gmail").doesNotContain("vikram")
-                .doesNotContain("One more thing"));
+        awaitInboxAlerts(1);
+        assertThat(inboxAlerts()).singleElement().satisfies(e -> {
+            assertThat(e.subject()).endsWith("one support email's copy failed");
+            assertThat(e.body()).contains("One support email couldn't be copied").doesNotContain("reach nobody")
+                    .doesNotContain("vikram").doesNotContain("One more thing");
+        });
         assertThat(redis.opsForValue().get("rl:security-alert:SUPPORT_INBOX")).isEqualTo("2");   // one email, one only counted
         assertThat(count("ticket_messages")).isEqualTo(2);
+
+        // A second different email, also one that answers nothing: still no stronger words; the third: the inbox is down
+        assertThat(copyFailed(email("a@gmail.com", "", "Hello", "Hi", "<copy2@x>"), false).status()).isEqualTo(200);
+        assertThat(redis.hasKey("rl:security-alert:SUPPORT_INBOX_DOWN")).isFalse();
+        assertThat(copyFailed(email("b@gmail.com", "", "Hello", "Hi", "<copy3@x>"), false).status()).isEqualTo(200);
+        assertThat(copyFailed(email("c@gmail.com", "", "Hello", "Hi", "<copy4@x>"), false).status()).isEqualTo(200);
+        awaitInboxAlerts(2);
+        assertThat(inboxAlerts()).hasSize(2);
+        assertThat(inboxAlerts().get(1).subject()).endsWith("support emails aren't reaching the support inbox");
+        assertThat(inboxAlerts().get(1).body()).contains("At least 3 different support emails", "reach nobody");
+    }
+
+    private static void awaitInboxAlerts(int many) {
+        long until = System.currentTimeMillis() + 5_000;
+        while (inboxAlerts().size() < many && System.currentTimeMillis() < until) {
+            Thread.onSpinWait();
+        }
     }
 
     private static List<CapturingSenders.Email> inboxAlerts() {
         return CapturingSenders.ALERTS.stream().filter(e -> e.to().equals("prem@test.in")
-                && e.subject().contains("support inbox")).toList();
+                && e.subject().contains("support email")).toList();
     }
 
     private Reply copyFailed(byte[] raw, boolean forged) {

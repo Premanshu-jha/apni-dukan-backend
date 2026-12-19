@@ -306,14 +306,19 @@ public class AppointmentStore {
      * database refuses it with SQL state 23P01, and the caller turns that into a 409 (the whole change is undone).
      */
     public boolean move(UUID id, UUID staffId, Instant startsAt, Instant endsAt, Instant now) {
-        return jdbc.update("UPDATE appointments SET staff_id = ?, starts_at = ?, ends_at = ?, updated_at = ? "
-                + "WHERE id = ? AND status = 'CONFIRMED'", staffId, at(startsAt), at(endsAt), at(now), id) == 1;
+        // With another barber, a "Keep it" said about the one before is over: given back to him later, they are asked again
+        return jdbc.update("UPDATE appointments SET barber_kept_id = CASE WHEN staff_id = ? THEN barber_kept_id END, "
+                + "staff_id = ?, starts_at = ?, ends_at = ?, updated_at = ? "
+                + "WHERE id = ? AND status = 'CONFIRMED'", staffId, staffId, at(startsAt), at(endsAt), at(now), id) == 1;
     }
 
-    /** The barber the customer asks for now (null: any), when they move their booking; the booking row is locked. */
+    /**
+     * The barber the customer asks for now (null: any), when they move their booking; a "Keep it" from before is over.
+     * The booking row is locked.
+     */
     public void request(UUID id, UUID requestedStaffId, Instant now) {
-        jdbc.update("UPDATE appointments SET requested_staff_id = ?, updated_at = ? WHERE id = ?", requestedStaffId,
-                at(now), id);
+        jdbc.update("UPDATE appointments SET requested_staff_id = ?, barber_kept_id = NULL, updated_at = ? WHERE id = ?",
+                requestedStaffId, at(now), id);
     }
 
     /** The customer keeps the booking with the barber it was given to; the booking row is locked. */

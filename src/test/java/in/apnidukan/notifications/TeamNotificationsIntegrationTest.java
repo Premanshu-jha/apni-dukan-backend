@@ -195,6 +195,27 @@ class TeamNotificationsIntegrationTest {
         assertThat(round()).isEmpty();
     }
 
+    @Test
+    void aTicketWaitingUnassignedIsToldToWhoeverJoinsSupportAndGetsItButNotOneTheyTookThemselves() {
+        jdbc.update("INSERT INTO support_away (user_id, since) VALUES (?, now())", neha);
+        write(anil, "Is anyone there?");
+        get("/admin/tickets/" + ticket(), boss);   // read by the super admin while nobody had it
+        Reply joined = post("/admin/team", Map.of("phone", "9800000004", "email", "priya@test.in", "name", "Priya",
+                "role", "ADMIN", "designation", "SUPPORT", "pincodes", List.of()), boss);
+        assertThat(joined.status()).as(joined.text()).isEqualTo(201);
+        UUID priya = jdbc.queryForObject("SELECT id FROM users WHERE phone = '9800000004'", UUID.class);
+        assertThat(jdbc.queryForObject("SELECT assignee_id FROM tickets", UUID.class)).isEqualTo(priya);
+        signIn(priya);
+        subscribe(priya, "priya");
+        // Had she taken it herself, there is nothing to tell
+        assertThat(jdbc.update("UPDATE ticket_events SET actor_id = ? WHERE event = 'ASSIGNED'", priya)).isEqualTo(1);
+        assertThat(round()).isEmpty();
+        jdbc.update("UPDATE ticket_events SET actor_id = ? WHERE event = 'ASSIGNED'", boss);
+        jdbc.update("DELETE FROM team_told");
+        assertThat(round()).containsExactly("priya TEAM_TICKET A ticket for you|/tickets/" + ticket());
+        assertThat(round()).isEmpty();
+    }
+
     /** A super admin opens it and gives it to this person. */
     private void giveTo(UUID who, String ticket) {
         Object version = field(get("/admin/tickets/" + ticket, boss).body(), "version");

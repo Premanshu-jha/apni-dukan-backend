@@ -771,7 +771,7 @@ public class TicketStore {
      * An open ticket as the team's notifications see it.
      * @param open        it waits on us (not on the person)
      * @param lastIn      the seq of the person's newest message (0: none); {@code seen}: how far support had read
-     * @param toRead      read by someone before its holder, who was given it since and hasn't opened it (by a super admin,
+     * @param toRead      read by someone before its holder, who was given it since and hasn't opened it (by a super admin, by joining support,
      *                    or by the helpdesk when the one before went away); not one read before that was kept
      * @param dueFrom     when it came in, or was opened again by them
      * @param callbackBy  a "Call me back" not made yet: by when; null for any other ticket; {@code wroteSince}: the
@@ -793,9 +793,9 @@ public class TicketStore {
                                  ORDER BY m.seq DESC LIMIT 1), 0) AS last_in,
                        COALESCE(t.support_seen_seq, 0) AS seen,
                        t.support_seen_by <> t.assignee_id
-                         AND (SELECT e.event FROM ticket_events e WHERE e.ticket_id = t.id
-                              AND e.event IN ('ASSIGNED', 'REASSIGNED', 'UNASSIGNED') ORDER BY e.id DESC LIMIT 1)
-                             = 'REASSIGNED' AS to_read,
+                         AND (SELECT e.event = 'REASSIGNED' OR (e.event = 'ASSIGNED' AND e.actor_id <> t.assignee_id)
+                              FROM ticket_events e WHERE e.ticket_id = t.id
+                              AND e.event IN ('ASSIGNED', 'REASSIGNED', 'UNASSIGNED') ORDER BY e.id DESC LIMIT 1) AS to_read,
                        COALESCE(t.reopened_at, t.created_at) AS due_from, t.not_acknowledged,
                        CASE WHEN t.callback_done_at IS NULL THEN t.callback_at END AS asked_at,
                        CASE WHEN t.callback_done_at IS NULL THEN COALESCE(t.callback_due_at, t.callback_at) END AS call_by,

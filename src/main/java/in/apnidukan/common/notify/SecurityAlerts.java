@@ -60,8 +60,10 @@ public final class SecurityAlerts {
         PLAY_REVIEW(10), SUPPORT_ACCOUNT_DELETION(30),
         /** Deepak's 2: refunds or AutoPay cancels stuck (a digest, itself at most once every 6 hours). */
         PAYMENTS_WAITING(2),
-        /** Support emails don't reach the support inbox (see support-email-worker): one email says it. */
-        SUPPORT_INBOX(1);
+        /** One support email's copy didn't reach the support inbox (see InboundCopyAlert). */
+        SUPPORT_INBOX(1),
+        /** Several different ones within an hour: the inbox gets nothing. */
+        SUPPORT_INBOX_DOWN(1);
 
         private final int perHour;
 
@@ -104,7 +106,8 @@ public final class SecurityAlerts {
             case WALK_IN_DELETES -> "Many walk-in numbers were deleted.";
             case PLAY_REVIEW -> "The Play review number was used.";
             case SUPPORT_ACCOUNT_DELETION -> "Support deleted an account.";
-            case SUPPORT_INBOX -> "Support emails aren't reaching the support inbox.";
+            case SUPPORT_INBOX -> "One support email's copy failed.";
+            case SUPPORT_INBOX_DOWN -> "Support emails aren't reaching the support inbox.";
             case ADMIN_SIGN_IN, PAYMENTS_WAITING -> null;
         };
     }
