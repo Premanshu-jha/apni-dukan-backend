@@ -3,7 +3,7 @@ SET LOCAL lock_timeout = '3s';
 
 -- What kind of salon it is and how many people work there, as the owner says (docs/round-2026-12/api.md, part 5). Null
 -- until he picks one: every salon from before, every kirana, and one registered from an older app. Columns without a
--- default (no rewrite); the checks are added NOT VALID and validated in V254. The list is filtered by category among
+-- default (no rewrite); the checks are added NOT VALID and validated in V255. The list is filtered by category among
 -- the salons already found by place, so it needs no index of its own.
 ALTER TABLE shops ADD COLUMN category VARCHAR(20);
 ALTER TABLE shops ADD COLUMN staff_count VARCHAR(20);

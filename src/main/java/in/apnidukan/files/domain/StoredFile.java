@@ -46,7 +46,7 @@ public class StoredFile {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
-    @Column(name = "duration_seconds")   // a voice message's length (V255); null for every other file
+    @Column(name = "duration_seconds")   // a voice message's length (V256); null for every other file
     private Integer durationSeconds;
 
     protected StoredFile() {

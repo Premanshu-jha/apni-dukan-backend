@@ -1,6 +1,6 @@
 package in.apnidukan.shops.domain;
 
-/** How many people work in the salon, as its owner says (shops.staff_count, V253). Never shown to customers. */
+/** How many people work in the salon, as its owner says (shops.staff_count, V254). Never shown to customers. */
 public enum StaffCount {
     FROM_1_TO_2,
     FROM_3_TO_5,

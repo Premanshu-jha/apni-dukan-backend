@@ -1490,7 +1490,7 @@ Tests: `LIT` = `LoyaltyIntegrationTest`, `LT` = `LoyaltyTest`, `PCIT` = `PlanCha
 
 SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it in GitHub's CI.
 
-### 34a. Choose a barber and "Best at" (V251–V252)
+### 34a. Choose a barber and "Best at" (V251–V253)
 
 | # | Scenario | What happens | Test | Verdict |
 |---|---|---|---|---|
@@ -1507,7 +1507,7 @@ SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it i
 | 34.11 | A "Best at" service is switched off, or taken from him | Gone from his list in the same save; switched on again, it isn't ticked by itself | SBIT same | OK-tested |
 | 34.12 | An app from before this round | Sends no `staffId`: any barber, as before; new fields in answers are ignored | every older booking test, unchanged | OK-tested |
 
-### 34b. Salon names over the whole city; kinds of salon (V253–V254)
+### 34b. Salon names over the whole city; kinds of salon (V254–V255)
 
 SSI = SalonSearchIntegrationTest, SDN = ShopDirectoryNearbyTest, SHI = ShopIntegrationTest.
 
@@ -1536,7 +1536,7 @@ SDI = SalonDashboardIntegrationTest.
 | 34.26 | A year before approval, over 5 back, in the future, not a number | 400, nothing read for one out of range | SDI same | OK-tested |
 | 34.27 | **Many at once:** many owners open it | One salon's year by its index, one heavy read at a time per server (503 `SERVICE_BUSY`, which the apps wait out), kept 5 minutes; 60 calls a minute a person with the Dashboard's | SDI same (the 5 minutes); read (the limit, shared code) | OK-tested |
 
-### 34d. Support chat, voice messages, email to support (V255–V257)
+### 34d. Support chat, voice messages, email to support (V256–V258)
 
 SCI = SupportChatIntegrationTest, VFT = VoiceFormatTest, HIT = HelpdeskIntegrationTest.
 

@@ -28,7 +28,7 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   - Left behind by a rollback: a booking's request for a barber is kept but not shown; chat tickets show as ordinary
     app tickets; a ticket from someone without an email has no address for the old code's emails (it is answered in
     the app).
-- **Migrations:** V251-V252 choose a barber; V253-V254 salon category and staff number; V255-V257 support chat and voice
+- **Migrations:** V251-V253 choose a barber; V254-V255 salon category and staff number; V256-V258 support chat and voice
   messages. Yearly income, city search and Google need none. No CHECK list is rewritten twice.
 
 ## 1. Support chat

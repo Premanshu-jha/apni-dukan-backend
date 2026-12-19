@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
  *
  * <p><b>Two messages at the same moment</b> (two phones, a double tap, two servers): which ticket a message goes to is
  * decided under the person's lock, so they can never start two; the app's own id of a message makes the same send
- * twice one message (also a unique index, V256). The locks are the helpdesk's, in its order (TicketAssigner): a message
+ * twice one message (also a unique index, V257). The locks are the helpdesk's, in its order (TicketAssigner): a message
  * on a ticket somebody in support holds takes only shared ones, so people writing never wait on each other.
  */
 @Service

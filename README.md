@@ -1946,7 +1946,7 @@ customers too, so a helper sees an online customer's number on that booking whil
 though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
 that customer; it was so before this round).
 
-### Choosing a barber, and "Best at" (V251–V252; round 2026-12)
+### Choosing a barber, and "Best at" (V251–V253; round 2026-12)
 
 The contract is in `docs/round-2026-12/api.md`, part 2. `appointments.requested_staff_id` is who the customer asked for
 (null: any barber); `staff_id` stays who the booking is with, so the salon can still reassign it.
@@ -2970,7 +2970,7 @@ an active service that an active barber with weekly hours does, matches `q`.
   one of the customer's city (`CityAreas`: the nearest trusted pincode's district, then that city's districts, all from
   the directory kept in memory). A service is still looked for within 2 km only. A second part of the same statement
   (`ix_shops_salon_pincode`), one list, the same cursor.
-- **Kinds of salon (V253–V254):** `&category=MENS_SALON` (one or more of `SalonCategory`), with or without `q`.
+- **Kinds of salon (V254–V255):** `&category=MENS_SALON` (one or more of `SalonCategory`), with or without `q`.
 - **Cleaning:** `q` is tidied as saved names are (`TextCleaner.tidy`: NFKC, any kind of space made one) before the
   length check and lower case, so full-width "Ｒａｊｕ", the one-character "फ़" (U+095E) and a no-break space match.
 - **The card:** with `q`, `topServices` names the services the search matched first (same field), then the others
@@ -3356,7 +3356,7 @@ it never signs anyone in. `GoogleEmail` gives a one-use `nonce` (Redis, 10 minut
 **Setting:** `GOOGLE_SIGN_IN_CLIENT_IDS` (comma-separated OAuth client ids, not secrets). Empty: 503 `GOOGLE_SIGN_IN_OFF`
 and the emailed code is the way, as today.
 
-### Support chat (V255–V257; round 2026-12)
+### Support chat (V256–V258; round 2026-12)
 
 The contract is in `docs/round-2026-12/api.md`, part 1. One conversation per person over the same tickets support already
 answers: `SupportChatController` → `SupportChat` (which request a message goes to) → `TicketService` (the ticket itself)
