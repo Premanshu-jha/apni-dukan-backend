@@ -48,6 +48,9 @@ public class HelpdeskAccountDeletion implements AccountDeletionListener {
     /** Called before the account's email and phone are wiped, so the tickets they wrote from them are found too. */
     @Override
     public void accountDeleted(UUID userId, Instant now) {
+        // A message of theirs being saved right now (support chat, My requests) is saved first, and forgotten with the
+        // rest; one that comes later finds the account gone
+        store.lockPerson(userId);
         UserDirectory.Person person = users.find(List.of(userId)).get(userId);
         String wa = person == null || person.phone() == null ? null : "91" + person.phone();
         if (wa != null) {

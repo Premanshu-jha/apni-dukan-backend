@@ -41,17 +41,21 @@ public class SupportChatController {
      */
     @GetMapping
     public ChatView read(@RequestParam(required = false) Long before, @RequestParam(required = false) Long after) {
-        return chat.read(currentUser.get().userId(), before, after);
+        UUID userId = currentUser.get().userId();
+        chat.requireCalm(userId);
+        return chat.read(userId, before, after);
     }
 
     /**
      * Writes a message: 201, or 200 with outcome REPEATED when this clientMessageId was saved already. 400
      * VALIDATION_FAILED, FILE_NOT_FOUND; 404 BOOKING_NOT_FOUND; 409 FILE_ALREADY_SENT; 429 TOO_MANY_MESSAGES
-     * (Retry-After). No email or name is needed.
+     * or TOO_MANY_REQUESTS (Retry-After). No email or name is needed.
      */
     @PostMapping("/messages")
     public ResponseEntity<Sent> write(@Valid @RequestBody Write body) {
-        Sent sent = chat.write(currentUser.get().userId(), new SupportChat.Message(body.app(),
+        UUID userId = currentUser.get().userId();
+        chat.requireCalm(userId);
+        Sent sent = chat.write(userId, new SupportChat.Message(body.app(),
                 body.clientMessageId(), body.message(), body.fileIds(), body.topic(), body.bookingId(),
                 body.about()));
         return ResponseEntity.status(sent.outcome() == Outcome.REPEATED ? HttpStatus.OK : HttpStatus.CREATED)

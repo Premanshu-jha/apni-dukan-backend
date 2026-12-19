@@ -3,6 +3,7 @@ package in.apnidukan.helpdesk.service;
 import in.apnidukan.common.context.SupportVisits;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.helpdesk.domain.SupportTopic;
 import in.apnidukan.helpdesk.domain.Ticket;
 import in.apnidukan.helpdesk.domain.TicketSource;
@@ -26,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * "Chat with Clozest support", one conversation per person in both apps, over the helpdesk's tickets: the person never
@@ -44,14 +46,20 @@ public class SupportChat {
 
     /** Messages one person may write in an hour, here and on "My requests" together: a fast talker, not a script. */
     static final int PER_HOUR = 60;
+    /** ...and in 24 hours; fewer for someone whose email we don't know (a number alone costs a script little). */
+    static final int PER_DAY = 150;
+    static final int PER_DAY_NO_EMAIL = 50;
+    /** Calls a minute, reading and writing together (an open chat asks for what is new every few seconds). */
+    static final int CALLS_PER_MINUTE = 120;
     /** A page of the conversation; and the most a screen that stayed open is given at once. */
     static final int PAGE = 30;
     static final int NEWER_PAGE = 100;
     /**
-     * A screen asking for what is new gets the last few numbers again: a message saved a moment earlier than another
-     * can become visible a moment after it. The app keeps each number once.
+     * A screen asking for what is new gets the last few of this person's own conversation again: a message that took
+     * its number a moment earlier than another can become visible a moment after it. Counted in their messages, never
+     * in numbers (everybody's messages share those). The app keeps each number once.
      */
-    static final int OVERLAP = 20;
+    static final int OVERLAP = 5;
 
     private final SupportChatStore chat;
     private final TicketStore store;
@@ -59,17 +67,28 @@ public class SupportChat {
     private final TicketAssigner assigner;
     private final UserDirectory users;
     private final SupportVisits visits;
+    private final RateLimiter limits;
     private final Clock clock;
 
     public SupportChat(SupportChatStore chat, TicketStore store, TicketService tickets, TicketAssigner assigner,
-                       UserDirectory users, SupportVisits visits, Clock clock) {
+                       UserDirectory users, SupportVisits visits, RateLimiter limits, Clock clock) {
         this.chat = chat;
         this.store = store;
         this.tickets = tickets;
         this.assigner = assigner;
         this.users = users;
         this.visits = visits;
+        this.limits = limits;
         this.clock = clock;
+    }
+
+    /** 429 TOO_MANY_REQUESTS past {@value #CALLS_PER_MINUTE} calls a minute. Called before any transaction. */
+    public void requireCalm(UUID userId) {
+        String key = "support-chat:" + userId;
+        if (!limits.tryHit(key, CALLS_PER_MINUTE, Duration.ofMinutes(1))) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
+                    "Too many tries. Wait a few seconds and try again.").retryAfter(limits.secondsLeft(key));
+        }
     }
 
     /**
@@ -85,11 +104,14 @@ public class SupportChat {
         }
         int page = after == null ? PAGE : NEWER_PAGE;
         // One more than the page: whether there is another
-        List<ChatRow> rows = after != null ? chat.after(userId, Math.max(0, after - OVERLAP), page + 1)
+        List<ChatRow> rows = after != null ? chat.after(userId, after, page + 1)
                 : chat.before(userId, before == null ? Long.MAX_VALUE : before, page + 1);
         boolean more = rows.size() > page;
         if (more) {
             rows = after != null ? rows.subList(0, page) : rows.subList(1, rows.size());
+        }
+        if (after != null && after < Long.MAX_VALUE) {
+            rows = Stream.concat(chat.before(userId, after + 1, OVERLAP).stream(), rows.stream()).toList();
         }
         Instant now = clock.instant();
         Optional<Ticket> current = chat.current(userId, Instant.EPOCH).flatMap(store::find);
@@ -99,7 +121,7 @@ public class SupportChat {
     /**
      * Writes a message (see the class). In this order: 400 VALIDATION_FAILED; 404 BOOKING_NOT_FOUND (not their own
      * booking, whether or not it exists); the same send again: the message already saved ({@code REPEATED}); 429
-     * TOO_MANY_MESSAGES with Retry-After past 60 an hour; 400 FILE_NOT_FOUND, 409 FILE_ALREADY_SENT.
+     * TOO_MANY_MESSAGES with Retry-After past 60 an hour or 150 a day (50 without a verified email); 400 FILE_NOT_FOUND, 409 FILE_ALREADY_SENT.
      */
     @Transactional
     public Sent write(UUID userId, Message in) {
@@ -114,6 +136,14 @@ public class SupportChat {
         if (in.bookingId() != null && visits.ofCustomer(userId, in.bookingId()).isEmpty()) {
             throw new ApiException(HttpStatus.NOT_FOUND, "BOOKING_NOT_FOUND", "No such booking.");
         }
+        // Before any lock: a repeated send and a script past its limits never wait on, or hold up, anyone. Both are
+        // looked at again under the person's lock, where they are decided
+        Optional<ChatRow> saved = chat.byClientId(userId, in.clientMessageId());
+        if (saved.isPresent()) {
+            return sent(Outcome.REPEATED, saved.get(), clock.instant());
+        }
+        int perDay = users.verifiedEmail(userId).isPresent() ? PER_DAY : PER_DAY_NO_EMAIL;
+        requireRoom(userId, perDay, clock.instant());
         // Only a message that may need somebody given to it takes the helpdesk-wide lock (as TicketService.addToMine)
         Optional<Ticket> seen = current(userId, clock.instant());
         boolean mayAssign = seen.isEmpty() || !assigner.mayReceive(seen.get().assigneeId());
@@ -131,7 +161,7 @@ public class SupportChat {
         if (!users.isActive(userId)) {   // deleted while this waited
             throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
         }
-        requireRoom(userId, now);
+        requireRoom(userId, perDay, now);
         Ticket t = current(userId, now).flatMap(x -> store.lock(x.id())).orElse(null);
         Outcome outcome;
         if (t == null) {
@@ -166,13 +196,17 @@ public class SupportChat {
         }
     }
 
-    private void requireRoom(UUID userId, Instant now) {
-        Duration hour = Duration.ofHours(1);
-        Instant first = chat.fullSince(userId, now.minus(hour), PER_HOUR);
+    private void requireRoom(UUID userId, int perDay, Instant now) {
+        requireRoom(userId, PER_HOUR, Duration.ofHours(1), "You've written a lot in the last hour. We'll read those "
+                + "first.", now);
+        requireRoom(userId, perDay, Duration.ofDays(1), "You've written a lot today. We'll read those first.", now);
+    }
+
+    private void requireRoom(UUID userId, int most, Duration in, String words, Instant now) {
+        Instant first = chat.fullSince(userId, now.minus(in), most);
         if (first != null) {
-            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_MESSAGES",
-                    "You've written a lot in the last hour. We'll read those first.")
-                    .retryAfter(Math.max(1, Duration.between(now, first.plus(hour)).toSeconds() + 1));
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_MESSAGES", words)
+                    .retryAfter(Math.max(1, Duration.between(now, first.plus(in)).toSeconds() + 1));
         }
     }
 

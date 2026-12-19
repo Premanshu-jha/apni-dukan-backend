@@ -79,6 +79,8 @@ class SupportChatIntegrationTest {
     @Autowired StringRedisTemplate redis;
     @Autowired JwtService jwt;
     @Autowired SessionRevocations sessions;
+    @Autowired in.apnidukan.helpdesk.service.HelpdeskAccountDeletion deletion;
+    @Autowired org.springframework.transaction.support.TransactionOperations transactions;
 
     RestClient http;
     UUID boss;
@@ -207,6 +209,19 @@ class SupportChatIntegrationTest {
     }
 
     @Test
+    void aMessageThatBecameVisibleLateIsStillGivenHoweverManyOthersWroteMeanwhile() {
+        String ticket = ticket(write(ravi, "First"));
+        // Its number is taken now, its transaction ends late; meanwhile others write a lot, and so does he
+        Long late = jdbc.queryForObject("SELECT nextval(pg_get_serial_sequence('ticket_messages', 'seq'))", Long.class);
+        wrote(ticket(write(person("9000000003"), "Someone else")), boss, 40, Duration.ZERO);
+        Object last = field(field(write(ravi, "Second").body(), "message"), "seq");
+        jdbc.update("INSERT INTO ticket_messages (id, seq, ticket_id, direction, author_id, body, created_at) "
+                + "OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, 'OUT', ?, 'Our answer', ?)", UUID.randomUUID(), late,
+                UUID.fromString(ticket), boss, Timestamp.from(NOW));
+        assertThat(bodies(get("/helpdesk/chat?after=" + last, ravi))).containsExactly("First", "Our answer", "Second");
+    }
+
+    @Test
     void nobodySeesAnothersChatNorOurNotesAndSignedOutIsRefused() {
         String ticket = ticket(write(ravi, "Mine only"));
         jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, created_at) VALUES "
@@ -305,6 +320,90 @@ class SupportChatIntegrationTest {
         assertThat(write(ravi, "Now").status()).isEqualTo(201);
         // Someone else is not held back by it
         assertThat(write(person("9000000003"), "Hello").status()).isEqualTo(201);
+    }
+
+    @Test
+    void aDayHasItsOwnLimitLowerForSomeoneWithoutAnEmail() {
+        String first = ticket(write(ravi, "The first"));
+        UUID asha = person("9000000003");
+        jdbc.update("UPDATE users SET email = 'asha@test.in', email_verified_at = now() WHERE id = ?", asha);
+        String hers = ticket(write(asha, "The first"));
+        wrote(first, ravi, 49, Duration.ofHours(3));
+        wrote(hers, asha, 148, Duration.ofHours(3));
+        Reply over = write(ravi, "The 51st");
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_MESSAGES");
+        assertThat(Long.parseLong(over.retryAfter())).isGreaterThan(3_600);
+        assertThat(write(asha, "The 150th").status()).isEqualTo(201);
+        assertThat(write(asha, "The 151st").status()).isEqualTo(429);
+        CLOCK.advance(Duration.ofHours(23));   // the earlier ones are over a day old
+        assertThat(write(ravi, "The next day").status()).isEqualTo(201);
+    }
+
+    @Test
+    void aRepeatedSendAndOnePastTheLimitNeverWaitForTheHelpdeskLock() throws Exception {
+        UUID id = UUID.randomUUID();
+        wrote(ticket(write(ravi, message("Hello", id))), ravi, 59, Duration.ZERO);
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Void> holder = CompletableFuture.runAsync(() -> transactions.executeWithoutResult(s -> {
+            jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(7301)) l", Long.class);
+            held.countDown();
+            passed(release);
+        }));
+        passed(held);
+        try {
+            CompletableFuture.runAsync(() -> {
+                // Nobody is in support: a message that may need giving to someone would wait for that lock
+                assertThat(field(write(ravi, message("Hello", id)).body(), "outcome")).isEqualTo("REPEATED");
+                assertThat(write(ravi, "One too many").status()).isEqualTo(429);
+            }).get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            holder.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void aMessageWrittenWhileTheAccountIsBeingDeletedLeavesNothingBehind() throws Exception {
+        UUID asha = person("9000000003");
+        jdbc.update("UPDATE users SET email = 'asha@test.in', email_verified_at = now() WHERE id = ?", asha);
+        CountDownLatch forgotten = new CountDownLatch(1);
+        CountDownLatch go = new CountDownLatch(1);
+        CompletableFuture<Void> deleting = CompletableFuture.runAsync(() -> transactions.executeWithoutResult(s -> {
+            deletion.accountDeleted(asha, CLOCK.instant());
+            forgotten.countDown();
+            passed(go);
+            jdbc.update("UPDATE users SET deleted_at = now(), phone = NULL, email = NULL, email_verified_at = NULL, "
+                    + "name = NULL WHERE id = ?", asha);
+        }));
+        passed(forgotten);
+        // Her message arrives now: it waits for the deletion, then finds no account
+        CompletableFuture<Reply> late = CompletableFuture.supplyAsync(() -> write(asha, "One last thing"));
+        Thread.sleep(700);
+        assertThat(late).isNotDone();
+        go.countDown();
+        deleting.get(30, TimeUnit.SECONDS);
+        assertThat(late.get(30, TimeUnit.SECONDS).status()).isEqualTo(401);
+        assertThat(count("tickets")).isZero();
+        assertThat(count("ticket_emails")).isZero();
+    }
+
+    /** Messages they wrote on this ticket that long ago. */
+    private void wrote(String ticket, UUID who, int many, Duration ago) {
+        for (int i = 0; i < many; i++) {
+            jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, created_at) VALUES "
+                    + "(?, ?, 'IN', ?, 'Earlier', ?)", UUID.randomUUID(), UUID.fromString(ticket), who,
+                    Timestamp.from(CLOCK.instant().minus(ago)));
+        }
+    }
+
+    private static void passed(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(30, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test
