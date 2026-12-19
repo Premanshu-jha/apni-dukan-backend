@@ -2,7 +2,9 @@
 //
 // For every email:
 //   1. a copy is forwarded to the support Gmail (GMAIL_COPY, a verified destination address), so nothing is ever
-//      lost, even if the backend is down;
+//      lost, even if the backend is down. If that fails, the rest still happens, the backend is told (X-Helpdesk-Copy-Failed:
+//      1, so it alerts the super admins), and the worker ends with an error: Cloudflare then refuses the email for now, and
+//      the sender's mail server tries again (the backend adds a reply it has already only once);
 //   2. the raw email is posted to the backend (HELPDESK_URL), which adds a reply to one of our emails to its ticket,
 //      with its photos, PDFs and videos. Any other email makes no ticket: the Gmail copy is the only one. Over 1 MB the whole email is first parked in R2 (the INBOX bucket binding) as
 //      inbound/<uuid>.eml, and only its headers are posted, marked X-Helpdesk-Truncated: 1, with a line
@@ -35,30 +37,39 @@ export default {
       body = new Uint8Array(await new Response(message.raw).arrayBuffer());
     }
 
+    let copyFailed = false;
     try {
       await message.forward(env.GMAIL_COPY);
     } catch (e) {
+      copyFailed = true;
       console.error('Gmail copy failed', e && e.message);
     }
-
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const res = await post(env, body, truncated);
-        if (res.ok) {
-          return;
-        }
-        console.error('Backend answered', res.status);
-        if (res.status < 500) {
-          return; // our request is wrong (signature, not an email): trying again won't help
-        }
-      } catch (e) {
-        console.error('Backend not reachable', e && e.message);
-      }
+    await toBackend(env, body, truncated, copyFailed);
+    if (copyFailed) {
+      throw new Error('No copy in the support Gmail: the sender must try again');
     }
   },
 };
 
-export async function post(env, body, truncated) {
+/** Posts it to the backend, twice at most. Never throws: the copy in Gmail is what must not be lost. */
+async function toBackend(env, body, truncated, copyFailed) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await post(env, body, truncated, copyFailed);
+      if (res.ok) {
+        return;
+      }
+      console.error('Backend answered', res.status);
+      if (res.status < 500) {
+        return; // our request is wrong (signature, not an email): trying again won't help
+      }
+    } catch (e) {
+      console.error('Backend not reachable', e && e.message);
+    }
+  }
+}
+
+export async function post(env, body, truncated, copyFailed = false) {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const headers = {
     'Content-Type': 'message/rfc822',
@@ -67,6 +78,9 @@ export async function post(env, body, truncated) {
   };
   if (truncated) {
     headers['X-Helpdesk-Truncated'] = '1';
+  }
+  if (copyFailed) {
+    headers['X-Helpdesk-Copy-Failed'] = '1';
   }
   if (env.EDGE_SECRET) {
     headers['X-Clozest-Edge'] = env.EDGE_SECRET;

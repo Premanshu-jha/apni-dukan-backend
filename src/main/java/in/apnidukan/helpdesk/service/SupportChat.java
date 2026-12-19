@@ -12,6 +12,9 @@ import in.apnidukan.helpdesk.repo.SupportChatStore;
 import in.apnidukan.helpdesk.repo.SupportChatStore.ChatRow;
 import in.apnidukan.helpdesk.repo.TicketStore;
 import in.apnidukan.helpdesk.service.TicketService.MessageFile;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +64,13 @@ public class SupportChat {
      * in numbers (everybody's messages share those). The app keeps each number once.
      */
     static final int OVERLAP = 5;
+    /** The most lines between the messages of one page. */
+    static final int TURNS = 200;
+    /** Unread answers are counted up to this ("99+" in the apps). */
+    static final int UNREAD_MAX = 100;
+    static final int PREVIEW = 120;
+    private static final Instant ALWAYS = Instant.parse("9999-01-01T00:00:00Z");
+    private static final Logger log = LoggerFactory.getLogger(SupportChat.class);
 
     private final SupportChatStore chat;
     private final TicketStore store;
@@ -82,12 +93,21 @@ public class SupportChat {
         this.clock = clock;
     }
 
-    /** 429 TOO_MANY_REQUESTS past {@value #CALLS_PER_MINUTE} calls a minute. Called before any transaction. */
+    /**
+     * 429 TOO_MANY_REQUESTS past {@value #CALLS_PER_MINUTE} calls a minute (reading one of "My requests" counts too).
+     * Called before any transaction. While Redis doesn't answer everyone is let through, as the salons' pages do:
+     * someone who needs help is never turned away for it, and what they may write is limited in the database anyway.
+     */
     public void requireCalm(UUID userId) {
         String key = "support-chat:" + userId;
-        if (!limits.tryHit(key, CALLS_PER_MINUTE, Duration.ofMinutes(1))) {
-            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
-                    "Too many tries. Wait a few seconds and try again.").retryAfter(limits.secondsLeft(key));
+        try {
+            if (!limits.tryHit(key, CALLS_PER_MINUTE, Duration.ofMinutes(1))) {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
+                        "Too many tries. Wait a few seconds and try again.").retryAfter(limits.secondsLeft(key));
+            }
+        } catch (DataAccessException redisDown) {
+            log.warn("Redis didn't answer the support chat's count ({}); letting it through",
+                    redisDown.getClass().getSimpleName());
         }
     }
 
@@ -114,8 +134,66 @@ public class SupportChat {
             rows = Stream.concat(chat.before(userId, after + 1, OVERLAP).stream(), rows.stream()).toList();
         }
         Instant now = clock.instant();
-        Optional<Ticket> current = chat.current(userId, Instant.EPOCH).flatMap(store::find);
-        return new ChatView(shown(rows), more, current.map(t -> RequestView.of(t, now)).orElse(null));
+        return new ChatView(shown(rows), more, request(userId, now), turns(userId, rows, before, after != null && more));
+    }
+
+    private RequestView request(UUID userId, Instant now) {
+        return chat.current(userId, Instant.EPOCH).flatMap(store::find).map(t -> RequestView.of(t, now)).orElse(null);
+    }
+
+    /**
+     * The lines between the messages of this page ("Solved", "Opened again", "A new request"): from its first message up
+     * to the one after its last. Every turn belongs to one page when reading back; a screen that stays open may be given
+     * one again, placed anew.
+     * @param cut more messages follow this page: what happened after its last one comes with them
+     */
+    private List<EventView> turns(UUID userId, List<ChatRow> rows, Long before, boolean cut) {
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        ChatRow next = before == null ? null : chat.after(userId, before - 1, 1).stream().findFirst().orElse(null);
+        ChatRow last = rows.get(rows.size() - 1);
+        Instant to = cut ? last.at() : next == null ? ALWAYS : next.at();
+        List<ChatRow> placed = new ArrayList<>(rows);
+        if (next != null) {
+            placed.add(next);
+        }
+        return chat.turns(userId, rows.get(0).at(), to, TURNS).stream().filter(e -> !e.theFirst()).map(e -> {
+            boolean solved = e.event().equals("RESOLVED");
+            // What opened a request is the message of that moment: the line stands above it. A solve stands below the answer
+            Long above = placed.stream().filter(r -> solved ? r.at().isAfter(e.at()) : !r.at().isBefore(e.at()))
+                    .findFirst().map(ChatRow::seq).orElse(null);
+            return new EventView(e.id(), solved ? EventType.SOLVED : e.event().equals("CREATED") ? EventType.NEW_REQUEST
+                    : EventType.REOPENED, Ticket.label(e.number()), e.at(), above);
+        }).toList();
+    }
+
+    /**
+     * The chat in short, for the home page and the "Help" page: how many of support's answers they haven't read, the
+     * newest one, and the request. Who never opened the chat since this is kept: only answers of the last 7 days count.
+     */
+    @Transactional(readOnly = true)
+    public StateView state(UUID userId) {
+        Instant now = clock.instant();
+        SupportChatStore.Read read = chat.read(userId);
+        int unread = chat.unread(userId, read.seq(), read.said() ? Instant.EPOCH : now.minus(TicketService.CLOSED_AFTER),
+                UNREAD_MAX);
+        LastReply last = chat.lastReply(userId).map(r -> shown(List.of(r)).get(0)).map(m -> new LastReply(m.seq(),
+                m.supportName(), MessageText.subjectFrom(m.body(), PREVIEW), m.at(), !m.files().isEmpty())).orElse(null);
+        return new StateView(unread, read.seq(), last, request(userId, now));
+    }
+
+    /**
+     * They have read up to this message, on any of their phones. Never moves back; past their newest message it is that
+     * one (an answer that comes later is never read before it exists).
+     */
+    @Transactional
+    public StateView markRead(UUID userId, long seq) {
+        List<ChatRow> newest = chat.before(userId, Long.MAX_VALUE, 1);
+        if (!newest.isEmpty() && seq > 0) {
+            chat.markRead(userId, Math.min(seq, newest.get(0).seq()), clock.instant());
+        }
+        return state(userId);
     }
 
     /**
@@ -132,6 +210,7 @@ public class SupportChat {
         String screen = TicketService.about(in.about());
         // With files the words may be left out (a voice message says it itself)
         String text = MessageText.clean("message", in.message(), files.isEmpty() ? 1 : 0, TicketService.MESSAGE_MAX);
+        requireTopicOfTheApp(in);
         requireVisitAllowed(in);
         if (in.bookingId() != null && visits.ofCustomer(userId, in.bookingId()).isEmpty()) {
             throw new ApiException(HttpStatus.NOT_FOUND, "BOOKING_NOT_FOUND", "No such booking.");
@@ -142,7 +221,7 @@ public class SupportChat {
         if (saved.isPresent()) {
             return sent(Outcome.REPEATED, saved.get(), clock.instant());
         }
-        int perDay = users.verifiedEmail(userId).isPresent() ? PER_DAY : PER_DAY_NO_EMAIL;
+        int perDay = perDay(users, userId);
         requireRoom(userId, perDay, clock.instant());
         // Only a message that may need somebody given to it takes the helpdesk-wide lock (as TicketService.addToMine)
         Optional<Ticket> seen = current(userId, clock.instant());
@@ -189,6 +268,14 @@ public class SupportChat {
         return chat.current(userId, now.minus(TicketService.CLOSED_AFTER)).flatMap(store::find);
     }
 
+    /** "Problem with a salon" is a customer's choice, "My salon or plan" a salon's. */
+    private static void requireTopicOfTheApp(Message in) {
+        if (in.topic() == SupportTopic.SALON_PROBLEM && in.app() != TicketSource.CUSTOMER
+                || in.topic() == SupportTopic.MY_SALON && in.app() != TicketSource.PARTNER) {
+            throw invalid("topic", "SALON_PROBLEM only from the customer app, MY_SALON only from the partner app");
+        }
+    }
+
     /** A visit goes with "My booking" or "Problem with a salon", from the app people book in. */
     private static void requireVisitAllowed(Message in) {
         if (in.bookingId() != null && (in.app() != TicketSource.CUSTOMER
@@ -198,17 +285,30 @@ public class SupportChat {
     }
 
     private void requireRoom(UUID userId, int perDay, Instant now) {
-        requireRoom(userId, PER_HOUR, Duration.ofHours(1), "You've written a lot in the last hour. We'll read those "
-                + "first.", now);
-        requireRoom(userId, perDay, Duration.ofDays(1), "You've written a lot today. We'll read those first.", now);
+        Instant hour = chat.fullSince(userId, now.minus(Duration.ofHours(1)), PER_HOUR);
+        if (hour != null) {
+            throw enough("You've written a lot in the last hour. We'll read those first.", hour.plus(Duration.ofHours(1)),
+                    now);
+        }
+        Instant day = chat.fullSince(userId, now.minus(Duration.ofDays(1)), perDay);
+        if (day != null) {
+            throw enoughToday(day, now);
+        }
     }
 
-    private void requireRoom(UUID userId, int most, Duration in, String words, Instant now) {
-        Instant first = chat.fullSince(userId, now.minus(in), most);
-        if (first != null) {
-            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_MESSAGES", words)
-                    .retryAfter(Math.max(1, Duration.between(now, first.plus(in)).toSeconds() + 1));
-        }
+    /** The messages this person may write in 24 hours, here and on "My requests" together. */
+    static int perDay(UserDirectory users, UUID userId) {
+        return users.verifiedEmail(userId).isPresent() ? PER_DAY : PER_DAY_NO_EMAIL;
+    }
+
+    /** @param first the message that has to be a day old before they may write again */
+    static ApiException enoughToday(Instant first, Instant now) {
+        return enough("You've written a lot today. We'll read those first.", first.plus(Duration.ofDays(1)), now);
+    }
+
+    private static ApiException enough(String words, Instant again, Instant now) {
+        return new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_MESSAGES", words)
+                .retryAfter(Math.max(1, Duration.between(now, again).toSeconds() + 1));
     }
 
     /** The team's title for a new ticket: the first words, else what was tapped, else that it is a voice message or file. */
@@ -273,11 +373,39 @@ public class SupportChat {
      * @param messages oldest first
      * @param hasMore  there are more, further in the direction asked
      * @param request  the request the next message goes to, or the last one; null when nothing was written in an app yet
+     * @param events   the lines between these messages, oldest first
      */
-    public record ChatView(List<MessageView> messages, boolean hasMore, RequestView request) {
+    public record ChatView(List<MessageView> messages, boolean hasMore, RequestView request, List<EventView> events) {
         public ChatView {
             messages = List.copyOf(messages);
+            events = List.copyOf(events);
         }
+    }
+
+    /** A request was solved, opened again, or a new one began (the very first has no line). */
+    public enum EventType { SOLVED, REOPENED, NEW_REQUEST }
+
+    /**
+     * A line between two messages.
+     * @param id        its own; the same one given again (a screen that stays open) replaces the earlier
+     * @param number    the request it is about ("CLZ-1042")
+     * @param beforeSeq the message it stands above; null: below the newest
+     */
+    public record EventView(long id, EventType type, String number, Instant at, Long beforeSeq) {
+    }
+
+    /**
+     * The chat in short.
+     * @param unread    support's answers they haven't read, up to {@value #UNREAD_MAX}
+     * @param readSeq   how far they have read: the "New" line stands above the first answer after it; 0: nothing yet
+     * @param lastReply support's newest answer; null for none
+     * @param request   as in {@link ChatView}
+     */
+    public record StateView(int unread, long readSeq, LastReply lastReply, RequestView request) {
+    }
+
+    /** @param preview its first words, at most {@value #PREVIEW} characters; empty when it is only files */
+    public record LastReply(long seq, String supportName, String preview, Instant at, boolean hasFiles) {
     }
 
     /**

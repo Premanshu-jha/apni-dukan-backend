@@ -89,8 +89,7 @@ public class TeamWorkJob {
         int queued = 0;
         for (TeamWork one : work) {
             try {
-                List<Item> waiting = one.waiting(team, now);
-                Integer told = transactions.execute(s -> tell(one, waiting, people.keySet(), now));
+                Integer told = transactions.execute(s -> tell(one, team, now));
                 queued += told == null ? 0 : told;
             } catch (RuntimeException e) {   // one module's trouble never silences the others; tried again next round
                 log.warn("Team notifications of {} failed: {}", one.kinds(), e.getClass().getSimpleName());
@@ -99,7 +98,14 @@ public class TeamWorkJob {
         return queued;
     }
 
-    private int tell(TeamWork source, List<Item> waiting, Set<UUID> people, Instant now) {
+    /**
+     * One module's work, in one transaction. Rounds take turns (a lock until it ends): the lease is for 2 minutes, and a
+     * server that hung longer than that would otherwise tell the same thing beside the next one.
+     */
+    private int tell(TeamWork source, TeamWork.Team team, Instant now) {
+        store.lockRound();
+        List<Item> waiting = source.waiting(team, now);
+        Set<UUID> people = team.everyone();
         Map<Told, Long> had = store.told(people);
         had.keySet().removeIf(t -> !source.kinds().contains(t.kind()));
         Map<Told, Long> remember = new HashMap<>();

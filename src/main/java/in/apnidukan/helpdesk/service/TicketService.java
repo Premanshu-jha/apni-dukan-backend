@@ -171,8 +171,13 @@ public class TicketService {
         users.requireCompleteProfile(userId);
         String email = users.verifiedEmail(userId).orElseThrow(() -> new ApiException(HttpStatus.FORBIDDEN,
                 "PROFILE_INCOMPLETE", "Verify your email first.", Map.of("missing", List.of("email"))));
-        Instant now = clock.instant();
         assigner.lock();
+        store.lockPerson(userId);
+        // Asked of the database again, not of the profile read before it waited: deleted meanwhile
+        if (!users.lockIfActive(userId)) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
+        }
+        Instant now = clock.instant();   // after the locks, as every message's
         // The answer to their send was lost and they sent it again (its files are on a question of theirs already)
         Optional<Ticket> same = sameQuestion(userId, text, sent, now);
         if (same.isPresent()) {
@@ -1433,36 +1438,27 @@ public class TicketService {
             throw new ApiException(HttpStatus.CONFLICT, "TICKET_CHANGED",
                     "This ticket changed meanwhile. Check it again, then choose.");
         }
-        List<TicketMessage> messages = store.messages(t.id());
-        TicketMessage m = messages.stream().filter(x -> x.seq() == seq).findFirst()
-                .orElseThrow(() -> ApiException.notFound("Message"));
+        TicketMessage m = store.message(t.id(), seq).orElseThrow(() -> ApiException.notFound("Message"));
         if (!theirs(t, m)) {
             throw ApiException.badRequest("NOT_THEIRS", "Only a message from them (proven to be theirs) can be moved "
                     + "to a new ticket.");
         }
-        TicketMessage first = messages.stream().filter(x -> x.direction().equals("IN")).findFirst().orElseThrow();
-        if (first.id().equals(m.id())) {
+        if (store.firstIncoming(t.id()).orElseThrow().id().equals(m.id())) {
             throw ApiException.badRequest("FIRST_MESSAGE",
                     "This is the message the ticket began with, so it stays. Move a later one.");
         }
-        List<TicketMessage> moving = andLater
-                ? messages.stream().filter(x -> x.seq() >= seq && theirs(t, x)).toList() : List.of(m);
         Instant now = clock.instant();
         String subject = m.body().isBlank() ? "(a file they sent)" : MessageText.subjectFrom(m.body(), SUBJECT_MAX);
         Ticket made = tagged(store.insert(t.source(), subject, t.requesterId(), t.requesterEmail(), t.requesterName(),
                 t.requesterPhone(), t.assigneeId(), t.senderVerified(), now));
         store.copyRouting(made.id(), t.id());
-        for (TicketMessage x : moving) {
-            if (!store.moveMessage(x.id(), t.id(), made.id())) {
-                throw new ApiException(HttpStatus.CONFLICT, "TICKET_CHANGED",
-                        "This ticket changed meanwhile. Check it again, then choose.");
-            }
-        }
+        // The ticket is locked, so nothing is added or moved meanwhile; a long ticket's other messages are never read
+        List<Instant> moved = store.moveMessages(t.id(), made.id(), t.requesterId(), seq, andLater ? Long.MAX_VALUE : seq);
         store.datesFromMessages(made.id(), m.createdAt(), now);
-        putBack(t, messages, moving, now);
+        putBack(t, moved, now);
         String who = name(adminId);
-        store.addEvent(t.id(), adminId, "MOVED_OUT", (moving.size() == 1 ? "Their message of "
-                + shownTime(m.createdAt()) : "Their " + moving.size() + " messages from " + shownTime(m.createdAt()))
+        store.addEvent(t.id(), adminId, "MOVED_OUT", (moved.size() == 1 ? "Their message of "
+                + shownTime(m.createdAt()) : "Their " + moved.size() + " messages from " + shownTime(m.createdAt()))
                 + " moved to " + made.label() + " by " + who, made.id(), now);
         store.addEvent(made.id(), adminId, "CREATED", "Moved from " + t.label() + " by " + who, now);
         store.addEvent(made.id(), null, made.assigneeId() == null ? "UNASSIGNED" : "ASSIGNED",
@@ -1482,15 +1478,15 @@ public class TicketService {
         return t.requesterId() != null ? t.requesterId().equals(m.authorId()) : m.senderVerified();
     }
 
-    /** The old ticket after messages left it: as it was before them (see moveMessage). */
-    private void putBack(Ticket t, List<TicketMessage> before, List<TicketMessage> moved, Instant now) {
-        Set<UUID> gone = new HashSet<>();
-        moved.forEach(x -> gone.add(x.id()));
-        List<TicketMessage> left = before.stream().filter(x -> !gone.contains(x.id())).toList();
-        TicketMessage newest = left.get(left.size() - 1);
-        boolean reopener = t.reopenedAt() != null && moved.stream().anyMatch(x -> x.createdAt().equals(t.reopenedAt()));
-        boolean theirsSince = reopener && left.stream()
-                .anyMatch(x -> x.direction().equals("IN") && x.createdAt().isAfter(t.reopenedAt()));
+    /**
+     * The old ticket after messages left it: as it was before them (see moveMessage).
+     * @param moved when each message that left was written
+     */
+    private void putBack(Ticket t, List<Instant> moved, Instant now) {
+        TicketMessage newest = store.lastMessage(t.id()).orElseThrow();   // the one it began with always stays
+        boolean reopener = t.reopenedAt() != null && moved.contains(t.reopenedAt());
+        boolean theirsSince = reopener && store.lastIncoming(t.id())
+                .filter(x -> x.createdAt().isAfter(t.reopenedAt())).isPresent();
         if (reopener && !theirsSince) {
             // Resolved again, as before the moved message opened it: its resolve time and its earlier due day back
             Instant resolvedAt = store.lastEventBefore(t.id(), "RESOLVED", false, t.reopenedAt());
@@ -1665,7 +1661,8 @@ public class TicketService {
      * order: 400 VALIDATION_FAILED (2 to 5,000 characters, a bad {@code about}); 404 when it isn't theirs; 409
      * TICKET_CLOSED when it was resolved more than 7 days ago (a new request instead); the same send repeated after a
      * lost answer (same words and files, within 2 minutes, still the newest, not resolved since) is kept once; 429
-     * TOO_MANY_MESSAGES past 20 an hour; 429 TOO_MANY_REOPENS when this resolved ticket was opened again 3 times in
+     * TOO_MANY_MESSAGES past 20 an hour, or past a day's messages here and in the support chat together (150; 100
+     * without a verified email); 429 TOO_MANY_REOPENS when this resolved ticket was opened again 3 times in
      * the last day.
      * @param about the app screen it was written from (a key such as "bookings"), or null
      */
@@ -1717,6 +1714,10 @@ public class TicketService {
         if (store.messagesBySince(userId, now.minus(Duration.ofHours(1))) >= APP_MESSAGES_PER_HOUR) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_MESSAGES",
                     "You've written a lot in the last hour. We'll read those first.");
+        }
+        Instant full = chats.fullSince(userId, now.minus(Duration.ofDays(1)), SupportChat.perDay(users, userId));
+        if (full != null) {
+            throw SupportChat.enoughToday(full, now);
         }
         if (t.status() == TicketStatus.RESOLVED
                 && store.reopensSince(t.id(), now.minus(Duration.ofDays(1))) >= REOPENS_PER_DAY) {
@@ -2072,7 +2073,7 @@ public class TicketService {
                 || (t.assigneeId() == null && role == TeamRole.SUPER_ADMIN))) {
             // Read by whoever holds it (or a super admin opening an Unassigned one): no longer "New message" in the
             // lists until they write again. Someone else looking in leaves it for the holder.
-            store.seenBySupport(t.id(), messages.get(messages.size() - 1).seq());
+            store.seenBySupport(t.id(), messages.get(messages.size() - 1).seq(), adminId);
         }
         Optional<TicketMessage> first = store.firstIncoming(t.id());
         List<TicketEvent> events = store.events(t.id());

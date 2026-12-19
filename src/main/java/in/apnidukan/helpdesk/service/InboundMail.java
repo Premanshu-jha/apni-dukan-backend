@@ -1,16 +1,19 @@
 package in.apnidukan.helpdesk.service;
 
 import in.apnidukan.common.files.EmailedFiles;
+import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.helpdesk.domain.EmailAttachment;
 import in.apnidukan.helpdesk.service.TicketService.Received;
 import in.apnidukan.common.error.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -43,8 +46,10 @@ public class InboundMail {
 
     private final TicketService tickets;
     private final EmailedFiles files;
+    private final RateLimiter limits;
 
-    public InboundMail(TicketService tickets, EmailedFiles files) {
+    public InboundMail(TicketService tickets, EmailedFiles files, RateLimiter limits) {
+        this.limits = limits;
         this.tickets = tickets;
         this.files = files;
     }
@@ -66,6 +71,12 @@ public class InboundMail {
             key.ifPresent(files::dropInbound);   // nobody will read it here: the whole email is in the support Gmail
             return tickets.receive(email, List.of());
         }
+        if (!mayRead(email.ticketNumber())) {
+            log.warn("Over {} big emails an hour naming ticket {}: not read, left in the support inbox", BIG_PER_TICKET_HOUR,
+                    email.ticketNumber());
+            files.dropInbound(key.get());
+            return Received.IGNORED;
+        }
         // A big email is read whole (up to 25 MB, several copies while it is read): a few at a time
         if (!acquire()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "INBOX_BUSY",
@@ -86,6 +97,19 @@ public class InboundMail {
             return withFiles(whole, parked.get());
         } finally {
             busy.release();
+        }
+    }
+
+    /**
+     * One more big email read for this ticket? Counted before reading, because who sent it is known only from the whole of
+     * it: anyone can name a ticket and write its person's address. Past the limit nothing is lost: the worker only lets go
+     * of an email once its copy is in the support inbox. Redis not answering: read (a few at a time anyway).
+     */
+    private boolean mayRead(Long ticket) {
+        try {
+            return limits.tryHit("inbound-big:" + ticket, BIG_PER_TICKET_HOUR, Duration.ofHours(1));
+        } catch (DataAccessException redisDown) {
+            return true;
         }
     }
 
@@ -161,6 +185,8 @@ public class InboundMail {
         }
     }
 
+    /** Big emails read for one ticket in an hour: a person sends a few, a script with their address many. */
+    static final int BIG_PER_TICKET_HOUR = 10;
     /** Big emails read at once (each may hold ~100 MB while it is read); the rest wait, then 503 (the worker tries again). */
     static final int BIG_AT_ONCE = 2;
     static final int MAX_WAIT_SECONDS = 20;

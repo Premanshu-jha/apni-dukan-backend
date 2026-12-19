@@ -1,5 +1,6 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.common.notify.LockScreenName;
 import in.apnidukan.common.notify.TeamWork;
 import in.apnidukan.shops.repo.ShopReviewStore;
 import org.springframework.stereotype.Component;
@@ -17,6 +18,8 @@ import java.util.stream.Stream;
 public class ShopTeamWork implements TeamWork {
 
     static final String CHECK = "TEAM_SHOP_CHECK";
+    /** The longest name on a lock screen. */
+    static final int NAME = 40;
 
     private final ShopReviewStore store;
 
@@ -32,7 +35,8 @@ public class ShopTeamWork implements TeamWork {
     @Override
     public List<Item> waiting(Team team, Instant now) {
         return store.toCheck(team.everyone(), !team.superAdmins().isEmpty()).stream().flatMap(s -> {
-            String body = s.again() ? s.name() + " sent something again to check." : s.name() + " waits for approval.";
+            String body = s.again() ? LockScreenName.of(s.name(), NAME, "A business") + " sent something again to check."
+                    : LockScreenName.of(s.name(), NAME, "A new business") + " waits for approval.";
             return (s.assigneeId() != null ? Stream.of(s.assigneeId()) : team.superAdmins().stream())
                     .map(userId -> new Item(userId, CHECK, s.id().toString(), s.since().toEpochMilli(),
                             s.since().toEpochMilli() - 1, false, "To check", body, "/shops/" + s.id()));

@@ -96,6 +96,11 @@ public class TeamDeviceStore {
                 limit);
     }
 
+    /** One round of telling at a time, on all servers, until the transaction ends. */
+    public void lockRound() {
+        jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(7303)) l", Long.class);
+    }
+
     /** One thing a person was told about. */
     public record Told(UUID userId, String kind, String item) {
     }

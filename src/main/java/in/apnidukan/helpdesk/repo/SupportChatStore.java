@@ -46,6 +46,23 @@ public class SupportChatStore {
             + "AND source IN ('CUSTOMER', 'PARTNER') AND callback_at IS NULL AND (status <> 'RESOLVED' "
             + "OR resolved_at >= ?) ORDER BY (status = 'RESOLVED'), last_message_at DESC, id LIMIT 1";
 
+    /** The lines between the messages: their tickets' beginnings, resolves and reopens (ix_ticket_events_turns). */
+    private static final String TURNS = "SELECT e.id, e.event, e.at, t.number, e.event = 'CREATED' AND t.number = "
+            + "(SELECT min(f.number) FROM tickets f WHERE f.requester_id = t.requester_id) AS the_first FROM tickets t "
+            + "JOIN ticket_events e ON e.ticket_id = t.id WHERE t.requester_id = ? AND e.event IN ('CREATED', 'RESOLVED', "
+            + "'REOPENED') AND e.at >= ? AND e.at < ? ORDER BY e.at DESC, e.id DESC LIMIT ?";
+    private static final String LAST_REPLY = "SELECT " + ROW_COLUMNS + " FROM tickets t CROSS JOIN LATERAL (SELECT * FROM "
+            + "ticket_messages WHERE ticket_id = t.id AND direction = 'OUT' ORDER BY seq DESC LIMIT 1) m "
+            + "WHERE t.requester_id = ? ORDER BY m.seq DESC LIMIT 1";
+    /** Their own newest message's number (0: none), and how far they had read (null: never said). */
+    private static final String READ = "SELECT COALESCE((SELECT max(m.seq) FROM tickets t CROSS JOIN LATERAL (SELECT seq "
+            + "FROM ticket_messages WHERE ticket_id = t.id AND direction = 'IN' AND author_id = t.requester_id "
+            + "ORDER BY seq DESC LIMIT 1) m WHERE t.requester_id = ?), 0) AS wrote, "
+            + "(SELECT seq FROM support_chat_reads WHERE user_id = ?) AS read";
+    private static final String UNREAD = "SELECT count(*) FROM (SELECT 1 FROM tickets t CROSS JOIN LATERAL (SELECT 1 FROM "
+            + "ticket_messages WHERE ticket_id = t.id AND direction = 'OUT' AND seq > ? AND created_at >= ? "
+            + "ORDER BY seq LIMIT ?) m WHERE t.requester_id = ? LIMIT ?) u";
+
     private static final RowMapper<ChatRow> ROW = (rs, i) -> new ChatRow(rs.getObject("id", UUID.class),
             rs.getLong("seq"), rs.getObject("ticket_id", UUID.class), rs.getLong("number"),
             "OUT".equals(rs.getString("direction")), rs.getObject("author_id", UUID.class), rs.getString("body"),
@@ -69,6 +86,58 @@ public class SupportChatStore {
     /** The first {@code limit} messages after {@code seq}, oldest first. */
     public List<ChatRow> after(UUID personId, long seq, int limit) {
         return jdbc.query(NEWER, ROW, seq, personId, limit, personId, limit);
+    }
+
+    /** A turn of one of their tickets: it began (CREATED; {@code theFirst}: the first they ever had), RESOLVED, REOPENED. */
+    public record Turn(long id, String event, Instant at, long number, boolean theFirst) {
+    }
+
+    /** The newest {@code limit} turns from {@code from} up to (not at) {@code to}, oldest first. */
+    public List<Turn> turns(UUID personId, Instant from, Instant to, int limit) {
+        List<Turn> newestFirst = new ArrayList<>(jdbc.query(TURNS, (rs, i) -> new Turn(rs.getLong("id"),
+                rs.getString("event"), rs.getTimestamp("at").toInstant(), rs.getLong("number"),
+                rs.getBoolean("the_first")), personId, Timestamp.from(from), Timestamp.from(to), limit));
+        Collections.reverse(newestFirst);
+        return newestFirst;
+    }
+
+    /** Support's newest answer, if there is one. */
+    public Optional<ChatRow> lastReply(UUID personId) {
+        return jdbc.query(LAST_REPLY, ROW, personId).stream().findFirst();
+    }
+
+    /**
+     * How far they have read: up to the number they said, or their own newest message if that is later.
+     * @param said they have said it at least once (else support's older answers were never counted)
+     */
+    public record Read(long seq, boolean said) {
+    }
+
+    public Read read(UUID personId) {
+        return jdbc.queryForObject(READ, (rs, i) -> {
+            long wrote = rs.getLong("wrote");
+            long read = rs.getLong("read");
+            boolean said = !rs.wasNull();
+            return new Read(Math.max(wrote, read), said);
+        }, personId, personId);
+    }
+
+    /** Support's answers after {@code seq}, not older than {@code since}; counted up to {@code most}. */
+    public int unread(UUID personId, long seq, Instant since, int most) {
+        Integer n = jdbc.queryForObject(UNREAD, Integer.class, seq, Timestamp.from(since), most, personId, most);
+        return n == null ? 0 : n;
+    }
+
+    /** They have read up to {@code seq}: kept, and never moved back (an older screen on another phone). */
+    public void markRead(UUID personId, long seq, Instant now) {
+        jdbc.update("INSERT INTO support_chat_reads AS r (user_id, seq, read_at) VALUES (?, ?, ?) ON CONFLICT (user_id) "
+                + "DO UPDATE SET seq = EXCLUDED.seq, read_at = EXCLUDED.read_at WHERE r.seq < EXCLUDED.seq",
+                personId, seq, Timestamp.from(now));
+    }
+
+    /** Their account was deleted. */
+    public void forgetRead(UUID personId) {
+        jdbc.update("DELETE FROM support_chat_reads WHERE user_id = ?", personId);
     }
 
     /** Their message with the app's own id, if it was saved already (ux_ticket_messages_client). */

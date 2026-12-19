@@ -284,10 +284,11 @@ public class TicketStore {
         return out;
     }
 
-    /** A support person opened the ticket with everything up to {@code seq} on screen (never moves backwards). */
-    public void seenBySupport(UUID ticketId, long seq) {
-        jdbc.update("UPDATE tickets SET support_seen_seq = ? WHERE id = ? AND (support_seen_seq IS NULL "
-                + "OR support_seen_seq < ?)", seq, ticketId, seq);
+    /** This support person opened the ticket with everything up to {@code seq} on screen (never moves backwards). */
+    public void seenBySupport(UUID ticketId, long seq, UUID by) {
+        jdbc.update("UPDATE tickets SET support_seen_seq = ?, support_seen_by = ? WHERE id = ? AND (support_seen_seq IS NULL "
+                + "OR support_seen_seq < ? OR (support_seen_seq = ? AND support_seen_by IS DISTINCT FROM ?))",
+                seq, by, ticketId, seq, seq, by);
     }
 
     /** The person's open (not resolved) tickets, newest first: all of them up to {@code limit} (the apps' picker). */
@@ -300,16 +301,20 @@ public class TicketStore {
     }
 
     /**
-     * Moves one message (and its files) to another ticket. Its seq stays, so both conversations keep their order.
-     * @return whether it was on {@code fromTicketId} (false: moved or gone meanwhile)
+     * Moves the person's own messages numbered {@code fromSeq} to {@code toSeq} (and their files) to another ticket, in one
+     * statement however many. Each seq stays, so both conversations keep their order.
+     * @param requesterId whose messages; null (a ticket with no account): those whose sender was proven
+     * @return when each of them was written
      */
-    public boolean moveMessage(UUID messageId, UUID fromTicketId, UUID toTicketId) {
-        int moved = jdbc.update("UPDATE ticket_messages SET ticket_id = ? WHERE id = ? AND ticket_id = ?",
-                toTicketId, messageId, fromTicketId);
-        if (moved == 1) {
-            jdbc.update("UPDATE ticket_message_files SET ticket_id = ? WHERE message_id = ?", toTicketId, messageId);
-        }
-        return moved == 1;
+    public List<Instant> moveMessages(UUID fromTicketId, UUID toTicketId, UUID requesterId, long fromSeq, long toSeq) {
+        List<Instant> moved = jdbc.query("UPDATE ticket_messages SET ticket_id = ? WHERE ticket_id = ? AND seq BETWEEN ? "
+                        + "AND ? AND direction = 'IN' AND CASE WHEN CAST(? AS uuid) IS NULL THEN sender_verified "
+                        + "ELSE author_id = CAST(? AS uuid) END RETURNING created_at",
+                (rs, i) -> rs.getTimestamp(1).toInstant(), toTicketId, fromTicketId, fromSeq, toSeq, requesterId,
+                requesterId);
+        jdbc.update("UPDATE ticket_message_files f SET ticket_id = ? FROM ticket_messages m WHERE f.ticket_id = ? "
+                + "AND m.id = f.message_id AND m.ticket_id = ?", toTicketId, fromTicketId, toTicketId);
+        return moved;
     }
 
     /** A ticket's dates set from its messages: created at {@code createdAt}, last activity its newest message. */
@@ -539,12 +544,6 @@ public class TicketStore {
         return at == null ? null : at.toInstant();
     }
 
-    public List<TicketMessage> messages(UUID ticketId) {
-        return jdbc.query("SELECT id, seq, direction, author_id, body, attachments, sender_verified, created_at, "
-                        + "whatsapp_id IS NOT NULL AS whatsapp, about, about_app, topic, booking_id "
-                        + "FROM ticket_messages WHERE ticket_id = ? ORDER BY seq", MESSAGE, ticketId);
-    }
-
     private static final String ONE_TICKETS = "SELECT id, seq, direction, author_id, body, attachments, sender_verified, "
             + "created_at, whatsapp_id IS NOT NULL AS whatsapp, about, about_app, topic, booking_id "
             + "FROM ticket_messages WHERE ticket_id = ? ";
@@ -555,6 +554,11 @@ public class TicketStore {
                 + "AND seq < ? ORDER BY seq DESC LIMIT ?", MESSAGE, ticketId, seq, limit));
         java.util.Collections.reverse(newestFirst);
         return newestFirst;
+    }
+
+    /** One message of the ticket. */
+    public Optional<TicketMessage> message(UUID ticketId, long seq) {
+        return jdbc.query(ONE_TICKETS + "AND seq = ?", MESSAGE, ticketId, seq).stream().findFirst();
     }
 
     /** The message the ticket began with (the person's first). */
@@ -767,13 +771,15 @@ public class TicketStore {
      * An open ticket as the team's notifications see it.
      * @param open        it waits on us (not on the person)
      * @param lastIn      the seq of the person's newest message (0: none); {@code seen}: how far support had read
-     * @param givenByHand it was last given to its holder by someone else, not by the helpdesk
+     * @param toRead      read by someone before its holder, who was given it since and hasn't opened it (by a super admin,
+     *                    or by the helpdesk when the one before went away); not one read before that was kept
      * @param dueFrom     when it came in, or was opened again by them
-     * @param callbackBy  a "Call me back" not made yet: by when; null for any other ticket
+     * @param callbackBy  a "Call me back" not made yet: by when; null for any other ticket; {@code wroteSince}: the
+     *                    person wrote more on it after asking
      */
     public record Waiting(UUID id, long number, UUID assigneeId, UUID requesterId, String requesterName, boolean open,
-                          long lastIn, long seen, boolean givenByHand, Instant dueFrom, boolean notAcknowledged,
-                          Instant callbackAskedAt, Instant callbackBy) {
+                          long lastIn, long seen, boolean toRead, Instant dueFrom, boolean notAcknowledged,
+                          Instant callbackAskedAt, Instant callbackBy, boolean wroteSince) {
     }
 
     /**
@@ -786,22 +792,25 @@ public class TicketStore {
                        COALESCE((SELECT m.seq FROM ticket_messages m WHERE m.ticket_id = t.id AND m.direction = 'IN'
                                  ORDER BY m.seq DESC LIMIT 1), 0) AS last_in,
                        COALESCE(t.support_seen_seq, 0) AS seen,
-                       COALESCE((SELECT e.actor_id IS NOT NULL AND e.actor_id <> t.assignee_id FROM ticket_events e
-                                 WHERE e.ticket_id = t.id AND e.event IN ('ASSIGNED', 'REASSIGNED', 'UNASSIGNED')
-                                 ORDER BY e.id DESC LIMIT 1), false) AS by_hand,
+                       t.support_seen_by <> t.assignee_id
+                         AND (SELECT e.event FROM ticket_events e WHERE e.ticket_id = t.id
+                              AND e.event IN ('ASSIGNED', 'REASSIGNED', 'UNASSIGNED') ORDER BY e.id DESC LIMIT 1)
+                             = 'REASSIGNED' AS to_read,
                        COALESCE(t.reopened_at, t.created_at) AS due_from, t.not_acknowledged,
                        CASE WHEN t.callback_done_at IS NULL THEN t.callback_at END AS asked_at,
-                       CASE WHEN t.callback_done_at IS NULL THEN COALESCE(t.callback_due_at, t.callback_at) END AS call_by
+                       CASE WHEN t.callback_done_at IS NULL THEN COALESCE(t.callback_due_at, t.callback_at) END AS call_by,
+                       t.callback_at IS NOT NULL AND t.callback_done_at IS NULL AND EXISTS (SELECT 1 FROM ticket_messages m
+                         WHERE m.ticket_id = t.id AND m.direction = 'IN' ORDER BY m.seq OFFSET 1 LIMIT 1) AS wrote_since
                 FROM tickets t
                 WHERE t.status <> 'RESOLVED' AND (t.assignee_id = ANY (CAST(? AS uuid[]))
                       OR (CAST(? AS boolean) AND t.assignee_id IS NULL))
                 ORDER BY t.last_message_at, t.id""", (rs, i) -> new Waiting(rs.getObject("id", UUID.class),
                         rs.getLong("number"), rs.getObject("assignee_id", UUID.class),
                         rs.getObject("requester_id", UUID.class), rs.getString("requester_name"),
-                        rs.getBoolean("open"), rs.getLong("last_in"), rs.getLong("seen"), rs.getBoolean("by_hand"),
+                        rs.getBoolean("open"), rs.getLong("last_in"), rs.getLong("seen"), rs.getBoolean("to_read"),
                         rs.getTimestamp("due_from").toInstant(), rs.getBoolean("not_acknowledged"),
                         rs.getTimestamp("asked_at") == null ? null : rs.getTimestamp("asked_at").toInstant(),
-                        rs.getTimestamp("call_by") == null ? null : rs.getTimestamp("call_by").toInstant()),
+                        rs.getTimestamp("call_by") == null ? null : rs.getTimestamp("call_by").toInstant(), rs.getBoolean("wrote_since")),
                 "{" + String.join(",", people.stream().map(UUID::toString).toList()) + "}", unassigned);
     }
 

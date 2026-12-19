@@ -18,7 +18,15 @@ public interface SupportVisits {
     /** Bookings named on messages, by id (unknown ones are left out): one read for the bookings, one for the salons. */
     Map<UUID, Visit> find(Collection<UUID> bookingIds);
 
-    /** A booking as support and the person who made it see it. */
-    record Visit(UUID bookingId, String bookingNo, UUID salonId, String salonName, Instant startsAt) {
+    /**
+     * A booking as support and the person who made it see it.
+     * @param status     CONFIRMED, IN_SERVICE, COMPLETED, CANCELLED_..., NO_SHOW: as the booking has it
+     * @param barberName who it is (or was) with
+     * @param bookedAt   when they booked it
+     * @param startedAt  when the salon started it; null until then
+     * @param finishedAt when it was finished; null unless it was completed
+     */
+    record Visit(UUID bookingId, String bookingNo, UUID salonId, String salonName, Instant startsAt, String status,
+                 String barberName, Instant bookedAt, Instant startedAt, Instant finishedAt) {
     }
 }

@@ -1,6 +1,7 @@
 package in.apnidukan.helpdesk.service;
 
 import in.apnidukan.common.context.UserDirectory;
+import in.apnidukan.common.notify.LockScreenName;
 import in.apnidukan.common.notify.TeamWork;
 import in.apnidukan.helpdesk.domain.Ticket;
 import in.apnidukan.helpdesk.repo.TicketStore;
@@ -66,8 +67,10 @@ public class TicketTeamWork implements TeamWork {
         for (Waiting t : tickets) {
             Collection<UUID> to = t.assigneeId() != null ? List.of(t.assigneeId()) : team.superAdmins();
             UserDirectory.Person asker = t.requesterId() == null ? null : people.get(t.requesterId());
-            String name = TicketService.firstName(asker != null ? asker.name() : t.requesterName());
-            String who = name == null || name.isBlank() ? "Someone" : name.length() > 30 ? name.substring(0, 30) : name;
+            String full = asker != null ? asker.name() : t.requesterName();
+            // The whole name is looked at: "Win at example.com" has a harmless first word
+            String who = LockScreenName.of(full, Integer.MAX_VALUE, "Someone").equals("Someone") ? "Someone"
+                    : LockScreenName.of(TicketService.firstName(full), 30, "Someone");
             for (UUID userId : to) {
                 add(out, t, userId, who, now);
             }
@@ -81,9 +84,11 @@ public class TicketTeamWork implements TeamWork {
         if (t.callbackBy() != null) {
             out.add(once(userId, CALL_BACK, t, t.callbackAskedAt(), "Call back asked", who + " wants a call by "
                     + TIME.format(t.callbackBy()) + ", ticket " + label + "." + nobody));
-        } else if (t.open()) {
+        }
+        // Asking for the call is told as a call; what they wrote on that ticket afterwards, as a message
+        if (t.open() && (t.callbackBy() == null || t.wroteSince())) {
             boolean read = t.lastIn() <= t.seen();
-            if (read && t.givenByHand() && t.assigneeId() != null) {
+            if (read && t.toRead()) {
                 out.add(new Item(userId, WROTE, t.id().toString(), t.lastIn(), NEVER_TOLD, false, "A ticket for you",
                         "Ticket " + label + " was given to you.", url(t)));
             } else {

@@ -10,8 +10,9 @@ import java.util.Optional;
 /**
  * A voice message's type and length, read from the file itself, never from what the phone claims. What phones and
  * browsers record: WebM with Opus (Chrome, Android), Ogg with Opus (Firefox), MP4 with AAC (iPhone, whole or in
- * fragments) and bare AAC (Android recorders). A file with a picture track, with no sound, cut off, or with anything
- * after the recording is none of them. It only walks the containers' own structure (sizes are checked against what is there, every step
+ * fragments) and bare AAC (Android recorders). A file with a picture track, with no sound, or cut off is none of them.
+ * It doesn't prove that nothing else is in the file: parts a container lets a reader skip (an unknown WebM element, an MP4
+ * "free" box) can hold anything. So it is never opened by us, and is served as the sound type read here and nothing else. It only walks the containers' own structure (sizes are checked against what is there, every step
  * goes forward), and never decodes the sound.
  */
 public enum VoiceFormat {

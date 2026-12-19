@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -44,6 +45,26 @@ public class SupportChatController {
         UUID userId = currentUser.get().userId();
         chat.requireCalm(userId);
         return chat.read(userId, before, after);
+    }
+
+    /** The chat in short, for the home page: unread answers, the newest one, the request. */
+    @GetMapping("/state")
+    public SupportChat.StateView state() {
+        UUID userId = currentUser.get().userId();
+        chat.requireCalm(userId);
+        return chat.state(userId);
+    }
+
+    /** They have read up to this message (its seq); never moves back. Answers the state as it is now. */
+    @PutMapping("/read")
+    public SupportChat.StateView markRead(@Valid @RequestBody ReadUpTo body) {
+        UUID userId = currentUser.get().userId();
+        chat.requireCalm(userId);
+        return chat.markRead(userId, body.seq());
+    }
+
+    /** @param seq the newest message they have seen */
+    public record ReadUpTo(@NotNull Long seq) {
     }
 
     /**
