@@ -1419,7 +1419,7 @@ class AdminIntegrationTest {
     }
 
     private void approve(UUID shop) {
-        Reply r = post("/admin/shops/" + shop + "/approve", Map.of("version", version(shop)), boss);
+        Reply r = post("/admin/shops/" + shop + "/approve", Map.of("version", version(shop), "sameOwner", true), boss);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
     }
 

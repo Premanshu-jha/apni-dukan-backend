@@ -3175,7 +3175,7 @@ class SalonBookingIntegrationTest {
     /** The field team approves with the version it sees in its list. */
     private Reply approve(UUID shopId, UUID admin) {
         Object version = jdbc.queryForObject("SELECT version FROM shops WHERE id = ?", Long.class, shopId);
-        return post("/admin/shops/" + shopId + "/approve", Map.of("version", version), admin);
+        return post("/admin/shops/" + shopId + "/approve", Map.of("version", version, "sameOwner", true), admin);
     }
 
     private long rajuVersion() {

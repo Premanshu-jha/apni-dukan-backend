@@ -455,7 +455,7 @@ class ShopIntegrationTest {
     }
 
     @Test
-    void theVideoAndATradeLicenceStayAndAreCheckedAgainWhileAShopsAndEstablishmentsCertificateLeavesASalon() {
+    void theVideoStaysASalonsOldLicenceIsCheckedForAKiranaAndAKiranasCertificateLeavesASalon() {
         Map<?, ?> session = signIn(OWNER_PHONE);
         String access = (String) session.get("accessToken");
         UUID owner = UUID.fromString((String) ((Map<?, ?>) session.get("user")).get("id"));
@@ -477,7 +477,7 @@ class ShopIntegrationTest {
         assertThat(r.body().get("licenceCheckReason")).isNull();
         assertThat(jdbc.queryForObject("SELECT licence_check_due_at IS NOT NULL FROM shops", Boolean.class)).isTrue();
 
-        // A kirana's Shops and Establishments certificate, then back to a salon: it goes (a salon's can't be one)
+        // A kirana's Shops and Establishments certificate, then back to a salon: it goes (a salon needs none)
         UUID certificate = file(shopId, owner, "REG_DOC", "image/jpeg");
         Reply se = put("/shops/me/registration-document", Map.of("version", 1, "type", "SHOPS_ESTABLISHMENT",
                 "fileId", certificate.toString()), access);

@@ -1060,7 +1060,7 @@ class FieldAgentIntegrationTest {
     }
 
     private void approveAs(UUID shop, UUID who) {
-        Reply r = post("/admin/shops/" + shop + "/approve", Map.of("version", version(shop)), who);
+        Reply r = post("/admin/shops/" + shop + "/approve", Map.of("version", version(shop), "sameOwner", true), who);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
     }
 
