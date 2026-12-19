@@ -1,0 +1,514 @@
+package in.apnidukan.helpdesk;
+
+import in.apnidukan.common.security.AuthPrincipal;
+import in.apnidukan.common.security.JwtService;
+import in.apnidukan.common.security.SessionRevocations;
+import in.apnidukan.support.CapturingSenders;
+import in.apnidukan.support.TestClock;
+import in.apnidukan.support.TestContainers;
+import in.apnidukan.support.TestData;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.core.env.Environment;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.web.client.RestClient;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * "Chat with Clozest support" against real Postgres and Redis: one conversation per person over the tickets (a first
+ * message makes one, resolved it opens again within 7 days, later a new one), two messages at the same moment, pages,
+ * the visit of "Problem with a salon", voice messages, the hourly limit, and people without an email. Scenario rows:
+ * docs/scenarios.md section 34d.
+ */
+@EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import({CapturingSenders.class, SupportChatIntegrationTest.Fakes.class})
+class SupportChatIntegrationTest {
+
+    static final Instant NOW = Instant.parse("2026-12-19T06:30:00Z");   // noon in India
+    static final TestClock CLOCK = new TestClock(NOW);
+
+    @TestConfiguration
+    static class Fakes {
+        @Bean
+        @Primary
+        TestClock testClock() {
+            return CLOCK;
+        }
+    }
+
+    @DynamicPropertySource
+    static void containers(DynamicPropertyRegistry registry) {
+        TestContainers.register(registry);
+    }
+
+    @Autowired Environment environment;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired StringRedisTemplate redis;
+    @Autowired JwtService jwt;
+    @Autowired SessionRevocations sessions;
+
+    RestClient http;
+    UUID boss;
+    /** Signed in with a phone only: no name, no email. */
+    UUID ravi;
+
+    @BeforeEach
+    void setUp() {
+        http = RestClient.builder()
+                .requestFactory(new org.springframework.http.client.JdkClientHttpRequestFactory())
+                .baseUrl("http://localhost:" + environment.getProperty("local.server.port") + "/api/v1").build();
+        TestData.clean(jdbc);
+        redis.execute((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
+            connection.serverCommands().flushAll();
+            return null;
+        });
+        CLOCK.set(NOW);
+        boss = UUID.randomUUID();
+        TestData.user(jdbc, boss, "9000000001");
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', name = 'Prem Jha' WHERE id = ?", boss);
+        ravi = UUID.randomUUID();
+        TestData.bareUser(jdbc, ravi, "9000000002");
+    }
+
+    // ---------- one conversation ----------
+
+    @Test
+    void theFirstMessageStartsARequestWithoutAnEmailOrANameAndOurAnswerShowsInTheChat() {
+        assertThat(get("/helpdesk/chat", ravi).body()).isEqualTo(noChat());
+
+        Reply first = write(ravi, "Hi");
+        assertThat(first.status()).as(first.text()).isEqualTo(201);
+        assertThat(field(first.body(), "outcome")).isEqualTo("STARTED");
+        assertThat(field(field(first.body(), "request"), "status")).isEqualTo("OPEN");
+        assertThat(field(field(first.body(), "request"), "dueBy")).isEqualTo(NOW.plus(Duration.ofDays(15)).toString());
+        assertThat(count("ticket_emails")).isZero();   // nowhere to send one
+        assertThat(count("ticket_events WHERE event = 'ACK_IN_APP'")).isEqualTo(1);
+        assertThat(count("tickets WHERE not_acknowledged")).isZero();
+
+        CLOCK.advance(Duration.ofMinutes(1));
+        Reply second = write(ravi, "My booking is not showing");
+        assertThat(field(second.body(), "outcome")).isEqualTo("ADDED");
+        assertThat(count("tickets")).isEqualTo(1);
+
+        String ticket = ticket(first);
+        answer(ticket, "Found it. Please open the app again.", false);
+        List<?> messages = messages(get("/helpdesk/chat", ravi));
+        assertThat(messages).extracting(m -> field(m, "body")).containsExactly("Hi", "My booking is not showing",
+                "Found it. Please open the app again.");
+        assertThat(messages).extracting(m -> field(m, "fromSupport")).containsExactly(false, false, true);
+        assertThat(field(messages.get(2), "supportName")).isEqualTo("Prem");
+        assertThat(count("notification_jobs WHERE type = 'CUSTOMERHELP_REPLIED'")).isPositive();
+    }
+
+    @Test
+    void aResolvedRequestOpensAgainWithinSevenDaysAndLaterANewOneStartsInTheSameConversation() {
+        String first = ticket(write(ravi, "The price was wrong"));
+        answer(first, "Corrected.", true);
+        CLOCK.advance(Duration.ofDays(7));   // exactly 7 days: still the same request
+        assertThat(field(field(get("/helpdesk/chat", ravi).body(), "request"), "writingReopens")).isEqualTo(true);
+        Reply again = write(ravi, "It is wrong again");
+        assertThat(field(again.body(), "outcome")).isEqualTo("REOPENED");
+        assertThat(ticket(again)).isEqualTo(first);
+        assertThat(count("ticket_events WHERE event = 'ACK_IN_APP'")).isEqualTo(2);
+
+        answer(first, "Corrected again.", true);
+        CLOCK.advance(Duration.ofDays(7).plusSeconds(1));
+        Object request = field(get("/helpdesk/chat", ravi).body(), "request");
+        assertThat(field(request, "status")).isEqualTo("RESOLVED");
+        assertThat(field(request, "writingReopens")).isEqualTo(false);
+        Reply later = write(ravi, "Another question");
+        assertThat(field(later.body(), "outcome")).isEqualTo("STARTED");
+        assertThat(ticket(later)).isNotEqualTo(first);
+        // All of it in one conversation, and on "My requests" of an older app
+        assertThat(messages(get("/helpdesk/chat", ravi))).extracting(m -> field(m, "body")).containsExactly(
+                "The price was wrong", "Corrected.", "It is wrong again", "Corrected again.", "Another question");
+        assertThat((List<?>) get("/helpdesk/tickets", ravi).body()).hasSize(2);
+    }
+
+    @Test
+    void twoPhonesWritingTheFirstMessageAtTheSameMomentStartOneRequest() throws Exception {
+        List<Reply> both = atOnce(() -> write(ravi, "From my phone"), () -> write(ravi, "From my other phone"));
+        assertThat(both).allMatch(r -> r.status() == 201);
+        assertThat(both.stream().map(r -> (String) field(r.body(), "outcome")).sorted().toList())
+                .containsExactly("ADDED", "STARTED");
+        assertThat(count("tickets")).isEqualTo(1);
+        assertThat(count("ticket_messages")).isEqualTo(2);
+    }
+
+    @Test
+    void theSameMessageSentTwiceIsOneAlsoAtTheSameMoment() throws Exception {
+        UUID id = UUID.randomUUID();
+        List<Reply> both = atOnce(() -> write(ravi, message("Hello", id)), () -> write(ravi, message("Hello", id)));
+        assertThat(both.stream().map(Reply::status).sorted().toList()).containsExactly(200, 201);
+        Reply third = write(ravi, message("Other words, the same id", id));
+        assertThat(third.status()).isEqualTo(200);
+        assertThat(field(third.body(), "outcome")).isEqualTo("REPEATED");
+        assertThat(field(field(third.body(), "message"), "body")).isEqualTo("Hello");
+        assertThat(count("ticket_messages")).isEqualTo(1);
+        // Someone else's message may carry the same id
+        UUID asha = person("9000000003");
+        assertThat(write(asha, message("Mine", id)).status()).isEqualTo(201);
+    }
+
+    @Test
+    void aLongConversationComesAPageAtATimeAndOnlyWhatIsNewAfterThat() {
+        for (int i = 1; i <= 65; i++) {
+            if (i % 50 == 0) {
+                CLOCK.advance(Duration.ofHours(2));   // past the hour's limit
+            }
+            assertThat(write(ravi, "Message " + i).status()).as("message " + i).isEqualTo(201);
+        }
+        Reply newest = get("/helpdesk/chat", ravi);
+        assertThat(bodies(newest)).hasSize(30).startsWith("Message 36").endsWith("Message 65");
+        assertThat(field(newest.body(), "hasMore")).isEqualTo(true);
+        Reply middle = get("/helpdesk/chat?before=" + field(messages(newest).get(0), "seq"), ravi);
+        assertThat(bodies(middle)).hasSize(30).startsWith("Message 6").endsWith("Message 35");
+        Reply oldest = get("/helpdesk/chat?before=" + field(messages(middle).get(0), "seq"), ravi);
+        assertThat(bodies(oldest)).hasSize(5).startsWith("Message 1").endsWith("Message 5");
+        assertThat(field(oldest.body(), "hasMore")).isEqualTo(false);
+
+        Object last = field(messages(newest).get(29), "seq");
+        write(ravi, "Message 66");
+        assertThat(bodies(get("/helpdesk/chat?after=" + last, ravi))).endsWith("Message 66").hasSizeLessThan(30);
+        assertThat(get("/helpdesk/chat?after=1&before=9", ravi).status()).isEqualTo(400);
+    }
+
+    @Test
+    void nobodySeesAnothersChatNorOurNotesAndSignedOutIsRefused() {
+        String ticket = ticket(write(ravi, "Mine only"));
+        jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, created_at) VALUES "
+                + "(?, ?, 'NOTE', ?, 'A note for the team', ?)", UUID.randomUUID(), UUID.fromString(ticket), boss,
+                Timestamp.from(NOW));
+        // An email in their name that nobody proved
+        jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, body, sender_verified, created_at) "
+                + "VALUES (?, ?, 'IN', 'Not proven', false, ?)", UUID.randomUUID(), UUID.fromString(ticket),
+                Timestamp.from(NOW));
+        assertThat(bodies(get("/helpdesk/chat", ravi))).containsExactly("Mine only");
+        assertThat(get("/helpdesk/chat", person("9000000003")).body()).isEqualTo(noChat());
+        assertThat(call(HttpMethod.GET, "/helpdesk/chat", null, null).status()).isEqualTo(401);
+        assertThat(call(HttpMethod.POST, "/helpdesk/chat/messages", message("x", UUID.randomUUID()), null).status())
+                .isEqualTo(401);
+    }
+
+    // ---------- what it is about ----------
+
+    @Test
+    void aProblemWithASalonCarriesTheirOwnVisitForTheTeamAndNeverSomeoneElses() {
+        UUID salon = UUID.randomUUID();
+        TestData.salon(jdbc, salon, person("9000000010"));
+        jdbc.update("UPDATE shops SET status = 'APPROVED', name = 'Raju Hair Salon' WHERE id = ?", salon);
+        UUID mine = booking(salon, ravi, "SBAAAA11");
+        UUID theirs = booking(salon, person("9000000003"), "SBAAAA22");
+
+        Map<String, Object> m = message("The barber was rude", UUID.randomUUID());
+        m.put("topic", "SALON_PROBLEM");
+        m.put("bookingId", mine.toString());
+        Reply sent = write(ravi, m);
+        assertThat(sent.status()).as(sent.text()).isEqualTo(201);
+        Object visit = field(field(sent.body(), "message"), "visit");
+        assertThat(field(visit, "bookingNo")).isEqualTo("SBAAAA11");
+        assertThat(field(visit, "salonName")).isEqualTo("Raju Hair Salon");
+        // For the team: the choice on the list, the visit on the message
+        Reply detail = get("/admin/tickets/" + ticket(sent), boss);
+        assertThat(field(field(detail.body(), "ticket"), "topic")).isEqualTo("SALON_PROBLEM");
+        assertThat(detail.text()).contains("SBAAAA11");
+
+        for (UUID other : List.of(theirs, UUID.randomUUID())) {
+            m = message("Look at this one", UUID.randomUUID());
+            m.put("topic", "SALON_PROBLEM");
+            m.put("bookingId", other.toString());
+            Reply refused = write(ravi, m);
+            assertThat(refused.status()).as(refused.text()).isEqualTo(404);
+            assertThat(field(refused.body(), "code")).isEqualTo("BOOKING_NOT_FOUND");
+        }
+        // A visit without a choice that takes one, or from the salon's own app
+        m = message("A visit alone", UUID.randomUUID());
+        m.put("bookingId", mine.toString());
+        assertThat(write(ravi, m).status()).isEqualTo(400);
+        m.put("topic", "SALON_PROBLEM");
+        m.put("app", "PARTNER");
+        assertThat(write(ravi, m).status()).isEqualTo(400);
+        assertThat(count("ticket_messages")).isEqualTo(1);
+    }
+
+    @Test
+    void ourAnswerIsToldInTheAppTheyLastWroteIn() {
+        String ticket = ticket(write(ravi, "From the customer app"));
+        Map<String, Object> m = message("And from my salon's app", UUID.randomUUID());
+        m.put("app", "PARTNER");
+        assertThat(ticket(write(ravi, m))).isEqualTo(ticket);
+        answer(ticket, "Answered", false);
+        assertThat(count("notification_jobs WHERE type = 'PARTNERHELP_REPLIED'")).isPositive();
+        assertThat(count("notification_jobs WHERE type = 'CUSTOMERHELP_REPLIED'")).isZero();
+    }
+
+    @Test
+    void withAVerifiedEmailTheRequestIsAcknowledgedByEmailOnceNotEveryMessage() {
+        UUID asha = person("9000000003");
+        String ticket = ticket(write(asha, "Please help me with my booking"));
+        assertThat(count("ticket_emails")).isEqualTo(1);
+        write(asha, "One more thing");
+        write(asha, "And another");
+        assertThat(count("ticket_emails")).isEqualTo(1);
+        answer(ticket, "Done.", true);
+        long before = count("ticket_emails");
+        write(asha, "It came back");
+        assertThat(count("ticket_emails")).isEqualTo(before + 1);   // opened again: a new acknowledgement
+    }
+
+    // ---------- limits, files and voice ----------
+
+    @Test
+    void sixtyMessagesAnHourThenTheyAreToldWhenToWriteAgain() {
+        for (int i = 0; i < 60; i++) {
+            assertThat(write(ravi, "Message " + i).status()).isEqualTo(201);
+            CLOCK.advance(Duration.ofSeconds(10));
+        }
+        Reply over = write(ravi, "One too many");
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_MESSAGES");
+        assertThat(Long.parseLong(over.retryAfter())).isBetween(2_900L, 3_100L);   // the first was 10 minutes ago
+        CLOCK.advance(Duration.ofSeconds(Long.parseLong(over.retryAfter())));
+        assertThat(write(ravi, "Now").status()).isEqualTo(201);
+        // Someone else is not held back by it
+        assertThat(write(person("9000000003"), "Hello").status()).isEqualTo(201);
+    }
+
+    @Test
+    void aVoiceMessageNeedsNoWordsAndIsWhatTheFileSaysItIs() {
+        Reply up = voice(recording("chrome.webm"), "note.mp3", ravi);
+        assertThat(up.status()).as(up.text()).isEqualTo(201);
+        assertThat(field(up.body(), "contentType")).isEqualTo("audio/webm");   // not what its name says
+        assertThat(field(up.body(), "durationSeconds")).isEqualTo(2);
+
+        Map<String, Object> m = message(null, UUID.randomUUID());
+        m.put("fileIds", List.of(field(up.body(), "id")));
+        Reply sent = write(ravi, m);
+        assertThat(sent.status()).as(sent.text()).isEqualTo(201);
+        Object file = ((List<?>) field(field(sent.body(), "message"), "files")).get(0);
+        assertThat(field(file, "durationSeconds")).isEqualTo(2);
+        assertThat((String) field(file, "url")).startsWith("http");
+        assertThat(get("/admin/tickets/" + ticket(sent), boss).text()).contains("audio/webm");
+
+        // Sent once already; and someone else can't send it
+        m = message("again", UUID.randomUUID());
+        m.put("fileIds", List.of(field(up.body(), "id")));
+        assertThat(field(write(ravi, m).body(), "code")).isEqualTo("FILE_ALREADY_SENT");
+        Reply hers = voice(recording("iphone.mp4"), "a.m4a", person("9000000003"));
+        m = message("not mine", UUID.randomUUID());
+        m.put("fileIds", List.of(field(hers.body(), "id")));
+        assertThat(field(write(ravi, m).body(), "code")).isEqualTo("FILE_NOT_FOUND");
+        // Nothing at all
+        assertThat(write(ravi, message("  ", UUID.randomUUID())).status()).isEqualTo(400);
+        assertThat(count("ticket_messages")).isEqualTo(1);
+    }
+
+    @Test
+    void aVideoATextOrTooLongARecordingIsNotAVoiceMessage() {
+        assertThat(field(voice(recording("picture.webm"), "v.webm", ravi).body(), "code"))
+                .isEqualTo("UNSUPPORTED_FILE_TYPE");
+        assertThat(field(voice("<script>alert(1)</script>".getBytes(StandardCharsets.UTF_8), "v.webm", ravi).body(),
+                "code")).isEqualTo("UNSUPPORTED_FILE_TYPE");
+        assertThat(field(voice(new byte[0], "v.webm", ravi).body(), "code")).isEqualTo("EMPTY_FILE");
+        ByteArrayOutputStream long_ = new ByteArrayOutputStream();
+        for (int i = 0; i < 100; i++) {
+            long_.writeBytes(recording("android.aac"));
+        }
+        Reply tooLong = voice(long_.toByteArray(), "v.aac", ravi);
+        assertThat(tooLong.status()).as(tooLong.text()).isEqualTo(413);
+        assertThat(field(tooLong.body(), "code")).isEqualTo("VOICE_TOO_LONG");
+        Reply tooBig = voice(new byte[5 * 1024 * 1024 + 1], "v.webm", ravi);
+        assertThat(tooBig.status()).isEqualTo(413);
+        assertThat(field(tooBig.body(), "code")).isEqualTo("FILE_TOO_LARGE");
+        assertThat(count("files")).isZero();
+    }
+
+    // ---------- helpers ----------
+
+    private static Map<String, Object> noChat() {
+        Map<String, Object> none = new HashMap<>();
+        none.put("messages", List.of());
+        none.put("hasMore", false);
+        none.put("request", null);
+        return none;
+    }
+
+    private UUID person(String phone) {
+        UUID id = UUID.randomUUID();
+        TestData.user(jdbc, id, phone);
+        return id;
+    }
+
+    /** A completed booking of this person at the salon, two days ago. */
+    private UUID booking(UUID salon, UUID who, String number) {
+        UUID barber = UUID.randomUUID();
+        Timestamp now = Timestamp.from(NOW);
+        jdbc.update("INSERT INTO salon_staff (id, shop_id, name, active, version, created_at, updated_at) VALUES "
+                + "(?, ?, 'Raju', true, 0, ?, ?)", barber, salon, now, now);
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, customer_id, booking_no, start_code, "
+                        + "starts_at, ends_at, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'BOOKING', ?, ?, "
+                        + "'1234', ?, ?, 'COMPLETED', ?, ?, ?)", id, salon, barber, who, number,
+                Timestamp.from(NOW.minus(Duration.ofDays(2))),
+                Timestamp.from(NOW.minus(Duration.ofDays(2)).plusSeconds(1800)), who, now, now);
+        return id;
+    }
+
+    private static Map<String, Object> message(String text, UUID clientMessageId) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("app", "CUSTOMER");
+        m.put("clientMessageId", clientMessageId.toString());
+        if (text != null) {
+            m.put("message", text);
+        }
+        return m;
+    }
+
+    private Reply write(UUID who, String text) {
+        return write(who, message(text, UUID.randomUUID()));
+    }
+
+    private Reply write(UUID who, Map<String, Object> message) {
+        return call(HttpMethod.POST, "/helpdesk/chat/messages", message, token(who));
+    }
+
+    private static String ticket(Reply sent) {
+        assertThat(sent.status()).as(sent.text()).isIn(200, 201);
+        return (String) field(field(sent.body(), "request"), "id");
+    }
+
+    /** The super admin answers the ticket (it is Unassigned: nobody is in support), resolving it or not. */
+    private void answer(String ticket, String words, boolean resolve) {
+        Reply detail = get("/admin/tickets/" + ticket, boss);
+        assertThat(detail.status()).as(detail.text()).isEqualTo(200);
+        Reply r = call(HttpMethod.POST, "/admin/tickets/" + ticket + "/reply", Map.of("seenSeq",
+                field(detail.body(), "lastIncomingSeq"), "body", words, "resolve", resolve), token(boss));
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+    }
+
+    private static List<?> messages(Reply chat) {
+        assertThat(chat.status()).as(chat.text()).isEqualTo(200);
+        return (List<?>) field(chat.body(), "messages");
+    }
+
+    private static List<String> bodies(Reply chat) {
+        return messages(chat).stream().map(m -> (String) field(m, "body")).toList();
+    }
+
+    private static byte[] recording(String name) {
+        try (InputStream in = SupportChatIntegrationTest.class.getResourceAsStream("/voice/" + name)) {
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    private Reply voice(byte[] bytes, String name, UUID who) {
+        LinkedMultiValueMap<String, Object> parts = new LinkedMultiValueMap<>();
+        parts.add("file", new ByteArrayResource(bytes) {
+            @Override
+            public String getFilename() {
+                return name;
+            }
+        });
+        return http.post().uri("/files/ticket/voice").headers(h -> h.setBearerAuth(token(who)))
+                .contentType(MediaType.MULTIPART_FORM_DATA).body(parts).exchange((rq, res) -> read(res));
+    }
+
+    /** Both calls let go at the same moment. */
+    private static List<Reply> atOnce(Supplier<Reply> a, Supplier<Reply> b) throws Exception {
+        CountDownLatch go = new CountDownLatch(1);
+        List<CompletableFuture<Reply>> both = new ArrayList<>();
+        for (Supplier<Reply> one : List.of(a, b)) {
+            both.add(CompletableFuture.supplyAsync(() -> {
+                try {
+                    go.await();
+                } catch (InterruptedException e) {
+                    throw new IllegalStateException(e);
+                }
+                return one.get();
+            }, command -> new Thread(command).start()));
+        }
+        go.countDown();
+        List<Reply> out = new ArrayList<>();
+        for (CompletableFuture<Reply> f : both) {
+            out.add(f.get(30, TimeUnit.SECONDS));
+        }
+        return out;
+    }
+
+    private long count(String fromWhere) {
+        Long n = jdbc.queryForObject("SELECT count(*) FROM " + fromWhere, Long.class);
+        return n == null ? 0 : n;
+    }
+
+    private String token(UUID who) {
+        Boolean admin = jdbc.queryForObject("SELECT admin_role <> 'NONE' FROM users WHERE id = ?", Boolean.class, who);
+        return jwt.issue(new AuthPrincipal(who, null, null, Boolean.TRUE.equals(admin)),
+                sessions.currentGeneration(who)).token();
+    }
+
+    private Reply get(String path, UUID who) {
+        return call(HttpMethod.GET, path, null, token(who));
+    }
+
+    private Reply call(HttpMethod method, String path, Object body, String token) {
+        RestClient.RequestBodySpec spec = http.method(method).uri(path).headers(h -> {
+            if (token != null) {
+                h.setBearerAuth(token);
+            }
+        });
+        if (body != null) {
+            spec = spec.contentType(MediaType.APPLICATION_JSON).body(body);
+        }
+        return spec.exchange((rq, res) -> read(res));
+    }
+
+    private static Reply read(org.springframework.http.client.ClientHttpResponse res) throws IOException {
+        String text = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
+        return new Reply(res.getStatusCode().value(), text.isBlank() ? Map.of() : JSON.readValue(text, Object.class),
+                text, res.getHeaders().getFirst("Retry-After"));
+    }
+
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+
+    private static Object field(Object json, String name) {
+        return json instanceof Map<?, ?> m ? m.get(name) : null;
+    }
+
+    private record Reply(int status, Object body, String text, String retryAfter) {
+    }
+}
