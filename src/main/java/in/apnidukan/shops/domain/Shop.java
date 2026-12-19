@@ -1,5 +1,6 @@
 package in.apnidukan.shops.domain;
 
+import in.apnidukan.common.context.SalonCategory;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -77,6 +78,16 @@ public class Shop {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 10)
     private ShopType type;
+
+    /** What kind of salon it is, as the owner said; null until he picks one (salonCategory() for the apps). */
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    private SalonCategory category;
+
+    /** How many people work in the salon, as the owner said; null until he picks one. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "staff_count", length = 20)
+    private StaffCount staffCount;
 
     /** The owner's photo (an OWNER_PHOTO upload of this shop); required before Submit for visit. */
     @Column(name = "owner_photo_file_id")
@@ -239,6 +250,19 @@ public class Shop {
         this.udyamNumber = details.udyamNumber();
         this.updatedAt = now;
     }
+
+    /** Sets what the owner said of his salon (pass the current value to keep it). */
+    public void describeSalon(SalonCategory category, StaffCount staffCount, Instant now) {
+        this.category = category;
+        this.staffCount = staffCount;
+        this.updatedAt = now;
+    }
+
+    /** The salon's category; null for none, and for a kirana (one picked before changing the kind stays stored). */
+    public SalonCategory salonCategory() { return type == ShopType.SALON ? category : null; }
+
+    /** As salonCategory(), how many people work there. */
+    public StaffCount salonStaffCount() { return type == ShopType.SALON ? staffCount : null; }
 
     /** Sets the owner's and the shop's photo (either may stay as it is: pass the current one). */
     public void setPhotos(UUID ownerPhotoFileId, UUID shopPhotoFileId, Instant now) {

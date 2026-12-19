@@ -150,6 +150,9 @@ public class ShopService implements ShopMemberships {
                 in.pincode(), coordinate(in.latitude()), coordinate(in.longitude()),
                 salon ? null : gstin(in.gstin()), null);
         Shop shop = new Shop(shops.nextShopCode(), type, details, now);
+        if (salon) {
+            shop.describeSalon(in.category(), in.staffCount(), now);
+        }
         try {
             shops.saveAndFlush(shop);   // new entity (id still null) → INSERT; Hibernate fills shop.getId()
             members.saveAndFlush(new ShopMember(shop.getId(), userId, ShopRole.OWNER, now));
@@ -199,7 +202,17 @@ public class ShopService implements ShopMemberships {
                 // stays as it was, unshown)
                 in.gstin() == null || salon ? old.gstin() : gstin(in.gstin()),
                 old.udyamNumber());
+        // Only what the owner says of his salon: nothing to check again, and no code for it
+        boolean described = salon && ((in.category() != null && in.category() != shop.salonCategory())
+                || (in.staffCount() != null && in.staffCount() != shop.salonStaffCount()));
+        if (described) {
+            shop.describeSalon(in.category() == null ? shop.salonCategory() : in.category(),
+                    in.staffCount() == null ? shop.salonStaffCount() : in.staffCount(), now());
+        }
         if (updated.equals(old)) {
+            if (described) {
+                saveShop(shop);
+            }
             return ShopResponse.from(shop, member.getRole());
         }
         boolean moved = !sameLocation(old, updated);

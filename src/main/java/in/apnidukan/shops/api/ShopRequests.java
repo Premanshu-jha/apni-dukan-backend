@@ -1,7 +1,9 @@
 package in.apnidukan.shops.api;
 
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.shops.domain.RegistrationDocType;
 import in.apnidukan.shops.domain.ShopType;
+import in.apnidukan.shops.domain.StaffCount;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
@@ -27,6 +29,8 @@ public final class ShopRequests {
      * @param gstin     optional, 15 characters, e.g. 27AAPFU0939F1ZV
      * @param udyamNumber no longer asked for: ignored (kept so older apps sending it aren't refused)
      * @param type      KIRANA or SALON; optional, KIRANA if left out. Can't be changed later.
+     * @param category   what kind of salon it is; optional, ignored for a kirana
+     * @param staffCount how many people work there; optional, ignored for a kirana
      */
     public record CreateShop(
             @NotBlank @Size(min = 2, max = 100) String name,
@@ -39,7 +43,9 @@ public final class ShopRequests {
             @NotNull @DecimalMin("68.0") @DecimalMax("97.5") BigDecimal longitude,
             @Size(max = 20) String gstin,
             @Size(max = 25) String udyamNumber,
-            ShopType type) {
+            ShopType type,
+            SalonCategory category,
+            StaffCount staffCount) {
     }
 
     /**
@@ -75,7 +81,7 @@ public final class ShopRequests {
 
     /**
      * My shop edits. Leave a field out (or null) to keep it; send "" for gstin to remove it
-     * (a salon's gstin and anyone's udyamNumber are ignored).
+     * (a salon's gstin and anyone's udyamNumber are ignored; a kirana's category and staffCount too).
      * @param version the version you last read (GET /shops/me); if someone saved in between you get 409 SHOP_CHANGED
      */
     public record UpdateShop(
@@ -89,7 +95,9 @@ public final class ShopRequests {
             @DecimalMin("6.0") @DecimalMax("37.6") BigDecimal latitude,
             @DecimalMin("68.0") @DecimalMax("97.5") BigDecimal longitude,
             @Size(max = 20) String gstin,
-            @Size(max = 25) String udyamNumber) {
+            @Size(max = 25) String udyamNumber,
+            SalonCategory category,
+            StaffCount staffCount) {
     }
 
     /**
