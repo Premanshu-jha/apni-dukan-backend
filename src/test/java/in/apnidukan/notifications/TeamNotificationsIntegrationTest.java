@@ -385,9 +385,10 @@ class TeamNotificationsIntegrationTest {
         // Signed out on the laptop as the website does it
         jdbc.update("UPDATE refresh_tokens SET token_hash = encode(sha256('laptops-own-refresh-token'::bytea), 'hex') "
                 + "WHERE session_id = ?", laptop);
-        assertThat(http.post().uri("/auth/logout").contentType(MediaType.APPLICATION_JSON)
+        Integer signedOut = http.post().uri("/auth/logout").contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("refreshToken", "laptops-own-refresh-token"))
-                .exchange((rq, res) -> res.getStatusCode().value())).isEqualTo(204);
+                .exchange((rq, res) -> res.getStatusCode().value());
+        assertThat(signedOut).isEqualTo(204);
         write(anil, "Question two");
         assertThat(round()).containsExactly("phone TEAM_TICKET Anil wrote in ticket CLZ-1001|/tickets/" + ticket());
     }

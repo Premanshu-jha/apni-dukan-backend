@@ -1954,7 +1954,9 @@ The contract is in `docs/round-2026-12/api.md`, part 2. `appointments.requested_
   `ex_appointments_no_overlap`), but only he is tried. If it fails, the reason is read again: `BARBER_NOT_AVAILABLE`
   (switched off, or no longer doing the services) or `SLOT_TAKEN` with his own nearest times and `anyBarberFree`.
 - **Given away by the salon:** the request stays, the customer gets `BOOKING_YOUR_BARBER_CHANGED`, and
-  `lateCancelFrom` becomes the start, so their cancel is never a strike.
+  `lateCancelFrom` becomes the start, so their cancel is never a strike. "Keep it" (`POST /bookings/{id}/keep-barber`,
+  `barber_kept_id`) ends that until it is given on again.
+- **Earlier slots:** a booking that asked for a barber is offered his freed times only (`EarlierSlotAlerts.earliest`).
 - **"Best at"** is `staff_services.best_at`, so it goes with the row when he no longer does the service; switching a
   service off clears it under the salon's calendar lock, which `PUT /salon/staff/{id}/best-at` takes too.
 
@@ -3363,8 +3365,10 @@ The contract is in `docs/round-2026-12/api.md`, part 9. A browser turns them on 
 `ShopTeamWork`, `PaymentTeamWork`), remembers what each person was told (`team_told`) and queues `TEAM_` messages, which
 `NotificationSendJob` sends only to the admin website's browsers. Security alerts come beside their email (`TeamAlarm`). A new
 kind of work needs only another `TeamWork`. No new settings: the VAPID keys there are.
+Rounds take turns across servers (an advisory lock besides the job's lease). A name with a link or a long number never goes on a
+lock screen (`LockScreenName`). Before a rollback cancel the waiting `TEAM_` messages (api.md, section 0).
 
-### Support chat (V257–V259; round 2026-12)
+### Support chat (V257–V259, V261–V262; round 2026-12)
 
 The contract is in `docs/round-2026-12/api.md`, part 1. One conversation per person over the same tickets support already
 answers: `SupportChatController` → `SupportChat` (which request a message goes to) → `TicketService` (the ticket itself)
@@ -3376,19 +3380,25 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
   `ACK_IN_APP`), and our reply is a push and a bell entry in the app they last wrote in.
 - **The team's screen** reads the newest 100 messages of a ticket and the older ones a page at a time
   (`GET /admin/tickets/{id}/messages?before=`).
-- **Visits:** `common.context.SupportVisits` (the salon module) checks that the visit is the caller's and gives its number
-  and salon; the admin sees the topic and the visit on the message.
+- **Lines between the messages and unread:** `ticket_events` gives "solved", "opened again" and "a new request"
+  (`ix_ticket_events_turns`); `support_chat_reads` how far each person has read, on all their phones.
+- **Visits:** `common.context.SupportVisits` (the salon module) checks that the visit is the caller's and gives its number,
+  salon, barber, state and times; the admin sees the topic and the visit on the message.
 - **Voice messages:** `POST /files/ticket/voice`. `VoiceFormat` reads the kind and the length from the file's own bytes
   (WebM, Ogg, MP4, AAC); a video track, anything after the recording, over 3 minutes or over 5 MB is refused, and what the
   phone wrote beside the sound is blanked. Same daily limit, retention and deletion as
   other ticket files.
-- **Limits:** 60 messages an hour and 150 in 24 hours a person (100 without a verified email), 120 calls a minute, 30 files a
+- **Limits:** 60 messages an hour and 150 in 24 hours a person (100 without a verified email), 120 calls a minute (not counted while Redis is down), 30 files a
   day, 500 MB stored (150 MB without a verified email). Limits and repeats are looked at before any lock, then decided
   under the person's lock; deleting an account takes that lock too.
+  "My requests" in older apps shares the day's messages and the calls a minute.
 - **Email to support makes no ticket.** `TicketService.joins` lets in only a reply to one of our emails; for any other,
   nothing is saved, no file is stored and nobody is answered. It must come from a proven sender who is the ticket's own
   person. **The copy in the company inbox is then the only one**:
-  before deploying, check that `GMAIL_COPY` works. `HELPDESK_EMAILS_PER_HOUR` is gone (remove it from Railway if set).
+  before deploying, check that `GMAIL_COPY` works. When it can't be made, the worker hands the email to the backend and then
+  fails, so the sender's mail server tries again, and the super admins are alerted (`SUPPORT_INBOX`). **The new
+  `support-email-worker/worker.js` has to be pasted and deployed in Cloudflare by hand**, after the backend. Emails over 1 MB
+  are read for one ticket at most 10 times an hour; the rest stay in the inbox. `HELPDESK_EMAILS_PER_HOUR` is gone (remove it from Railway if set).
 - **Rollback:** the old code reads every chat ticket; one from someone without an email has no address for its emails, so it
   is answered in the new code only. Emails become tickets again.
 

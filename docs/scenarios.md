@@ -1511,6 +1511,11 @@ SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it i
 | 34.10 | "Best at": four, a service he doesn't do, one switched off, a barber trying, an old version | 400, 400, 400, 403 `OWNER_ONLY`, 409 `STAFF_CHANGED` | SBIT `bestAtTakesUpToThree…` | OK-tested |
 | 34.11 | A "Best at" service is switched off, or taken from him | Gone from his list in the same save; switched on again, it isn't ticked by itself | SBIT same | OK-tested |
 | 34.12 | An app from before this round | Sends no `staffId`: any barber, as before; new fields in answers are ignored | every older booking test, unchanged | OK-tested |
+| 34.9a | "Keep it" after the salon gave the booking to another: twice, on an old screen after it was given on again, someone else's booking, then cancelled in the last hour | Not asked again; 409 `BARBER_CHANGED` and asked about the new one; 404; late, as any other | SBIT `keepingTheBarber…` | OK-tested |
+| 34.9b | "Tell me if an earlier slot opens" with a barber asked for: his time is freed while another was free; the other's is freed; kept with the other | Told; not told; from then on the other's | EarlierSlotAlertIntegrationTest `whoAskedForABarber…`, EarlierSlotOfferTest | OK-tested |
+| 34.9c | The barber asked for is removed before the visit | Refused while the booking is his; once given to another he goes, the booking still names him, and earlier times of anyone count | SBIT `theBarberAskedForCanBeRemoved…`, EarlierSlotOfferTest | OK-tested |
+| 34.9d | **Many at once:** two customers move to the same chosen barber and time | One has it, the other keeps the booking it had | SBIT `twoMovesRacing…` | OK-tested |
+| 34.9e | The barbers for a chosen day, one of them full; the salon's photo on a booking | Free or not for each; a link | SBIT `theBarbersToChooseFromSay…` | OK-tested |
 
 ### 34b. Salon names over the whole city; kinds of salon (V255–V256)
 
@@ -1521,11 +1526,12 @@ SSI = SalonSearchIntegrationTest, SDN = ShopDirectoryNearbyTest, SHI = ShopInteg
 | 34.13 | Type a salon's name that is 15 km away, in another district of the same city | Found, after the nearer ones; its distance on the card | SSI `aSalonsNameIsFoundInTheWholeCity…` | OK-tested |
 | 34.14 | The same word is only a service of a far salon; a paused salon; a salon of another city | Not found | SSI same | OK-tested |
 | 34.15 | More than one page, half of it outside 2 km (20 + 25) | 30, then 15, nearest first, each once, the same cursor | SSI `theCitysSalonsPage…` | OK-tested |
+| 34.15a | Which of them are far; the city's name for the search box; no city there | The city's name on those beyond 2 km only; the name; null | SSI `aSalonsNameIsFound…` | OK-tested |
 | 34.16 | No search | Within 2 km, the same statement as before | SSI `aSalonsNameIsFound…`, SDN `withACity…` | OK-tested |
 | 34.17 | Somewhere more than 50 km from any trusted pincode position | No city: within 2 km only | read (`PincodeCityAreas`) | OK-reviewed |
 | 34.18 | **Many at once:** 20,000 salons in one city | One statement; the city's salons by `ix_shops_salon_pincode`, each name checked: 105–130 ms measured on a local Postgres 16 (80,000 salons; PostGIS functions stood in for). It grows with the city's salons: past about 20,000 in one city, a table of name words is the next step | by hand | Measured |
 | 34.19 | Filter by one kind, by two, with a search, an unknown kind | Only those; salons without a kind are left out; 400 for an unknown one | SSI `theListCanBeNarrowed…` | OK-tested |
-| 34.20 | Register without them (older app) / add or change later / an old version / a kirana sending them | Null / saved, no code needed, the rest unchanged / 409 `SHOP_CHANGED` / ignored | SHI `aSalonsCategoryAndStaffNumber…` | OK-tested |
+| 34.20 | Register without them (older app) / add or change later / an approved salon whose details are locked changes them / an old version / a kirana sending them / what customers see | Null / saved, the rest unchanged / saved, no code, no new check / 409 `SHOP_CHANGED` / ignored / the kind, never the staff number | SHI `aSalonsCategoryAndStaffNumber…`, SSI `theListCanBeNarrowed…` | OK-tested |
 
 ### 34c. Yearly income (Pro)
 
@@ -1538,10 +1544,12 @@ SDI = SalonDashboardIntegrationTest.
 | 34.23 | Last year; the year of approval | 12 months, those before approval marked | SDI same | OK-tested |
 | 34.24 | The first half hour of a new year | One month; last year is complete | SDI same | OK-tested |
 | 34.25 | Start or Grow / a helper or barber / signed out | 409 `PLAN_FEATURE` / 403 `NOT_ALLOWED` / 401 | SDI `theYearsIncomeIsTheOwnersOnPro…` | OK-tested |
-| 34.26 | A year before approval, over 5 back, in the future, not a number | 400, nothing read for one out of range | SDI same | OK-tested |
-| 34.27 | **Many at once:** many owners open it | One salon's year by its index, one heavy read at a time per server (503 `SERVICE_BUSY`, which the apps wait out), kept 5 minutes; 60 calls a minute a person with the Dashboard's | SDI same (the 5 minutes); read (the limit, shared code) | OK-tested |
+| 34.26 | A year before approval, over 5 back, in the future, not a number; a salon approved in 2019 | 400, nothing read for one out of range; exactly 5 years back answers, the sixth is 400 | SDI `theYearsIncomeIsTheOwnersOnPro…`, `aSalonApprovedLongAgo…` | OK-tested |
+| 34.27 | **Many at once:** many owners open it | One salon's two years by its index, one heavy read at a time per server (503 `SERVICE_BUSY`, which the apps wait out); 60 calls a minute a person with the Dashboard's | read (the Dashboard's own shared code) | OK-reviewed |
+| 34.27a | Opened again within 5 minutes | The answer kept in memory | SDI `theYearsIncomeIsTheOwnersOnPro…` | OK-tested |
+| 34.27b | This year beside the same months a year before: approved in mid-November, the first January, two full months, less than before, the oldest year shown | Only whole months of both years, with the difference worked out; null when there are none | SDI `aYearsIncomeMonthByMonth…`, `aSalonApprovedLongAgo…` | OK-tested |
 
-### 34d. Support chat, voice messages, email to support (V257–V259)
+### 34d. Support chat, voice messages, email to support (V257–V259, V261–V262)
 
 SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceFormatTest, HIT = HelpdeskIntegrationTest.
 
@@ -1551,17 +1559,23 @@ SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceForm
 | 34.29 | Writing again: open / resolved 6 days ago / resolved over 7 days ago | Added / opened again / a new request in the same conversation | SCI `aResolvedRequestOpensAgain…` | OK-tested |
 | 34.30 | **Many at once:** two phones send the first message together | One request, both messages | SCI `twoPhonesWriting…` | OK-tested |
 | 34.31 | The same message sent twice, also at the same moment | Saved once, the second answers `REPEATED` | SCI `theSameMessageSentTwice…` | OK-tested |
-| 34.32 | A conversation over several pages; a screen that stays open | A page at a time, each once; `after` brings only what is new | SCI `aLongConversation…` | OK-tested |
+| 34.32 | A conversation over several pages; exactly one full page of 30; a screen left open while 130 came | A page at a time, each once; no "more" at exactly 30; `after` brings 100, then the rest, none twice or missing | SCI `aLongConversation…`, `exactlyOnePage…` | OK-tested |
 | 34.33 | Someone else's chat, our internal notes, signed out | Never shown / 401 | SCI `nobodySeesAnothersChat…` | OK-tested |
 | 34.34 | "Problem with a salon" about a visit: their own / someone else's | The team sees the number and the salon / 404 `BOOKING_NOT_FOUND`, nothing saved | SCI `aProblemWithASalon…` | OK-tested |
+| 34.34a | The choices of each app; the other app's choice | Saved; 400 | SCI `eachAppHasItsOwnChoices` | OK-tested |
+| 34.34b | Solved, opened again, a new request after 7 days; read page by page; solved while the screen is open | A line between the messages at its place, each on one page; the very first request has none | SCI `solvedOpenedAgain…` | OK-tested |
+| 34.34c | Unread answers on the home page: read on one phone, an older screen on another, over 100, answers from before this was kept, the account deleted | The same on every phone, never back, counted to 100, only the last 7 days, forgotten | SCI `theHomePageIsTold…` | OK-tested |
+| 34.34d | A chat message while a "Call me back" waits | A request of its own, never on the call's | SCI `aChatMessageNeverGoesOnACallMeBack…` | OK-tested |
 | 34.35 | Our reply to someone who uses both apps | Told in the app they last wrote in | SCI `ourAnswerIsTold…` | OK-tested |
 | 34.36 | With a verified email | One acknowledgement by email per request, not one per message | SCI `withAVerifiedEmail…` | OK-tested |
 | 34.37 | Over 60 messages an hour; over 150 in 24 hours (100 without an email) | 429 `TOO_MANY_MESSAGES` with Retry-After | SCI `sixtyMessagesAnHour…`, `aDayHasItsOwnLimit…` | OK-tested |
 | 34.37a | **Many at once:** a repeated send, or a script past its limit, while the helpdesk lock is held | Answered at once, without waiting for it | SCI `aRepeatedSendAndOnePastTheLimitNeverWait…` | OK-tested |
 | 34.37b | Our answer took its number before his own message but became visible after it, while others wrote 40 | `after=` still brings it | SCI `aMessageThatBecameVisibleLate…` | OK-tested |
 | 34.37c | She writes while her account is being deleted | The message waits for the deletion, then 401; no ticket or email left | SCI `aMessageWrittenWhileTheAccountIsBeingDeleted…` | OK-tested |
+| 34.37f | The same from "Need help" in an older app | 401, nothing left | SCI `aRequestFromAnOlderApp…` | OK-tested |
+| 34.37g | A script on an older app's "My requests" instead of the chat | One day's limit for both, and the same calls a minute | SCI `myRequestsInAnOlderApp…` | OK-tested |
 | 34.37d | The team opens a request of 220 messages | The newest 100, then 100, then 20 | SCI `theTeamReadsALongRequestAPageAtATime` | OK-tested |
-| 34.37e | Over 120 calls a minute | 429 `TOO_MANY_REQUESTS` | read (RateLimiter, shared code) | OK-reviewed |
+| 34.37e | Over 120 calls a minute; Redis down | 429 `TOO_MANY_REQUESTS`; everyone let through, the database's limits hold | SupportChatCallsTest, SCI `myRequestsInAnOlderApp…` | OK-tested |
 | 34.38 | A voice message alone, from Android and iPhone recorders | Sent without words, with its length | SCI `aVoiceMessageNeedsNoWords…`, VFT `everyKindPhonesRecord…` | OK-tested |
 | 34.39 | A video, a text named .webm, over 3 minutes, a cut-off or scrambled file, a zip or a page added after the sound | Refused, never a hang or a 500 | SCI `aVideoATextOrTooLong…`, VFT `cutOffOrScrambled…`, `anythingAfterTheRecording…` | OK-tested |
 | 34.39a | A recorder that writes the place or the phone into the file | Blanked before it is stored; the sound is untouched | VFT `whatThePhoneWroteBesideTheSound…` | OK-tested |
@@ -1570,11 +1584,16 @@ SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceForm
 | 34.40 | A new email to support@: from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
 | 34.41 | A reply to one of our emails, its sender proven by Cloudflare and the ticket's own account (or, on a ticket with no account, its address) | Goes onto its ticket and opens it again if resolved, with its files | HIT `aReplyToAResolvedTicket…`, `aReplyFromTheirNewVerifiedEmail…`, `everyFileOfAnEmail…` | OK-tested |
 | 34.42 | Someone else quotes the number; an unproven sender with the ticket's own address; an address the account gave up | Nothing is added, no ticket, no file stored | HIT `aReplyToAResolvedTicket…`, `anUnprovenReplyIsNeverAdded`, `anEmailFromAnAddressTheyGaveUpIsNeverAdded` | OK-tested |
+| 34.42a | A genuine reply whose sender can't be proven (their own mail server without DMARC) | Not on its ticket and no answer: only in the mailbox, where a person reads it and writes back | HIT `anUnprovenReplyIsNeverAdded` | OK-tested, needs the named reader |
+| 34.42b | Emails kept from before this round: never proven; from an address the account gave up | Never in their app; support sees "Someone else (from an email address they no longer use)" | HIT `anEmailWeCouldNotProveFromBefore…`, `anEmailFromAnAddressTheyGaveUpFromBefore…` | OK-tested |
 | 34.43 | An email over 1 MB: a new one / a proven reply / an unproven one / a reply whose parked copy is missing | No ticket, its parked copy deleted unread / added with its files / read, not added, deleted / not added: it is in the company inbox | HIT `aBigEmailIsRead…` | OK-tested |
-| 34.44 | The worker can't forward the copy to the company inbox | The email is in nobody's inbox and no ticket is made: only the worker's log shows it. Before this round a ticket was still made | read (`worker.js`) | GAP, decision asked |
+| 34.43a | **Many at once:** forged big emails naming someone's ticket and address | 10 an hour read for that ticket; the rest not read, their parked copies deleted, in the mailbox; other tickets go on | HIT `tenBigEmailsAnHour…` | OK-tested |
+| 34.44 | The worker can't put the copy in the company mailbox; the backend is down too | The backend still gets it; the worker then refuses it for now, so the sender's server tries again; a reply is on its ticket once; the super admins are told once an hour | support-email-worker tests, HIT `aSupportEmailWhoseCopyFailed…`; Cloudflare's "try later" is from its docs | OK-tested (ours) |
 | 34.45 | A WhatsApp message to our number: a stranger, an account, a photo | No ticket, no answer, the photo not even downloaded, nothing kept | WIT `aMessageToOurNumberMakesNoTicketAndGetsNoAnswer` | OK-tested |
 | 34.45a | The same from a number with a ticket from before (open, or resolved within 7 days), or naming its CLZ number | Goes onto that ticket; never onto an app or email ticket | WIT `aNumberOnlyJoinsTicketsThatCameByWhatsApp…`, `writingAgainSoonAfterResolved…LaterDoesNothing` | OK-tested |
 | 34.45b | STOP and START | As before | WIT `stopMeansNoMoreWhatsApp…`, WalkInWhatsAppIntegrationTest | OK-tested |
+| 34.45c | A new chat message or a voice message, read in an older app's "My requests" | The words as any message; a voice message as a file to open or download | read (`MyMessage`, same fields) | OK-reviewed |
+| 34.45d | Support moves a message and all later ones off a ticket of 700 messages | Only theirs go, with their files; the others are not read; the old ticket is as before them | HIT `movingFromAVeryLongTicket…`, `movingTheMessageThatReopenedIt…` | OK-tested |
 
 ### 34e. Continue with Google (the customer's email)
 
@@ -1584,11 +1603,12 @@ GEI = GoogleEmailIntegrationTest (its own key pair and key server, never Google'
 |---|---|---|---|---|
 | 34.46 | A Google account with a gmail.com address | The verified email, without a code | GEI `aGoogleAccountsEmail…` | OK-tested |
 | 34.47 | Wrong audience, issuer, signature or nonce, run out, unverified | 400 `GOOGLE_TOKEN_INVALID`, one answer for all | GEI `anyTokenThatIsntGooglesForUs…` | OK-tested |
-| 34.48 | The same token again, someone else's nonce, after 10 minutes | Refused | GEI `aTokenWorksOnce…` | OK-tested |
+| 34.48 | The same token again, someone else's nonce, after 10 minutes | Refused; Redis itself keeps a nonce 10 minutes, no longer | GEI `aTokenWorksOnce…`, the helper `nonce` (its time to live) | OK-tested |
 | 34.49 | The address is on another account / isn't Google's to vouch for | 409 `EMAIL_IN_USE` / 400 `GOOGLE_EMAIL_NOT_PROVEN` | GEI `anEmailAnotherAccountHas…` | OK-tested |
 | 34.50 | Replacing a verified email | 403 `PHONE_CODE_REQUIRED` until the code sent to the phone is given; the refusal doesn't use up the token | GEI `replacingAVerifiedEmail…` | OK-tested |
 | 34.51 | Over 20 calls an hour / signed out | 429 / 401 | GEI `triesAreLimited…` | OK-tested |
-| 34.52 | `GOOGLE_SIGN_IN_CLIENT_IDS` not set; Google's keys don't answer | 503 `GOOGLE_SIGN_IN_OFF` / `SERVICE_BUSY`; the emailed code still works | read (`GoogleEmail`); GoogleIdTokensTest `aRealLookingToken…` | OK-tested (the keys) |
+| 34.52 | `GOOGLE_SIGN_IN_CLIENT_IDS` not set | 503 `GOOGLE_SIGN_IN_OFF`; the emailed code still works | read (`GoogleEmail`) | OK-reviewed |
+| 34.52a | Google's keys don't answer | 503 `SERVICE_BUSY`; the emailed code still works | GoogleIdTokensTest `aRealLookingToken…` | OK-tested |
 | 34.53 | A text that isn't a token, on a server that has read no key yet | 400, not "try again" | GoogleIdTokensTest `whatIsNoToken…`, GEI `triesAreLimited…` | OK-tested |
 
 ### 34f. Notifications on the admin website (V260)
@@ -1598,14 +1618,20 @@ TNI = TeamNotificationsIntegrationTest.
 | # | Scenario | What happens | Test | Verdict |
 |---|---|---|---|---|
 | 34.54 | A customer writes three times before support looks | One notification, with the first name and the ticket number, never the words; opening it and a new message make the next | TNI `theHolderIsToldOnceUntilTheyOpenIt…` | OK-tested |
-| 34.55 | The same person's own customer app | Gets none of it | TNI same | OK-tested |
+| 34.55 | The same person's own customer and partner apps | No push there, and nothing in their list or its count | TNI `theHolderIsToldOnce…` (push), `tenBrowsersAPerson…` (the list) | OK-tested |
 | 34.56 | A ticket nobody has; then given to someone | The super admins; then "A ticket for you" to its holder | TNI `aTicketNobodyHas…` | OK-tested |
-| 34.57 | **Many at once:** five people write in a minute | One notification: "5 tickets need you." | TNI `manyAtOnceAreOneNotification` | OK-tested |
+| 34.56a | Turning notifications on with a backlog: tickets read, read before this was kept, given but never opened | Only the last is told (over three: one notification) | TNI `aTicketReadBeforeNotificationsWereTurnedOn…` | OK-tested |
+| 34.56b | The helpdesk itself gives a ticket on, because its holder is away | "A ticket for you" to the new holder | TNI `aTicketTheHelpdeskGivesOn…` | OK-tested |
+| 34.57 | **Many at once:** three new things of a kind; four; five people in a minute | Three notifications; one; "5 tickets need you." | TeamWorkJobTest `threeAtOnce…`, TNI `manyAtOnceAreOneNotification` | OK-tested |
+| 34.57a | **Many at once:** two servers look at the same moment | They take turns: told once | TNI `twoServersLookingAtOnce…` | OK-tested |
+| 34.57b | One module's read fails | The others' notifications go; it is tried again in 15 seconds | TeamWorkJobTest `oneModuleInTrouble…` | OK-tested |
 | 34.58 | The 24-hour acknowledgement or the 15 days come close | Told once, 4 hours before / from day 12 | TNI `aPromiseComingUp…` | OK-tested |
-| 34.59 | "Call me back" | One notification, as a call | TNI `aCallMeBack…` | OK-tested |
+| 34.59 | "Call me back"; then they write more on that request | One notification, as a call; then one for the message, and the call still waits | TNI `aCallMeBack…` | OK-tested |
 | 34.60 | A salon sent for approval; a live one sends photos again | Whoever checks it, else the super admins | TNI `aSalonSentForApproval…` | OK-tested |
+| 34.60a | A business or person named with a link or a number | "A new business" / "Someone"; a long name is cut | TNI `aNameWithALink…`, LockScreenNameTest | OK-tested |
 | 34.61 | A copied sign-in is used; an admin signs in as every day | The super admins, no name; nothing | TNI `aSecurityAlert…` | OK-tested |
-| 34.62 | Signs out, or leaves the team, with one still waiting | It isn't sent, nor anything later | TNI `signingOutOrLeavingTheTeam…` | OK-tested |
+| 34.62 | Signs out on one of two browsers; signs out, or leaves the team, with one still waiting; an 11th browser | Only the other is told; it isn't sent, nor anything later; the oldest goes | TNI `signingOutOnOneBrowser…`, `signingOutOrLeavingTheTeam…`, `tenBrowsersAPerson…` | OK-tested |
 | 34.63 | Someone not on the team; an address inside our network; two people on one browser | 404 / 400 / the last one signed in has it | TNI `onlyTheTeamCanTurnItOn…` | OK-tested |
-| 34.64 | Refunds failing, the By hand list | One each, again only when there are more | PaymentTeamWorkTest | OK-tested |
+| 34.64 | Refunds and cancels failing: 2, still 2, 1, 2 again | Told, silent, silent, told | TNI `paymentsAreToldAgain…`, PaymentTeamWorkTest | OK-tested |
 | 34.65 | Support opens the request | Their messages say Seen | SCI `theirMessagesSaySeen…` | OK-tested |
+| 34.66 | The backend is rolled back with team notifications waiting | The old code would send them to the person's own app: they are cancelled first (api.md, section 0) | by hand, in the rollback steps | Procedure |

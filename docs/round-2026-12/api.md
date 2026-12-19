@@ -33,8 +33,21 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   - Left behind by a rollback: a booking's request for a barber is kept but not shown; chat tickets show as ordinary
     app tickets; a ticket from someone without an email has no address for the old code's emails (it is answered in
     the app).
-- **Migrations:** V251-V254 choose a barber; V255-V256 salon category and staff number; V257-V259 support chat and voice
-  messages; V260 the team's notifications. Yearly income, city search and Google need none. No CHECK list is rewritten twice.
+  - **Before a rollback, cancel the team's waiting notifications** (the old code doesn't know the admin website's browsers, and
+    would send them to the same person's own customer app): `UPDATE notification_jobs SET status = 'CANCELLED' WHERE type
+    LIKE 'TEAM!_%' ESCAPE '!' AND status = 'PENDING';`, once the new servers have stopped.
+  - "Best at" ticks stay in the database, unseen. The old code doesn't know the rule that a service switched off leaves the
+    list, so after coming back an owner may find a tick on a service he switched off and on meanwhile; he unticks it.
+  - The worker's new `X-Helpdesk-Copy-Failed` header is ignored by the old backend: no alert, the sender still tries again.
+- **Email and WhatsApp to support, from the moment the backend is live:** neither makes a ticket and nobody gets an
+  acknowledgement, so **a named person reads the support mailbox and the WhatsApp number every day** (who, and the words the
+  apps and websites use about it, is being settled with Deepak and Pooja). Only a reply to one of our own emails still reaches
+  its ticket. After a rollback both make tickets and get acknowledgements again, from then on: what came in between is only in
+  the mailbox and on the phone.
+- **Migrations:** V251-V254 choose a barber (the column, its key and the checks apart, so none waits for a booking being made);
+  V255-V256 salon category and staff number; V257-V259 support chat and voice messages; V260 the team's notifications; V261-V262
+  how far the chat was read, and an index for its lines. Yearly income, city search and Google need none. No CHECK list is
+  rewritten twice.
 
 ## 1. Support chat
 
@@ -44,24 +57,40 @@ requests, in order. Nobody picks or sees a "ticket" to write; the backend finds 
 ### `GET /api/v1/helpdesk/chat?before=&after=`
 - No parameter: the newest 30 messages. `before=<seq>`: the 30 before it. `after=<seq>`: the (at most 100) after it, for
   a screen that stays open: a few already given can come again, so keep each `seq` once. Not both (400 `VALIDATION_FAILED`).
-- 200 `{messages: [...], hasMore, request}`; messages oldest first. Nobody wrote yet: `{messages: [], hasMore: false,
-  request: null}`.
+- 200 `{messages: [...], hasMore, request, events: [...]}`; messages oldest first. Nobody wrote yet: `{messages: [], hasMore: false,
+  request: null, events: []}`.
 - A message: `{seq, fromSupport, supportName, body, at, files, requestNumber, topic, visit, seen}`.
   - `seen`: on their own messages, true once support has opened the request after it was written (the read mark there is
     today). Only yes or no, never who or when. False on ours.
   - `files`: as today's `MessageFile` (`id, contentType, sizeBytes, name, url, downloadUrl, removed`) with
     `durationSeconds`, set for a voice message only. Its `contentType` is `audio/webm`, `audio/ogg`, `audio/mp4` or
     `audio/aac`. A voice message alone has an empty `body`.
-  - `topic`: `BOOKING`, `SALON_PROBLEM`, `OTHER` or null. `visit`: `{bookingId, bookingNo, salonId, salonName,
-    startsAt}` or null.
+  - `topic`: `BOOKING`, `SALON_PROBLEM`, `MY_SALON`, `OTHER` or null. `visit`: `{bookingId, bookingNo, salonId, salonName,
+    startsAt, status, barberName, bookedAt, startedAt, finishedAt}` or null; `startedAt` null until it was started, `finishedAt`
+    until it was completed. The admin's ticket shows the same.
 - `request`: the current one, `{id, number, status, dueBy, resolvedAt, writingReopens}`. `writingReopens`: resolved less
   than 7 days ago, so the next message opens it again; later the next message starts a new one.
+
+- `events`: the lines between these messages, oldest first: `{id, type, number, at, beforeSeq}`. `type`: `SOLVED`, `REOPENED` or
+  `NEW_REQUEST` (the very first request has none); `number`: "CLZ-1042"; `beforeSeq`: the message it stands above, null: below
+  the newest. With `after=` one can come again, then with its new place: the same `id` replaces the earlier. Because both
+  apps show one conversation, `number` is all a line needs to say which request it means.
+
+### `GET /api/v1/helpdesk/chat/state` and `PUT /api/v1/helpdesk/chat/read`
+- `GET`: the chat in short, for the home page: `{unread, readSeq, lastReply, request}`. `unread`: our answers they haven't read,
+  counted to 100 (show "99+"). `readSeq`: the "New" line stands above our first answer after it. `lastReply`: `{seq, supportName,
+  preview, at, hasFiles}` or null; `preview` is at most 120 characters, empty for files alone.
+- `PUT {seq}`: they have seen everything up to this message. Answers the same. It never moves back, and never past their newest
+  message. Writing a message counts as having read what came before it. The same on all their phones, and in both apps.
+- Someone who never said it: only answers of the last 7 days after their own last message count.
+- Both count in the 120 calls a minute. Ask when the app opens or comes back, not on a timer.
 
 ### `POST /api/v1/helpdesk/chat/messages`
 Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 - `app`: `CUSTOMER` or `PARTNER`. `clientMessageId`: a new UUID per message, the same one when retrying.
 - `message`: up to 5,000 characters; may be left out with at least one file. `fileIds`: at most 5.
-- `topic`: the quick choice tapped. `bookingId`: one of the caller's own bookings, with `BOOKING` or `SALON_PROBLEM`, from
+- `topic`: the quick choice tapped. Customer app: `BOOKING` ("My booking"), `SALON_PROBLEM`, `OTHER`. Partner app: `BOOKING`
+  ("A booking"), `MY_SALON` ("My salon or plan"), `OTHER`. The other app's own choice: 400. `bookingId`: one of the caller's own bookings, with `BOOKING` or `SALON_PROBLEM`, from
   the customer app only.
 - 201 `{outcome, request, message}`; `outcome`: `STARTED`, `ADDED` or `REOPENED`. The same `clientMessageId` again answers
   200 with the message already saved and `outcome: REPEATED`, whatever else the body says.
@@ -69,12 +98,12 @@ Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 
 | Status | Code | When |
 | --- | --- | --- |
-| 400 | `VALIDATION_FAILED` | nothing written and no file; too long; `bookingId` without a topic for it, or from the partner app; a bad `about` |
+| 400 | `VALIDATION_FAILED` | nothing written and no file; too long; the other app's `topic`; `bookingId` without a topic for it, or from the partner app; a bad `about` |
 | 400 | `FILE_NOT_FOUND` | a file not theirs, or deleted after a day unsent |
 | 404 | `BOOKING_NOT_FOUND` | not the caller's booking (the same answer whether or not it exists) |
 | 409 | `FILE_ALREADY_SENT` | a file that went with another message |
 | 429 | `TOO_MANY_MESSAGES` | over 60 messages an hour, or 150 in 24 hours (100 without a verified email); `Retry-After` |
-| 429 | `TOO_MANY_REQUESTS` | over 120 calls a minute, reading and writing together; `Retry-After` |
+| 429 | `TOO_MANY_REQUESTS` | over 120 calls a minute, reading and writing together; `Retry-After`. While Redis doesn't answer nobody is refused (the messages' limits are the database's) |
 
 **Which request a message goes to**, decided under the person's lock, so two phones or a double tap never start two: the
 newest open request written in an app; else the newest resolved within 7 days, opened again; else a new one.
@@ -85,7 +114,8 @@ Multipart `file`. 201 with the same answer as `POST /files/ticket`, plus `durati
   MP4/AAC (iPhone) and bare AAC (some Android recorders). A file with a video track is refused.
 - 400 `EMPTY_FILE`, `UNSUPPORTED_FILE_TYPE`; 413 `FILE_TOO_LARGE`, `VOICE_TOO_LONG`; 429 `TOO_MANY_UPLOADS` (the existing
   30 files a person a day, voice included).
-- Nothing may follow the recording in the file, and it must be whole. What a phone writes beside the sound (an MP4's
+- The file must be whole, with nothing after the recording's own end. That isn't proof that nothing else is inside it: a
+  container may hold parts every player skips. So we never open it, and serve it only as the sound type we read. What a phone writes beside the sound (an MP4's
   place and phone name) is blanked before it is stored.
 - 409 `FILES_FULL`, on every ticket upload (files, voice, video): one person has 500 MB stored with us, 150 MB without a
   verified email. Older apps show our sentence.
@@ -97,7 +127,15 @@ A new email to support@clozest.in makes no ticket and gets no automatic answer: 
 reply to one of our own emails still goes into that request: its `[CLZ-…]` in the subject, its sender proven by Cloudflare,
 and the request's own account by its verified email (on a request with no account: its address). This is checked before any
 file is stored. A message to our WhatsApp number makes no ticket either (STOP and START as today). `POST /helpdesk/inbound` answers the email worker
-`IGNORED` for every other email; the worker needs no change. "New ticket by hand" in admin stays.
+`IGNORED` for every other email. "New ticket by hand" in admin stays.
+- **The mailbox is the only place most emails are, so none may be lost there.** Before: when the copy to the mailbox failed the
+  worker wrote a line in its log and let the email go. Now it still hands it to the backend, then fails on purpose: Cloudflare
+  answers "try again later" and the sender's mail server does, usually for a few days, and tells the sender if it never works. A
+  reply that reached its ticket the first time is not added twice. The backend is told (`X-Helpdesk-Copy-Failed: 1`) and alerts
+  the super admins by email and on the admin website, once an hour.
+- **The worker is put live by hand** in Cloudflare (`support-email-worker/`), after the backend. Until then it loses as before.
+- An email over 1 MB that names a ticket is read whole before its sender is known, so at most 10 an hour are read for one
+  ticket. Past that it isn't read and goes on no ticket: it is in the mailbox.
 
 ### The admin's ticket
 `GET /api/v1/admin/tickets/{id}` now gives the **newest 100** messages and `olderMessages` (true: there are more); `GET
@@ -105,12 +143,16 @@ file is stored. A message to our WhatsApp number makes no ticket either (STOP an
 admin website has its "Show older messages" button, it shows the newest 100. "My requests" in older apps shows the newest 500.
 
 ### Older apps
-`/helpdesk/tickets...` stays exactly as it is; what is written there shows in the chat and the other way round.
+`/helpdesk/tickets...` stays as it is; what is written there shows in the chat and the other way round. Two limits are shared
+with the chat, with codes the live apps know: a day's messages (429 `TOO_MANY_MESSAGES`, `Retry-After`; their own 20 an hour
+stays), and the 120 calls a minute when one request is opened (429 `TOO_MANY_REQUESTS`).
 
 ## 2. Choose a barber
 
-### `GET /api/v1/salons/{id}/barbers?services=a,b`
-200 `{choose, barbers: [{id, name, photoUrl, bestAt: [{serviceId, name}]}]}`: the working barbers who do **all** the chosen
+### `GET /api/v1/salons/{id}/barbers?services=a,b&date=2026-12-20`
+200 `{choose, barbers: [{id, name, photoUrl, bestAt: [{serviceId, name}], freeThatDay}]}`. `date` is optional: with it
+`freeThatDay` says whether he has any free time for these services that day (400 `OUTSIDE_WINDOW` for a day that can't be
+booked); without it, null. In `barbers`: the working barbers who do **all** the chosen
 services. `choose` is false with fewer than two working barbers in the salon: the app shows no choice. 404
 `SALON_NOT_FOUND`; 400 `VALIDATION_FAILED`; 409 `NO_BARBER_FOR_SERVICES`; 429 `TOO_MANY_REQUESTS`
 (counted with the other salon reads, 60 a minute; and 200 lists of barbers a day per person: they are people's names and
@@ -134,9 +176,19 @@ booking is saved; the other gets `SLOT_TAKEN`. A requested barber is never silen
 New optional `staffId`, with the same two 409s. Left out: the barber it is with now when free, else another (as today);
 if it lands with someone else the request is dropped, because the customer chose the time over him.
 
+### `POST /api/v1/bookings/{id}/keep-barber {barberId}`
+"Keep it", after the salon gave the booking to another barber; `barberId` is the one shown. 200 with the booking,
+`barberChanged` false. Again: the same. 409 `BARBER_CHANGED` when it is with yet another one by now: read it again. Given on
+once more, they are asked once more. After "Keep" the ordinary rule for a late cancel counts again (my assumption).
+
+### "Tell me if an earlier slot opens"
+A booking that asked for a barber (or kept the one it was given) is told of **his** freed times only, also when another barber
+was free then. Moving to it, the app sends his `staffId`. Any other booking: as today.
+
 ### What bookings show
 - Customer (`BookingView`): `barber {id, name, photoUrl}` (the one it is with now), `requestedBarber {id, name}` or null,
-  and `barberChanged`: they asked for someone and it is now with another.
+  and `barberChanged`: they asked for someone, it is now with another, and they haven't said they keep it. `salonPhotoUrl`: the
+  salon's photo or null.
 - Salon (`AppointmentView`): `requestedStaffId` (null: any barber) and `requestedStaffName`.
 - `POST /salon/appointments/{id}/reassign` works as today; the request stays recorded. A customer who asked for a barber
   gets `BOOKING_YOUR_BARBER_CHANGED` ("You asked for Raju at …. Your booking on … is now with Suresh. You can keep it,
@@ -146,7 +198,7 @@ if it lands with someone else the request is dropped, because the customer chose
 ### "Best at"
 `PUT /api/v1/salon/staff/{id}/best-at {version, serviceIds}`, owner only. 0 to 3 services, each active and done by him; the list
 replaces the one before. 400 `VALIDATION_FAILED`, 403 `OWNER_ONLY`, 404
-`STAFF_NOT_FOUND`, 409 `STAFF_CHANGED` (an old `version`). The barber answers gain `bestAt: [serviceId]`.
+`STAFF_NOT_FOUND`, 409 `STAFF_CHANGED` (an old `version`: the app reads him again and shows the list as it is now). The barber answers gain `bestAt: [serviceId]`.
 Switching a service off, removing it, or taking it from him removes it from his "Best at" in the same transaction.
 
 ## 3. WhatsApp to walk-ins, through MSG91 (contract only)
@@ -176,13 +228,16 @@ its checks just before each send, the salon's month (Grow and the trial 150, Pro
 person's 24-hour window shares it, the helpdesk's too.
 - `whatsapp_day_people`: **one row per phone**, `counted_at` and the message that counted it. A phone counted in the last 24
   hours costs nothing more.
+- `counted_at` moves forward on **every** message sent to that phone, so a person counts until 24 hours after the last one.
 - It is counted in the transaction there is today that decides and marks a message as being asked, not when it is claimed:
   one advisory lock for all servers, count the last 24 hours (by an index on `counted_at`), write this phone's row. **The lock
   is gone before MSG91 is called.**
-- A clear refusal gives back the month's one and the day's (only if this message counted it). `UNKNOWN` keeps both.
+- A clear refusal gives back the month's one and the day's: the message keeps the `counted_at` it replaced, and that earlier time
+  is put back (none: the row goes), but only if no later message moved it since. `UNKNOWN` keeps both.
 - **Salons take turns**, one message each a round, the one that waited longest first. Short of room: birthdays (right only
   today), thank-yous, then visit reminders, oldest due first.
-- **No room:** the waiting rows move to the next 10:00 in one statement, so nothing is claimed again and again. Dropped as
+- **No room:** the waiting rows move in one statement to when room next opens: the oldest `counted_at` in the window + 24 hours, or
+  the next 10:00 if that is outside the sending hours. So nothing is claimed again and again, and no day with room is wasted. Dropped as
   `SKIPPED`/`TOO_LATE`: a birthday after its day, a thank-you 3 days after it was due, a visit reminder 7 days after.
 
 ### What may stand in a message
@@ -217,7 +272,7 @@ person's 24-hour window shares it, the helpdesk's too.
 `POST /api/v1/admin/whatsapp/pause {reason}` and `/resume`: super admins, logged. While stopped nothing is sent; what waits
 keeps its dates and is dropped by the rule above.
 
-Later if needed: a daily share per salon, a limit per number over all salons, a limit on new yeses, an automatic pause, and
+Later if needed: an alert when many people send STOP in one day, a daily share per salon, a limit per number over all salons, a limit on new yeses, an automatic pause, and
 lists for the owner (who is next, who came back).
 
 ## 4. Extra messages (contract only, not sold yet)
@@ -245,6 +300,11 @@ filter is on. Today's salons have none until their owners pick one.
 `level`, the same shape as `category`, with `GET /salons?level=`. Its values wait for the names. Nullable. The owner picks an
 ordinary level himself. **A brand level needs our approval:** `levelRequested` is what he asked for, `level` stays as it was
 until an admin approves it, and only `level` is shown to customers or filtered by.
+
+- Still open, with Premanshu: the level names, and brands. If brands come: `brandName` and `branchName` on the salon (our team
+  links a branch; an owner can't claim a brand by typing it), `GET /salons/{id}` with the brand's other branches near the
+  customer and how many there are, and `GET /salons/count` with the list's own filters for "Show 12 salons".
+- When our team corrects a level the owner is told in his app, with the old one and the new one, and can ask us about it.
 
 ### Photos, video and no licence (contract only, until the design is approved)
 - `PUT /shops/me/photos`: `shopPhotoFileId` is the front photo; new `insidePhotoFileIds`, 2 to 6, in order, each shown to
@@ -295,8 +355,11 @@ The typed email and code stay. The token and the address are never logged.
 
 ## 7. Salon names over the whole city
 
-`GET /api/v1/salons?q=` as today, and no new field. A salon is found when it is within 2 km and its name **or** a service
-matches, or when it is in the customer's **city** and its **name** matches. One list, nearest first, the same pages.
+`GET /api/v1/salons?q=` as today, with one new field: `farInCity` is the city's name ("Hyderabad") on a salon found beyond the
+2 km, null on the near ones, so the app can put a heading above the first of them. `GET /api/v1/salons/city?lat=&lng=`: `{name}`,
+for the words in the search box; null when no city is known there. A salon is found when it is within 2 km and its name **or** a service
+matches, or when it is in the customer's **city** and its **name** matches. One list, nearest first (so the near ones always
+come before the rest of the city), the same pages.
 - **City:** the customer's point gives the nearest India Post pincode with a trusted position (within 50 km); that
   pincode's district gives the city (`india_city_districts`: Hyderabad is Hyderabad, Medchal Malkajgiri, Ranga Reddy and
   Sangareddy), or the district itself where no city is listed. A salon is in it by its own pincode. The city an owner
@@ -312,8 +375,11 @@ matches, or when it is in the customer's **city** and its **name** matches. One 
 ## 8. Yearly income
 
 `GET /api/v1/salon/dashboard/income-year?year=2026`, owner only, Pro only (409 `PLAN_FEATURE`, the trial included in Pro).
-200 `{year, thisYear, earliestYear, totalPaise, months: [{month, paise, soFar, beforeApproval}], readAt}`: 12 months for a
-past year, up to this month for this one.
+200 `{year, thisYear, earliestYear, totalPaise, months: [{month, paise, soFar, beforeApproval}], readAt, comparedWithYearBefore}`: 12 months
+for a past year, up to this month for this one.
+- `comparedWithYearBefore`: `{fromMonth, toMonth, paise, yearBeforePaise, differencePaise}`: the months that are over, beside the
+  same months a year before, both whole months with us. The app writes it as it is and never adds up itself. Null when there
+  are none (the first year, January, the oldest year shown).
 - The monthly view's own rule: booked prices of completed visits, placed by their start, India time; the same query, so
   the two can't disagree.
 - `year`: from the year of approval, at most 5 back, to this year; else 400. 403 `NOT_ALLOWED` for anyone but the owner.
@@ -338,7 +404,7 @@ closed too. On an iPhone only after the website is added to the Home Screen.
 ### What is told, and to whom
 | Type | To | When | Words |
 | --- | --- | --- | --- |
-| `TEAM_TICKET` | who holds the ticket; Unassigned: super admins | the person wrote, or it was given to them | "Anil wrote in ticket CLZ-1042" / "Ticket CLZ-1042 was given to you." |
+| `TEAM_TICKET` | who holds the ticket; Unassigned: super admins | the person wrote; or it was given to them (by a super admin, or by the helpdesk when the one before is away) and they haven't opened it | "Anil wrote in ticket CLZ-1042" / "Ticket CLZ-1042 was given to you." |
 | `TEAM_CALL_BACK` | the same | a Pro owner asks "Call me back" | "Anil wants a call by 20 Dec, 10:00 AM, ticket CLZ-1042." |
 | `TEAM_ACKNOWLEDGE` | the same | 4 hours before the 24 hours run out, not acknowledged yet | "Ticket CLZ-1042 must be acknowledged by ..." |
 | `TEAM_TICKET_DUE` | the same | from day 12 of the 15 | "Ticket CLZ-1042 was promised by 3 January." |
@@ -349,7 +415,10 @@ closed too. On an iPhone only after the website is added to the Home Screen.
 
 - **Once per thing until it is read.** Several messages in a row are one notification; opening the ticket, and a new message
   after that, makes the next. More than 3 new things of one kind at once are one: "12 tickets need you."
-- **Never** what someone wrote, a phone number, an email or a surname: at most a first name or the salon's name.
+- A "Call me back" stays one thing; what the person writes on that request afterwards is told as a message too.
+- Read before notifications were turned on: not told.
+- **Never** what someone wrote, a phone number, an email or a surname: at most a first name (30 characters) or the salon's
+  name (40). A name with a link or a long number is left out: "Someone", "A new business".
 - **Left out as noise (my choice, change it in a word):** an admin signing in, which is every day's work and already emailed;
   the six-hourly payments email, which `TEAM_REFUNDS` and `TEAM_BY_HAND` replace.
 - **At night too:** the team has no quiet hours rule today, so none is made up here.
