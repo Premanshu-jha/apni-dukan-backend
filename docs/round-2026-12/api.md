@@ -131,68 +131,45 @@ Switching a service off, removing it, or taking it from him removes it from his 
 
 ## 3. WhatsApp to walk-ins, through MSG91 (contract only)
 
-Starts after a live test message has worked. **Everything goes by itself on the day it is due; the owner taps nothing and
-chooses no wording.** It extends today's `WalkInWhatsApp` (the 10:00 job, the queue `whatsapp_messages`, the checks just
-before each send), so there is no second way to send.
+Starts after a live test message has worked. **WhatsApp keeps working as it does in the code today**: messages go by
+themselves when due, the owner taps nothing. `WalkInWhatsApp`, its 10:00 job, its queue (one message per `(kind, ref_id)`),
+its checks just before each send, the salon's month (Grow and the trial 150, Pro 300) and STOP/START stay. Only this changes:
 
-### The messages
-| Kind | When | Template and its values |
+### What changes
+1. **MSG91 behind today's `WhatsAppProvider`:** a sender and a webhook reader (below).
+2. **No tickets from WhatsApp** (built now: part 1).
+3. **The 1-hour reminder goes:** `queueKeptTime`, `remindersFor`, `Kind.REMINDER`. `whatsAppReminderAt` stays in the answers,
+   always null, so older partner apps show no line. Rows waiting at deploy end `SKIPPED`/`RETIRED`.
+4. **A thank-you** (`THANK_YOU`) after a person's first completed visit to a salon: once per person and salon, ever (unique in
+   the database, queued with `ON CONFLICT DO NOTHING`). It goes in the 10:00 job the day after (my proposal). It needs a new
+   version of the tick's words that covers "a thank-you after a visit"; yeses under `V1` and `2026-12-17` never get one.
+5. **The salon code in the text**, so the first-message forms with two extra links, and the `_FIRST` templates, go:
+
+| Kind | Template, as submitted to Meta on 19 Dec | Values |
 | --- | --- | --- |
-| `THANK_YOU` | 10:00 the day after a person's **first completed visit** to this salon; once per person and salon, ever | `clozest_thank_you`: {1} salon, {2} salon code |
-| `COME_BACK` | 10:00 on the day due: about 2 weeks after the last visit (the service's own days), or the customer's usual gap after 3 visits | `clozest_come_back_a`: {1} service, {2} salon, {3} salon code |
-| `BIRTHDAY` | 10:00 on the day | to be named |
+| `THANK_YOU` | `clozest_thank_you` | {1} salon, {2} salon code |
+| `COME_BACK` | `clozest_come_back_a` | {1} service, {2} salon, {3} salon code |
+| `BIRTHDAY` | to be named | name, salon |
 
-- Both templates were submitted to Meta on 19 Dec; the order of values above is the submitted one.
-- Only to a number **without** a Clozest account that said yes at this salon. People with the app get app reminders, free.
-- The thank-you's hour (the day after, 10:00) is my proposal: never late in the evening, and in the job that already runs.
-- Today's first-message forms with two extra links go, and so do the `_FIRST` templates.
-- **The 1-hour reminder goes:** `queueKeptTime`, `remindersFor`, `Kind.REMINDER`; `whatsAppReminderAt` stays in the
-  answers, always null, so older partner apps show no line. Rows waiting at deploy end `SKIPPED`/`RETIRED`.
-- **The yes:** a new version of the tick's words covers "a thank-you after a visit". Yeses under `V1` and `2026-12-17` keep
-  what they covered and never get a thank-you.
-
-### The queue
-- **One message per `(kind, ref_id)`**, unique in the database, queued with `ON CONFLICT DO NOTHING`: the job running twice,
-  or on two servers, queues it once. `ref_id`: the visit; a birthday's as today. The thank-you is also unique on
-  `(shop_id, phone)`, so a second "first visit" can't make another.
-- **Salons take turns.** Each round takes the salons that have something due in the order they last sent, one message each,
-  so one busy salon never uses up the day for the others.
-- **Order when there isn't room for all:** birthdays (they are only right today), then thank-yous, then visit reminders,
-  oldest due first.
-- **Checked just before each send**, in the same transaction as the counts: no STOP, the yes is there and covers this kind,
-  no account meanwhile, not marked "don't remind", the salon is live and on Grow, Pro or the trial, the month and the day
-  have room. A visit reminder also: they haven't come back and have no booking ahead.
-- **No room:** it isn't claimed again and again. Its `send_at` moves to the next time there can be room (the next 10:00), in
-  one statement for all waiting rows. Dropped as `SKIPPED`/`TOO_LATE`: a birthday after its day, a thank-you 3 days after it
-  was due, a visit reminder 7 days after. Messages go between 9 AM and 9 PM only, as today.
-
-### Limits
-- **The salon's month**, as today: Grow and the trial 150, Pro 300.
-- **250 people in any 24 hours, all salons together** (`WHATSAPP_DAILY_PEOPLE`), as Meta counts: different people, rolling, not
-  a calendar day. Every template sent outside a person's 24-hour window shares it, the helpdesk's too.
-  - `whatsapp_day_people`: **one row per phone** with `counted_at` and the message that counted it. A phone counted in the last
-    24 hours costs nothing more.
-  - Deciding: one advisory lock for all servers, count the rows of the last 24 hours (by an index on `counted_at`), write
-    this phone's row. It happens in the transaction that decides and marks the message as being asked, not when it is
-    claimed, and **the lock is gone before MSG91 is called**.
-  - A clear refusal by MSG91 gives back the month's one and the day's (only if this message counted it). `UNKNOWN` keeps
-    both: it may have been sent.
-- **Also, against abuse:**
-  - a salon's share of the day: 30 people; on the trial 10;
-  - one number, from all salons together: 2 messages a week and 4 a month (today's 1 a day per salon stays);
-  - new yeses: 40 a day per salon; more are saved, but nothing goes to them until our team looks;
-  - a salon stops by itself when, over its last 50 messages, 3 people wrote STOP or 10 failed: `PAUSED`, our team is told, and
-    only an admin starts it again;
-  - the admin can stop one salon or all sending at once: `POST /api/v1/admin/whatsapp/pause {shopId?, reason}` and
-    `/resume`, super admins, logged.
-  These numbers are my proposals; they are settings, not words on a screen.
+### 250 people in any 24 hours, all salons together
+`WHATSAPP_DAILY_PEOPLE` (250), as Meta counts: different people, rolling, not a calendar day. Every template sent outside a
+person's 24-hour window shares it, the helpdesk's too.
+- `whatsapp_day_people`: **one row per phone**, `counted_at` and the message that counted it. A phone counted in the last 24
+  hours costs nothing more.
+- It is counted in the transaction there is today that decides and marks a message as being asked, not when it is claimed:
+  one advisory lock for all servers, count the last 24 hours (by an index on `counted_at`), write this phone's row. **The lock
+  is gone before MSG91 is called.**
+- A clear refusal gives back the month's one and the day's (only if this message counted it). `UNKNOWN` keeps both.
+- **Salons take turns**, one message each a round, the one that waited longest first. Short of room: birthdays (right only
+  today), thank-yous, then visit reminders, oldest due first.
+- **No room:** the waiting rows move to the next 10:00 in one statement, so nothing is claimed again and again. Dropped as
+  `SKIPPED`/`TOO_LATE`: a birthday after its day, a thank-you 3 days after it was due, a visit reminder 7 days after.
 
 ### What may stand in a message
-- The **service** is Clozest's own fixed name for its kind ("Haircut"), never the owner's text.
-- The **salon's name** is the one our team approved. A changed name is used on WhatsApp only after a person has checked it;
-  until then the approved one goes.
-- A value with a link, a run of 6 or more digits, a line break or a direction-changing character is refused when queued
-  (`SKIPPED`/`BAD_VALUE`) and shown to the admin. There is no free text anywhere.
+- The salon's name is the one our team **approved**: a changed name waits until a person has checked it; until then the
+  approved one goes. The service is Clozest's own name for its kind, never the owner's text.
+- A value with a link, a run of 6 or more digits, a line break or a direction-changing character is refused: `SKIPPED`/
+  `BAD_VALUE`.
 
 ### Sender: `Msg91WhatsApp implements WhatsAppProvider`
 - `WHATSAPP_PROVIDER` = `cloud` (today's class, the default) or `msg91`. `WHATSAPP_INTEGRATED_NUMBER`,
@@ -204,32 +181,24 @@ before each send), so there is no second way to send.
   reason code.
 
 ### Delivery webhook: `POST /api/v1/webhooks/msg91/whatsapp`
-- No sign-in. The body is refused over 64 KB **before** anything else reads it. The header `X-Clozest-Webhook-Secret` is
-  compared in constant time; wrong or missing: 403 and nothing saved. **With no secret set, everything is refused.**
+- No sign-in. A body over 64 KB is refused **before** anything reads it. The header `X-Clozest-Webhook-Secret` is compared in
+  constant time; wrong or missing: 403 and nothing saved. **With no secret set, everything is refused.**
   `WHATSAPP_WEBHOOK_SECRET` and `WHATSAPP_WEBHOOK_SECRET_PREVIOUS`: both are accepted while the secret is being changed.
-- Right: 200 at once, the event kept once and handled afterwards. Its key is **message id + status + event type**: MSG91 sends
-  several events for one message. An unknown event or another number: 200, ignored.
+- Right: 200 at once, the event kept once and handled afterwards. Its key is **message id + status + event type**. An unknown
+  event or another number: 200, ignored.
 - A status counts only for a message **we** sent (our `crqid` and number must match); it moves forward only (`SENT`,
   `DELIVERED`, `READ`, or `FAILED` with a code). One that arrives before our own send is recorded waits for it.
-- An incoming message is read for STOP and START only (today's word lists), by **the event's own time**: an older START
-  never undoes a newer STOP. START only undoes a STOP: it is never a yes. Anything else is dropped, never a ticket. Kept:
-  the phone, the word and the time, nothing else.
+- An incoming message is read for STOP and START only (today's word lists), by **the event's own time**: an older START never
+  undoes a newer STOP, and START only undoes a STOP, it is never a yes. Anything else is dropped. Kept: the phone, the word
+  and the time, nothing else.
 - We are alerted when wrong secrets keep coming (10 in an hour) and when messages went but no status came for 6 hours.
 
-### For the owner (read only, and "don't remind")
-Owner only; Grow, Pro and the trial, else 409 `PLAN_FEATURE`. Phone numbers show as the customer list shows them.
-- `GET /api/v1/salon/whatsapp/next?after=`: `{items: [{customerId, name, kind, service, dueOn, waiting}], next}`, soonest first,
-  50 a page. `waiting`: null, `DAY_FULL` or `MONTH_FULL` (it goes by itself when there is room).
-- `GET /api/v1/salon/whatsapp/sent?before=`: `{items: [{customerId, name, kind, service, at, status, reason, cameBackOn}],
-  next}`, newest first, 50 a page. `status`: `SENT`, `DELIVERED`, `READ`, `FAILED` or `NOT_SENT`; what never went is listed too,
-  with its `reason` (`STOPPED`, `NO_YES`, `HAS_APP`, `CAME_BACK`, `TOO_LATE`, `MONTH_FULL`, `PAUSED`, `FAILED`). `cameBackOn`: the
-  day of their first visit within 30 days after it, or null.
-- `GET /api/v1/salon/whatsapp/month` (there today): `{used, cap, month, live}`, gains `paused`.
-- `PUT /api/v1/salon/customers/{id}/reminders {on}`: "Don't remind this person", and back. 200 `{on}`; the same again changes
-  nothing. Off cancels what waits for them at this salon, in the same transaction. It is the salon's own choice: on again
-  never undoes a STOP or a missing yes. 404 for another salon's customer.
+### One stop for our team
+`POST /api/v1/admin/whatsapp/pause {reason}` and `/resume`: super admins, logged. While stopped nothing is sent; what waits
+keeps its dates and is dropped by the rule above.
 
-There is no endpoint that sends, and none that takes words.
+Later if needed: a daily share per salon, a limit per number over all salons, a limit on new yeses, an automatic pause, and
+lists for the owner (who is next, who came back).
 
 ## 4. Extra messages (contract only, not sold yet)
 
