@@ -34,12 +34,16 @@ public final class BookingRequests {
     /**
      * @param expectedPricePaise optional: the total the app showed (the free time's price, with the reward when
      *                           shown); a different total now is 409 PRICE_CHANGED and nothing is booked
+     * @param staffId            optional: the barber the customer chose; only he is booked (409 SLOT_TAKEN when his time
+     *                           is gone, 409 BARBER_NOT_AVAILABLE when he can't be booked for these services). Left out:
+     *                           any barber
      */
     public record Book(@NotNull UUID salonId,
                        @NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                        @NotNull Instant startAt,
                        Boolean earlierAlert,
-                       @PositiveOrZero Long expectedPricePaise) {
+                       @PositiveOrZero Long expectedPricePaise,
+                       UUID staffId) {
     }
 
     /** Switch "tell me if an earlier slot opens" on or off for my booking. */
@@ -64,8 +68,12 @@ public final class BookingRequests {
     public record SalonPreferences(Boolean comeBackReminders, Boolean salonOffers) {
     }
 
-    /** Move my booking to another start (from the availability call). */
-    public record Reschedule(@NotNull Instant startAt) {
+    /**
+     * Move my booking to another start (from the availability call).
+     * @param staffId optional: only with this barber, from now on the one asked for. Left out: the barber it is with
+     *                when he is free, else any other
+     */
+    public record Reschedule(@NotNull Instant startAt, UUID staffId) {
     }
 
     /**

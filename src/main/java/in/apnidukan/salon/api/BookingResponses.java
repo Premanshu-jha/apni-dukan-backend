@@ -205,6 +205,36 @@ public final class BookingResponses {
     }
 
     /**
+     * The barbers a customer can choose from for the chosen services.
+     * @param choose  false while the salon has fewer than two barbers who can be booked: the app shows no choice
+     * @param barbers those who do all of the services, oldest in the salon first ("Any barber" is the app's own card)
+     */
+    public record BarberChoice(boolean choose, List<BarberCard> barbers) {
+
+        public BarberChoice {
+            barbers = List.copyOf(barbers);
+        }
+    }
+
+    /**
+     * @param photoUrl a link valid for at least 15 more minutes; null if he has no photo
+     * @param bestAt   what the owner ticked for him, at most 3 active services, in the salon's order
+     */
+    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt) {
+
+        public BarberCard {
+            bestAt = List.copyOf(bestAt);
+        }
+    }
+
+    public record BestAt(UUID serviceId, String name) {
+    }
+
+    /** A booking's barber. @param photoUrl only while the booking is ahead or in progress; null if he has none */
+    public record BarberShown(UUID id, String name, String photoUrl) {
+    }
+
+    /**
      * Start times for the chosen services on one date.
      * @param freeCancelMinutes a booking can be cancelled without a strike for this long after it is made (10),
      *                          whatever its start
@@ -286,6 +316,10 @@ public final class BookingResponses {
      * @param rewardEnds   a booking holding a loyalty reward: when that reward stops being valid (the salon left Pro:
      *                     30 days after; or it expired already), so the cancel sheet can say it won't come back;
      *                     null when no end is set (the salon on Pro) or no reward is held (Kavya)
+     * @param barber          who it is with now
+     * @param requestedBarber the barber the customer asked for; null for any barber
+     * @param barberChanged   they asked for someone, and the salon gave the booking to another barber: they can keep
+     *                        it, move it or cancel it (a cancel is then never late: lateCancelFrom is the start)
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -293,14 +327,16 @@ public final class BookingResponses {
                               Instant startsAt, Instant endsAt, Instant heldUntil, AppointmentStatus status,
                               String startCode, String cancelReason, boolean canChange,
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
-                              MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds) {
+                              MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
+                              BarberShown barber, BarberShown requestedBarber, boolean barberChanged) {
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink,
                     ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
-                    lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds);
+                    lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
+                    barberChanged);
         }
     }
 
@@ -383,20 +419,32 @@ public final class BookingResponses {
      *                     null when none is waiting
      * @param loyaltyKept  the answer of a walk-in just added only: the number had an earned loyalty reward, but the
      *                     offer gave the lower price, so the reward stays for the next visit (W10); false otherwise
+     * @param requestedStaffId the barber the customer asked for ("Requested"), also after the booking was given to
+     *                     someone else; null for any barber, walk-ins and blocks
+     * @param requestedStaffName his name
      */
     public record AppointmentView(UUID id, AppointmentKind kind, BlockType blockType, UUID staffId,
                                   AppointmentStatus status, Instant startsAt, Instant endsAt, Instant startedAt,
                                   Boolean startedWithCode, List<ServiceLine> services, String bookingNo,
                                   String customerName, String customerPhone, String guestName,
                                   String cancelReason, UUID closureId, boolean notStarted, Instant noShowFrom,
-                                  boolean addedByMe, Instant whatsAppReminderAt, boolean loyaltyKept) {
+                                  boolean addedByMe, Instant whatsAppReminderAt, boolean loyaltyKept,
+                                  UUID requestedStaffId, String requestedStaffName) {
 
         /** The answer of the walk-in just added: the reward's percent on its lines, and whether it was kept. */
         public AppointmentView withLoyalty(Integer percent, boolean kept) {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, ServiceLine.withLoyalty(services, percent), bookingNo, customerName,
                     customerPhone, guestName, cancelReason, closureId, notStarted, noShowFrom, addedByMe,
-                    whatsAppReminderAt, kept);
+                    whatsAppReminderAt, kept, requestedStaffId, requestedStaffName);
+        }
+
+        /** With the name of the barber the customer asked for. */
+        public AppointmentView withRequestedName(String name) {
+            return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
+                    startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
+                    closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
+                    name);
         }
 
         public static AppointmentView of(Appointment a, List<BookedService> services, String customerName,
@@ -412,7 +460,8 @@ public final class BookingResponses {
                     a.endsAt(), a.startedAt(), a.startedWithCode(), ServiceLine.from(services), a.bookingNo(),
                     customerName, customerPhone, a.guestName(), a.cancelReason(), a.closureId(),
                     notStarted, a.kind() == AppointmentKind.BLOCK ? null : noShowFrom,
-                    viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt, false);
+                    viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt, false,
+                    a.requestedStaffId(), null);
         }
     }
 

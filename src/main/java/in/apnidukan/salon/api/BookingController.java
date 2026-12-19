@@ -11,6 +11,7 @@ import in.apnidukan.salon.api.SalonOfferRequests.OfferMessages;
 import in.apnidukan.salon.api.BookingRequests.Book;
 import in.apnidukan.salon.api.BookingRequests.EarlierAlert;
 import in.apnidukan.salon.api.BookingRequests.Reschedule;
+import in.apnidukan.salon.api.BookingResponses.BarberChoice;
 import in.apnidukan.salon.api.BookingResponses.BookingView;
 import in.apnidukan.salon.api.BookingResponses.CancelResult;
 import in.apnidukan.salon.api.BookingResponses.SalonDetails;
@@ -98,12 +99,25 @@ public class BookingController {
         return bookings.salonServices(me(), id);
     }
 
-    /** Free start times for these services on this India date. */
+    /**
+     * The barbers to choose from for these services (all of them), with their photos and what each is best at. 409
+     * NO_BARBER_FOR_SERVICES; 429 TOO_MANY_REQUESTS (a salon read).
+     */
+    @GetMapping("/api/v1/salons/{id}/barbers")
+    public BarberChoice barbers(@PathVariable UUID id, @RequestParam List<UUID> services) {
+        return bookings.barbers(me(), id, services);
+    }
+
+    /**
+     * Free start times for these services on this India date; with {@code staffId}, only that barber's (409
+     * BARBER_NOT_AVAILABLE when he can't be booked for them).
+     */
     @GetMapping("/api/v1/salons/{id}/availability")
     public Slots availability(@PathVariable UUID id, @RequestParam List<UUID> services,
                               @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date,
-                              @RequestParam(required = false) UUID moving) {
-        return bookings.availability(me(), id, services, date, moving);
+                              @RequestParam(required = false) UUID moving,
+                              @RequestParam(required = false) UUID staffId) {
+        return bookings.availability(me(), id, services, date, moving, staffId);
     }
 
     /** Book (Idempotency-Key header required). 201. */
@@ -139,7 +153,7 @@ public class BookingController {
     /** Move to another free start. */
     @PostMapping("/api/v1/bookings/{id}/reschedule")
     public BookingView reschedule(@PathVariable UUID id, @Valid @RequestBody Reschedule body) {
-        return bookings.reschedule(me(), id, body.startAt());
+        return bookings.reschedule(me(), id, body.startAt(), body.staffId());
     }
 
     /**

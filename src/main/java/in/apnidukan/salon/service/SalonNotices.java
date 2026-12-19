@@ -274,7 +274,17 @@ public class SalonNotices {
         Who to = barber(moved.staffId());
         Who from = barber(before.staffId());
         Who who = moved.isBooking() ? customer(moved) : guest(moved);
-        if (moved.isBooking()) {
+        if (moved.isBooking() && before.staffId().equals(moved.requestedStaffId())) {
+            // They chose the barber it was just taken from: said plainly, with what they can do about it
+            notifications.queue(new Notice(moved.customerId(), "BOOKING_YOUR_BARBER_CHANGED", moved.id(), now,
+                    "Your barber changed",
+                    "You asked for " + from.english() + " at " + salon.name() + ". Your booking on "
+                            + DAY_TIME.format(moved.startsAt()) + " is now with " + to.english()
+                            + ". You can keep it, move it or cancel it.",
+                    url(moved), Map.of())
+                    .in("BOOKING_YOUR_BARBER_CHANGED", Map.of("from", from.value(), "salon", salon.name(), "when",
+                            new DayTime(moved.startsAt()), "to", to.value())));
+        } else if (moved.isBooking()) {
             notifications.queue(new Notice(moved.customerId(), "BOOKING_BARBER_CHANGED", moved.id(), now,
                     "Your barber changed",
                     salon.name() + ", " + DAY_TIME.format(moved.startsAt()) + ": now with " + to.english()
