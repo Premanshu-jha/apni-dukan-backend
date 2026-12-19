@@ -48,6 +48,35 @@ class VoiceFormatTest {
     }
 
     @Test
+    void anythingAfterTheRecordingOrACutOffEndIsRefused() {
+        for (String file : List.of("chrome.webm", "firefox.ogg", "recorder.m4a", "iphone.mp4", "android.aac")) {
+            byte[] whole = recording(file);
+            for (String after : List.of("x", "<html><script>alert(1)</script></html>", "PK\u0003\u0004 a zip with more")) {
+                byte[] more = after.getBytes(StandardCharsets.UTF_8);
+                byte[] both = Arrays.copyOf(whole, whole.length + more.length);
+                System.arraycopy(more, 0, both, whole.length, more.length);
+                assertThat(VoiceFormat.read(both)).as(file + " and " + after).isEmpty();
+            }
+            assertThat(VoiceFormat.read(Arrays.copyOf(whole, whole.length - 5))).as(file + " cut off").isEmpty();
+        }
+    }
+
+    @Test
+    void whatThePhoneWroteBesideTheSoundIsBlankedAndTheSoundIsNotTouched() {
+        for (String file : List.of("recorder.m4a", "iphone.mp4")) {
+            byte[] whole = recording(file);
+            assertThat(new String(whole, StandardCharsets.ISO_8859_1)).contains("udta").contains("Lavf");
+            byte[] kept = VoiceFormat.withoutNotes(whole);
+            assertThat(new String(kept, StandardCharsets.ISO_8859_1)).doesNotContain("udta").doesNotContain("meta")
+                    .doesNotContain("Lavf");
+            assertThat(kept).hasSameSizeAs(whole);
+            assertThat(VoiceFormat.read(kept)).isEqualTo(VoiceFormat.read(whole));
+        }
+        byte[] webm = recording("chrome.webm");
+        assertThat(VoiceFormat.withoutNotes(webm)).isEqualTo(webm);
+    }
+
+    @Test
     void aLongOneCountsEveryPiece() {
         byte[] two = recording("android.aac");
         ByteArrayOutputStream long_ = new ByteArrayOutputStream();

@@ -378,6 +378,7 @@ public class BookingService {
     @Transactional(readOnly = true)
     public BarberChoice barbers(UUID customerId, UUID salonId, List<UUID> serviceIds) {
         requireReadsLeft(customerId);
+        requireBarberListsLeft(customerId);
         visible(customerId, salonId);
         SalonSetups.Setup setup = setups.of(salonId);
         List<UUID> chosen = SalonDayService.ids(calendar.chosenServices(setup, serviceIds));
@@ -501,6 +502,26 @@ public class BookingService {
                     redisDown.getClass().getSimpleName());
         }
     }
+
+    /**
+     * 429 TOO_MANY_REQUESTS after {@value #BARBER_LISTS_PER_DAY} lists of barbers in a day by one person: these are
+     * people's names and faces, and nobody choosing a barber needs that many, only someone collecting them.
+     */
+    private void requireBarberListsLeft(UUID customerId) {
+        String key = "salon-barbers:" + customerId;
+        try {
+            if (!limits.tryHit(key, BARBER_LISTS_PER_DAY, Duration.ofDays(1))) {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
+                        "You've looked at a lot of salons today. Book with any barber, or try again tomorrow.")
+                        .retryAfter(limits.secondsLeft(key));
+            }
+        } catch (DataAccessException redisDown) {
+            log.warn("Redis didn't answer the barber-list count ({}); letting it through",
+                    redisDown.getClass().getSimpleName());
+        }
+    }
+
+    static final int BARBER_LISTS_PER_DAY = 200;
 
     /**
      * 429 TOO_MANY_REQUESTS (with Retry-After) after app.salon.searches-per-minute searches of the salon list by one

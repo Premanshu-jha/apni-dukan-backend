@@ -33,6 +33,11 @@ public interface StoredFileRepository extends JpaRepository<StoredFile, UUID> {
     long countByUploadedByAndPurposeAndCreatedAtGreaterThanEqual(UUID uploadedBy, FilePurpose purpose,
                                                                  java.time.Instant since);
 
+    /** The size of all ticket files this person sent that we still have (ix_files_ticket_uploader). */
+    @Query("SELECT COALESCE(SUM(f.sizeBytes), 0) FROM StoredFile f WHERE f.uploadedBy = :userId "
+            + "AND f.purpose = in.apnidukan.files.domain.FilePurpose.TICKET_FILE")
+    long ticketBytesOf(UUID userId);
+
     /**
      * Deletes the row only if it still exists and belongs to the shop, in one statement.
      * Returns 1 if it was deleted, 0 if someone else deleted it first (e.g. a double tap).

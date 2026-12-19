@@ -2,13 +2,16 @@ package in.apnidukan.files.service;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 
 /**
  * A voice message's type and length, read from the file itself, never from what the phone claims. What phones and
  * browsers record: WebM with Opus (Chrome, Android), Ogg with Opus (Firefox), MP4 with AAC (iPhone, whole or in
- * fragments) and bare AAC (Android recorders). A file with a picture track, with no sound, or cut off before any
- * sound is none of them. It only walks the containers' own structure (sizes are checked against what is there, every step
+ * fragments) and bare AAC (Android recorders). A file with a picture track, with no sound, cut off, or with anything
+ * after the recording is none of them. It only walks the containers' own structure (sizes are checked against what is there, every step
  * goes forward), and never decodes the sound.
  */
 public enum VoiceFormat {
@@ -56,6 +59,19 @@ public enum VoiceFormat {
         return millis <= 0 ? Optional.empty() : Optional.of(new Voice(format, Duration.ofMillis(millis)));
     }
 
+    /**
+     * The recording without what a phone may write beside the sound (an MP4's "udta", "meta" and "uuid" boxes: the place
+     * it was recorded, the phone's name) or hide in its unused space: those are blanked where they are, so nothing
+     * else moves. The other kinds hold no such thing from a recorder.
+     */
+    public static byte[] withoutNotes(byte[] file) {
+        byte[] out = file.clone();
+        if (ascii(out, 4, "ftyp")) {
+            new Mp4(out).blankNotes();
+        }
+        return out;
+    }
+
     // ---------- WebM ----------
 
     private static final long SEGMENT = 0x18538067L;
@@ -69,6 +85,7 @@ public enum VoiceFormat {
     private static final long BLOCK_GROUP = 0xA0L;
     private static final long SIMPLE_BLOCK = 0xA3L;
     private static final long BLOCK = 0xA1L;
+    private static final long ATTACHMENTS = 0x1941A469L;
 
     /**
      * The time of the last piece of sound: a browser writes no length in the header while it records. The elements that
@@ -83,13 +100,13 @@ public enum VoiceFormat {
         while (at < b.length) {
             int idLength = Integer.numberOfLeadingZeros(u8(b, at)) - 23;
             if (idLength > 4 || at + idLength >= b.length) {
-                break;
+                return -1;   // cut off, or something else after the recording
             }
             long id = number(b, at, idLength);
             at += idLength;
             int sizeLength = Integer.numberOfLeadingZeros(u8(b, at)) - 23;
-            if (sizeLength > 8 || at + sizeLength > b.length) {
-                break;
+            if (sizeLength > 8 || at + sizeLength > b.length || id == ATTACHMENTS) {
+                return -1;
             }
             long size = number(b, at, sizeLength) & ((1L << (7 * sizeLength)) - 1);
             boolean unknown = size == (1L << (7 * sizeLength)) - 1;
@@ -99,7 +116,7 @@ public enum VoiceFormat {
                 continue;   // step into it
             }
             if (unknown || size > b.length - at) {
-                break;   // cut off here
+                return -1;   // cut off here
             }
             int length = (int) size;
             if (id == TIMECODE_SCALE && length >= 1 && length <= 8) {
@@ -158,6 +175,9 @@ public enum VoiceFormat {
             }
             at = body + length;
         }
+        if (at != b.length) {
+            return -1;   // cut off, or something else after the recording
+        }
         return !sound || samples <= skipped ? -1 : (samples - skipped) / 48;   // Opus always counts 48,000 a second
     }
 
@@ -186,7 +206,7 @@ public enum VoiceFormat {
             at += length;
         }
         // A few bytes that only look like one frame aren't a recording, and nothing else may follow the sound
-        return frames < 3 || b.length - at > 8191 ? -1 : samples * 1000 / rate;
+        return frames < 3 || at != b.length ? -1 : samples * 1000 / rate;
     }
 
     // ---------- MP4 ----------
@@ -200,6 +220,8 @@ public enum VoiceFormat {
         private long whole;
         private long defaultLength;
         private long fragments;
+        private boolean complete;
+        private final List<int[]> notes = new ArrayList<>();
 
         Mp4(byte[] b) {
             this.b = b;
@@ -208,10 +230,19 @@ public enum VoiceFormat {
         long millis() {
             boxes(0, b.length, 0);
             long units = Math.max(whole, fragments);
-            if (!sound || other || timescale <= 0 || units <= 0 || units > Long.MAX_VALUE / 1000) {
+            if (!complete || !sound || other || timescale <= 0 || units <= 0 || units > Long.MAX_VALUE / 1000) {
                 return -1;
             }
             return units * 1000 / timescale;
+        }
+
+        /** Each note becomes unused space of the same size, filled with zeros. */
+        void blankNotes() {
+            boxes(0, b.length, 0);
+            for (int[] note : notes) {
+                System.arraycopy("free".getBytes(StandardCharsets.ISO_8859_1), 0, b, note[0] + 4, 4);
+                Arrays.fill(b, note[1], note[2], (byte) 0);
+            }
         }
 
         private void boxes(int from, int to, int depth) {
@@ -246,9 +277,18 @@ public enum VoiceFormat {
                     }
                     case "tfhd" -> fragmentHeader(body, end);
                     case "trun" -> run(body, end);
-                    default -> { }
+                    case "udta", "meta", "uuid", "free", "skip" -> notes.add(new int[] {at, body, end});
+                    case "ftyp", "styp", "mdat", "sidx", "mfra", "wide", "prft" -> { }
+                    default -> {
+                        if (depth == 0) {
+                            other = true;   // not a part of a recording
+                        }
+                    }
                 }
                 at = end;
+            }
+            if (depth == 0) {
+                complete = at == to;
             }
         }
 

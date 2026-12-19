@@ -456,6 +456,19 @@ class SupportChatIntegrationTest {
     }
 
     @Test
+    void whatOnePersonHasStoredIsLimitedLessWithoutAnEmail() {
+        assertThat(voice(recording("chrome.webm"), "note.webm", ravi).status()).isEqualTo(201);
+        jdbc.update("UPDATE files SET size_bytes = ? WHERE uploaded_by = ?", 150L * 1024 * 1024 - 100, ravi);
+        Reply full = voice(recording("chrome.webm"), "note.webm", ravi);
+        assertThat(full.status()).isEqualTo(409);
+        assertThat(field(full.body(), "code")).isEqualTo("FILES_FULL");
+        assertThat(count("files")).isEqualTo(1);
+        // A verified email gives more room
+        jdbc.update("UPDATE users SET email = 'ravi@test.in', email_verified_at = now() WHERE id = ?", ravi);
+        assertThat(voice(recording("chrome.webm"), "note.webm", ravi).status()).isEqualTo(201);
+    }
+
+    @Test
     void aVideoATextOrTooLongARecordingIsNotAVoiceMessage() {
         assertThat(field(voice(recording("picture.webm"), "v.webm", ravi).body(), "code"))
                 .isEqualTo("UNSUPPORTED_FILE_TYPE");

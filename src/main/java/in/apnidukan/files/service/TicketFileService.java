@@ -2,6 +2,7 @@ package in.apnidukan.files.service;
 
 import in.apnidukan.common.context.CurrentUser;
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.files.domain.FilePurpose;
 import in.apnidukan.files.domain.StoredFile;
@@ -56,6 +57,9 @@ public class TicketFileService {
     public static final long MAX_VOICE_BYTES = 5L * 1024 * 1024;
     static final Duration MAX_VOICE = Duration.ofMinutes(3);
     public static final int MAX_PER_DAY = 30;
+    /** All the ticket files one person has with us at once; less without a verified email (one video and some photos). */
+    static final long MAX_STORED = 500L * 1024 * 1024;
+    static final long MAX_STORED_NO_EMAIL = 150L * 1024 * 1024;
     /**
      * A file of a kind we don't show (anything but a JPEG/PNG photo, a PDF or a video): stored and served as this, and
      * linked only for download, so it never opens (or runs) in a browser.
@@ -74,18 +78,20 @@ public class TicketFileService {
     private final FileStorage storage;
     private final PhotoCleaning photos;
     private final CurrentUserProvider currentUser;
+    private final UserDirectory users;
     private final TransactionOperations transactions;
     private final Clock clock;
 
     public TicketFileService(StoredFileRepository files, VideoUploadStore uploads, FileDeletionStore deletions,
                              FileStorage storage, PhotoCleaning photos, CurrentUserProvider currentUser,
-                             TransactionOperations transactions, Clock clock) {
+                             UserDirectory users, TransactionOperations transactions, Clock clock) {
         this.files = files;
         this.uploads = uploads;
         this.deletions = deletions;
         this.storage = storage;
         this.photos = photos;
         this.currentUser = currentUser;
+        this.users = users;
         this.transactions = transactions;
         this.clock = clock;
     }
@@ -130,7 +136,7 @@ public class TicketFileService {
 
     /**
      * A recorded voice message: what it is and how long it plays are read from the file (VoiceFormat), never taken
-     * from the phone. Kept as it came: a recorder writes nothing about the person or the place into it. 400
+     * from the phone. Kept without what the phone wrote beside the sound (where it was recorded). 400
      * EMPTY_FILE, 413 FILE_TOO_LARGE, 400 UNSUPPORTED_FILE_TYPE, 413 VOICE_TOO_LONG, 429 TOO_MANY_UPLOADS (the same 30
      * a day as every ticket file).
      */
@@ -156,7 +162,7 @@ public class TicketFileService {
                     "A voice message can be at most 3 minutes. Record a shorter one, or send two.");
         }
         int seconds = (int) Math.max(1, Math.round(voice.length().toMillis() / 1000.0));
-        return keep(user, bytes, voice.format().contentType(), voice.format().extension(), null, seconds);
+        return keep(user, VoiceFormat.withoutNotes(bytes), voice.format().contentType(), voice.format().extension(), null, seconds);
     }
 
     /** Records a checked file of this person and stores its bytes. */
@@ -176,6 +182,7 @@ public class TicketFileService {
         transactions.executeWithoutResult(status -> {
             uploads.lockPersonStarts(user.userId());
             requireUnderDailyLimit(user.userId());
+            requireSpace(user.userId(), bytes.length);
             deletions.queueFrom(key, now, now.plus(UNUSED_KEPT));
             files.saveAndFlush(file);
         });
@@ -206,6 +213,7 @@ public class TicketFileService {
         transactions.executeWithoutResult(status -> {
             uploads.lockPersonStarts(user.userId());
             requireUnderDailyLimit(user.userId());
+            requireSpace(user.userId(), sizeBytes);
             uploads.add(new Upload(id, null, staging, format.contentType(), sizeBytes, null, user.userId(), now,
                     null));
             deletions.queueFrom(staging, now, now.plus(Duration.ofMinutes(STAGING_KEPT_MINUTES)));
@@ -287,6 +295,21 @@ public class TicketFileService {
         }
     }
 
+    /**
+     * 409 FILES_FULL when this would pass what one person may have stored with us (MAX_STORED; less while we know no
+     * verified email of theirs), with the videos on their way now. Support's own people send files for a living: not
+     * limited. Under the person's lock.
+     */
+    private void requireSpace(UUID userId, long more) {
+        long stored = files.ticketBytesOf(userId)
+                + uploads.personalBytesSince(userId, clock.instant().minus(Duration.ofMinutes(STAGING_KEPT_MINUTES)));
+        long most = users.verifiedEmail(userId).isPresent() ? MAX_STORED : MAX_STORED_NO_EMAIL;
+        if (stored + more > most && !users.teamRole(userId).handlesTickets()) {
+            throw new ApiException(HttpStatus.CONFLICT, "FILES_FULL",
+                    "You've sent us a lot of files already, so there's no room for this one. Describe it in words.");
+        }
+    }
+
     private StoredFile recorded(UUID fileId) {
         return files.findById(fileId).orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "UPLOAD_GONE",
                 "This video expired. Add it again."));
@@ -329,7 +352,9 @@ public class TicketFileService {
         }
         String base = name.replace('\\', '/');
         base = base.substring(base.lastIndexOf('/') + 1).strip();
-        base = base.replaceAll("\\p{Cntrl}", "");
+        // Nothing hidden, as in a message's words (MessageText): control characters, and those that turn the direction
+        // of the text, which show "bill[turn]gpj.exe" as "billexe.jpg"
+        base = base.replaceAll("[\\p{Cntrl}\\p{Cc}\\p{Cf}\\p{Co}\\p{Cs}\\p{Cn}\\p{Zl}\\p{Zp}]", "").strip();
         if (base.isEmpty()) {
             return null;
         }

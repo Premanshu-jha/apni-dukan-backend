@@ -37,7 +37,7 @@ public class SalonStaff {
     @Column(name = "user_id", unique = true)
     private UUID userId;
 
-    /** His photo (a STAFF_PHOTO upload of this salon); optional, only for the salon's own screens. */
+    /** His photo (a STAFF_PHOTO upload of this salon); optional. Customers see it when choosing a barber. */
     @Column(name = "photo_file_id")
     private UUID photoFileId;
 

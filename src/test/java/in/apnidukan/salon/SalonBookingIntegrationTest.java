@@ -768,6 +768,33 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void whoeverItIsGivenToNextTheCustomerIsToldEachTimeWhomTheyAskedFor() {
+        UUID imran = barber("Imran", List.of(haircut));
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        for (UUID to : List.of(sunil, imran, raju)) {
+            CLOCK.advance(Duration.ofMinutes(5));
+            Reply given = post("/salon/appointments/" + b + "/reassign", Map.of("staffId", to.toString()), owner);
+            assertThat(given.status()).as(given.text()).isEqualTo(200);
+        }
+        assertThat(jdbc.queryForList("SELECT body FROM notification_jobs WHERE ref_id = ? AND channel = 'PUSH' "
+                + "AND type = 'BOOKING_YOUR_BARBER_CHANGED' ORDER BY created_at", String.class, b)).hasSize(2)
+                .allMatch(m -> m.startsWith("You asked for Raju at "))
+                .satisfiesExactly(m -> assertThat(m).contains("now with Sunil"),
+                        m -> assertThat(m).contains("now with Imran"));
+        // Back with the one they asked for: the usual message
+        assertThat(jobs(b)).contains("BOOKING_BARBER_CHANGED:PENDING");
+    }
+
+    @Test
+    void theListsOfBarbersAreLimitedADay() {
+        redis.opsForValue().set("rl:salon-barbers:" + customer, "200", Duration.ofHours(5));
+        Reply over = get("/salons/" + salon + "/barbers?services=" + haircut, customer);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(get("/salons/" + salon + "/barbers?services=" + haircut, customer2).status()).isEqualTo(200);
+    }
+
+    @Test
     void aBookingWithAnyBarberGivenAwayIsToldAsBeforeAndItsCancelStaysLate() {
         UUID b = id(book(customer, at("12:00"), List.of(haircut), UUID.randomUUID()));
         assertThat(requestedOf(b)).isNull();
