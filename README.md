@@ -3409,7 +3409,8 @@ in the company inbox, and this is how it becomes one when it should. **New ticke
 complaint that didn't arrive as a ticket: **by phone, by letter, in person, or an email that didn't arrive as a
 ticket** (sent straight to the company inbox, forwarded by someone, or one the backend didn't take: it was down, or
 the sender was over the limits). From then on it is a ticket like any other, with its number and its 24-hour and
-15-day tracking (the Consumer Protection (E-Commerce) Rules' complaint tracking).
+7-day tracking (the IT Rules' time to resolve a complaint, 7 days since 20 February 2026; it also satisfies the Consumer
+Protection (E-Commerce) Rules).
 
 **How it works** (module `in.apnidukan.helpdesk`, `TicketService.fromEmail`, `addEmail`, `acknowledged`):
 
@@ -3428,7 +3429,7 @@ the sender was over the limits). From then on it is a ticket like any other, wit
   400 `OWN_TICKET` (someone else makes it). The path and the source value keep their first names (`from-email`,
   `EMAIL_MANUAL`).
 - A numbered ticket (`CLZ-1043`, source **`EMAIL_MANUAL`**), given to the support person who makes it. **"When it came
-  in"** is its `created_at` and its first message's time, so the 24-hour acknowledgement and the 15-day **Due by**
+  in"** is its `created_at` and its first message's time, so the 24-hour acknowledgement and the 7-day **Due by**
   count from when the complaint came in, not from when support typed it; due soon and overdue as every ticket. The
   ticket screen shows "Came in …"; its history "Made by hand (it came in …), entered by …".
 - **A typed phone never exposes the complaint.** The phone may not be the person's own (copied from an email, said on
@@ -3570,7 +3571,7 @@ kept for a year first, as "Forget this number" keeps one, is a legal call: ask b
 | Adding | `POST /api/v1/helpdesk/tickets/{id}/messages {message, fileIds?, about?}` | In this order: 400 VALIDATION_FAILED (the words, a bad `about`), 404 (not theirs), **409 TICKET_CLOSED** (resolved more than 7 days ago: send a new request), the same send repeated after a lost answer kept once (same words and files, within 2 minutes, still the newest, not resolved since), 429 TOO_MANY_MESSAGES (20 an hour), **429 TOO_MANY_REOPENS** (this resolved ticket opened again 3 times in the last day, counted from ticket_events REOPENED). |
 | The copy | (queued with the message) | An app add now sends the same kind of copy as a new request: `email.ticket.added` ("We've added your message to ticket CLZ-1001…", their words quoted) to their address; with no address and a WhatsApp number the ticket is answered on, `whatsapp.ticket.added` (never their words). A repeated send sends none. |
 | The screen | `about` on new questions and adds | A screen key (`bookings`, `salon/day`, `bookings/:id`: lowercase, digits, `/ : _ . -`, at most 60), never translated text; kept on the message (`ticket_messages.about`) and shown to support as "Opened from: …". |
-| Due by | `dueBy` (admin and apps), the DUE_SOON / OVERDUE views and counts | Counts 15 days from the **last reopen** (`tickets.reopened_at`, set when the person writes on a resolved ticket or support reopens it), else from when it came in. Reasoning: a message after a resolve is a new complaint received then, and the original one was already resolved inside its 15 days (Contact page: "We acknowledge a complaint within 24 hours and resolve it within 15 days"). To be confirmed by a lawyer. |
+| Due by | `dueBy` (admin and apps), the DUE_SOON / OVERDUE views and counts | Counts 7 days from the **last reopen** (`tickets.reopened_at`, set when the person writes on a resolved ticket or support reopens it), else from when it came in. Reasoning: a message after a resolve is a new complaint received then, and the original one was already resolved inside its 7 days (Contact page: "We acknowledge a complaint within 24 hours, give you its number, and resolve it within 7 days"). To be confirmed by a lawyer. |
 | Admin list | `GET /admin/tickets`, `/admin/tickets/search` | Each row has `preview` (the newest message's first 140 characters), `previewFrom` (IN, OUT, NOTE) and `unread` (they wrote after support last opened it: `tickets.support_seen_seq`, set when the ticket page is opened). One extra query per page, no per-row queries. |
 | Move | `POST /admin/tickets/{id}/messages/{seq}/move {version}` | A new ticket for the same person and source, dated at that message, given to the same support person; the message and its files move (seq kept, so both conversations keep their order); MOVED_OUT on the old ticket, "Moved from CLZ-…" on the new. The person is told where our replies reach them (WhatsApp `whatsapp.ticket.moved`, else email `email.ticket.moved`) and, with an account, in their app's list (HELP_MOVED). 400 NOT_THEIRS (support's own message), FIRST_MESSAGE (the one the ticket began with stays); 404; 409 TICKET_CHANGED. |
 
@@ -3664,8 +3665,8 @@ tested).
   script they wrote in (Devanagari: Hindi, also for Marathi; Telugu, Tamil, Kannada; romanised Hindi gets English).
   At most `WHATSAPP_ACKS_PER_HOUR` (300) an hour; skipped, cancelled (over 23 hours late) or not delivered, the ticket
   is marked **not acknowledged**.
-- **The 15-day grievance promise** (Contact page), for every ticket: the list and ticket show **Due by** (came in +
-  15 days) until resolved; views `DUE_SOON` (12 to 15 days) and `OVERDUE` (past 15) and their counts on
+- **The 7-day grievance promise** (15 until December 2026) (Contact page), for every ticket: the list and ticket show **Due by** (came in +
+  7 days) until resolved; views `DUE_SOON` (5 to 7 days) and `OVERDUE` (past 7) and their counts on
   `/admin/tickets/counts` (a support person's own, a super admin's everyone's).
 - **"STOP"** (or रोकें, ఆపు, थांबवा, நிறுத்து, ನಿಲ್ಲಿಸಿ…, the whole message) records that the number doesn't want
   WhatsApp messages from us (`whatsapp_opt_outs`): nothing waiting is sent, replies go only in the app (an account) or

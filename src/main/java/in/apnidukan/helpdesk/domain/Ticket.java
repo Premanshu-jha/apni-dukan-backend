@@ -50,7 +50,7 @@ public record Ticket(UUID id, long number, TicketSource source, TicketStatus sta
         return callbackAt != null && callbackDoneAt == null;
     }
 
-    /** When the 15-day grievance promise counts from: the last reopen (a new complaint then), else when it came in. */
+    /** When the grievance promise counts from: the last reopen (a new complaint then), else when it came in. */
     public Instant dueFrom() {
         return reopenedAt != null ? reopenedAt : createdAt;
     }

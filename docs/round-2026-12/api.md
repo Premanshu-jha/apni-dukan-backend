@@ -46,6 +46,14 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   apps and websites use about it, is being settled with Deepak and Pooja). Only a reply to one of our own emails still reaches
   its ticket. After a rollback both make tickets and get acknowledgements again, from then on: what came in between is only in
   the mailbox and on the phone.
+- **Complaints are resolved within 7 days, not 15** (settled 19 Dec; the IT Rules since 20 Feb 2026). The day is worked out when a
+  ticket is read, so from go-live every ticket not resolved gets the new day, older ones too. What the admin sees that day:
+  - tickets 5 to 7 days old move into **Due soon**, those over 7 days into **Overdue**, and the counts jump. Nothing else about
+    them changes; a person goes through Overdue first;
+  - whoever turned notifications on gets "A ticket is due" for each of theirs past day 5 (over three: one notification);
+  - a customer told "by 3 January" in an earlier email sees the earlier day in the app. No new email is sent about it.
+  - Dates already written in a ticket's history stay as they were. A rollback brings the 15 days back.
+  - "Delete without the app" stays 15 days: that is our promise about deletions, not complaints.
 - **Migrations:** V251-V254 choose a barber (the column, its key and the checks apart, so none waits for a booking being made);
   V255-V256 salon category and staff number; V257-V259 support chat and voice messages; V260 the team's notifications; V261-V262
   how far the chat was read, and an index for its lines. Yearly income, city search and Google need none. No CHECK list is
@@ -413,7 +421,7 @@ closed too. On an iPhone only after the website is added to the Home Screen.
 | `TEAM_TICKET` | who holds the ticket; Unassigned: super admins | the person wrote; or it was given to them (by a super admin, or by the helpdesk when the one before is away) and they haven't opened it | "Anil wrote in ticket CLZ-1042" / "Ticket CLZ-1042 was given to you." |
 | `TEAM_CALL_BACK` | the same | a Pro owner asks "Call me back" | "Anil wants a call by 20 Dec, 10:00 AM, ticket CLZ-1042." |
 | `TEAM_ACKNOWLEDGE` | the same | 4 hours before the 24 hours run out, not acknowledged yet | "Ticket CLZ-1042 must be acknowledged by ..." |
-| `TEAM_TICKET_DUE` | the same | from day 12 of the 15 | "Ticket CLZ-1042 was promised by 3 January." |
+| `TEAM_TICKET_DUE` | the same | from day 5 of the 7 | "Ticket CLZ-1042 was promised by 26 December." |
 | `TEAM_SHOP_CHECK` | who it is assigned to; nobody: super admins | sent for approval, or a live one sent photos or details again | "Royal Cuts waits for approval." |
 | `TEAM_REFUNDS` | super admins | a refund or AutoPay cancel isn't going through; again only when there are more | "2 refunds or cancels aren't going through." |
 | `TEAM_BY_HAND` | super admins | something on the By hand list; again only when there is more | "1 payment needs a person." |

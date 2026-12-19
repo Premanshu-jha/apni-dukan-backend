@@ -268,10 +268,12 @@ class TeamNotificationsIntegrationTest {
         CLOCK.advance(Duration.ofHours(2));
         assertThat(round()).containsExactly("neha TEAM_ACKNOWLEDGE Tell them we have it|/tickets/" + ticket());
         assertThat(PUSHED.toString()).contains("must be acknowledged by 20 Dec, 12:00 PM");
-        CLOCK.advance(Duration.ofDays(12));
+        CLOCK.advance(Duration.ofDays(4));
+        assertThat(round()).isEmpty();   // 4 days and 21 hours
+        CLOCK.advance(Duration.ofDays(1));
         signedInAgain();
         assertThat(round()).containsExactly("neha TEAM_TICKET_DUE A ticket is due|/tickets/" + ticket());
-        assertThat(PUSHED.toString()).contains("was promised by 3 January");
+        assertThat(PUSHED.toString()).contains("was promised by 26 December");
         assertThat(round()).isEmpty();
     }
 

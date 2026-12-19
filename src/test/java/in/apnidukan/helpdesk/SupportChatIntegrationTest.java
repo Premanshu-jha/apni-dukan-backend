@@ -115,7 +115,7 @@ class SupportChatIntegrationTest {
         assertThat(first.status()).as(first.text()).isEqualTo(201);
         assertThat(field(first.body(), "outcome")).isEqualTo("STARTED");
         assertThat(field(field(first.body(), "request"), "status")).isEqualTo("OPEN");
-        assertThat(field(field(first.body(), "request"), "dueBy")).isEqualTo(NOW.plus(Duration.ofDays(15)).toString());
+        assertThat(field(field(first.body(), "request"), "dueBy")).isEqualTo(NOW.plus(Duration.ofDays(7)).toString());
         assertThat(count("ticket_emails")).isZero();   // nowhere to send one
         assertThat(count("ticket_events WHERE event = 'ACK_IN_APP'")).isEqualTo(1);
         assertThat(count("tickets WHERE not_acknowledged")).isZero();

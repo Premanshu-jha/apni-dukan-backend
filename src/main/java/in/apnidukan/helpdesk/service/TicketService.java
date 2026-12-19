@@ -416,7 +416,7 @@ public class TicketService {
             }
         }
         if (t.status() == TicketStatus.RESOLVED) {
-            // A new complaint now: its 15 days count from here (the event keeps each round's due day: provable later)
+            // A new complaint now: its days to resolve count from here (the event keeps each round's due day: provable later)
             store.addEvent(t.id(), null, "REOPENED", "They wrote again (due by "
                     + shownTime(now.plus(Duration.ofDays(DUE_DAYS))) + ")", now);
             store.reopened(t.id(), now);
@@ -462,7 +462,7 @@ public class TicketService {
      *   <li>It is given to the support person who makes it; their own account's phone (confirmed): 400 OWN_TICKET.</li>
      *   <li>{@code arrivedAt} (when it came in: not in the future, at most {@link #ARRIVED_WITHIN} back) is the ticket's
      *       created_at and
-     *       its first message's time: the 24-hour acknowledgement and the 15-day "Due by" count from it.</li>
+     *       its first message's time: the 24-hour acknowledgement and the "Due by" day count from it.</li>
      *   <li>The acknowledgement: on WhatsApp only to a confirmed phone that can get one (WhatsApp on, not opted out,
      *       an account's still its phone), by the template first when the 24-hour window is closed, never quoting what
      *       they said; otherwise none is sent, the ticket shows "Not acknowledged" with a text to copy, until support says
@@ -2041,10 +2041,13 @@ public class TicketService {
                 store.callbacks(whose, now, false), store.callbacks(whose, now, true));
     }
 
-    /** The grievance promise (Contact page): resolved within this many days of coming in. */
-    public static final int DUE_DAYS = 15;
+    /**
+     * The grievance promise (Contact page): resolved within this many days of coming in. 7 since December 2026 (the IT Rules
+     * cut it from 15 to 7 on 20 February 2026). Counted when read, so every ticket not resolved has it, older ones too.
+     */
+    public static final int DUE_DAYS = 7;
     /** Past this many days a ticket not resolved shows as due soon. */
-    public static final int DUE_SOON_DAYS = 12;
+    public static final int DUE_SOON_DAYS = 5;
 
     /**
      * One ticket with its conversation, history and the person's profile (each module's facts about them). Opening
@@ -2858,7 +2861,7 @@ public class TicketService {
      *                    status alone (WAITING) misses a reply-and-resolve. The person's own messages never change it.
      * @param source where it came from: CUSTOMER or PARTNER (that app), WHATSAPP, EMAIL or EMAIL_MANUAL (by hand);
      *               the apps preselect only their own app's (added after lastReplyAt: older apps ignore it)
-     * @param dueBy  when the grievance promise says it is resolved by (15 days after it came in, or after it was last
+     * @param dueBy  when the grievance promise says it is resolved by ({@value #DUE_DAYS} days after it came in, or after it was last
      *               opened again); null once resolved
      */
     public record MyTicket(UUID id, String number, String subject, TicketStatus status, Instant createdAt,

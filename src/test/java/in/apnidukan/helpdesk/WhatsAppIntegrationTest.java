@@ -1043,9 +1043,9 @@ class WhatsAppIntegrationTest {
         earlier(textAt("919000000556", "wamid.g.2", "Third complaint", NOW.getEpochSecond()));
         inbox.drain();
         jdbc.update("UPDATE tickets SET created_at = ? WHERE id = ?::uuid",
-                java.sql.Timestamp.from(NOW.minus(Duration.ofDays(16))), a);
+                java.sql.Timestamp.from(NOW.minus(Duration.ofDays(8))), a);
         jdbc.update("UPDATE tickets SET created_at = ? WHERE subject = 'Second complaint'",
-                java.sql.Timestamp.from(NOW.minus(Duration.ofDays(13))));
+                java.sql.Timestamp.from(NOW.minus(Duration.ofDays(6))));
         assertThat(((List<?>) get("/admin/tickets?view=OVERDUE", neha).body())).hasSize(1);
         assertThat(((List<?>) get("/admin/tickets?view=DUE_SOON", neha).body())).hasSize(1);
         Reply counts = get("/admin/tickets/counts", neha);

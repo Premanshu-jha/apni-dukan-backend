@@ -2062,20 +2062,20 @@ class HelpdeskIntegrationTest {
         assertThat(field(ticket, "subject")).isEqualTo("The barber cut my hair too short. I want a refund.");
         assertThat(field(ticket, "requester")).isEqualTo("Vikram S");
         assertThat(field(ticket, "assigneeName")).isEqualTo("Neha");   // whoever made it, not the usual rule
-        // Its 24 hours and 15 days count from when the email arrived (an hour before it was typed in)
+        // Its 24 hours and 7 days count from when the email arrived (an hour before it was typed in)
         assertThat(Instant.parse((String) field(ticket, "createdAt"))).isEqualTo(ARRIVED);
         assertThat(Instant.parse((String) field(((List<?>) field(made.body(), "messages")).get(0), "at")))
                 .isEqualTo(ARRIVED);
-        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(ARRIVED.plus(Duration.ofDays(15)));
+        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(ARRIVED.plus(Duration.ofDays(7)));
         assertThat(field(ticket, "notAcknowledged")).isEqualTo(true);   // nothing is sent to them from here
-        // The acknowledgement to copy: the number and the Due by day (27 Nov in India), in English (no language known)
+        // The acknowledgement to copy: the number and the Due by day (19 Nov in India), in English (no language known)
         List<?> ack = (List<?>) field(made.body(), "manualAck");
         assertThat(ack).hasSize(1);
         assertThat(field(ack.get(0), "language")).isEqualTo("en");
         assertThat((String) field(ack.get(0), "text")).contains("CLZ-1001")
-                .contains("We'll resolve it by 27 November 2026");
+                .contains("We'll resolve it by 19 November 2026");
         // For a call or a letter: the same without "reply to this email"
-        assertThat((String) field(ack.get(0), "callText")).endsWith("We'll resolve it by 27 November 2026.")
+        assertThat((String) field(ack.get(0), "callText")).endsWith("We'll resolve it by 19 November 2026.")
                 .doesNotContain("reply");
         assertThat(field(made.body(), "replyVia")).isEqualTo("BY_HAND");
         assertThat(field(made.body(), "requesterId")).isNull();
@@ -2085,10 +2085,12 @@ class HelpdeskIntegrationTest {
                 .contains("CREATED", "ASSIGNED", "ACK_BY_HAND");
         assertThat(count("ticket_emails")).isZero();
         assertThat(count("ticket_whatsapp")).isZero();
-        // In the due-soon view after 12 days, overdue after 15
-        CLOCK.set(NOW.plus(Duration.ofDays(13)));
+        // In the due-soon view after 5 days, overdue after 7
+        CLOCK.set(NOW.plus(Duration.ofDays(4)));
+        assertThat((List<?>) get("/admin/tickets?view=DUE_SOON", neha).body()).isEmpty();
+        CLOCK.set(NOW.plus(Duration.ofDays(6)));
         assertThat((List<?>) get("/admin/tickets?view=DUE_SOON", neha).body()).hasSize(1);
-        CLOCK.set(NOW.plus(Duration.ofDays(16)));
+        CLOCK.set(NOW.plus(Duration.ofDays(8)));
         assertThat((List<?>) get("/admin/tickets?view=OVERDUE", neha).body()).hasSize(1);
         // Support's reply is kept on the ticket (they send it themselves); it doesn't clear "Not acknowledged"
         Reply replied = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", 999_999,
@@ -2359,7 +2361,7 @@ class HelpdeskIntegrationTest {
         Reply sixDays = post("/admin/tickets/from-email", old, neha);
         assertThat(sixDays.status()).as(sixDays.text()).isEqualTo(201);
         assertThat(Instant.parse((String) field(field(sixDays.body(), "ticket"), "dueBy")))
-                .isEqualTo(NOW.plus(Duration.ofDays(9)));
+                .isEqualTo(NOW.plus(Duration.ofDays(1)));
         assertThat(field(sixDays.body(), "events").toString()).contains("Made by hand (it came in 6 Nov 2026, 12:00)");
         // A browser clock 3 minutes fast: read as now, never a ticket from the future
         Map<String, Object> fast = emailForm("b@gmail.com", null, "B", "", "Arrived just now");
@@ -2578,14 +2580,15 @@ class HelpdeskIntegrationTest {
         post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "It happened again"), customer);
         Object ticket = field(get("/admin/tickets/" + id, neha).body(), "ticket");
         assertThat(Instant.parse((String) field(ticket, "reopenedAt"))).isEqualTo(reopened);
-        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(reopened.plus(Duration.ofDays(15)));
+        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(reopened.plus(Duration.ofDays(7)));
         Object mine = ((List<?>) get("/helpdesk/tickets?open=true", customer).body()).get(0);
-        assertThat(Instant.parse((String) field(mine, "dueBy"))).isEqualTo(reopened.plus(Duration.ofDays(15)));
-        // 16 days after it first came in, 11 after the reopen: neither overdue nor due soon
-        CLOCK.advance(Duration.ofDays(11));
+        assertThat(Instant.parse((String) field(mine, "dueBy"))).isEqualTo(reopened.plus(Duration.ofDays(7)));
+        // 9 days after it first came in, 4 after the reopen: neither overdue nor due soon
+        CLOCK.advance(Duration.ofDays(4));
         assertThat((List<?>) get("/admin/tickets?view=OVERDUE", neha).body()).isEmpty();
         assertThat(field(get("/admin/tickets/counts", neha).body(), "overdue")).isEqualTo(0);
-        // 16 days after the reopen: overdue
+        assertThat((List<?>) get("/admin/tickets?view=DUE_SOON", neha).body()).isEmpty();
+        // 9 days after the reopen: overdue
         CLOCK.advance(Duration.ofDays(5));
         assertThat((List<?>) get("/admin/tickets?view=OVERDUE", neha).body()).hasSize(1);
     }
@@ -2700,7 +2703,7 @@ class HelpdeskIntegrationTest {
         assertThat(emailJob.runOnce()).as(queuedEmails()).isEqualTo(1);
         assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("CLZ-1002")
                 .contains("moved your message of 12 November 2026 from ticket CLZ-1001 to a new ticket, CLZ-1002")
-                .contains("resolve it by 27 November 2026")
+                .contains("resolve it by 19 November 2026")
                 .contains("Different problem: my payout did not come");   // their words: their own verified address
 
         // Support's own reply is not theirs to move
@@ -2837,16 +2840,16 @@ class HelpdeskIntegrationTest {
     void supportsOwnReopenNeitherRestartsDueByNorCountsTowardTheirLimit() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
-        Object due = field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "dueBy");   // day 15
+        Object due = field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "dueBy");   // day 7
         for (int i = 0; i < 3; i++) {
             post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
-            CLOCK.advance(Duration.ofDays(i == 0 ? 10 : 0).plusMinutes(1));
+            CLOCK.advance(Duration.ofDays(i == 0 ? 5 : 0).plusMinutes(1));
             long version = ((Number) field(get("/admin/tickets/" + id, neha).body(), "version")).longValue();
             post("/admin/tickets/" + id + "/reopen", Map.of("version", version), neha);
         }
         Object t = field(get("/admin/tickets/" + id, neha).body(), "ticket");
         assertThat(field(t, "reopenedAt")).isNull();
-        assertThat(field(t, "dueBy")).isEqualTo(due);   // support reopened on day 10: still due on day 15
+        assertThat(field(t, "dueBy")).isEqualTo(due);   // support reopened on day 5: still due on day 7
         post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
         assertThat(post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "It happened again"), customer)
                 .status()).isEqualTo(200);   // support's three don't count: this is their first
@@ -2862,7 +2865,7 @@ class HelpdeskIntegrationTest {
         inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-1001] Question", "It broke again", "<r1@x>"));
         assertThat(emailJob.runOnce()).as(queuedEmails()).isEqualTo(1);
         assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("Your message has opened ticket CLZ-1001 again")
-                .contains("resolve it by 6 December 2026").contains("We'll reply by email and in the Clozest app.");
+                .contains("resolve it by 28 November 2026").contains("We'll reply by email and in the Clozest app.");
         // Back after more than a week: support is told to check whether it's a new problem
         assertThat(strings(((List<?>) field(get("/admin/tickets/" + id, neha).body(), "events")).stream()
                 .map(e -> field(e, "event")).toList())).contains("LATE_RETURN");

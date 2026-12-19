@@ -114,7 +114,7 @@ public class TicketStore {
      * @param requesterPhone the phone number they gave, as a wa_id (91 and the 10 digits), or null
      * @param phoneConfirmed support confirmed that phone is the sender's own
      * @param requestHash    the fingerprint of what the form sent (the same id with other fields: refused)
-     * @param arrivedAt      when the email arrived: the ticket's created_at (its 24 hours and 15 days count from it)
+     * @param arrivedAt      when the email arrived: the ticket's created_at (its 24 hours and its days to resolve count from it)
      */
     public Optional<Ticket> insertFromEmail(String subject, UUID requesterId, String requesterEmail,
                                             String requesterName, String requesterPhone, boolean phoneConfirmed,
@@ -855,7 +855,7 @@ public class TicketStore {
     }
 
     /**
-     * As above, only tickets that came in the range (the 15-day grievance promise: due soon and overdue).
+     * As above, only tickets that came in the range (the grievance promise: due soon and overdue).
      * @param createdBefore only tickets created before this (null: any)
      * @param createdAfter  only tickets created at or after this (null: any)
      */
