@@ -2958,6 +2958,11 @@ an active service that an active barber with weekly hours does, matches `q`.
   doesn't find "Raju Hair Salon", "lakme salon" not "Style Salon", "raju hair salon" not "Ravi Hair Salon", "head
   massage" not "Body Massage", "shave" not "Shampoo". `%`, `_` and `\` are taken literally. A switched-off service,
   one no working barber with weekly hours does, a paused or lapsed salon or one outside 2 km is never found.
+- **The whole city by name (round 2026-12):** a salon outside 2 km is found when its own name matches and its pincode is
+  one of the customer's city (`CityAreas`: the nearest trusted pincode's district, then that city's districts, all from
+  the directory kept in memory). A service is still looked for within 2 km only. A second part of the same statement
+  (`ix_shops_salon_pincode`), one list, the same cursor.
+- **Kinds of salon (V253–V254):** `&category=MENS_SALON` (one or more of `SalonCategory`), with or without `q`.
 - **Cleaning:** `q` is tidied as saved names are (`TextCleaner.tidy`: NFKC, any kind of space made one) before the
   length check and lower case, so full-width "Ｒａｊｕ", the one-character "फ़" (U+095E) and a no-break space match.
 - **The card:** with `q`, `topServices` names the services the search matched first (same field), then the others

@@ -105,7 +105,7 @@ Tests: `SSI` = `SalonSearchIntegrationTest` (real Postgres), `SST` = `SalonSearc
 | 3.5d | Hindi: name in part ("राजू", "हेयर सैलून"), a vowel-sign slip ("राजु"), a service typed with "फ़" | Found; the slip needs a UTF-8 character type in the database (pg_trgm sees no Hindi words under `C`) | Card | SSI `whatWasTypedIsTidied…` (postgis image: en_US.utf8); checked on local PG 16 under `C.utf8` (found) and `C` (slip not found) | OK-tested |
 | 3.5e | The card of a salon found by a service: which services it names | The matched services first in `topServices` (same field), then the others in the salon's order; found by its name: the salon's order | The card says why it was found | SSI `theServicesASearchMatchedComeFirst…` | OK-tested |
 | 3.6 | Same cards as without search | Identical SalonSummary per salon | Same card | SSI compares card maps | OK-tested |
-| 3.7 | Switched-off service, service no working barber does, barber switched off, paused salon, salon > 2 km, a kirana | Never matched | — | SSI `aSwitchedOffService…NeverFound` | OK-tested |
+| 3.7 | Switched-off service, service no working barber does, barber switched off, paused salon, salon > 2 km (by a service: since round 2026-12 its own name finds it in the whole city, 34.13), a kirana | Never matched | — | SSI `aSwitchedOffService…NeverFound` | OK-tested |
 | 3.7a | The only barber who does the service has no weekly hours | Not found by that service (nobody can be booked); still found by its name | — | SSI `aServiceOnlyABarberWithoutWeeklyHours…`, SDN (staff_hours in the statement) | OK-tested |
 | 3.7b | Subscription lapsed (no switch; hidden while payments are set up, `PaymentsReady`) | With Razorpay's keys and a plan id set: not found by name or service, no new bookings; without them (a server that couldn't take payment): still found and booked | — | SIT `aLapsedSalonIsHidden…`; SSI `whilePaymentsArentSetUpASalonWhoseSubscriptionLapsedIsStillFound`, SBI `whilePaymentsArentSetUpALapsedSalonIsStillFoundAndBooked`, `ShopDirectoryNearbyTest` (both) | OK-tested |
 | 3.8 | Nothing matches | 200 `[]` | Empty state (see app) | IT, app e2e | OK-tested |
@@ -1506,3 +1506,18 @@ SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it i
 | 34.10 | "Best at": four, a service he doesn't do, one switched off, a barber trying, an old version | 400, 400, 400, 403 `OWNER_ONLY`, 409 `STAFF_CHANGED` | SBIT `bestAtTakesUpToThree…` | OK-tested |
 | 34.11 | A "Best at" service is switched off, or taken from him | Gone from his list in the same save; switched on again, it isn't ticked by itself | SBIT same | OK-tested |
 | 34.12 | An app from before this round | Sends no `staffId`: any barber, as before; new fields in answers are ignored | every older booking test, unchanged | OK-tested |
+
+### 34b. Salon names over the whole city; kinds of salon (V253–V254)
+
+SSI = SalonSearchIntegrationTest, SDN = ShopDirectoryNearbyTest, SHI = ShopIntegrationTest.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.13 | Type a salon's name that is 15 km away, in another district of the same city | Found, after the nearer ones; its distance on the card | SSI `aSalonsNameIsFoundInTheWholeCity…` | OK-tested |
+| 34.14 | The same word is only a service of a far salon; a paused salon; a salon of another city | Not found | SSI same | OK-tested |
+| 34.15 | More than one page, half of it outside 2 km (20 + 25) | 30, then 15, nearest first, each once, the same cursor | SSI `theCitysSalonsPage…` | OK-tested |
+| 34.16 | No search | Within 2 km, the same statement as before | SSI `aSalonsNameIsFound…`, SDN `withACity…` | OK-tested |
+| 34.17 | Somewhere more than 50 km from any trusted pincode position | No city: within 2 km only | read (`PincodeCityAreas`) | OK-reviewed |
+| 34.18 | **Many at once:** 20,000 salons in one city | One statement; the city's salons by `ix_shops_salon_pincode`, each name checked: 105–130 ms measured on a local Postgres 16 (80,000 salons; PostGIS functions stood in for). It grows with the city's salons: past about 20,000 in one city, a table of name words is the next step | by hand | Measured |
+| 34.19 | Filter by one kind, by two, with a search, an unknown kind | Only those; salons without a kind are left out; 400 for an unknown one | SSI `theListCanBeNarrowed…` | OK-tested |
+| 34.20 | Register without them (older app) / add or change later / an old version / a kirana sending them | Null / saved, no code needed, the rest unchanged / 409 `SHOP_CHANGED` / ignored | SHI `aSalonsCategoryAndStaffNumber…` | OK-tested |

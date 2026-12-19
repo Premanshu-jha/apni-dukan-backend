@@ -80,6 +80,29 @@ class ShopDirectoryNearbyTest {
     }
 
     @Test
+    void withACityASecondPartFindsItsSalonsByNameOnlyAndWithoutASearchNothingChanges() {
+        when(payments.ready()).thenReturn(true);
+        ShopDirectory.Reach city = new ShopDirectory.Reach(List.of("500084", "500003"),
+                java.util.Set.of(in.apnidukan.common.context.SalonCategory.MENS_SALON));
+        ShopDirectory.Search search = new ShopDirectory.Search("%raju%", "raju", List.of());
+        directory.nearby("SALON", new BigDecimal("17.466"), new BigDecimal("78.365"), 2000, 30,
+                new ShopDirectory.Cursor(120.5, UUID.randomUUID()), true, search, false, city);
+        String sql = jdbc.sql.get(0);
+        assertThat(sql.chars().filter(c -> c == '?').count()).as(sql).isEqualTo(jdbc.args.get(0).size());
+        assertThat(sql.chars().filter(c -> c == '(').count()).isEqualTo(sql.chars().filter(c -> c == ')').count());
+        String second = sql.substring(sql.indexOf("UNION ALL"));
+        assertThat(second).contains("s.pincode = ANY", "NOT ST_DWithin", "salon_pauses", "salon_subscriptions",
+                "test_account", "s.category = ANY", ") > (?, ?)").doesNotContain("salon_services");
+        assertThat(jdbc.args.get(0)).contains("500084,500003", "MENS_SALON");
+
+        jdbc.sql.clear();
+        jdbc.args.clear();
+        directory.nearby("SALON", new BigDecimal("17.466"), new BigDecimal("78.365"), 2000, 30, null, true, null,
+                true, new ShopDirectory.Reach(List.of("500084"), java.util.Set.of()));
+        assertThat(jdbc.sql.get(0)).doesNotContain("UNION", "s.pincode = ANY", "s.category = ANY");
+    }
+
+    @Test
     void whilePaymentsArentSetUpNoSalonIsLeftOutForNotPaying() {
         when(payments.ready()).thenReturn(false);
         String sql = nearby(null, null);

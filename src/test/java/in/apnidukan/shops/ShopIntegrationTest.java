@@ -284,6 +284,37 @@ class ShopIntegrationTest {
     }
 
     @Test
+    void aSalonsCategoryAndStaffNumberAreOptionalChangeableAndIgnoredForAKirana() {
+        String access = token("9876500041");
+        Map<String, Object> salon = new HashMap<>(validShop());
+        salon.put("type", "SALON");
+        salon.put("category", "UNISEX_SALON");
+        Map<?, ?> made = post("/shops", salon, access).body();
+        assertThat(made.get("category")).isEqualTo("UNISEX_SALON");
+        assertThat(made.get("staffCount")).isNull();   // left out, as an older app does
+        // Only what changes is sent; the rest stays
+        Reply more = patch("/shops/me", Map.of("version", made.get("version"), "staffCount", "FROM_3_TO_5"), access);
+        assertThat(more.status()).as(more.body().toString()).isEqualTo(200);
+        assertThat(more.body().get("staffCount")).isEqualTo("FROM_3_TO_5");
+        assertThat(more.body().get("category")).isEqualTo("UNISEX_SALON");
+        assertThat(more.body().get("name")).isEqualTo(made.get("name"));
+        // An old version, and a category that isn't one
+        assertThat(patch("/shops/me", Map.of("version", made.get("version"), "category", "SPA_WELLNESS"), access)
+                .body().get("code")).isEqualTo("SHOP_CHANGED");
+        assertThat(patch("/shops/me", Map.of("version", more.body().get("version"), "category", "BARBER"), access)
+                .status()).isEqualTo(400);
+
+        String kirana = token("9876500042");
+        Map<String, Object> shop = new HashMap<>(validShop());
+        shop.put("category", "MENS_SALON");
+        shop.put("type", "KIRANA");
+        Map<?, ?> grocer = post("/shops", shop, kirana).body();
+        assertThat(grocer.get("category")).as(grocer.toString()).isNull();
+        assertThat(patch("/shops/me", Map.of("version", grocer.get("version"), "category", "MENS_SALON"), kirana)
+                .body().get("category")).isNull();
+    }
+
+    @Test
     void ownerEditsMyShopAndEveryVersionIsKeptWithWhoChangedIt() {
         Map<?, ?> session = signIn(OWNER_PHONE);
         String access = (String) session.get("accessToken");
