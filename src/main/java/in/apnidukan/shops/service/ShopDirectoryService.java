@@ -1,5 +1,8 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.shops.repo.ShopPhotoStore;
+import in.apnidukan.shops.repo.BrandStore;
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.PaymentsReady;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
@@ -36,8 +39,9 @@ public class ShopDirectoryService implements ShopDirectory {
      */
     private static final String POINT = "WITH p AS (SELECT ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography AS g) ";
     private static final String CARD = "SELECT s.id, s.name, s.address_line, s.area, s.city, s.pincode, s.latitude, "
-            + "s.longitude, s.status, s.type, s.shop_photo_file_id, s.category, "
-            + "ST_Distance(s.location, p.g, false) AS metres FROM shops s, p ";
+            + "s.longitude, s.status, s.type, COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) AS photo_file_id, "
+            + "s.category, s.level, CASE WHEN s.level IN ('CITY_BRAND', 'BIG_BRAND') THEN (SELECT b.name FROM brands b "
+            + "WHERE b.id = s.brand_id) END AS brand_name, ST_Distance(s.location, p.g, false) AS metres FROM shops s, p ";
     private static final String NEAR = "WHERE s.status = 'APPROVED' AND s.type = ? "
             + "AND ST_DWithin(s.location, p.g, ?, false)";
 
@@ -49,6 +53,7 @@ public class ShopDirectoryService implements ShopDirectory {
             + "AND s.pincode = ANY (string_to_array(?, ',')) AND NOT ST_DWithin(s.location, p.g, ?, false)";
 
     private static final String OF_CATEGORY = " AND s.category = ANY (string_to_array(?, ','))";
+    private static final String OF_LEVEL = " AND s.level = ANY (string_to_array(?, ','))";
 
     /** Deepak 7: shops whose owner is a test account (the Play review salon), for real customers. */
     private static final String NOT_TEST_SALON = " AND NOT EXISTS (SELECT 1 FROM shop_members o JOIN users ou "
@@ -94,9 +99,13 @@ public class ShopDirectoryService implements ShopDirectory {
     private final ReadCopy listReads;
     private final Clock clock;
     private final PaymentsReady payments;
+    private final ShopPhotoStore photos;
+    private final BrandStore brands;
 
     public ShopDirectoryService(ShopRepository shops, JdbcTemplate jdbc, ReadCopy readCopy, Clock clock,
-                                PaymentsReady payments) {
+                                PaymentsReady payments, ShopPhotoStore photos, BrandStore brands) {
+        this.photos = photos;
+        this.brands = brands;
         this.payments = payments;
         this.shops = shops;
         this.jdbc = jdbc;
@@ -132,7 +141,8 @@ public class ShopDirectoryService implements ShopDirectory {
     @Override
     public boolean usesFile(UUID fileId) {
         return shops.existsByOwnerPhotoFileIdOrShopPhotoFileIdOrShopVideoFileId(fileId, fileId, fileId)
-                || shops.existsByRegistrationDocFileId(fileId);
+                || shops.existsByRegistrationDocFileId(fileId) || shops.existsByShownPhotoFileId(fileId)
+                || photos.uses(fileId);
     }
 
     @Override
@@ -167,9 +177,50 @@ public class ShopDirectoryService implements ShopDirectory {
     public List<ShopCard> nearby(String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
                                  int radiusMetres, int limit, Cursor after, boolean skipPausedSalons,
                                  Search search, boolean withTestSalons, Reach reach) {
+        List<Object> args = new ArrayList<>();
+        String sql = found(args, type, latitude, longitude, radiusMetres, limit, after, skipPausedSalons, search,
+                withTestSalons, reach);
+        return listReads.read(read -> read.query(sql, (rs, i) -> {
+            double metres = rs.getDouble("metres");
+            String category = rs.getString("category");
+            String level = rs.getString("level");
+            return new ShopCard(rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("address_line"),
+                    rs.getString("area"), rs.getString("city"), rs.getString("pincode"),
+                    rs.getBigDecimal("latitude"), rs.getBigDecimal("longitude"), rs.getString("status"),
+                    rs.getString("type"), rs.getObject("photo_file_id", UUID.class),
+                    Math.round(metres / 100.0) / 10.0, metres,
+                    category == null ? null : SalonCategory.valueOf(category),
+                    level == null ? null : SalonLevel.valueOf(level), rs.getString("brand_name"));
+        }, args.toArray()));
+    }
+
+    @Override
+    public int countNearby(String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
+                           int radiusMetres, int most, boolean skipPausedSalons, Search search,
+                           boolean withTestSalons, Reach reach) {
+        List<Object> args = new ArrayList<>();
+        String sql = "SELECT count(*) FROM (" + found(args, type, latitude, longitude, radiusMetres, most, null,
+                skipPausedSalons, search, withTestSalons, reach) + ") counted";
+        Integer n = listReads.read(read -> read.queryForObject(sql, Integer.class, args.toArray()));
+        return n == null ? 0 : n;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SalonLooks salonLooks(UUID shopId) {
+        Shop shop = shops.findById(shopId).orElseThrow();
+        Brand brand = brands.find(shop.salonBrandId()).map(b -> new Brand(b.name(), shop.salonBranchName(), b.branches()))
+                .orElse(null);
+        return new SalonLooks(photos.insideShown(shopId, ShopPhotos.INSIDE_MAX), brand);
+    }
+
+    /** The statement of nearby(), its parameters added to {@code args}. */
+    private String found(List<Object> args, String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
+                         int radiusMetres, int limit, Cursor after, boolean skipPausedSalons, Search search,
+                         boolean withTestSalons, Reach reach) {
         boolean wholeCity = search != null && "SALON".equals(type) && !reach.cityPincodes().isEmpty();
         StringBuilder sql = new StringBuilder(POINT);
-        List<Object> args = new ArrayList<>(List.of(longitude.doubleValue(), latitude.doubleValue()));
+        args.addAll(List.of(longitude.doubleValue(), latitude.doubleValue()));
         sql.append(wholeCity ? "SELECT * FROM ((" : "").append(CARD).append(NEAR);
         args.add(type);
         args.add((double) radiusMetres);
@@ -194,16 +245,7 @@ public class ShopDirectoryService implements ShopDirectory {
             sql.append(")) found ORDER BY metres, id LIMIT ?");
             args.add(limit);
         }
-        return listReads.read(read -> read.query(sql.toString(), (rs, i) -> {
-            double metres = rs.getDouble("metres");
-            String category = rs.getString("category");
-            return new ShopCard(rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("address_line"),
-                    rs.getString("area"), rs.getString("city"), rs.getString("pincode"),
-                    rs.getBigDecimal("latitude"), rs.getBigDecimal("longitude"), rs.getString("status"),
-                    rs.getString("type"), rs.getObject("shop_photo_file_id", UUID.class),
-                    Math.round(metres / 100.0) / 10.0, metres,
-                    category == null ? null : SalonCategory.valueOf(category));
-        }, args.toArray()));
+        return sql.toString();
     }
 
     /** What both parts leave out: paused and lapsed salons, test salons, and other categories than those asked for. */
@@ -225,6 +267,11 @@ public class ShopDirectoryService implements ShopDirectory {
             args.add(reach.categories().stream().map(Enum::name).sorted()
                     .collect(java.util.stream.Collectors.joining(",")));
         }
+        if (!reach.levels().isEmpty()) {
+            sql.append(OF_LEVEL);
+            args.add(reach.levels().stream().map(Enum::name).sorted()
+                    .collect(java.util.stream.Collectors.joining(",")));
+        }
     }
 
     private static void page(StringBuilder sql, List<Object> args, Cursor after, int limit) {
@@ -240,7 +287,7 @@ public class ShopDirectoryService implements ShopDirectory {
     private static ShopCard card(Shop s) {
         ShopDetails d = s.details();
         return new ShopCard(s.getId(), d.name(), d.addressLine(), d.area(), d.city(), d.pincode(), d.latitude(),
-                d.longitude(), s.getStatus().name(), s.getType().name(), s.getShopPhotoFileId(), null, null,
-                s.salonCategory());
+                d.longitude(), s.getStatus().name(), s.getType().name(), s.customerPhotoFileId(), null, null,
+                s.salonCategory(), s.salonLevel(), null);
     }
 }

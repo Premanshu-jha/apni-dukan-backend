@@ -81,8 +81,22 @@ public class FileRefService implements FileRefs {
     @Override
     @Transactional(readOnly = true)
     public Optional<FileRef> find(UUID fileId) {
-        return repository.findById(fileId).map(f -> new FileRef(f.getId(), f.getShopId(), f.getPurpose().name(),
-                f.getContentType(), f.getUploadedBy(), f.getSizeBytes(), f.getOriginalName(), f.getDurationSeconds()));
+        return repository.findById(fileId).map(FileRefService::ref);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds) {
+        java.util.Map<UUID, FileRef> out = new java.util.HashMap<>();
+        if (!fileIds.isEmpty()) {
+            repository.findAllById(fileIds).forEach(f -> out.put(f.getId(), ref(f)));
+        }
+        return out;
+    }
+
+    private static FileRef ref(StoredFile f) {
+        return new FileRef(f.getId(), f.getShopId(), f.getPurpose().name(), f.getContentType(), f.getUploadedBy(),
+                f.getSizeBytes(), f.getOriginalName(), f.getDurationSeconds());
     }
 
     @Override

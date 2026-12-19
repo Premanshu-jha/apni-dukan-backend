@@ -1,5 +1,8 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.shops.domain.PhotoState;
+import in.apnidukan.shops.domain.PhotoKind;
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.config.KiranaSwitch;
 import in.apnidukan.common.context.EditUnlocks;
 import in.apnidukan.common.context.KiranaFacts;
@@ -72,6 +75,8 @@ public class ShopService implements ShopMemberships {
     /** Each text field's allowed length after cleaning; max is the column size in V3. */
     static final TextField NAME = new TextField("name", 2, 100);
     static final TextField OWNER_NAME = new TextField("ownerName", 2, 100);
+    private static final TextField BRAND_NAME = new TextField("brandName", 2, 60);
+    private static final TextField BRANCH_NAME = new TextField("branchName", 2, 60);
     static final TextField ADDRESS_LINE = new TextField("addressLine", 5, 200);
     static final TextField AREA = new TextField("area", 2, 100);
     static final TextField CITY = new TextField("city", 2, 60);
@@ -92,6 +97,7 @@ public class ShopService implements ShopMemberships {
     private final RateLimiter limits;
     private final DashboardCounts dashboardCounts;
     private final KiranaSwitch kirana;
+    private final ShopPhotos photos;
     /** How many licence checks one salon may start a day (each is a paid AI read). */
     static final int CHECKS_PER_DAY = 10;
     static final String CHECKS_KEY = "licence-checks:";
@@ -101,7 +107,8 @@ public class ShopService implements ShopMemberships {
                        ShopInvitesService invites,
                        ShopAssignments assignments, SalonFacts salons, KiranaFacts kiranas,
                        EditUnlocks editUnlocks, LicenceCheckStore licences, RateLimiter limits,
-                       DashboardCounts dashboardCounts, KiranaSwitch kirana) {
+                       DashboardCounts dashboardCounts, KiranaSwitch kirana, ShopPhotos photos) {
+        this.photos = photos;
         this.kirana = kirana;
         this.dashboardCounts = dashboardCounts;
         this.licences = licences;
@@ -152,6 +159,7 @@ public class ShopService implements ShopMemberships {
         Shop shop = new Shop(shops.nextShopCode(), type, details, now);
         if (salon) {
             shop.describeSalon(in.category(), in.staffCount(), now);
+            pickLevel(shop, in.level(), in.brandName(), in.branchName(), now);
         }
         try {
             shops.saveAndFlush(shop);   // new entity (id still null) → INSERT; Hibernate fills shop.getId()
@@ -209,9 +217,21 @@ public class ShopService implements ShopMemberships {
             shop.describeSalon(in.category() == null ? shop.salonCategory() : in.category(),
                     in.staffCount() == null ? shop.salonStaffCount() : in.staffCount(), now());
         }
+        boolean askedBrand = false;
+        if (salon && (in.level() != null || in.brandName() != null || in.branchName() != null)) {
+            askedBrand = pickLevel(shop, in.level(), in.brandName(), in.branchName(), now());
+            described = true;
+            if (!askedBrand) {
+                endRecheckIfNothingLeft(shop);   // a brand he no longer asks for was all that waited
+            }
+        }
         if (updated.equals(old)) {
             if (described) {
+                boolean waits = askedBrand && recheck(shop, userId);   // our team looks at a brand before customers see it
                 saveShop(shop);
+                if (waits) {
+                    assignments.startedWaiting(shop.getId(), "RECHECK");
+                }
             }
             return ShopResponse.from(shop, member.getRole());
         }
@@ -227,7 +247,7 @@ public class ShopService implements ShopMemberships {
         boolean recheckLicence = !sameLicenceFacts(old, updated) && shop.restartLicenceCheck(now());
         // The field team checked the old papers: a live shop waits for them to check the new ones (a shop not live yet
         // is checked at its visit anyway)
-        boolean waitsNow = !sameRegistrations(old, updated) && recheck(shop, userId);
+        boolean waitsNow = (!sameRegistrations(old, updated) || askedBrand) && recheck(shop, userId);
         try {
             shops.saveAndFlush(shop);
         } catch (ObjectOptimisticLockingFailureException e) {
@@ -258,12 +278,38 @@ public class ShopService implements ShopMemberships {
                 : photo("ownerPhotoFileId", in.ownerPhotoFileId(), shop, "OWNER_PHOTO");
         UUID front = in.shopPhotoFileId() == null ? shop.getShopPhotoFileId()
                 : photo("shopPhotoFileId", in.shopPhotoFileId(), shop, "SHOP_PHOTO");
-        if (!java.util.Objects.equals(owner, shop.getOwnerPhotoFileId())
-                || !java.util.Objects.equals(front, shop.getShopPhotoFileId())) {
-            requireUnlocked(shop, userId);
-            shop.setPhotos(owner, front, now());
-            boolean waitsNow = recheck(shop, userId);   // the field team checked the old photos: check the new ones
+        List<UUID> inside = in.insidePhotoFileIds() == null ? null : insidePhotos(in.insidePhotoFileIds(), front, shop);
+        java.util.Set<UUID> camera = in.fromCamera() == null ? java.util.Set.of() : java.util.Set.copyOf(in.fromCamera());
+        boolean newOwner = !java.util.Objects.equals(owner, shop.getOwnerPhotoFileId());
+        boolean newFront = !java.util.Objects.equals(front, shop.getShopPhotoFileId());
+        boolean newInside = inside != null && photos.newInside(shop.getId(), inside);
+        boolean reordered = inside != null && !newInside && !inside.equals(photos.inside(shop.getId()));
+        if (newOwner || newFront || newInside || reordered) {
+            boolean toCheck = newOwner || newFront || newInside;   // only another order, or fewer: nothing new to look at
+            if (toCheck) {
+                requireUnlocked(shop, userId);
+            }
+            Instant now = now();
+            if (newFront && shop.getType() == ShopType.SALON && shop.isEverApproved()
+                    && shop.customerPhotoFileId() != null && shop.customerPhotoFileId().equals(shop.getShopPhotoFileId())) {
+                shop.showPhoto(approvedFront(shop));   // customers go on seeing it until a person approved the new one
+            }
+            shop.setPhotos(owner, front, now);
+            // The field team checked the old photos: check the new ones
+            boolean waitsNow = toCheck && recheck(shop, userId);
             try {
+                if (newOwner) {
+                    photos.changed(shop, PhotoKind.OWNER, owner, camera.contains(owner) ? Boolean.TRUE : null, now);
+                }
+                if (newFront) {
+                    photos.changed(shop, PhotoKind.FRONT, front, camera.contains(front) ? Boolean.TRUE : null, now);
+                }
+                if (newInside || reordered) {
+                    photos.setInside(shop, inside, camera, now);
+                }
+                if (!toCheck) {
+                    endRecheckIfNothingLeft(shop);   // the one that waited was taken away
+                }
                 saveShop(shop);
                 if (waitsNow) {
                     assignments.startedWaiting(shop.getId(), "RECHECK");
@@ -276,6 +322,9 @@ public class ShopService implements ShopMemberships {
                 }
                 if (in.shopPhotoFileId() != null) {
                     fields.put("shopPhotoFileId", "may have just been deleted; upload it again");
+                }
+                if (inside != null) {
+                    fields.put("insidePhotoFileIds", "one may have just been deleted; upload it again");
                 }
                 throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                         fields);
@@ -305,6 +354,7 @@ public class ShopService implements ShopMemberships {
             requireUnlocked(shop, userId);
             files.keep(video);   // first: 409 UPLOAD_GONE if it was purged meanwhile, and the shop stays as it was
             shop.setVideo(video, now());
+            photos.changed(shop, PhotoKind.VIDEO, video, in.fromCamera(), now());
             boolean waitsNow = recheck(shop, userId);   // the field team checked the old video: check the new one
             try {
                 saveShop(shop);
@@ -325,19 +375,21 @@ public class ShopService implements ShopMemberships {
     }
 
     /**
-     * Sets the shop's document (owner only): a salon's TRADE_LICENCE, or a kirana's TRADE_LICENCE or
-     * SHOPS_ESTABLISHMENT (any other: 400 naming type), and a REG_DOC file of this shop (a photo or a PDF); otherwise
+     * Sets a kirana's document (owner only): its TRADE_LICENCE or SHOPS_ESTABLISHMENT (any other: 400 naming type), and a
+     * REG_DOC file of this shop (a photo or a PDF); otherwise
      * 400 naming fileId. The shop stays as it is (an approved one stays live): the document is optional. The new one waits for the automatic check
      * (LicenceCheckJob); customers see "Licensed" once it passed. The document it replaces stays as an upload the
-     * owner can delete.
+     * owner can delete. 409 LICENCE_NOT_NEEDED for a salon: none is asked for, read or shown since December 2026.
      */
     @Transactional
     public ShopResponse setRegistrationDoc(UUID userId, ShopRequests.SetRegistrationDoc in) {
         Shop shop = ownedShop(userId, in.version());
+        if (shop.getType() == ShopType.SALON) {
+            throw new ApiException(HttpStatus.CONFLICT, "LICENCE_NOT_NEEDED",
+                    "You don't need a trade licence on Clozest any more. Nothing to add here.");
+        }
         if (in.type() == null || !shop.checkable(in.type())) {
-            throw invalid("type", shop.getType() == ShopType.KIRANA
-                    ? "must be TRADE_LICENCE or SHOPS_ESTABLISHMENT"
-                    : "must be TRADE_LICENCE: only a municipal trade licence counts");
+            throw invalid("type", "must be TRADE_LICENCE or SHOPS_ESTABLISHMENT");
         }
         UUID doc = files.find(in.fileId())
                 .filter(x -> shop.getId().equals(x.shopId()) && "REG_DOC".equals(x.purpose()))
@@ -435,8 +487,9 @@ public class ShopService implements ShopMemberships {
         requireTypeChangesLeft(shop.getId());
         ShopType from = shop.getType();
         Shop.Dropped dropped = shop.changeType(in.type(), now());
+        photos.forgetInside(shop);   // a kirana has none; a salon's draft starts with its own
         saveShop(shop);
-        if (shop.getLicenceCheckStatus() == LicenceCheckStatus.PENDING) {
+        if (shop.getType() == ShopType.KIRANA && shop.getLicenceCheckStatus() == LicenceCheckStatus.PENDING) {
             startCheck(shop.getId());   // the document kept is checked again for the new kind (a paid read: counted)
         }
         dashboardCounts.clearAfterCommit();   // the admin dashboard counts each kind's groups apart
@@ -483,6 +536,7 @@ public class ShopService implements ShopMemberships {
                     ? "Add the owner's photo, a photo of the shop and a short video of the salon first."
                     : "Add the owner's photo, a photo of the shop and a short video of the shop first.", missing);
         }
+        requirePhotosDone(shop);
         if (shop.getType() == ShopType.SALON) {
             requireSalonSetUp(shop);
         } else {
@@ -518,9 +572,14 @@ public class ShopService implements ShopMemberships {
         if (!salons.hasOpeningHours(shop.getId())) {
             missing.put("hours", "set the salon's opening hours");
         }
+        if (shop.salonCategory() != null && shop.salonLevel() == null && shop.salonLevelRequested() == null) {
+            missing.put("level", "pick the salon's level");
+        }
         if (!missing.isEmpty()) {
             throw new ApiException(HttpStatus.CONFLICT, "REGISTRATION_INCOMPLETE",
-                    "Add the salon's services and its opening hours first.", missing);
+                    missing.containsKey("services") || missing.containsKey("hours")
+                            ? "Add the salon's services and its opening hours first." : "Pick your salon's level first.",
+                    missing);
         }
     }
 
@@ -534,7 +593,104 @@ public class ShopService implements ShopMemberships {
         // doesn't: it is replaced, not compared, and too big to keep for nothing
         return shops.existsByOwnerPhotoFileIdOrShopPhotoFileIdOrShopVideoFileId(fileId, fileId, fileId)
                 || shops.existsByRegistrationDocFileId(fileId)
+                || shops.existsByShownPhotoFileId(fileId) || photos.uses(fileId)
                 || review.isLastApprovedPhoto(fileId);
+    }
+
+    /** The shop's photos one by one, with what our team said of each; the owner's own only for the owner. */
+    @Transactional(readOnly = true)
+    public MyPhotos photos(UUID userId) {
+        ShopMember member = membership(userId);
+        Shop shop = shops.findById(member.getShopId()).orElseThrow();
+        List<ShopPhotos.PhotoView> all = photos.views(photos.now(shop).stream()
+                        .filter(p -> p.kind() != PhotoKind.OWNER || member.getRole() == ShopRole.OWNER).toList()).stream()
+                .map(p -> new ShopPhotos.PhotoView(p.id(), p.kind(), p.url(), p.state(), p.reasons(), null)).toList();
+        return new MyPhotos(all, all.stream().anyMatch(p -> p.state() == PhotoState.CHECKING),
+                (int) all.stream().filter(p -> p.state() == PhotoState.SENT_BACK).count());
+    }
+
+    /**
+     * @param waiting  some are being checked by our team
+     * @param sentBack how many the owner has to take again
+     */
+    public record MyPhotos(List<ShopPhotos.PhotoView> photos, boolean waiting, int sentBack) {
+        public MyPhotos {
+            photos = List.copyOf(photos);
+        }
+    }
+
+    /**
+     * A salon's inside photos as sent: SHOP_PHOTO uploads of this salon, each once and none its front photo; at most 6, and at
+     * least 2 once it was approved (while signing up they are saved as they come). 400 naming the field.
+     */
+    private List<UUID> insidePhotos(List<UUID> ids, UUID front, Shop shop) {
+        String field = "insidePhotoFileIds";
+        if (shop.getType() != ShopType.SALON) {
+            throw invalid(field, "only a salon has inside photos");
+        }
+        int least = shop.isEverApproved() ? ShopPhotos.INSIDE_MIN : 0;
+        if (ids.size() < least || ids.size() > ShopPhotos.INSIDE_MAX) {
+            throw invalid(field, least == 0 ? "at most " + ShopPhotos.INSIDE_MAX + " photos"
+                    : least + " to " + ShopPhotos.INSIDE_MAX + " photos");
+        }
+        if (new java.util.HashSet<>(ids).size() != ids.size() || ids.contains(front)) {
+            throw invalid(field, "each photo once, and not the front photo again");
+        }
+        Map<UUID, FileRef> found = files.findAll(ids);
+        for (UUID id : ids) {
+            FileRef f = found.get(id);
+            if (f == null || !shop.getId().equals(f.shopId()) || !"SHOP_PHOTO".equals(f.purpose()) || !f.isPhoto()) {
+                throw invalid(field, "each must be a photo uploaded with purpose SHOP_PHOTO");
+            }
+        }
+        return List.copyOf(ids);
+    }
+
+    /** The front photo our team approved last; the one there now for a salon approved before its history was kept. */
+    private UUID approvedFront(Shop shop) {
+        return review.lastApproved(shop.getId()).map(ShopReviewStore.Snapshot::shopPhotoFileId)
+                .orElse(shop.getShopPhotoFileId());
+    }
+
+    /**
+     * The level the owner picks, with his brand's and branch's names for a brand's (all optional: what is left out stays).
+     * True when a brand waits for our team now. 400 naming brandName or branchName when a brand level lacks one.
+     */
+    private static boolean pickLevel(Shop shop, SalonLevel wanted, String brandName, String branchName, Instant now) {
+        SalonLevel level = wanted != null ? wanted
+                : shop.salonLevelRequested() != null ? shop.salonLevelRequested() : shop.salonLevel();
+        if (level == null) {
+            return false;   // names without a level: nothing they could be for
+        }
+        if (!level.isBrand()) {
+            return wanted != null && shop.pickLevel(level, null, null, now);
+        }
+        String brand = brandName == null ? shop.salonBrandName() : clean(BRAND_NAME, brandName);
+        String branch = branchName == null ? shop.salonBranchName() : clean(BRANCH_NAME, branchName);
+        if (brand == null || branch == null) {
+            throw invalid(brand == null ? "brandName" : "branchName", "needed with a brand level");
+        }
+        return shop.pickLevel(level, brand, branch, now);
+    }
+
+    /**
+     * Before Submit: no photo our team sent back is still there, and a salon that said what kind it is has its inside photos
+     * (only the app that asks for the kind asks for these; today's app signs up as before). 409 PHOTOS_REQUIRED.
+     */
+    private void requirePhotosDone(Shop shop) {
+        List<in.apnidukan.shops.repo.ShopPhotoStore.Photo> now = photos.now(shop);
+        List<String> again = now.stream().filter(p -> p.state() == PhotoState.SENT_BACK).map(p -> p.fileId().toString())
+                .toList();
+        if (!again.isEmpty()) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHOTOS_REQUIRED",
+                    "Take the photos we sent back again first.", Map.of("photoIds", again));
+        }
+        long inside = now.stream().filter(p -> p.kind() == PhotoKind.INSIDE).count();
+        if (shop.salonCategory() != null && inside < ShopPhotos.INSIDE_MIN) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHOTOS_REQUIRED", "Add " + ShopPhotos.INSIDE_MIN
+                    + " photos of the inside of your salon first.", Map.of("insidePhotoFileIds", "add "
+                    + (ShopPhotos.INSIDE_MIN - inside) + " more"));
+        }
     }
 
     /**
@@ -756,6 +912,9 @@ public class ShopService implements ShopMemberships {
         }
         ShopReviewStore.Snapshot checked = review.lastApproved(shop.getId()).orElse(null);
         ShopDetails d = shop.details();
+        if (shop.salonLevelRequested() != null || shop.getType() == ShopType.SALON && photos.now(shop).stream().anyMatch(p -> p.state() != PhotoState.OK)) {
+            return;   // a brand or a photo still waits
+        }
         if (checked != null && java.util.Objects.equals(checked.gstin(), d.gstin())
                 && java.util.Objects.equals(checked.udyamNumber(), d.udyamNumber())
                 && java.util.Objects.equals(checked.ownerPhotoFileId(), shop.getOwnerPhotoFileId())

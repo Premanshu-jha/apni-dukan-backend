@@ -1,5 +1,6 @@
 package in.apnidukan.salon.api;
 
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.salon.domain.Appointment;
@@ -68,8 +69,7 @@ public final class BookingResponses {
      * @param today         today's opening hours; null if closed today or the salon hasn't set hours
      * @param openNow       true while open right now; false if closed now (or all day); null if no hours are set
      * @param closedToday   true on its weekly off or a closed day (holiday)
-     * @param registered    true if the salon's trade licence passed the automatic check and is still valid today:
-     *                      the card says "Licensed"; false: no badge (the name is kept for older apps)
+     * @param registered    always false since December 2026: salons need no licence, and older apps then show no badge
      * @param offer         the salon's offer running now or coming next (the card's badge); null if none
      */
     /**
@@ -78,12 +78,14 @@ public final class BookingResponses {
      * @param category what kind of salon it is, as its owner said; null until he picks one
      * @param farInCity found by its name further than the near ones: the city it was looked for in ("Hyderabad"); null for
      *                  the near ones, which always come first
+     * @param level     how it places itself, a brand's only once our team approved it; null for none
+     * @param brandName the brand our team linked it to; null for none
      */
     public record SalonSummary(UUID id, String name, String addressLine, String area, String city, double distanceKm,
                                String photoUrl, double distanceMetres, RatingSummary rating,
                                List<PriceLine> topServices, int serviceCount, DayHours today, Boolean openNow,
                                boolean closedToday, boolean registered, OfferBadge offer, LoadView load,
-                               SalonCategory category, String farInCity) {
+                               SalonCategory category, String farInCity, SalonLevel level, String brandName) {
 
         public SalonSummary {
             topServices = List.copyOf(topServices);
@@ -95,7 +97,7 @@ public final class BookingResponses {
                     card.distanceKm() == null ? 0 : card.distanceKm(), photoUrl,
                     card.distanceMetres() == null ? 0 : card.distanceMetres(), facts.rating(), facts.topServices(),
                     facts.serviceCount(), facts.today(), facts.openNow(), facts.closedToday(), facts.registered(),
-                    facts.offer(), load, card.category(), farInCity);
+                    facts.offer(), load, card.category(), farInCity, card.level(), card.brandName());
         }
     }
 
@@ -179,8 +181,10 @@ public final class BookingResponses {
      * @param offers       its offers running now or still to come, soonest first
      * @param offerMessages whether this customer gets its offer messages: null if they haven't completed a visit
      *                     there (they don't get them anyway); otherwise false once they stopped them for this salon
-     * @param licensedUntil its trade licence's last valid day, when it passed our automatic check and is valid today
-     *                      (the page says "Licensed"); null otherwise
+     * @param licensedUntil always null since December 2026 (as registered on the cards)
+     * @param level         as on the card
+     * @param brand         the brand our team linked it to; null for none
+     * @param insidePhotoUrls its inside photos a person approved, in order, links valid for at least 15 minutes
      * @param notTakingBookings the salon isn't taking new online bookings for now (its Clozest subscription lapsed);
      *                          the page says so instead of offering times. Bookings already made stay
      */
@@ -189,13 +193,19 @@ public final class BookingResponses {
                                Instant pausedUntil, String photoUrl, int maxDaysAhead, List<LocalDate> closedDates,
                                RatingSummary rating, List<OfferView> offers, Boolean offerMessages,
                                LocalDate licensedUntil, boolean notTakingBookings, RewardShown myReward,
-                               SalonCategory category) {
+                               SalonCategory category, SalonLevel level, BrandShown brand,
+                               List<String> insidePhotoUrls) {
 
         public SalonDetails {
+            insidePhotoUrls = List.copyOf(insidePhotoUrls);
             hours = List.copyOf(hours);
             closedDates = List.copyOf(closedDates);
             offers = List.copyOf(offers);
         }
+    }
+
+    /** @param branches its live salons on Clozest, this one included */
+    public record BrandShown(String name, String branchName, int branches) {
     }
 
     /** An open day: weekday 1 = Monday ... 7 = Sunday, "HH:mm" in salon time ("24:00" = midnight). */

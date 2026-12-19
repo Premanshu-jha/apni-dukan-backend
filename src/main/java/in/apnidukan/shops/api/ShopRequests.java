@@ -1,5 +1,7 @@
 package in.apnidukan.shops.api;
 
+import java.util.List;
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.shops.domain.RegistrationDocType;
 import in.apnidukan.shops.domain.ShopType;
@@ -31,6 +33,10 @@ public final class ShopRequests {
      * @param type      KIRANA or SALON; optional, KIRANA if left out. Can't be changed later.
      * @param category   what kind of salon it is; optional, ignored for a kirana
      * @param staffCount how many people work there; optional, ignored for a kirana
+     * @param level      how the salon places itself; optional, ignored for a kirana. A brand's needs both names, and waits
+     *                   for our team
+     * @param brandName  the brand, with a brand level
+     * @param branchName which branch, with a brand level
      */
     public record CreateShop(
             @NotBlank @Size(min = 2, max = 100) String name,
@@ -45,7 +51,10 @@ public final class ShopRequests {
             @Size(max = 25) String udyamNumber,
             ShopType type,
             SalonCategory category,
-            StaffCount staffCount) {
+            StaffCount staffCount,
+            SalonLevel level,
+            @Size(max = 60) String brandName,
+            @Size(max = 60) String branchName) {
     }
 
     /**
@@ -81,7 +90,7 @@ public final class ShopRequests {
 
     /**
      * My shop edits. Leave a field out (or null) to keep it; send "" for gstin to remove it
-     * (a salon's gstin and anyone's udyamNumber are ignored; a kirana's category and staffCount too).
+     * (a salon's gstin and anyone's udyamNumber are ignored; a kirana's category, staffCount and level too).
      * @param version the version you last read (GET /shops/me); if someone saved in between you get 409 SHOP_CHANGED
      */
     public record UpdateShop(
@@ -97,22 +106,29 @@ public final class ShopRequests {
             @Size(max = 20) String gstin,
             @Size(max = 25) String udyamNumber,
             SalonCategory category,
-            StaffCount staffCount) {
+            StaffCount staffCount,
+            SalonLevel level,
+            @Size(max = 60) String brandName,
+            @Size(max = 60) String branchName) {
     }
 
     /**
-     * Set the owner's photo and/or the shop's photo: ids of earlier uploads to POST /files (purpose OWNER_PHOTO and
-     * SHOP_PHOTO). Leave one out to keep it.
+     * Set the owner's photo, the shop's photo and a salon's inside photos: ids of earlier uploads to POST /files (purpose
+     * OWNER_PHOTO, and SHOP_PHOTO for the rest). Leave one out to keep it.
+     * @param insidePhotoFileIds all of them, in order, at most 6
+     * @param fromCamera which of these the app took with its own camera (what it says; nothing depends on it)
      * @param version the version you last read (GET /shops/me); if someone saved in between you get 409 SHOP_CHANGED
      */
-    public record SetPhotos(@NotNull Long version, UUID ownerPhotoFileId, UUID shopPhotoFileId) {
+    public record SetPhotos(@NotNull Long version, UUID ownerPhotoFileId, UUID shopPhotoFileId,
+                            @Size(max = 20) List<@NotNull UUID> insidePhotoFileIds,
+                            @Size(max = 20) List<@NotNull UUID> fromCamera) {
     }
 
     /**
      * Set the salon video: the file from POST /files/video-uploads/{id}/complete.
      * @param version the version you last read (GET /shops/me); 409 SHOP_CHANGED if someone saved in between
      */
-    public record SetVideo(@NotNull Long version, @NotNull UUID fileId) {
+    public record SetVideo(@NotNull Long version, @NotNull UUID fileId, Boolean fromCamera) {
     }
 
     /**

@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.CityAreas;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
@@ -232,18 +233,16 @@ public class BookingService {
      *
      * A search also finds, further away, the salons of the customer's city whose own name matches (someone looking for
      * a salon by name knows which one they want); a service is only looked for within 2 km. Nearest first all the same.
-     * With {@code categories}, only salons of those kinds.
+     * With {@code categories}, only salons of those kinds; with {@code levels}, only those.
      *
      * No transaction around the three: each is one statement anyway (each saw its own moment before too), and the
      * page and its cards' facts are read from the read copy when there is one (ReadCopy), so a busy list then holds
      * none of the main database's connections.
      */
     public List<SalonSummary> salonsNear(UUID customerId, BigDecimal latitude, BigDecimal longitude,
-                                         ShopDirectory.Cursor after, String q, Set<SalonCategory> categories) {
-        if (latitude.doubleValue() < 6 || latitude.doubleValue() > 37.6
-                || longitude.doubleValue() < 68 || longitude.doubleValue() > 97.5) {
-            throw SalonCalendar.invalid("lat", "the point must be in India");
-        }
+                                         ShopDirectory.Cursor after, String q, Set<SalonCategory> categories,
+                                         Set<SalonLevel> levels) {
+        requireInIndia(latitude, longitude);
         ShopDirectory.Search search = SalonSearch.parse(q);
         if (search != null) {
             requireSearchesLeft(customerId);
@@ -253,7 +252,7 @@ public class BookingService {
         // Deepak 7: test salons (the Play review salon) only for test accounts
         List<ShopCard> page = shops.nearby("SALON", latitude, longitude, RADIUS_METRES, SALONS_PAGE, after, true,
                 search, reviewAccounts.seesTestSalons(customerId), new ShopDirectory.Reach(city.map(CityAreas.Area::pincodes)
-                        .orElse(List.of()), categories));
+                        .orElse(List.of()), categories, levels));
         Map<UUID, String> photos = files.links(page.stream().map(ShopCard::shopPhotoFileId)
                 .filter(java.util.Objects::nonNull).toList());
         Instant now = now();
@@ -273,6 +272,37 @@ public class BookingService {
                 .toList();
     }
 
+    /** How many salons salonsNear would list with these filters are counted up to here. */
+    static final int COUNT_MAX = 500;
+
+    /**
+     * How many salons salonsNear lists for the same point, words and filters, for the button that shows them ("Show 12
+     * salons"): counted to {@value #COUNT_MAX}. Counts with the person's salon reads; not as a search, which it only goes
+     * with. One statement, on the read copy when there is one.
+     */
+    public SalonCount salonCount(UUID customerId, BigDecimal latitude, BigDecimal longitude, String q,
+                                 Set<SalonCategory> categories, Set<SalonLevel> levels) {
+        requireInIndia(latitude, longitude);
+        requireReadsLeft(customerId);
+        ShopDirectory.Search search = SalonSearch.parse(q);
+        List<String> pincodes = search == null ? List.of() : cities.around(latitude.doubleValue(),
+                longitude.doubleValue()).map(CityAreas.Area::pincodes).orElse(List.of());
+        int n = shops.countNearby("SALON", latitude, longitude, RADIUS_METRES, COUNT_MAX + 1, true, search,
+                reviewAccounts.seesTestSalons(customerId), new ShopDirectory.Reach(pincodes, categories, levels));
+        return new SalonCount(Math.min(n, COUNT_MAX), n > COUNT_MAX);
+    }
+
+    /** @param more there are more than {@code count} */
+    public record SalonCount(int count, boolean more) {
+    }
+
+    private static void requireInIndia(BigDecimal latitude, BigDecimal longitude) {
+        if (latitude.doubleValue() < 6 || latitude.doubleValue() > 37.6
+                || longitude.doubleValue() < 68 || longitude.doubleValue() > 97.5) {
+            throw SalonCalendar.invalid("lat", "the point must be in India");
+        }
+    }
+
     /** A card's facts as customers see them (see SalonSummary). */
     static CardFacts cardFacts(SalonCardStore.Facts f, LocalDate today, int minuteNow) {
         if (f == null) {
@@ -288,7 +318,7 @@ public class BookingService {
                 : openToday && minuteNow >= f.openMin() && minuteNow < f.closeMin();
         return new CardFacts(ratingSummary(new RatingStore.Totals(f.ratings(), f.starsSum(), Map.of()), false),
                 f.top().stream().map(t -> new PriceLine(t.name(), t.pricePaise(), t.priceIsFrom())).toList(),
-                f.services(), hours, openNow, closedToday, f.registered(), f.offer() == null ? null
+                f.services(), hours, openNow, closedToday, false, f.offer() == null ? null
                         : new OfferBadge(f.offer().percentOff(), f.offer().startsOn(), f.offer().endsOn()));
     }
 
@@ -344,16 +374,22 @@ public class BookingService {
                 .toList();
         List<OfferView> running = current.setup().offersFrom(LocalDate.ofInstant(now, SalonTime.ZONE)).stream()
                 .map(OfferView::of).toList();
+        ShopDirectory.SalonLooks looks = shops.salonLooks(salonId);
+        Map<UUID, String> inside = looks.insidePhotoFileIds().isEmpty() ? Map.of()
+                : files.links(looks.insidePhotoFileIds());
         Boolean offerMessages = !offers.visited(customerId, salonId) ? null : !offers.muted(customerId, salonId);
         return new SalonDetails(card.id(), card.name(), card.addressLine(), card.area(), card.city(), card.pincode(),
                 card.latitude(), card.longitude(), SalonNotices.mapLink(card), hours,
                 current.pausedAt(now) ? current.pausedUntil() : null, photo(card), current.setup().maxDaysAhead(),
                 closed, ratingSummary(ratings.totals(salonId), true), running, offerMessages,
-                cards.licensedUntil(salonId, LocalDate.ofInstant(now, SalonTime.ZONE)).orElse(null),
+                null,   // licensedUntil: no salon is asked for a licence any more; older apps show no badge
                 current.lapsedAt(now),
                 // Kavya: the customer's earned reward here, before picking services (one read, this page only)
                 loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
-                        .map(r -> new RewardShown(r.percent())).orElse(null), card.category());
+                        .map(r -> new RewardShown(r.percent())).orElse(null), card.category(), card.level(),
+                looks.brand() == null ? null : new BookingResponses.BrandShown(looks.brand().name(),
+                        looks.brand().branchName(), looks.brand().branches()),
+                looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList());
     }
 
     /** The salon's active services that at least one active barber does, in the salon's order. */

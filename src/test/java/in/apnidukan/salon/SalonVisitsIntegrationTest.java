@@ -198,105 +198,66 @@ class SalonVisitsIntegrationTest {
         assertThat(put("/salon/hours", Map.of("version", field(set.body(), "version"), "days", List.of()),
                 newOwner).status()).isEqualTo(400);
 
-        // The document: a REG_DOC upload of this salon only
-        UUID photo = file(draft, newOwner, "SHOP_PHOTO", "image/jpeg");
-        Reply wrong = put("/shops/me/registration-document", Map.of("version", version(draft), "type",
-                "TRADE_LICENCE", "fileId", photo.toString()), newOwner);
-        assertThat(wrong.status()).isEqualTo(400);
+        // A trade licence isn't asked for any more: an older app that sends one is told so, and goes on without it
         UUID doc = file(draft, newOwner, "REG_DOC", "application/pdf");
-        // Only a trade licence counts now
-        Reply otherKind = put("/shops/me/registration-document", Map.of("version", version(draft), "type",
-                "SHOPS_ESTABLISHMENT", "fileId", doc.toString()), newOwner);
-        assertThat(otherKind.status()).isEqualTo(400);
-        assertThat(otherKind.text()).contains("type");
-        Reply docSet = put("/shops/me/registration-document", Map.of("version", version(draft), "type",
+        Reply licence = put("/shops/me/registration-document", Map.of("version", version(draft), "type",
                 "TRADE_LICENCE", "fileId", doc.toString()), newOwner);
-        assertThat(docSet.status()).as(docSet.text()).isEqualTo(200);
-        assertThat(field(docSet.body(), "registrationDocType")).isEqualTo("TRADE_LICENCE");
-        assertThat(field(docSet.body(), "registrationDocFileId")).isEqualTo(doc.toString());
-        assertThat(field(docSet.body(), "licenceCheck")).isEqualTo("PENDING");   // the job checks it
-        // In use: can't be deleted
-        Reply inUse = http.method(HttpMethod.DELETE).uri("/files/" + doc)
-                .headers(h -> h.setBearerAuth(jwt.issue(new AuthPrincipal(newOwner, draft, "OWNER", false),
-                        sessions.currentGeneration(newOwner)).token()))
-                .exchange((rq, res) -> read(res));
-        assertThat(field(inUse.body(), "code")).as(inUse.text()).isEqualTo("FILE_IN_USE");
+        assertThat(licence.status()).isEqualTo(409);
+        assertThat(field(licence.body(), "code")).isEqualTo("LICENCE_NOT_NEEDED");
 
         Reply submitted = post("/shops/me/submit", Map.of("version", version(draft)), newOwner);
         assertThat(field(submitted.body(), "status")).as(submitted.text()).isEqualTo("PENDING_VISIT");
 
         Reply detail = get("/admin/shops/" + draft, admin);
         assertThat(detail.status()).as(detail.text()).isEqualTo(200);
-        Map<?, ?> regDoc = (Map<?, ?>) field(detail.body(), "registrationDoc");
-        assertThat(regDoc.get("label")).isEqualTo("Trade licence");
-        assertThat(regDoc.get("check")).isEqualTo("PENDING");
-        assertThat((String) regDoc.get("url")).isNotBlank();
+        assertThat(field(detail.body(), "registrationDoc")).isNull();
         Map<?, ?> facts = (Map<?, ?>) field(detail.body(), "salon");
         assertThat((List<?>) facts.get("hours")).hasSize(6);
         assertThat((List<?>) facts.get("serviceList")).extracting(s -> field(s, "name"))
                 .containsExactly("Haircut", "Hair wash");
 
-        // Approved: the visit doesn't decide on the licence (the automatic check does)
-        assertThat(post("/admin/shops/" + draft + "/approve", Map.of("version", version(draft)), admin).status())
-                .isEqualTo(200);
-        Reply mine = get("/shops/me", newOwner);
-        assertThat(field(mine.body(), "registrationDocCheckedAt")).isNull();
-        assertThat(field(mine.body(), "licenceCheck")).isEqualTo("PENDING");
+        // Approved once the owner's photo was compared with him
+        assertThat(field(post("/admin/shops/" + draft + "/approve", Map.of("version", version(draft)), admin).body(),
+                "code")).isEqualTo("OWNER_NOT_CHECKED");
+        assertThat(post("/admin/shops/" + draft + "/approve", Map.of("version", version(draft), "sameOwner", true), admin)
+                .status()).isEqualTo(200);
     }
 
     @Test
-    void aLiveSalonChangesItsLicenceAndStaysLiveLicensedOnlyWhileItsCheckPassedAndItIsValid() {
-        assertThat(card().get("registered")).isEqualTo(false);
+    void aLicenceASalonAddedBeforeGivesNoBadgeAndCanStillBeTakenAway() {
         UUID licence = file(salon, owner, "REG_DOC", "image/jpeg");
-        Reply added = put("/shops/me/registration-document", Map.of("version", version(salon), "type",
-                "TRADE_LICENCE", "fileId", licence.toString()), owner);
-        assertThat(field(added.body(), "status")).as(added.text()).isEqualTo("APPROVED");   // stays live
-        assertThat(field(added.body(), "licenceCheck")).isEqualTo("PENDING");
-        assertThat(card().get("registered")).isEqualTo(false);   // not checked yet
-        // The field team's manual check is gone (the job checks it)
-        assertThat(post("/admin/shops/" + salon + "/registration-document/check", Map.of("version", version(salon)),
-                admin).status()).isNotEqualTo(200);
-        assertThat(get("/admin/shops/documents-to-check", admin).status()).isNotEqualTo(200);
-
-        // Passed (as LicenceCheckJob writes it): "Licensed" until its last valid day, then no badge
-        jdbc.update("UPDATE shops SET licence_check_status = 'PASSED', licence_number = 'TL-1', "
-                + "licence_valid_until = '2026-11-10', registration_doc_checked_at = now() WHERE id = ?", salon);
-        assertThat(card().get("registered")).isEqualTo(true);
-        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(1)));
-        assertThat(card().get("registered")).isEqualTo(false);   // expired
-        CLOCK.set(TUESDAY_10_00);
-        Map<?, ?> doc = (Map<?, ?>) field(get("/admin/shops/" + salon, admin).body(), "registrationDoc");
-        assertThat(doc.get("check")).isEqualTo("PASSED");
-        assertThat(doc.get("licenceNumber")).isEqualTo("TL-1");
-
-        // The field team takes a wrong one off, with the reason the owner is told
-        Reply removed = post("/admin/shops/" + salon + "/registration-document/remove", Map.of("version",
-                version(salon), "reason", "This licence is for another shop."), admin);
-        assertThat(removed.status()).as(removed.text()).isEqualTo(200);
-        Reply mine = get("/shops/me", owner);
-        assertThat(field(mine.body(), "registrationDocFileId")).isNull();
-        assertThat(field(mine.body(), "licenceCheck")).isNull();
+        licensed(licence);
         assertThat(card().get("registered")).isEqualTo(false);
-        assertThat(count("notification_jobs WHERE type = 'SHOP_DOCUMENT_REMOVED' AND url = '/setup/document' "
-                + "AND user_id = '" + owner + "'")).isPositive();
+        assertThat(field(get("/salons/" + salon, person()).body(), "licensedUntil")).isNull();
+        Map<?, ?> doc = (Map<?, ?>) field(get("/admin/shops/" + salon, admin).body(), "registrationDoc");
+        assertThat(doc.get("check")).isEqualTo("PASSED");   // still held: our team sees it until it is deleted
+
+        Reply removed = post("/admin/shops/" + salon + "/registration-document/remove", Map.of("version",
+                version(salon), "reason", "We don't need it any more."), admin);
+        assertThat(removed.status()).as(removed.text()).isEqualTo(200);
+        assertThat(field(get("/shops/me", owner).body(), "registrationDocFileId")).isNull();
         assertThat(field(post("/admin/shops/" + salon + "/registration-document/remove", Map.of("version",
                 version(salon), "reason", "Again please"), admin).body(), "code")).isEqualTo("NO_DOCUMENT");
 
-        // The owner adds one again, then removes it himself
-        put("/shops/me/registration-document", Map.of("version", version(salon), "type", "TRADE_LICENCE", "fileId",
-                licence.toString()), owner);
+        licensed(licence);
         Reply gone = call(HttpMethod.DELETE, "/shops/me/registration-document?version=" + version(salon), null, owner,
                 null);
         assertThat(gone.status()).as(gone.text()).isEqualTo(200);
         assertThat(field(gone.body(), "registrationDocType")).isNull();
-        assertThat(field(gone.body(), "licenceCheck")).isNull();
         assertThat(field(gone.body(), "status")).isEqualTo("APPROVED");
         assertThat(call(HttpMethod.DELETE, "/shops/me/registration-document?version=0", null, owner, null).status())
                 .isEqualTo(409);   // stale version
     }
 
+    /** A trade licence that passed its check, from before December 2026. */
+    private void licensed(UUID file) {
+        jdbc.update("UPDATE shops SET registration_doc_type = 'TRADE_LICENCE', registration_doc_file_id = ?, "
+                + "registration_doc_checked_at = now(), licence_check_status = 'PASSED', licence_number = 'TL-1', "
+                + "licence_valid_until = '2027-03-31' WHERE id = ?", file, salon);
+    }
+
     @Test
-    void theDocumentIsTheOwnersAndOnlyForSalons() {
+    void theDocumentIsTheOwnersAndOnlyAKiranaAddsOne() {
         UUID helper = person();
         TestData.member(jdbc, salon, helper, "HELPER");
         UUID doc = file(salon, owner, "REG_DOC", "application/pdf");
@@ -306,8 +267,7 @@ class SalonVisitsIntegrationTest {
         assertThat(byHelper.status()).isEqualTo(403);
         assertThat(get("/files/" + doc + "/link", helper).status()).isEqualTo(403);
         // A barber never sees it on My shop; a helper doesn't either
-        put("/shops/me/registration-document", Map.of("version", version(salon), "type", "TRADE_LICENCE", "fileId",
-                doc.toString()), owner);
+        licensed(doc);
         assertThat(field(get("/shops/me", helper).body(), "registrationDocFileId")).isNull();
         assertThat(field(get("/shops/me", helper).body(), "licenceCheck")).isNull();
 
@@ -369,13 +329,7 @@ class SalonVisitsIntegrationTest {
         assertThat(field(card.get("today"), "close")).isEqualTo("21:00");
         assertThat(field(card.get("rating"), "count")).isEqualTo(0);
         assertThat(field(card.get("rating"), "average")).isNull();
-        assertThat(card.get("registered")).isEqualTo(false);   // no registration document
-        UUID doc = file(salon, owner, "REG_DOC", "application/pdf");
-        jdbc.update("UPDATE shops SET registration_doc_type = 'TRADE_LICENCE', registration_doc_file_id = ?, "
-                + "registration_doc_checked_at = now(), licence_check_status = 'PASSED', licence_number = 'TL-9', "
-                + "licence_valid_until = '2027-03-31' WHERE id = ?", doc, salon);
-        assertThat(card().get("registered")).isEqualTo(true);
-
+        assertThat(card.get("registered")).isEqualTo(false);
         CLOCK.set(at("21:30"));
         assertThat(card().get("openNow")).isEqualTo(false);
         CLOCK.set(TUESDAY_10_00);

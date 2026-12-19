@@ -292,10 +292,16 @@ public class ShopReviewStore {
     /** @param reasonCodes the fixed reasons the owner was given (ReviewReason names; V84), stored as they are */
     public void addEvent(UUID shopId, Instant at, UUID by, boolean byAdmin, ShopEventType event, String reason,
                          String note, Collection<VisitIssue> checklist, List<String> reasonCodes) {
+        addEvent(shopId, at, by, byAdmin, event, reason, note, checklist, reasonCodes, null);
+    }
+
+    /** @param ownerChecked the approver compared the owner's photo with him; null: not asked */
+    public void addEvent(UUID shopId, Instant at, UUID by, boolean byAdmin, ShopEventType event, String reason,
+                         String note, Collection<VisitIssue> checklist, List<String> reasonCodes, Boolean ownerChecked) {
         String list = checklist == null || checklist.isEmpty() ? null
                 : String.join(",", checklist.stream().map(Enum::name).toList());
         jdbc.update("INSERT INTO shop_events (id, shop_id, at, by_user, by_admin, event, reason, note, checklist, "
-                        + "reason_codes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + "reason_codes, owner_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ps -> {
                     ps.setObject(1, UUID.randomUUID());
                     ps.setObject(2, shopId);
@@ -308,6 +314,7 @@ public class ShopReviewStore {
                     ps.setString(9, list);
                     ps.setArray(10, reasonCodes == null || reasonCodes.isEmpty() ? null
                             : ps.getConnection().createArrayOf("text", reasonCodes.toArray()));
+                    ps.setObject(11, ownerChecked, java.sql.Types.BOOLEAN);
                 });
     }
 
@@ -330,7 +337,8 @@ public class ShopReviewStore {
                     rs.getString("by_name"), rs.getBoolean("by_admin"), rs.getString("reason"),
                     rs.getString("note"), list == null ? List.of()
                             : Arrays.stream(list.split(",")).map(VisitIssue::valueOf).toList(), rs.getLong("seq"),
-                    codes == null ? List.of() : List.of((String[]) codes.getArray()));
+                    codes == null ? List.of() : List.of((String[]) codes.getArray()),
+                    (Boolean) rs.getObject("owner_checked"));
         };
         return after == null
                 ? jdbc.query(TIMELINE + NEWEST_FIRST, row, shopId, limit)
@@ -359,7 +367,7 @@ public class ShopReviewStore {
      * @param seq    the order of entries made in the same instant (for the next page's cursor)
      */
     public record Event(Instant at, ShopEventType event, String byName, boolean byAdmin, String reason, String note,
-                        List<VisitIssue> checklist, long seq, List<String> reasonCodes) {
+                        List<VisitIssue> checklist, long seq, List<String> reasonCodes, Boolean ownerChecked) {
 
         public Event {
             checklist = List.copyOf(checklist);

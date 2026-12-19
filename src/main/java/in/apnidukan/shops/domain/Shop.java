@@ -1,6 +1,7 @@
 package in.apnidukan.shops.domain;
 
 import in.apnidukan.common.context.SalonCategory;
+import in.apnidukan.common.context.SalonLevel;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -88,6 +89,37 @@ public class Shop {
     @Enumerated(EnumType.STRING)
     @Column(name = "staff_count", length = 20)
     private StaffCount staffCount;
+
+    /** The level customers see; null until he picks one, or while a new salon's brand waits (salonLevel() for the apps). */
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    @NotAudited
+    private SalonLevel level;
+
+    /** A brand level the owner asked for, until our team approves or corrects it; null: nothing waits. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "level_requested", length = 20)
+    @NotAudited
+    private SalonLevel levelRequested;
+
+    /** The owner's words for his brand and branch, with a brand level only. */
+    @Column(name = "brand_name", length = 60)
+    @NotAudited
+    private String brandName;
+
+    @Column(name = "branch_name", length = 60)
+    @NotAudited
+    private String branchName;
+
+    /** The brand our team linked it to; customers see that one's name. */
+    @Column(name = "brand_id")
+    @NotAudited
+    private UUID brandId;
+
+    /** A salon's front photo customers see while a newer one waits for our team; null: shopPhotoFileId. */
+    @Column(name = "shown_photo_file_id")
+    @NotAudited
+    private UUID shownPhotoFileId;
 
     /** The owner's photo (an OWNER_PHOTO upload of this shop); required before Submit for visit. */
     @Column(name = "owner_photo_file_id")
@@ -264,6 +296,71 @@ public class Shop {
     /** As salonCategory(), how many people work there. */
     public StaffCount salonStaffCount() { return type == ShopType.SALON ? staffCount : null; }
 
+    /** The level customers see; null for none, and for a kirana. */
+    public SalonLevel salonLevel() { return type == ShopType.SALON ? level : null; }
+
+    public SalonLevel salonLevelRequested() { return type == ShopType.SALON ? levelRequested : null; }
+
+    public String salonBrandName() { return type == ShopType.SALON ? brandName : null; }
+
+    public String salonBranchName() { return type == ShopType.SALON ? branchName : null; }
+
+    /** The brand customers see it under; null unless its level is a brand's. */
+    public UUID salonBrandId() { return salonLevel() != null && level.isBrand() ? brandId : null; }
+
+    /** The brand our team linked, also while its level still waits. */
+    public UUID getBrandId() { return brandId; }
+
+    /**
+     * The owner picks a level. An ordinary one is his at once (a waiting brand goes, and its names). A brand's waits for our
+     * team, with his words for the brand and the branch; the level customers see stays as it was. One approved already: only
+     * the words change. True when a new ask waits now.
+     */
+    public boolean pickLevel(SalonLevel wanted, String brandName, String branchName, Instant now) {
+        this.updatedAt = now;
+        if (!wanted.isBrand()) {
+            setLevel(wanted, now);
+            return false;
+        }
+        this.brandName = brandName;
+        this.branchName = branchName;
+        if (wanted == level) {
+            this.levelRequested = null;
+            return false;
+        }
+        boolean asked = wanted != levelRequested;
+        this.levelRequested = wanted;
+        return asked;
+    }
+
+    /** Its level from now on, and nothing waits (our team's correction, an approval, or an ordinary one the owner picked). */
+    public void setLevel(SalonLevel level, Instant now) {
+        this.level = level;
+        this.levelRequested = null;
+        if (!level.isBrand()) {
+            this.brandName = null;
+            this.branchName = null;
+            this.brandId = null;
+        }
+        this.updatedAt = now;
+    }
+
+    /** Our team links it to a brand (null: to none). */
+    public void linkBrand(UUID brandId, Instant now) {
+        this.brandId = brandId;
+        this.updatedAt = now;
+    }
+
+    /** The front photo customers see: the newest one a person approved; a kirana's is its photo, as before. */
+    public UUID customerPhotoFileId() {
+        return type == ShopType.SALON && shownPhotoFileId != null ? shownPhotoFileId : shopPhotoFileId;
+    }
+
+    /** Customers see this front photo from now on, whatever the owner adds. */
+    public void showPhoto(UUID approvedFrontPhoto) {
+        this.shownPhotoFileId = approvedFrontPhoto;
+    }
+
     /** Sets the owner's and the shop's photo (either may stay as it is: pass the current one). */
     public void setPhotos(UUID ownerPhotoFileId, UUID shopPhotoFileId, Instant now) {
         this.ownerPhotoFileId = ownerPhotoFileId;
@@ -307,10 +404,9 @@ public class Shop {
     }
 
     /**
-     * Checks the trade licence there again (PENDING, due now, the earlier answer gone): the salon's name, owner or
+     * Checks a kirana's document there again (PENDING, due now, the earlier answer gone): its name, owner or
      * address changed (the answer was about the old ones), or the field team asked. False (nothing changed) without
-     * one, or for a document of another kind (a Udyam or Shops and Establishments certificate added before only a
-     * trade licence counted: it stays FAILED NOT_TRADE_LICENCE and is never sent to the AI).
+     * one, for a document of another kind, or for a salon's (not needed since December 2026, never read again).
      */
     public boolean restartLicenceCheck(Instant now) {
         if (registrationDocFileId == null || !checkable(registrationDocType)) {
@@ -350,13 +446,12 @@ public class Shop {
     }
 
     /**
-     * Whether this kind of document is checked for this shop: a salon's trade licence; a kirana's trade licence or Shops
-     * and Establishments certificate. (Udyam and a salon's Shops and Establishments certificate, added before only a
-     * trade licence counted, stay FAILED and are never sent to the AI.)
+     * Whether this kind of document is checked for this shop: a kirana's trade licence or Shops and Establishments
+     * certificate. A salon needs none since December 2026: one added before stays as it was, and is never read again.
      */
     public boolean checkable(RegistrationDocType doc) {
-        return doc == RegistrationDocType.TRADE_LICENCE
-                || (type == ShopType.KIRANA && doc == RegistrationDocType.SHOPS_ESTABLISHMENT);
+        return type == ShopType.KIRANA && (doc == RegistrationDocType.TRADE_LICENCE
+                || doc == RegistrationDocType.SHOPS_ESTABLISHMENT);
     }
 
     /** What the field team needs before a visit: both photos and the shop's video (a salon's and a kirana's). */
@@ -577,6 +672,7 @@ public class Shop {
         this.statusReason = null;   // the owner's words on why they closed
         this.ownerPhotoFileId = null;
         this.shopPhotoFileId = null;
+        this.shownPhotoFileId = null;
         this.shopVideoFileId = null;
         setRegistrationDoc(null, null, now);
         this.personalDataRetiredAt = now;

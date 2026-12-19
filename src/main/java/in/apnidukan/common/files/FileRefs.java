@@ -11,6 +11,9 @@ public interface FileRefs {
 
     Optional<FileRef> find(UUID fileId);
 
+    /** Several files by id, in one read; unknown ones are left out. */
+    java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds);
+
     /** A link that opens the file for at least 15 more minutes, at most an hour (signed R2 URL; FileRefService). */
     String link(UUID fileId);
 

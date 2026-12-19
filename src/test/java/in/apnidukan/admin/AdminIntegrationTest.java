@@ -871,7 +871,7 @@ class AdminIntegrationTest {
         assertThat(field(address.body(), "code")).as(address.text()).isEqualTo("EDIT_LOCKED");
         Reply doc = put("/shops/me/registration-document", Map.of("version", version(salon), "type",
                 "TRADE_LICENCE", "fileId", file(salon, owner, "REG_DOC").toString()), owner);
-        assertThat(field(doc.body(), "code")).as(doc.text()).isEqualTo("EDIT_LOCKED");
+        assertThat(field(doc.body(), "code")).as(doc.text()).isEqualTo("LICENCE_NOT_NEEDED");   // a salon needs none
         // Only an owner can ask for the code
         assertThat(field(post("/auth/me/edit-code", Map.of(), customer).body(), "code")).isEqualTo("OWNER_ONLY");
         assertThat(count("address_change_requests")).isZero();

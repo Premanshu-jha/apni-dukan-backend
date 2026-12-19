@@ -1,5 +1,6 @@
 package in.apnidukan.salon.api;
 
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
@@ -63,14 +64,15 @@ public class BookingController {
      * with the next page's cursor. A request with q counts towards the person's searches (429 TOO_MANY_REQUESTS
      * with Retry-After past 30 a minute); without q it never does. A salon whose own name matches is found in the
      * whole city, not only within 2 km; by a service, only within 2 km. With `category` (one or more), only salons
-     * of those kinds.
+     * of those kinds; with `level` (one or more), only of those levels.
      */
     @GetMapping("/api/v1/salons")
     public List<SalonSummary> salons(@RequestParam BigDecimal lat, @RequestParam BigDecimal lng,
                                      @RequestParam(required = false) Double afterDistance,
                                      @RequestParam(required = false) UUID afterId,
                                      @RequestParam(required = false) String q,
-                                     @RequestParam(required = false) Set<SalonCategory> category) {
+                                     @RequestParam(required = false) Set<SalonCategory> category,
+                                     @RequestParam(required = false) Set<SalonLevel> level) {
         if ((afterDistance == null) != (afterId == null)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                     Map.of("afterId", "send afterDistance and afterId together"));
@@ -80,7 +82,18 @@ public class BookingController {
                     Map.of("afterDistance", "must be a distance in metres from the last salon of the page before"));
         }
         ShopDirectory.Cursor after = afterId == null ? null : new ShopDirectory.Cursor(afterDistance, afterId);
-        return bookings.salonsNear(me(), lat, lng, after, q, category == null ? Set.of() : category);
+        return bookings.salonsNear(me(), lat, lng, after, q, category == null ? Set.of() : category,
+                level == null ? Set.of() : level);
+    }
+
+    /** How many salons the list above gives for the same point, words and filters: {"count": 12, "more": false}. */
+    @GetMapping("/api/v1/salons/count")
+    public BookingService.SalonCount count(@RequestParam BigDecimal lat, @RequestParam BigDecimal lng,
+                                           @RequestParam(required = false) String q,
+                                           @RequestParam(required = false) Set<SalonCategory> category,
+                                           @RequestParam(required = false) Set<SalonLevel> level) {
+        return bookings.salonCount(me(), lat, lng, q, category == null ? Set.of() : category,
+                level == null ? Set.of() : level);
     }
 
     /** The city a salon's name is searched in from this point: {"name": "Hyderabad"}; null when none is known. */

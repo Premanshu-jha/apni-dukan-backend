@@ -78,8 +78,9 @@ class LicenceAiAlertsIntegrationTest {
                     throw new LicenceReader.UnusableAnswerException("file refused", false);
                 }
                 watch.getObject().record(tokens, 0);
-                return new LicenceExtract(true, true, false, false, true, "GHMC", "TR-" + UUID.randomUUID(),
-                        "Sharma Hair", "Ravi Sharma", "Shop 4, Kondapur", "500084", "Saloon", LocalDate.of(2027, 3, 31));
+                return new LicenceExtract(true, true, false, false, false, "GHMC", "TR-" + UUID.randomUUID(),
+                        "Sharma Hair", "Ravi Sharma", "Shop 4, Kondapur", "500084", "Kirana store",
+                        LocalDate.of(2027, 3, 31), false, true);
             };
         }
     }
@@ -333,11 +334,11 @@ class LicenceAiAlertsIntegrationTest {
         assertThat(job.runOnce()).isEqualTo(1);
     }
 
-    /** A new salon whose trade licence waits for its check. */
+    /** A new kirana whose trade licence waits for its check (a salon's is never read). */
     private UUID salonWithLicence() {
         UUID owner = person();
         UUID shop = UUID.randomUUID();
-        TestData.salon(jdbc, shop, owner);
+        TestData.shop(jdbc, shop, owner);
         jdbc.update("UPDATE shops SET status = 'APPROVED', name = 'Sharma Hair', owner_name = 'Ravi Sharma' "
                 + "WHERE id = ?", shop);
         UUID file = UUID.randomUUID();
