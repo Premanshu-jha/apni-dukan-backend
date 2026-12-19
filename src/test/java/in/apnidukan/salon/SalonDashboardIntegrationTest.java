@@ -608,6 +608,67 @@ class SalonDashboardIntegrationTest {
         assertThat(field(income, "lastMonthByNowPaise")).isEqualTo(30000);
     }
 
+    @Test
+    void aYearsIncomeMonthByMonthAgreesWithTheMonthlyViewAndTurnsAtMidnightInIndia() {
+        plan("PRO");
+        jdbc.update("DELETE FROM shop_events WHERE shop_id = ?", salon);
+        approved(LocalDate.of(2025, 11, 20));
+        visit(null, "Last of 2025", null, at(LocalDate.of(2025, 12, 31), 23, 30), ravi, haircut);
+        visit(null, "First of 2026", null, at(LocalDate.of(2026, 1, 1), 0, 15), ravi, haircut, beard);
+        visit(null, "July", null, ist(LocalDate.of(2026, 7, 20), 11), ravi, haircut);
+        visit(null, "December", null, ist(LocalDate.of(2026, 12, 2), 11), ravi, haircut);
+        appointment(salon, null, "Not done", ist(LocalDate.of(2026, 12, 3), 11), ravi, "NO_SHOW", haircut);
+
+        Reply r = get("/salon/dashboard/income-year", owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        assertThat(field(r.body(), "year")).isEqualTo(2026);
+        assertThat(field(r.body(), "thisYear")).isEqualTo(2026);
+        assertThat(field(r.body(), "earliestYear")).isEqualTo(2025);
+        List<?> months = (List<?>) field(r.body(), "months");
+        assertThat(months).hasSize(12);
+        assertThat(months.get(0)).isEqualTo(incomeMonth("2026-01", 30000, false));
+        assertThat(months.get(11)).isEqualTo(incomeMonth("2026-12", 15000, true));
+        assertThat(field(r.body(), "totalPaise")).isEqualTo(60000);
+        // The same numbers as the Dashboard's own months
+        assertThat(months.subList(6, 12)).isEqualTo(field(field(dashboard("").body(), "income"), "months"));
+
+        Object before = get("/salon/dashboard/income-year?year=2025", owner).body();
+        List<?> then = (List<?>) field(before, "months");
+        assertThat(then).hasSize(12);
+        assertThat(then.get(11)).isEqualTo(incomeMonth("2025-12", 15000, false));
+        assertThat(field(then.get(9), "beforeApproval")).isEqualTo(true);    // October; approved in November
+        assertThat(field(then.get(10), "beforeApproval")).isEqualTo(false);
+        assertThat(field(before, "totalPaise")).isEqualTo(15000);
+
+        // Early in a new year only its first month has begun
+        CLOCK.set(at(LocalDate.of(2027, 1, 1), 0, 30));
+        Object fresh = get("/salon/dashboard/income-year", owner).body();
+        assertThat(field(fresh, "year")).isEqualTo(2027);
+        assertThat((List<?>) field(fresh, "months")).hasSize(1);
+        assertThat(field(get("/salon/dashboard/income-year?year=2026", owner).body(), "totalPaise")).isEqualTo(60000);
+    }
+
+    @Test
+    void theYearsIncomeIsTheOwnersOnProWithinFiveYearsAndKeptFiveMinutes() {
+        Reply start = get("/salon/dashboard/income-year", owner);
+        assertThat(start.status()).as(start.text()).isEqualTo(409);
+        assertThat(field(start.body(), "code")).isEqualTo("PLAN_FEATURE");
+        plan("PRO");
+        UUID helper = person("Helper");
+        TestData.member(jdbc, salon, helper, "HELPER");
+        assertThat(field(get("/salon/dashboard/income-year", helper).body(), "code")).isEqualTo("NOT_ALLOWED");
+        assertThat(get("/salon/dashboard/income-year", null).status()).isEqualTo(401);
+        // Approved in 2026: no earlier year, no later one, and nothing that isn't a year
+        for (String bad : List.of("2025", "2027", "1900", "2020", "soon")) {
+            assertThat(get("/salon/dashboard/income-year?year=" + bad, owner).status()).as(bad).isEqualTo(400);
+        }
+        assertThat(field(get("/salon/dashboard/income-year", owner).body(), "totalPaise")).isEqualTo(0);
+        visit(null, "A", null, ist(LocalDate.of(2026, 12, 2), 11), ravi, haircut);
+        assertThat(field(get("/salon/dashboard/income-year", owner).body(), "totalPaise")).isEqualTo(0);
+        CLOCK.advance(java.time.Duration.ofMinutes(5).plusSeconds(1));
+        assertThat(field(get("/salon/dashboard/income-year", owner).body(), "totalPaise")).isEqualTo(15000);
+    }
+
     /** A visit booked in an offer's hours counts at the offer price saved with it, not the list price. */
     @Test
     void anOfferPricedVisitCountsAtItsOfferPrice() {

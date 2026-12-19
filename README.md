@@ -2274,6 +2274,12 @@ is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps wait out. Two calls 
 goes live (the Dashboard is on with it): Siddharth's (database architect) check, timing the RING and DUE queries on a
 Neon branch for the largest salon and confirming (Customers 3 + heavy 2) × replicas ≤ about 1.5 × Neon read vCPUs.
 
+### Yearly income (Pro; round 2026-12, no migration)
+
+`GET /salon/dashboard/income-year?year=` (`SalonDashboard.incomeYear`): a calendar year's recorded income by month, from
+the same statement as the Dashboard's monthly income, so the two agree. The owner, on Pro; up to 5 years back, not before
+the year of approval. It counts as one of the heavy reads and is kept 5 minutes.
+
 ### Grow and Pro, stream C: loyalty, offer results, the Monday summary, priority support, own-gap Due (V140–V141; always on, no switch)
 
 **What it is.** The Pro features and one Grow change of the Grow/Pro round (design: partner `design/plan-features`

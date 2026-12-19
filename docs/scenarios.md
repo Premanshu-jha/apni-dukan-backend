@@ -1521,3 +1521,17 @@ SSI = SalonSearchIntegrationTest, SDN = ShopDirectoryNearbyTest, SHI = ShopInteg
 | 34.18 | **Many at once:** 20,000 salons in one city | One statement; the city's salons by `ix_shops_salon_pincode`, each name checked: 105–130 ms measured on a local Postgres 16 (80,000 salons; PostGIS functions stood in for). It grows with the city's salons: past about 20,000 in one city, a table of name words is the next step | by hand | Measured |
 | 34.19 | Filter by one kind, by two, with a search, an unknown kind | Only those; salons without a kind are left out; 400 for an unknown one | SSI `theListCanBeNarrowed…` | OK-tested |
 | 34.20 | Register without them (older app) / add or change later / an old version / a kirana sending them | Null / saved, no code needed, the rest unchanged / 409 `SHOP_CHANGED` / ignored | SHI `aSalonsCategoryAndStaffNumber…` | OK-tested |
+
+### 34c. Yearly income (Pro)
+
+SDI = SalonDashboardIntegrationTest.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.21 | This year, month by month | January to this month, the total, the same months as the Dashboard's | SDI `aYearsIncomeMonthByMonth…` | OK-tested |
+| 34.22 | 31 December 11:30 PM and 1 January 12:15 AM, India time | Each in its own year | SDI same | OK-tested |
+| 34.23 | Last year; the year of approval | 12 months, those before approval marked | SDI same | OK-tested |
+| 34.24 | The first half hour of a new year | One month; last year is complete | SDI same | OK-tested |
+| 34.25 | Start or Grow / a helper or barber / signed out | 409 `PLAN_FEATURE` / 403 `NOT_ALLOWED` / 401 | SDI `theYearsIncomeIsTheOwnersOnPro…` | OK-tested |
+| 34.26 | A year before approval, over 5 back, in the future, not a number | 400, nothing read for one out of range | SDI same | OK-tested |
+| 34.27 | **Many at once:** many owners open it | One salon's year by its index, one heavy read at a time per server (503 `SERVICE_BUSY`, which the apps wait out), kept 5 minutes; 60 calls a minute a person with the Dashboard's | SDI same (the 5 minutes); read (the limit, shared code) | OK-tested |
