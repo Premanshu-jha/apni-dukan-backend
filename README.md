@@ -3356,6 +3356,14 @@ it never signs anyone in. `GoogleEmail` gives a one-use `nonce` (Redis, 10 minut
 **Setting:** `GOOGLE_SIGN_IN_CLIENT_IDS` (comma-separated OAuth client ids, not secrets). Empty: 503 `GOOGLE_SIGN_IN_OFF`
 and the emailed code is the way, as today.
 
+### Notifications on the admin website (V259; round 2026-12)
+
+The contract is in `docs/round-2026-12/api.md`, part 9. A browser turns them on for its sign-in (`TeamPush`,
+`admin_push_devices`); `TeamWorkJob` asks each module every 15 seconds what waits for whom (`TeamWork`: `TicketTeamWork`,
+`ShopTeamWork`, `PaymentTeamWork`), remembers what each person was told (`team_told`) and queues `TEAM_` messages, which
+`NotificationSendJob` sends only to the admin website's browsers. Security alerts come beside their email (`TeamAlarm`). A new
+kind of work needs only another `TeamWork`. No new settings: the VAPID keys there are.
+
 ### Support chat (V256–V258; round 2026-12)
 
 The contract is in `docs/round-2026-12/api.md`, part 1. One conversation per person over the same tickets support already

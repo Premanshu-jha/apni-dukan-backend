@@ -61,6 +61,26 @@ public class ShopReviewStore {
         this.jdbc = jdbc;
     }
 
+    /** A business waiting to be checked: its first time, or {@code again} after it was approved before. */
+    public record ToCheck(UUID id, String name, UUID assigneeId, boolean again, Instant since) {
+    }
+
+    /**
+     * Every business waiting to be checked that is assigned to one of these people (ix_shops_assignee_waiting_any) or,
+     * with {@code unassigned}, to nobody (ix_shops_unassigned_waiting); the longest waiting first.
+     */
+    public List<ToCheck> toCheck(java.util.Collection<UUID> people, boolean unassigned) {
+        String one = "SELECT s.id, s.name, s.assigned_admin_id, " + RECHECK_SQL
+                + " AS again, COALESCE(s.recheck_since, s.status_since) AS since FROM shops s WHERE "
+                + "(s.status = 'PENDING_VISIT' OR s.recheck_since IS NOT NULL) AND NOT " + ShopAssignmentStore.SET_UP_S;
+        return jdbc.query(one + " AND s.assigned_admin_id = ANY (CAST(? AS uuid[])) UNION ALL " + one
+                        + " AND s.assigned_admin_id IS NULL AND CAST(? AS boolean) ORDER BY since, id",
+                (rs, i) -> new ToCheck(rs.getObject("id", UUID.class), rs.getString("name"),
+                        rs.getObject("assigned_admin_id", UUID.class), rs.getBoolean("again"),
+                        rs.getTimestamp("since").toInstant()),
+                "{" + String.join(",", people.stream().map(UUID::toString).toList()) + "}", unassigned);
+    }
+
     /** How many shops of each type are in each group (every group present, zeros included). */
     public Map<ShopType, Map<ReviewGroup, Long>> counts() {
         return counts(null);

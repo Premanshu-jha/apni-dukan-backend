@@ -1590,3 +1590,22 @@ GEI = GoogleEmailIntegrationTest (its own key pair and key server, never Google'
 | 34.51 | Over 20 calls an hour / signed out | 429 / 401 | GEI `triesAreLimited…` | OK-tested |
 | 34.52 | `GOOGLE_SIGN_IN_CLIENT_IDS` not set; Google's keys don't answer | 503 `GOOGLE_SIGN_IN_OFF` / `SERVICE_BUSY`; the emailed code still works | read (`GoogleEmail`); GoogleIdTokensTest `aRealLookingToken…` | OK-tested (the keys) |
 | 34.53 | A text that isn't a token, on a server that has read no key yet | 400, not "try again" | GoogleIdTokensTest `whatIsNoToken…`, GEI `triesAreLimited…` | OK-tested |
+
+### 34f. Notifications on the admin website (V259)
+
+TNI = TeamNotificationsIntegrationTest.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.54 | A customer writes three times before support looks | One notification, with the first name and the ticket number, never the words; opening it and a new message make the next | TNI `theHolderIsToldOnceUntilTheyOpenIt…` | OK-tested |
+| 34.55 | The same person's own customer app | Gets none of it | TNI same | OK-tested |
+| 34.56 | A ticket nobody has; then given to someone | The super admins; then "A ticket for you" to its holder | TNI `aTicketNobodyHas…` | OK-tested |
+| 34.57 | **Many at once:** five people write in a minute | One notification: "5 tickets need you." | TNI `manyAtOnceAreOneNotification` | OK-tested |
+| 34.58 | The 24-hour acknowledgement or the 15 days come close | Told once, 4 hours before / from day 12 | TNI `aPromiseComingUp…` | OK-tested |
+| 34.59 | "Call me back" | One notification, as a call | TNI `aCallMeBack…` | OK-tested |
+| 34.60 | A salon sent for approval; a live one sends photos again | Whoever checks it, else the super admins | TNI `aSalonSentForApproval…` | OK-tested |
+| 34.61 | A copied sign-in is used; an admin signs in as every day | The super admins, no name; nothing | TNI `aSecurityAlert…` | OK-tested |
+| 34.62 | Signs out, or leaves the team, with one still waiting | It isn't sent, nor anything later | TNI `signingOutOrLeavingTheTeam…` | OK-tested |
+| 34.63 | Someone not on the team; an address inside our network; two people on one browser | 404 / 400 / the last one signed in has it | TNI `onlyTheTeamCanTurnItOn…` | OK-tested |
+| 34.64 | Refunds failing, the By hand list | One each, again only when there are more | read (`PaymentTeamWork`) | OK-untested |
+| 34.65 | Support opens the request | Their messages say Seen | SCI `theirMessagesSaySeen…` | OK-tested |

@@ -224,6 +224,13 @@ public class NotificationService implements Notifications {
      */
     @Transactional
     public void subscribe(UUID userId, String endpoint, String p256dh, String auth, Instant signedInAt) {
+        requireBrowser(endpoint, p256dh, auth);
+        devices.save(userId, endpoint, p256dh, auth, clock.instant());
+        devices.trim(userId, MAX_DEVICES, signedInAt, endpoint, clock.instant());
+    }
+
+    /** 400 VALIDATION_FAILED unless it is a real push service's address with keys of the right sizes. */
+    static void requireBrowser(String endpoint, String p256dh, String auth) {
         if (!PushEndpoints.allowed(endpoint)) {
             throw invalid("endpoint", "is not a known push service address");
         }
@@ -233,8 +240,6 @@ public class NotificationService implements Notifications {
         if (decodedLength(auth) != 16) {
             throw invalid("keys.auth", "must be a 16-byte secret, base64url");
         }
-        devices.save(userId, endpoint, p256dh, auth, clock.instant());
-        devices.trim(userId, MAX_DEVICES, signedInAt, endpoint, clock.instant());
     }
 
     @Transactional

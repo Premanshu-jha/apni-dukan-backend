@@ -16,6 +16,7 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
 | 6 | Continue with Google | build (off until its client ids are set) |
 | 7 | Salon names over the whole city | build |
 | 8 | Yearly income | build |
+| 9 | Notifications on the admin website | build |
 
 ## 0. Old apps, rollout and rollback
 
@@ -33,7 +34,7 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
     app tickets; a ticket from someone without an email has no address for the old code's emails (it is answered in
     the app).
 - **Migrations:** V251-V253 choose a barber; V254-V255 salon category and staff number; V256-V258 support chat and voice
-  messages. Yearly income, city search and Google need none. No CHECK list is rewritten twice.
+  messages; V259 the team's notifications. Yearly income, city search and Google need none. No CHECK list is rewritten twice.
 
 ## 1. Support chat
 
@@ -45,7 +46,9 @@ requests, in order. Nobody picks or sees a "ticket" to write; the backend finds 
   a screen that stays open: a few already given can come again, so keep each `seq` once. Not both (400 `VALIDATION_FAILED`).
 - 200 `{messages: [...], hasMore, request}`; messages oldest first. Nobody wrote yet: `{messages: [], hasMore: false,
   request: null}`.
-- A message: `{seq, fromSupport, supportName, body, at, files, requestNumber, topic, visit}`.
+- A message: `{seq, fromSupport, supportName, body, at, files, requestNumber, topic, visit, seen}`.
+  - `seen`: on their own messages, true once support has opened the request after it was written (the read mark there is
+    today). Only yes or no, never who or when. False on ours.
   - `files`: as today's `MessageFile` (`id, contentType, sizeBytes, name, url, downloadUrl, removed`) with
     `durationSeconds`, set for a voice message only. Its `contentType` is `audio/webm`, `audio/ogg`, `audio/mp4` or
     `audio/aac`. A voice message alone has an empty `body`.
@@ -250,6 +253,17 @@ until an admin approves it, and only `level` is shown to customers or filtered b
   ones stay up, the new ones wait (`photosWaiting: true` for the owner) and replace them once approved.
 - Live camera only is an app rule: the server can't prove where a photo came from. `capturedLive` is only what the app says;
   nothing is approved or skipped because of it, and the admin sees it as a claim. A person looks at each. The on-phone dark and blur checks are guidance, not proof.
+- **Sent back photo by photo** (waits for the designs):
+  - Each photo has `{id, kind, url, state, reasons}`; `kind`: `OWNER`, `FRONT`, `INSIDE`; `state`: `CHECKING`, `OK`,
+    `SENT_BACK`; `reasons` only when sent back.
+  - `POST /api/v1/admin/shops/{id}/send-back {version, reasonCodes, note, photos: [{photoId, reasons}]}`: today's call with
+    `photos` added. 1 to 3 reasons a photo: `BOARD_NOT_VISIBLE` (front only), `OWNER_PHOTO_UNCLEAR` (owner only), `TOO_DARK`,
+    `SHAKY`, `SHOWS_A_FACE` (front and inside), `NOT_THIS_SALON`; a reason that doesn't fit the photo, or a photo that isn't
+    this salon's: 400. The other reasons stay for the whole business; the four licence reasons go.
+  - The owner sees each wrong photo with its reasons, and takes only those again; the others keep `OK`. Submitting while one
+    is still `SENT_BACK`: 409 `PHOTOS_REQUIRED` with `details.photoIds`.
+  - Approving while a photo is `SENT_BACK` or not looked at: 409 `PHOTOS_NOT_CHECKED`.
+  - The codes are words in six languages in the app, with how to fix each; never free text from us to the owner.
 - Submit then needs the front photo, 2 inside photos and the video. Older partner apps, which can't send inside photos,
   get 409 `PHOTOS_REQUIRED`, so this rule starts only with the app update rule set.
 - No licence: `registration-document` endpoints answer as today for old apps but nothing asks for it; `registered` is
@@ -306,3 +320,44 @@ past year, up to this month for this one.
 - `year`: from the year of approval, at most 5 back, to this year; else 400. 403 `NOT_ALLOWED` for anyone but the owner.
   429 as the Dashboard (one count). 503 `SERVICE_BUSY` when the server's heavy reads are taken. Kept 5 minutes.
 - A year is January to December.
+
+## 9. Notifications on the admin website
+
+Web push with the keys we have (VAPID) and the queue we have (`notification_jobs`); no new provider. They come with the page
+closed too. On an iPhone only after the website is added to the Home Screen.
+
+### Turning it on, per browser
+- `GET /api/v1/admin/push-key`: `{publicKey}`, empty while web push isn't set up.
+- `POST /api/v1/admin/push-subscriptions`: the browser's `PushSubscription` as JSON. 204. Again for the same browser: the same.
+  `DELETE` with `{endpoint}`: off. 204.
+- The team only (404 for anyone else). 400 for an address that isn't a browser's push service. 429 past 10 an hour. At most 10
+  browsers a person.
+- **It belongs to the sign-in.** Signed out there, signed out everywhere, or off the team: nothing more goes to it, even a
+  message already waiting. The page calls `DELETE` before signing out too.
+- Kept apart from the same person's customer and partner apps: a ticket never shows there.
+
+### What is told, and to whom
+| Type | To | When | Words |
+| --- | --- | --- | --- |
+| `TEAM_TICKET` | who holds the ticket; Unassigned: super admins | the person wrote, or it was given to them | "Anil wrote in ticket CLZ-1042" / "Ticket CLZ-1042 was given to you." |
+| `TEAM_CALL_BACK` | the same | a Pro owner asks "Call me back" | "Anil wants a call by 20 Dec, 10:00 AM, ticket CLZ-1042." |
+| `TEAM_ACKNOWLEDGE` | the same | 4 hours before the 24 hours run out, not acknowledged yet | "Ticket CLZ-1042 must be acknowledged by ..." |
+| `TEAM_TICKET_DUE` | the same | from day 12 of the 15 | "Ticket CLZ-1042 was promised by 3 January." |
+| `TEAM_SHOP_CHECK` | who it is assigned to; nobody: super admins | sent for approval, or a live one sent photos or details again | "Royal Cuts waits for approval." |
+| `TEAM_REFUNDS` | super admins | a refund or AutoPay cancel isn't going through; again only when there are more | "2 refunds or cancels aren't going through." |
+| `TEAM_BY_HAND` | super admins | something on the By hand list; again only when there is more | "1 payment needs a person." |
+| `TEAM_SECURITY` | super admins | with each security email, except the two below | "A copied sign-in was used. ... Details are in the email." |
+
+- **Once per thing until it is read.** Several messages in a row are one notification; opening the ticket, and a new message
+  after that, makes the next. More than 3 new things of one kind at once are one: "12 tickets need you."
+- **Never** what someone wrote, a phone number, an email or a surname: at most a first name or the salon's name.
+- **Left out as noise (my choice, change it in a word):** an admin signing in, which is every day's work and already emailed;
+  the six-hourly payments email, which `TEAM_REFUNDS` and `TEAM_BY_HAND` replace.
+- **At night too:** the team has no quiet hours rule today, so none is made up here.
+- **Payload** to the page's service worker: `{type, title, body, url}`; `url` is the admin page to open (`/tickets/{id}`,
+  `/tickets`, `/tickets/callbacks`, `/shops/{id}`, `/shops`, `/payments/refunds`, `/payments/by-hand`) or null.
+
+### How
+Every 15 seconds one server asks each module what waits (`TeamWork`) and compares it with what each person was told
+(`team_told`). It only reads saved work: nothing is sent, and nothing waits, inside a ticket's own transaction. What was told
+and what is queued are written together, so a restart neither loses one nor sends it twice. Nobody has it on: nothing is read.

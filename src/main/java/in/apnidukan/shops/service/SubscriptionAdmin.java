@@ -201,6 +201,11 @@ public class SubscriptionAdmin {
     /** The menu's alert (super admins). */
     public Waiting waiting(UUID adminId) {
         assignments.requireSuperAdmin(adminId);
+        return waitingNow();
+    }
+
+    /** The same counts, for the super admins' notifications (PaymentTeamWork). */
+    Waiting waitingNow() {
         Long n = transactions.execute(s -> changes.failingCount(PlanChanges.REFUND_ALERT_TRIES));
         Instant now = clock.instant();
         Long stuck = transactions.execute(s -> subscriptionStore.cancelsStuck(SubscriptionService.CANCEL_ALERT_TRIES,

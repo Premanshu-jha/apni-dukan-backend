@@ -763,6 +763,48 @@ public class TicketStore {
                 Long.class, "helpdesk-person:" + userId);
     }
 
+    /**
+     * An open ticket as the team's notifications see it.
+     * @param open        it waits on us (not on the person)
+     * @param lastIn      the seq of the person's newest message (0: none); {@code seen}: how far support had read
+     * @param givenByHand it was last given to its holder by someone else, not by the helpdesk
+     * @param dueFrom     when it came in, or was opened again by them
+     * @param callbackBy  a "Call me back" not made yet: by when; null for any other ticket
+     */
+    public record Waiting(UUID id, long number, UUID assigneeId, UUID requesterId, String requesterName, boolean open,
+                          long lastIn, long seen, boolean givenByHand, Instant dueFrom, boolean notAcknowledged,
+                          Instant callbackAskedAt, Instant callbackBy) {
+    }
+
+    /**
+     * Every ticket not resolved that one of these people holds (ix_tickets_assignee_open) or, with
+     * {@code unassigned}, nobody does; each one's newest message and hand-over read through their own indexes.
+     */
+    public List<Waiting> waitingFor(Collection<UUID> people, boolean unassigned) {
+        return jdbc.query("""
+                SELECT t.id, t.number, t.assignee_id, t.requester_id, t.requester_name, t.status = 'OPEN' AS open,
+                       COALESCE((SELECT m.seq FROM ticket_messages m WHERE m.ticket_id = t.id AND m.direction = 'IN'
+                                 ORDER BY m.seq DESC LIMIT 1), 0) AS last_in,
+                       COALESCE(t.support_seen_seq, 0) AS seen,
+                       COALESCE((SELECT e.actor_id IS NOT NULL AND e.actor_id <> t.assignee_id FROM ticket_events e
+                                 WHERE e.ticket_id = t.id AND e.event = 'ASSIGNED'
+                                 ORDER BY e.id DESC LIMIT 1), false) AS by_hand,
+                       COALESCE(t.reopened_at, t.created_at) AS due_from, t.not_acknowledged,
+                       CASE WHEN t.callback_done_at IS NULL THEN t.callback_at END AS asked_at,
+                       CASE WHEN t.callback_done_at IS NULL THEN COALESCE(t.callback_due_at, t.callback_at) END AS call_by
+                FROM tickets t
+                WHERE t.status <> 'RESOLVED' AND (t.assignee_id = ANY (CAST(? AS uuid[]))
+                      OR (CAST(? AS boolean) AND t.assignee_id IS NULL))
+                ORDER BY t.last_message_at, t.id""", (rs, i) -> new Waiting(rs.getObject("id", UUID.class),
+                        rs.getLong("number"), rs.getObject("assignee_id", UUID.class),
+                        rs.getObject("requester_id", UUID.class), rs.getString("requester_name"),
+                        rs.getBoolean("open"), rs.getLong("last_in"), rs.getLong("seen"), rs.getBoolean("by_hand"),
+                        rs.getTimestamp("due_from").toInstant(), rs.getBoolean("not_acknowledged"),
+                        rs.getTimestamp("asked_at") == null ? null : rs.getTimestamp("asked_at").toInstant(),
+                        rs.getTimestamp("call_by") == null ? null : rs.getTimestamp("call_by").toInstant()),
+                "{" + String.join(",", people.stream().map(UUID::toString).toList()) + "}", unassigned);
+    }
+
     /** Everyone holding an open (not resolved) ticket. */
     public List<UUID> openAssignees() {
         return jdbc.queryForList("SELECT DISTINCT assignee_id FROM tickets WHERE status <> 'RESOLVED' "

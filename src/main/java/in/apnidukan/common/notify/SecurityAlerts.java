@@ -77,12 +77,35 @@ public final class SecurityAlerts {
     private final Clock clock;
     /** While Redis doesn't answer: this server's own count per kind, {window start (epoch ms), count}. */
     private final Map<Kind, long[]> localCounts = new EnumMap<>(Kind.class);
+    private volatile TeamAlarm alarm;
 
     public SecurityAlerts(TeamEmails emails, BackgroundTasks background, RateLimiter limits, Clock clock) {
         this.emails = emails;
         this.background = background;
         this.limits = limits;
         this.clock = clock;
+    }
+
+    /** The super admins' admin website browsers, told too (set by Spring; none in a plain unit test). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void alsoTell(TeamAlarm teamAlarm) {
+        this.alarm = teamAlarm;
+    }
+
+    /**
+     * The notification beside the email: what happened, never who. Null: the email is enough. An admin signing in is
+     * every day's work, and waiting payments have a notification of their own (PaymentTeamWork).
+     */
+    static String shortly(Kind kind) {
+        return switch (kind) {
+            case ADMIN_CHANGED -> "Someone on the team was added, removed or changed.";
+            case TOKEN_REUSED -> "A copied sign-in was used. That account was signed out everywhere.";
+            case WALK_IN_LOOKUPS -> "Many walk-in numbers were looked up.";
+            case WALK_IN_DELETES -> "Many walk-in numbers were deleted.";
+            case PLAY_REVIEW -> "The Play review number was used.";
+            case SUPPORT_ACCOUNT_DELETION -> "Support deleted an account.";
+            case ADMIN_SIGN_IN, PAYMENTS_WAITING -> null;
+        };
     }
 
     /**
@@ -153,6 +176,12 @@ public final class SecurityAlerts {
                     log.error("Security alert {}: the email reached no super admin", kind);
                 }
             });
+            TeamAlarm to = alarm;
+            String words = shortly(kind);
+            if (to != null && words != null) {
+                background.runAlways("security alert push " + kind, () -> to.superAdmins("TEAM_SECURITY",
+                        "Clozest security", words + " Details are in the email.", null));
+            }
         } catch (RuntimeException e) {   // never let the alert fail what it reports
             log.error("Security alert {}: not sent ({})", kind, e.getClass().getSimpleName());
         }
