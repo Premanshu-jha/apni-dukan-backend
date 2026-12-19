@@ -3590,6 +3590,10 @@ Tests: `HelpdeskIntegrationTest` "the open requests list…", "adding to a reque
 
 ### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
 
+**Since round 2026-12 a WhatsApp message makes no ticket** and gets no answer (people write to support in the apps). It only
+goes onto a ticket that came by WhatsApp before, or one made by hand with that number confirmed. STOP, START, delivery
+statuses and support's replies on those tickets are unchanged. What follows about new tickets describes the time before.
+
 A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as "Need help" or an
 email does, and support answers it from the same ticket screen. The number stays in the **WhatsApp Business app** on
 the owner's phone (and WhatsApp Web) through Meta's **coexistence**: the app and the Cloud API share the number. The

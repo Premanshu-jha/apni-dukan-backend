@@ -81,8 +81,9 @@ Multipart `file`. 201 with the same answer as `POST /files/ticket`, plus `durati
 
 ### Email to support
 A new email to support@clozest.in makes no ticket and gets no automatic answer: the team reads it in the mailbox. A
-reply to one of our own emails (its `[CLZ-…]` in the subject, from the request's address) still goes into that request,
-marked "sender not proven" as today when Cloudflare couldn't check it. `POST /helpdesk/inbound` answers the email worker
+reply to one of our own emails still goes into that request: its `[CLZ-…]` in the subject, its sender proven by Cloudflare,
+and the request's own account by its verified email (on a request with no account: its address). This is checked before any
+file is stored. A message to our WhatsApp number makes no ticket either (STOP and START as today). `POST /helpdesk/inbound` answers the email worker
 `IGNORED` for every other email; the worker needs no change. "New ticket by hand" in admin stays.
 
 ### Older apps

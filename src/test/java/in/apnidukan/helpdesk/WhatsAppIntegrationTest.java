@@ -179,6 +179,9 @@ class WhatsAppIntegrationTest {
     @Autowired in.apnidukan.helpdesk.service.WhatsAppSettings settings;
     @Autowired org.springframework.transaction.support.TransactionOperations transactionOperations;
     @Autowired in.apnidukan.helpdesk.service.TicketService ticketService;
+    @Autowired in.apnidukan.helpdesk.service.TicketAssigner assigner;
+    @Autowired in.apnidukan.helpdesk.repo.TicketStore ticketStore;
+    @Autowired in.apnidukan.helpdesk.repo.WhatsAppStore whatsAppStore;
     @Autowired in.apnidukan.helpdesk.service.HelpdeskPhoneChange phoneChange;
 
     RestClient http;
@@ -237,8 +240,9 @@ class WhatsAppIntegrationTest {
     }
 
     @Test
-    void theSameWebhookTwiceMakesOneTicketAndOneGotIt() {
-        byte[] body = text(GUEST, "Ravi", "wamid.in.1", "Hello, my booking is wrong");
+    void theSameWebhookTwiceIsOneMessage() {
+        guestTicket();
+        byte[] body = text(GUEST, "Ravi", "wamid.in.2", "Hello, any news?");
         assertThat(field(signed(body).body(), "received")).isEqualTo(1);
         assertThat(field(signed(body).body(), "received")).isEqualTo(0);   // Meta retried
         inbox.drain();
@@ -246,12 +250,26 @@ class WhatsAppIntegrationTest {
         signed(body);
         inbox.drain();
         assertThat(count("tickets")).isEqualTo(1);
-        assertThat(count("ticket_messages")).isEqualTo(1);
+        assertThat(count("ticket_messages")).isEqualTo(2);
         assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(1);
         // Handled events keep no words and no number
         assertThat(count("whatsapp_inbox WHERE payload IS NOT NULL")).isZero();
         assertThat(jdbc.queryForObject("SELECT sender_key FROM whatsapp_inbox", String.class)).doesNotContain(GUEST)
                 .hasSize(64);
+    }
+
+    @Test
+    void aMessageToOurNumberMakesNoTicketAndGetsNoAnswer() throws Exception {
+        MEDIA.put("m1", new Object[] {"image/jpeg", noisyJpeg().length, noisyJpeg()});
+        signed(text(GUEST, "Ravi", "wamid.in.1", "Hello, my booking is wrong"));
+        signed(text("919000000003", "Asha", "wamid.in.2", "My booking SB12 shows cancelled"));
+        signed(media(GUEST, "wamid.in.3", "image", "m1", "The broken mirror", null));
+        inbox.drain();
+        assertThat(count("tickets")).isZero();
+        assertThat(count("files")).isZero();
+        assertThat(MEDIA_GETS.get()).isZero();   // not even downloaded
+        assertThat(count("whatsapp_inbox WHERE payload IS NOT NULL OR status <> 'DONE'")).isZero();   // nothing kept
+        assertThat(sendJob.runOnce()).isZero();
     }
 
     @Test
@@ -268,7 +286,7 @@ class WhatsAppIntegrationTest {
 
     @Test
     void anUnknownNumberIsAGuestTicketShownWithTheNumberAndAnsweredInTheirScript() {
-        signed(text(GUEST, "Ravi K", "wamid.in.1", "मेरी बुकिंग कैंसल हो गई, कृपया मदद करें"));
+        earlier(text(GUEST, "Ravi K", "wamid.in.1", "मेरी बुकिंग कैंसल हो गई, कृपया मदद करें"));
         inbox.drain();
         Map<?, ?> t = only(get("/admin/tickets", neha));
         assertThat(t.get("source")).isEqualTo("WHATSAPP");
@@ -298,7 +316,7 @@ class WhatsAppIntegrationTest {
 
     @Test
     void aKnownCustomerGetsTheirOwnTicketInMyRequestsAndTheGotItInTheirLanguage() {
-        signed(text("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled"));
+        earlier(text("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled"));
         inbox.drain();
         Map<?, ?> t = only(get("/admin/tickets", neha));
         assertThat(t.get("requester")).isEqualTo("Asha Rao");
@@ -326,17 +344,19 @@ class WhatsAppIntegrationTest {
     void aNumberOnlyJoinsTicketsThatCameByWhatsAppNeverAnAppTicket() {
         String appTicket = ask(customer, "Question from the app about a refund");
         post("/admin/tickets/" + appTicket + "/close", Map.of("seenSeq", 999_999), neha);
-        // The customer's number quotes their app ticket: a new WhatsApp ticket; the app ticket stays as it was,
-        // its replies by email (a number alone never takes over an app or email ticket)
+        // The customer's number quotes their app ticket: nothing is made of it; the app ticket stays as it was, its
+        // replies by email (a number alone never takes over an app or email ticket)
         signed(text("919000000003", "Asha", "wamid.in.1", "About CLZ-1001, still no refund"));
         inbox.drain();
-        assertThat(count("tickets")).isEqualTo(2);
+        assertThat(count("tickets")).isEqualTo(1);
+        assertThat(count("ticket_messages")).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT status FROM tickets WHERE id = ?::uuid", String.class, appTicket))
                 .isEqualTo("RESOLVED");
         assertThat(jdbc.queryForObject("SELECT requester_phone FROM tickets WHERE id = ?::uuid", String.class,
                 appTicket)).isNull();
         assertThat(field(get("/admin/tickets/" + appTicket, neha).body(), "replyVia")).isEqualTo("EMAIL");
         // Their WhatsApp ticket's number in the words joins it, reopening it
+        earlier(text("919000000003", "Asha", "wamid.in.0", "From when WhatsApp made tickets"));
         String waTicket = jdbc.queryForObject("SELECT id FROM tickets WHERE source = 'WHATSAPP'", String.class);
         post("/admin/tickets/" + waTicket + "/close", Map.of("seenSeq", 999_999), neha);
         CLOCK.advance(Duration.ofDays(9));   // past the 7 days a resolved one reopens anyway
@@ -345,14 +365,15 @@ class WhatsAppIntegrationTest {
         assertThat(count("tickets")).isEqualTo(2);
         assertThat(jdbc.queryForObject("SELECT status FROM tickets WHERE id = ?::uuid", String.class, waTicket))
                 .isEqualTo("OPEN");
-        // A stranger quoting someone else's number gets their own ticket
+        // A stranger quoting someone else's number never gets into it
         signed(textAt(GUEST, "wamid.in.3", "Re CLZ-1002 give me the details", CLOCK.instant().getEpochSecond()));
         inbox.drain();
-        assertThat(count("tickets")).isEqualTo(3);
+        assertThat(count("tickets")).isEqualTo(2);
+        assertThat(count("ticket_messages WHERE body LIKE 'Re CLZ-1002%'")).isZero();
     }
 
     @Test
-    void writingAgainSoonAfterResolvedReopensItLaterMakesANewTicket() {
+    void writingAgainSoonAfterResolvedReopensItLaterDoesNothing() {
         String id = guestTicket();
         post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
         CLOCK.advance(Duration.ofDays(6));
@@ -364,14 +385,16 @@ class WhatsAppIntegrationTest {
         CLOCK.advance(Duration.ofDays(8));
         signed(textAt(GUEST, "wamid.in.3", "A new problem now", CLOCK.instant().getEpochSecond()));
         inbox.drain();
-        assertThat(count("tickets")).isEqualTo(2);
+        assertThat(count("tickets")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT status FROM tickets", String.class)).isEqualTo("RESOLVED");
+        assertThat(count("ticket_messages")).isEqualTo(2);
     }
 
     @Test
     void phonesAreUniqueSoTwoAccountsCantShareANumberAndAForeignNumberIsAGuest() {
         assertThatThrownBy(() -> person("9000000003"))
                 .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
-        signed(text("447700900123", "Tom", "wamid.in.1", "Hello from London"));
+        earlier(text("447700900123", "Tom", "wamid.in.1", "Hello from London"));
         inbox.drain();
         Map<?, ?> t = only(get("/admin/tickets", neha));
         assertThat(t.get("requesterPhone")).isEqualTo("+447700900123");
@@ -382,7 +405,7 @@ class WhatsAppIntegrationTest {
     void aPartnersWhatsAppTicketNotifiesThePartnerApp() {
         UUID owner = person("9000000004");
         TestData.shop(jdbc, UUID.randomUUID(), owner);
-        signed(text("919000000004", "Owner", "wamid.in.1", "My payout did not come"));
+        earlier(text("919000000004", "Owner", "wamid.in.1", "My payout did not come"));
         inbox.drain();
         String id = (String) only(get("/admin/tickets", neha)).get("id");
         assertThat(reply(id, "We are checking it", List.of()).status()).isEqualTo(200);
@@ -397,7 +420,8 @@ class WhatsAppIntegrationTest {
         MEDIA.put("m1", new Object[] {"image/jpeg", noisyJpeg().length, noisyJpeg()});
         MEDIA.put("m2", new Object[] {"application/x-msdownload", 2048, new byte[2048]});
         MEDIA.put("m3", new Object[] {"video/mp4", 30L * 1024 * 1024, new byte[16]});
-        signed(media(GUEST, "wamid.in.1", "image", "m1", "The broken mirror", null));
+        guestTicket();
+        signed(media(GUEST, "wamid.in.p", "image", "m1", "The broken mirror", null));
         signed(media(GUEST, "wamid.in.2", "document", "m2", null, "setup.exe"));
         signed(media(GUEST, "wamid.in.3", "video", "m3", null, null));
         inbox.drain();
@@ -407,16 +431,17 @@ class WhatsAppIntegrationTest {
         assertThat(files).extracting(f -> f.get("content_type"))
                 .containsExactlyInAnyOrder("image/jpeg", "application/octet-stream");   // the exe: download only
         assertThat(jdbc.queryForList("SELECT body FROM ticket_messages ORDER BY seq", String.class))
-                .containsExactly("The broken mirror", "", "[A video not kept: 30 MB is over 25 MB. Ask them to send "
+                .containsExactly("My booking is wrong, please help", "The broken mirror", "", "[A video not kept: 30 MB is over 25 MB. Ask them to send "
                         + "a smaller one, or a screenshot.]");
     }
 
     @Test
     void aMediaDownloadThatKeepsFailingNeverLosesTheMessage() {
         // m9 isn't on the provider: 404, not worth retrying
-        signed(media(GUEST, "wamid.in.1", "image", "m9", "Photo of the bill", null));
+        guestTicket();
+        signed(media(GUEST, "wamid.in.p", "image", "m9", "Photo of the bill", null));
         inbox.drain();
-        assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages", String.class))
+        assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages ORDER BY seq DESC LIMIT 1", String.class))
                 .isEqualTo("Photo of the bill\n\n[A photo couldn't be downloaded from WhatsApp. Ask them to send it "
                         + "again.]");
     }
@@ -479,7 +504,7 @@ class WhatsAppIntegrationTest {
 
     @Test
     void aFileTooBigForWhatsAppIsOpenedInTheAppBySomeoneWithAnAccount() throws Exception {
-        signed(text("919000000003", "Asha", "wamid.in.1", "Please send the invoice"));
+        earlier(text("919000000003", "Asha", "wamid.in.1", "Please send the invoice"));
         inbox.drain();
         sendJob.runOnce();
         String id = (String) only(get("/admin/tickets", neha)).get("id");
@@ -661,7 +686,7 @@ class WhatsAppIntegrationTest {
 
     @Test
     void afterTheAccountsPhoneChangesTheReplyGoesByEmailNotToTheOldNumber() {
-        signed(text("919000000003", "Asha", "wamid.in.1", "Please check my refund"));
+        earlier(text("919000000003", "Asha", "wamid.in.1", "Please check my refund"));
         inbox.drain();
         sendJob.runOnce();
         String id = (String) only(get("/admin/tickets", neha)).get("id");
@@ -701,14 +726,14 @@ class WhatsAppIntegrationTest {
     void deletingTheAccountForgetsTheNumberOnTheirWhatsAppTicketsAndCancelsWhatWaits() {
         // A guest ticket from the number before they signed up, then their account's
         UUID late = UUID.randomUUID();
-        signed(text("919000000005", "Meera", "wamid.in.1", "Before I had an account"));
+        earlier(text("919000000005", "Meera", "wamid.in.1", "Before I had an account"));
         inbox.drain();
         TestData.user(jdbc, late, "9000000005");
-        signed(text("919000000005", "Meera", "wamid.in.2", "Now with an account CLZ-1001"));
+        earlier(text("919000000005", "Meera", "wamid.in.2", "Now with an account CLZ-1001"));
         inbox.drain();
         String id = (String) ((Map<?, ?>) ((List<?>) get("/admin/tickets", neha).body()).get(0)).get("id");
         reply(id, "Noted.", List.of());   // queued, not sent yet
-        jdbc.update("UPDATE whatsapp_inbox SET status = 'PENDING', payload = '{}' WHERE id = 'wamid.in.2'");
+        signed(text("919000000005", "Meera", "wamid.in.3", "One more thing"));   // waiting in the inbox
         transactions(() -> deletion.accountDeleted(late, CLOCK.instant()));
         assertThat(count("tickets WHERE requester_phone IS NOT NULL")).isZero();
         assertThat(count("ticket_whatsapp WHERE to_phone <> '' OR body <> ''")).isZero();
@@ -721,9 +746,11 @@ class WhatsAppIntegrationTest {
     // ---------------- many at once (16.29–16.31) ----------------
 
     @Test
-    void aBurstOfAHundredMessagesFromAHundredNumbersMakesAHundredTicketsOnce() {
+    void aBurstOfAHundredMessagesFromAHundredNumbersEachGoesOnItsOwnTicketOnce() {
         for (int i = 0; i < 100; i++) {
-            byte[] body = text("9190000" + String.format("%05d", 10000 + i), "Person " + i, "wamid.burst." + i,
+            String phone = "9190000" + String.format("%05d", 10000 + i);
+            earlier(text(phone, "Person " + i, "wamid.earlier." + i, "First question " + i));
+            byte[] body = text(phone, "Person " + i, "wamid.burst." + i,
                     "Question number " + i);
             assertThat(field(signed(body).body(), "received")).isEqualTo(1);
         }
@@ -743,8 +770,9 @@ class WhatsAppIntegrationTest {
             }
         });
         assertThat(count("tickets")).isEqualTo(100);
-        assertThat(count("ticket_messages")).isEqualTo(100);
+        assertThat(count("ticket_messages")).isEqualTo(200);
         assertThat(jdbc.queryForObject("SELECT count(DISTINCT number) FROM tickets", Long.class)).isEqualTo(100);
+        assertThat(count("(SELECT ticket_id FROM ticket_messages GROUP BY ticket_id HAVING count(*) = 2) t")).isEqualTo(100);
         assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(100);
         assertThat(sendJob.runOnce()).isEqualTo(100);
     }
@@ -752,7 +780,12 @@ class WhatsAppIntegrationTest {
     @Test
     void oneNumbersMessagesAreHandledInOrderAndAFloodIsCutAtThirtyAnHour() {
         for (int i = 0; i < 35; i++) {
-            signed(textAt(GUEST, "wamid.flood." + i, "Message " + i, NOW.getEpochSecond() - 100 + i));
+            byte[] body = textAt(GUEST, "wamid.flood." + i, "Message " + i, NOW.getEpochSecond() - 100 + i);
+            if (i == 0) {
+                earlier(body);
+            } else {
+                signed(body);
+            }
         }
         inbox.drain();
         assertThat(count("tickets")).isEqualTo(1);
@@ -766,7 +799,7 @@ class WhatsAppIntegrationTest {
 
     @Test
     void aPhoneChangeCancelsWhatWaitsForTheOldNumberAndARecoveryIsCaughtBeforeSending() {
-        signed(text("919000000003", "Asha", "wamid.in.1", "Please check my refund"));
+        earlier(text("919000000003", "Asha", "wamid.in.1", "Please check my refund"));
         inbox.drain();
         sendJob.runOnce();
         String id = (String) only(get("/admin/tickets", neha)).get("id");
@@ -845,6 +878,7 @@ class WhatsAppIntegrationTest {
     @Test
     void aNumberWithNoAccountIsForgottenOnRequestWithItsWordsAndFiles() throws Exception {
         MEDIA.put("m1", new Object[] {"image/jpeg", noisyJpeg().length, noisyJpeg()});
+        earlier(text(GUEST, "Ravi", "wamid.in.0", "The salon sent me away"));
         signed(media(GUEST, "wamid.in.1", "image", "m1", "My address is 12 MG Road", null));
         inbox.drain();
         String id = (String) only(get("/admin/tickets", neha)).get("id");
@@ -861,7 +895,7 @@ class WhatsAppIntegrationTest {
         assertThat(count("retained_personal_data WHERE subject_kind = 'WHATSAPP' "
                 + "AND reason = 'WHATSAPP_FORGOTTEN_ASKED'")).isEqualTo(1);
         // An account's ticket: they delete their account in the app instead
-        signed(text("919000000003", "Asha", "wamid.in.2", "Hello from my account"));
+        earlier(text("919000000003", "Asha", "wamid.in.2", "Hello from my account"));
         inbox.drain();
         String mine = jdbc.queryForObject("SELECT id FROM tickets WHERE requester_id IS NOT NULL", String.class);
         assertThat(field(post("/admin/tickets/" + mine + "/whatsapp/forget", Map.of(), neha).body(), "code"))
@@ -869,21 +903,27 @@ class WhatsAppIntegrationTest {
     }
 
     @Test
-    void anEventDroppedByAnAccountsDeletionWhileItWasClaimedMakesNoTicket() {
+    void anEventDroppedByAnAccountsDeletionWhileItWasClaimedIsNeverSaved() {
+        earlier(text("919000000003", "Asha", "wamid.in.1", "Please check my refund"));
         // The worker claimed it; the account was deleted meanwhile, which marked the number's events done
         jdbc.update("INSERT INTO whatsapp_inbox (id, kind, sender_key, sent_at, payload, status, next_try_at, "
                 + "received_at, done_at) VALUES ('wamid.race', 'MESSAGE', 'k', now(), NULL, 'DONE', now(), now(), now())");
         Object result = transactionOperations.execute(s -> ticketService.receiveWhatsApp(
                 new in.apnidukan.helpdesk.service.TicketService.WhatsAppIn("919000000003", "Asha", "wamid.race",
-                        NOW, "Delete everything", true), List.of(), "wamid.race"));
+                        NOW, "Delete everything"), List.of(), "wamid.race"));
         assertThat(result).hasToString("IGNORED");
-        assertThat(count("tickets")).isZero();
+        assertThat(count("ticket_messages")).isEqualTo(1);
     }
 
     @Test
     void aFloodPastTheCapIsDroppedBeforeAnyMediaIsDownloaded() throws Exception {
         for (int i = 0; i < 30; i++) {
-            signed(textAt(GUEST, "wamid.f." + i, "Message " + i, NOW.getEpochSecond() - 100 + i));
+            byte[] body = textAt(GUEST, "wamid.f." + i, "Message " + i, NOW.getEpochSecond() - 100 + i);
+            if (i == 0) {
+                earlier(body);
+            } else {
+                signed(body);
+            }
         }
         inbox.drain();
         MEDIA.put("m1", new Object[] {"image/jpeg", noisyJpeg().length, noisyJpeg()});
@@ -953,7 +993,7 @@ class WhatsAppIntegrationTest {
     }
 
     @Test
-    void reactionsAndStickersOpenNoTicketUnsupportedLocationAndContactsDo() {
+    void reactionsAndStickersAreNoQuestionUnsupportedLocationAndContactsGoOnTheTicket() {
         signed(envelope("messages", v -> v.putArray("messages").addObject().put("from", GUEST).put("id", "w.r")
                 .put("timestamp", String.valueOf(NOW.getEpochSecond())).put("type", "reaction")
                 .putObject("reaction").put("emoji", "👍").put("message_id", "x")));
@@ -961,13 +1001,14 @@ class WhatsAppIntegrationTest {
         inbox.drain();
         assertThat(count("tickets")).isZero();
         assertThat(MEDIA_GETS.get()).isZero();   // a sticker isn't downloaded
+        guestTicket();   // from when WhatsApp made tickets: what they send goes on it
         signed(envelope("messages", v -> {
             ObjectNode m = v.putArray("messages").addObject().put("from", GUEST).put("id", "w.u")
                     .put("timestamp", String.valueOf(NOW.getEpochSecond() + 1)).put("type", "unsupported");
             m.putArray("errors").addObject().put("code", 131060);
         }));
         inbox.drain();
-        assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages", String.class))
+        assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages ORDER BY seq DESC LIMIT 1", String.class))
                 .contains("couldn't pass on to us").contains("131060");
         // Joining the open ticket now: a sticker, a location and a contact card
         signed(media(GUEST, "w.s2", "sticker", "st1", null, null));
@@ -979,7 +1020,7 @@ class WhatsAppIntegrationTest {
         inbox.drain();
         assertThat(count("tickets")).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT body FROM ticket_messages ORDER BY seq", String.class))
-                .hasSize(4).contains("[A sticker]", "[A location: 17.5, 78.5]", "[They sent a contact card]");
+                .hasSize(5).contains("[A sticker]", "[A location: 17.5, 78.5]", "[They sent a contact card]");
     }
 
     @Test
@@ -998,8 +1039,8 @@ class WhatsAppIntegrationTest {
     @Test
     void theGrievancePromiseShowsDueByDueSoonOverdueAndNotAcknowledged() {
         String a = guestTicket();
-        signed(textAt("919000000555", "wamid.g.1", "Second complaint", NOW.getEpochSecond()));
-        signed(textAt("919000000556", "wamid.g.2", "Third complaint", NOW.getEpochSecond()));
+        earlier(textAt("919000000555", "wamid.g.1", "Second complaint", NOW.getEpochSecond()));
+        earlier(textAt("919000000556", "wamid.g.2", "Third complaint", NOW.getEpochSecond()));
         inbox.drain();
         jdbc.update("UPDATE tickets SET created_at = ? WHERE id = ?::uuid",
                 java.sql.Timestamp.from(NOW.minus(Duration.ofDays(16))), a);
@@ -1027,7 +1068,7 @@ class WhatsAppIntegrationTest {
 
     @Test
     void aRecycledNumberSearchShowsOnlyItsCurrentOwnersTickets() {
-        signed(text("919000000003", "Asha", "wamid.in.1", "Old owner's question"));
+        earlier(text("919000000003", "Asha", "wamid.in.1", "Old owner's question"));
         inbox.drain();
         // Asha moves to another number; someone else signs up with her old one
         jdbc.update("UPDATE users SET phone = '9000000099', email = '9000000099@test.in' WHERE id = ?", customer);
@@ -1060,7 +1101,7 @@ class WhatsAppIntegrationTest {
 
     @Test
     void theTemplateGoesInEnglishUnlessThatLanguagesTemplateIsApproved() {
-        signed(text("919000000003", "Asha", "wamid.in.1", "Please check my refund"));
+        earlier(text("919000000003", "Asha", "wamid.in.1", "Please check my refund"));
         inbox.drain();
         sendJob.runOnce();
         String id = (String) only(get("/admin/tickets", neha)).get("id");
@@ -1158,10 +1199,10 @@ class WhatsAppIntegrationTest {
         assertThat(reply(id, "We'll call you.", List.of()).status()).isEqualTo(200);
         sendJob.runOnce();
         assertThat(SENT).isEmpty();
-        // She writes on WhatsApp herself: her own ticket on her account; the email's ticket stays unlinked
+        // She writes on WhatsApp herself: it joins nothing; the email's ticket stays unlinked
         signed(textAt("919000000003", "wamid.in.asha", "Hello support", CLOCK.instant().getEpochSecond()));
         inbox.drain();
-        assertThat(count("tickets")).isEqualTo(2);
+        assertThat(count("tickets")).isEqualTo(1);
         assertThat(field(get("/admin/tickets/" + id, neha).body(), "requesterId")).isNull();
         assertThat(count("ticket_messages WHERE ticket_id = '" + id + "' AND body = 'Hello support'")).isZero();
         // A number with no account, not confirmed: its WhatsApp never joins the ticket by the number alone (it may
@@ -1178,7 +1219,7 @@ class WhatsAppIntegrationTest {
         inbox.drain();
         assertThat(count("ticket_messages WHERE ticket_id = '" + gid + "' AND body = 'It''s Ravi about my email'"))
                 .isZero();
-        assertThat(count("tickets")).isEqualTo(4);   // its own WhatsApp guest ticket
+        assertThat(count("tickets")).isEqualTo(2);
         assertThat(field(get("/admin/tickets/" + gid, neha).body(), "replyVia")).isEqualTo("BY_HAND");
         signed(textAt(GUEST, "wamid.in.ravi2", "About " + number + ": it's Ravi", CLOCK.instant().getEpochSecond()));
         inbox.drain();
@@ -1192,7 +1233,7 @@ class WhatsAppIntegrationTest {
         Map<String, Object> typed = emailForm("ravi@gmail.com", "90000 00777", "Ravi", "Typed only", "A complaint");
         typed.put("phoneConfirmed", false);
         String manual = (String) field(field(post("/admin/tickets/from-email", typed, neha).body(), "ticket"), "id");
-        signed(textAt(GUEST, "wamid.in.g1", "Please forget me", CLOCK.instant().getEpochSecond()));
+        earlier(textAt(GUEST, "wamid.in.g1", "Please forget me", CLOCK.instant().getEpochSecond()));
         inbox.drain();
         String wa = jdbc.queryForObject("SELECT id FROM tickets WHERE source = 'WHATSAPP'", String.class);
         assertThat(post("/admin/tickets/" + wa + "/whatsapp/forget", Map.of(), neha).status()).isEqualTo(200);
@@ -1262,7 +1303,7 @@ class WhatsAppIntegrationTest {
     void aPlainAddsCopyGoesOnWhatsAppOnlyInsideTheWindowAndTheBudgetOncePerRoundAndHour() {
         // Asha has no email: a copy of what she adds in the app goes on WhatsApp, where her ticket came from
         jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
-        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        earlier(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
         inbox.drain();
         String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
         long replies = count("ticket_whatsapp WHERE kind = 'REPLY'");
@@ -1312,7 +1353,7 @@ class WhatsAppIntegrationTest {
             signed(textAt("919000000003", "Asha", "wamid.in.2", "I'm here", CLOCK.instant().getEpochSecond()));
             inbox.drain();   // her window is open again
             reply(id, "Yes, the refund is on its way.", List.of());
-            signed(textAt(GUEST, "Ravi", "wamid.in.3", "My booking is wrong, please help",
+            earlier(textAt(GUEST, "Ravi", "wamid.in.3", "My booking is wrong, please help",
                     CLOCK.instant().getEpochSecond()));
             inbox.drain();
             assertThat(count("ticket_whatsapp WHERE kind = 'ACK'")).isEqualTo(2);   // the budget of 1 is used
@@ -1337,8 +1378,8 @@ class WhatsAppIntegrationTest {
         for (UUID who : List.of(customer, ravi)) {
             jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", who);
         }
-        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
-        signed(textAt("919000000004", "Ravi", "wamid.in.2", "My payment did not go through", NOW.getEpochSecond()));
+        earlier(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        earlier(textAt("919000000004", "Ravi", "wamid.in.2", "My payment did not go through", NOW.getEpochSecond()));
         inbox.drain();
         String asha = (String) only(get("/helpdesk/tickets", customer)).get("id");
         String his = (String) only(get("/helpdesk/tickets", ravi)).get("id");
@@ -1347,7 +1388,7 @@ class WhatsAppIntegrationTest {
         }
         // A day later (past each ticket's own 24 hours): one ack already this hour, from a new WhatsApp ticket
         CLOCK.set(NOW.plus(Duration.ofHours(25)));
-        signed(textAt(GUEST, "Ravi", "wamid.in.3", "My booking is wrong, please help", CLOCK.instant().getEpochSecond()));
+        earlier(textAt(GUEST, "Ravi", "wamid.in.3", "My booking is wrong, please help", CLOCK.instant().getEpochSecond()));
         inbox.drain();
         long before = count("ticket_whatsapp WHERE kind = 'ACK'");
         Object budget = org.springframework.test.util.ReflectionTestUtils.getField(settings, "acksPerHour");
@@ -1382,7 +1423,7 @@ class WhatsAppIntegrationTest {
     @Test
     void aReopenFromTheAppIsAcknowledgedOnWhatsAppAtMostOnceIn24Hours() {
         jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
-        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        earlier(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
         inbox.drain();
         String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
         String acks = "ticket_whatsapp WHERE kind = 'ACK' AND ticket_id = '" + id + "'";
@@ -1406,7 +1447,7 @@ class WhatsAppIntegrationTest {
     @Test
     void afterTheyStoppedWhatsAppAMoveSaysTheAppAndAReopenThereLandsInTellThemYourself() {
         jdbc.update("UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?", customer);
-        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        earlier(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
         CLOCK.advance(Duration.ofMinutes(5));
         signed(textAt("919000000003", "Asha", "wamid.in.2", "Different problem: my payout did not come",
                 CLOCK.instant().getEpochSecond()));
@@ -1440,7 +1481,7 @@ class WhatsAppIntegrationTest {
     @Test
     void forgettingThePersonTakesTheirTicketsOffTellThemYourself() {
         // A number with no account, forgotten on request: nobody to tell any more
-        signed(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
+        earlier(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
         inbox.drain();
         String guest = (String) only(get("/admin/tickets", neha)).get("id");
         jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = CAST(? AS uuid)", guest);
@@ -1450,7 +1491,7 @@ class WhatsAppIntegrationTest {
         assertThat((List<?>) get("/admin/tickets?view=TO_TELL", neha).body()).isEmpty();
 
         // An account deleted: the same for its tickets
-        signed(text("919000000003", "Asha", "wamid.in.2", "My booking SB12 shows cancelled"));
+        earlier(text("919000000003", "Asha", "wamid.in.2", "My booking SB12 shows cancelled"));
         inbox.drain();
         String theirs = (String) only(get("/helpdesk/tickets", customer)).get("id");
         jdbc.update("UPDATE tickets SET not_acknowledged = true WHERE id = CAST(? AS uuid)", theirs);
@@ -1490,7 +1531,7 @@ class WhatsAppIntegrationTest {
 
     @Test
     void aWhatsAppReopenWithin24HoursOfTheGotItIsCoveredByIt() {
-        signed(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
+        earlier(textAt("919000000003", "Asha", "wamid.in.1", "My booking SB12 shows cancelled", NOW.getEpochSecond()));
         inbox.drain();
         String id = (String) only(get("/helpdesk/tickets", customer)).get("id");
         post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
@@ -1510,7 +1551,7 @@ class WhatsAppIntegrationTest {
     }
 
     private String guestTicket() {
-        signed(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
+        earlier(text(GUEST, "Ravi", "wamid.in.1", "My booking is wrong, please help"));
         inbox.drain();
         sendJob.runOnce();
         return (String) only(get("/admin/tickets", neha)).get("id");
@@ -1600,6 +1641,24 @@ class WhatsAppIntegrationTest {
                     .put("type", "text");
             m.putObject("text").put("body", words);
         });
+    }
+
+    /** This text message as it was handled while WhatsApp made tickets: a new ticket, its "Got it" waiting. */
+    private void earlier(byte[] webhook) {
+        tools.jackson.databind.JsonNode v = JSON.readTree(webhook).path("entry").path(0).path("changes").path(0)
+                .path("value");
+        tools.jackson.databind.JsonNode m = v.path("messages").path(0);
+        String phone = m.path("from").asString();
+        UUID account = jdbc.query("SELECT id FROM users WHERE '91' || phone = ? AND deleted_at IS NULL",
+                (rs, i) -> rs.getObject(1, UUID.class), phone).stream().findFirst().orElse(null);
+        String language = account == null ? null
+                : jdbc.queryForObject("SELECT language FROM users WHERE id = ?", String.class, account);
+        in.apnidukan.helpdesk.service.WhatsAppTickets.open(ticketStore, whatsAppStore, assigner, transactionOperations,
+                account, in.apnidukan.common.notify.Language.orEnglish(language),
+                new in.apnidukan.helpdesk.service.TicketService.WhatsAppIn(phone,
+                        v.path("contacts").path(0).path("profile").path("name").asString(), m.path("id").asString(),
+                        Instant.ofEpochSecond(Long.parseLong(m.path("timestamp").asString())),
+                        m.path("text").path("body").asString()), CLOCK.instant());
     }
 
     private Reply signed(byte[] body) {

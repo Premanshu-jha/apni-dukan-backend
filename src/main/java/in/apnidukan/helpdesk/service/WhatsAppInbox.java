@@ -302,7 +302,6 @@ public class WhatsAppInbox {
                 Integer.MAX_VALUE));
         List<TicketService.Emailed> kept = new ArrayList<>();
         String mediaId = p.path("mediaId").asString("");
-        boolean opens = !"sticker".equals(type);
         if ("sticker".equals(type)) {
             text.setLength(0);
             text.append("[A sticker]");   // not downloaded: it says nothing support needs to open
@@ -310,7 +309,7 @@ public class WhatsAppInbox {
             text.append(text.length() == 0 ? "" : "\n\n").append("[A message WhatsApp couldn't pass on to us "
                     + "(a poll, a view-once photo, or something new; code " + p.path("error").asString("none")
                     + "). Ask them to send it another way.]");
-        } else if (!mediaId.isEmpty()) {
+        } else if (!mediaId.isEmpty() && tickets.joinsWhatsApp(phone, said)) {
             Optional<String> note = keep(c, mediaId, p.path("mime").asString(""),
                     p.hasNonNull("filename") ? p.path("filename").asString() : null, type, kept);
             note.ifPresent(n -> text.append(text.length() == 0 ? "" : "\n\n").append(n));
@@ -318,7 +317,7 @@ public class WhatsAppInbox {
             text.append(placeholder(type));
         }
         TicketService.WhatsAppIn in = new TicketService.WhatsAppIn(phone,
-                p.hasNonNull("name") ? p.path("name").asString() : null, id, c.sentAt(), text.toString(), opens);
+                p.hasNonNull("name") ? p.path("name").asString() : null, id, c.sentAt(), text.toString());
         transactions.executeWithoutResult(s -> {
             tickets.receiveWhatsApp(in, kept, c.id());
             store.inboxDone(c.id(), clock.instant());

@@ -810,7 +810,7 @@ class HelpdeskIntegrationTest {
                 + "Authentication-Results: mx.cloudflare.net; dmarc=pass\r\n"
                 + "From: 9000000003@test.in\r\nSubject: Re: [CLZ-1001] Refund\r\nMessage-ID: <f1@x>\r\n\r\n"
                 + "Click http://evil.example again";
-        assertThat(inbound(raw.getBytes(StandardCharsets.UTF_8)).body()).isEqualTo(Map.of("result", "ADDED"));
+        assertThat(inbound(raw.getBytes(StandardCharsets.UTF_8)).body()).isEqualTo(Map.of("result", "IGNORED"));
         Map<?, ?> t = only(get("/admin/tickets", neha));
         assertThat(t.get("requester")).isEqualTo("9000000003@test.in");
         Reply detail = get("/admin/tickets/" + t.get("id"), neha);
@@ -821,14 +821,23 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
-    void anUnprovenReplyJoinsByAddressButIsNeverWrittenAsTheirs() {
+    void anUnprovenReplyIsNeverAdded() throws Exception {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question from the app first");
-        inbound(email("9000000003@test.in", "", "Re: [CLZ-1001] x", "Forged words", "<u1@x>", false));
-        assertThat(jdbc.queryForObject("SELECT author_id IS NULL FROM ticket_messages WHERE body = 'Forged words'",
-                Boolean.class)).isTrue();
-        List<?> messages = (List<?>) field(get("/admin/tickets/" + id, neha).body(), "messages");
-        assertThat(field(messages.get(1), "senderVerified")).isEqualTo(false);
+        assertThat(inbound(email("9000000003@test.in", "", "Re: [CLZ-1001] x", "Forged words", "<u1@x>", false)).body())
+                .isEqualTo(Map.of("result", "IGNORED"));
+        // With a file: not stored either. The same on a ticket with no account
+        emailTicket("vikram@gmail.com", null, "Files", "My haircut went wrong");
+        for (String from : List.of("9000000003@test.in", "vikram@gmail.com")) {
+            String raw = new String(answering(from.startsWith("9") ? "CLZ-1001" : "CLZ-1002", withFiles(from,
+                    "<u2" + from + ">", "My ID card", new Part("id.pdf", "application/pdf", pdf(), false))),
+                    StandardCharsets.UTF_8);
+            raw = raw.substring(raw.indexOf("\r\n") + 2);   // no ARC-Authentication-Results line
+            assertThat(inbound(raw.getBytes(StandardCharsets.UTF_8)).body()).isEqualTo(Map.of("result", "IGNORED"));
+        }
+        assertThat(count("ticket_messages")).isEqualTo(2);
+        assertThat(count("files")).isZero();
+        assertThat(get("/admin/tickets/" + id, neha).text()).doesNotContain("Forged words");
     }
 
     @Test
@@ -931,7 +940,7 @@ class HelpdeskIntegrationTest {
     void aTooLargeEmailThroughTheInboxSaysToReadItInGmail() {
         support("9800000001", "Neha");
         emailTicket("big@gmail.com", null, "Photos", "My haircut went wrong");
-        byte[] headers = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass\r\nFrom: big@gmail.com\r\n"
+        byte[] headers = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\nFrom: big@gmail.com\r\n"
                 + "Subject: Re: [CLZ-1001] Photos\r\nMessage-ID: <big@x>\r\n\r\n").getBytes(StandardCharsets.UTF_8);
         long ts = CLOCK.instant().getEpochSecond();
         Reply r = http.post().uri("/helpdesk/inbound").contentType(MediaType.parseMediaType("message/rfc822"))
@@ -1171,17 +1180,6 @@ class HelpdeskIntegrationTest {
         Reply r = post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "Too many now"), customer);
         assertThat(r.status()).isEqualTo(429);
         assertThat(field(r.body(), "code")).isEqualTo("TOO_MANY_MESSAGES");
-    }
-
-    @Test
-    void anEmailWeCouldNotProveIsNeverShownInTheirApp() {
-        support("9800000001", "Neha");
-        String id = ask(customer, "Question about my booking");
-        inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-1001] Question", "Someone pretending", "<f1@x>",
-                false));
-        List<?> messages = (List<?>) field(get("/helpdesk/tickets/" + id, customer).body(), "messages");
-        assertThat(messages).hasSize(1);
-        assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("Someone pretending");
     }
 
     // ---------------- round 3: away, and "Support replied" ----------------
@@ -1435,21 +1433,17 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
-    void anEmailFromAnAddressTheyGaveUpIsNeverShownAsTheirs() {
+    void anEmailFromAnAddressTheyGaveUpIsNeverAdded() {
         support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
         // They moved to a new address; someone else verified the old one since and writes on the old ticket
         jdbc.update("UPDATE users SET email = 'asha.new@test.in' WHERE id = ?", customer);
         UUID other = person("9000000004");
         jdbc.update("UPDATE users SET email = '9000000003@test.in' WHERE id = ?", other);
-        inbound(email("9000000003@test.in", "Someone", "Re: [CLZ-1001] Question", "Not Asha writing", "<g1@x>"));
-        assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("Not Asha writing");
-        // Support sees it isn't her, not proven as hers
-        List<?> messages = (List<?>) field(get("/admin/tickets/" + id, boss).body(), "messages");
-        Map<?, ?> last = (Map<?, ?>) messages.get(messages.size() - 1);
-        assertThat(last.get("body")).isEqualTo("Not Asha writing");
-        assertThat(last.get("author")).isEqualTo("Someone else (from an email address they no longer use)");
-        assertThat(last.get("senderVerified")).isEqualTo(false);
+        assertThat(inbound(email("9000000003@test.in", "Someone", "Re: [CLZ-1001] Question", "Not Asha writing",
+                "<g1@x>")).body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("ticket_messages")).isEqualTo(1);
+        assertThat(get("/admin/tickets/" + id, boss).text()).doesNotContain("Not Asha writing");
     }
 
     @Test
@@ -1673,7 +1667,8 @@ class HelpdeskIntegrationTest {
         assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).isEqualTo(1);   // read: deleted soon
 
         // A key outside inbound/ is never read: headers only
-        byte[] forged = ("From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Again\r\nMessage-ID: <big3@x>\r\nX-Clozest-Raw: "
+        byte[] forged = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\n"
+                + "From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Again\r\nMessage-ID: <big3@x>\r\nX-Clozest-Raw: "
                 + "tickets/someone/secret.pdf\r\n\r\n").getBytes(StandardCharsets.UTF_8);
         truncatedInbound(forged);
         assertThat(jdbc.queryForList("SELECT body FROM ticket_messages ORDER BY seq", String.class))
@@ -1738,14 +1733,12 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
-    void deletingTheAccountDeletesTheFilesItEmailedEvenUnproven() throws Exception {
+    void deletingTheAccountDeletesTheFilesItEmailed() throws Exception {
         String id = ask(customer, "Question about my booking");
         String label = jdbc.queryForObject("SELECT 'CLZ-' || number FROM tickets WHERE id = ?::uuid", String.class, id);
-        // From their address but without Cloudflare's proof: kept on the ticket, never written as theirs
         String raw = new String(withFiles("9000000003@test.in", "<u1@x>", "My ID card",
                 new Part("id.pdf", "application/pdf", pdf(), false)), StandardCharsets.UTF_8)
                 .replace("Subject: Files", "Subject: Re: [" + label + "] Question");
-        raw = raw.substring(raw.indexOf("\r\n") + 2);   // no ARC-Authentication-Results line
         inbound(raw.getBytes(StandardCharsets.UTF_8));
         assertThat(count("ticket_message_files WHERE removed_at IS NULL")).isEqualTo(1);
         deletion.accountDeleted(customer, CLOCK.instant());
@@ -1761,7 +1754,8 @@ class HelpdeskIntegrationTest {
         storage.put(key, new java.io.ByteArrayInputStream(other), other.length, "message/rfc822");
         emailTicket("vikram@gmail.com", null, "Hi", "My haircut went wrong");
         // A sender's own X-Clozest-Raw in an email posted whole is never followed, even if marked truncated
-        byte[] forged = ("From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Hi\r\nMessage-ID: <p1@x>\r\nX-Clozest-Raw: " + key
+        byte[] forged = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\n"
+                + "From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Hi\r\nMessage-ID: <p1@x>\r\nX-Clozest-Raw: " + key
                 + "\r\n\r\nHello").getBytes(StandardCharsets.UTF_8);
         assertThat(truncatedInbound(forged).body()).isEqualTo(Map.of("result", "ADDED"));
         assertThat(count("ticket_message_files")).isZero();
@@ -2580,12 +2574,13 @@ class HelpdeskIntegrationTest {
     void onlyTheirOwnProvenMessagesMoveAndAnUnprovenEmailNeverDoes() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
-        inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-1001] Question", "Someone pretending to be her",
-                "<u1@x>", false));
+        // Pasted by support from an inbox: never proven
+        assertThat(post("/admin/tickets/" + id + "/from-email", Map.of("email", "9000000003@test.in", "message",
+                "Someone pretending to be her", "arrivedAt", CLOCK.instant().toString()), neha).status()).isEqualTo(200);
         Object d = get("/admin/tickets/" + id, neha).body();
         List<?> messages = (List<?>) field(d, "messages");
         Object unproven = messages.get(messages.size() - 1);
-        assertThat(field(unproven, "body")).isEqualTo("Someone pretending to be her");
+        assertThat(field(unproven, "body")).asString().endsWith("Someone pretending to be her");
         assertThat(field(unproven, "movable")).isEqualTo(false);
         assertThat(field(messages.get(0), "movable")).isEqualTo(false);   // the first one stays
         Reply r = post("/admin/tickets/" + id + "/messages/" + field(unproven, "seq") + "/move",

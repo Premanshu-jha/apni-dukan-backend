@@ -572,6 +572,9 @@ rows are in each app's `docs/scenarios.md`.
 
 ## 16. Support tickets on WhatsApp (V106–V110; `WHATSAPP_ENABLED`, off by default)
 
+**Since round 2026-12 a WhatsApp message makes no ticket (34.45).** Rows below about a new ticket or its "Got it" describe
+tickets made before; what such a ticket then does is unchanged.
+
 Checked against `main` `5a4fc16` and the branch `feat/whatsapp-tickets` (the panel's round included). Tests: `WIT` =
 `WhatsAppIntegrationTest` (real Postgres, Redis and MinIO; a fake provider in Meta's Cloud API format on a local HTTP
 server), `WWT` = `WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `CloudApiWhatsAppTest`, `HIT` =
@@ -585,14 +588,14 @@ server), `WWT` = `WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `Cl
 | 16.4 | Meta's subscription check with our token / another token | 200 with `hub.challenge` as text / 403 `BAD_VERIFY_TOKEN` | — | WIT `metasSubscriptionCheck…`, WWT | OK-tested |
 | 16.5 | `WHATSAPP_ENABLED` off (the default) | 404 on GET and POST; replies exactly as on main (email, `replyVia: EMAIL`, no WhatsApp rows) | As before | WWT `offAnswersNotFound…`, HIT `withWhatsAppSwitchedOff…` | OK-tested |
 | 16.6 | Switched on with: no auth value; a short verify token; no webhook secret or two of them; a short shared secret; no sender-key secret; an http base URL (not this machine); Meta's API without a phone-number id | The server refuses to start (deploy fails, the old one keeps running) | — | WWT `switchedOnWithoutWhatItNeeds…` | OK-tested |
-| 16.7 | The same webhook twice (Meta retries), also after it was handled | `received: 0`; one ticket, one message, one "Got it" | — | WIT `theSameWebhookTwice…` | OK-tested |
+| 16.7 | The same webhook twice (Meta retries), also after it was handled | `received: 0`; one message on their ticket | — | WIT `theSameWebhookTwice…` | OK-tested |
 | 16.8 | The inbox's sender key | HMAC of the number under `WHATSAPP_SENDER_KEY_SECRET`: a different secret gives a different key; never the number | — | WWT `theInboxKeyIsKeyed…`, WIT `theSameWebhookTwice…` | OK-tested |
 | 16.9 | Another number of the same WhatsApp account; another kind of update; not JSON | Ignored (`received: 0`) / 400 `NOT_JSON` | — | WIT `anotherNumbersChanges…`, WWT `messagesStatusesEchoes…` | OK-tested |
 | 16.10 | An unknown number writes (in Hindi) | Guest ticket `source: WHATSAPP`, requester = WhatsApp name, `requesterPhone`; "Got it" in Hindi naming Clozest, "reply here on WhatsApp", their words quoted, the privacy link | List and ticket show the number | WIT `anUnknownNumberIsAGuestTicket…`, WTT `theGotItNamesClozest…` | OK-tested |
 | 16.11 | A guest's language from their script: Devanagari, Telugu, Tamil, Kannada; Marathi; romanised Hindi | hi, te, ta, kn; Marathi gets Hindi (same script); romanised gets English | — | WTT `aNumberWithoutAnAccount…` | OK-tested (decision: no guessing beyond the script) |
 | 16.12 | A known customer writes | Ticket on their account, `matchedByWhatsApp: true`, in My requests; "Got it" in their saved language; a second message joins it | "Matched by WhatsApp number only" by the profile | WIT `aKnownCustomerGetsTheirOwnTicket…` | OK-tested |
 | 16.13 | A partner (in a salon's team) writes, support replies | Partner app notified (`PARTNERHELP_REPLIED`) | Partner app's My requests | WIT `aPartnersWhatsAppTicket…` | OK-tested |
-| 16.14 | The account's number quotes their own app ticket "CLZ-1001" | A new WhatsApp ticket; the app ticket stays as it was (no number set, replies by email) | — | WIT `aNumberOnlyJoinsTicketsThatCameByWhatsApp…` | OK-tested |
+| 16.14 | The account's number quotes their own app ticket "CLZ-1001" | No ticket (since round 2026-12); the app ticket stays as it was (no number set, replies by email) | — | WIT `aNumberOnlyJoinsTicketsThatCameByWhatsApp…` | OK-tested |
 | 16.15 | "CLZ-…" of their own WhatsApp ticket (resolved 9 days ago) / someone else's | Joins and reopens it / a ticket of their own | — | WIT same | OK-tested |
 | 16.16 | Writing again within 7 days of resolved / after 8 days | Reopens it / a new ticket | — | WIT `writingAgainSoonAfterResolved…` | OK-tested |
 | 16.17 | Two accounts with the same phone | Can't exist (`users.phone` UNIQUE, V2); if a lookup ever found two, a guest ticket and an ERROR log | — | WIT `phonesAreUnique…` (the constraint); the fallback by code reading | OK-tested / OK-untested (fallback) |
@@ -604,7 +607,7 @@ server), `WWT` = `WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `Cl
 | 16.22a | 360dialog answers the media download with a 308 to the file on its own host (relative or absolute `Location`) | Followed once, the key sent again to that same host only, within the same deadline and size limit; the file kept | Files on the message | CWT `aSameHost308IsFollowedOnce…`, `redirectTargetsAreHttpsOnTheSameHost…` | OK-tested |
 | 16.22b | The redirect goes to another host (or a look-alike, `//host`, user info, port 8443), to plain http, has no `Location`, or redirects a second time | Refused, not tried again; the key never sent elsewhere; one request (two for the second redirect); message keeps "[A photo couldn't be downloaded…]" | Note | CWT `aRedirectToAnotherHost…`, `aRedirectToPlainHttp…`, `aSecondRedirectIsRefused` | OK-tested |
 | 16.23 | Many downloads at once: a worker waits for a slot | Tried again in 15 s; the wait doesn't count as a try | — | code reading (`Later(…, false)`) | OK-untested |
-| 16.24 | A reaction; a sticker alone; then (a ticket open) a sticker, a location, a contact card; an unsupported message (131060) | No ticket; no ticket, not downloaded; each joins as a line; opens a ticket with a note asking for it another way | — | WIT `reactionsAndStickersOpenNoTicket…` | OK-tested |
+| 16.24 | A reaction; a sticker alone; then (a ticket open) a sticker, a location, a contact card; an unsupported message (131060) | No ticket; no ticket, not downloaded; each joins as a line; goes on their ticket with a note asking for it another way | — | WIT `reactionsAndStickersAreNoQuestion…` | OK-tested |
 | 16.25 | They delete a message after sending it | WhatsApp doesn't tell the API: it stays on the ticket | — | — | N/A-v1 (decision) |
 | 16.26 | Support replies inside the 24 hours | On WhatsApp, signed, not by email; delivered then read, never backwards | "WhatsApp: read" | WIT `supportsReplyGoesOnWhatsApp…`, WTT `aReplyIsSigned…` | OK-tested |
 | 16.27 | A reply over 4,096 characters (support may write 5,000) | Several messages in order, the signature on the last, nothing lost | — | WIT `aReplyLongerThanWhatsAppAllows…`, WTT `…GoesAsSeveralMessages…` | OK-tested |
@@ -631,7 +634,7 @@ server), `WWT` = `WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `Cl
 | 16.48 | A guest asks to be forgotten | Number, name, subject, every message's words and files of that number's guest tickets removed; locked copy (`WHATSAPP_FORGOTTEN_ASKED`); numbers, dates, history stay; an account's ticket 400 `NOT_A_GUEST` | "Forget this number" | WIT `aNumberWithNoAccountIsForgotten…` | OK-tested |
 | 16.49 | The account is deleted | Number forgotten on its tickets and that number's earlier guest tickets; waiting messages cancelled and blanked (locked copy); unhandled events dropped; opt-out removed | "Deleted account" | WIT `deletingTheAccountForgetsTheNumber…`, HIT `aDeletedAccountsTickets…` | OK-tested |
 | 16.50 | An event already claimed when the account is deleted | Locked after the helpdesk locks and checked still waiting: makes nothing | — | WIT `anEventDroppedByAnAccountsDeletion…` | OK-tested |
-| 16.51 | A burst of 100 messages from 100 numbers, 4 workers at once | 100 tickets with distinct numbers, 100 "Got it", sent once each | — | WIT `aBurstOfAHundredMessages…` | OK-tested |
+| 16.51 | A burst of 100 messages from 100 numbers, 4 workers at once | Each goes on its own number's ticket, once | — | WIT `aBurstOfAHundredMessages…` | OK-tested |
 | 16.52 | One number sends 35 messages in a row (same second for some) | Handled in the order written (timestamp, then arrival); past 30 an hour dropped | — | WIT `oneNumbersMessagesAreHandledInOrder…` | OK-tested |
 | 16.53 | A flood past the cap with media | Dropped before the media is even looked up | — | WIT `aFloodPastTheCap…` | OK-tested |
 | 16.54 | Events that keep failing | FAILED, kept 8 days; count for super admins; requeued by a super admin (support: 403) | Count and "Queue again" | WIT `eventsThatKeepFailing…` | OK-tested |
@@ -1538,7 +1541,7 @@ SDI = SalonDashboardIntegrationTest.
 
 ### 34d. Support chat, voice messages, email to support (V256–V258)
 
-SCI = SupportChatIntegrationTest, VFT = VoiceFormatTest, HIT = HelpdeskIntegrationTest.
+SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceFormatTest, HIT = HelpdeskIntegrationTest.
 
 | # | Scenario | What happens | Test | Verdict |
 |---|---|---|---|---|
@@ -1555,11 +1558,13 @@ SCI = SupportChatIntegrationTest, VFT = VoiceFormatTest, HIT = HelpdeskIntegrati
 | 34.38 | A voice message alone, from Android and iPhone recorders | Sent without words, with its length | SCI `aVoiceMessageNeedsNoWords…`, VFT `everyKindPhonesRecord…` | OK-tested |
 | 34.39 | A video, a text named .webm, over 3 minutes, a cut-off or scrambled file | Refused, never a hang or a 500 | SCI `aVideoATextOrTooLong…`, VFT `cutOffOrScrambled…` | OK-tested |
 | 34.40 | A new email to support@: from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
-| 34.41 | A reply to one of our emails (the ticket's address, or the account's new verified one) | Goes onto its ticket and opens it again if resolved, with its files | HIT `aReplyToAResolvedTicket…`, `aReplyFromTheirNewVerifiedEmail…`, `everyFileOfAnEmail…` | OK-tested |
-| 34.42 | Someone else quotes the number | Nothing is added, no ticket | HIT `aReplyToAResolvedTicket…` | OK-tested |
+| 34.41 | A reply to one of our emails, its sender proven by Cloudflare and the ticket's own account (or, on a ticket with no account, its address) | Goes onto its ticket and opens it again if resolved, with its files | HIT `aReplyToAResolvedTicket…`, `aReplyFromTheirNewVerifiedEmail…`, `everyFileOfAnEmail…` | OK-tested |
+| 34.42 | Someone else quotes the number; an unproven sender with the ticket's own address; an address the account gave up | Nothing is added, no ticket, no file stored | HIT `aReplyToAResolvedTicket…`, `anUnprovenReplyIsNeverAdded`, `anEmailFromAnAddressTheyGaveUpIsNeverAdded` | OK-tested |
 | 34.43 | A new email over 1 MB | No ticket; its parked copy is queued for deletion unread | HIT `aBigEmailIsRead…` | OK-tested |
 | 34.44 | The worker can't forward the copy to the company inbox | The email is in nobody's inbox and no ticket is made: only the worker's log shows it. Before this round a ticket was still made | read (`worker.js`) | GAP, decision asked |
-| 34.45 | A WhatsApp message to the support number | Still makes a ticket while `WHATSAPP_ENABLED` is on (it is off until Meta is set up); changes with the MSG91 stage | WIT, unchanged | Not in this stage |
+| 34.45 | A WhatsApp message to our number: a stranger, an account, a photo | No ticket, no answer, the photo not even downloaded, nothing kept | WIT `aMessageToOurNumberMakesNoTicketAndGetsNoAnswer` | OK-tested |
+| 34.45a | The same from a number with a ticket from before (open, or resolved within 7 days), or naming its CLZ number | Goes onto that ticket; never onto an app or email ticket | WIT `aNumberOnlyJoinsTicketsThatCameByWhatsApp…`, `writingAgainSoonAfterResolved…LaterDoesNothing` | OK-tested |
+| 34.45b | STOP and START | As before | WIT `stopMeansNoMoreWhatsApp…`, WalkInWhatsAppIntegrationTest | OK-tested |
 
 ### 34e. Continue with Google (the customer's email)
 

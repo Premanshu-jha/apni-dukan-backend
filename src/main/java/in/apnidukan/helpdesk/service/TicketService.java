@@ -194,11 +194,11 @@ public class TicketService {
     // ---------- from the support inbox ----------
 
     /**
-     * An email to the support address. Only a reply to one of our emails is kept (its CLZ number in the subject, from
-     * the address the ticket's replies go to, or proven from the account's current email): it goes into that ticket
-     * and opens it again if it was resolved. Any other email makes no ticket and gets no answer from here (people
+     * An email to the support address. Only a reply to one of our emails is kept: its CLZ number in the subject, its
+     * sender proven (by Cloudflare) and the ticket's own account by its verified email, or, on a ticket with no account,
+     * its address. It goes into that ticket and opens it again if it was resolved. Any other email makes no ticket and gets no answer from here (people
      * write in the app; the email itself is in the support Gmail), as do an auto-reply, a bounce, our own email and
-     * the same email a second time. An unproven message is never written as an account's own. Its files kept from the
+     * the same email a second time. Its files kept from the
      * email ({@code fileIds}, stored by InboundMail beforehand) go with its message; when nothing is saved they are
      * deleted after a day as unsent.
      */
@@ -224,16 +224,11 @@ public class TicketService {
             log.warn("Support email dropped: over {} an hour from one sender", EMAILS_PER_SENDER_HOUR);
             return Received.IGNORED;   // still in the support Gmail
         }
-        UUID account = provenAccount(e);
         Ticket t = store.lockByNumber(e.ticketNumber()).orElse(null);
-        if (t == null || !fromRequester(t, e.fromAddress(), account)) {
-            return Received.IGNORED;   // their account was deleted meanwhile
+        if (t == null || !fromRequester(t, e)) {
+            return Received.IGNORED;   // their account was deleted, or its email changed, meanwhile
         }
-        // Written as the account's own only when it is proven from that account's verified email now: an address they
-        // gave up (and someone else verified since) is never them
-        UUID author = e.senderVerified() && t.requesterId() != null && t.requesterId().equals(account)
-                ? t.requesterId() : null;
-        if (!incoming(t, author, e.text(), e.attachments(), e.messageId(), e.senderVerified(), now)) {
+        if (!incoming(t, t.requesterId(), e.text(), e.attachments(), e.messageId(), true, now)) {
             return Received.DUPLICATE;
         }
         attachEmailed(t, fileIds);
@@ -249,16 +244,11 @@ public class TicketService {
      */
     @Transactional(readOnly = true)
     public boolean joins(InboundEmail e) {
-        if (e.automated() || e.ticketNumber() == null) {
+        if (e.automated() || e.ticketNumber() == null || !e.senderVerified()) {
             return false;
         }
         return store.findByNumber(e.ticketNumber())
-                .filter(t -> fromRequester(t, e.fromAddress(), provenAccount(e))).isPresent();
-    }
-
-    /** The sender's account, only when Cloudflare proved the From address: a forged From is never someone's account. */
-    private UUID provenAccount(InboundEmail e) {
-        return e.senderVerified() ? users.findByVerifiedEmail(e.fromAddress()).orElse(null) : null;
+                .filter(t -> fromRequester(t, e)).isPresent();
     }
 
     /**
@@ -317,15 +307,17 @@ public class TicketService {
     }
 
     /**
-     * Whether an email from this address may join the ticket: from the address our replies go to, or (proven) from
-     * the requester's account's current verified email (they changed it since asking).
+     * Whether this email is from the person who asked, proven: from their account's verified email as it is now (an
+     * address they gave up is never them), or, on a ticket with no account, from its address.
      */
-    private static boolean fromRequester(Ticket t, String from, UUID fromAccount) {
-        if (t.requesterEmail() == null) {
-            return false;   // they deleted their account
+    private boolean fromRequester(Ticket t, InboundEmail e) {
+        if (!e.senderVerified()) {
+            return false;   // anyone can write any From
         }
-        return t.requesterEmail().equalsIgnoreCase(from)
-                || (t.requesterId() != null && t.requesterId().equals(fromAccount));
+        if (t.requesterId() != null) {
+            return users.findByVerifiedEmail(e.fromAddress()).filter(t.requesterId()::equals).isPresent();
+        }
+        return t.requesterEmail() != null && t.requesterEmail().equalsIgnoreCase(e.fromAddress());
     }
 
     /** A new ticket with its first message, given to someone, its acknowledgement queued. Holds the assigner's locks. */
@@ -721,17 +713,15 @@ public class TicketService {
     /**
      * A WhatsApp message to the support number (handled by WhatsAppInbox after the webhook answered). Ignored: the
      * same message a second time (DUPLICATE); past {@value #WHATSAPP_PER_SENDER_HOUR} an hour from one number, an
-     * event dropped meanwhile (its account deleted), a sticker with no ticket to join, and "STOP" (IGNORED; STOP
+     * event dropped meanwhile (its account deleted), and "STOP" (IGNORED; STOP
      * records that the number doesn't want WhatsApp messages from us). Otherwise:
      * <ul>
-     *   <li>The sender is matched to a live Clozest account by their number (an Indian mobile: the 10 digits the
-     *       accounts store; customer and partner are the same account). The match is by the number alone, so it only
-     *       ever joins tickets that came by WhatsApp from this number, never an app or email ticket. No account (or a
-     *       number from abroad): a guest ticket, shown with the number and the WhatsApp profile name.</li>
-     *   <li>A "CLZ-1043" in the words joins that ticket when it came by WhatsApp from this number, reopening it if
-     *       resolved. Otherwise their WhatsApp ticket still open or waiting, or resolved within
-     *       {@link #REOPEN_WITHIN} (it opens again). Otherwise a new ticket, given to someone as usual, and a "Got it"
-     *       queued in their language. Past app.helpdesk.new-per-hour new tickets in an hour it joins their latest.</li>
+     *   <li><b>It never makes a ticket</b>: people write to support in the apps. It only joins one that came by WhatsApp
+     *       from this number (from when WhatsApp made tickets), or one made by hand with this number confirmed as
+     *       theirs: the one a "CLZ-1043" in the words names (opened again if resolved), else the one still open or
+     *       waiting, or resolved within {@link #REOPEN_WITHIN} (it opens again). The sender is matched to a live
+     *       account by the number alone (an Indian mobile's 10 digits), so it never joins an app or email ticket.
+     *       With none to join it is IGNORED.</li>
      *   <li>Its files ({@code fileIds}, stored by WhatsAppInbox beforehand, outside this transaction) go with it.</li>
      *   <li>Replies held for this number (a template went outside the 24-hour window) are sent now.</li>
      * </ul>
@@ -788,40 +778,17 @@ public class TicketService {
             return Received.IGNORED;
         }
         String text = m.text().length() <= MESSAGE_MAX ? m.text() : m.text().substring(0, MESSAGE_MAX - 1) + "…";
-        Ticket t = null;
-        Long number = text.toLowerCase(Locale.ROOT).contains("clz") ? ticketNumber(text) : null;
-        if (number != null) {
-            t = store.lockByNumber(number).filter(x -> theirs(x, account, m.phone())).orElse(null);
-        }
+        Ticket t = whatsAppTicket(account, m.phone(), text, now).orElse(null);
         if (t == null) {
-            t = store.lockActiveOf(account, m.phone(), now.minus(REOPEN_WITHIN)).orElse(null);
+            log.info("A WhatsApp message joins no ticket: ignored");
+            return Received.IGNORED;
         }
-        if (t == null && !m.opensTicket()) {
-            return Received.IGNORED;   // a sticker on its own isn't a question
+        if (store.addWhatsAppMessage(t.id(), "IN", account, text, m.id(), now).isEmpty()) {
+            return Received.DUPLICATE;
         }
-        Received result = Received.ADDED;
-        if (t == null) {
-            long opened = account != null ? store.openedSince(account, null, now.minus(Duration.ofHours(1)))
-                    : store.openedByPhoneSince(m.phone(), now.minus(Duration.ofHours(1)));
-            if (opened >= newPerHour) {
-                t = store.lockLatestOfPhone(account, m.phone()).orElse(null);
-                if (t == null) {
-                    log.warn("WhatsApp message dropped: over the hourly limit");
-                    return Received.IGNORED;
-                }
-            } else {
-                t = openWhatsApp(account, m, text, now);
-                result = Received.CREATED;
-            }
-        }
-        if (result == Received.ADDED) {
-            if (store.addWhatsAppMessage(t.id(), "IN", account, text, m.id(), now).isEmpty()) {
-                return Received.DUPLICATE;
-            }
-            cameBack(t, now);
-            if (t.status() == TicketStatus.RESOLVED) {
-                acknowledgeReturn(store.find(t.id()).orElse(t), "WHATSAPP", text, true, now);
-            }
+        cameBack(t, now);
+        if (t.status() == TicketStatus.RESOLVED) {
+            acknowledgeReturn(store.find(t.id()).orElse(t), "WHATSAPP", text, true, now);
         }
         store.whatsAppIn(t.id(), m.phone(), at);
         attachEmailed(t, fileIds);
@@ -831,13 +798,27 @@ public class TicketService {
             store.addEvent(t.id(), null, "WHATSAPP_RELEASED", released + " held WhatsApp message"
                     + (released == 1 ? "" : "s") + " sent now (they wrote again)", now);
         }
-        return result;
+        return Received.ADDED;
     }
 
-    /** A resolved WhatsApp ticket they write on again within this long opens again (later: a new ticket). */
+    /** The ticket a WhatsApp message from this number goes into (see receiveWhatsApp), its row locked. */
+    private Optional<Ticket> whatsAppTicket(UUID account, String phone, String text, Instant now) {
+        Long number = text.toLowerCase(Locale.ROOT).contains("clz") ? ticketNumber(text) : null;
+        return (number == null ? Optional.<Ticket>empty()
+                : store.lockByNumber(number).filter(x -> theirs(x, account, phone)))
+                .or(() -> store.lockActiveOf(account, phone, now.minus(REOPEN_WITHIN)));
+    }
+
+    /** Whether a message from this number would join a ticket: if not, its file needn't even be downloaded. */
+    @Transactional
+    public boolean joinsWhatsApp(String phone, String text) {
+        return whatsAppTicket(accountOf(phone), phone, text, clock.instant()).isPresent();
+    }
+
+    /** A resolved WhatsApp ticket they write on again within this long opens again. */
     static final Duration REOPEN_WITHIN = Duration.ofDays(7);
 
-    /** WhatsApp messages one number may add in an hour (new tickets have their own limit too). */
+    /** WhatsApp messages one number may add in an hour. */
     static final int WHATSAPP_PER_SENDER_HOUR = 30;
 
     /** What people write to stop WhatsApp messages from us, in the apps' languages (the whole message). */
@@ -901,9 +882,8 @@ public class TicketService {
      * @param id         Meta's message id (wamid)
      * @param at         when they sent it (Meta's timestamp)
      * @param text       their words (a file's caption, notes about files not kept); may be empty
-     * @param opensTicket false for what joins a ticket but never starts one (a sticker)
      */
-    public record WhatsAppIn(String phone, String name, String id, Instant at, String text, boolean opensTicket) {
+    public record WhatsAppIn(String phone, String name, String id, Instant at, String text) {
     }
 
     /**
@@ -1028,37 +1008,6 @@ public class TicketService {
     private static boolean theirs(Ticket t, UUID account, String phone) {
         return (t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
                 && phone.equals(t.requesterPhone()) && Objects.equals(account, t.requesterId());
-    }
-
-    /** A new WhatsApp ticket with its first message, given to someone, its "Got it" queued. Holds the assigner's locks. */
-    private Ticket openWhatsApp(UUID account, WhatsAppIn m, String text, Instant now) {
-        UUID to = assigner.next(account);
-        String subject = text.isBlank() ? "WhatsApp message" : MessageText.subjectFrom(text, SUBJECT_MAX);
-        String name = account == null && m.name() != null && !m.name().isBlank()
-                ? MessageText.line("name", m.name(), 0, Integer.MAX_VALUE) : null;
-        Ticket t = tagged(store.insert(TicketSource.WHATSAPP, subject, account, null,
-                name == null || name.isBlank() ? null : (name.length() <= 100 ? name : name.substring(0, 100)),
-                m.phone(), to, true, now));
-        store.addWhatsAppMessage(t.id(), "IN", account, text, m.id(), now);
-        store.addEvent(t.id(), null, "CREATED", "By WhatsApp", now);
-        store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
-                to == null ? "Nobody is in support yet" : "Given to " + name(to), now);
-        if (whatsapp.optedOut(m.phone())) {
-            store.notAcknowledged(t.id());
-            store.addEvent(t.id(), null, "WHATSAPP_SKIPPED", "They asked not to get WhatsApp messages: no \"Got it\" "
-                    + "sent", now);
-        } else if (whatsapp.acksSince(now.minus(Duration.ofHours(1))) >= whatsappSettings.acksPerHour()) {
-            // A flood (many numbers at once): the ticket is kept, but not every one is answered (each costs money)
-            store.notAcknowledged(t.id());
-            store.addEvent(t.id(), null, "WHATSAPP_SKIPPED", "Too many new WhatsApp tickets this hour: no \"Got it\" "
-                    + "reply sent", now);
-            log.warn("WhatsApp acknowledgement skipped: over app.whatsapp.acks-per-hour");
-        } else {
-            Language language = whatsAppLanguage(account, text);
-            whatsapp.queue(t.id(), null, m.phone(), "ACK", WhatsAppTexts.ack(t.label(), text, language), null,
-                    language.code(), t.label(), "PENDING", now);
-        }
-        return t;
     }
 
     /** The language of our WhatsApp messages: their account's; else the script they wrote in; else English. */

@@ -407,16 +407,6 @@ public class TicketStore {
         jdbc.update("UPDATE tickets SET not_acknowledged = false WHERE id = ? AND not_acknowledged", ticketId);
     }
 
-    /**
-     * Tickets a number with no account opened since then (the hourly limit for WhatsApp); those support made by
-     * hand don't count (the person didn't open them).
-     */
-    public long openedByPhoneSince(String phone, Instant since) {
-        Long n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE requester_id IS NULL AND requester_phone = ? "
-                + "AND source <> 'EMAIL_MANUAL' AND created_at >= ?", Long.class, phone, ts(since));
-        return n == null ? 0 : n;
-    }
-
     /** WhatsApp messages from this number saved since then, all its tickets (a limit against a flood from one). */
     public long whatsAppFromSince(String phone, Instant since) {
         Long n = jdbc.queryForObject("SELECT count(*) FROM ticket_messages m JOIN tickets t ON t.id = m.ticket_id "
