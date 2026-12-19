@@ -12,7 +12,7 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
 | 2 | Choose a barber, "Best at" | build |
 | 3 | WhatsApp through MSG91 | contract only: waits for a live test of the templates |
 | 4 | Extra messages | contract only: not sold before Meta's 2,000 a day |
-| 5 | Salon sign-up | category, staff number and the filter: build. Level, live camera, photos, licence: contract only |
+| 5 | Salon sign-up | category, staff number, level and brand, photos one by one, no licence, filters and their count: build |
 | 6 | Continue with Google | build (off until its client ids are set) |
 | 7 | Salon names over the whole city | build |
 | 8 | Yearly income | build |
@@ -228,7 +228,9 @@ its checks just before each send, the salon's month (Grow and the trial 150, Pro
    always null, so older partner apps show no line. Rows waiting at deploy end `SKIPPED`/`RETIRED`.
 4. **A thank-you** (`THANK_YOU`) after a person's first completed visit to a salon: once per person and salon, ever (unique in
    the database, queued with `ON CONFLICT DO NOTHING`). It goes in the 10:00 job the day after (my proposal). It needs a new
-   version of the tick's words that covers "a thank-you after a visit"; yeses under `V1` and `2026-12-17` never get one.
+   version of the tick's words that covers "a thank-you after a visit" (POOJA-WORDING-2026-12-19.md, 4.3). `CustomerStore.WORDS_CURRENT`
+   (now `2026-12-17`) changes to the release day in the same release as those words, never before; yeses under `V1` and
+   `2026-12-17` never get a thank-you, and the app asks again (`walkInWaOld`).
 5. **The salon code in the text**, so the first-message forms with two extra links, and the `_FIRST` templates, go:
 
 | Kind | Template, as submitted to Meta on 19 Dec | Values |
@@ -310,39 +312,93 @@ gain `staffCount` too (customers never see it). Changing either needs no code an
 **Filter:** `GET /api/v1/salons?category=MENS_SALON&category=UNISEX_SALON`. A salon without a category is left out while a
 filter is on. Today's salons have none until their owners pick one.
 
-### Level (contract only)
-`level`, the same shape as `category`, with `GET /salons?level=`. Its values wait for the names. Nullable. The owner picks an
-ordinary level himself. **A brand level needs our approval:** `levelRequested` is what he asked for, `level` stays as it was
-until an admin approves it, and only `level` is shown to customers or filtered by.
+### Level and brand (build)
+Four levels: `NEIGHBOURHOOD`, `PREMIUM`, `CITY_BRAND`, `BIG_BRAND` (shown as Neighbourhood, Premium, City Brand, Big Brand).
+- `POST /api/v1/shops` and `PATCH /api/v1/shops/me` take `level`, and for the two brand levels also `brandName` and `branchName`
+  (2 to 60 characters each). A salon only; ignored for a kirana. A brand level without both names: 400 naming them. With an
+  ordinary level both names are cleared. No code is asked for.
+- The owner's answers gain `level`, `levelRequested`, `brandName`, `branchName`.
+  - An ordinary level is the salon's at once: `level` is set, `levelRequested` null.
+  - **A brand level waits for our team:** `levelRequested` is what he asked for; `level` stays as it was (null on a new salon).
+    On a live salon the ask starts a re-check. Picking an ordinary level takes a waiting ask back.
+- Each branch signs up as its own salon with its own number. **Our team links the branches of one brand**; the owner can't claim a
+  brand by typing its name.
+- When our team corrects the level the owner is told (`SHOP_LEVEL_CHANGED`, push and list, `/setup`), with the old one and the
+  new one.
 
-- Still open, with Premanshu: the level names, and brands. If brands come: `brandName` and `branchName` on the salon (our team
-  links a branch; an owner can't claim a brand by typing it), `GET /salons/{id}` with the brand's other branches near the
-  customer and how many there are, and `GET /salons/count` with the list's own filters for "Show 12 salons".
-- When our team corrects a level the owner is told in his app, with the old one and the new one, and can ask us about it.
+### Photos and video (build)
+**What "live camera only" means here:** the apps open only their own camera. The server can't prove where a picture came from (a
+changed app can send anything), so `fromCamera` is what the app says. Nothing is approved, skipped or refused because of it; our
+team sees it as a claim, and **a person looks at every photo before a customer does.**
 
-### Photos, video and no licence (contract only, until the design is approved)
-- `PUT /shops/me/photos`: `shopPhotoFileId` is the front photo; new `insidePhotoFileIds`, 2 to 6, in order, each shown to
-  customers (`insidePhotoUrls` on the salon's page). The video stays for our team only.
-- **A photo is shown to customers only after a person approved that photo**, also when a live salon changes one: the approved
-  ones stay up, the new ones wait (`photosWaiting: true` for the owner) and replace them once approved.
-- Live camera only is an app rule: the server can't prove where a photo came from. `capturedLive` is only what the app says;
-  nothing is approved or skipped because of it, and the admin sees it as a claim. A person looks at each. The on-phone dark and blur checks are guidance, not proof.
-- **Sent back photo by photo** (waits for the designs):
-  - Each photo has `{id, kind, url, state, reasons}`; `kind`: `OWNER`, `FRONT`, `INSIDE`; `state`: `CHECKING`, `OK`,
-    `SENT_BACK`; `reasons` only when sent back.
-  - `POST /api/v1/admin/shops/{id}/reject` and `/ask-to-fix`, as today, gain `photos: [{photoId, reasons}]`. 1 to 3 reasons a photo: `BOARD_NOT_VISIBLE` (front only), `OWNER_PHOTO_UNCLEAR` (owner only), `TOO_DARK`,
-    `SHAKY`, `SHOWS_A_FACE` (front and inside), `NOT_THIS_SALON`; a reason that doesn't fit the photo, or a photo that isn't
-    this salon's: 400. The other reasons stay for the whole business; the four licence reasons go.
-  - The owner sees each wrong photo with its reasons, and takes only those again; the others keep `OK`. Submitting while one
-    is still `SENT_BACK`: 409 `PHOTOS_REQUIRED` with `details.photoIds`.
-  - Approving while a photo is `SENT_BACK` or not looked at: 409 `PHOTOS_NOT_CHECKED`.
-  - The codes are words in six languages in the app, with how to fix each; never free text from us to the owner.
-- Submit then needs the front photo, 2 inside photos and the video. Older partner apps, which can't send inside photos,
-  get 409 `PHOTOS_REQUIRED`, so this rule starts only with the app update rule set.
-- No licence: `registration-document` endpoints answer as today for old apps but nothing asks for it; `registered` is
-  false and `licensedUntil` null on every salon, so an old customer app shows no badge. The check job and its alerts
-  stop. Documents already stored are deleted after the policy text is approved. **A kirana's licences stay.**
-- No field visits: `PENDING_VISIT` stays in the database (a rename would break old apps) and is worded "being checked".
+`GET /api/v1/shops/me/photos` (everyone who works there; the owner's photo only for the owner):
+`{photos: [{id, kind, url, state, reasons}], waiting, sentBack}`
+- `kind`: `OWNER`, `FRONT`, `INSIDE`; inside ones in order. `id` is the uploaded file's id. `url` is valid for at least 15 minutes.
+- `state`: `CHECKING`, `OK`, `SENT_BACK`; `reasons` only when sent back. `waiting`: some are being checked. `sentBack`: how many to
+  take again.
+
+`PUT /api/v1/shops/me/photos {version, ownerPhotoFileId?, shopPhotoFileId?, insidePhotoFileIds?, fromCamera?}`, the owner only:
+- As today, a field left out stays. Files are uploaded first (`POST /files`): `OWNER_PHOTO` for the owner's, `SHOP_PHOTO` for the
+  front and the inside.
+- `insidePhotoFileIds`: the whole list in order, each once, at most 6; a salon only. While signing up it may be shorter (it is
+  saved as it goes); a live salon keeps 2 to 6 (400).
+- `fromCamera`: the ids among these the app took with its own camera.
+- A new photo is `CHECKING`. On a live salon it needs the edit code and starts a re-check, as a new front photo does today. Only a
+  new order, or fewer: neither.
+
+`PUT /api/v1/shops/me/video {version, fileId, fromCamera?}`: as today. The video is for our team only.
+
+**What customers see:** only photos a person approved, the front one too. A replaced photo stays up until the new one is approved.
+(Until now a live salon's new front photo showed at once; a kirana's still does.)
+
+**Sent back photo by photo.** Reasons a photo, 1 to 3: `BOARD_NOT_VISIBLE` (front), `OWNER_PHOTO_UNCLEAR` (owner), `TOO_DARK`,
+`SHAKY`, `SHOWS_A_FACE` and `NOT_THIS_SALON` (front and inside). The others of that check become `OK`, and the owner takes only the
+wrong ones again. The app has the words, in six languages, with how to fix each.
+- For older apps `statusReasonCodes` also gets the general code of each (`SHOP_FRONT_PHOTO`, `BOARD_NOT_VISIBLE`, `INSIDE_PHOTOS`, and
+  the new `OWNER_PHOTO_UNCLEAR`). An app that shows the photos leaves those four out.
+
+**`POST /api/v1/shops/me/submit`**: 409 `PHOTOS_REQUIRED` while one is `SENT_BACK` (`details.photoIds`). **A salon that said what
+kind it is** (`category`) also needs at least 2 inside photos (`details.insidePhotoFileIds`) and a level (409
+`REGISTRATION_INCOMPLETE`, `details.level`). Only the new app asks for the kind, so today's app signs up as before; our team then
+sees there are no inside photos.
+
+### The admin's checks (build)
+`GET /api/v1/admin/shops/{id}` gains `photos: [{id, kind, url, state, reasons, fromCamera}]` (`fromCamera` true, false or null: not
+said), `videoFromCamera`, and `level {now, requested, brandName, branchName, brand}`; `brand {id, name, branches}` or null.
+- `POST .../approve` gains `sameOwner`. **For a salon whose owner's photo wasn't approved yet it must be true**: "The same person as
+  on our call or video", else 409 `OWNER_NOT_CHECKED`. It is written on the timeline (`ownerChecked`). The photo is asked for
+  only for this, so it is really used.
+- Approving makes every photo `OK`, and a requested level the salon's. 409 `PHOTOS_NOT_CHECKED` while one is `SENT_BACK` (the owner
+  hasn't taken it again); 409 `BRAND_NOT_LINKED` for a requested brand level without its brand: link it, or set another level.
+- `POST .../reject` and `.../ask-to-fix` gain `photos: [{photoId, reasons}]`; with it, `reasonCodes` and `reason` may be left out.
+  400 for a photo that isn't this salon's now, or a reason that doesn't fit it.
+- `PUT /api/v1/admin/shops/{id}/level {version, level}`: sets it, any status but closed. 409 `BRAND_NOT_LINKED`, `SHOP_CHANGED`.
+- `GET /api/v1/admin/brands?q=` (2 letters or more): up to 20 `{id, name, branches}`. `POST /api/v1/admin/brands {name}`: 201; 409
+  `BRAND_EXISTS` with `details.id` (capitals and spaces don't count).
+- `PUT /api/v1/admin/shops/{id}/brand {version, brandId}`: links it; null unlinks (409 `BRAND_NEEDED` while its level is a brand's).
+
+**Order:** the admin website right after the backend. Until then the old one can't approve a new salon (`OWNER_NOT_CHECKED` says
+what is missing).
+
+### What customers get (build)
+- `GET /salons`: each salon gains `level` and `brandName` (both null when there is none). Filter: `level=`, one or more, beside
+  `category=`.
+- `GET /api/v1/salons/{id}` gains `level`, `brand {name, branchName, branches}` or null, and `insidePhotoUrls` (approved ones, in
+  order). `branches`: how many live salons of that brand are on Clozest, this one included.
+- `GET /api/v1/salons/count?lat=&lng=&category=&level=&q=`: `{count, more}`, the same salons the list would give with these
+  filters. It counts to 500 (`more: true` past it). For the button "Show 12 salons"; counted with the salon reads, 60 a minute.
+
+### No trade licence for salons (build)
+- New: `PUT /shops/me/registration-document` answers a salon 409 `LICENCE_NOT_NEEDED` ("You don't need a trade licence on Clozest any
+  more."). In today's app that step is optional, so signing up goes on without it.
+- **Nobody is checked or badged:** `registered` is false and `licensedUntil` null on every salon, so today's customer app shows no
+  badge. No AI reads a salon's document, no expiry or "not accepted" message goes to a salon, and a changed name or address checks
+  nothing again. The follow-up list in admin has kiranas only.
+- Documents already stored stay until the new policy text is approved (the policy says we hold them); the owner can still
+  remove his, and the admin too. Then one job deletes them: to be built with that approval.
+- **A kirana's licences stay exactly as they are.**
+- No field visits: `PENDING_VISIT` stays in the database and the answers (a rename would break today's apps) and is worded "being
+  checked".
 
 ## 6. Continue with Google (the customer's email)
 
