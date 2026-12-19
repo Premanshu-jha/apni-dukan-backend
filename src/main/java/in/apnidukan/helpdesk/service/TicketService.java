@@ -627,11 +627,7 @@ public class TicketService {
         if (body.length() > NOTE_MAX) {
             body = body.substring(0, NOTE_MAX - 1) + "…";
         }
-        String kept = body;
-        boolean already = store.messages(t.id()).stream().anyMatch(m -> m.body().equals(kept)
-                && (m.direction().equals("IN") || m.direction().equals("NOTE"))
-                && m.createdAt().isAfter(now.minus(ADD_AGAIN_WITHIN)));
-        if (already) {
+        if (store.saidSince(t.id(), body, now.minus(ADD_AGAIN_WITHIN))) {
             return get(adminId, ticketId);
         }
         if (theirs) {
@@ -1621,13 +1617,16 @@ public class TicketService {
                 .toList();
     }
 
+    /** The most messages "My requests" shows of one ticket: its newest (the support chat pages through them all). */
+    static final int MINE_MESSAGES = 500;
+
     /** One of this person's own tickets with its messages (no internal history). 404 when it isn't theirs. */
     @Transactional(readOnly = true)
     public MyDetail myTicket(UUID userId, UUID ticketId) {
         Ticket t = store.find(ticketId).filter(x -> userId.equals(x.requesterId()))
                 .orElseThrow(() -> ApiException.notFound("Ticket"));
         Map<UUID, String> names = new HashMap<>();
-        List<TicketMessage> messages = store.messages(t.id());
+        List<TicketMessage> messages = store.messagesBefore(t.id(), Long.MAX_VALUE, MINE_MESSAGES);
         Set<UUID> authors = new HashSet<>();
         messages.forEach(m -> addIfSet(authors, m.authorId()));
         users.find(authors).forEach((id, p) -> {
@@ -1635,7 +1634,8 @@ public class TicketService {
                 names.put(id, p.name());
             }
         });
-        Map<UUID, List<TicketStore.MessageFile>> attached = store.files(t.id());
+        Map<UUID, List<TicketStore.MessageFile>> attached = store.filesOf(messages.stream().map(TicketMessage::id)
+                .toList());
         FileLinks links = links(attached);
         // Support's newest message (the list's lastReplyAt), from the messages already read
         Instant lastReplyAt = messages.stream().filter(m -> m.direction().equals("OUT"))
@@ -1897,7 +1897,7 @@ public class TicketService {
         }
         return store.sentWith(sent.get(0)).flatMap(w -> store.find(w.ticketId())
                 .filter(t -> userId.equals(t.requesterId()))
-                .flatMap(t -> store.messages(t.id()).stream().findFirst()
+                .flatMap(t -> store.firstIncoming(t.id())
                         .filter(m -> m.id().equals(w.messageId()) && userId.equals(m.authorId())
                                 && m.body().equals(text) && m.createdAt().isAfter(now.minus(Duration.ofMinutes(2)))
                                 && sameFiles(store.files(t.id()).get(m.id()), sent))
@@ -2056,15 +2056,16 @@ public class TicketService {
                 store.addEvent(t.id(), adminId, "PROFILE_VIEWED", null, now);
             }
         }
-        List<TicketMessage> messages = store.messages(t.id());
+        List<TicketMessage> page = store.messagesBefore(t.id(), Long.MAX_VALUE, ADMIN_PAGE + 1);
+        boolean older = page.size() > ADMIN_PAGE;
+        List<TicketMessage> messages = older ? page.subList(1, page.size()) : page;
         if (!messages.isEmpty() && (adminId.equals(t.assigneeId())
                 || (t.assigneeId() == null && role == TeamRole.SUPER_ADMIN))) {
             // Read by whoever holds it (or a super admin opening an Unassigned one): no longer "New message" in the
             // lists until they write again. Someone else looking in leaves it for the holder.
             store.seenBySupport(t.id(), messages.get(messages.size() - 1).seq());
         }
-        Long firstIn = messages.stream().filter(x -> x.direction().equals("IN")).map(TicketMessage::seq).findFirst()
-                .orElse(null);
+        Optional<TicketMessage> first = store.firstIncoming(t.id());
         List<TicketEvent> events = store.events(t.id());
         Set<UUID> people = new HashSet<>();
         messages.forEach(m -> addIfSet(people, m.authorId()));
@@ -2076,28 +2077,10 @@ public class TicketService {
         // A support person's search by this account shows only their own: the count says the same
         long earlier = t.requesterId() == null ? 0 : Math.max(0, (role == TeamRole.SUPPORT
                 ? store.countByRequester(t.requesterId(), adminId) : store.countByRequester(t.requesterId())) - 1);
-        Map<UUID, List<TicketStore.MessageFile>> attached = store.files(t.id());
-        FileLinks links = links(attached);
         List<WhatsAppStore.Delivery> deliveries = whatsapp.deliveries(t.id());
-        Map<UUID, List<Delivery>> byMessage = new HashMap<>();
-        deliveries.stream().filter(d -> d.messageId() != null).forEach(d -> byMessage
-                .computeIfAbsent(d.messageId(), k -> new ArrayList<>()).add(Delivery.of(d)));
         String via = replyVia(t);
-        Set<UUID> named = new HashSet<>();
-        messages.forEach(m -> addIfSet(named, m.bookingId()));
-        Map<UUID, SupportVisits.Visit> visited = named.isEmpty() ? Map.of() : visits.find(named);
         return new Detail(summary(t, names), t.requesterId(), t.requesterEmail(),
-                messages.stream().map(m -> new Message(m.seq(), m.direction(), m.direction().equals("OUT")
-                        ? (m.authorId() == null && m.whatsapp() ? OWNER_ON_PHONE
-                        : names.getOrDefault(m.authorId(), "Support"))
-                        : m.direction().equals("NOTE") ? names.getOrDefault(m.authorId(), DELETED)
-                        : notThem(t, m) && m.senderVerified() ? SOMEONE_ELSE : displayName(t, names),
-                        m.body(), m.attachments(), m.senderVerified() && !notThem(t, m), m.createdAt(),
-                        files(attached.get(m.id()), links), m.whatsapp(),
-                        byMessage.getOrDefault(m.id(), List.of()), m.about(), m.aboutApp(),
-                        theirs(t, m) && !Objects.equals(firstIn, m.seq()),
-                        theirs(t, m) ? movedVia(t, m) : null, m.topic(),
-                        m.bookingId() == null ? null : visited.get(m.bookingId()))).toList(),
+                shown(t, messages, first.map(TicketMessage::seq).orElse(null), names, deliveries),
                 events.stream().map(e -> new Event(e.event(), e.actorId() == null ? null
                         : names.getOrDefault(e.actorId(), DELETED), e.detail(), e.at())).toList(),
                 profile, earlier, emails.getOrDefault("PENDING", 0L), emails.getOrDefault("FAILED", 0L),
@@ -2106,18 +2089,64 @@ public class TicketService {
                 (t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
                         && t.requesterId() != null,
                 t.source() == TicketSource.EMAIL_MANUAL && t.requesterPhone() != null ? t.phoneConfirmed() : null,
-                "BY_HAND".equals(via) ? manualAck(t, messages) : null);
+                "BY_HAND".equals(via) ? manualAck(t, first.map(TicketMessage::body).orElse("")) : null, older);
+    }
+
+    /** Messages the ticket screen shows at once: the newest; the older ones a page at a time. */
+    static final int ADMIN_PAGE = 100;
+
+    /**
+     * The messages before {@code before} (a seq), oldest first, at most {@value #ADMIN_PAGE}: "Show older messages". 404
+     * as for the ticket itself.
+     */
+    @Transactional(readOnly = true)
+    public MessagePage olderMessages(UUID adminId, UUID ticketId, long before) {
+        TeamRole role = requireHandles(adminId);
+        Ticket t = store.find(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
+        if (role == TeamRole.SUPPORT && !adminId.equals(t.assigneeId())) {
+            throw ApiException.notFound("Ticket");
+        }
+        List<TicketMessage> page = store.messagesBefore(t.id(), before, ADMIN_PAGE + 1);
+        boolean older = page.size() > ADMIN_PAGE;
+        List<TicketMessage> messages = older ? page.subList(1, page.size()) : page;
+        Set<UUID> people = new HashSet<>();
+        messages.forEach(m -> addIfSet(people, m.authorId()));
+        addIfSet(people, t.requesterId());
+        return new MessagePage(shown(t, messages, store.firstIncoming(t.id()).map(TicketMessage::seq).orElse(null),
+                names(people), whatsapp.deliveries(t.id())), older);
+    }
+
+    /** These messages as the ticket screen shows them: one read each for their files and the visits named. */
+    private List<Message> shown(Ticket t, List<TicketMessage> messages, Long firstIn, Map<UUID, String> names,
+                                List<WhatsAppStore.Delivery> deliveries) {
+        Map<UUID, List<MessageFile>> attached = shownFiles(messages.stream().map(TicketMessage::id).toList());
+        Map<UUID, List<Delivery>> byMessage = new HashMap<>();
+        deliveries.stream().filter(d -> d.messageId() != null).forEach(d -> byMessage
+                .computeIfAbsent(d.messageId(), k -> new ArrayList<>()).add(Delivery.of(d)));
+        Set<UUID> named = new HashSet<>();
+        messages.forEach(m -> addIfSet(named, m.bookingId()));
+        Map<UUID, SupportVisits.Visit> visited = named.isEmpty() ? Map.of() : visits.find(named);
+        return messages.stream().map(m -> new Message(m.seq(), m.direction(), m.direction().equals("OUT")
+                        ? (m.authorId() == null && m.whatsapp() ? OWNER_ON_PHONE
+                        : names.getOrDefault(m.authorId(), "Support"))
+                        : m.direction().equals("NOTE") ? names.getOrDefault(m.authorId(), DELETED)
+                        : notThem(t, m) && m.senderVerified() ? SOMEONE_ELSE : displayName(t, names),
+                        m.body(), m.attachments(), m.senderVerified() && !notThem(t, m), m.createdAt(),
+                        attached.getOrDefault(m.id(), List.of()), m.whatsapp(),
+                        byMessage.getOrDefault(m.id(), List.of()), m.about(), m.aboutApp(),
+                        theirs(t, m) && !Objects.equals(firstIn, m.seq()),
+                        theirs(t, m) ? movedVia(t, m) : null, m.topic(),
+                        m.bookingId() == null ? null : visited.get(m.bookingId()))).toList();
     }
 
     /**
      * The acknowledgement support copies and sends themselves (BY_HAND): in English, and in their language too when it
      * is known (their account's, or the Indian script their first message is written in).
      */
-    private List<AckText> manualAck(Ticket t, List<TicketMessage> messages) {
+    private List<AckText> manualAck(Ticket t, String firstWords) {
         Instant dueBy = t.dueFrom().plus(Duration.ofDays(DUE_DAYS));
         Language theirs = t.requesterId() != null ? Language.orEnglish(users.language(t.requesterId()))
-                : WhatsAppTexts.fromScript(messages.stream().filter(m -> m.direction().equals("IN"))
-                .map(TicketMessage::body).findFirst().orElse(""));
+                : WhatsAppTexts.fromScript(firstWords);
         List<AckText> texts = new ArrayList<>();
         texts.add(new AckText(Language.EN.code(), TicketEmails.manualAck(t, dueBy, Language.EN),
                 TicketEmails.manualAckCall(t, dueBy, Language.EN)));
@@ -2381,13 +2410,7 @@ public class TicketService {
 
     /** The person's newest words on the ticket (the script they write in), or "". */
     private String latestIncomingText(Ticket t) {
-        List<TicketMessage> all = store.messages(t.id());
-        for (int i = all.size() - 1; i >= 0; i--) {
-            if (all.get(i).direction().equals("IN")) {
-                return all.get(i).body();
-            }
-        }
-        return "";
+        return store.lastIncoming(t.id()).map(TicketMessage::body).orElse("");
     }
 
     /**
@@ -2570,13 +2593,8 @@ public class TicketService {
      * a sender we couldn't prove (never sent on to the real person's inbox).
      */
     private String lastIncoming(Ticket t) {
-        List<TicketMessage> all = store.messages(t.id());
-        for (int i = all.size() - 1; i >= 0; i--) {
-            if (all.get(i).direction().equals("IN")) {
-                return all.get(i).senderVerified() && !notThem(t, all.get(i)) ? all.get(i).body() : null;
-            }
-        }
-        return null;
+        return store.lastIncoming(t.id()).filter(m -> m.senderVerified() && !notThem(t, m)).map(TicketMessage::body)
+                .orElse(null);
     }
 
     /**
@@ -2700,6 +2718,7 @@ public class TicketService {
      * @param phoneConfirmed for a ticket made by hand with a phone: whether support confirmed it is the sender's
      *                       own (false: not linked to any account, nothing sent to it until a WhatsApp from it
      *                       names the ticket's CLZ number); null otherwise
+     * @param olderMessages  there are messages before the ones here (GET /{id}/messages?before= the first one's seq)
      * @param manualAck      for BY_HAND: the acknowledgement to copy and send (English first, then their language
      *                       when known); null otherwise
      */
@@ -2707,12 +2726,20 @@ public class TicketService {
                          List<Event> events, List<ProfileFacts.Section> profile, long earlierTickets,
                          long emailsWaiting, long emailsFailed, long lastIncomingSeq, long version,
                          boolean senderVerified, String requesterLanguage, String replyVia, WhatsApp whatsapp,
-                         boolean matchedByWhatsApp, Boolean phoneConfirmed, List<AckText> manualAck) {
+                         boolean matchedByWhatsApp, Boolean phoneConfirmed, List<AckText> manualAck,
+                         boolean olderMessages) {
         public Detail {
             manualAck = manualAck == null ? null : List.copyOf(manualAck);
             messages = List.copyOf(messages);
             events = List.copyOf(events);
             profile = List.copyOf(profile);
+        }
+    }
+
+    /** A page of older messages, oldest first. @param olderMessages there are more before them */
+    public record MessagePage(List<Message> messages, boolean olderMessages) {
+        public MessagePage {
+            messages = List.copyOf(messages);
         }
     }
 

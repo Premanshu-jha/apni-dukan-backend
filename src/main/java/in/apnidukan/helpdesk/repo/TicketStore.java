@@ -545,6 +545,37 @@ public class TicketStore {
                         + "FROM ticket_messages WHERE ticket_id = ? ORDER BY seq", MESSAGE, ticketId);
     }
 
+    private static final String ONE_TICKETS = "SELECT id, seq, direction, author_id, body, attachments, sender_verified, "
+            + "created_at, whatsapp_id IS NOT NULL AS whatsapp, about, about_app, topic, booking_id "
+            + "FROM ticket_messages WHERE ticket_id = ? ";
+
+    /** The newest {@code limit} messages before {@code seq}, oldest first (by ix_ticket_messages_ticket). */
+    public List<TicketMessage> messagesBefore(UUID ticketId, long seq, int limit) {
+        List<TicketMessage> newestFirst = new ArrayList<>(jdbc.query(ONE_TICKETS
+                + "AND seq < ? ORDER BY seq DESC LIMIT ?", MESSAGE, ticketId, seq, limit));
+        java.util.Collections.reverse(newestFirst);
+        return newestFirst;
+    }
+
+    /** The message the ticket began with (the person's first). */
+    public Optional<TicketMessage> firstIncoming(UUID ticketId) {
+        return jdbc.query(ONE_TICKETS + "AND direction = 'IN' ORDER BY seq LIMIT 1", MESSAGE, ticketId).stream()
+                .findFirst();
+    }
+
+    /** The person's newest message. */
+    public Optional<TicketMessage> lastIncoming(UUID ticketId) {
+        return jdbc.query(ONE_TICKETS + "AND direction = 'IN' ORDER BY seq DESC LIMIT 1", MESSAGE, ticketId).stream()
+                .findFirst();
+    }
+
+    /** Whether these words came in (or were noted) on this ticket after {@code since}. */
+    public boolean saidSince(UUID ticketId, String body, Instant since) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM ticket_messages WHERE ticket_id = ? "
+                + "AND direction IN ('IN', 'NOTE') AND created_at > ? AND body = ?)", Boolean.class, ticketId, ts(since),
+                body));
+    }
+
     private static final RowMapper<TicketMessage> MESSAGE = (rs, i) -> new TicketMessage(
             rs.getObject("id", UUID.class), rs.getLong("seq"), rs.getString("direction"),
             rs.getObject("author_id", UUID.class), rs.getString("body"), rs.getInt("attachments"),

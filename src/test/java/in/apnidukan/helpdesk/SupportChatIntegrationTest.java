@@ -222,6 +222,26 @@ class SupportChatIntegrationTest {
     }
 
     @Test
+    void theTeamReadsALongRequestAPageAtATime() {
+        String ticket = ticket(write(ravi, "The first words"));
+        wrote(ticket, ravi, 219, Duration.ZERO);
+        Reply newest = get("/admin/tickets/" + ticket, boss);
+        assertThat(messages(newest)).hasSize(100);
+        assertThat(field(newest.body(), "olderMessages")).isEqualTo(true);
+        Reply middle = get("/admin/tickets/" + ticket + "/messages?before=" + field(messages(newest).get(0), "seq"), boss);
+        assertThat(messages(middle)).hasSize(100);
+        assertThat(field(middle.body(), "olderMessages")).isEqualTo(true);
+        Reply oldest = get("/admin/tickets/" + ticket + "/messages?before=" + field(messages(middle).get(0), "seq"), boss);
+        assertThat(messages(oldest)).hasSize(20);
+        assertThat(field(oldest.body(), "olderMessages")).isEqualTo(false);
+        assertThat(field(messages(oldest).get(0), "body")).isEqualTo("The first words");
+        assertThat(field(messages(oldest).get(0), "movable")).isEqualTo(false);   // the one it began with
+        assertThat(field(messages(oldest).get(1), "movable")).isEqualTo(true);
+        // Only for the team
+        assertThat(get("/admin/tickets/" + ticket + "/messages?before=99999", ravi).status()).isIn(403, 404);
+    }
+
+    @Test
     void nobodySeesAnothersChatNorOurNotesAndSignedOutIsRefused() {
         String ticket = ticket(write(ravi, "Mine only"));
         jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, created_at) VALUES "
