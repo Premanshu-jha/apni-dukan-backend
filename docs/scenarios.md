@@ -1607,5 +1607,5 @@ TNI = TeamNotificationsIntegrationTest.
 | 34.61 | A copied sign-in is used; an admin signs in as every day | The super admins, no name; nothing | TNI `aSecurityAlert…` | OK-tested |
 | 34.62 | Signs out, or leaves the team, with one still waiting | It isn't sent, nor anything later | TNI `signingOutOrLeavingTheTeam…` | OK-tested |
 | 34.63 | Someone not on the team; an address inside our network; two people on one browser | 404 / 400 / the last one signed in has it | TNI `onlyTheTeamCanTurnItOn…` | OK-tested |
-| 34.64 | Refunds failing, the By hand list | One each, again only when there are more | read (`PaymentTeamWork`) | OK-untested |
+| 34.64 | Refunds failing, the By hand list | One each, again only when there are more | PaymentTeamWorkTest | OK-tested |
 | 34.65 | Support opens the request | Their messages say Seen | SCI `theirMessagesSaySeen…` | OK-tested |
