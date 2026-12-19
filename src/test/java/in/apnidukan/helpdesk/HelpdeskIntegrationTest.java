@@ -1436,7 +1436,7 @@ class HelpdeskIntegrationTest {
     void anEmailWeCouldNotProveFromBeforeThisRoundIsNeverShownInTheirApp() {
         support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
-        storedEmail(id, null, "Someone pretending", false);
+        storedEmail(id, "Someone pretending", false);
         assertThat((List<?>) field(get("/helpdesk/tickets/" + id, customer).body(), "messages")).hasSize(1);
         assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("Someone pretending");
         assertThat(get("/helpdesk/chat", customer).text()).doesNotContain("Someone pretending");
@@ -1447,7 +1447,7 @@ class HelpdeskIntegrationTest {
     void anEmailFromAnAddressTheyGaveUpFromBeforeThisRoundIsShownToSupportAsSomeoneElses() {
         support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
-        storedEmail(id, person("9000000004"), "Not Asha writing", true);
+        storedEmail(id, "Not Asha writing", true);
         assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("Not Asha writing");
         List<?> messages = (List<?>) field(get("/admin/tickets/" + id, boss).body(), "messages");
         Object last = messages.get(messages.size() - 1);
@@ -1457,11 +1457,11 @@ class HelpdeskIntegrationTest {
         assertThat(field(last, "movable")).isEqualTo(false);
     }
 
-    /** An email on a ticket as the backend kept it before December 2026. */
-    private void storedEmail(String ticket, UUID author, String words, boolean proven) {
+    /** An email on a ticket as the backend kept it before December 2026: no author unless it was proven theirs. */
+    private void storedEmail(String ticket, String words, boolean proven) {
         jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, sender_verified, "
-                        + "email_message_id, created_at) VALUES (?, ?, 'IN', ?, ?, ?, ?, ?)", UUID.randomUUID(),
-                UUID.fromString(ticket), author, words, proven, UUID.randomUUID().toString(),
+                        + "email_message_id, created_at) VALUES (?, ?, 'IN', NULL, ?, ?, ?, ?)", UUID.randomUUID(),
+                UUID.fromString(ticket), words, proven, UUID.randomUUID().toString(),
                 java.sql.Timestamp.from(CLOCK.instant()));
     }
 
@@ -1837,19 +1837,26 @@ class HelpdeskIntegrationTest {
         support("9800000001", "Neha");
         jdbc.update("UPDATE users SET email = 'prem@test.in', email_verified_at = now() WHERE id = ?", boss);
         emailTicket("vikram@gmail.com", null, "Hi", "My haircut went wrong");
+        CapturingSenders.ALERTS.clear();
         byte[] raw = email("vikram@gmail.com", "", "Re: [CLZ-1001] Hi", "One more thing", "<copy1@x>");
         assertThat(copyFailed(raw, true).status()).isEqualTo(403);   // not from our worker: nobody is alarmed
         assertThat(copyFailed(raw, false).body()).isEqualTo(Map.of("result", "ADDED"));
         // The sender's server tries again, as the worker asked: the reply is there once
         assertThat(copyFailed(raw, false).body()).isEqualTo(Map.of("result", "DUPLICATE"));
         long until = System.currentTimeMillis() + 5_000;
-        while (!LAST_EMAIL.containsKey("prem@test.in") && System.currentTimeMillis() < until) {
+        while (inboxAlerts().isEmpty() && System.currentTimeMillis() < until) {
             Thread.onSpinWait();
         }
-        assertThat(LAST_EMAIL.get("prem@test.in")).contains("copy couldn't be put in the support Gmail")
-                .doesNotContain("vikram").doesNotContain("One more thing");
+        assertThat(inboxAlerts()).singleElement().satisfies(e -> assertThat(e.body())
+                .contains("copy couldn't be put in the support Gmail").doesNotContain("vikram")
+                .doesNotContain("One more thing"));
         assertThat(redis.opsForValue().get("rl:security-alert:SUPPORT_INBOX")).isEqualTo("2");   // one email, one only counted
         assertThat(count("ticket_messages")).isEqualTo(2);
+    }
+
+    private static List<CapturingSenders.Email> inboxAlerts() {
+        return CapturingSenders.ALERTS.stream().filter(e -> e.to().equals("prem@test.in")
+                && e.subject().contains("support inbox")).toList();
     }
 
     private Reply copyFailed(byte[] raw, boolean forged) {

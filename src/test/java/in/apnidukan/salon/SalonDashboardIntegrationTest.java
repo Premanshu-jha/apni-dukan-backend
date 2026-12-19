@@ -666,15 +666,15 @@ class SalonDashboardIntegrationTest {
         plan("PRO");
         jdbc.update("DELETE FROM shop_events WHERE shop_id = ?", salon);
         approved(LocalDate.of(2019, 5, 20));
-        visit(null, "Old", null, ist(LocalDate.of(2022, 3, 2), 11), ravi, haircut);
-        visit(null, "Too old", null, ist(LocalDate.of(2021, 3, 2), 11), ravi, haircut);
+        visit(null, "Old", null, ist(LocalDate.of(2021, 3, 2), 11), ravi, haircut);
+        visit(null, "Too old", null, ist(LocalDate.of(2020, 3, 2), 11), ravi, haircut);
         Reply r = get("/salon/dashboard/income-year", owner);
-        assertThat(field(r.body(), "earliestYear")).as(r.text()).isEqualTo(2022);
-        Reply last = get("/salon/dashboard/income-year?year=2022", owner);
+        assertThat(field(r.body(), "earliestYear")).as(r.text()).isEqualTo(2021);
+        Reply last = get("/salon/dashboard/income-year?year=2021", owner);
         assertThat(last.status()).as(last.text()).isEqualTo(200);
         assertThat(field(last.body(), "totalPaise")).isEqualTo(15000);
         assertThat(field(last.body(), "comparedWithYearBefore")).isNull();   // nothing older than five years is read
-        assertThat(get("/salon/dashboard/income-year?year=2021", owner).status()).isEqualTo(400);
+        assertThat(get("/salon/dashboard/income-year?year=2020", owner).status()).isEqualTo(400);
     }
 
     @Test

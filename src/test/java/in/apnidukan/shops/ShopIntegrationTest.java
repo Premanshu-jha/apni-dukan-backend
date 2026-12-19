@@ -305,7 +305,7 @@ class ShopIntegrationTest {
                 .status()).isEqualTo(400);
 
         // Approved, its name and address locked: what kind of salon it is needs no code and no new check
-        jdbc.update("UPDATE shops SET status = 'APPROVED', ever_approved = true, address_locked = true WHERE id = ?::uuid", made.get("id"));
+        jdbc.update("UPDATE shops SET status = 'APPROVED', ever_approved = true WHERE id = ?::uuid", made.get("id"));
         assertThat(patch("/shops/me", Map.of("version", more.body().get("version"), "name", "Another name"), access)
                 .status()).isEqualTo(403);
         Reply live = patch("/shops/me", Map.of("version", more.body().get("version"), "category", "SPA_WELLNESS",
