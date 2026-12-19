@@ -76,7 +76,7 @@ reply to one of our own emails about a request still goes into that request. "Ne
 ### `GET /api/v1/salons/{id}/barbers?services=a,b`
 200 `{choose, barbers: [{id, name, photoUrl, bestAt: [{serviceId, name}]}]}`: the working barbers who do **all** the chosen
 services. `choose` is false with fewer than two working barbers in the salon: the app shows no choice. 404
-`SALON_NOT_FOUND`; 400 `VALIDATION_FAILED`; 429 `TOO_MANY_REQUESTS` (counted with the other salon reads, 60 a minute).
+`SALON_NOT_FOUND`; 400 `VALIDATION_FAILED`; 409 `NO_BARBER_FOR_SERVICES`; 429 `TOO_MANY_REQUESTS` (counted with the other salon reads, 60 a minute).
 
 ### `GET /api/v1/salons/{id}/availability?...&staffId=`
 With `staffId`: only his free times, and `days` coloured for him. Without: any barber, as today. 409
@@ -101,11 +101,12 @@ if it lands with someone else the request is dropped, because the customer chose
   and `barberChanged`: they asked for someone and it is now with another.
 - Salon (`AppointmentView`): `requestedStaffId` (null: any barber) and `requestedStaffName`.
 - `POST /salon/appointments/{id}/reassign` works as today; the request stays recorded. A customer who asked for a barber
-  gets `BOOKING_REQUESTED_BARBER_CHANGED` ("You asked for Raju. Your booking is now with Suresh. Keep it, move it or
-  cancel it."); everyone else gets today's `BOOKING_BARBER_CHANGED`.
+  gets `BOOKING_YOUR_BARBER_CHANGED` ("You asked for Raju at …. Your booking on … is now with Suresh. You can keep it,
+  move it or cancel it."); everyone else gets today's `BOOKING_BARBER_CHANGED`.
 - A late cancel after the salon changed the requested barber gives no strike.
 
 ### "Best at"
-`PUT /api/v1/salon/staff/{id}/best-at {serviceIds}`, owner only. 0 to 3 services, each active and done by him; the list
-replaces the one before. 400 `VALIDATION_FAILED`, 403, 404. The barber answers gain `bestAt: [serviceId]`.
+`PUT /api/v1/salon/staff/{id}/best-at {version, serviceIds}`, owner only. 0 to 3 services, each active and done by him; the list
+replaces the one before. 400 `VALIDATION_FAILED`, 403 `OWNER_ONLY`, 404
+`STAFF_NOT_FOUND`, 409 `STAFF_CHANGED` (an old `version`). The barber answers gain `bestAt: [serviceId]`.
 Switching a service off, removing it, or taking it from him removes it from his "Best at" in the same transaction.

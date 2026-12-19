@@ -1485,3 +1485,24 @@ Tests: `LIT` = `LoyaltyIntegrationTest`, `LT` = `LoyaltyTest`, `PCIT` = `PlanCha
 | 33.31 | Last Lows: the same verified email verified again | `email_verified_at` unchanged (a day-old email stays day-old); no second `EMAIL_ADDED` | AIT `verifyingTheSameEmailAgainKeepsWhenItWasVerified` | OK-tested |
 | 33.32 | Last Lows: a short email in `EMAIL_ADDED` | Local part of 3 letters or fewer: 1 letter and the domain's first label masked ("a•••@g•••.com"); longer: "pr•••@gmail.com" | MDT `aLongLocalPartShowsTwoLettersAndTheDomainAShortOneOneLetterAndTheDomainMaskedToo` | OK-tested |
 | 33.33 | M1/M2: a deleted account's devices and cancelled alerts | The device delete re-checks the account is deleted on the row; a cancel (cancelPending*) empties a message for exactly some devices of a deleted account, as record and giveUp do | AIT `aCancelledMessageForExactlySomeDevicesOfADeletedAccountIsEmptied`; L2 test | OK-tested |
+
+## 34. Round 2026-12 (Arjun; `feat/round-2026-12` from main `4f15cf2`; V251 on; contract: `docs/round-2026-12/api.md`)
+
+SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it in GitHub's CI.
+
+### 34a. Choose a barber and "Best at" (V251–V252)
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.1 | Pick services, see the barbers | Only those who do all of them, with photo, name and "Best at" (active services only); none does them all: 409 `NO_BARBER_FOR_SERVICES` | SBIT `theBarbersToChooseFromDoAllTheServices…` | OK-tested |
+| 34.2 | One working barber | `choose: false`: the app shows no choice | SBIT same | OK-tested |
+| 34.3 | Free times with a barber chosen / with any barber | Only his / as before | SBIT `aChosenBarbersFreeTimesAreHisOwn…` | OK-tested |
+| 34.4 | **Many at once:** two customers ask for the same barber at the same moment | One gets him; the other 409 `SLOT_TAKEN` with his own nearest times (never the one just taken) and `anyBarberFree`. Never swapped for someone else | SBIT `twoCustomersRacingForTheSameChosenBarber…` | OK-tested |
+| 34.5 | The barber is switched off while the booking arrives | 409 `BARBER_NOT_AVAILABLE`, nothing booked | SBIT `aChosenBarberBeingSwitchedOffIsRefusedNotSwapped` | OK-tested |
+| 34.6 | Double tap / the same key with another barber | The same booking / 409 `IDEMPOTENCY_KEY_REUSED` | SBIT `theSameKeyWithAnotherBarberIsAnotherBooking` | OK-tested |
+| 34.7 | The salon gives a requested booking to someone else | "Requested: Raju" stays for the salon; the customer is told by name (`BOOKING_YOUR_BARBER_CHANGED`, six languages) and may cancel without a strike until the start | SBIT `givingAwayARequestedBooking…` | OK-tested |
+| 34.8 | The same with "Any barber" | Today's message; the late-cancel rule unchanged | SBIT `aBookingWithAnyBarberGivenAway…` | OK-tested |
+| 34.9 | Moving a booking, with and without a chosen barber | With one: only him. Without: him first; landing with another drops the request | SBIT `movingWithAChosenBarber…` | OK-tested |
+| 34.10 | "Best at": four, a service he doesn't do, one switched off, a barber trying, an old version | 400, 400, 400, 403 `OWNER_ONLY`, 409 `STAFF_CHANGED` | SBIT `bestAtTakesUpToThree…` | OK-tested |
+| 34.11 | A "Best at" service is switched off, or taken from him | Gone from his list in the same save; switched on again, it isn't ticked by itself | SBIT same | OK-tested |
+| 34.12 | An app from before this round | Sends no `staffId`: any barber, as before; new fields in answers are ignored | every older booking test, unchanged | OK-tested |

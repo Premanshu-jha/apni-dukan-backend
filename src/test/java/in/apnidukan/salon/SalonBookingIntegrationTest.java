@@ -649,6 +649,204 @@ class SalonBookingIntegrationTest {
         assertThat(count("push_subscriptions")).isZero();
     }
 
+    // ---------- choosing a barber (V251) ----------
+
+    @Test
+    void theBarbersToChooseFromDoAllTheServicesWithTheirPhotoAndWhatTheyAreBestAt() {
+        UUID photo = id(upload(owner, salon, "STAFF_PHOTO", 4));
+        assertThat(put("/salon/staff/" + raju + "/photo", Map.of("fileId", photo.toString()), owner).status())
+                .isEqualTo(200);
+        assertThat(bestAt(raju, List.of(beard), owner).status()).isEqualTo(200);
+
+        Object both = get("/salons/" + salon + "/barbers?services=" + haircut, customer).body();
+        assertThat(field(both, "choose")).isEqualTo(true);
+        List<?> cards = (List<?>) field(both, "barbers");
+        assertThat(cards).extracting(c -> field(c, "name")).containsExactly("Raju", "Sunil");
+        assertThat((String) field(cards.get(0), "photoUrl")).startsWith("http");
+        assertThat(field(cards.get(1), "photoUrl")).isNull();
+        assertThat((List<?>) field(cards.get(0), "bestAt")).singleElement()
+                .satisfies(b -> assertThat(field(b, "name")).isEqualTo("Beard trim"));
+
+        // Only those who do all of them
+        Object one = get("/salons/" + salon + "/barbers?services=" + haircut + "," + beard, customer).body();
+        assertThat((List<?>) field(one, "barbers")).extracting(c -> field(c, "name")).containsExactly("Raju");
+        Reply nobody = get("/salons/" + salon + "/barbers?services=" + beard + "," + facial, customer);
+        assertThat(field(nobody.body(), "code")).as(nobody.text()).isEqualTo("NO_BARBER_FOR_SERVICES");
+
+        // One working barber: the app shows no choice
+        jdbc.update("UPDATE salon_staff SET active = false WHERE id = ?", sunil);
+        assertThat(field(get("/salons/" + salon + "/barbers?services=" + haircut, customer).body(), "choose"))
+                .isEqualTo(false);
+    }
+
+    @Test
+    void aChosenBarbersFreeTimesAreHisOwnAndAnyBarbersAreUnchanged() {
+        assertThat(book(customer2, at("12:00"), List.of(haircut, beard), UUID.randomUUID()).status()).isEqualTo(201);
+        assertThat(times(haircut.toString())).contains("12:00", "12:15");   // Sunil is free
+        String path = "/salons/" + salon + "/availability?date=2026-11-10&services=" + haircut + "&staffId=";
+        Reply his = get(path + raju, customer);
+        assertThat(((List<?>) field(his.body(), "starts"))).as(his.text()).extracting(s -> field(s, "time"))
+                .contains("11:30", "12:45").doesNotContain("11:45", "12:00", "12:30");
+        assertThat(((List<?>) field(get(path + sunil, customer).body(), "starts")))
+                .extracting(s -> field(s, "time")).contains("12:00");
+        // Not one of this salon's barbers for this, and an unknown one
+        Reply cant = get("/salons/" + salon + "/availability?date=2026-11-10&services=" + facial + "&staffId=" + raju,
+                customer);
+        assertThat(cant.status()).as(cant.text()).isEqualTo(409);
+        assertThat(field(cant.body(), "code")).isEqualTo("BARBER_NOT_AVAILABLE");
+        assertThat(field(get(path + UUID.randomUUID(), customer).body(), "code")).isEqualTo("BARBER_NOT_AVAILABLE");
+    }
+
+    @Test
+    void twoCustomersRacingForTheSameChosenBarberGetHimOnceAndNeverSomeoneElse() throws Exception {
+        List<Reply> replies = race(
+                () -> bookWith(customer, sunil, at("12:00"), List.of(haircut), UUID.randomUUID()),
+                () -> bookWith(customer2, sunil, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        assertThat(replies.stream().map(Reply::status).sorted().toList()).containsExactly(201, 409);
+        Reply won = replies.stream().filter(r -> r.status() == 201).findFirst().orElseThrow();
+        assertThat(staffOf(id(won))).isEqualTo(sunil);
+        assertThat(requestedOf(id(won))).isEqualTo(sunil);
+        assertThat(field(field(won.body(), "requestedBarber"), "name")).isEqualTo("Sunil");
+        Reply lost = replies.stream().filter(r -> r.status() == 409).findFirst().orElseThrow();
+        assertThat(field(lost.body(), "code")).isEqualTo("SLOT_TAKEN");
+        assertThat(field(field(lost.body(), "details"), "anyBarberFree")).isEqualTo(true);   // Raju is
+        // His own nearest times, never the one just taken
+        assertThat((List<?>) field(field(lost.body(), "details"), "nearest")).hasSize(3)
+                .asString().doesNotContain(at("12:00").toString());
+        assertThat(count("appointments")).isEqualTo(1);
+    }
+
+    @Test
+    void aChosenBarberBeingSwitchedOffIsRefusedNotSwapped() throws Exception {
+        try (Held switchOff = new Held(() -> {
+            jdbc.queryForList("SELECT id FROM salon_staff WHERE id = ? FOR UPDATE", raju);
+            jdbc.update("UPDATE salon_staff SET active = false WHERE id = ?", raju);
+        })) {
+            Future<Reply> booking = background(
+                    () -> bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+            waitUntilBlocked("select active from salon_staff");
+            switchOff.commit();
+            Reply r = booking.get(10, TimeUnit.SECONDS);
+            assertThat(r.status()).as(r.text()).isEqualTo(409);
+            assertThat(field(r.body(), "code")).isEqualTo("BARBER_NOT_AVAILABLE");
+        }
+        assertThat(count("appointments")).isZero();
+    }
+
+    @Test
+    void theSameKeyWithAnotherBarberIsAnotherBooking() {
+        UUID key = UUID.randomUUID();
+        UUID b = id(bookWith(customer, sunil, at("12:00"), List.of(haircut), key));
+        assertThat(id(bookWith(customer, sunil, at("12:00"), List.of(haircut), key))).isEqualTo(b);   // a retry
+        for (Reply other : List.of(bookWith(customer, raju, at("12:00"), List.of(haircut), key),
+                book(customer, at("12:00"), List.of(haircut), key))) {
+            assertThat(other.status()).as(other.text()).isEqualTo(409);
+            assertThat(field(other.body(), "code")).isEqualTo("IDEMPOTENCY_KEY_REUSED");
+        }
+        assertThat(count("appointments")).isEqualTo(1);
+    }
+
+    @Test
+    void givingAwayARequestedBookingKeepsTheRequestTellsTheCustomerAndACancelIsNeverLate() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        CLOCK.set(at("11:30"));   // inside the last hour: a cancel would be late
+        Reply given = post("/salon/appointments/" + b + "/reassign", Map.of("staffId", sunil.toString()), owner);
+        assertThat(given.status()).as(given.text()).isEqualTo(200);
+        assertThat(field(given.body(), "requestedStaffId")).isEqualTo(raju.toString());
+        assertThat(field(given.body(), "requestedStaffName")).isEqualTo("Raju");
+        assertThat(get("/salon/day?date=2026-11-10", owner).text()).contains("\"requestedStaffName\":\"Raju\"");
+        assertThat(jobs(b)).contains("BOOKING_YOUR_BARBER_CHANGED:PENDING").doesNotContain("BOOKING_BARBER_CHANGED:PENDING");
+
+        Object mine = get("/bookings/" + b, customer).body();
+        assertThat(field(field(mine, "barber"), "name")).isEqualTo("Sunil");
+        assertThat(field(field(mine, "requestedBarber"), "name")).isEqualTo("Raju");
+        assertThat(field(mine, "barberChanged")).isEqualTo(true);
+        assertThat(field(mine, "lateCancelFrom")).isEqualTo(at("12:00").toString());
+        Reply cancelled = post("/bookings/" + b + "/cancel", Map.of(), customer);
+        assertThat(field(cancelled.body(), "countedAsLate")).as(cancelled.text()).isEqualTo(false);
+        assertThat(count("customer_strikes")).isZero();
+    }
+
+    @Test
+    void aBookingWithAnyBarberGivenAwayIsToldAsBeforeAndItsCancelStaysLate() {
+        UUID b = id(book(customer, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        assertThat(requestedOf(b)).isNull();
+        CLOCK.set(at("11:30"));
+        UUID to = staffOf(b).equals(raju) ? sunil : raju;
+        assertThat(post("/salon/appointments/" + b + "/reassign", Map.of("staffId", to.toString()), owner).status())
+                .isEqualTo(200);
+        assertThat(jobs(b)).contains("BOOKING_BARBER_CHANGED:PENDING").doesNotContain("BOOKING_YOUR_BARBER_CHANGED:PENDING");
+        assertThat(field(post("/bookings/" + b + "/cancel", Map.of(), customer).body(), "countedAsLate"))
+                .isEqualTo(true);
+    }
+
+    @Test
+    void movingWithAChosenBarberKeepsToHimAndWithoutOneDropsTheRequestOnlyWhenItLandsElsewhere() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        book(customer2, at("13:00"), List.of(haircut, beard), UUID.randomUUID());   // Raju is busy at 13:00
+        Reply taken = post("/bookings/" + b + "/reschedule", Map.of("startAt", at("13:00").toString(), "staffId",
+                raju.toString()), customer);
+        assertThat(field(taken.body(), "code")).as(taken.text()).isEqualTo("SLOT_TAKEN");
+        assertThat(field(field(taken.body(), "details"), "anyBarberFree")).isEqualTo(true);
+        assertThat(staffOf(b)).isEqualTo(raju);
+
+        // Any barber, landing with the same one: still his
+        assertThat(post("/bookings/" + b + "/reschedule", Map.of("startAt", at("15:00").toString()), customer)
+                .status()).isEqualTo(200);
+        assertThat(staffOf(b)).isEqualTo(raju);
+        assertThat(requestedOf(b)).isEqualTo(raju);
+        // Any barber, landing with someone else: the time was chosen over him
+        assertThat(post("/bookings/" + b + "/reschedule", Map.of("startAt", at("13:00").toString()), customer)
+                .status()).isEqualTo(200);
+        assertThat(staffOf(b)).isEqualTo(sunil);
+        assertThat(requestedOf(b)).isNull();
+        // The same time with another barber is a move too
+        assertThat(post("/bookings/" + b + "/reschedule", Map.of("startAt", at("16:00").toString()), customer)
+                .status()).isEqualTo(200);
+        assertThat(post("/bookings/" + b + "/reschedule", Map.of("startAt", at("16:00").toString(), "staffId",
+                raju.toString()), customer).status()).isEqualTo(200);
+        assertThat(staffOf(b)).isEqualTo(raju);
+        assertThat(requestedOf(b)).isEqualTo(raju);
+    }
+
+    @Test
+    void bestAtTakesUpToThreeOfHisOwnActiveServicesAndLosesOneThatGoes() {
+        UUID shave = id(post("/salon/services", service("Shave", 15, 7000), owner));
+        UUID oil = id(post("/salon/services", service("Oil massage", 30, 20000), owner));
+        assertThat(put("/salon/staff/" + raju + "/services", Map.of("version", rajuVersion(), "serviceIds",
+                List.of(haircut, beard, shave, oil)), owner).status()).isEqualTo(200);
+        Reply set = bestAt(raju, List.of(haircut, beard, shave), owner);
+        assertThat((List<?>) field(set.body(), "bestAt")).as(set.text()).hasSize(3);
+
+        assertThat(bestAt(raju, List.of(haircut, beard, shave, oil), owner).status()).isEqualTo(400);   // four
+        assertThat(bestAt(raju, List.of(facial), owner).status()).isEqualTo(400);   // he doesn't do it
+        assertThat(bestAt(raju, List.of(haircut), linkBarber(sunil, "9000000202")).text()).contains("OWNER_ONLY");
+        assertThat(put("/salon/staff/" + raju + "/best-at", Map.of("version", 0, "serviceIds", List.of(haircut)),
+                owner).text()).contains("STAFF_CHANGED");
+
+        // Switched off: gone from his list, also once it is switched on again
+        long version = ((Number) field(((List<?>) get("/salon/services", owner).body()).stream()
+                .filter(x -> shave.toString().equals(field(x, "id"))).findFirst().orElseThrow(), "version"))
+                .longValue();
+        Reply off = patch("/salon/services/" + shave, Map.of("version", version, "active", false), owner);
+        assertThat(off.status()).as(off.text()).isEqualTo(200);
+        assertThat(bestAtOf(raju)).containsExactlyInAnyOrder(haircut, beard);
+        assertThat(bestAt(raju, List.of(shave), owner).status()).isEqualTo(400);   // off
+        patch("/salon/services/" + shave, Map.of("version", field(off.body(), "version"), "active", true), owner);
+        assertThat(bestAtOf(raju)).containsExactlyInAnyOrder(haircut, beard);
+        // Taken from him: gone; what he keeps stays
+        assertThat(put("/salon/staff/" + raju + "/services", Map.of("version", rajuVersion(), "serviceIds",
+                List.of(haircut, oil)), owner).status()).isEqualTo(200);
+        assertThat(bestAtOf(raju)).containsExactly(haircut);
+        assertThat(bestAt(raju, List.of(), owner).status()).isEqualTo(200);
+        assertThat(bestAtOf(raju)).isEmpty();
+    }
+
+    private List<UUID> bestAtOf(UUID staffId) {
+        return jdbc.queryForList("SELECT service_id FROM staff_services WHERE staff_id = ? AND best_at", UUID.class,
+                staffId);
+    }
+
     @Test
     void reschedulingToAnOverlappingTimeMovesTheSameRowAndTheReminder() {
         UUID b = id(book(customer, at("12:00"), List.of(haircut, beard), UUID.randomUUID()));
@@ -2720,6 +2918,21 @@ class SalonBookingIntegrationTest {
         Map<String, Object> body = Map.of("salonId", salon.toString(), "serviceIds", services,
                 "startAt", start.toString());
         return call(HttpMethod.POST, "/bookings", body, who, key);
+    }
+
+    /** As book, with a chosen barber. */
+    private Reply bookWith(UUID who, UUID staffId, Instant start, List<UUID> services, UUID key) {
+        return call(HttpMethod.POST, "/bookings", Map.of("salonId", salon.toString(), "serviceIds", services,
+                "startAt", start.toString(), "staffId", staffId.toString()), who, key);
+    }
+
+    private Reply bestAt(UUID staffId, List<UUID> services, UUID who) {
+        Object version = jdbc.queryForObject("SELECT version FROM salon_staff WHERE id = ?", Long.class, staffId);
+        return put("/salon/staff/" + staffId + "/best-at", Map.of("version", version, "serviceIds", services), who);
+    }
+
+    private UUID requestedOf(UUID appointment) {
+        return jdbc.queryForObject("SELECT requested_staff_id FROM appointments WHERE id = ?", UUID.class, appointment);
     }
 
     private Reply walkIn(UUID who, List<UUID> services, UUID staffId, UUID key) {
