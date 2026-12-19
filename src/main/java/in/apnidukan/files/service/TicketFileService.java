@@ -43,6 +43,7 @@ import java.util.UUID;
  *       hidden details (where it was taken), PDFs are kept as they came.</li>
  *   <li>A video (MP4, MOV or WebM, at most 100 MB) goes from the phone straight to R2 with a one-time upload link,
  *       then {@link #completeVideo} checks what arrived (size and first bytes), as the salon video does.</li>
+ *   <li>A recorded voice message ({@link #uploadVoice}: at most 5 MB and 3 minutes) comes through here too.</li>
  * </ul>
  * At most {@value #MAX_PER_DAY} uploads per person a day (India day), files and video links together.
  */
@@ -51,6 +52,9 @@ public class TicketFileService {
 
     public static final long MAX_FILE_BYTES = FileService.MAX_BYTES;
     public static final long MAX_VIDEO_BYTES = 100L * 1024 * 1024;
+    /** A voice message: 3 minutes are well under 2 MB from any phone's recorder. */
+    public static final long MAX_VOICE_BYTES = 5L * 1024 * 1024;
+    static final Duration MAX_VOICE = Duration.ofMinutes(3);
     public static final int MAX_PER_DAY = 30;
     /**
      * A file of a kind we don't show (anything but a JPEG/PNG photo, a PDF or a video): stored and served as this, and
@@ -121,11 +125,51 @@ public class TicketFileService {
             contentType = DOWNLOAD_ONLY;
             extension = "bin";
         }
+        return keep(user, bytes, contentType, extension, cleanName(upload.getOriginalFilename()), null);
+    }
+
+    /**
+     * A recorded voice message: what it is and how long it plays are read from the file (VoiceFormat), never taken
+     * from the phone. Kept as it came: a recorder writes nothing about the person or the place into it. 400
+     * EMPTY_FILE, 413 FILE_TOO_LARGE, 400 UNSUPPORTED_FILE_TYPE, 413 VOICE_TOO_LONG, 429 TOO_MANY_UPLOADS (the same 30
+     * a day as every ticket file).
+     */
+    public StoredFile uploadVoice(MultipartFile upload) {
+        CurrentUser user = currentUser.get();
+        if (upload == null || upload.isEmpty()) {
+            throw ApiException.badRequest("EMPTY_FILE", "The file is empty");
+        }
+        if (upload.getSize() > MAX_VOICE_BYTES) {
+            throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "FILE_TOO_LARGE",
+                    "This voice message is too big. Record a shorter one.");
+        }
+        byte[] bytes;
+        try {
+            bytes = upload.getBytes();   // at most 5 MB
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not read the uploaded file", e);
+        }
+        VoiceFormat.Voice voice = VoiceFormat.read(bytes).orElseThrow(() -> ApiException.badRequest(
+                "UNSUPPORTED_FILE_TYPE", "That isn't a voice recording we can play. Record it again."));
+        if (voice.length().compareTo(MAX_VOICE.plusSeconds(1)) > 0) {   // recorders stop a moment late
+            throw new ApiException(HttpStatus.CONTENT_TOO_LARGE, "VOICE_TOO_LONG",
+                    "A voice message can be at most 3 minutes. Record a shorter one, or send two.");
+        }
+        int seconds = (int) Math.max(1, Math.round(voice.length().toMillis() / 1000.0));
+        return keep(user, bytes, voice.format().contentType(), voice.format().extension(), null, seconds);
+    }
+
+    /** Records a checked file of this person and stores its bytes. */
+    private StoredFile keep(CurrentUser user, byte[] bytes, String contentType, String extension, String name,
+                            Integer seconds) {
         Instant now = clock.instant();
         UUID id = UUID.randomUUID();
         String key = "%s/%s/%s.%s".formatted(FilePurpose.TICKET_FILE.folder(), user.userId(), id, extension);
         StoredFile file = new StoredFile(id, null, FilePurpose.TICKET_FILE, key, contentType, bytes.length,
-                sha256(bytes), cleanName(upload.getOriginalFilename()), user.userId(), now);
+                sha256(bytes), name, user.userId(), now);
+        if (seconds != null) {
+            file.lasting(seconds);
+        }
         // Counted, recorded and queued (due in a day, until a message carries it) under the person's lock, so uploads
         // at the same moment can't pass the daily limit together; if the bytes then fail to go up, the queue deletes
         // the row (and anything that did arrive) all the same, and its id was never given out.

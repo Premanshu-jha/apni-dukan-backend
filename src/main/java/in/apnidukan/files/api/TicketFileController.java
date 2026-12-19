@@ -28,10 +28,14 @@ import java.util.UUID;
 @RequestMapping("/api/v1/files/ticket")
 public class TicketFileController {
 
-    /** What a ticket file is, as the apps need it before sending. */
-    public record TicketFile(UUID id, String contentType, long sizeBytes, String name) {
+    /**
+     * What a ticket file is, as the apps need it before sending.
+     * @param durationSeconds how long a voice message plays; null for every other file
+     */
+    public record TicketFile(UUID id, String contentType, long sizeBytes, String name, Integer durationSeconds) {
         static TicketFile of(StoredFile f) {
-            return new TicketFile(f.getId(), f.getContentType(), f.getSizeBytes(), f.getOriginalName());
+            return new TicketFile(f.getId(), f.getContentType(), f.getSizeBytes(), f.getOriginalName(),
+                    f.getDurationSeconds());
         }
     }
 
@@ -49,6 +53,16 @@ public class TicketFileController {
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<TicketFile> upload(@RequestPart("file") MultipartFile file) {
         return ResponseEntity.status(HttpStatus.CREATED).body(TicketFile.of(files.upload(file)));
+    }
+
+    /**
+     * A recorded voice message (WebM or Ogg with Opus, MP4 or bare AAC), at most 5 MB and 3 minutes; both are read from
+     * the file itself. 201. 400 EMPTY_FILE, UNSUPPORTED_FILE_TYPE; 413 FILE_TOO_LARGE, VOICE_TOO_LONG; 429
+     * TOO_MANY_UPLOADS.
+     */
+    @PostMapping(value = "/voice", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<TicketFile> voice(@RequestPart("file") MultipartFile file) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(TicketFile.of(files.uploadVoice(file)));
     }
 
     /** 201 with the one-time link to PUT the video to (with exactly this Content-Type), valid 15 minutes. */

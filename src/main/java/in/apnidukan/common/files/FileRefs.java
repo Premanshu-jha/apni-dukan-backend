@@ -84,9 +84,15 @@ public interface FileRefs {
      * @param contentType e.g. image/jpeg
      * @param uploadedBy  who sent it
      * @param name        the name it had on the phone or computer; may be null
+     * @param durationSeconds how long a voice message plays; null for every other file
      */
     record FileRef(UUID id, UUID shopId, String purpose, String contentType, UUID uploadedBy, long sizeBytes,
-                   String name) {
+                   String name, Integer durationSeconds) {
+
+        public FileRef(UUID id, UUID shopId, String purpose, String contentType, UUID uploadedBy, long sizeBytes,
+                       String name) {
+            this(id, shopId, purpose, contentType, uploadedBy, sizeBytes, name, null);
+        }
 
         public boolean isPhoto() {
             return contentType.startsWith("image/");

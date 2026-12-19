@@ -82,7 +82,7 @@ public class FileRefService implements FileRefs {
     @Transactional(readOnly = true)
     public Optional<FileRef> find(UUID fileId) {
         return repository.findById(fileId).map(f -> new FileRef(f.getId(), f.getShopId(), f.getPurpose().name(),
-                f.getContentType(), f.getUploadedBy(), f.getSizeBytes(), f.getOriginalName()));
+                f.getContentType(), f.getUploadedBy(), f.getSizeBytes(), f.getOriginalName(), f.getDurationSeconds()));
     }
 
     @Override
