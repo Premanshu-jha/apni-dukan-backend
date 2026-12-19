@@ -1504,6 +1504,8 @@ SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it i
 | 34.5 | The barber is switched off while the booking arrives | 409 `BARBER_NOT_AVAILABLE`, nothing booked | SBIT `aChosenBarberBeingSwitchedOffIsRefusedNotSwapped` | OK-tested |
 | 34.6 | Double tap / the same key with another barber | The same booking / 409 `IDEMPOTENCY_KEY_REUSED` | SBIT `theSameKeyWithAnotherBarberIsAnotherBooking` | OK-tested |
 | 34.7 | The salon gives a requested booking to someone else | "Requested: Raju" stays for the salon; the customer is told by name (`BOOKING_YOUR_BARBER_CHANGED`, six languages) and may cancel without a strike until the start | SBIT `givingAwayARequestedBooking…` | OK-tested |
+| 34.7a | Given on again (Raju asked for, then Suresh, then Imran), then back to Raju | Told each time: "You asked for Raju… now with …"; back with Raju: the usual message | SBIT `whoeverItIsGivenToNext…` | OK-tested |
+| 34.7b | Someone collecting barbers' faces: over 200 lists of barbers in a day | 429 `TOO_MANY_REQUESTS`; booking with any barber still works | SBIT `theListsOfBarbersAreLimitedADay` | OK-tested |
 | 34.8 | The same with "Any barber" | Today's message; the late-cancel rule unchanged | SBIT `aBookingWithAnyBarberGivenAway…` | OK-tested |
 | 34.9 | Moving a booking, with and without a chosen barber | With one: only him. Without: him first; landing with another drops the request | SBIT `movingWithAChosenBarber…` | OK-tested |
 | 34.10 | "Best at": four, a service he doesn't do, one switched off, a barber trying, an old version | 400, 400, 400, 403 `OWNER_ONLY`, 409 `STAFF_CHANGED` | SBIT `bestAtTakesUpToThree…` | OK-tested |
@@ -1554,9 +1556,17 @@ SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceForm
 | 34.34 | "Problem with a salon" about a visit: their own / someone else's | The team sees the number and the salon / 404 `BOOKING_NOT_FOUND`, nothing saved | SCI `aProblemWithASalon…` | OK-tested |
 | 34.35 | Our reply to someone who uses both apps | Told in the app they last wrote in | SCI `ourAnswerIsTold…` | OK-tested |
 | 34.36 | With a verified email | One acknowledgement by email per request, not one per message | SCI `withAVerifiedEmail…` | OK-tested |
-| 34.37 | Over 60 messages an hour | 429 `TOO_MANY_MESSAGES` with Retry-After | SCI `sixtyMessagesAnHour…` | OK-tested |
+| 34.37 | Over 60 messages an hour; over 150 in 24 hours (50 without an email) | 429 `TOO_MANY_MESSAGES` with Retry-After | SCI `sixtyMessagesAnHour…`, `aDayHasItsOwnLimit…` | OK-tested |
+| 34.37a | **Many at once:** a repeated send, or a script past its limit, while the helpdesk lock is held | Answered at once, without waiting for it | SCI `aRepeatedSendAndOnePastTheLimitNeverWait…` | OK-tested |
+| 34.37b | Our answer took its number before his own message but became visible after it, while others wrote 40 | `after=` still brings it | SCI `aMessageThatBecameVisibleLate…` | OK-tested |
+| 34.37c | She writes while her account is being deleted | The message waits for the deletion, then 401; no ticket or email left | SCI `aMessageWrittenWhileTheAccountIsBeingDeleted…` | OK-tested |
+| 34.37d | The team opens a request of 220 messages | The newest 100, then 100, then 20 | SCI `theTeamReadsALongRequestAPageAtATime` | OK-tested |
+| 34.37e | Over 120 calls a minute | 429 `TOO_MANY_REQUESTS` | read (RateLimiter, shared code) | OK-reviewed |
 | 34.38 | A voice message alone, from Android and iPhone recorders | Sent without words, with its length | SCI `aVoiceMessageNeedsNoWords…`, VFT `everyKindPhonesRecord…` | OK-tested |
-| 34.39 | A video, a text named .webm, over 3 minutes, a cut-off or scrambled file | Refused, never a hang or a 500 | SCI `aVideoATextOrTooLong…`, VFT `cutOffOrScrambled…` | OK-tested |
+| 34.39 | A video, a text named .webm, over 3 minutes, a cut-off or scrambled file, a zip or a page added after the sound | Refused, never a hang or a 500 | SCI `aVideoATextOrTooLong…`, VFT `cutOffOrScrambled…`, `anythingAfterTheRecording…` | OK-tested |
+| 34.39a | A recorder that writes the place or the phone into the file | Blanked before it is stored; the sound is untouched | VFT `whatThePhoneWroteBesideTheSound…` | OK-tested |
+| 34.39b | A file named "bill[turned text]gpj.exe" | Kept and shown as "billgpj.exe" | TicketFileNameTest | OK-tested |
+| 34.39c | One person has 150 MB with us and no email; then verifies one | 409 `FILES_FULL`; then room again, up to 500 MB | SCI `whatOnePersonHasStored…` | OK-tested |
 | 34.40 | A new email to support@: from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
 | 34.41 | A reply to one of our emails, its sender proven by Cloudflare and the ticket's own account (or, on a ticket with no account, its address) | Goes onto its ticket and opens it again if resolved, with its files | HIT `aReplyToAResolvedTicket…`, `aReplyFromTheirNewVerifiedEmail…`, `everyFileOfAnEmail…` | OK-tested |
 | 34.42 | Someone else quotes the number; an unproven sender with the ticket's own address; an address the account gave up | Nothing is added, no ticket, no file stored | HIT `aReplyToAResolvedTicket…`, `anUnprovenReplyIsNeverAdded`, `anEmailFromAnAddressTheyGaveUpIsNeverAdded` | OK-tested |
@@ -1578,4 +1588,5 @@ GEI = GoogleEmailIntegrationTest (its own key pair and key server, never Google'
 | 34.49 | The address is on another account / isn't Google's to vouch for | 409 `EMAIL_IN_USE` / 400 `GOOGLE_EMAIL_NOT_PROVEN` | GEI `anEmailAnotherAccountHas…` | OK-tested |
 | 34.50 | Replacing a verified email | 403 `PHONE_CODE_REQUIRED` until the code sent to the phone is given; the refusal doesn't use up the token | GEI `replacingAVerifiedEmail…` | OK-tested |
 | 34.51 | Over 20 calls an hour / signed out | 429 / 401 | GEI `triesAreLimited…` | OK-tested |
-| 34.52 | `GOOGLE_SIGN_IN_CLIENT_IDS` not set; Google's keys don't answer | 503 `GOOGLE_SIGN_IN_OFF` / `SERVICE_BUSY`; the emailed code still works | read (`GoogleEmail`, `GoogleKeys`) | OK-reviewed |
+| 34.52 | `GOOGLE_SIGN_IN_CLIENT_IDS` not set; Google's keys don't answer | 503 `GOOGLE_SIGN_IN_OFF` / `SERVICE_BUSY`; the emailed code still works | read (`GoogleEmail`); GoogleIdTokensTest `aRealLookingToken…` | OK-tested (the keys) |
+| 34.53 | A text that isn't a token, on a server that has read no key yet | 400, not "try again" | GoogleIdTokensTest `whatIsNoToken…`, GEI `triesAreLimited…` | OK-tested |

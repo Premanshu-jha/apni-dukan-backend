@@ -25,6 +25,10 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   migrations run at start), health checked; 2. admin; 3. partner and customer apps; 4. websites and policy texts.
 - **Rollback:** the app screens first, then the backend. The old backend runs on the new schema: every new column is
   nullable or has a default, and no old check gets narrower. Migrations are never undone.
+  - While an old server runs (during the deploy, or after a rollback) it doesn't know `requested_staff_id`: when the customer
+    moves such a booking and it lands with another barber, the old request stays on it. Afterwards that booking shows "asked
+    for Raju, with Suresh" though the salon gave nothing away, and its cancel isn't counted as late. Nothing is lost and
+    nobody is charged; it ends with the visit. An old server also sends the usual "Your barber changed" message.
   - Left behind by a rollback: a booking's request for a barber is kept but not shown; chat tickets show as ordinary
     app tickets; a ticket from someone without an email has no address for the old code's emails (it is answered in
     the app).
@@ -66,7 +70,8 @@ Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 | 400 | `FILE_NOT_FOUND` | a file not theirs, or deleted after a day unsent |
 | 404 | `BOOKING_NOT_FOUND` | not the caller's booking (the same answer whether or not it exists) |
 | 409 | `FILE_ALREADY_SENT` | a file that went with another message |
-| 429 | `TOO_MANY_MESSAGES` | over 60 messages an hour; `Retry-After` |
+| 429 | `TOO_MANY_MESSAGES` | over 60 messages an hour, or 150 in 24 hours (50 without a verified email); `Retry-After` |
+| 429 | `TOO_MANY_REQUESTS` | over 120 calls a minute, reading and writing together; `Retry-After` |
 
 **Which request a message goes to**, decided under the person's lock, so two phones or a double tap never start two: the
 newest open request written in an app; else the newest resolved within 7 days, opened again; else a new one.
@@ -77,6 +82,11 @@ Multipart `file`. 201 with the same answer as `POST /files/ticket`, plus `durati
   MP4/AAC (iPhone) and bare AAC (some Android recorders). A file with a video track is refused.
 - 400 `EMPTY_FILE`, `UNSUPPORTED_FILE_TYPE`; 413 `FILE_TOO_LARGE`, `VOICE_TOO_LONG`; 429 `TOO_MANY_UPLOADS` (the existing
   30 files a person a day, voice included).
+- Nothing may follow the recording in the file, and it must be whole. What a phone writes beside the sound (an MP4's
+  place and phone name) is blanked before it is stored.
+- 409 `FILES_FULL`, on every ticket upload (files, voice, video): one person has 500 MB stored with us, 150 MB without a
+  verified email. Older apps show our sentence.
+- File names lose hidden characters and those that turn the direction of the text.
 - Not sent within a day: deleted, as every ticket file. Sent: kept as long as the request's other files.
 
 ### Email to support
@@ -85,6 +95,11 @@ reply to one of our own emails still goes into that request: its `[CLZ-…]` in 
 and the request's own account by its verified email (on a request with no account: its address). This is checked before any
 file is stored. A message to our WhatsApp number makes no ticket either (STOP and START as today). `POST /helpdesk/inbound` answers the email worker
 `IGNORED` for every other email; the worker needs no change. "New ticket by hand" in admin stays.
+
+### The admin's ticket
+`GET /api/v1/admin/tickets/{id}` now gives the **newest 100** messages and `olderMessages` (true: there are more); `GET
+/api/v1/admin/tickets/{id}/messages?before=<the first one's seq>` gives 100 older ones: `{messages, olderMessages}`. Until the
+admin website has its "Show older messages" button, it shows the newest 100. "My requests" in older apps shows the newest 500.
 
 ### Older apps
 `/helpdesk/tickets...` stays exactly as it is; what is written there shows in the chat and the other way round.
@@ -95,7 +110,8 @@ file is stored. A message to our WhatsApp number makes no ticket either (STOP an
 200 `{choose, barbers: [{id, name, photoUrl, bestAt: [{serviceId, name}]}]}`: the working barbers who do **all** the chosen
 services. `choose` is false with fewer than two working barbers in the salon: the app shows no choice. 404
 `SALON_NOT_FOUND`; 400 `VALIDATION_FAILED`; 409 `NO_BARBER_FOR_SERVICES`; 429 `TOO_MANY_REQUESTS`
-(counted with the other salon reads, 60 a minute).
+(counted with the other salon reads, 60 a minute; and 200 lists of barbers a day per person: they are people's names and
+faces).
 
 ### `GET /api/v1/salons/{id}/availability?...&staffId=`
 With `staffId`: only his free times, and `days` coloured for him. Without: any barber, as today. 409
@@ -272,6 +288,12 @@ matches, or when it is in the customer's **city** and its **name** matches. One 
   pincode's district gives the city (`india_city_districts`: Hyderabad is Hyderabad, Medchal Malkajgiri, Ranga Reddy and
   Sangareddy), or the district itself where no city is listed. A salon is in it by its own pincode. The city an owner
   typed is never used (spellings differ).
+- **At the edges of a city** (checked in `india-cities.csv`):
+  - Delhi and Gurugram are two cities: from Delhi a Gurugram salon is found by name only within 2 km, and the other way
+    round. The wider "Delhi NCR" in the list isn't used for this.
+  - Bibinagar is in Yadadri Bhuvanagiri district, so not in Hyderabad's four: someone there searches that district.
+  - Hosur is in Krishnagiri district, Tamil Nadu: not in Bengaluru, and the other way round.
+  - Someone near a border belongs to the city of the nearest pincode, which can be the neighbour's.
 - No city found: 2 km only, as before. Without `q`: unchanged. The search limit (30 a minute) covers it.
 
 ## 8. Yearly income

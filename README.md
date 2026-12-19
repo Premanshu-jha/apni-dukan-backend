@@ -3366,14 +3366,20 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
   resolved within 7 days (opened again), else a new one. `client_message_id` (unique per author) makes a retry one message.
 - **No email or name needed.** Without a verified email the app's own answer is the acknowledgement (history
   `ACK_IN_APP`), and our reply is a push and a bell entry in the app they last wrote in.
+- **The team's screen** reads the newest 100 messages of a ticket and the older ones a page at a time
+  (`GET /admin/tickets/{id}/messages?before=`).
 - **Visits:** `common.context.SupportVisits` (the salon module) checks that the visit is the caller's and gives its number
   and salon; the admin sees the topic and the visit on the message.
 - **Voice messages:** `POST /files/ticket/voice`. `VoiceFormat` reads the kind and the length from the file's own bytes
-  (WebM, Ogg, MP4, AAC); a video track, over 3 minutes or over 5 MB is refused. Same daily limit, retention and deletion as
+  (WebM, Ogg, MP4, AAC); a video track, anything after the recording, over 3 minutes or over 5 MB is refused, and what the
+  phone wrote beside the sound is blanked. Same daily limit, retention and deletion as
   other ticket files.
-- **Limits:** 60 messages an hour a person, 30 files a day.
+- **Limits:** 60 messages an hour and 150 in 24 hours a person (50 without a verified email), 120 calls a minute, 30 files a
+  day, 500 MB stored (150 MB without a verified email). Limits and repeats are looked at before any lock, then decided
+  under the person's lock; deleting an account takes that lock too.
 - **Email to support makes no ticket.** `TicketService.joins` lets in only a reply to one of our emails; for any other,
-  nothing is saved, no file is stored and nobody is answered. **The copy in the company inbox is then the only one**:
+  nothing is saved, no file is stored and nobody is answered. It must come from a proven sender who is the ticket's own
+  person. **The copy in the company inbox is then the only one**:
   before deploying, check that `GMAIL_COPY` works. `HELPDESK_EMAILS_PER_HOUR` is gone (remove it from Railway if set).
 - **Rollback:** the old code reads every chat ticket; one from someone without an email has no address for its emails, so it
   is answered in the new code only. Emails become tickets again.
