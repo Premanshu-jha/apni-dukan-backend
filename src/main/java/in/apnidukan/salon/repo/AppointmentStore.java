@@ -402,6 +402,13 @@ public class AppointmentStore {
         return jdbc.query("SELECT " + COLUMNS + " FROM appointments WHERE id = ?", ROW, id).stream().findFirst();
     }
 
+    /** These bookings, by id (unknown ones are left out). */
+    public List<Appointment> findAll(Collection<UUID> ids) {
+        return ids.isEmpty() ? List.of() : jdbc.query("SELECT " + COLUMNS + " FROM appointments "
+                + "WHERE id = ANY (string_to_array(?, ',')::uuid[])", ROW,
+                String.join(",", ids.stream().map(UUID::toString).toList()));
+    }
+
     /** Like find, and locks the row (FOR UPDATE) until the transaction ends. */
     public Optional<Appointment> lock(UUID id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM appointments WHERE id = ? FOR UPDATE", ROW, id)
@@ -852,7 +859,8 @@ public class AppointmentStore {
         return jdbc.query("SELECT r.i, a.id, a.shop_id, a.staff_id, a.kind, a.block_type, a.closure_id, a.customer_id, "
                         + "a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, a.started_at, "
                         + "a.started_with_code, a.cancel_reason, a.created_by, a.client_request_id, a.created_at, "
-                        + "a.updated_at FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS r(s, e, i) "
+                        + "a.updated_at, a.requested_staff_id "
+                        + "FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS r(s, e, i) "
                         + "JOIN appointments a ON a.staff_id = ? "
                         + "AND a.time_range && tstzrange(r.s::timestamptz, r.e::timestamptz, '[)') "
                         + "WHERE a." + HOLDING + " ORDER BY r.i, a.starts_at", ps -> {
