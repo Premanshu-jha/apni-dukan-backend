@@ -34,7 +34,7 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
     app tickets; a ticket from someone without an email has no address for the old code's emails (it is answered in
     the app).
   - **Before a rollback, cancel the team's waiting notifications** (the old code doesn't know the admin website's browsers, and
-    would send them to the same person's own customer app): `UPDATE notification_jobs SET status = 'CANCELLED' WHERE type
+    would send them to the same person's own customer app): `UPDATE notification_jobs SET status = 'CANCELLED', finished_at = now() WHERE type
     LIKE 'TEAM!_%' ESCAPE '!' AND status = 'PENDING';`, once the new servers have stopped.
   - "Best at" ticks stay in the database, unseen. The old code doesn't know the rule that a service switched off leaves the
     list, so after coming back an owner may find a tick on a service he switched off and on meanwhile; he unticks it.
