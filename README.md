@@ -1916,7 +1916,8 @@ page, see "Pages" below),
 409 `TOO_LATE_TO_MOVE`, so moving can't dodge a late-cancel strike; `canMove` says when),
 `PUT /bookings/{id}/earlier-alert {on}` ("tell me if an earlier slot opens", see "Earlier-slot alerts"),
 `PATCH /auth/me {name}`.
-The customer picks services and a time; the backend picks the barber. Another person's booking is 404.
+The customer picks services and a time, and may choose a barber (`GET /salons/{id}/barbers`, `staffId` on free times,
+booking and moving: "Choosing a barber" below); with any barber, the backend picks him. Another person's booking is 404.
 
 **Salon (`/api/v1/salon/...`):**
 
@@ -1943,6 +1944,18 @@ IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privac
 customers too, so a helper sees an online customer's number on that booking while it is ahead or in progress, even
 though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
 that customer; it was so before this round).
+
+### Choosing a barber, and "Best at" (V251–V252; round 2026-12)
+
+The contract is in `docs/round-2026-12/api.md`, part 2. `appointments.requested_staff_id` is who the customer asked for
+(null: any barber); `staff_id` stays who the booking is with, so the salon can still reassign it.
+- **No double booking:** a chosen barber goes through the same steps as any barber (his row locked, then
+  `ex_appointments_no_overlap`), but only he is tried. If it fails, the reason is read again: `BARBER_NOT_AVAILABLE`
+  (switched off, or no longer doing the services) or `SLOT_TAKEN` with his own nearest times and `anyBarberFree`.
+- **Given away by the salon:** the request stays, the customer gets `BOOKING_YOUR_BARBER_CHANGED`, and
+  `lateCancelFrom` becomes the start, so their cancel is never a strike.
+- **"Best at"** is `staff_services.best_at`, so it goes with the row when he no longer does the service; switching a
+  service off clears it under the salon's calendar lock, which `PUT /salon/staff/{id}/best-at` takes too.
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 
@@ -4458,7 +4471,7 @@ accepts but its answer times out, or Redis fails right after a send) one SMS can
 | To the salon: moved | `SMS_TEMPLATE_SALON_BOOKING_MOVED` | `##CUSTOMER##`, `##WHEN##` (the new time), `##BARBER##`, `##BOOKING##` |
 | To the salon: cancelled | `SMS_TEMPLATE_SALON_BOOKING_CANCELLED` | `##CUSTOMER##`, `##WHEN##`, `##BARBER##`, `##BOOKING##` |
 
-In the app only (no SMS): `BOOKING_BARBER_CHANGED`, `BOOKING_NO_SHOW_UNDONE`, `BOOKING_EARLIER_SLOT`,
+In the app only (no SMS): `BOOKING_BARBER_CHANGED`, `BOOKING_YOUR_BARBER_CHANGED`, `BOOKING_NO_SHOW_UNDONE`, `BOOKING_EARLIER_SLOT`,
 `SALON_BOOKING_REASSIGNED`, `SALON_CANCELLED_BY_SALON`, `SALON_WALK_IN_CANCELLED` (to the owner).
 
 Example DLT text for the reminder: "Reminder: {#var#} at {#var#} today, {#var#}. Show code {#var#} at the counter.
