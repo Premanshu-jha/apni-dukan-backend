@@ -131,8 +131,68 @@ Switching a service off, removing it, or taking it from him removes it from his 
 
 ## 3. WhatsApp to walk-ins, through MSG91 (contract only)
 
-Starts after a live test message has worked. Built beside today's `WhatsAppProvider`, so `WalkInWhatsApp` and the send
-queue stay.
+Starts after a live test message has worked. **Everything goes by itself on the day it is due; the owner taps nothing and
+chooses no wording.** It extends today's `WalkInWhatsApp` (the 10:00 job, the queue `whatsapp_messages`, the checks just
+before each send), so there is no second way to send.
+
+### The messages
+| Kind | When | Template and its values |
+| --- | --- | --- |
+| `THANK_YOU` | 10:00 the day after a person's **first completed visit** to this salon; once per person and salon, ever | `clozest_thank_you`: {1} salon, {2} salon code |
+| `COME_BACK` | 10:00 on the day due: about 2 weeks after the last visit (the service's own days), or the customer's usual gap after 3 visits | `clozest_come_back_a`: {1} service, {2} salon, {3} salon code |
+| `BIRTHDAY` | 10:00 on the day | to be named |
+
+- Both templates were submitted to Meta on 19 Dec; the order of values above is the submitted one.
+- Only to a number **without** a Clozest account that said yes at this salon. People with the app get app reminders, free.
+- The thank-you's hour (the day after, 10:00) is my proposal: never late in the evening, and in the job that already runs.
+- Today's first-message forms with two extra links go, and so do the `_FIRST` templates.
+- **The 1-hour reminder goes:** `queueKeptTime`, `remindersFor`, `Kind.REMINDER`; `whatsAppReminderAt` stays in the
+  answers, always null, so older partner apps show no line. Rows waiting at deploy end `SKIPPED`/`RETIRED`.
+- **The yes:** a new version of the tick's words covers "a thank-you after a visit". Yeses under `V1` and `2026-12-17` keep
+  what they covered and never get a thank-you.
+
+### The queue
+- **One message per `(kind, ref_id)`**, unique in the database, queued with `ON CONFLICT DO NOTHING`: the job running twice,
+  or on two servers, queues it once. `ref_id`: the visit; a birthday's as today. The thank-you is also unique on
+  `(shop_id, phone)`, so a second "first visit" can't make another.
+- **Salons take turns.** Each round takes the salons that have something due in the order they last sent, one message each,
+  so one busy salon never uses up the day for the others.
+- **Order when there isn't room for all:** birthdays (they are only right today), then thank-yous, then visit reminders,
+  oldest due first.
+- **Checked just before each send**, in the same transaction as the counts: no STOP, the yes is there and covers this kind,
+  no account meanwhile, not marked "don't remind", the salon is live and on Grow, Pro or the trial, the month and the day
+  have room. A visit reminder also: they haven't come back and have no booking ahead.
+- **No room:** it isn't claimed again and again. Its `send_at` moves to the next time there can be room (the next 10:00), in
+  one statement for all waiting rows. Dropped as `SKIPPED`/`TOO_LATE`: a birthday after its day, a thank-you 3 days after it
+  was due, a visit reminder 7 days after. Messages go between 9 AM and 9 PM only, as today.
+
+### Limits
+- **The salon's month**, as today: Grow and the trial 150, Pro 300.
+- **250 people in any 24 hours, all salons together** (`WHATSAPP_DAILY_PEOPLE`), as Meta counts: different people, rolling, not
+  a calendar day. Every template sent outside a person's 24-hour window shares it, the helpdesk's too.
+  - `whatsapp_day_people`: **one row per phone** with `counted_at` and the message that counted it. A phone counted in the last
+    24 hours costs nothing more.
+  - Deciding: one advisory lock for all servers, count the rows of the last 24 hours (by an index on `counted_at`), write
+    this phone's row. It happens in the transaction that decides and marks the message as being asked, not when it is
+    claimed, and **the lock is gone before MSG91 is called**.
+  - A clear refusal by MSG91 gives back the month's one and the day's (only if this message counted it). `UNKNOWN` keeps
+    both: it may have been sent.
+- **Also, against abuse:**
+  - a salon's share of the day: 30 people; on the trial 10;
+  - one number, from all salons together: 2 messages a week and 4 a month (today's 1 a day per salon stays);
+  - new yeses: 40 a day per salon; more are saved, but nothing goes to them until our team looks;
+  - a salon stops by itself when, over its last 50 messages, 3 people wrote STOP or 10 failed: `PAUSED`, our team is told, and
+    only an admin starts it again;
+  - the admin can stop one salon or all sending at once: `POST /api/v1/admin/whatsapp/pause {shopId?, reason}` and
+    `/resume`, super admins, logged.
+  These numbers are my proposals; they are settings, not words on a screen.
+
+### What may stand in a message
+- The **service** is Clozest's own fixed name for its kind ("Haircut"), never the owner's text.
+- The **salon's name** is the one our team approved. A changed name is used on WhatsApp only after a person has checked it;
+  until then the approved one goes.
+- A value with a link, a run of 6 or more digits, a line break or a direction-changing character is refused when queued
+  (`SKIPPED`/`BAD_VALUE`) and shown to the admin. There is no free text anywhere.
 
 ### Sender: `Msg91WhatsApp implements WhatsAppProvider`
 - `WHATSAPP_PROVIDER` = `cloud` (today's class, the default) or `msg91`. `WHATSAPP_INTEGRATED_NUMBER`,
@@ -140,55 +200,45 @@ queue stay.
 - Template: `POST https://control.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/`, a JSON body, never a query
   string (numbers must not end up in web addresses or logs). One number per call, with our message id as `crqid`.
 - 2xx with `hasError` is a refusal. No answer, 502, 504 or 2xx without `request_id`: `UNKNOWN`, never sent again.
-  MSG91 accepting a message is not "sent": the status comes by webhook.
+  MSG91 accepting a message is not "sent": the status comes by webhook. MSG91's answers are never logged, only our own
+  reason code.
 
 ### Delivery webhook: `POST /api/v1/webhooks/msg91/whatsapp`
-- No sign-in. The header `X-Clozest-Webhook-Secret` is compared in constant time; wrong or missing: 403 and nothing
-  saved. Right: 200 at once, the event kept once (its id is the key) and handled afterwards. An unknown event or another
-  number: 200, ignored. MSG91 pauses a webhook that answers 4xx, so a genuine event never gets one.
-- A status moves a message forward only (`SENT`, `DELIVERED`, `READ`, or `FAILED` with a code). One that arrives before
-  our own send is recorded waits for it.
-- An incoming message is read for STOP and START only (today's word lists). Anything else is dropped, never stored and
-  never a ticket: the team reads it in WhatsApp.
+- No sign-in. The body is refused over 64 KB **before** anything else reads it. The header `X-Clozest-Webhook-Secret` is
+  compared in constant time; wrong or missing: 403 and nothing saved. **With no secret set, everything is refused.**
+  `WHATSAPP_WEBHOOK_SECRET` and `WHATSAPP_WEBHOOK_SECRET_PREVIOUS`: both are accepted while the secret is being changed.
+- Right: 200 at once, the event kept once and handled afterwards. Its key is **message id + status + event type**: MSG91 sends
+  several events for one message. An unknown event or another number: 200, ignored.
+- A status counts only for a message **we** sent (our `crqid` and number must match); it moves forward only (`SENT`,
+  `DELIVERED`, `READ`, or `FAILED` with a code). One that arrives before our own send is recorded waits for it.
+- An incoming message is read for STOP and START only (today's word lists), by **the event's own time**: an older START
+  never undoes a newer STOP. START only undoes a STOP: it is never a yes. Anything else is dropped, never a ticket. Kept:
+  the phone, the word and the time, nothing else.
+- We are alerted when wrong secrets keep coming (10 in an hour) and when messages went but no status came for 6 hours.
 
-### The messages
-| Kind | Template | Values | First message's links |
-| --- | --- | --- | --- |
-| Thank you, after the first completed visit | `clozest_thank_you` | salon, salon code | none: the link carries the code |
-| Time for your next visit | `clozest_come_back_a` (b, c later) | service, salon, salon code | none |
-| Birthday | to be named | name, salon | none |
+### For the owner (read only, and "don't remind")
+Owner only; Grow, Pro and the trial, else 409 `PLAN_FEATURE`. Phone numbers show as the customer list shows them.
+- `GET /api/v1/salon/whatsapp/next?after=`: `{items: [{customerId, name, kind, service, dueOn, waiting}], next}`, soonest first,
+  50 a page. `waiting`: null, `DAY_FULL` or `MONTH_FULL` (it goes by itself when there is room).
+- `GET /api/v1/salon/whatsapp/sent?before=`: `{items: [{customerId, name, kind, service, at, status, reason, cameBackOn}],
+  next}`, newest first, 50 a page. `status`: `SENT`, `DELIVERED`, `READ`, `FAILED` or `NOT_SENT`; what never went is listed too,
+  with its `reason` (`STOPPED`, `NO_YES`, `HAS_APP`, `CAME_BACK`, `TOO_LATE`, `MONTH_FULL`, `PAUSED`, `FAILED`). `cameBackOn`: the
+  day of their first visit within 30 days after it, or null.
+- `GET /api/v1/salon/whatsapp/month` (there today): `{used, cap, month, live}`, gains `paused`.
+- `PUT /api/v1/salon/customers/{id}/reminders {on}`: "Don't remind this person", and back. 200 `{on}`; the same again changes
+  nothing. Off cancels what waits for them at this salon, in the same transaction. It is the salon's own choice: on again
+  never undoes a STOP or a missing yes. 404 for another salon's customer.
 
-Today's first-message forms with two extra links (`WalkInWhatsApp` lines 552-558) go, and so do the `_FIRST` templates. The
-exact order of the values is taken from the approved templates when the code is written.
-
-**The 1-hour reminder goes:** `queueKeptTime`, `remindersFor`, `Kind.REMINDER`; `whatsAppReminderAt` stays in the answers,
-always null, so older partner apps show no line. Rows waiting at deploy end `SKIPPED`/`RETIRED`.
-
-**The yes:** a new version of the tick's words that covers "a thank-you after a visit". Yeses under `V1` and `2026-12-17`
-keep what they covered and never get a thank-you.
-
-### Send to all
-- `GET /api/v1/salon/whatsapp/due?after=`: who can be reminded: `{count, wordings: [{key, text}], items: [{id, name,
-  service, lastVisitOn}], next}`, 50 a page. Only numbers without an account, with a yes, not stopped, not reminded for
-  that visit. Owner only; Grow and Pro (409 `PLAN_FEATURE`).
-- `POST /api/v1/salon/whatsapp/due/send {wording, requestId}`: 202 `{queued, skipped: [{reason, count}]}`. One batch per
-  `requestId` (a double tap answers the first one's). One open batch per salon: 409 `SEND_IN_PROGRESS`. The list is
-  worked out again under the salon's lock, never taken from the app.
-- Every message is checked again as it goes (STOP, the yes, the plan, the salon's month). No free text anywhere.
-
-### Limits
-- Per salon and month as today: Grow and the trial 150, Pro 300.
-- **One daily count for all salons:** `WHATSAPP_DAILY_PEOPLE` (250), one row per India day, counted with one conditional
-  UPDATE in the transaction that claims the message, so two servers can't pass it together. It counts different people,
-  as Meta does. Order when it is short: birthdays, thank-yous, then next-visit batches, oldest first. What doesn't fit
-  waits for the next day, at most 3 days, then `SKIPPED`/`TOO_LATE`.
+There is no endpoint that sends, and none that takes words.
 
 ## 4. Extra messages (contract only, not sold yet)
 
 - `GET /api/v1/salon/whatsapp/packs`: `{available, pack: {messages: 100, pricePaise: 14900}, left}`. `available` is false
   until we switch selling on at Meta's 2,000 a day, and on Start.
-- Buying: a one-time Razorpay order, or Google Play in the Play Store app. Counted once per payment id, used after the
-  month's own messages. Open: whether unused ones expire, and refunds (Neha and Pooja).
+- Buying: a one-time Razorpay order, or Google Play in the Play Store app. **The server sets the price and the number of
+  messages**; the app sends neither. Credited once per payment id, only after the payment is verified with the provider (its
+  amount and order too). Used after the month's own messages. Open: whether unused ones expire, and refunds (Neha and
+  Pooja).
 
 ## 5. Salon sign-up
 
@@ -203,13 +253,17 @@ gain `staffCount` too (customers never see it). Changing either needs no code an
 filter is on. Today's salons have none until their owners pick one.
 
 ### Level (contract only)
-`level`, the same shape as `category`, owner-set, with `GET /salons?level=`. Its values wait for the names. Nullable.
+`level`, the same shape as `category`, with `GET /salons?level=`. Its values wait for the names. Nullable. The owner picks an
+ordinary level himself. **A brand level needs our approval:** `levelRequested` is what he asked for, `level` stays as it was
+until an admin approves it, and only `level` is shown to customers or filtered by.
 
 ### Photos, video and no licence (contract only, until the design is approved)
 - `PUT /shops/me/photos`: `shopPhotoFileId` is the front photo; new `insidePhotoFileIds`, 2 to 6, in order, each shown to
   customers (`insidePhotoUrls` on the salon's page). The video stays for our team only.
-- Live camera only is an app rule: the server can't prove where a photo came from. New photos and videos carry
-  `capturedLive: true`; a person still looks at each. The on-phone dark and blur checks are guidance, not proof.
+- **A photo is shown to customers only after a person approved that photo**, also when a live salon changes one: the approved
+  ones stay up, the new ones wait (`photosWaiting: true` for the owner) and replace them once approved.
+- Live camera only is an app rule: the server can't prove where a photo came from. `capturedLive` is only what the app says;
+  nothing is approved or skipped because of it, and the admin sees it as a claim. A person looks at each. The on-phone dark and blur checks are guidance, not proof.
 - Submit then needs the front photo, 2 inside photos and the video. Older partner apps, which can't send inside photos,
   get 409 `PHOTOS_REQUIRED`, so this rule starts only with the app update rule set.
 - No licence: `registration-document` endpoints answer as today for old apps but nothing asks for it; `registered` is
