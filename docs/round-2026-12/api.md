@@ -37,13 +37,15 @@ requests, in order. Nobody picks or sees a "ticket" to write; the backend finds 
 
 ### `GET /api/v1/helpdesk/chat?before=&after=`
 - No parameter: the newest 30 messages. `before=<seq>`: the 30 before it. `after=<seq>`: the (at most 100) after it, for
-  a screen that stays open. Not both (400 `VALIDATION_FAILED`).
+  a screen that stays open: a few already given can come again, so keep each `seq` once. Not both (400 `VALIDATION_FAILED`).
 - 200 `{messages: [...], hasMore, request}`; messages oldest first. Nobody wrote yet: `{messages: [], hasMore: false,
   request: null}`.
 - A message: `{seq, fromSupport, supportName, body, at, files, requestNumber, topic, visit}`.
-  - `files`: as today's `MessageFile` (`id, contentType, sizeBytes, name, url, downloadUrl, ...`); a voice message has
-    `contentType` `audio/webm`, `audio/ogg` or `audio/mp4`.
-  - `topic`: `BOOKING`, `SALON_PROBLEM`, `OTHER` or null. `visit`: `{bookingId, bookingNo, salonName, startsAt}` or null.
+  - `files`: as today's `MessageFile` (`id, contentType, sizeBytes, name, url, downloadUrl, removed`) with
+    `durationSeconds`, set for a voice message only. Its `contentType` is `audio/webm`, `audio/ogg`, `audio/mp4` or
+    `audio/aac`. A voice message alone has an empty `body`.
+  - `topic`: `BOOKING`, `SALON_PROBLEM`, `OTHER` or null. `visit`: `{bookingId, bookingNo, salonId, salonName,
+    startsAt}` or null.
 - `request`: the current one, `{id, number, status, dueBy, resolvedAt, writingReopens}`. `writingReopens`: resolved less
   than 7 days ago, so the next message opens it again; later the next message starts a new one.
 
@@ -54,7 +56,7 @@ Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 - `topic`: the quick choice tapped. `bookingId`: one of the caller's own bookings, with `BOOKING` or `SALON_PROBLEM`, from
   the customer app only.
 - 201 `{outcome, request, message}`; `outcome`: `STARTED`, `ADDED` or `REOPENED`. The same `clientMessageId` again answers
-  200 with the message already saved, whatever else the body says.
+  200 with the message already saved and `outcome: REPEATED`, whatever else the body says.
 - No email and no name are needed. With a verified email the acknowledgement is emailed as today.
 
 | Status | Code | When |
@@ -71,7 +73,7 @@ newest open request written in an app; else the newest resolved within 7 days, o
 ### `POST /api/v1/files/ticket/voice`
 Multipart `file`. 201 with the same answer as `POST /files/ticket`, plus `durationSeconds`.
 - At most 5 MB and 3 minutes. The type and the length are read from the file itself: WebM/Opus and Ogg/Opus (Android),
-  MP4/AAC (iPhone). A file with a video track is refused.
+  MP4/AAC (iPhone) and bare AAC (some Android recorders). A file with a video track is refused.
 - 400 `EMPTY_FILE`, `UNSUPPORTED_FILE_TYPE`; 413 `FILE_TOO_LARGE`, `VOICE_TOO_LONG`; 429 `TOO_MANY_UPLOADS` (the existing
   30 files a person a day, voice included).
 - Not sent within a day: deleted, as every ticket file. Sent: kept as long as the request's other files.
@@ -229,7 +231,7 @@ own-email rule, a phone code to replace a verified one, the security log, `EMAIL
 | 400 | `GOOGLE_EMAIL_NOT_PROVEN` | a real Google account whose address isn't Google's to vouch for: use the emailed code |
 | 403 | `PHONE_CODE_REQUIRED` | replacing a verified email without `phoneCode` |
 | 409 | `EMAIL_IN_USE` | another account has it |
-| 429 | `TOO_MANY_REQUESTS` | over 10 tries an hour |
+| 429 | `TOO_MANY_REQUESTS` | over 20 calls an hour, both endpoints together |
 | 503 | `GOOGLE_SIGN_IN_OFF`, `SERVICE_BUSY` | not set up; Redis or Google's keys don't answer |
 
 The typed email and code stay. The token and the address are never logged.
