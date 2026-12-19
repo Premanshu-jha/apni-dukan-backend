@@ -83,6 +83,16 @@ public class BookingController {
         return bookings.salonsNear(me(), lat, lng, after, q, category == null ? Set.of() : category);
     }
 
+    /** The city a salon's name is searched in from this point: {"name": "Hyderabad"}; null when none is known. */
+    @GetMapping("/api/v1/salons/city")
+    public SearchCity city(@RequestParam BigDecimal lat, @RequestParam BigDecimal lng) {
+        return new SearchCity(bookings.cityAround(lat, lng).orElse(null));
+    }
+
+    /** See {@link #city}. */
+    public record SearchCity(String name) {
+    }
+
     /** A salon's page. Counts towards the person's salon reads (429 TOO_MANY_REQUESTS past 60 a minute). */
     @GetMapping("/api/v1/salons/{id}")
     public SalonDetails salon(@PathVariable UUID id) {
@@ -109,8 +119,9 @@ public class BookingController {
      * NO_BARBER_FOR_SERVICES; 429 TOO_MANY_REQUESTS (a salon read).
      */
     @GetMapping("/api/v1/salons/{id}/barbers")
-    public BarberChoice barbers(@PathVariable UUID id, @RequestParam List<UUID> services) {
-        return bookings.barbers(me(), id, services);
+    public BarberChoice barbers(@PathVariable UUID id, @RequestParam List<UUID> services,
+                                @RequestParam(required = false) LocalDate date) {
+        return bookings.barbers(me(), id, services, date);
     }
 
     /**
@@ -153,6 +164,19 @@ public class BookingController {
     @PostMapping("/api/v1/bookings/{id}/cancel")
     public CancelResult cancel(@PathVariable UUID id) {
         return bookings.cancel(me(), id);
+    }
+
+    /**
+     * "Keep it" after the salon gave the booking to another barber than the one asked for: {@code barberId} is the one
+     * shown. 409 BARBER_CHANGED when it is with yet another one by now.
+     */
+    @PostMapping("/api/v1/bookings/{id}/keep-barber")
+    public BookingView keepBarber(@PathVariable UUID id, @Valid @RequestBody KeepBarber body) {
+        return bookings.keepBarber(me(), id, body.barberId());
+    }
+
+    /** @param barberId the barber they were shown */
+    public record KeepBarber(@jakarta.validation.constraints.NotNull UUID barberId) {
     }
 
     /** Move to another free start. */

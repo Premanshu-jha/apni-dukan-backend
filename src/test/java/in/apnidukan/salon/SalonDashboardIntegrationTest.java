@@ -632,7 +632,11 @@ class SalonDashboardIntegrationTest {
         // The same numbers as the Dashboard's own months
         assertThat(months.subList(6, 12)).isEqualTo(field(field(dashboard("").body(), "income"), "months"));
 
+        // Approved in November 2025: their first whole months in common are the Decembers, and this one isn't over
+        assertThat(field(r.body(), "comparedWithYearBefore")).isNull();
+
         Object before = get("/salon/dashboard/income-year?year=2025", owner).body();
+        assertThat(field(before, "comparedWithYearBefore")).isNull();
         List<?> then = (List<?>) field(before, "months");
         assertThat(then).hasSize(12);
         assertThat(then.get(11)).isEqualTo(incomeMonth("2025-12", 15000, false));
@@ -645,7 +649,32 @@ class SalonDashboardIntegrationTest {
         Object fresh = get("/salon/dashboard/income-year", owner).body();
         assertThat(field(fresh, "year")).isEqualTo(2027);
         assertThat((List<?>) field(fresh, "months")).hasSize(1);
-        assertThat(field(get("/salon/dashboard/income-year?year=2026", owner).body(), "totalPaise")).isEqualTo(60000);
+        assertThat(field(fresh, "comparedWithYearBefore")).isNull();   // January has only begun
+        Object done = get("/salon/dashboard/income-year?year=2026", owner).body();
+        assertThat(field(done, "totalPaise")).isEqualTo(60000);
+        assertThat(field(done, "comparedWithYearBefore")).isEqualTo(Map.of("fromMonth", 12, "toMonth", 12,
+                "paise", 15000, "yearBeforePaise", 15000, "differencePaise", 0));
+        visit(null, "New year", null, at(LocalDate.of(2027, 1, 5), 11, 0), ravi, haircut);
+        CLOCK.set(at(LocalDate.of(2027, 3, 1), 0, 30));
+        assertThat(field(get("/salon/dashboard/income-year", owner).body(), "comparedWithYearBefore")).isEqualTo(
+                Map.of("fromMonth", 1, "toMonth", 2, "paise", 15000, "yearBeforePaise", 30000,
+                        "differencePaise", -15000));
+    }
+
+    @Test
+    void aSalonApprovedLongAgoCanLookBackFiveYearsAndNoFurther() {
+        plan("PRO");
+        jdbc.update("DELETE FROM shop_events WHERE shop_id = ?", salon);
+        approved(LocalDate.of(2019, 5, 20));
+        visit(null, "Old", null, ist(LocalDate.of(2022, 3, 2), 11), ravi, haircut);
+        visit(null, "Too old", null, ist(LocalDate.of(2021, 3, 2), 11), ravi, haircut);
+        Reply r = get("/salon/dashboard/income-year", owner);
+        assertThat(field(r.body(), "earliestYear")).as(r.text()).isEqualTo(2022);
+        Reply last = get("/salon/dashboard/income-year?year=2022", owner);
+        assertThat(last.status()).as(last.text()).isEqualTo(200);
+        assertThat(field(last.body(), "totalPaise")).isEqualTo(15000);
+        assertThat(field(last.body(), "comparedWithYearBefore")).isNull();   // nothing older than five years is read
+        assertThat(get("/salon/dashboard/income-year?year=2021", owner).status()).isEqualTo(400);
     }
 
     @Test

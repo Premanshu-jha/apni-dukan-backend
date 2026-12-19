@@ -79,10 +79,12 @@ public class EarlierSlotAlertStore {
 
     /**
      * A booking that asked for the alert, as the offer needs it.
-     * @param offeredStart the start offered to it last, or null
+     * @param offeredStart  the start offered to it last, or null
+     * @param wantedStaffId the barber the customer wants: the one they asked for, or the one they said they keep; null:
+     *                      any barber
      */
     public record Candidate(UUID id, UUID customerId, UUID staffId, Instant startsAt, Instant endsAt,
-                            Instant offeredStart) {
+                            Instant offeredStart, UUID wantedStaffId) {
 
         public Interval time() {
             return new Interval(startsAt, endsAt);
@@ -96,13 +98,15 @@ public class EarlierSlotAlertStore {
      * since its copy was written, is left out by the join.
      */
     public List<Candidate> candidates(UUID shopId, Instant after, Instant from, Instant to, UUID except, int limit) {
-        return jdbc.query("SELECT a.id, a.customer_id, a.staff_id, a.starts_at, a.ends_at, e.offered_start "
+        return jdbc.query("SELECT a.id, a.customer_id, a.staff_id, a.starts_at, a.ends_at, e.offered_start, "
+                        + "CASE WHEN a.barber_kept_id = a.staff_id THEN a.staff_id ELSE a.requested_staff_id END "
                         + "FROM earlier_slot_alerts e JOIN appointments a ON a.id = e.appointment_id "
                         + "WHERE e.shop_id = ? AND e.starts_at > ? AND e.starts_at >= ? AND e.starts_at < ? "
                         + "AND e.appointment_id <> ? AND a.status = 'CONFIRMED' AND a.kind = 'BOOKING' "
                         + "AND a.starts_at = e.starts_at ORDER BY e.starts_at, e.appointment_id LIMIT ?",
                 (rs, i) -> new Candidate(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
-                        rs.getObject(3, UUID.class), instant(rs, 4), instant(rs, 5), instant(rs, 6)),
+                        rs.getObject(3, UUID.class), instant(rs, 4), instant(rs, 5), instant(rs, 6),
+                        rs.getObject(7, UUID.class)),
                 shopId, AppointmentStore.at(after), AppointmentStore.at(from), AppointmentStore.at(to),
                 except, limit);
     }

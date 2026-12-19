@@ -2,7 +2,7 @@
 SET LOCAL lock_timeout = '3s';
 
 -- Support chat (docs/round-2026-12/api.md, part 1): one conversation per person, over the tickets there are. Nullable
--- columns without a default (no rewrite); the checks are added NOT VALID here and validated in V258.
+-- columns without a default (no rewrite); the checks are added NOT VALID here and validated in V259.
 --
 -- Locked in the order the app locks them (a ticket, its messages, their files), so neither waits for the other.
 --
@@ -12,7 +12,7 @@ ALTER TABLE tickets ADD CONSTRAINT ck_tickets_topic
     CHECK (topic IN ('BOOKING', 'SALON_PROBLEM', 'OTHER')) NOT VALID;
 
 -- 2. client_message_id: the app's own id of a message, so the same send twice (a lost answer, a double tap) is one
---    message; its unique index is built in V257. topic: the quick choice the person tapped. booking_id: the visit they
+--    message; its unique index is built in V258. topic: the quick choice the person tapped. booking_id: the visit they
 --    picked, one of their own bookings (the salon module's row: no foreign key across modules, as ref_ticket_id).
 ALTER TABLE ticket_messages ADD COLUMN client_message_id UUID;
 ALTER TABLE ticket_messages ADD COLUMN topic VARCHAR(20);

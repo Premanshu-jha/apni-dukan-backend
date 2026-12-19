@@ -294,6 +294,11 @@ class SalonSearchIntegrationTest {
         List<?> found = search("raju");
         assertThat(ids(found)).containsExactly(near.toString(), secunderabad.toString(), medchal.toString());
         assertThat(((Number) field(found.get(1), "distanceKm")).doubleValue()).isBetween(13.0, 16.0);
+        // Only those beyond the near ones say the city they are in
+        assertThat(found).extracting(c -> field(c, "farInCity")).containsExactly(null, "Hyderabad", "Hyderabad");
+        assertThat(field(get("/salons/city?lat=17.466&lng=78.365").body(), "name")).isEqualTo("Hyderabad");
+        assertThat(field(get("/salons/city?lat=17.97&lng=79.6").body(), "name")).isEqualTo("Warangal");
+        assertThat(field(get("/salons/city?lat=0&lng=0").body(), "name")).isNull();
         assertThat(ids(search("rajoo"))).contains(medchal.toString());   // slips forgiven as nearby
         // From Warangal, only Warangal's
         Reply there = get("/salons?lat=17.97&lng=79.6&q=raju");

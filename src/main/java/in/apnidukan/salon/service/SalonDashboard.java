@@ -20,6 +20,7 @@ import in.apnidukan.salon.api.SalonDashboardResponses.RingView;
 import in.apnidukan.salon.api.SalonDashboardResponses.ServiceItem;
 import in.apnidukan.salon.api.SalonDashboardResponses.VisitsDay;
 import in.apnidukan.salon.api.SalonDashboardResponses.VisitsView;
+import in.apnidukan.salon.api.SalonDashboardResponses.YearCompared;
 import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.BusyHours;
 import in.apnidukan.salon.domain.CustomerFilter;
@@ -425,10 +426,11 @@ public class SalonDashboard {
         YearMonth thisMonth = YearMonth.from(today);
         YearMonth first = YearMonth.of(year, 1);
         YearMonth last = year == thisYear ? thisMonth : YearMonth.of(year, 12);
-        // This year up to now; a past year to its end in India
+        // This year up to now; a past year to its end in India; with the year before, for the comparison, in one read
         Instant to = year == thisYear ? now : Availability.dayStart(last.plusMonths(1).atDay(1));
         Map<YearMonth, Long> paise = new HashMap<>();
-        for (DashboardStore.MonthIncome m : store.incomeByMonth(shopId, Availability.dayStart(first.atDay(1)), to)) {
+        for (DashboardStore.MonthIncome m : store.incomeByMonth(shopId,
+                Availability.dayStart((year > earliest ? first.minusYears(1) : first).atDay(1)), to)) {
             paise.put(YearMonth.from(m.month()), m.paise());
         }
         YearMonth approvedIn = approvedOn == null ? null : YearMonth.from(approvedOn);
@@ -440,7 +442,30 @@ public class SalonDashboard {
             rows.add(new IncomeMonth(m.toString(), p, m.equals(thisMonth),
                     approvedIn == null || m.isBefore(approvedIn)));
         }
-        return new IncomeYearView(year, thisYear, earliest, total, rows, now);
+        return new IncomeYearView(year, thisYear, earliest, total, rows, now,
+                year == earliest ? null : compared(first, last, thisMonth, approvedOn, paise));
+    }
+
+    /** The months of this year that are over and were whole months here a year before too; null when there are none. */
+    private static YearCompared compared(YearMonth first, YearMonth last, YearMonth thisMonth, LocalDate approvedOn,
+                                         Map<YearMonth, Long> paise) {
+        if (approvedOn == null) {
+            return null;
+        }
+        YearMonth whole = approvedOn.getDayOfMonth() == 1 ? YearMonth.from(approvedOn)
+                : YearMonth.from(approvedOn).plusMonths(1);
+        YearMonth from = whole.plusYears(1).isAfter(first) ? whole.plusYears(1) : first;
+        YearMonth to = last.equals(thisMonth) ? last.minusMonths(1) : last;
+        if (from.isAfter(to)) {
+            return null;
+        }
+        long now = 0;
+        long before = 0;
+        for (YearMonth m = from; !m.isAfter(to); m = m.plusMonths(1)) {
+            now += paise.getOrDefault(m, 0L);
+            before += paise.getOrDefault(m.minusYears(1), 0L);
+        }
+        return new YearCompared(from.getMonthValue(), to.getMonthValue(), now, before, now - before);
     }
 
     /** Best services (the top 5 by income, then "Other services") and Each barber, for one month. */

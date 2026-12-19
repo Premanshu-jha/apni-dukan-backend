@@ -76,23 +76,26 @@ public final class BookingResponses {
      * @param load how busy the salon is (SalonLoads): null when it has no barber doing a service, or no working time
      *             in its booking window this week
      * @param category what kind of salon it is, as its owner said; null until he picks one
+     * @param farInCity found by its name further than the near ones: the city it was looked for in ("Hyderabad"); null for
+     *                  the near ones, which always come first
      */
     public record SalonSummary(UUID id, String name, String addressLine, String area, String city, double distanceKm,
                                String photoUrl, double distanceMetres, RatingSummary rating,
                                List<PriceLine> topServices, int serviceCount, DayHours today, Boolean openNow,
                                boolean closedToday, boolean registered, OfferBadge offer, LoadView load,
-                               SalonCategory category) {
+                               SalonCategory category, String farInCity) {
 
         public SalonSummary {
             topServices = List.copyOf(topServices);
         }
 
-        public static SalonSummary from(ShopCard card, String photoUrl, CardFacts facts, LoadView load) {
+        public static SalonSummary from(ShopCard card, String photoUrl, CardFacts facts, LoadView load,
+                                        String farInCity) {
             return new SalonSummary(card.id(), card.name(), card.addressLine(), card.area(), card.city(),
                     card.distanceKm() == null ? 0 : card.distanceKm(), photoUrl,
                     card.distanceMetres() == null ? 0 : card.distanceMetres(), facts.rating(), facts.topServices(),
                     facts.serviceCount(), facts.today(), facts.openNow(), facts.closedToday(), facts.registered(),
-                    facts.offer(), load, card.category());
+                    facts.offer(), load, card.category(), farInCity);
         }
     }
 
@@ -223,8 +226,9 @@ public final class BookingResponses {
     /**
      * @param photoUrl a link valid for at least 15 more minutes; null if he has no photo
      * @param bestAt   what the owner ticked for him, at most 3 active services, in the salon's order
+     * @param freeThatDay whether he has any free time on the day asked; null when no day was asked
      */
-    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt) {
+    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt, Boolean freeThatDay) {
 
         public BarberCard {
             bestAt = List.copyOf(bestAt);
@@ -320,10 +324,12 @@ public final class BookingResponses {
      * @param rewardEnds   a booking holding a loyalty reward: when that reward stops being valid (the salon left Pro:
      *                     30 days after; or it expired already), so the cancel sheet can say it won't come back;
      *                     null when no end is set (the salon on Pro) or no reward is held (Kavya)
+     * @param salonPhotoUrl   the salon's photo, a link valid for at least 15 more minutes; null if none
      * @param barber          who it is with now
      * @param requestedBarber the barber the customer asked for; null for any barber
      * @param barberChanged   they asked for someone, and the salon gave the booking to another barber: they can keep
-     *                        it, move it or cancel it (a cancel is then never late: lateCancelFrom is the start)
+     *                        it, move it or cancel it (a cancel is then never late: lateCancelFrom is the start). False again once
+     *                        they keep it
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -332,7 +338,8 @@ public final class BookingResponses {
                               String startCode, String cancelReason, boolean canChange,
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
                               MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
-                              BarberShown barber, BarberShown requestedBarber, boolean barberChanged) {
+                              BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
+                              String salonPhotoUrl) {
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
@@ -340,7 +347,7 @@ public final class BookingResponses {
                     ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
                     lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
-                    barberChanged);
+                    barberChanged, salonPhotoUrl);
         }
     }
 

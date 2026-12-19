@@ -248,10 +248,12 @@ public class BookingService {
         if (search != null) {
             requireSearchesLeft(customerId);
         }
+        Optional<CityAreas.Area> city = search == null ? Optional.empty()
+                : cities.around(latitude.doubleValue(), longitude.doubleValue());
         // Deepak 7: test salons (the Play review salon) only for test accounts
         List<ShopCard> page = shops.nearby("SALON", latitude, longitude, RADIUS_METRES, SALONS_PAGE, after, true,
-                search, reviewAccounts.seesTestSalons(customerId), new ShopDirectory.Reach(search == null ? List.of()
-                        : cities.pincodesAround(latitude.doubleValue(), longitude.doubleValue()), categories));
+                search, reviewAccounts.seesTestSalons(customerId), new ShopDirectory.Reach(city.map(CityAreas.Area::pincodes)
+                        .orElse(List.of()), categories));
         Map<UUID, String> photos = files.links(page.stream().map(ShopCard::shopPhotoFileId)
                 .filter(java.util.Objects::nonNull).toList());
         Instant now = now();
@@ -266,7 +268,8 @@ public class BookingService {
         return page.stream()
                 .map(card -> SalonSummary.from(card, card.shopPhotoFileId() == null ? null
                         : photos.get(card.shopPhotoFileId()), cardFacts(facts.get(card.id()), today, minuteNow),
-                        LoadView.of(busy.get(card.id()))))
+                        LoadView.of(busy.get(card.id())), city.isPresent() && card.distanceMetres() != null
+                        && card.distanceMetres() > RADIUS_METRES ? city.get().name() : null))
                 .toList();
     }
 
@@ -376,21 +379,41 @@ public class BookingService {
      * the photos' links are one read for all of them. 409 NO_BARBER_FOR_SERVICES as the free times say it.
      */
     @Transactional(readOnly = true)
-    public BarberChoice barbers(UUID customerId, UUID salonId, List<UUID> serviceIds) {
+    public BarberChoice barbers(UUID customerId, UUID salonId, List<UUID> serviceIds, LocalDate date) {
         requireReadsLeft(customerId);
         requireBarberListsLeft(customerId);
         visible(customerId, salonId);
-        SalonSetups.Setup setup = setups.of(salonId);
-        List<UUID> chosen = SalonDayService.ids(calendar.chosenServices(setup, serviceIds));
+        SalonSetups.Current current = setups.current(salonId);
+        SalonSetups.Setup setup = current.setup();
+        List<BookedService> services = calendar.chosenServices(setup, serviceIds);
+        List<UUID> chosen = SalonDayService.ids(services);
         List<SalonSetups.Barber> able = calendar.barbersFor(setup, chosen).stream()
                 .filter(SalonSetups.Barber::bookable).toList();
         boolean choose = setup.barbers().stream().filter(SalonSetups.Barber::bookable).count() > 1;
         List<UUID> photos = able.stream().map(SalonSetups.Barber::photoFileId).filter(Objects::nonNull).toList();
         Map<UUID, String> links = photos.isEmpty() ? Map.of() : files.links(photos);
+        Set<UUID> free = date == null ? Set.of() : freeOn(date, current, able, SalonCalendar.length(services));
         return new BarberChoice(choose, able.stream().map(b -> new BarberCard(b.id(), b.name(),
                 b.photoFileId() == null ? null : links.get(b.photoFileId()),
                 setup.services().stream().filter(s -> b.bestAt().contains(s.serviceId()))
-                        .map(s -> new BestAt(s.serviceId(), s.name())).toList())).toList());
+                        .map(s -> new BestAt(s.serviceId(), s.name())).toList(),
+                date == null ? null : free.contains(b.id()))).toList());
+    }
+
+    /**
+     * Which of these barbers have any free time that day: the salon's busy time of the day once (from memory while
+     * nothing changed there, as the free times read it), then worked out barber by barber without another read.
+     */
+    private Set<UUID> freeOn(LocalDate date, SalonSetups.Current current, List<SalonSetups.Barber> barbers,
+                             Duration length) {
+        Instant now = now();
+        Interval day = dayInWindow(date, calendar.window(current.setup(), now), now);
+        if (day == null || barbers.isEmpty()) {
+            return Set.of();
+        }
+        return calendar.setupDays(current, barbers, date).stream()
+                .filter(b -> !Availability.starts(List.of(b), length, day.start(), day.end()).isEmpty())
+                .map(BarberDay::staffId).collect(Collectors.toSet());
     }
 
     /** The one barber asked for, of those who do the services; 409 BARBER_NOT_AVAILABLE when he isn't one of them. */
@@ -713,7 +736,7 @@ public class BookingService {
             }
             Appointment fresh = new Appointment(UUID.randomUUID(), salon.id(), barberId, AppointmentKind.BOOKING,
                     null, null, customerId, numbers.next(), null, codes.newCode(), slot.start(), slot.end(),
-                    AppointmentStatus.CONFIRMED, null, null, null, customerId, requestId, now, now, wanted);
+                    AppointmentStatus.CONFIRMED, null, null, null, customerId, requestId, now, now, wanted, null);
             // A booking number already taken is tried again with a new one (BOOKING_NO_TRIES), never a 500
             Optional<Appointment> saved = appointments.insertBookingIfFree(fresh, numbers::next, BOOKING_NO_TRIES);
             if (saved.isPresent()) {
@@ -978,6 +1001,33 @@ public class BookingService {
     }
 
     /**
+     * "Keep it": the customer is fine with the barber the salon gave their booking to ({@code barberId}: the one they
+     * were shown). They aren't asked about him again, and the ordinary cancelling rule counts from now on. Again, or
+     * with nobody to keep: nothing changes. 409 BARBER_CHANGED when it was given to yet another one meanwhile, so they
+     * never agree to someone they didn't see; 409 as for a cancel once it can't be changed.
+     */
+    @Transactional
+    public BookingView keepBarber(UUID customerId, UUID bookingId, UUID barberId) {
+        Appointment a = lockMine(customerId, bookingId);
+        Instant now = now();
+        requireChangeable(a, now);
+        if (!a.staffId().equals(barberId)) {
+            throw new ApiException(HttpStatus.CONFLICT, "BARBER_CHANGED",
+                    "The salon changed the barber again. See who it is now.");
+        }
+        if (!a.barberChanged()) {
+            return view(a, now);
+        }
+        appointments.keepBarber(a.id(), barberId, now);
+        return view(appointments.find(a.id()).orElseThrow(), now);
+    }
+
+    /** The city a salon's name is searched in from here, when one is known ("Hyderabad"). */
+    public Optional<String> cityAround(BigDecimal latitude, BigDecimal longitude) {
+        return cities.around(latitude.doubleValue(), longitude.doubleValue()).map(CityAreas.Area::name);
+    }
+
+    /**
      * From when cancelling this booking counts as late (a strike): 1 hour before its start, but never within 10
      * minutes of it being made. Cancelling exactly at this moment is still on time. Never, while the salon has given it
      * to another barber than the one the customer asked for: they may cancel until its start.
@@ -1184,19 +1234,21 @@ public class BookingService {
 
     private List<BookingView> views(List<Appointment> list, Instant now) {
         Map<UUID, List<BookedService>> booked = appointments.services(list.stream().map(Appointment::id).toList());
-        // Every barber of the page (who each is with, and who was asked for) in one read, and the photos of those still
-        // to come in one more (none when there are no photos)
+        // Every barber of the page (who each is with, and who was asked for) in one read
         Map<UUID, SalonStaff> barbers = list.isEmpty() ? Map.of() : staff.findAllById(list.stream()
                         .flatMap(a -> java.util.stream.Stream.of(a.staffId(), a.requestedStaffId()))
                         .filter(Objects::nonNull).collect(Collectors.toSet())).stream()
                 .collect(Collectors.toMap(SalonStaff::getId, b -> b));
-        Set<UUID> photoIds = list.stream().filter(BookingService::ahead)
-                .map(a -> barbers.get(a.staffId())).filter(Objects::nonNull)
-                .map(SalonStaff::getPhotoFileId).filter(Objects::nonNull).collect(Collectors.toSet());
-        Map<UUID, String> photos = photoIds.isEmpty() ? Map.of() : files.links(photoIds);
         // Every salon of the page and its pause in one query each (a customer's list holds a few salons, many bookings)
         Set<UUID> shopIds = list.stream().map(Appointment::shopId).collect(Collectors.toSet());
         Map<UUID, ShopCard> salons = shops.findAll(shopIds);
+        // The photos of the salons, and of the barbers still to come, in one read (none when there are no photos)
+        Set<UUID> photoIds = java.util.stream.Stream.concat(
+                salons.values().stream().map(ShopCard::shopPhotoFileId),
+                list.stream().filter(BookingService::ahead).map(a -> barbers.get(a.staffId()))
+                        .filter(Objects::nonNull).map(SalonStaff::getPhotoFileId))
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<UUID, String> photos = photoIds.isEmpty() ? Map.of() : files.links(photoIds);
         Map<UUID, Instant> pauses = salonAccess.pausedUntil(shopIds);
         Set<UUID> alertOn = alerts.switchedOn(list.stream().map(Appointment::id).toList());
         Map<UUID, RatingStore.Rating> rated = ratings.forAppointments(list.stream()
@@ -1237,7 +1289,8 @@ public class BookingService {
                             && !a.shopId().equals(worksAt) ? rateUntil(a) : null, false, rewardEnds.get(a.id()),
                     shown(barbers.get(a.staffId()), ahead(a) ? photos : Map.of()),
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
-                    ahead(a) && a.barberChanged())
+                    ahead(a) && a.barberChanged(),
+                    s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()))
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

@@ -1493,7 +1493,7 @@ Tests: `LIT` = `LoyaltyIntegrationTest`, `LT` = `LoyaltyTest`, `PCIT` = `PlanCha
 
 SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it in GitHub's CI.
 
-### 34a. Choose a barber and "Best at" (V251–V253)
+### 34a. Choose a barber and "Best at" (V251–V254)
 
 | # | Scenario | What happens | Test | Verdict |
 |---|---|---|---|---|
@@ -1512,7 +1512,7 @@ SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it i
 | 34.11 | A "Best at" service is switched off, or taken from him | Gone from his list in the same save; switched on again, it isn't ticked by itself | SBIT same | OK-tested |
 | 34.12 | An app from before this round | Sends no `staffId`: any barber, as before; new fields in answers are ignored | every older booking test, unchanged | OK-tested |
 
-### 34b. Salon names over the whole city; kinds of salon (V254–V255)
+### 34b. Salon names over the whole city; kinds of salon (V255–V256)
 
 SSI = SalonSearchIntegrationTest, SDN = ShopDirectoryNearbyTest, SHI = ShopIntegrationTest.
 
@@ -1541,7 +1541,7 @@ SDI = SalonDashboardIntegrationTest.
 | 34.26 | A year before approval, over 5 back, in the future, not a number | 400, nothing read for one out of range | SDI same | OK-tested |
 | 34.27 | **Many at once:** many owners open it | One salon's year by its index, one heavy read at a time per server (503 `SERVICE_BUSY`, which the apps wait out), kept 5 minutes; 60 calls a minute a person with the Dashboard's | SDI same (the 5 minutes); read (the limit, shared code) | OK-tested |
 
-### 34d. Support chat, voice messages, email to support (V256–V258)
+### 34d. Support chat, voice messages, email to support (V257–V259)
 
 SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceFormatTest, HIT = HelpdeskIntegrationTest.
 
@@ -1591,7 +1591,7 @@ GEI = GoogleEmailIntegrationTest (its own key pair and key server, never Google'
 | 34.52 | `GOOGLE_SIGN_IN_CLIENT_IDS` not set; Google's keys don't answer | 503 `GOOGLE_SIGN_IN_OFF` / `SERVICE_BUSY`; the emailed code still works | read (`GoogleEmail`); GoogleIdTokensTest `aRealLookingToken…` | OK-tested (the keys) |
 | 34.53 | A text that isn't a token, on a server that has read no key yet | 400, not "try again" | GoogleIdTokensTest `whatIsNoToken…`, GEI `triesAreLimited…` | OK-tested |
 
-### 34f. Notifications on the admin website (V259)
+### 34f. Notifications on the admin website (V260)
 
 TNI = TeamNotificationsIntegrationTest.
 

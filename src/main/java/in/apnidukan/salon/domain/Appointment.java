@@ -22,7 +22,8 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
                           UUID closureId, UUID customerId, String bookingNo, String guestName,
                           String startCode, Instant startsAt, Instant endsAt, AppointmentStatus status,
                           Instant startedAt, Boolean startedWithCode, String cancelReason, UUID createdBy,
-                          UUID clientRequestId, Instant createdAt, Instant updatedAt, UUID requestedStaffId) {
+                          UUID clientRequestId, Instant createdAt, Instant updatedAt, UUID requestedStaffId,
+                          UUID barberKeptId) {
 
     /** Nobody in particular asked for: a walk-in, a block, or a booking with any barber. */
     public Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind kind, BlockType blockType,
@@ -32,12 +33,15 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
                        UUID clientRequestId, Instant createdAt, Instant updatedAt) {
         this(id, shopId, staffId, kind, blockType, closureId, customerId, bookingNo, guestName, startCode, startsAt,
                 endsAt, status, startedAt, startedWithCode, cancelReason, createdBy, clientRequestId, createdAt,
-                updatedAt, null);
+                updatedAt, null, null);
     }
 
-    /** The customer asked for a barber and the booking is with someone else now (the salon gave it away). */
+    /**
+     * The customer asked for a barber, the booking is with someone else now (the salon gave it away), and they haven't
+     * said they keep it with him.
+     */
     public boolean barberChanged() {
-        return requestedStaffId != null && !requestedStaffId.equals(staffId);
+        return requestedStaffId != null && !requestedStaffId.equals(staffId) && !staffId.equals(barberKeptId);
     }
 
     public Interval time() {
@@ -52,6 +56,6 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
     public Appointment withBookingNo(String number) {
         return new Appointment(id, shopId, staffId, kind, blockType, closureId, customerId, number, guestName,
                 startCode, startsAt, endsAt, status, startedAt, startedWithCode, cancelReason, createdBy,
-                clientRequestId, createdAt, updatedAt, requestedStaffId);
+                clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId);
     }
 }

@@ -768,6 +768,106 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void keepingTheBarberItWasGivenToEndsTheQuestionUntilItIsGivenOnAgain() {
+        UUID imran = barber("Imran", List.of(haircut));
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        String keep = "/bookings/" + b + "/keep-barber";
+        // Nothing to answer yet, and only its own barber can be kept
+        assertThat(field(post(keep, Map.of("barberId", raju.toString()), customer).body(), "barberChanged"))
+                .isEqualTo(false);
+        assertThat(field(post(keep, Map.of("barberId", sunil.toString()), customer).body(), "code"))
+                .isEqualTo("BARBER_CHANGED");
+        assertThat(jdbc.queryForObject("SELECT barber_kept_id FROM appointments WHERE id = ?", UUID.class, b)).isNull();
+
+        assertThat(post("/salon/appointments/" + b + "/reassign", Map.of("staffId", sunil.toString()), owner).status())
+                .isEqualTo(200);
+        assertThat(post(keep, Map.of("barberId", sunil.toString()), customer2).status()).isEqualTo(404);
+        assertThat(post(keep, Map.of(), customer).status()).isEqualTo(400);
+        for (int twice = 0; twice < 2; twice++) {
+            Reply kept = post(keep, Map.of("barberId", sunil.toString()), customer);
+            assertThat(kept.status()).as(kept.text()).isEqualTo(200);
+            assertThat(field(kept.body(), "barberChanged")).isEqualTo(false);
+            assertThat(field(field(kept.body(), "barber"), "name")).isEqualTo("Sunil");
+            assertThat(field(field(kept.body(), "requestedBarber"), "name")).isEqualTo("Raju");
+            assertThat(field(kept.body(), "lateCancelFrom")).isEqualTo(at("11:00").toString());
+        }
+        assertThat(field(get("/bookings/" + b, customer).body(), "barberChanged")).isEqualTo(false);
+
+        // Given on again: asked again, and a "keep Sunil" from the old screen is refused
+        assertThat(post("/salon/appointments/" + b + "/reassign", Map.of("staffId", imran.toString()), owner).status())
+                .isEqualTo(200);
+        Reply stale = post(keep, Map.of("barberId", sunil.toString()), customer);
+        assertThat(stale.status()).as(stale.text()).isEqualTo(409);
+        assertThat(field(stale.body(), "code")).isEqualTo("BARBER_CHANGED");
+        assertThat(field(get("/bookings/" + b, customer).body(), "barberChanged")).isEqualTo(true);
+        assertThat(post(keep, Map.of("barberId", imran.toString()), customer).status()).isEqualTo(200);
+
+        // Kept, so the ordinary rule counts: a cancel in the last hour is late; then nothing is left to keep
+        CLOCK.set(at("11:30"));
+        Reply cancelled = post("/bookings/" + b + "/cancel", Map.of(), customer);
+        assertThat(field(cancelled.body(), "countedAsLate")).as(cancelled.text()).isEqualTo(true);
+        assertThat(field(post(keep, Map.of("barberId", imran.toString()), customer).body(), "code"))
+                .isEqualTo("WRONG_STATUS");
+    }
+
+    @Test
+    void theBarberAskedForCanBeRemovedOnceTheBookingIsWithAnotherAndIsStillNamed() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        assertThat(field(delete("/salon/staff/" + raju, owner).body(), "code")).isEqualTo("STAFF_HAS_BOOKINGS");
+        assertThat(post("/salon/appointments/" + b + "/reassign", Map.of("staffId", sunil.toString()), owner).status())
+                .isEqualTo(200);
+        assertThat(delete("/salon/staff/" + raju, owner).status()).isEqualTo(204);
+        Object mine = get("/bookings/" + b, customer).body();
+        assertThat(field(field(mine, "requestedBarber"), "name")).isEqualTo("Raju");
+        assertThat(field(mine, "barberChanged")).isEqualTo(true);
+        assertThat(get("/salon/day?date=2026-11-10", owner).text()).contains("\"requestedStaffName\":\"Raju\"");
+        // Gone: he can't be asked for any more, and a move lands with whoever is there
+        assertThat(field(post("/bookings/" + b + "/reschedule", Map.of("startAt", at("13:00").toString(), "staffId",
+                raju.toString()), customer).body(), "code")).isEqualTo("BARBER_NOT_AVAILABLE");
+        assertThat(post("/bookings/" + b + "/reschedule", Map.of("startAt", at("13:00").toString()), customer).status())
+                .isEqualTo(200);
+        assertThat(staffOf(b)).isEqualTo(sunil);
+    }
+
+    @Test
+    void twoMovesRacingForTheSameChosenBarberGiveHimToOne() throws Exception {
+        UUID one = id(bookWith(customer, sunil, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        UUID two = id(bookWith(customer2, sunil, at("13:00"), List.of(haircut), UUID.randomUUID()));
+        Map<String, Object> to = Map.of("startAt", at("16:00").toString(), "staffId", sunil.toString());
+        List<Reply> replies = race(() -> post("/bookings/" + one + "/reschedule", to, customer),
+                () -> post("/bookings/" + two + "/reschedule", to, customer2));
+        assertThat(replies.stream().map(Reply::status).sorted().toList()).as(replies.toString())
+                .containsExactly(200, 409);
+        assertThat(staffOf(one)).isEqualTo(sunil);
+        assertThat(staffOf(two)).isEqualTo(sunil);
+        assertThat(count("appointments WHERE starts_at = '" + at("16:00") + "'")).isEqualTo(1);
+    }
+
+    @Test
+    void theBarbersToChooseFromSayWhoIsFreeOnTheDayAskedAndABookingShowsTheSalonsPhoto() {
+        String path = "/salons/" + salon + "/barbers?services=" + haircut;
+        assertThat((List<?>) field(get(path, customer).body(), "barbers")).extracting(c -> field(c, "freeThatDay"))
+                .containsOnlyNulls();
+        assertThat(freeOn(path, "2026-11-10")).containsExactly("Raju:true", "Sunil:true");
+        insertWalkIn(raju, "10:00", 660);   // the whole day
+        assertThat(freeOn(path, "2026-11-10")).containsExactly("Raju:false", "Sunil:true");
+        assertThat(freeOn(path, "2026-11-11")).containsExactly("Raju:true", "Sunil:true");
+        assertThat(field(get(path + "&date=2027-11-11", customer).body(), "code")).isEqualTo("OUTSIDE_WINDOW");
+        assertThat(get(path + "&date=soon", customer).status()).isEqualTo(400);
+
+        UUID b = id(book(customer, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        assertThat(field(get("/bookings/" + b, customer).body(), "salonPhotoUrl")).isNull();
+        UUID photo = id(upload(owner, salon, "STAFF_PHOTO", 5));
+        jdbc.update("UPDATE shops SET shop_photo_file_id = ? WHERE id = ?", photo, salon);
+        assertThat((String) field(get("/bookings/" + b, customer).body(), "salonPhotoUrl")).startsWith("http");
+    }
+
+    private List<String> freeOn(String path, String date) {
+        return ((List<?>) field(get(path + "&date=" + date, customer).body(), "barbers")).stream()
+                .map(c -> field(c, "name") + ":" + field(c, "freeThatDay")).toList();
+    }
+
+    @Test
     void whoeverItIsGivenToNextTheCustomerIsToldEachTimeWhomTheyAskedFor() {
         UUID imran = barber("Imran", List.of(haircut));
         UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
