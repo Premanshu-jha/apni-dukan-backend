@@ -307,6 +307,7 @@ coming back counts as copied; an old device retrying a signed-out token just get
 | `POST /email/send-code` `{email, phoneCode?}` | Sends a 6-digit code to the email (10 min). Replacing an already verified email also needs `phoneCode` |
 | `POST /email/change-phone-code` | Sends a code to your own phone, needed to replace a verified email. The old email is told after the change |
 | `POST /email/verify` `{email, code}` | Marks the email verified |
+| `POST /email/google/start`, `POST /email/google` `{idToken, phoneCode?}` | The same, proven by a Google account instead of a code (see "Continue with Google") |
 | `POST /recover/start` `{email, newPhone, captchaToken}` | Lost phone: a code to the verified email and one to the new phone |
 | `POST /recover/complete` | Both codes right: moves the account to the new phone and ends every old session |
 | `POST /admin-code/send` | Admins only (the admin website's second step): a 6-digit code to your verified email, for this device's sign-in (10 min). 202; 403 `NOT_AN_ADMIN`; 409 `EMAIL_REQUIRED`; 401 `SIGN_IN_AGAIN`; 429 past 20 a day; 503 `EMAIL_FAILED`. See "The admin website's email step" |
@@ -2577,7 +2578,8 @@ wait until the new deployment shows **Active** before the next action.
      Networking; replace the whole `<service>` part, angle brackets included):
      `curl -i -H "X-Clozest-Edge: wrong" https://<service>.up.railway.app/api/v1/auth/me` → a line appears at once with
      `with a wrong value: 1` (not 6: the five through Cloudflare were fixed by the rule).
-   - Send an email to support@clozest.in: it must become a ticket.
+   - Reply to one of our request emails (keep `[CLZ-…]` in the subject): it must show on that ticket. A new email to
+     support@clozest.in must arrive in the company inbox, and makes no ticket.
    - Security → Events: nothing blocked that should pass.
    *Undo (only before step 6):* `EDGE_SECRET` empty → Deploy.
 6. **Switch the live address** (late at night, salons closed):
@@ -2588,7 +2590,7 @@ wait until the new deployment shows **Active** before the next action.
    turn api.clozest.in grey too (after the deploy is Active).
 7. **Check:**
    - The Railway address answers 503 to `/api/v1/auth/me`; api.clozest.in answers 401.
-   - The apps work; a support email becomes a ticket; the next merge's screen release succeeds in CI.
+   - The apps work; a reply to a request's email shows on its ticket; the next merge's screen release succeeds in CI.
    - Razorpay → Webhooks (and RazorpayX → My Account & Settings → Developer Controls → Webhooks) still show the
      webhook Active; Razorpay emails when a webhook keeps failing (it turns it off after 24 hours of failures). Pub/Sub
      → the subscription shows pushes acknowledged.
@@ -3342,11 +3344,44 @@ Deploy the backend first (an old partner app that sends a Udyam or Shops and Est
 `type`; an old admin site's "Mark as checked" and documents list stop working), then the apps, then set
 `ANTHROPIC_API_KEY` in Railway.
 
+### Continue with Google for the email step (round 2026-12, no migration)
+
+The contract is in `docs/round-2026-12/api.md`, part 6. It proves the email of someone already signed in with their phone;
+it never signs anyone in. `GoogleEmail` gives a one-use `nonce` (Redis, 10 minutes) and takes the app's ID token;
+`GoogleIdTokens` checks signature, issuer, audience, expiry, `email_verified` and that Google vouches for the address
+(gmail.com or a Workspace domain); `AuthService.verifyEmailByGoogle` then saves it exactly as an emailed code does.
+`common.google.GoogleKeys` (Google's public keys, cached) is shared with Google Play's payment messages
+(`GooglePushTokens`), whose checks are unchanged.
+
+**Setting:** `GOOGLE_SIGN_IN_CLIENT_IDS` (comma-separated OAuth client ids, not secrets). Empty: 503 `GOOGLE_SIGN_IN_OFF`
+and the emailed code is the way, as today.
+
+### Support chat (V255–V257; round 2026-12)
+
+The contract is in `docs/round-2026-12/api.md`, part 1. One conversation per person over the same tickets support already
+answers: `SupportChatController` → `SupportChat` (which request a message goes to) → `TicketService` (the ticket itself)
+and `SupportChatStore` (the conversation, read by `seq` through one index).
+
+- **No ticket choosing.** Under the person's lock a message goes to their newest open request written in an app, else one
+  resolved within 7 days (opened again), else a new one. `client_message_id` (unique per author) makes a retry one message.
+- **No email or name needed.** Without a verified email the app's own answer is the acknowledgement (history
+  `ACK_IN_APP`), and our reply is a push and a bell entry in the app they last wrote in.
+- **Visits:** `common.context.SupportVisits` (the salon module) checks that the visit is the caller's and gives its number
+  and salon; the admin sees the topic and the visit on the message.
+- **Voice messages:** `POST /files/ticket/voice`. `VoiceFormat` reads the kind and the length from the file's own bytes
+  (WebM, Ogg, MP4, AAC); a video track, over 3 minutes or over 5 MB is refused. Same daily limit, retention and deletion as
+  other ticket files.
+- **Limits:** 60 messages an hour a person, 30 files a day.
+- **Email to support makes no ticket.** `TicketService.joins` lets in only a reply to one of our emails; for any other,
+  nothing is saved, no file is stored and nobody is answered. **The copy in the company inbox is then the only one**:
+  before deploying, check that `GMAIL_COPY` works. `HELPDESK_EMAILS_PER_HOUR` is gone (remove it from Railway if set).
+- **Rollback:** the old code reads every chat ticket; one from someone without an email has no address for its emails, so it
+  is answered in the new code only. Emails become tickets again.
+
 ### New ticket by hand (V111–V113; admin website "Unreleased — New ticket by hand")
 
-Extra to the automatic email tickets, which stay exactly as they are (support@clozest.in → Cloudflare Email Routing →
-the Email Worker `clozest-support-email` → `POST /api/v1/helpdesk/inbound` → a ticket, with a copy of every email to
-the company inbox; see "By email" under "Support tickets"). **New ticket by hand** on the admin website is for a
+Since round 2026-12 a new email to support@clozest.in makes no ticket by itself (see "Support chat"): the team reads it
+in the company inbox, and this is how it becomes one when it should. **New ticket by hand** on the admin website is for a
 complaint that didn't arrive as a ticket: **by phone, by letter, in person, or an email that didn't arrive as a
 ticket** (sent straight to the company inbox, forwarded by someone, or one the backend didn't take: it was down, or
 the sender was over the limits). From then on it is a ticket like any other, with its number and its 24-hour and
@@ -3422,8 +3457,8 @@ the sender was over the limits). From then on it is a ticket like any other, wit
   sender; otherwise it is support's **internal note**
   (`NOTE`, "Email from … (not the address on this ticket)": never in their app nor sent anywhere; history
   `NOTE_ADDED`). The same email added again within 10 minutes is added once.
-- **Emailed tickets are unchanged**: an email to support@ still becomes a ticket by itself, its acknowledgement and
-  every reply are emailed with "reply to this email", and its warnings stay on the admin website ("We couldn't prove
+- **Tickets that came by email before round 2026-12** stay as they are: every reply is
+  emailed with "reply to this email", and its warnings stay on the admin website ("We couldn't prove
   this email came from …", "sender not proven", files "only in the support Gmail", "They wrote by email and have no
   Clozest account"). "Need help" accepts only `CUSTOMER` and `PARTNER` (400 for `EMAIL`, `EMAIL_MANUAL`, `WHATSAPP`).
 - **Privacy**: the address and phone are kept like a WhatsApp guest's. "Forget this number" (a ticket with a phone and
@@ -3450,12 +3485,10 @@ Variables and Secrets; the address must be a verified destination in Email Routi
 
 **The company inbox (owner and support)**:
 
-- Every email to support@ arrives there as a copy **and** becomes a ticket by itself: nothing to do for those (no
-  label: they are tickets already).
-- **"To ticket" label, only for what didn't become a ticket**: a complaint written straight to the company inbox (not to
-  support@), or forwarded there by someone, gets the label "To ticket" by hand. Once a day, also check the day's
-  support@ copies against the admin website (search the sender's address): one with no ticket (the backend was down
-  when it came, or the sender was over the limits) gets the label too. Each labelled email is made a ticket with **New
+- Every email to support@ arrives there as a copy. **Since round 2026-12 that copy is the only place a new email is**:
+  only a reply to one of our own emails (its `[CLZ-…]` in the subject) also goes onto its ticket by itself.
+- **"To ticket" label**: read every new email daily. One that needs work (a complaint, a data request, the grievance
+  officer) gets the label "To ticket" by hand, whether it came through support@, straight to the inbox or forwarded. Each labelled email is made a ticket with **New
   ticket by hand** (or added to its ticket with "Add to CLZ-…"), and the label comes off only once its ticket exists
   **and** the acknowledgement is sent. Name a **backup person** for when the owner is away, with access to that inbox;
   write who it is here: ______.
@@ -3805,6 +3838,8 @@ own fee):
 
 ### Support tickets, round 4b: files that come by email (V52–V53; admin app 0.14.0, customer app 0.19.0, partner app 0.20.0)
 
+- **Since round 2026-12** this is for replies to our own emails only: the files of any other email are never stored, and
+  its parked copy is deleted unread.
 - **What is kept**: the photos (JPEG, PNG; stored as a cleaned JPEG), PDFs (at most 10 MB) and videos (MP4, MOV,
   WebM, at most 25 MB: Cloudflare's limit for a whole email) in an email to support@clozest.in, at most 10, become
   ticket files on that email's message, shown on the admin ticket and, when it is from the account (proven), in My
@@ -3916,7 +3951,7 @@ own fee):
 
 ### Support tickets (V46; admin app 0.10.0, customer app 0.15.0, partner app 0.16.0)
 
-Questions to **support@clozest.in** and from **Need help** in the customer and partner apps become tickets
+Questions from **Need help** and the support chat in the customer and partner apps become tickets
 (`CLZ-1001`, `CLZ-1002`, …), answered on the admin website. Module `in.apnidukan.helpdesk`.
 
 - **Support people**: an `ADMIN` with the new designation `SUPPORT` (Team page; no pincodes). They see only the
@@ -3940,9 +3975,8 @@ Questions to **support@clozest.in** and from **Need help** in the customer and p
   `ARC-Authentication-Results`/`Authentication-Results` from `mx.cloudflare.net`) says `dmarc=pass` is the sender's
   account found by verified email (profile shown); otherwise the ticket is from an unknown sender, marked
   `senderVerified: false`, and the acknowledgement doesn't quote their words. A reply with `[CLZ-n]` in the subject
-  from the ticket's address (or the account's current verified email) goes into that ticket and reopens it; past the
-  hourly limit a sender's emails join their latest ticket (reopened). Past `app.helpdesk.emails-per-hour` (300) new
-  emailed tickets get no acknowledgement (a flood can't use us to send mail). HTML is read in one pass (at most
+  from the ticket's address (or the account's current verified email) goes into that ticket and reopens it. **Any other
+  email makes no ticket and gets no answer (round 2026-12)**: it stays in the support Gmail. HTML is read in one pass (at most
   200 KB), NUL and control characters are dropped.
 - **Emails we send** (queued in `ticket_emails` with the change, sent by `TicketEmailJob` every 15 s, one at a time,
   each claimed just before sending and with Resend's `Idempotency-Key` = the email's id, so none goes twice; from
@@ -3965,7 +3999,7 @@ Questions to **support@clozest.in** and from **Need help** in the customer and p
 
 New settings: `HELPDESK_INBOUND_SECRET` (at least 32 characters; the worker's `HELPDESK_SECRET`; empty refuses every
 email), `SUPPORT_EMAIL_FROM` (default `Clozest Support <support@clozest.in>`), `SUPPORT_EMAIL` (reply-to, default
-`support@clozest.in`), `HELPDESK_EMAILS_PER_HOUR` (default 300). Deploy the backend first, then the apps, then the worker.
+`support@clozest.in`). Deploy the backend first, then the apps, then the worker.
 
 ### API changes for the edit code per device, closing and handing over (V45; partner app 0.15.0)
 

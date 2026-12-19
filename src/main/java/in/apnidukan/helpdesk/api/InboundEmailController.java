@@ -16,8 +16,8 @@ import java.util.Map;
  * The support inbox: Cloudflare's Email Worker posts each email sent to support@clozest.in here (the raw message, or
  * only its headers when over 1 MB, with X-Helpdesk-Truncated: 1 and, when it parked the whole email in storage, its
  * key in X-Clozest-Raw among those headers; see {@link InboundMail}), signed (see {@link InboundSignature}). Open to the
- * internet without a sign-in; the signature is the check. Answers 200 {"result": CREATED | ADDED | DUPLICATE |
- * IGNORED}, so the worker knows it arrived; 403 BAD_SIGNATURE; 400 NOT_AN_EMAIL.
+ * internet without a sign-in; the signature is the check. Answers 200 {"result": ADDED | DUPLICATE | IGNORED}
+ * (only a reply to one of our emails is added to its ticket), so the worker knows it arrived; 403 BAD_SIGNATURE; 400 NOT_AN_EMAIL.
  */
 @RestController
 @RequestMapping("/api/v1/helpdesk")

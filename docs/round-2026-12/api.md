@@ -28,7 +28,8 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   - Left behind by a rollback: a booking's request for a barber is kept but not shown; chat tickets show as ordinary
     app tickets; a ticket from someone without an email has no address for the old code's emails (it is answered in
     the app).
-- **Migrations:** V251-V252 choose a barber; the rest are listed with their parts. No CHECK list is rewritten twice.
+- **Migrations:** V251-V252 choose a barber; V253-V254 salon category and staff number; V255-V257 support chat and voice
+  messages. Yearly income, city search and Google need none. No CHECK list is rewritten twice.
 
 ## 1. Support chat
 
@@ -61,7 +62,7 @@ Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 
 | Status | Code | When |
 | --- | --- | --- |
-| 400 | `VALIDATION_FAILED` | nothing written and no file; too long; `bookingId` without a topic that takes one or from the partner app; a bad `about` |
+| 400 | `VALIDATION_FAILED` | nothing written and no file; too long; `bookingId` without a topic for it, or from the partner app; a bad `about` |
 | 400 | `FILE_NOT_FOUND` | a file not theirs, or deleted after a day unsent |
 | 404 | `BOOKING_NOT_FOUND` | not the caller's booking (the same answer whether or not it exists) |
 | 409 | `FILE_ALREADY_SENT` | a file that went with another message |
@@ -79,8 +80,10 @@ Multipart `file`. 201 with the same answer as `POST /files/ticket`, plus `durati
 - Not sent within a day: deleted, as every ticket file. Sent: kept as long as the request's other files.
 
 ### Email to support
-A new email to support@clozest.in makes no ticket and gets no automatic answer: the team reads it in the mailbox. A proven
-reply to one of our own emails about a request still goes into that request. "New ticket by hand" in admin stays.
+A new email to support@clozest.in makes no ticket and gets no automatic answer: the team reads it in the mailbox. A
+reply to one of our own emails (its `[CLZ-…]` in the subject, from the request's address) still goes into that request,
+marked "sender not proven" as today when Cloudflare couldn't check it. `POST /helpdesk/inbound` answers the email worker
+`IGNORED` for every other email; the worker needs no change. "New ticket by hand" in admin stays.
 
 ### Older apps
 `/helpdesk/tickets...` stays exactly as it is; what is written there shows in the chat and the other way round.
@@ -90,7 +93,8 @@ reply to one of our own emails about a request still goes into that request. "Ne
 ### `GET /api/v1/salons/{id}/barbers?services=a,b`
 200 `{choose, barbers: [{id, name, photoUrl, bestAt: [{serviceId, name}]}]}`: the working barbers who do **all** the chosen
 services. `choose` is false with fewer than two working barbers in the salon: the app shows no choice. 404
-`SALON_NOT_FOUND`; 400 `VALIDATION_FAILED`; 409 `NO_BARBER_FOR_SERVICES`; 429 `TOO_MANY_REQUESTS` (counted with the other salon reads, 60 a minute).
+`SALON_NOT_FOUND`; 400 `VALIDATION_FAILED`; 409 `NO_BARBER_FOR_SERVICES`; 429 `TOO_MANY_REQUESTS`
+(counted with the other salon reads, 60 a minute).
 
 ### `GET /api/v1/salons/{id}/availability?...&staffId=`
 With `staffId`: only his free times, and `days` coloured for him. Without: any barber, as today. 409

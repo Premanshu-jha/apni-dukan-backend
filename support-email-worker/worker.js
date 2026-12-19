@@ -3,8 +3,8 @@
 // For every email:
 //   1. a copy is forwarded to the support Gmail (GMAIL_COPY, a verified destination address), so nothing is ever
 //      lost, even if the backend is down;
-//   2. the raw email is posted to the backend (HELPDESK_URL), which makes it a ticket or adds it to one, with its
-//      photos, PDFs and videos. Over 1 MB the whole email is first parked in R2 (the INBOX bucket binding) as
+//   2. the raw email is posted to the backend (HELPDESK_URL), which adds a reply to one of our emails to its ticket,
+//      with its photos, PDFs and videos. Any other email makes no ticket: the Gmail copy is the only one. Over 1 MB the whole email is first parked in R2 (the INBOX bucket binding) as
 //      inbound/<uuid>.eml, and only its headers are posted, marked X-Helpdesk-Truncated: 1, with a line
 //      X-Clozest-Raw: <that key> among them (so it is signed too): the backend reads the email from there and deletes
 //      it. Without the binding, or if parking fails, only the headers go and the ticket says to read it in Gmail.

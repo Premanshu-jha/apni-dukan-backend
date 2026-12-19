@@ -692,12 +692,12 @@ came in", replies to our emails, the manual acknowledgement, edited resends) is 
 | 17.19 | That form's id from another support person | 404 (not theirs to see) | — | HIT same | OK-tested |
 | 17.20 | Many at once: a double tap ×4 at the same moment, two people making 20 together | One ticket for the tap; 20 tickets, distinct numbers, each with whoever made it | — | HIT same | OK-tested |
 | 17.21 | An app sends `app: EMAIL`, `EMAIL_MANUAL` or `WHATSAPP` | 400 `VALIDATION_FAILED`; nothing saved | — | HIT `theAppsCantMakeATicketOfAnotherSource` | OK-tested |
-| 17.22 | A ticket that came by email (the worker), no account / an account's | As before this round: `replyVia: EMAIL` to the address it came from / to the verified email; the reply emailed with "reply to this email"; files to an address with no account 400 `FILES_NEED_APP` ("They wrote by email and have no Clozest account…") | The "sender not proven" and "wrote by email" banners as before | HIT `theSupportPersonReplies…`, `supportSendsAFile…`, the email intake's tests (as on #97) | OK-tested |
+| 17.22 | A ticket that came by email (the worker, before round 2026-12), no account / an account's | As before this round: `replyVia: EMAIL` to the address it came from / to the verified email; the reply emailed with "reply to this email"; files to an address with no account 400 `FILES_NEED_APP` ("They wrote by email and have no Clozest account…") | The "sender not proven" and "wrote by email" banners as before | HIT `theSupportPersonReplies…`, `supportSendsAFile…`, the email intake's tests (as on #97) | OK-tested |
 | 17.23 | An old unproven email on an account's ticket / from an address they gave up | Still never in their app / shown as "Someone else…" | — | HIT `anEmailWeCouldNotProve…`, `anEmailFromAnAddressTheyGaveUp…` | OK-tested |
 | 17.24 | Our emails (acknowledgement, reply, resolved) to an account or to an emailed ticket | Say "reply to this email" (keep the number in the subject), in all six languages, as before | — | TET, HIT `ourEmailsAreInTheLanguage…`, `theSupportPersonReplies…` | OK-tested |
 | 17.25 | A ticket with a phone and no account is forgotten on request / its number was only typed in and never confirmed | The phone, name, address, subject and words go (locked copy) / left alone by "Forget this number" and by deleting the account with that phone (the number may be someone else's) | "Forget this number" | WIT `aNumberWithNoAccountIsForgotten…`, `forgettingANumberLeavesATicketWhereThatNumberWasOnlyTypedIn…`, `deletingAnAccountLeavesATicket…` | OK-tested |
 | 17.26 | A ticket with only an address: the person asks to be forgotten | No button; the README runbook (SQL in Neon, then the original emails deleted in the inbox) | — | — | OK-untested (runbook; a "forget" action is a later decision) |
-| 17.27 | Someone emails support@ after this round is deployed | A ticket by itself, as before (the worker, its routing rule and `HELPDESK_INBOUND_SECRET` unchanged); its copy in the company inbox (`GMAIL_COPY`) | — | HIT the email intake's tests; worker `node --test` in CI | OK-tested (the copy's address: a Cloudflare setting) |
+| 17.27 | Someone emails support@ | **Since round 2026-12: no ticket and no answer** (34.40); the copy in the company inbox (`GMAIL_COPY`) is read by the team | — | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer`; worker `node --test` in CI | OK-tested (the copy's address: a Cloudflare setting) |
 | 17.28 | INCONVENIENCE: a complaint by phone, letter or in person is typed in by hand | Every field typed or pasted; a letter's photo uploaded | — | — | Decision (no other way for these; emails come in by themselves) |
 | 17.29 | "When it came in" 6 days back / 3 minutes ahead (a fast browser clock) | `createdAt` and the first message at the arrival; Due by = arrival + 15 days; history "Made by hand (it came in 6 Nov 2026, 12:00)" / read as now | "Came in …" on the ticket | HIT `emailArrivedAtIsTheTicketsStart…` | OK-tested |
 | 17.30 | A pasted email about CLZ-1001 (from the company inbox) from the address on the ticket (any case), the ticket resolved | `POST /{id}/from-email`: an incoming message (`IN`) starting "(Pasted by support from an email: sender not proven)", no author, `senderVerified: false`, never in their app; the ticket OPEN again, `EMAIL_ADDED` "… pasted by …: sender not proven"; the same again within 10 minutes: once | The message with "· sender not proven" | HIT `anEmailAboutATicketIsAdded…` | OK-tested |
@@ -1535,3 +1535,42 @@ SDI = SalonDashboardIntegrationTest.
 | 34.25 | Start or Grow / a helper or barber / signed out | 409 `PLAN_FEATURE` / 403 `NOT_ALLOWED` / 401 | SDI `theYearsIncomeIsTheOwnersOnPro…` | OK-tested |
 | 34.26 | A year before approval, over 5 back, in the future, not a number | 400, nothing read for one out of range | SDI same | OK-tested |
 | 34.27 | **Many at once:** many owners open it | One salon's year by its index, one heavy read at a time per server (503 `SERVICE_BUSY`, which the apps wait out), kept 5 minutes; 60 calls a minute a person with the Dashboard's | SDI same (the 5 minutes); read (the limit, shared code) | OK-tested |
+
+### 34d. Support chat, voice messages, email to support (V255–V257)
+
+SCI = SupportChatIntegrationTest, VFT = VoiceFormatTest, HIT = HelpdeskIntegrationTest.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.28 | First message, no email and no name | 201 `STARTED`, a number and a due day; our answer shows in the chat | SCI `theFirstMessageStartsARequest…` | OK-tested |
+| 34.29 | Writing again: open / resolved 6 days ago / resolved over 7 days ago | Added / opened again / a new request in the same conversation | SCI `aResolvedRequestOpensAgain…` | OK-tested |
+| 34.30 | **Many at once:** two phones send the first message together | One request, both messages | SCI `twoPhonesWriting…` | OK-tested |
+| 34.31 | The same message sent twice, also at the same moment | Saved once, the second answers `REPEATED` | SCI `theSameMessageSentTwice…` | OK-tested |
+| 34.32 | A conversation over several pages; a screen that stays open | A page at a time, each once; `after` brings only what is new | SCI `aLongConversation…` | OK-tested |
+| 34.33 | Someone else's chat, our internal notes, signed out | Never shown / 401 | SCI `nobodySeesAnothersChat…` | OK-tested |
+| 34.34 | "Problem with a salon" about a visit: their own / someone else's | The team sees the number and the salon / 404 `BOOKING_NOT_FOUND`, nothing saved | SCI `aProblemWithASalon…` | OK-tested |
+| 34.35 | Our reply to someone who uses both apps | Told in the app they last wrote in | SCI `ourAnswerIsTold…` | OK-tested |
+| 34.36 | With a verified email | One acknowledgement by email per request, not one per message | SCI `withAVerifiedEmail…` | OK-tested |
+| 34.37 | Over 60 messages an hour | 429 `TOO_MANY_MESSAGES` with Retry-After | SCI `sixtyMessagesAnHour…` | OK-tested |
+| 34.38 | A voice message alone, from Android and iPhone recorders | Sent without words, with its length | SCI `aVoiceMessageNeedsNoWords…`, VFT `everyKindPhonesRecord…` | OK-tested |
+| 34.39 | A video, a text named .webm, over 3 minutes, a cut-off or scrambled file | Refused, never a hang or a 500 | SCI `aVideoATextOrTooLong…`, VFT `cutOffOrScrambled…` | OK-tested |
+| 34.40 | A new email to support@: from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
+| 34.41 | A reply to one of our emails (the ticket's address, or the account's new verified one) | Goes onto its ticket and opens it again if resolved, with its files | HIT `aReplyToAResolvedTicket…`, `aReplyFromTheirNewVerifiedEmail…`, `everyFileOfAnEmail…` | OK-tested |
+| 34.42 | Someone else quotes the number | Nothing is added, no ticket | HIT `aReplyToAResolvedTicket…` | OK-tested |
+| 34.43 | A new email over 1 MB | No ticket; its parked copy is queued for deletion unread | HIT `aBigEmailIsRead…` | OK-tested |
+| 34.44 | The worker can't forward the copy to the company inbox | The email is in nobody's inbox and no ticket is made: only the worker's log shows it. Before this round a ticket was still made | read (`worker.js`) | GAP, decision asked |
+| 34.45 | A WhatsApp message to the support number | Still makes a ticket while `WHATSAPP_ENABLED` is on (it is off until Meta is set up); changes with the MSG91 stage | WIT, unchanged | Not in this stage |
+
+### 34e. Continue with Google (the customer's email)
+
+GEI = GoogleEmailIntegrationTest (its own key pair and key server, never Google's).
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.46 | A Google account with a gmail.com address | The verified email, without a code | GEI `aGoogleAccountsEmail…` | OK-tested |
+| 34.47 | Wrong audience, issuer, signature or nonce, run out, unverified | 400 `GOOGLE_TOKEN_INVALID`, one answer for all | GEI `anyTokenThatIsntGooglesForUs…` | OK-tested |
+| 34.48 | The same token again, someone else's nonce, after 10 minutes | Refused | GEI `aTokenWorksOnce…` | OK-tested |
+| 34.49 | The address is on another account / isn't Google's to vouch for | 409 `EMAIL_IN_USE` / 400 `GOOGLE_EMAIL_NOT_PROVEN` | GEI `anEmailAnotherAccountHas…` | OK-tested |
+| 34.50 | Replacing a verified email | 403 `PHONE_CODE_REQUIRED` until the code sent to the phone is given; the refusal doesn't use up the token | GEI `replacingAVerifiedEmail…` | OK-tested |
+| 34.51 | Over 20 calls an hour / signed out | 429 / 401 | GEI `triesAreLimited…` | OK-tested |
+| 34.52 | `GOOGLE_SIGN_IN_CLIENT_IDS` not set; Google's keys don't answer | 503 `GOOGLE_SIGN_IN_OFF` / `SERVICE_BUSY`; the emailed code still works | read (`GoogleEmail`, `GoogleKeys`) | OK-reviewed |
