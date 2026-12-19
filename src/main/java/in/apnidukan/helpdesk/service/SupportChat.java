@@ -241,7 +241,7 @@ public class SupportChat {
         return rows.stream().map(r -> new MessageView(r.seq(), r.fromSupport(),
                 r.fromSupport() && r.authorId() != null ? names.get(r.authorId()) : null, r.body(), r.at(),
                 files.getOrDefault(r.id(), List.of()), Ticket.label(r.number()), r.topic(),
-                r.bookingId() == null ? null : named.get(r.bookingId()))).toList();
+                r.bookingId() == null ? null : named.get(r.bookingId()), !r.fromSupport() && r.seen())).toList();
     }
 
     private static ApiException invalid(String field, String problem) {
@@ -286,10 +286,11 @@ public class SupportChat {
      * @param supportName   the first name of who answered; null on their own messages and when unknown
      * @param requestNumber the request it is on ("CLZ-1042")
      * @param visit         the visit they picked with it; null for none
+     * @param seen          their own message, and support has opened the request since (never who); false on ours
      */
     public record MessageView(long seq, boolean fromSupport, String supportName, String body, Instant at,
                               List<MessageFile> files, String requestNumber, SupportTopic topic,
-                              SupportVisits.Visit visit) {
+                              SupportVisits.Visit visit, boolean seen) {
         public MessageView {
             files = List.copyOf(files);
         }

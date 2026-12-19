@@ -22,13 +22,13 @@ import java.util.UUID;
 @Repository
 public class SupportChatStore {
 
-    /** A message of the conversation, with its ticket's number. */
+    /** A message of the conversation, with its ticket's number. {@code seen}: support has opened the ticket since. */
     public record ChatRow(UUID id, long seq, UUID ticketId, long number, boolean fromSupport, UUID authorId,
-                          String body, Instant at, SupportTopic topic, UUID bookingId) {
+                          String body, Instant at, SupportTopic topic, UUID bookingId, boolean seen) {
     }
 
     private static final String ROW_COLUMNS = "m.id, m.seq, m.ticket_id, t.number, m.direction, m.author_id, m.body, "
-            + "m.created_at, m.topic, m.booking_id";
+            + "m.created_at, m.topic, m.booking_id, m.seq <= COALESCE(t.support_seen_seq, 0) AS seen";
     private static final String THEIRS = "(direction = 'OUT' OR (direction = 'IN' AND author_id = ?))";
     private static final String OLDER = "SELECT " + ROW_COLUMNS + " FROM tickets t CROSS JOIN LATERAL (SELECT * FROM "
             + "ticket_messages WHERE ticket_id = t.id AND seq < ? AND " + THEIRS + " ORDER BY seq DESC LIMIT ?) m "
@@ -51,7 +51,7 @@ public class SupportChatStore {
             "OUT".equals(rs.getString("direction")), rs.getObject("author_id", UUID.class), rs.getString("body"),
             rs.getTimestamp("created_at").toInstant(),
             rs.getString("topic") == null ? null : SupportTopic.valueOf(rs.getString("topic")),
-            rs.getObject("booking_id", UUID.class));
+            rs.getObject("booking_id", UUID.class), rs.getBoolean("seen"));
 
     private final JdbcTemplate jdbc;
 

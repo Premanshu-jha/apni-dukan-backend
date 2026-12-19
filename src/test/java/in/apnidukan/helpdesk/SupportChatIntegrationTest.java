@@ -222,6 +222,17 @@ class SupportChatIntegrationTest {
     }
 
     @Test
+    void theirMessagesSaySeenOnceSupportHasOpenedTheRequest() {
+        String ticket = ticket(write(ravi, "Is anyone there?"));
+        assertThat(field(messages(get("/helpdesk/chat", ravi)).get(0), "seen")).isEqualTo(false);
+        assertThat(get("/admin/tickets/" + ticket, boss).status()).isEqualTo(200);   // nobody holds it: a super admin
+        write(ravi, "Hello?");
+        List<?> now = messages(get("/helpdesk/chat", ravi));
+        assertThat(field(now.get(0), "seen")).isEqualTo(true);
+        assertThat(field(now.get(1), "seen")).isEqualTo(false);
+    }
+
+    @Test
     void theTeamReadsALongRequestAPageAtATime() {
         String ticket = ticket(write(ravi, "The first words"));
         wrote(ticket, ravi, 219, Duration.ZERO);
