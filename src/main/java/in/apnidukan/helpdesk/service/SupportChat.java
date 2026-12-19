@@ -48,7 +48,7 @@ public class SupportChat {
     static final int PER_HOUR = 60;
     /** ...and in 24 hours; fewer for someone whose email we don't know (a number alone costs a script little). */
     static final int PER_DAY = 150;
-    static final int PER_DAY_NO_EMAIL = 50;
+    static final int PER_DAY_NO_EMAIL = 100;
     /** Calls a minute, reading and writing together (an open chat asks for what is new every few seconds). */
     static final int CALLS_PER_MINUTE = 120;
     /** A page of the conversation; and the most a screen that stayed open is given at once. */
@@ -121,7 +121,7 @@ public class SupportChat {
     /**
      * Writes a message (see the class). In this order: 400 VALIDATION_FAILED; 404 BOOKING_NOT_FOUND (not their own
      * booking, whether or not it exists); the same send again: the message already saved ({@code REPEATED}); 429
-     * TOO_MANY_MESSAGES with Retry-After past 60 an hour or 150 a day (50 without a verified email); 400 FILE_NOT_FOUND, 409 FILE_ALREADY_SENT.
+     * TOO_MANY_MESSAGES with Retry-After past 60 an hour or 150 a day (100 without a verified email); 400 FILE_NOT_FOUND, 409 FILE_ALREADY_SENT.
      */
     @Transactional
     public Sent write(UUID userId, Message in) {
@@ -158,7 +158,8 @@ public class SupportChat {
         if (again.isPresent()) {
             return sent(Outcome.REPEATED, again.get(), now);
         }
-        if (!users.isActive(userId)) {   // deleted while this waited
+        // Asked of the database again, not of what this transaction read before it waited: deleted meanwhile
+        if (!users.lockIfActive(userId)) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
         }
         requireRoom(userId, perDay, now);

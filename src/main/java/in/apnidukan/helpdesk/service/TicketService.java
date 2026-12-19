@@ -225,7 +225,7 @@ public class TicketService {
             return Received.IGNORED;   // still in the support Gmail
         }
         Ticket t = store.lockByNumber(e.ticketNumber()).orElse(null);
-        if (t == null || !fromRequester(t, e)) {
+        if (t == null || !fromRequester(t, e.fromAddress())) {
             return Received.IGNORED;   // their account was deleted, or its email changed, meanwhile
         }
         if (!incoming(t, t.requesterId(), e.text(), e.attachments(), e.messageId(), true, now)) {
@@ -244,11 +244,19 @@ public class TicketService {
      */
     @Transactional(readOnly = true)
     public boolean joins(InboundEmail e) {
-        if (e.automated() || e.ticketNumber() == null || !e.senderVerified()) {
+        return e.senderVerified() && couldJoin(e);
+    }
+
+    /**
+     * The same from its headers alone (a big email: the worker posts those first), before its sender can be proven: it
+     * names a ticket and says it is from that ticket's person. Only then is the whole email read, and proven or not.
+     */
+    @Transactional(readOnly = true)
+    public boolean couldJoin(InboundEmail e) {
+        if (e.automated() || e.ticketNumber() == null) {
             return false;
         }
-        return store.findByNumber(e.ticketNumber())
-                .filter(t -> fromRequester(t, e)).isPresent();
+        return store.findByNumber(e.ticketNumber()).filter(t -> fromRequester(t, e.fromAddress())).isPresent();
     }
 
     /**
@@ -307,17 +315,15 @@ public class TicketService {
     }
 
     /**
-     * Whether this email is from the person who asked, proven: from their account's verified email as it is now (an
-     * address they gave up is never them), or, on a ticket with no account, from its address.
+     * Whether this is the address of the person who asked: their account's verified email as it is now (one they gave
+     * up is never them), or, on a ticket with no account, its address. Anyone can write any From: an email counts only
+     * when it is proven too ({@link #joins}).
      */
-    private boolean fromRequester(Ticket t, InboundEmail e) {
-        if (!e.senderVerified()) {
-            return false;   // anyone can write any From
-        }
+    private boolean fromRequester(Ticket t, String from) {
         if (t.requesterId() != null) {
-            return users.findByVerifiedEmail(e.fromAddress()).filter(t.requesterId()::equals).isPresent();
+            return users.findByVerifiedEmail(from).filter(t.requesterId()::equals).isPresent();
         }
-        return t.requesterEmail() != null && t.requesterEmail().equalsIgnoreCase(e.fromAddress());
+        return t.requesterEmail() != null && t.requesterEmail().equalsIgnoreCase(from);
     }
 
     /** A new ticket with its first message, given to someone, its acknowledgement queued. Holds the assigner's locks. */
@@ -1687,6 +1693,9 @@ public class TicketService {
             assigner.lock();
         }
         store.lockPerson(userId);   // their sends to several tickets at once are counted one after the other
+        if (!users.lockIfActive(userId)) {   // deleted while this waited
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
+        }
         Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
         Instant now = clock.instant();   // after the locks: never earlier than a reply saved while we waited
         if (t.status() == TicketStatus.RESOLVED && t.resolvedAt() != null

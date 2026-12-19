@@ -3374,7 +3374,7 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
   (WebM, Ogg, MP4, AAC); a video track, anything after the recording, over 3 minutes or over 5 MB is refused, and what the
   phone wrote beside the sound is blanked. Same daily limit, retention and deletion as
   other ticket files.
-- **Limits:** 60 messages an hour and 150 in 24 hours a person (50 without a verified email), 120 calls a minute, 30 files a
+- **Limits:** 60 messages an hour and 150 in 24 hours a person (100 without a verified email), 120 calls a minute, 30 files a
   day, 500 MB stored (150 MB without a verified email). Limits and repeats are looked at before any lock, then decided
   under the person's lock; deleting an account takes that lock too.
 - **Email to support makes no ticket.** `TicketService.joins` lets in only a reply to one of our emails; for any other,

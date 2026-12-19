@@ -937,7 +937,7 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
-    void aTooLargeEmailThroughTheInboxSaysToReadItInGmail() {
+    void aTooLargeEmailWithoutItsParkedCopyCantBeProvenAndIsNotAdded() {
         support("9800000001", "Neha");
         emailTicket("big@gmail.com", null, "Photos", "My haircut went wrong");
         byte[] headers = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\nFrom: big@gmail.com\r\n"
@@ -949,8 +949,8 @@ class HelpdeskIntegrationTest {
                     h.set("X-Helpdesk-Signature", sign(ts, headers));
                     h.set("X-Helpdesk-Truncated", "1");
                 }).body(headers).exchange((rq, res) -> read(res));
-        assertThat(r.body()).isEqualTo(Map.of("result", "ADDED"));
-        assertThat(lastBody()).contains("support inbox");
+        assertThat(r.body()).isEqualTo(Map.of("result", "IGNORED"));   // it is in the support Gmail
+        assertThat(count("ticket_messages")).isEqualTo(1);
     }
 
     // ---------------- round 2: search, move, reopen, "My requests" ----------------
@@ -1670,9 +1670,19 @@ class HelpdeskIntegrationTest {
         byte[] forged = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\n"
                 + "From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Again\r\nMessage-ID: <big3@x>\r\nX-Clozest-Raw: "
                 + "tickets/someone/secret.pdf\r\n\r\n").getBytes(StandardCharsets.UTF_8);
-        truncatedInbound(forged);
-        assertThat(jdbc.queryForList("SELECT body FROM ticket_messages ORDER BY seq", String.class))
-                .anyMatch(b -> b.contains("support inbox"));
+        assertThat(truncatedInbound(forged).body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("file_deletions WHERE storage_key LIKE '%secret.pdf'")).isZero();
+
+        // Its headers say it answers the ticket, but the whole email proves nobody: read, not added, deleted
+        String unproven = "inbound/" + UUID.randomUUID() + ".eml";
+        byte[] noProof = new String(whole, StandardCharsets.UTF_8).replaceFirst("ARC-Authentication-Results: [^\r]*\r\n", "")
+                .replace("<big2@x>", "<big5@x>").getBytes(StandardCharsets.UTF_8);
+        storage.put(unproven, new java.io.ByteArrayInputStream(noProof), noProof.length, "message/rfc822");
+        assertThat(truncatedInbound(new String(headers, StandardCharsets.UTF_8).replace(key, unproven)
+                .replace("<big2@x>", "<big5@x>").getBytes(StandardCharsets.UTF_8)).body())
+                .isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("file_deletions WHERE storage_key = '" + unproven + "'")).isEqualTo(1);
+        assertThat(count("ticket_messages")).isEqualTo(2);
 
         // One that answers no ticket: nothing is made of it, and the parked copy is deleted unread
         String unread = "inbound/" + UUID.randomUUID() + ".eml";
@@ -1757,7 +1767,8 @@ class HelpdeskIntegrationTest {
         byte[] forged = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\n"
                 + "From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Hi\r\nMessage-ID: <p1@x>\r\nX-Clozest-Raw: " + key
                 + "\r\n\r\nHello").getBytes(StandardCharsets.UTF_8);
-        assertThat(truncatedInbound(forged).body()).isEqualTo(Map.of("result", "ADDED"));
+        assertThat(truncatedInbound(forged).body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("ticket_messages")).isEqualTo(1);
         assertThat(count("ticket_message_files")).isZero();
         assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).isZero();   // never read
     }

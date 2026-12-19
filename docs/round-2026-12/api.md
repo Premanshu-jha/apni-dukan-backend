@@ -70,7 +70,7 @@ Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 | 400 | `FILE_NOT_FOUND` | a file not theirs, or deleted after a day unsent |
 | 404 | `BOOKING_NOT_FOUND` | not the caller's booking (the same answer whether or not it exists) |
 | 409 | `FILE_ALREADY_SENT` | a file that went with another message |
-| 429 | `TOO_MANY_MESSAGES` | over 60 messages an hour, or 150 in 24 hours (50 without a verified email); `Retry-After` |
+| 429 | `TOO_MANY_MESSAGES` | over 60 messages an hour, or 150 in 24 hours (100 without a verified email); `Retry-After` |
 | 429 | `TOO_MANY_REQUESTS` | over 120 calls a minute, reading and writing together; `Retry-After` |
 
 **Which request a message goes to**, decided under the person's lock, so two phones or a double tap never start two: the

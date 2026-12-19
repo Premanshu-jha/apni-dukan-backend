@@ -348,9 +348,9 @@ class SupportChatIntegrationTest {
         UUID asha = person("9000000003");
         jdbc.update("UPDATE users SET email = 'asha@test.in', email_verified_at = now() WHERE id = ?", asha);
         String hers = ticket(write(asha, "The first"));
-        wrote(first, ravi, 49, Duration.ofHours(3));
+        wrote(first, ravi, 99, Duration.ofHours(3));
         wrote(hers, asha, 148, Duration.ofHours(3));
-        Reply over = write(ravi, "The 51st");
+        Reply over = write(ravi, "The 101st");
         assertThat(over.status()).isEqualTo(429);
         assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_MESSAGES");
         assertThat(Long.parseLong(over.retryAfter())).isGreaterThan(3_600);
