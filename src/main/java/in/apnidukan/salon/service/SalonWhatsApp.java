@@ -191,15 +191,18 @@ public class SalonWhatsApp {
     }
 
     /**
-     * Sets the salon's lines (owner, Grow and Pro: 409 PLAN_FEATURE otherwise): a field left out stays, an empty one
-     * removes the line. Each is used from the next message that goes, also those already waiting. 400 VALIDATION_FAILED
+     * Sets the salon's lines (owner, Grow and Pro: 409 PLAN_FEATURE otherwise; removing them, any plan): a field left out
+     * stays, an empty one removes the line. Each is used from the next message that goes, also those already waiting. 400 VALIDATION_FAILED
      * naming the field for more than {@value #LINE_MAX} characters, a line break, a hidden or direction-changing
      * character, a link, or a run of 6 or more digits (a phone number).
      */
     @Transactional
     public MessageLines setMessageLines(UUID userId, String comeBack, String birthday) {
         Caller c = access.owner(userId);
-        if (!features.grow(c.shopId())) {
+        // Removing a line works on any plan (Neha's N1: a line set in the trial can be taken off on Start); setting one
+        // is Grow and Pro
+        boolean onlyRemoving = (comeBack == null || comeBack.isBlank()) && (birthday == null || birthday.isBlank());
+        if (!onlyRemoving && !features.grow(c.shopId())) {
             throw planFeature();
         }
         java.time.Instant now = clock.instant();

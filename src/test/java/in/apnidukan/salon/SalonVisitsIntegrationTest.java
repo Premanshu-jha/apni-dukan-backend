@@ -575,6 +575,24 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
+    void aStartSalonsComeBacksGoWithoutItsOwnLineWhichTheOwnerCanStillRemove() {
+        jdbc.update("INSERT INTO salon_message_lines (shop_id, kind, line, updated_at) VALUES (?, 'COME_BACK', "
+                + "'Ask for Raju', now())", salon);   // set during the trial; the salon is on Start now
+        UUID plain = person();
+        completedVisit(plain, at("11:00"));
+        CLOCK.set(at("10:00").plus(Duration.ofDays(21)));
+        followUps.runOnce();
+        assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_COME_BACK' "
+                + "AND channel = 'PUSH'", String.class)).doesNotContain("Ask for Raju");
+        // Setting one on Start is refused; taking it off isn't
+        Reply set = put("/salon/message-lines", Map.of("comeBack", "Ask for Ravi"), owner);
+        assertThat(set.status()).isEqualTo(409);
+        Reply removed = put("/salon/message-lines", Map.of("comeBack", ""), owner);
+        assertThat(removed.status()).as(removed.text()).isEqualTo(200);
+        assertThat(count("salon_message_lines")).isZero();
+    }
+
+    @Test
     void theComeBackReminderGoesAtTenOnTheDayUnlessTheCustomerBookedVisitedAgainOrSwitchedItOff() {
         UUID plain = person();
         UUID optedOut = person();

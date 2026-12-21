@@ -156,8 +156,10 @@ public class VisitFollowUpJob {
         List<Reminder> due = taken.due();
         List<Notice> out = new ArrayList<>();
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        // The salon's own line only on Grow and Pro (Neha's N1): a Start salon's reminders go without it
         java.util.Map<UUID, String> extra = due.isEmpty() ? java.util.Map.of() : lines.lines(due.stream()
-                .map(Reminder::shopId).collect(Collectors.toSet()), in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK);
+                .map(Reminder::shopId).filter(plans::grow).collect(Collectors.toSet()),
+                in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK);
         for (Reminder r : due) {
             if (!send(r)) {
                 continue;
