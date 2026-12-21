@@ -60,7 +60,7 @@ public class SalonWhatsAppController {
         return whatsApp.customer(currentUser.get().userId(), id);
     }
 
-    /** Adds or changes a walk-in customer's birthday. 409 BIRTHDAY_NEEDS_YES, PLAN_FEATURE. */
+    /** Walk-ins' birthdays aren't kept any more (21 Dec 2026): always 409 BIRTHDAY_NOT_KEPT (SalonWhatsApp.addBirthday). */
     @PutMapping("/api/v1/salon/customers/{id}/birthday")
     public SalonWhatsApp.CustomerRows addBirthday(@PathVariable UUID id, @RequestBody BirthdayRequest body) {
         return whatsApp.addBirthday(currentUser.get().userId(), id, body.month(), body.day());

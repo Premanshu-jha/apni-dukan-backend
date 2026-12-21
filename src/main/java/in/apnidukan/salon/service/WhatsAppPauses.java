@@ -63,13 +63,19 @@ public class WhatsAppPauses {
         return new State(false, null, now);
     }
 
-    /** A held salon's thank-yous go again (the safety brake): super admins only, logged. Returns how many holds ended. */
+    /**
+     * A held salon's thank-yous go again (the safety brake), now: super admins only, logged. Returns how many held
+     * thank-yous were let go (0 when none were waiting, even if a hold ended), not how many holds.
+     */
     @Transactional
     public int release(UUID by, UUID shopId) {
         requireSuperAdmin(by);
-        int n = store.releaseHolds(shopId, by, clock.instant());
-        log.warn("A salon's held WhatsApp thank-yous were released by a super admin ({} holds)", n);
-        return n;
+        Instant now = clock.instant();
+        int holds = store.releaseHolds(shopId, by, now);
+        int thankYous = holds == 0 ? 0 : store.sendHeldNow(shopId, now);
+        log.warn("A salon's held WhatsApp thank-yous were released by a super admin ({} holds, {} thank-yous)", holds,
+                thankYous);
+        return thankYous;
     }
 
     /** The salons held now (super admins). */

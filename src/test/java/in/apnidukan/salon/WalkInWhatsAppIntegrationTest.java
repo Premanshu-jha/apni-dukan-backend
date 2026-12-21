@@ -1345,6 +1345,16 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE reason = 'HELD'")).isEqualTo(2);
         assertThat(SENT).isEmpty();
+        // Released: the answer counts the held thank-yous let go (2, from one hold), and they go now, not in 30 minutes
+        UUID boss = person("Prem");
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
+        Reply released = adminPost("/admin/whatsapp/holds/" + salon + "/release", Map.of(), boss);
+        assertThat(released.status()).as(released.text()).isEqualTo(200);
+        assertThat(map(released.body())).containsEntry("released", 2);
+        assertThat(whatsApp.runOnce()).isEqualTo(2);
+        // Nothing held any more: 0
+        assertThat(map(adminPost("/admin/whatsapp/holds/" + salon + "/release", Map.of(), boss).body()))
+                .containsEntry("released", 0);
     }
 
     @Test

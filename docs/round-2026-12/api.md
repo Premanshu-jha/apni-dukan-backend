@@ -332,9 +332,10 @@ not sent yet. The WhatsApp thank-you stays fixed (Meta's template).
   this salon in the last 30 days (changing the same rating is fine). It counts for the salon like an online booking's rating.
 
 - **The walk-in visit as that account sees it** (`GET /bookings/{id}`, and the answer of `POST /bookings/{id}/rating`): a
-  booking's fields, with `bookingNo: null`, `startCode: null`, `changeable` and `movable` false. `rateUntil`: 14 days after the
+  booking's fields, with `bookingNo: null`, `startCode: null`, `canChange` and `canMove` false. `rateUntil`: 14 days after the
   visit ended, **null when that account now works in the salon** (owner, helper or barber), exactly when `POST .../rating`
-  answers 409 `OWN_SALON` (worked out from the account looking, as the walk-in has no customer). Anyone else: 404 for both;
+  answers 409 `OWN_SALON` (worked out from the account looking, as the walk-in has no customer)**, and null when it would
+  answer 409 `RATED_RECENTLY`** (that account rated another visit of this salon in the last 30 days). Anyone else: 404 for both;
   `/cancel` and `/reschedule`: 404 for that account too. The support chat may name the visit (`bookingId`, part 1).
 - **In that account's own past list** (`GET /me/bookings?when=past`, Ananya's FC7): the walk-in visits it was asked to rate
   are among its past bookings, latest first in the same pages, read-only and with the same answers as above; in nobody
@@ -386,7 +387,9 @@ The opt-out list (`whatsapp_opt_outs`) stays on "delete number": a STOP is the p
   (`READY`/`HELD`, looked at every 30 minutes) until a super admin releases them, whatever day it is, and email the super
   admins once. `GET /api/v1/admin/whatsapp/holds`
   lists them; `POST /api/v1/admin/whatsapp/holds/{shopId}/release` (super admins; 403 `SUPER_ADMIN_ONLY`) answers
-  `{released: n}`. Unreleased ones are dropped 3 days after they were queued.
+  `{released: n}`: n is the number of held thank-yous let go, which go at once (the next round, not the next 30-minute
+  look); 0 when none was waiting, even if a hold ended. It is not the number of holds. Unreleased ones are dropped 3 days
+  after they were queued.
 - A deleted number's day count keeps its slot, without the number, until its 24 hours end (`whatsapp_day_slots`, V281).
 
 ### Sender: `Msg91WhatsApp implements WhatsAppProvider` (built)

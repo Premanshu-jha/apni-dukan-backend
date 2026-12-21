@@ -889,6 +889,15 @@ public class WalkInWhatsAppStore {
                 + "AND released_at IS NULL", by, at(now), shopId);
     }
 
+    /**
+     * The salon's thank-yous waiting for the brake (READY, reason HELD), made due now: they go at the next round instead
+     * of the next 30-minute look. Returns how many: what a release lets go.
+     */
+    public int sendHeldNow(UUID shopId, Instant now) {
+        return jdbc.update("UPDATE whatsapp_messages SET send_at = LEAST(send_at, ?), updated_at = ? WHERE shop_id = ? "
+                + "AND kind = 'THANK_YOU' AND status = 'READY' AND reason = 'HELD'", at(now), at(now), shopId);
+    }
+
     // ---------- our team's one stop (POST /admin/whatsapp/pause, /resume) ----------
 
     /** The newest pause or resume. */
