@@ -46,7 +46,7 @@
          purpose): no SMS/mail settings, production misconfiguration, a JWT_SECRET too short to sign safely, or a job's batch
          size, concurrency, retention or slice below 1, or a refresh grace longer than the 60 s retry time; the support
          emails' addresses missing, a helpdesk secret under 32 characters, a ticket limit below 1; a privacy policy version
-         that isn't a date, the privacy vault's key missing in production or not 32 bytes, an erase slice below 1. -->
+         that isn't a date, the privacy vault's key missing in production or not 32 bytes, an erase slice below 1; the walk-in queue's gap or limits out of range. -->
     <Match>
         <Bug pattern="CT_CONSTRUCTOR_THROW"/>
         <Or>
@@ -61,6 +61,7 @@
             <Class name="in.apnidukan.auth.service.SignInCleanupJob"/>
             <Class name="in.apnidukan.notifications.service.MessageCleanupJob"/>
             <Class name="in.apnidukan.notifications.service.NotificationSendJob"/>
+            <Class name="in.apnidukan.salon.service.WalkInWhatsApp"/>
             <Class name="in.apnidukan.salon.service.AutoEndJob"/>
             <Class name="in.apnidukan.salon.service.VisitFollowUpJob"/>
             <Class name="in.apnidukan.files.service.FileRefService"/>
