@@ -847,6 +847,9 @@ public class ShopAdminService {
      */
     @Transactional
     public AdminShopResponse setLevel(UUID adminId, UUID shopId, long version, SalonLevel level) {
+        if (level != null && level.isBrand()) {
+            assignments.requireSuperAdmin(adminId);   // a brand level only by a super admin (Nikhil's M2)
+        }
         Shop shop = salonToSet(adminId, shopId, version);
         requireBrandFor(shop, level);
         SalonLevel before = shop.salonLevelRequested() != null ? shop.salonLevelRequested() : shop.salonLevel();
@@ -873,6 +876,7 @@ public class ShopAdminService {
     /** Our team links a salon to its brand (null: to none, 409 BRAND_NEEDED while its level is a brand's). 404 no such brand. */
     @Transactional
     public AdminShopResponse linkBrand(UUID adminId, UUID shopId, long version, UUID brandId) {
+        assignments.requireSuperAdmin(adminId);   // linking or unlinking a branch: super admins only (Nikhil's M2)
         Shop shop = salonToSet(adminId, shopId, version);
         in.apnidukan.shops.domain.Brand brand = brandId == null ? null
                 : brands.find(brandId).orElseThrow(() -> ApiException.notFound("Brand"));
@@ -902,7 +906,7 @@ public class ShopAdminService {
     /** A new brand. 409 BRAND_EXISTS (details.id) when there is one with this name, whatever its capitals and spaces. */
     @Transactional
     public in.apnidukan.shops.domain.Brand addBrand(UUID adminId, String nameInput) {
-        requireAdmin(adminId);
+        assignments.requireSuperAdmin(adminId);   // a new brand: super admins only (Nikhil's M2)
         String name = TextCleaner.clean(new TextField("name", 2, 60), nameInput == null ? "" : nameInput);
         UUID id = brands.add(name, adminId, now()).orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "BRAND_EXISTS",
                 "This brand is there already.", Map.of("id", brands.byName(name).map(UUID::toString).orElse(""))));

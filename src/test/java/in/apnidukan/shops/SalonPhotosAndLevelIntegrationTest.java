@@ -160,6 +160,29 @@ class SalonPhotosAndLevelIntegrationTest {
     }
 
     @Test
+    void onlyASuperAdminMakesBrandsLinksBranchesOrSetsABrandLevel() {
+        UUID agent = person();
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT' WHERE id = ?", agent);
+        Reply made = post("/admin/brands", Map.of("name", "Naturals"), agent);
+        assertThat(made.status()).as(made.text()).isEqualTo(403);
+        assertThat(field(made.body(), "code")).isEqualTo("SUPER_ADMIN_ONLY");
+        UUID brand = id(post("/admin/brands", Map.of("name", "Naturals"), admin));
+        Map<String, Object> linkBody = new HashMap<>();
+        linkBody.put("version", version());
+        linkBody.put("brandId", brand);
+        assertThat(field(put("/admin/shops/" + salon + "/brand", linkBody, agent).body(), "code"))
+                .isEqualTo("SUPER_ADMIN_ONLY");
+        for (String level : List.of("BIG_BRAND", "CITY_BRAND")) {
+            Reply set = put("/admin/shops/" + salon + "/level", Map.of("version", version(), "level", level), agent);
+            assertThat(set.status()).as(set.text()).isEqualTo(403);
+            assertThat(field(set.body(), "code")).isEqualTo("SUPER_ADMIN_ONLY");
+        }
+        assertThat(count("shops WHERE brand_id IS NOT NULL")).isZero();
+        // A super admin may
+        assertThat(link(brand).status()).isEqualTo(200);
+    }
+
+    @Test
     void aBrandIsApprovedOnlyOnceOurTeamLinkedItAndCustomersSeeOurTeamsNameForIt() {
         edit(Map.of("level", "BIG_BRAND", "brandName", "looks saloon", "branchName", "Kondapur"));
         waiting();
