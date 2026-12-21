@@ -1,6 +1,7 @@
 package in.apnidukan.helpdesk.service;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -31,9 +32,11 @@ import java.util.Set;
  * only up to the limit asked for, read as they arrive (a URL from a forged answer can't make us fetch anything else).
  * A download answered with a redirect (360dialog answers 308) is followed once, by hand, only to https on the same host
  * and the standard port (see {@link #redirectTarget}); the auth header goes only there, within the same deadline and
- * size limit. Never logs texts, numbers or the auth value.
+ * size limit. Never logs texts, numbers or the auth value. The provider while WHATSAPP_PROVIDER is cloud (the default);
+ * {@link Msg91WhatsApp} with msg91.
  */
 @Component
+@ConditionalOnProperty(name = "app.whatsapp.provider", havingValue = "cloud", matchIfMissing = true)
 public class CloudApiWhatsApp implements WhatsAppProvider {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
