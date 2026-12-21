@@ -91,11 +91,17 @@ public class AppointmentStore {
      * A customer's past: their bookings, and the walk-in visits their account was asked to rate (walk_in_follow_ups
      * .prompt_to, ix_walk_in_follow_ups_prompt_to), read-only for them (Ananya's FC7).
      */
-    private static final String PAST = "SELECT " + COLUMNS + " FROM appointments WHERE (customer_id = ? OR id IN "
-            + "(SELECT f.appointment_id FROM walk_in_follow_ups f WHERE f.prompt_to = ?)) "
-            + "AND NOT (status IN ('CONFIRMED', 'IN_SERVICE') AND ends_at > ?)";
-    private static final String PAST_SQL = PAST + LATEST;
-    private static final String PAST_AFTER_SQL = PAST + AFTER_LATEST + LATEST;
+    // The customer's own bookings, and the walk-in visits they were asked to rate, as UNION ALL: "customer_id = ? OR id
+    // IN (subquery)" made the planner read every appointment (EXPLAIN at 4 million rows: a parallel seq scan, 580 ms,
+    // against 0.2 ms here with ix_appointments_customer and ix_walk_in_follow_ups_prompt_to). A visit in both (one of
+    // the customer's own) comes once, from the first part
+    private static final String PAST = "SELECT " + COLUMNS + " FROM (SELECT " + COLUMNS + " FROM appointments "
+            + "WHERE customer_id = ? UNION ALL SELECT " + COLUMNS.replaceAll("(\\w+)", "a.$1") + " FROM appointments a "
+            + "JOIN walk_in_follow_ups f ON f.appointment_id = a.id WHERE f.prompt_to = ? "
+            + "AND a.customer_id IS DISTINCT FROM ?) p "
+            + "WHERE NOT (status IN ('CONFIRMED', 'IN_SERVICE') AND ends_at > ?)";
+    static final String PAST_SQL = PAST + LATEST;
+    static final String PAST_AFTER_SQL = PAST + AFTER_LATEST + LATEST;
     private static final String HISTORY = "SELECT " + COLUMNS + " FROM appointments WHERE shop_id = ? "
             + "AND kind <> 'BLOCK' AND starts_at >= ? AND starts_at < ?";
     private static final String HISTORY_SQL = HISTORY + LATEST;
@@ -641,9 +647,9 @@ public class AppointmentStore {
                                          int limit) {
         if (upcoming || after == null) {
             return upcoming ? jdbc.query(UPCOMING_SQL, ROW, customerId, at(now), limit)
-                    : jdbc.query(PAST_SQL, ROW, customerId, customerId, at(now), limit);
+                    : jdbc.query(PAST_SQL, ROW, customerId, customerId, customerId, at(now), limit);
         }
-        return jdbc.query(PAST_AFTER_SQL, ROW, customerId, customerId, at(now), at(after.afterStart()),
+        return jdbc.query(PAST_AFTER_SQL, ROW, customerId, customerId, customerId, at(now), at(after.afterStart()),
                 at(after.afterStart()), after.afterId(), limit);
     }
 
