@@ -1461,6 +1461,29 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isEqualTo(before);
     }
 
+    @Test
+    void anAccountWhoseNumberWalkedInIsWishedInTheAppByThatSalonButNotOneMadeAfterTheWalkIn() {
+        UUID asha = person("Asha");
+        madeLongAgo(asha);
+        put("/me/birthday", Map.of("month", 12, "day", 16), asha);
+        String ashaPhone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, asha);
+        pastWalkIn(ashaPhone, CLOCK.instant().minus(Duration.ofDays(40)));   // a walk-in, never a booking
+        // Made after its number walked in (a salon typing a Clozest user's number): no wish
+        String late = "9848012388";
+        pastWalkIn(late, CLOCK.instant().minus(Duration.ofDays(40)));
+        UUID newer = UUID.randomUUID();
+        TestData.user(jdbc, newer, late);
+        put("/me/birthday", Map.of("month", 12, "day", 16), newer);
+        CLOCK.set(india("2026-12-16T14:00"));
+        assertThat(birthdayJob.runOnce()).isEqualTo(1);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT user_id FROM notification_jobs WHERE type = 'BOOKING_BIRTHDAY'",
+                UUID.class)).isEqualTo(asha);
+        assertThat(count("whatsapp_messages WHERE kind = 'APP_WISH' AND status = 'IN_APP' AND shop_id = '" + salon + "'"))
+                .isEqualTo(1);
+        assertThat(SENT).as("never on WhatsApp").isEmpty();
+    }
+
     /** The account was made long before any walk-in of its number (as a real customer's). */
     private void madeLongAgo(UUID account) {
         jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))),

@@ -125,25 +125,32 @@ public class BirthdayStore {
 
     /**
      * Up to {@code limit} (customer, salon) pairs to wish today: the customer's birthday is today, they completed a
-     * visit at that live salon since {@code since}, they don't work there, their account isn't deleted, and that
-     * salon hasn't wished them this year.
+     * visit at that live salon since {@code since} (a booking of the account, or a walk-in with its number added after
+     * the account was made: Premanshu, 21 Dec 2026), they don't work there, their account isn't deleted, and that
+     * salon hasn't wished them this year. The day's order, spacing and limit are the queue's (APP_WISH).
      */
     public List<UserBirthday> usersToWish(LocalDate today, Instant since, int limit) {
         return jdbc.query("""
-                        SELECT DISTINCT b.user_id, a.shop_id, s.name, u.phone, u.language FROM user_birthdays b
+                        SELECT DISTINCT b.user_id, v.shop_id, s.name, u.phone, u.language FROM user_birthdays b
                         JOIN users u ON u.id = b.user_id AND u.deleted_at IS NULL
-                        JOIN appointments a ON a.customer_id = b.user_id AND a.status = 'COMPLETED' AND a.ends_at >= ?
-                        JOIN shops s ON s.id = a.shop_id AND s.status = 'APPROVED'
+                        JOIN LATERAL (
+                            SELECT a.shop_id FROM appointments a WHERE a.customer_id = b.user_id
+                              AND a.status = 'COMPLETED' AND a.ends_at >= ?
+                            UNION
+                            SELECT w.shop_id FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
+                            WHERE w.phone = u.phone AND a.status = 'COMPLETED' AND a.ends_at >= ?
+                              AND w.created_at > u.created_at) v ON true
+                        JOIN shops s ON s.id = v.shop_id AND s.status = 'APPROVED'
                         WHERE ((b.month = ? AND b.day = ?) OR (? AND b.month = 2 AND b.day = 29))
                           AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = b.user_id
-                                          AND m.shop_id = a.shop_id)
-                          AND NOT EXISTS (SELECT 1 FROM birthday_sent x WHERE x.shop_id = a.shop_id
+                                          AND m.shop_id = v.shop_id)
+                          AND NOT EXISTS (SELECT 1 FROM birthday_sent x WHERE x.shop_id = v.shop_id
                                           AND x.who = 'U' || b.user_id::text AND x.year = ?)
-                        ORDER BY b.user_id, a.shop_id LIMIT ?""",
+                        ORDER BY b.user_id, v.shop_id LIMIT ?""",
                 (rs, i) -> new UserBirthday(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
                         rs.getString(3), rs.getString(4), rs.getString(5)),
-                at(since), today.getMonthValue(), today.getDayOfMonth(), feb28OfCommonYear(today), today.getYear(),
-                limit);
+                at(since), at(since), today.getMonthValue(), today.getDayOfMonth(), feb28OfCommonYear(today),
+                today.getYear(), limit);
     }
 
     // ---------- wishes ----------
