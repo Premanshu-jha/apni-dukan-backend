@@ -1296,10 +1296,6 @@ public class BookingService {
         return views(List.of(a), now, viewer).get(0);
     }
 
-    private List<BookingView> views(List<Appointment> list, Instant now) {
-        return views(list, now, null);
-    }
-
     /** @param viewer who looks (null: the bookings' own customer, all the same person's) */
     private List<BookingView> views(List<Appointment> list, Instant now, UUID viewer) {
         Map<UUID, List<BookedService>> booked = appointments.services(list.stream().map(Appointment::id).toList());
