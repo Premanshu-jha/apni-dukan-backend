@@ -413,14 +413,14 @@ public class WalkInWhatsAppStore {
                         FROM whatsapp_messages WHERE phone = ? AND kind = ANY (?) AND created_at >= ?
                           AND status IN ('WAITING', 'SENDING', 'SENT', 'UNKNOWN', 'IN_APP')
                         ORDER BY created_at, id""",
-                (rs, i) -> new Turn(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class),
-                        rs.getObject("created_at", OffsetDateTime.class).toInstant(), instant(rs, "done_at"),
-                        rs.getObject("send_at", OffsetDateTime.class).toInstant(), rs.getBoolean("waiting")),
                 ps -> {
                     ps.setString(1, phone);
                     ps.setArray(2, ps.getConnection().createArrayOf("text", kinds.toArray()));
                     ps.setObject(3, at(since));
-                });
+                },
+                (rs, i) -> new Turn(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class),
+                        rs.getObject("created_at", OffsetDateTime.class).toInstant(), instant(rs, "done_at"),
+                        rs.getObject("send_at", OffsetDateTime.class).toInstant(), rs.getBoolean("waiting")));
     }
 
     /**
