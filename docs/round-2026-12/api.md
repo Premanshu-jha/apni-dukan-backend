@@ -281,6 +281,11 @@ included). No feature is removed; the channel changes. `WalkInWhatsApp`, its que
   Such a salon sends the wish but never sees the account's birthday (Customers list, customer page): only salons the account
   booked in the app see it, as before. App customers' own come-backs (`VisitFollowUpJob`) and birthday wishes (`APP_WISH`, `BirthdayJob`) are
   unchanged in what they say.
+- **Online customers' come-backs too** (Premanshu, 21 Dec 2026: "reminders and birthdays aren't in Start"): the follow-up job
+  queues them in the same queue as in-app `COME_BACK` rows (by the booking), sent under the same rules below. **Grow and Pro
+  only, checked when each goes**: a Start salon's (and a trial that ended on Start) end `SKIPPED`/`PLAN`, where before they
+  went on every plan by the services' days. The account must still be live, not work there and have come-back reminders on;
+  the link opens the salon with that booking's services.
 - **One person's day**: come-backs and wishes from several salons go **2 hours apart** (`app.whatsapp.walk-in.gap-hours`), in
   one order, **the salon they visited last first** (walk-ins of the number and bookings of the account; ties: the one queued
   first). Each goes no earlier than its salon's opening that day nor 08:00 India time, before 21:00.

@@ -1708,3 +1708,4 @@ beside them, learned only from a report of our own message naming both.
 | 34.128 | An account is deleted with in-app messages waiting | They go at once | M91I `aDeletedAccountsNumberLoses…` | OK-tested |
 | 34.129 | An account whose number walked in (never booked) has a birthday | Wished in the app by that salon; not by an account made after the walk-in | WWI `anAccountWhoseNumberWalkedIn…` | OK-tested |
 | 34.130 | The rater looks at their past bookings later; someone else does | The walk-in visit is there, read-only, bookingNo null; not in anyone else's | WWI `theRaterMayNameTheWalkInVisitToSupport…` | OK-tested |
+| 34.131 | An online customer's come-back at a Start salon; at a Grow salon | None (SKIPPED PLAN, decided when it goes); in the app at 10:00 with the booking's services in its link | SalonVisitsIT `onStartAnAppCustomersComeBackReminderGoesNowhere`, `theComeBackReminderGoesAtTenOnTheDay…` | OK-tested |

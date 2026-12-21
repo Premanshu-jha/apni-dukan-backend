@@ -19,13 +19,11 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * Every minute, after online bookings ended (rows written by the automatic end and Finish, VisitFollowUpStore):
@@ -63,9 +61,9 @@ public class VisitFollowUpJob {
     private final VisitFollowUpStore followUps;
     private final SalonFeatures features;
     private final Notifications notifications;
-    /** The salons' own lines in their come-back reminders, read when each goes. */
-    private final in.apnidukan.salon.repo.SalonMessageLineStore lines;
     private final JobLeases leases;
+    /** The walk-in queue, which orders and spaces one person's come-backs from every salon (since 21 Dec 2026). */
+    private final in.apnidukan.salon.repo.WalkInWhatsAppStore queue;
     private final LongStatements statements;
     private final Clock clock;
     private final boolean enabled;
@@ -76,8 +74,8 @@ public class VisitFollowUpJob {
                             LongStatements statements, Clock clock,
                             @Value("${app.jobs.enabled:true}") boolean enabled,
                             @Value("${app.jobs.follow-up-batch:500}") int batchSize,
-                            in.apnidukan.salon.repo.SalonMessageLineStore lines) {
-        this.lines = lines;
+                            in.apnidukan.salon.repo.WalkInWhatsAppStore queue) {
+        this.queue = queue;
         if (batchSize < 1) {   // 0 would loop forever (every batch "full"), below 0 fail every minute
             throw new IllegalStateException("app.jobs.follow-up-batch must be at least 1");
         }
@@ -154,34 +152,27 @@ public class VisitFollowUpJob {
         // Grow and Pro: the customer's own usual gap when they have one (V01), else the services' days
         VisitFollowUpStore.Taken taken = followUps.takeReminders(now, batchSize, plans::grow);
         List<Reminder> due = taken.due();
-        List<Notice> out = new ArrayList<>();
-        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
-        // The salon's own line only on Grow and Pro (Neha's N1): a Start salon's reminders go without it
-        java.util.Map<UUID, String> extra = due.isEmpty() ? java.util.Map.of() : lines.lines(due.stream()
-                .map(Reminder::shopId).filter(plans::grow).collect(Collectors.toSet()),
-                in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK);
+        // Since 21 Dec 2026 (Premanshu: "reminders and birthdays aren't in Start"), an online customer's come-back goes
+        // through the walk-in queue (WalkInWhatsApp) as an in-app COME_BACK: Grow and Pro only, checked when it goes,
+        // under the same day rules as walk-ins' (the salon's opening, not before 08:00, closed days, 2 hours apart,
+        // the salon visited last first, 6 a day, 1 a day and 4 a month per salon)
+        int queued = 0;
         for (Reminder r : due) {
             if (!send(r)) {
                 continue;
             }
-            long days = ChronoUnit.DAYS.between(LocalDate.ofInstant(r.completedAt(), SalonTime.ZONE), today);
+            java.util.Optional<String> phone = queue.accountPhone(r.customerId());
+            if (phone.isEmpty()) {
+                continue;
+            }
+            String language = java.util.Optional.ofNullable(queue.accountLanguage(r.customerId())).orElse("en");
             List<String> named = r.serviceNames().subList(0, Math.min(MAX_LINK_SERVICES, r.serviceNames().size()));
-            String what = services(named);
-            out.add(new Notice(r.customerId(), COME_BACK_TYPE, r.appointmentId(), now,
-                    "Time for your next " + what + "?",
-                    "It's been " + ago(days) + " since your " + what + " at " + r.salonName()
-                            + ". Book your next visit in a few taps." + lineValue(extra.get(r.shopId())),
-                    "/salons/" + r.shopId() + "?services="
-                            + r.serviceIds().stream().limit(MAX_LINK_SERVICES).map(UUID::toString)
-                                    .collect(Collectors.joining(",")),
-                    java.util.Map.of())
-                    .in(comeBackText(named), java.util.Map.of("services", servicesValue(named), "ago", agoValue(days),
-                            "salon", r.salonName(), "line", lineValue(extra.get(r.shopId())))));
+            if (queue.queue(UUID.randomUUID(), r.shopId(), phone.get(), "COME_BACK", r.appointmentId(), language,
+                    List.of(services(named, Language.orEnglish(language)), r.salonName()), now, now)) {
+                queued++;
+            }
         }
-        if (!out.isEmpty()) {
-            notifications.queueAll(out);
-        }
-        return new int[] {taken.taken(), out.size()};
+        return new int[] {taken.taken(), queued};
     }
 
     /** A salon's own line as its texts' {line}: after a space; empty for none. */

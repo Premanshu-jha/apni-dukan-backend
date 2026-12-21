@@ -617,7 +617,11 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (now.isAfter(m.createdAt().plus(COME_BACK_DROP))) {
             return Decision.skip("TOO_LATE");
         }
-        Optional<UUID> account = store.comeBackAccount(m.shopId(), m.phone());
+        // An online customer's (its subject is a booking): that booking's account; a walk-in's: the number's account
+        Optional<Appointment> visit = appointments.find(m.refId());
+        Optional<UUID> account = visit.isPresent() && visit.get().isBooking() && visit.get().customerId() != null
+                ? store.onlineComeBackAccount(visit.get().customerId(), m.shopId())
+                : store.comeBackAccount(m.shopId(), m.phone());
         if (account.isEmpty()) {
             return Decision.skip("NO_APP");   // deleted, switched off or joined the salon since: no WhatsApp instead
         }
@@ -767,9 +771,15 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 .get(in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK));
         long days = appointments.find(m.refId()).map(a -> java.time.temporal.ChronoUnit.DAYS.between(
                 LocalDate.ofInstant(a.endsAt(), SalonTime.ZONE), indiaDay(now))).orElse(0L);
+        // An online customer's opens the salon with that booking's services chosen, as it always did
+        String url = "/salons/" + m.shopId() + appointments.find(m.refId()).filter(Appointment::isBooking)
+                .map(b -> appointments.services(List.of(b.id())).getOrDefault(b.id(), List.of()).stream()
+                        .limit(VisitFollowUpJob.MAX_LINK_SERVICES).map(s -> s.serviceId().toString())
+                        .collect(java.util.stream.Collectors.joining(",")))
+                .filter(ids -> !ids.isEmpty()).map(ids -> "?services=" + ids).orElse("");
         return new in.apnidukan.common.notify.Notifications.Notice(account, VisitFollowUpJob.COME_BACK_TYPE, m.refId(), now,
                 "Time for your next " + services + "?", "It's been " + VisitFollowUpJob.ago(days) + " since your " + services
-                        + " at " + salon + ". Book your next visit in a few taps." + line, "/salons/" + m.shopId(),
+                        + " at " + salon + ". Book your next visit in a few taps." + line, url,
                 java.util.Map.of())
                 .in(VisitFollowUpJob.comeBackText(services.isBlank() ? List.of() : List.of(services)),
                         java.util.Map.of("services", VisitFollowUpJob.servicesValue(services.isBlank() ? List.of()

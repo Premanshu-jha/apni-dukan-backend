@@ -86,6 +86,7 @@ class SalonVisitsIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired AutoEndJob autoEnd;
     @Autowired VisitFollowUpJob followUps;
+    @Autowired in.apnidukan.salon.service.WalkInWhatsApp queue;
     @Autowired List<AccountDeletionListener> deletionListeners;
     @Autowired TransactionTemplate tx;
     @Autowired in.apnidukan.salon.service.SalonOfferService offers;
@@ -581,9 +582,11 @@ class SalonVisitsIntegrationTest {
         UUID plain = person();
         completedVisit(plain, at("11:00"));
         CLOCK.set(at("10:00").plus(Duration.ofDays(21)));
-        followUps.runOnce();
-        assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_COME_BACK' "
-                + "AND channel = 'PUSH'", String.class)).doesNotContain("Ask for Raju");
+        comeBacks();
+        // Start has no come-back reminders (Premanshu, 21 Dec 2026): none goes, with or without the line
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isZero();
+        assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK' AND status = 'SKIPPED' AND reason = 'PLAN'"))
+                .as("decided when it goes").isEqualTo(1);
         // Setting one on Start is refused; taking it off isn't
         Reply set = put("/salon/message-lines", Map.of("comeBack", "Ask for Ravi"), owner);
         assertThat(set.status()).isEqualTo(409);
@@ -594,6 +597,7 @@ class SalonVisitsIntegrationTest {
 
     @Test
     void theComeBackReminderGoesAtTenOnTheDayUnlessTheCustomerBookedVisitedAgainOrSwitchedItOff() {
+        grow();
         UUID plain = person();
         UUID optedOut = person();
         UUID booked = person();
@@ -620,7 +624,7 @@ class SalonVisitsIntegrationTest {
         jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
         assertThat(followUps.runOnce()).isZero();
         CLOCK.set(due);
-        followUps.runOnce();
+        comeBacks();
         List<Map<String, Object>> sent = jdbc.queryForList("SELECT user_id, title, body, url FROM notification_jobs "
                 + "WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH'");
         assertThat(sent).extracting(r -> r.get("user_id")).containsExactly(plain);
@@ -633,7 +637,7 @@ class SalonVisitsIntegrationTest {
 
     @Test
     void onGrowAnAppCustomersComeBackReminderGoesAfterTheirOwnGap() {
-        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
+        grow();
         UUID regular = person();
         // Haircuts 10 days apart (the service says 21): from the third visit day on, their own gap is 10 days
         completedVisit(regular, at("11:00"));
@@ -647,7 +651,7 @@ class SalonVisitsIntegrationTest {
         jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
 
         CLOCK.set(ownGap);
-        followUps.runOnce();
+        comeBacks();
         // One reminder, from the latest visit (the earlier visits' are dropped: they came again since)
         assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH' AND user_id = '"
                 + regular + "'")).isEqualTo(1);
@@ -656,7 +660,7 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
-    void onStartAnAppCustomersComeBackReminderKeepsTheServicesDays() {
+    void onStartAnAppCustomersComeBackReminderGoesNowhere() {
         UUID regular = person();
         completedVisit(regular, at("11:00"));
         CLOCK.set(at("09:00").plus(Duration.ofDays(10)));
@@ -672,9 +676,21 @@ class SalonVisitsIntegrationTest {
         assertThat(count("visit_follow_ups WHERE appointment_id = '" + third
                 + "' AND own_gap_at IS NULL AND remind_at IS NOT NULL")).isEqualTo(1);
         CLOCK.set(at("10:00").plus(Duration.ofDays(41)));
+        comeBacks();
+        // Start: no come-back reminders since 21 Dec 2026 (checked when it would go: SKIPPED, PLAN)
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND user_id = '" + regular + "'"))
+                .isZero();
+        assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK' AND reason = 'PLAN'")).isEqualTo(1);
+    }
+
+    /** Online come-backs: queued by the follow-up job, then sent by the walk-in queue (in the app). */
+    private void comeBacks() {
         followUps.runOnce();
-        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH' AND user_id = '"
-                + regular + "'")).isEqualTo(1);
+        queue.runOnce();
+    }
+
+    private void grow() {
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
     }
 
     @Test
@@ -691,6 +707,7 @@ class SalonVisitsIntegrationTest {
 
     @Test
     void theReminderIsAboutTheServicesDueAndIsDroppedWhenTheSalonIsNoLongerLive() {
+        grow();
         UUID both = person();
         UUID other = person();
         // Haircut every 21 days, beard trim every 7: the reminder comes after 7 days, about the beard trim only
@@ -700,7 +717,7 @@ class SalonVisitsIntegrationTest {
         jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
         CLOCK.set(at("10:00").plus(Duration.ofDays(7)));
         jdbc.update("UPDATE visit_follow_ups SET remind_at = NULL WHERE customer_id = ?", other);
-        followUps.runOnce();
+        comeBacks();
         Map<String, Object> sent = jdbc.queryForMap("SELECT title, url FROM notification_jobs "
                 + "WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH'");
         assertThat(sent.get("title")).isEqualTo("Time for your next Beard trim?");
@@ -714,6 +731,7 @@ class SalonVisitsIntegrationTest {
         CLOCK.set(at("10:00").plus(Duration.ofDays(14)));
         assertThat(moment("remind_at", c)).isEqualTo(at("10:00").plus(Duration.ofDays(14)));
         assertThat(followUps.runOnce()).isEqualTo(1);
+        queue.runOnce();
         assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH' AND user_id = '"
                 + third + "'")).isEqualTo(1);
 

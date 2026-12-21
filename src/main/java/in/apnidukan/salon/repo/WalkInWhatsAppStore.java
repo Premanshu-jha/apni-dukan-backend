@@ -544,6 +544,23 @@ public class WalkInWhatsAppStore {
                 (rs, i) -> rs.getString(1)));
     }
 
+    /** A live account's phone (an online customer's come-back is queued under it), if it has one. */
+    public java.util.Optional<String> accountPhone(UUID account) {
+        return jdbc.queryForList("SELECT phone FROM users WHERE id = ? AND deleted_at IS NULL AND phone ~ '^[6-9][0-9]{9}$'",
+                String.class, account).stream().findFirst();
+    }
+
+    /**
+     * An online customer's come-back: the booking's account, if it is still live, doesn't work in that salon and has
+     * come-back reminders on (checked again when it goes).
+     */
+    public java.util.Optional<UUID> onlineComeBackAccount(UUID account, UUID shopId) {
+        return jdbc.queryForList("SELECT u.id FROM users u WHERE u.id = ? AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 "
+                + "FROM shop_members m WHERE m.user_id = u.id AND m.shop_id = ?) AND COALESCE((SELECT p.come_back_reminders "
+                + "FROM salon_customer_prefs p WHERE p.user_id = u.id), true)", UUID.class, account, shopId).stream()
+                .findFirst();
+    }
+
     /** The live Clozest account with this number (its owner signed in with it), if any. */
     public java.util.Optional<UUID> accountOf(String phone) {
         return jdbc.queryForList("SELECT id FROM users WHERE phone = ? AND deleted_at IS NULL", UUID.class, phone)
