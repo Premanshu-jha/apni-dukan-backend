@@ -123,6 +123,14 @@
                 <Class name="in.apnidukan.shops.service.ShopDirectoryService"/>
                 <Method name="~lambda\$nearby\$.*"/>
             </And>
+            <!-- The same statement, wrapped in count(*) (found() builds both; its pieces are constants) -->
+            <And>
+                <Class name="in.apnidukan.shops.service.ShopDirectoryService"/>
+                <Or>
+                    <Method name="countNearby"/>
+                    <Method name="~lambda\$countNearby\$.*"/>
+                </Or>
+            </And>
             <And>
                 <Class name="in.apnidukan.salon.repo.SalonCardStore"/>
                 <Method name="~lambda\$facts\$.*"/>
