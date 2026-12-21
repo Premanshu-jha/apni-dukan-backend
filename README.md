@@ -1677,6 +1677,9 @@ thank-you goes on WhatsApp, through MSG91; everything else about walk-ins is as 
 - **Settings:** `WHATSAPP_PROVIDER`, `WHATSAPP_INTEGRATED_NUMBER`, `WHATSAPP_AUTH_VALUE` (references `MSG91_AUTH_KEY` in
   Railway), `WHATSAPP_MSG91_URL`, `WHATSAPP_WEBHOOK_SECRET` (32+), `WHATSAPP_WEBHOOK_SECRET_PREVIOUS`,
   `WHATSAPP_DAILY_PEOPLE`, `WHATSAPP_WALK_IN_TEMPLATES=THANK_YOU=clozest_thank_you`.
+- **Retention:** day counts, words and user ids also go on support's "delete number" (when no other salon holds the number),
+  a salon's closing (its numbers no other salon holds), account deletion (the account's number) and the hourly walk-in
+  retention job (what no salon holds; words once a day old), through `WhatsAppNumbers` (helpdesk) and `WalkInWhatsAppStore`.
 - **Open:** a STOP or START that names only a user id we never learned (no report of ours named both) is logged and not acted
   on; MSG91's sample doesn't name the BSUID field yet, and the `CRQID` key's case follows MSG91's help page. Both to be
   confirmed on the first live delivery report.

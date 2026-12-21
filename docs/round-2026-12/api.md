@@ -113,7 +113,9 @@ Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 - `message`: up to 5,000 characters; may be left out with at least one file. `fileIds`: at most 5.
 - `topic`: the quick choice tapped. Customer app: `BOOKING` ("My booking"), `SALON_PROBLEM`, `OTHER`. Partner app: `BOOKING`
   ("A booking"), `MY_SALON` ("My salon or plan"), `OTHER`. The other app's own choice: 400. `bookingId`: one of the caller's own bookings, with `BOOKING` or `SALON_PROBLEM`, from
-  the customer app only.
+  the customer app only; or a walk-in visit the caller's account was asked to rate (`walk_in_follow_ups.prompt_to`, as
+  "How was your visit?" below), for that account only. Such a visit's `visit` has `bookingNo: null` (walk-ins have none); the
+  rest as a booking's.
 - 201 `{outcome, request, message}`; `outcome`: `STARTED`, `ADDED` or `REOPENED`. The same `clientMessageId` again answers
   200 with the message already saved and `outcome: REPEATED`, whatever else the body says.
 - No email and no name are needed. With a verified email the acknowledgement is emailed as today.
@@ -122,7 +124,7 @@ Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 | --- | --- | --- |
 | 400 | `VALIDATION_FAILED` | nothing written and no file; too long; the other app's `topic`; `bookingId` without a topic for it, or from the partner app; a bad `about` |
 | 400 | `FILE_NOT_FOUND` | a file not theirs, or deleted after a day unsent |
-| 404 | `BOOKING_NOT_FOUND` | not the caller's booking (the same answer whether or not it exists) |
+| 404 | `BOOKING_NOT_FOUND` | not the caller's booking, nor a walk-in visit their account was asked to rate (the same answer whether or not it exists) |
 | 409 | `FILE_ALREADY_SENT` | a file that went with another message |
 | 429 | `TOO_MANY_MESSAGES` | over 60 messages an hour, or 150 in 24 hours (100 without a verified email); `Retry-After` |
 | 429 | `TOO_MANY_REQUESTS` | over 120 calls a minute, reading and writing together; `Retry-After`. While Redis doesn't answer nobody is refused (the messages' limits are the database's) |
@@ -288,6 +290,12 @@ not sent yet. The WhatsApp thank-you stays fixed (Meta's template).
   doesn't work in the salon, and hasn't rated this salon in the last 30 days, so a salon can't gather ratings by typing numbers
   or asking the same few people again and again. It counts for the salon like an online booking's rating.
 
+- **The walk-in visit as that account sees it** (`GET /bookings/{id}`, and the answer of `POST /bookings/{id}/rating`): a
+  booking's fields, with `bookingNo: null`, `startCode: null`, `changeable` and `movable` false. `rateUntil`: 14 days after the
+  visit ended, **null when that account now works in the salon** (owner, helper or barber), exactly when `POST .../rating`
+  answers 409 `OWN_SALON` (worked out from the account looking, as the walk-in has no customer). Anyone else: 404 for both;
+  `/cancel` and `/reschedule`: 404 for that account too. The support chat may name the visit (`bookingId`, part 1).
+
 ### 250 people in any 24 hours, all salons together (built)
 `WHATSAPP_DAILY_PEOPLE` (250), as Meta counts: different people, rolling, not a calendar day. Every template sent outside a
 person's 24-hour window shares it. Through MSG91 only the thank-you is a template outside the window (support's WhatsApp and
@@ -304,6 +312,18 @@ the STOP/START replies don't go through MSG91), so the thank-yous are what is co
 - **No room:** the waiting rows move in one statement to when room next opens: the oldest `counted_at` in the window + 24 hours, or
   the next 10:00 if that is outside the sending hours. So nothing is claimed again and again, and no day with room is wasted. Dropped as
   `SKIPPED`/`TOO_LATE`: a thank-you 3 days after it was queued.
+
+### Numbers kept for WhatsApp, and when they go
+The day counts (`whatsapp_day_people`), the newest STOP/START of a number (`whatsapp_words`) and Meta's user ids
+(`whatsapp_user_ids`) hold numbers. They go:
+- by time: day counts 25 hours after their last message, words after 8 days, user ids 90 days after last seen; handled webhook
+  events lose phone and user id at once;
+- **support's "delete number"**, when no other salon holds the number any more (as its first-notice record); a salon closed or
+  handed over, for each of its numbers no other salon holds;
+- **account deletion**: the account's number, at once;
+- **the walk-in retention job** (hourly): what no salon holds, as a safety net (words only once a day old, so a late STOP or
+  START is still ordered right).
+The opt-out list (`whatsapp_opt_outs`) stays on "delete number": a STOP is the person's own choice (as before).
 
 ### What may stand in a message
 - The salon's name is the one our team **approved**: a changed name waits until a person has checked it; until then the
@@ -363,6 +383,20 @@ dates and is dropped by the rule above. In-app messages go on.
 
 Later if needed: an alert when many people send STOP in one day, a daily share per salon, a limit per number over all salons, a limit on new yeses, an automatic pause, and
 lists for the owner (who is next, who came back).
+
+### Texts changed (21 Dec 2026)
+- Error messages, keyed in the apps' `server.json` by their English (the apps add the new keys with Lakshmi's translations,
+  `LAKSHMI-ROUND-2026-12-21-B.md` section G):
+  - 409 `ADDRESS_LOCKED`: "Your address was checked by our team, so only we can change it. Ask us with Request address change."
+    (was "...verified by our field team, so only they can change it. Ask them with...").
+  - 409 `SUBSCRIPTION_NOT_STARTED`: "Your salon's free trial starts when our team approves it. Nothing to pay until then."
+    (was "...when our field team approves it..."). The Play billing answer's own sentence ("...starts once our field team
+    approves it.") was not in the list and is unchanged.
+- Notices (`notices/*.properties`, Lakshmi's backend corrections): Hindi and Marathi come-back bodies say "{ago} पहले आप ...
+  आए थे" / "{ago} आधी तुम्ही ... आला होतात" (no "एक महीना हो गए"); Kannada's birthday title is ಹುಟ್ಟುಹಬ್ಬದ ಶುಭಾಶಯಗಳು!; every
+  Telugu value followed by a case ending has a ZWNJ (U+200C) between them (`{salon}‌లో`). A come-back with no service name to
+  say uses `BOOKING_COME_BACK_VISIT`: its own words in te, kn and mr (Option 2), the same words with "visit" in hi and ta
+  (Option 1), English unchanged. The partner app's `lines.json` preview of the come-back should take the same hi/mr wording.
 
 ## 4. Extra messages: dropped
 

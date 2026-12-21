@@ -1686,3 +1686,10 @@ beside them, learned only from a report of our own message naming both.
 | 34.106 | Thank-yous went, no report for 6 hours | One alert (WHATSAPP_REPORTS) for those 6 to 7 hours old, each once | M91I `aMissingReportIsAnAlert…` | OK-tested |
 | 34.107 | The event's time: India time without a zone, ISO, epoch s/ms, in the future, nonsense | Read; never later than now | M91W `theEventsOwnTime…` | OK-tested |
 | 34.108 | WHATSAPP_PROVIDER left as cloud | Today's provider, unchanged: every existing WhatsApp test | WWI, WhatsAppIntegrationTest | OK-tested |
+| 34.109 | The rater's walk-in visit named in the support chat; someone else names it | 201, `visit.bookingNo` null; 404 BOOKING_NOT_FOUND | WWI `theRaterMayNameTheWalkInVisitToSupport…` | OK-tested |
+| 34.110 | The rater starts working at that salon after being asked | `rateUntil` null on the visit, and POST rating 409 OWN_SALON (the same rule) | WWI `theRaterMayNameTheWalkInVisitToSupport…` | OK-tested |
+| 34.111 | Support deletes the last salon's copy of a number | Its day count, STOP/START word and user id go; the opt-out stays | M91I `supportsDeleteOfTheLastSalonsNumber…` | OK-tested |
+| 34.112 | An account is deleted | Its number's day count, words and user ids go; others' stay | M91I `aDeletedAccountsNumberLoses…` | OK-tested |
+| 34.113 | The hourly retention job; a word less than a day old | What no salon holds goes; the fresh word stays (a late STOP/START still ordered) | M91I `theRetentionJobTakesWhatNoSalonHolds…` | OK-tested |
+| 34.114 | A come-back "a month" ago in Hindi or Marathi; a Telugu salon name; a come-back with no service name | "एक महीना पहले…आए थे" / "एक महिना आधी…"; ZWNJ before the ending; its own words in te/kn/mr, "visit" in hi/ta, English unchanged | PanelNoticeTextsTest `comeBacksAgreeInHindiAndMarathi…` | OK-tested |
+| 34.115 | ADDRESS_LOCKED and SUBSCRIPTION_NOT_STARTED | "checked by our team, so only we can change it" / "when our team approves it" (apps' server.json keyed by these) | by reading; the apps' e2e | OK-untested here |
