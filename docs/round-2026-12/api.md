@@ -394,7 +394,8 @@ lists for the owner (who is next, who came back).
   - 409 `SUBSCRIPTION_NOT_STARTED` from Google Play's purchase (`POST /shops/me/subscription/google-play`): "Your salon's free
     trial starts once our team approves it." (was "...once our field team approves it.").
 - Notices (`notices/*.properties`, Lakshmi's backend corrections): Hindi and Marathi come-back bodies say "{ago} पहले आप ...
-  आए थे" / "{ago} आधी तुम्ही ... आला होतात" (no "एक महीना हो गए"); Kannada's birthday title is ಹುಟ್ಟುಹಬ್ಬದ ಶುಭಾಶಯಗಳು!; every
+  आए थे" / "{ago} आधी तुम्ही ... आला होतात" (no "एक महीना हो गए"); Telugu and Kannada come-back bodies with services say "{services} చేయించుకుని" / "{services} ಮಾಡಿಸಿಕೊಂಡು" (as the partner
+  app's preview); Kannada's birthday title is ಹುಟ್ಟುಹಬ್ಬದ ಶುಭಾಶಯಗಳು!; every
   Telugu value followed by a case ending has a ZWNJ (U+200C) between them (`{salon}‌లో`). A come-back with no service name to
   say uses `BOOKING_COME_BACK_VISIT`: its own words in te, kn and mr (Option 2), the same words with "visit" in hi and ta
   (Option 1), English unchanged. The partner app's `lines.json` preview of the come-back should take the same hi/mr wording.

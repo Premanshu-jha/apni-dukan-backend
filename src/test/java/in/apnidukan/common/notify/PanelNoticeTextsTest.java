@@ -183,7 +183,10 @@ class PanelNoticeTextsTest {
                 .startsWith("एक महिना आधी तुम्ही Sharma Hair मध्ये Haircut साठी आला होतात.").doesNotContain("झाले"));
         // Telugu: a ZWNJ between a value and its case ending, so a Telugu name never fuses with it
         assertThat(NoticeTexts.body(Language.TE, back)).hasValueSatisfying(t -> assertThat(t)
-                .startsWith("Sharma Hair\u200cలో "));
+                .startsWith("Sharma Hair\u200cలో మీ Haircut చేయించుకుని ").doesNotContain(" అయి "));
+        // Kannada with the services: the partner app's preview words
+        assertThat(NoticeTexts.body(Language.KN, back)).hasValueSatisfying(t -> assertThat(t)
+                .startsWith("Sharma Hair ನಲ್ಲಿ ನಿಮ್ಮ Haircut ಮಾಡಿಸಿಕೊಂಡು ").doesNotContain(" ಆಗಿ "));
         Text named = Text.of("BOOKING_COME_BACK", Map.of("services", "Haircut", "ago", Text.of("ago.week"), "salon",
                 "అనిత బ్యూటీ పార్లర్", "line", ""));
         assertThat(NoticeTexts.body(Language.TE, named)).hasValueSatisfying(t -> assertThat(t)
