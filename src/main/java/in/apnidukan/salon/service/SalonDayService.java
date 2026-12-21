@@ -454,6 +454,7 @@ public class SalonDayService {
                 && a.status() == AppointmentStatus.CONFIRMED).map(Appointment::id).toList();
         Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
         Map<UUID, Integer> rewarded = loyalty.percents(services);   // loyalty lines' percent (Loyalty.percents)
+        Map<UUID, String> requested = requestedNames(all);
         List<BarberColumn> columns = barbers.stream().map(b -> new BarberColumn(b.getId(), b.getName(),
                 Availability.working(weeks.getOrDefault(b.getId(), List.of()).stream().map(StaffShift::shift)
                         .toList(), day).stream().map(i -> hours(i, day)).toList(),
@@ -461,7 +462,8 @@ public class SalonDayService {
                         .map(a -> {
                             AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
                                     reminders.get(a.id()));
-                            return rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v;
+                            return named(rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false)
+                                    : v, requested);
                         })
                         .toList()))
                 .toList();
@@ -622,17 +624,13 @@ public class SalonDayService {
         if (!CustomerStore.WORDS.contains(words)) {
             throw SalonCalendar.invalid("waWords", "is not a version of the tick's words");
         }
-        // P5: a new yes is given only under the current words (an older app sends none: refused, so it can't record a
-        // yes the customer wasn't shown); yeses already kept under the first words keep working
-        if (whatsappOk && !CustomerStore.WORDS_CURRENT.equals(words)) {
+        // P5: a new yes is given only under words the customer was shown: today's (21 Dec 2026), or those of 17 Dec that
+        // today's partner app still shows (kept, covering nothing any more); an app that sends none is refused
+        if (whatsappOk && CustomerStore.WORDS_REMINDERS_ONLY.equals(words)) {
             throw SalonCalendar.invalid("waWords", "a new yes needs the current words (" + CustomerStore.WORDS_CURRENT
                     + ")");
         }
-        java.time.MonthDay birthday = birthday(in.birthdayMonth(), in.birthdayDay());
-        if (birthday != null && (phone == null || Boolean.FALSE.equals(in.whatsappOk())
-                || whatsappOk && !CustomerStore.WORDS_CURRENT.equals(words))) {
-            throw SalonCalendar.invalid("birthdayMonth", "needs the number and its WhatsApp yes (the current words)");
-        }
+        // Walk-ins' birthdays aren't kept since 21 Dec 2026 (no wish goes on WhatsApp): an older app's are ignored
         Caller c = access.walkIns(userId);
         UUID requestId = requestId(idempotencyKey);
         appointments.lockCustomer(c.userId());   // the same person's retries run one after the other
@@ -731,18 +729,10 @@ public class SalonDayService {
             if (Boolean.FALSE.equals(in.whatsappOk())) {
                 whatsApp.touchKeptTimes(c.shopId(), phone);   // a yes ended: its kept times' reminder lines go
             }
-            if (birthday != null) {
-                if (yes.isEmpty() || !yes.get().birthdays()) {
-                    // A number whose yes is under the first words (or none): no birthday without the new yes
-                    throw SalonCalendar.invalid("birthdayMonth", "needs this number's WhatsApp yes (the current "
-                            + "words): tick it first");
-                }
-                birthdays.saveWalkIn(c.shopId(), phone, birthday, c.userId(), now);
-            }
-            // Grow: a kept time gets its WhatsApp reminder an hour before (if kept more than 75 minutes ahead)
-            if (later && yes.isPresent() && features.grow(c.shopId())) {
-                whatsApp.queueKeptTime(a, phone, salonCard(c.shopId()).name(), barber.name(), yes.get().language(),
-                        now);
+            // Every plan: a thank-you when the services end (the words of the yes must cover it); checked again when it
+            // goes. No other WhatsApp message goes to walk-ins (the kept time's reminder went on 21 Dec 2026)
+            if (yes.isPresent() && yes.get().thankYou()) {
+                whatsApp.queueThankYou(a, phone, salonCard(c.shopId()).name(), yes.get().language(), now);
             }
         }
         appointments.event(a.id(), now, c.userId(), later ? "WALK_IN_KEPT" : "WALK_IN_STARTED", null);
@@ -889,6 +879,9 @@ public class SalonDayService {
             notes.add("early");
         }
         appointments.event(a.id(), now, c.userId(), "STARTED", notes.isEmpty() ? null : String.join(", ", notes));
+        if (!a.isBooking()) {
+            whatsApp.thankAt(a.id(), to, now);   // a kept walk-in's thank-you follows its new planned end
+        }
         notices.closed(a);
         return salonView(c, appointments.find(a.id()).orElseThrow());
     }
@@ -914,6 +907,9 @@ public class SalonDayService {
         }
         appointments.event(a.id(), now, c.userId(), "FINISHED", null);
         followUps.addFinished(a.id(), now);   // an online booking: its rating request and come-back reminder
+        if (!a.isBooking()) {
+            whatsApp.thankAt(a.id(), now, now);   // done before its planned end: the thank-you goes now
+        }
         return salonView(c, appointments.find(a.id()).orElseThrow());
     }
 
@@ -1507,11 +1503,24 @@ public class SalonDayService {
         Instant now = now();
         // A visit priced with a loyalty reward: its percent on those lines, on every read (Loyalty.percents)
         Map<UUID, Integer> rewarded = loyalty.percents(services);
+        Map<UUID, String> requested = requestedNames(list);
         return list.stream().map(a -> {
             AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
                     reminders.get(a.id()));
-            return rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v;
+            return named(rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v, requested);
         }).toList();
+    }
+
+    /** The barbers customers asked for on these appointments, by id: one read, none when nobody asked for one. */
+    private Map<UUID, String> requestedNames(List<Appointment> list) {
+        Set<UUID> asked = list.stream().map(Appointment::requestedStaffId).filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        return asked.isEmpty() ? Map.of() : staff.findAllById(asked).stream()
+                .collect(Collectors.toMap(SalonStaff::getId, SalonStaff::getName));
+    }
+
+    private static AppointmentView named(AppointmentView v, Map<UUID, String> requested) {
+        return v.requestedStaffId() == null ? v : v.withRequestedName(requested.get(v.requestedStaffId()));
     }
 
     /**

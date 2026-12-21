@@ -73,6 +73,15 @@ public class EmailedFileService implements EmailedFiles {
     }
 
     @Override
+    public void dropInbound(String key) {
+        if (key == null || !INBOUND_KEY.matcher(key).matches()) {
+            return;
+        }
+        Instant now = clock.instant();
+        transactions.executeWithoutResult(status -> deletions.queueFrom(key, now, now.plus(INBOUND_KEPT)));
+    }
+
+    @Override
     public Optional<UUID> store(byte[] bytes, String name, String contentType) {
         if (bytes == null || bytes.length == 0) {
             return Optional.empty();

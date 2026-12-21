@@ -64,7 +64,7 @@ class NoticeTextsTest {
                 Text.of("SHOP_APPROVED.trialPlan", Map.of("day", new Day(LocalDate.of(2026, 12, 20), "d MMM yyyy"),
                         "start", "499", "grow", "999", "pro", "1,999")))))
                 .contains("N is approved. Customers nearby can find it now. Your free trial, with everything in "
-                        + "Clozest Pro, runs until 20 Dec 2026, with up to 150 WhatsApp messages a month. Before "
+                        + "Clozest Pro, runs until 20 Dec 2026. Before "
                         + "then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay now.");
     }
 

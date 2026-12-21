@@ -64,16 +64,6 @@ final class PlanRules {
         return r != null && (now.isBefore(r.trialEndsAt()) || inTrial(r) && r.autoPayOn(now));
     }
 
-    /**
-     * The salon's WhatsApp messages to walk-ins a month now: the one rule for the plans view and for sending (Sneha's
-     * A2): Pro in the free trial ({@link #trialInEffect}) has the trial's {@link Plan#TRIAL_WHATSAPP_CAP}; otherwise
-     * the plan in effect's own cap.
-     */
-    static int whatsAppCap(Row r, Instant now) {
-        Plan plan = inEffect(r, now);
-        return plan == Plan.PRO && trialInEffect(r, now) ? Plan.TRIAL_WHATSAPP_CAP : plan.whatsAppCap();
-    }
-
     /** The plan in effect now: what the Dashboard (and every plan feature) follows. */
     static Plan inEffect(Row r, Instant now) {
         if (r == null) {

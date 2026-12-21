@@ -265,7 +265,7 @@ class SalonSearchIntegrationTest {
         service(paused, "Pedicure", true, null, true);
         jdbc.update("INSERT INTO salon_pauses (shop_id, paused_until, updated_by, updated_at) VALUES (?, now() "
                 + "+ interval '1 hour', ?, now())", paused, customer);
-        UUID far = salon("Far Pedicure Place", "17.496");   // about 3.3 km: outside 2 km
+        UUID far = salon("Far Away Place", "17.496");   // about 3.3 km: a service is looked for within 2 km only
         service(far, "Pedicure", true, null, true);
         UUID kirana = UUID.randomUUID();   // near, but not a salon
         TestData.shop(jdbc, kirana, person());
@@ -277,6 +277,84 @@ class SalonSearchIntegrationTest {
         UUID works = salon("Works Salon", "17.471");
         service(works, "Pedicure", true, null, true);
         assertThat(ids(search("pedicure"))).containsExactly(works.toString());
+    }
+
+    @Test
+    void aSalonsNameIsFoundInTheWholeCityByItsPincodeNearestFirstButAServiceOnlyWithin2Km() {
+        UUID near = salon("Raju Hair Salon", "17.467");
+        UUID secunderabad = salonIn("Raju Mens Salon", "17.440", "78.500", "500003");   // the same city, 15 km away
+        UUID medchal = salonIn("New Raju Studio", "17.510", "78.540", "500087");   // another district of it
+        UUID warangal = salonIn("Raju Salon Warangal", "17.983", "79.596", "506002");
+        UUID farService = salonIn("Glow Studio", "17.440", "78.501", "500003");
+        service(farService, "Raju Special", true, null, true);   // the name of a service, not of the salon
+        UUID paused = salonIn("Raju Paused", "17.441", "78.500", "500003");
+        jdbc.update("INSERT INTO salon_pauses (shop_id, paused_until, updated_by, updated_at) VALUES (?, now() "
+                + "+ interval '1 hour', ?, now())", paused, customer);
+
+        List<?> found = search("raju");
+        assertThat(ids(found)).containsExactly(near.toString(), secunderabad.toString(), medchal.toString());
+        assertThat(((Number) field(found.get(1), "distanceKm")).doubleValue()).isBetween(13.0, 16.0);
+        // Only those beyond the near ones say the city they are in
+        assertThat(found).extracting(c -> field(c, "farInCity")).containsExactly(null, "Hyderabad", "Hyderabad");
+        assertThat(field(get("/salons/city?lat=17.466&lng=78.365").body(), "name")).isEqualTo("Hyderabad");
+        assertThat(field(get("/salons/city?lat=17.97&lng=79.6").body(), "name")).isEqualTo("Warangal");
+        assertThat(field(get("/salons/city?lat=0&lng=0").body(), "name")).isNull();
+        assertThat(ids(search("rajoo"))).contains(medchal.toString());   // slips forgiven as nearby
+        // From Warangal, only Warangal's
+        Reply there = get("/salons?lat=17.97&lng=79.6&q=raju");
+        assertThat(ids((List<?>) there.body())).containsExactly(warangal.toString());
+        // Without a search the list stays within 2 km
+        assertThat(ids(page(null, null))).containsExactly(near.toString());
+    }
+
+    @Test
+    void theCitysSalonsPageWithTheSameCursorAcrossTheRadius() {
+        List<String> expected = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {   // within 2 km
+            expected.add(salon("Lakme " + i, new BigDecimal("17.467000").add(new BigDecimal("0.000500")
+                    .multiply(BigDecimal.valueOf(i))).toPlainString()).toString());
+        }
+        for (int i = 0; i < 25; i++) {   // 5 km and further, the city's
+            expected.add(salonIn("Lakme City " + i, new BigDecimal("17.520000").add(new BigDecimal("0.000500")
+                    .multiply(BigDecimal.valueOf(i))).toPlainString(), "78.365", "500085").toString());
+        }
+        List<?> first = page("lakme", null);
+        assertThat(first).hasSize(30);
+        List<?> second = page("lakme", first.get(29));
+        assertThat(second).hasSize(15);
+        List<Object> all = new ArrayList<>(first);
+        all.addAll(second);
+        assertThat(ids(all)).containsExactlyElementsOf(expected);   // nearest first, each once
+        assertThat(page("lakme", second.get(14))).isEmpty();
+    }
+
+    @Test
+    void theListCanBeNarrowedToKindsOfSalonWithAndWithoutASearch() {
+        UUID mens = salon("Raju Mens", "17.467");
+        UUID parlour = salon("Raju Parlour", "17.468");
+        UUID none = salon("Raju Old", "17.469");
+        UUID farMens = salonIn("Raju Far Mens", "17.440", "78.500", "500003");
+        jdbc.update("UPDATE shops SET category = 'MENS_SALON' WHERE id IN (?, ?)", mens, farMens);
+        jdbc.update("UPDATE shops SET category = 'BEAUTY_PARLOUR' WHERE id = ?", parlour);
+        // How many work there is for our team: never in a customer's answer
+        jdbc.update("UPDATE shops SET staff_count = 'FROM_3_TO_5'");
+        for (String path : List.of("/salons?lat=17.466&lng=78.365", "/salons/" + mens)) {
+            Reply shown = get(path);
+            assertThat(shown.status()).as(shown.text()).isEqualTo(200);
+            assertThat(shown.text()).contains("MENS_SALON").doesNotContain("staffCount").doesNotContain("FROM_3_TO_5");
+        }
+
+        String near = "/salons?lat=17.466&lng=78.365";
+        assertThat(ids((List<?>) get(near).body())).containsExactly(mens.toString(), parlour.toString(),
+                none.toString());
+        Reply one = get(near + "&category=MENS_SALON");
+        assertThat(ids((List<?>) one.body())).containsExactly(mens.toString());
+        assertThat(field(((List<?>) one.body()).get(0), "category")).isEqualTo("MENS_SALON");
+        assertThat(ids((List<?>) get(near + "&category=MENS_SALON&category=BEAUTY_PARLOUR").body()))
+                .containsExactly(mens.toString(), parlour.toString());
+        assertThat(ids((List<?>) get(near + "&category=MENS_SALON&q=raju").body()))
+                .containsExactly(mens.toString(), farMens.toString());
+        assertThat(get(near + "&category=BARBER").status()).isEqualTo(400);
     }
 
     @Test
@@ -359,6 +437,13 @@ class SalonSearchIntegrationTest {
                 + "VALUES (?, ?, 'Barber', true, 0, now(), now())", barber, id);
         jdbc.update("INSERT INTO staff_hours (id, staff_id, weekday, start_min, end_min) VALUES (?, ?, 1, 600, 1200)",
                 UUID.randomUUID(), barber);
+        return id;
+    }
+
+    /** An approved salon at this point, in this pincode. */
+    private UUID salonIn(String name, String latitude, String longitude, String pincode) {
+        UUID id = salon(name, latitude);
+        jdbc.update("UPDATE shops SET longitude = ?, pincode = ? WHERE id = ?", new BigDecimal(longitude), pincode, id);
         return id;
     }
 

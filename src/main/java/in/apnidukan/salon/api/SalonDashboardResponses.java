@@ -123,6 +123,34 @@ public final class SalonDashboardResponses {
         }
     }
 
+    /**
+     * A calendar year's recorded income (Pro), by the same rule as IncomeView: the booked prices of completed visits,
+     * on the India day each started.
+     * @param thisYear     this year (the pager stops here)
+     * @param earliestYear the furthest year back: 5 years, or the year of approval if nearer
+     * @param totalPaise   the months' sum
+     * @param comparedWithYearBefore the same full months of the year before; null when they have none in common
+     * @param months       January to December; of this year, up to this month
+     * @param readAt       when it was read (up to 5 minutes ago)
+     */
+    public record IncomeYearView(int year, int thisYear, int earliestYear, long totalPaise, List<IncomeMonth> months,
+                                 Instant readAt, YearCompared comparedWithYearBefore) {
+
+        public IncomeYearView {
+            months = List.copyOf(months);
+        }
+    }
+
+    /**
+     * This year's full months beside the same months a year before: only months that are over, and that the salon was
+     * here for from their first day in both years. They always follow one another.
+     * @param fromMonth       the first of them, 1 to 12 ({@code toMonth}: the last)
+     * @param paise           their sum this year; {@code yearBeforePaise}: the same months' a year before
+     * @param differencePaise {@code paise} less {@code yearBeforePaise}: negative when it was less
+     */
+    public record YearCompared(int fromMonth, int toMonth, long paise, long yearBeforePaise, long differencePaise) {
+    }
+
     /** soFar: this month (not over yet); beforeApproval: the whole month was before approval. */
     public record IncomeMonth(String month, long paise, boolean soFar, boolean beforeApproval) {
     }

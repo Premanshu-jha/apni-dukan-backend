@@ -126,8 +126,48 @@ public class ShopAdminController {
      * the owner changed something since, 409 WRONG_STATUS when nothing waits for a check.
      */
     @PostMapping("/shops/{id}/approve")
-    public AdminShopResponse approve(@PathVariable UUID id, @Valid @RequestBody Approve body) {
-        return admin.approve(caller(), id, body.version(), body.note());
+    public AdminShopResponse approve(@PathVariable UUID id, @Valid @RequestBody Approval body) {
+        return admin.approve(caller(), id, body.version(), body.note(), body.sameOwner());
+    }
+
+    /**
+     * @param sameOwner "The same person as on our call or video": needed for a salon whose owner's photo nobody approved yet
+     *                  (409 OWNER_NOT_CHECKED without it)
+     */
+    public record Approval(@NotNull Long version, @Size(max = 500) String note, Boolean sameOwner) {
+    }
+
+    /** Set a salon's level: {"version", "level"}. 409 BRAND_NOT_LINKED, NOT_A_SALON, SHOP_CHANGED, WRONG_STATUS. */
+    @org.springframework.web.bind.annotation.PutMapping("/shops/{id}/level")
+    public AdminShopResponse level(@PathVariable UUID id, @Valid @RequestBody SetLevel body) {
+        return admin.setLevel(caller(), id, body.version(), body.level());
+    }
+
+    public record SetLevel(@NotNull Long version, @NotNull in.apnidukan.common.context.SalonLevel level) {
+    }
+
+    /** Link a salon to its brand: {"version", "brandId"}; brandId null: to none. 404; 409 BRAND_NEEDED and as above. */
+    @org.springframework.web.bind.annotation.PutMapping("/shops/{id}/brand")
+    public AdminShopResponse brand(@PathVariable UUID id, @Valid @RequestBody LinkBrand body) {
+        return admin.linkBrand(caller(), id, body.version(), body.brandId());
+    }
+
+    public record LinkBrand(@NotNull Long version, UUID brandId) {
+    }
+
+    /** Brands whose name holds these words (at least 2 letters), at most 20: [{id, name, branches}]. */
+    @GetMapping("/brands")
+    public List<in.apnidukan.shops.domain.Brand> brands(@RequestParam String q) {
+        return admin.brands(caller(), q);
+    }
+
+    /** A new brand: 201 {id, name, branches}. 409 BRAND_EXISTS with details.id. */
+    @PostMapping("/brands")
+    public ResponseEntity<in.apnidukan.shops.domain.Brand> addBrand(@Valid @RequestBody NewBrand body) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(admin.addBrand(caller(), body.name()));
+    }
+
+    public record NewBrand(@NotBlank @Size(max = 80) String name) {
     }
 
     /**
@@ -139,7 +179,7 @@ public class ShopAdminController {
     @PostMapping("/shops/{id}/reject")
     public AdminShopResponse reject(@PathVariable UUID id, @Valid @RequestBody Decision body) {
         return admin.reject(caller(), id, body.version(), body.reason(), body.note(), body.checklist(),
-                body.reasonCodes());
+                body.reasonCodes(), body.photos());
     }
 
     /**
@@ -149,7 +189,7 @@ public class ShopAdminController {
     @PostMapping("/shops/{id}/ask-to-fix")
     public AdminShopResponse askToFix(@PathVariable UUID id, @Valid @RequestBody Decision body) {
         return admin.askToFix(caller(), id, body.version(), body.reason(), body.note(), body.checklist(),
-                body.reasonCodes());
+                body.reasonCodes(), body.photos());
     }
 
     /**
@@ -310,10 +350,12 @@ public class ShopAdminController {
      * @param note      optional, for admins only
      * @param reasonCodes the fixed reasons (ReviewReason names) the owner is shown in his language
      * @param checklist what was wrong (optional)
+     * @param photos    the photos to take again, each with 1 to 3 reasons (PhotoReason names); the others are fine then
      */
     public record Decision(@NotNull Long version, @Size(max = 200) String reason,
                            @Size(max = 500) String note, @Size(max = 7) List<VisitIssue> checklist,
-                           List<String> reasonCodes) {
+                           List<String> reasonCodes,
+                           @Size(max = 10) List<in.apnidukan.shops.service.ShopPhotos.@NotNull Marked> photos) {
     }
 
     /**

@@ -62,6 +62,8 @@ public class SecurityConfig {
                                 // Signed by Meta (X-Hub-Signature-256) or the BSP's shared secret, checked by
                                 // WhatsAppWebhook
                                 "/api/v1/helpdesk/whatsapp/webhook",
+                                // MSG91's WhatsApp webhook: our secret in X-Clozest-Webhook-Secret, checked by Msg91Webhook
+                                "/api/v1/webhooks/msg91/whatsapp",
                                 // Signed by Razorpay (HMAC), checked by SubscriptionService.webhook
                                 "/api/v1/payments/razorpay/webhook",
                                 // Signed by RazorpayX (HMAC), checked by KiranaPaymentEvents.payoutEvent

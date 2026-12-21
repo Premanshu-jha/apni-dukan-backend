@@ -319,17 +319,17 @@ class KiranaSwitchOffIntegrationTest {
     }
 
     @Test
-    void aKiranasLicenceIsntReadOrRemindedAboutButASalonsIs() {
+    void aKiranasLicenceIsntReadOrRemindedAboutAndASalonsNeverIs() {
         UUID salon = UUID.randomUUID();
         TestData.salon(jdbc, salon, person("9848044051"));
         UUID kirana = UUID.randomUUID();
         TestData.shop(jdbc, kirana, person("9848044052"));
         Instant now = CLOCK.instant();
         pending(salon, now.minusSeconds(60));
-        pending(kirana, now.minusSeconds(120));   // due first: still never taken
+        pending(kirana, now.minusSeconds(120));   // due, and not taken while kirana is off
 
         List<LicenceCheckStore.Due> due = licences.claim(now, now.plusSeconds(600), 10, false);
-        assertThat(due).extracting(LicenceCheckStore.Due::shopId).containsExactly(salon);
+        assertThat(due).isEmpty();
         assertThat(jdbc.queryForObject("SELECT licence_check_attempts FROM shops WHERE id = ?", Integer.class, kirana))
                 .isZero();
 
@@ -341,10 +341,12 @@ class KiranaSwitchOffIntegrationTest {
         passed(salon2, "TL5001", today.plusDays(10));
         passed(kirana2, "TL5002", today.plusDays(5));
         assertThat(licences.expiring(today, today.plusDays(30), 10, false))
-                .extracting(LicenceCheckStore.Expiring::shopId).containsExactly(salon2);
-        // On: both, as before
+                .isEmpty();
+        // On: the kiranas', as before
+        assertThat(licences.claim(now, now.plusSeconds(600), 10, true)).extracting(LicenceCheckStore.Due::shopId)
+                .containsExactly(kirana);
         assertThat(licences.expiring(today, today.plusDays(30), 10, true))
-                .extracting(LicenceCheckStore.Expiring::shopId).containsExactly(kirana2, salon2);
+                .extracting(LicenceCheckStore.Expiring::shopId).containsExactly(kirana2);
     }
 
     // ---------- helpers ----------

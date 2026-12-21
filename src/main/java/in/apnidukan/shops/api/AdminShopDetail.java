@@ -1,5 +1,8 @@
 package in.apnidukan.shops.api;
 
+import in.apnidukan.shops.service.ShopPhotos;
+import in.apnidukan.shops.domain.Brand;
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.SalonFacts;
 import in.apnidukan.shops.domain.LicenceCheckReason;
 import in.apnidukan.shops.domain.LicenceCheckStatus;
@@ -22,6 +25,10 @@ import java.util.List;
  * @param addressRequest         the owner's address change request waiting for the field team (approve applies it,
  *                               POST .../address-request/decline refuses it); null if none waits
  * @param timeline               newest first, the first 50 entries
+ * @param photos                 its photos one by one, with what our team said of each and whether the app says it took it
+ *                               with its own camera
+ * @param videoFromCamera        the same of the video; null: not said
+ * @param level                  a salon's level and brand; null for a kirana
  * @param timelineNext           where the next 50 start (GET /admin/shops/{id}/timeline with these); null when the
  *                               timeline has no more
  */
@@ -30,9 +37,22 @@ public record AdminShopDetail(AdminShopResponse shop, Salon salon, Kirana kirana
                               String previousOwnerPhotoUrl, String previousShopPhotoUrl, String videoUrl,
                               RegistrationDoc registrationDoc, AddressRequestView addressRequest,
                               List<TimelineEntry> timeline,
-                              TimelineNext timelineNext) {
+                              TimelineNext timelineNext, List<ShopPhotos.PhotoView> photos, Boolean videoFromCamera,
+                              Level level) {
+
+    /**
+     * A salon's level and brand.
+     * @param now        what customers see; null for none
+     * @param requested  a brand level the owner asked for; null: nothing waits
+     * @param brandName  the owner's words, with {@code branchName}
+     * @param brand      the brand our team linked; null for none
+     */
+    public record Level(SalonLevel now, SalonLevel requested, String brandName, String branchName,
+                        Brand brand) {
+    }
 
     public AdminShopDetail {
+        photos = List.copyOf(photos);
         changes = List.copyOf(changes);
         timeline = List.copyOf(timeline);
     }
@@ -117,9 +137,11 @@ public record AdminShopDetail(AdminShopResponse shop, Salon salon, Kirana kirana
      * @param reason what the owner was told in words (null when only reasonCodes were picked)
      * @param note   for admins only
      * @param reasonCodes the fixed reasons the owner was given (ReviewReason names); empty when none
+     * @param ownerChecked the approver said the owner's photo is the same person as on our call or video; null: not asked
      */
     public record TimelineEntry(Instant at, ShopEventType event, String byName, boolean byAdmin, String reason,
-                                String note, List<VisitIssue> checklist, List<String> reasonCodes) {
+                                String note, List<VisitIssue> checklist, List<String> reasonCodes,
+                                Boolean ownerChecked) {
 
         public TimelineEntry {
             checklist = List.copyOf(checklist);
@@ -128,7 +150,7 @@ public record AdminShopDetail(AdminShopResponse shop, Salon salon, Kirana kirana
 
         public TimelineEntry(Instant at, ShopEventType event, String byName, boolean byAdmin, String reason,
                              String note, List<VisitIssue> checklist) {
-            this(at, event, byName, byAdmin, reason, note, checklist, List.of());
+            this(at, event, byName, byAdmin, reason, note, checklist, List.of(), null);
         }
     }
 }

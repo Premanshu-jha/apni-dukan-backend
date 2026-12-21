@@ -58,13 +58,27 @@ test('a backend error is tried once more; a refusal is not', async () => {
   assert.equal(n, 1);
 });
 
-test('the Gmail copy failing still posts to the backend', async () => {
-  let posted = false;
-  globalThis.fetch = async () => { posted = true; return new Response('{}'); };
+test('the Gmail copy failing still posts to the backend, says so, and has the sender try again', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => { calls.push(init); return new Response('{}'); };
   const m = message('From: a@b.com\r\n\r\nHi');
   m.forward = async () => { throw new Error('not verified'); };
-  await worker.email(m, env);
-  assert.ok(posted);
+  await assert.rejects(worker.email(m, env), /No copy in the support Gmail/);   // Cloudflare then answers "try later"
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].headers['X-Helpdesk-Copy-Failed'], '1');
+  // With the backend down too
+  globalThis.fetch = async () => { throw new Error('down'); };
+  const again = message('From: a@b.com\r\n\r\nHi');
+  again.forward = m.forward;
+  await assert.rejects(worker.email(again, env), /No copy in the support Gmail/);
+});
+
+test('with the copy in Gmail nothing ever has the sender try again, whatever the backend does', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => { calls.push(init); throw new Error('down'); };
+  await worker.email(message('From: a@b.com\r\n\r\nHi'), env);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].headers['X-Helpdesk-Copy-Failed'], undefined);
 });
 
 test('headersOnly makes a header block', () => {

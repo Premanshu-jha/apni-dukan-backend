@@ -355,14 +355,14 @@ class PlanChangeIntegrationTest {
     // ---------- the trial ----------
 
     @Test
-    void theTrialIsProWithGrowsWhatsAppCapAndSettingUpAutoPayPicksThePlanWithItsOwnRazorpayPlan() {
+    void theTrialIsProWithNoWhatsAppCountAndSettingUpAutoPayPicksThePlanWithItsOwnRazorpayPlan() {
         approve();
         Map<String, Object> plans = plans();
-        // The free trial gives Pro (Premanshu, 18 Dec 2026), with Grow's 150 WhatsApp messages a month
+        // The free trial gives Pro (Premanshu, 18 Dec 2026); no plan has a WhatsApp count since 21 Dec 2026 (0 for older apps)
         assertThat(plans).containsEntry("plan", "PRO").containsEntry("trialPlan", "PRO")
                 .containsEntry("changeBlocked", "PLAN_CHANGE_NEEDS_AUTOPAY")
-                .containsEntry("whatsAppCap", 150).containsEntry("trialWhatsAppCap", 150);
-        assertThat(plans.get("whatsAppCaps")).isEqualTo(Map.of("START", 0, "GROW", 150, "PRO", 300));
+                .containsEntry("whatsAppCap", 0).containsEntry("trialWhatsAppCap", 0);
+        assertThat(plans.get("whatsAppCaps")).isEqualTo(Map.of("START", 0, "GROW", 0, "PRO", 0));
         assertThat(plans.get("prices")).isEqualTo(Map.of("START", 499, "GROW", 999, "PRO", 1999));
         assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
         // The Dashboard itself in the trial: Pro's sections (income, best services and each barber), never
@@ -372,22 +372,22 @@ class PlanChangeIntegrationTest {
         assertThat(dashboard.body()).containsEntry("plan", "PRO");
         assertThat(dashboard.body().get("income")).as("Recorded income").isNotNull();
         assertThat(dashboard.body().get("month")).as("Best services and Each barber").isNotNull();
-        // The month's WhatsApp line counts against the trial's 150; a paid Pro month has 300
-        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 150);
+        // The month's WhatsApp line has no count to reach, in the trial or after it
+        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 0);
         // (a paid Pro month after the trial: the trial runs to its end whatever was paid, Neha's 1a)
         jdbc.update("UPDATE salon_subscriptions SET paid_until = trial_ends_at + interval '30 days', paid_plan = 'PRO', "
                 + "bookable_until = trial_ends_at + interval '33 days' WHERE shop_id = ?", salon);
-        assertThat(get("/salon/whatsapp/month", owner).body()).as("still the trial").containsEntry("cap", 150);
+        assertThat(get("/salon/whatsapp/month", owner).body()).as("still the trial").containsEntry("cap", 0);
         CLOCK.set(TRIAL_END.plusSeconds(60));
-        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 300);
-        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 300);
+        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 0);
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 0);
         CLOCK.set(APPROVED);
         jdbc.update("UPDATE salon_subscriptions SET paid_until = NULL, paid_plan = NULL, "
                 + "bookable_until = trial_ends_at + interval '3 days' WHERE shop_id = ?", salon);
         // The approval's message names the salon's plan (the trial's) with its price
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
-                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026, with up to 150 "
-                + "WhatsApp messages a month. Before then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
+                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026. "
+                + "Before then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
                 + "now.%'"))
                 .isEqualTo(1);
 
@@ -437,14 +437,14 @@ class PlanChangeIntegrationTest {
         jdbc.update("UPDATE salon_subscriptions SET paid_until = ?, bookable_until = ? WHERE shop_id = ?",
                 ts(TRIAL_END.plus(Duration.ofDays(20))), ts(TRIAL_END.plus(Duration.ofDays(23))), salon);
         CLOCK.set(TRIAL_END.minus(Duration.ofDays(1)));
-        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 150);
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 0);
         assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
-        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 150);
+        assertThat(get("/salon/whatsapp/month", owner).body()).containsEntry("cap", 0);
         // The trial's last second: still Pro; then the month paid for (Grow)
         CLOCK.set(TRIAL_END.minusSeconds(1));
         assertThat(plans()).containsEntry("plan", "PRO");
         CLOCK.set(TRIAL_END);
-        assertThat(plans()).containsEntry("plan", "GROW").containsEntry("whatsAppCap", 150);
+        assertThat(plans()).containsEntry("plan", "GROW").containsEntry("whatsAppCap", 0);
         assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "GROW");
     }
 
@@ -468,14 +468,14 @@ class PlanChangeIntegrationTest {
                 NEXT.getEpochSecond(), now()), "pay_OLD1", 99900), "evt_old1");
         assertThat(charged.body()).as(charged.text()).containsEntry("result", "UPDATED");
         assertThat(paidUntil()).isEqualTo(NEXT);
-        // Still in the trial (to 30 Dec): Pro, with the trial's 150 messages
-        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 150);
+        // Still in the trial (to 30 Dec): Pro
+        assertThat(plans()).containsEntry("plan", "PRO").containsEntry("whatsAppCap", 0);
         assertThat(get("/salon/dashboard/status", owner).body()).containsEntry("plan", "PRO");
         CLOCK.set(newEnd.minusSeconds(1));
         assertThat(plans()).containsEntry("plan", "PRO");
         // From the trial's end: the month paid for, Grow
         CLOCK.set(newEnd);
-        assertThat(plans()).containsEntry("plan", "GROW").containsEntry("whatsAppCap", 150);
+        assertThat(plans()).containsEntry("plan", "GROW").containsEntry("whatsAppCap", 0);
     }
 
     // ---------- Tanvi's provider-rules round ----------
@@ -1847,7 +1847,7 @@ class PlanChangeIntegrationTest {
         paidGrowMonth();
         assertThat(playPlans()).containsEntry("originalExternalTransactionId", null);
         // Each plan's WhatsApp messages a month, for the app's plan cards
-        assertThat(playPlans().get("whatsAppCaps")).isEqualTo(Map.of("START", 0, "GROW", 150, "PRO", 300));
+        assertThat(playPlans().get("whatsAppCaps")).isEqualTo(Map.of("START", 0, "GROW", 0, "PRO", 0));
     }
 
     @Test

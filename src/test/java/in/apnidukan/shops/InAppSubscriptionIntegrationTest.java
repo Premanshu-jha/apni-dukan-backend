@@ -427,6 +427,16 @@ class InAppSubscriptionIntegrationTest {
     }
 
     @Test
+    void aPurchaseBeforeTheSalonsTrialStartedSaysOurTeamApprovesIt() {
+        jdbc.update("DELETE FROM salon_subscriptions WHERE shop_id = ?", salon);   // not approved yet: no trial
+        PURCHASES.put("gp-token-early", purchase(salon, TUESDAY_10_00.plus(Duration.ofDays(30)), true, false));
+        Reply r = post("/shops/me/subscription/google-play", Map.of("purchaseToken", "gp-token-early"), owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(409);
+        assertThat(r.code()).isEqualTo("SUBSCRIPTION_NOT_STARTED");
+        assertThat(r.body()).containsEntry("message", "Your salon's free trial starts once our team approves it.");
+    }
+
+    @Test
     void googleNotTakingTheAcknowledgementIsNoErrorAndTheRecheckDoesItMinutesLater() {
         PURCHASES.put("gp-ack-00001", purchase(salon, TUESDAY_10_00.plus(Duration.ofDays(60)), true, false));
         ackStatus = 503;

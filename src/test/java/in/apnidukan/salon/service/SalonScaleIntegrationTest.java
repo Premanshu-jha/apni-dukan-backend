@@ -1287,6 +1287,63 @@ class SalonScaleIntegrationTest {
         assertThat(get("/me/bookings?when=past&afterId=" + UUID.randomUUID(), customer).status()).isEqualTo(400);
     }
 
+    @Test
+    void aPastListMixingOwnBookingsAndAskedWalkInsPagesWithNoGapsNoRepeatsInOrder() {
+        // 31 items, one full page and one more (Sneha's re-check): 20 own bookings and 11 walk-ins this account was
+        // asked to rate, 5 of them at the same start as a booking (the tie goes by id across both parts). The oldest
+        // start holds exactly two, a booking and a walk-in, so the page ends between them
+        Instant lastWeek = at("10:00").minus(Duration.ofDays(7));
+        List<String[]> expected = new ArrayList<>();   // {startsAt, id}
+        for (int i = 0; i < 20; i++) {
+            Instant start = lastWeek.plus(Duration.ofMinutes(60L * i));
+            expected.add(new String[] {start.toString(), insertBooking(customer, raju, start, 30, "COMPLETED").toString()});
+        }
+        for (int i = 0; i < 11; i++) {
+            // 0, 4, 8, 12, 16: tied with a booking; the others between two bookings' starts
+            Instant start = lastWeek.plus(Duration.ofMinutes(i < 5 ? 240L * i : 60L * (i - 5) * 3 + 30));
+            expected.add(new String[] {start.toString(), askedWalkIn(customer, start).toString()});
+        }
+        askedWalkIn(owner, lastWeek.plus(Duration.ofMinutes(15)));   // asked of someone else: never in this list
+        askedWalkIn(null, lastWeek.plus(Duration.ofMinutes(45)));    // asked of nobody
+        id(book(customer, at("12:00")));   // upcoming: never in the past list
+        // Latest start first, then id (as Postgres orders uuids: their lowercase text)
+        expected.sort((x, y) -> {
+            int byStart = Instant.parse(y[0]).compareTo(Instant.parse(x[0]));
+            return byStart != 0 ? byStart : x[1].compareTo(y[1]);
+        });
+        assertThat(expected.get(29)[0]).isEqualTo(expected.get(30)[0]).isEqualTo(lastWeek.toString());
+
+        List<Object> seen = new ArrayList<>();
+        List<Integer> sizes = new ArrayList<>();
+        List<?> page = (List<?>) get("/me/bookings?when=past", customer).body();
+        while (true) {
+            sizes.add(page.size());
+            seen.addAll(page);
+            if (page.size() < 30) {
+                break;
+            }
+            Object last = page.get(page.size() - 1);
+            page = (List<?>) get("/me/bookings?when=past&afterStart=" + field(last, "startsAt") + "&afterId="
+                    + field(last, "id"), customer).body();
+        }
+        assertThat(sizes).containsExactly(30, 1);
+        assertThat(seen).extracting(x -> (String) field(x, "id"))
+                .containsExactlyElementsOf(expected.stream().map(e -> e[1]).toList());
+    }
+
+    /** A completed walk-in at this salon whose rating request went to {@code askedOf} (null: to nobody). */
+    private UUID askedWalkIn(UUID askedOf, Instant start) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, "
+                        + "created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', ?, ?, 'COMPLETED', ?, ?, ?)",
+                id, salon, sunil, Timestamp.from(start), Timestamp.from(start.plus(Duration.ofMinutes(20))), owner,
+                Timestamp.from(TUESDAY_10_00), Timestamp.from(TUESDAY_10_00));
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, prompt_to) "
+                + "VALUES (?, ?, '9848012399', ?, ?)", id, salon, Timestamp.from(start.plus(Duration.ofMinutes(20))),
+                askedOf);
+        return id;
+    }
+
     // ---------- a salon that moves ----------
 
     @Test

@@ -6,6 +6,7 @@ import in.apnidukan.salon.api.SalonRequests.CreateService;
 import in.apnidukan.salon.api.SalonRequests.CreateServices;
 import in.apnidukan.salon.api.SalonRequests.SetSalonHours;
 import in.apnidukan.salon.api.SalonRequests.CreateStaff;
+import in.apnidukan.salon.api.SalonRequests.SetBestAt;
 import in.apnidukan.salon.api.SalonRequests.SetHours;
 import in.apnidukan.salon.api.SalonRequests.SetServices;
 import in.apnidukan.salon.api.SalonRequests.StaffPhoto;
@@ -163,6 +164,12 @@ public class SalonController {
     @PutMapping("/staff/{id}/services")
     public StaffResponse setServices(@PathVariable UUID id, @Valid @RequestBody SetServices body) {
         return setup.setServices(me(), id, body);
+    }
+
+    /** Replace what this barber is "Best at": up to 3 active services he does. 400, 404, 409 STAFF_CHANGED. */
+    @PutMapping("/staff/{id}/best-at")
+    public StaffResponse setBestAt(@PathVariable UUID id, @Valid @RequestBody SetBestAt body) {
+        return setup.setBestAt(me(), id, body);
     }
 
     /** Replace this barber's week of working hours ("HH:mm", 15-minute steps, salon time). */

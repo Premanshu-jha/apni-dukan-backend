@@ -1,6 +1,8 @@
 package in.apnidukan.salon.api;
 
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.api.BookingRequests.RateVisit;
@@ -11,6 +13,7 @@ import in.apnidukan.salon.api.SalonOfferRequests.OfferMessages;
 import in.apnidukan.salon.api.BookingRequests.Book;
 import in.apnidukan.salon.api.BookingRequests.EarlierAlert;
 import in.apnidukan.salon.api.BookingRequests.Reschedule;
+import in.apnidukan.salon.api.BookingResponses.BarberChoice;
 import in.apnidukan.salon.api.BookingResponses.BookingView;
 import in.apnidukan.salon.api.BookingResponses.CancelResult;
 import in.apnidukan.salon.api.BookingResponses.SalonDetails;
@@ -38,6 +41,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** The customer app: find a salon, see free times, book, and manage my bookings. Sign-in needed. */
@@ -58,13 +62,17 @@ public class BookingController {
      * is the last one. With `q`, only the salons whose name or one of whose services matches it ("facial",
      * "raju"): 2 to 60 characters once trimmed (else 400 VALIDATION_FAILED on "q"), blank for all; send the same q
      * with the next page's cursor. A request with q counts towards the person's searches (429 TOO_MANY_REQUESTS
-     * with Retry-After past 30 a minute); without q it never does.
+     * with Retry-After past 30 a minute); without q it never does. A salon whose own name matches is found in the
+     * whole city, not only within 2 km; by a service, only within 2 km. With `category` (one or more), only salons
+     * of those kinds; with `level` (one or more), only of those levels.
      */
     @GetMapping("/api/v1/salons")
     public List<SalonSummary> salons(@RequestParam BigDecimal lat, @RequestParam BigDecimal lng,
                                      @RequestParam(required = false) Double afterDistance,
                                      @RequestParam(required = false) UUID afterId,
-                                     @RequestParam(required = false) String q) {
+                                     @RequestParam(required = false) String q,
+                                     @RequestParam(required = false) Set<SalonCategory> category,
+                                     @RequestParam(required = false) Set<SalonLevel> level) {
         if ((afterDistance == null) != (afterId == null)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
                     Map.of("afterId", "send afterDistance and afterId together"));
@@ -74,7 +82,28 @@ public class BookingController {
                     Map.of("afterDistance", "must be a distance in metres from the last salon of the page before"));
         }
         ShopDirectory.Cursor after = afterId == null ? null : new ShopDirectory.Cursor(afterDistance, afterId);
-        return bookings.salonsNear(me(), lat, lng, after, q);
+        return bookings.salonsNear(me(), lat, lng, after, q, category == null ? Set.of() : category,
+                level == null ? Set.of() : level);
+    }
+
+    /** How many salons the list above gives for the same point, words and filters: {"count": 12, "more": false}. */
+    @GetMapping("/api/v1/salons/count")
+    public BookingService.SalonCount count(@RequestParam BigDecimal lat, @RequestParam BigDecimal lng,
+                                           @RequestParam(required = false) String q,
+                                           @RequestParam(required = false) Set<SalonCategory> category,
+                                           @RequestParam(required = false) Set<SalonLevel> level) {
+        return bookings.salonCount(me(), lat, lng, q, category == null ? Set.of() : category,
+                level == null ? Set.of() : level);
+    }
+
+    /** The city a salon's name is searched in from this point: {"name": "Hyderabad"}; null when none is known. */
+    @GetMapping("/api/v1/salons/city")
+    public SearchCity city(@RequestParam BigDecimal lat, @RequestParam BigDecimal lng) {
+        return new SearchCity(bookings.cityAround(lat, lng).orElse(null));
+    }
+
+    /** See {@link #city}. */
+    public record SearchCity(String name) {
     }
 
     /** A salon's page. Counts towards the person's salon reads (429 TOO_MANY_REQUESTS past 60 a minute). */
@@ -98,12 +127,26 @@ public class BookingController {
         return bookings.salonServices(me(), id);
     }
 
-    /** Free start times for these services on this India date. */
+    /**
+     * The barbers to choose from for these services (all of them), with their photos and what each is best at. 409
+     * NO_BARBER_FOR_SERVICES; 429 TOO_MANY_REQUESTS (a salon read).
+     */
+    @GetMapping("/api/v1/salons/{id}/barbers")
+    public BarberChoice barbers(@PathVariable UUID id, @RequestParam List<UUID> services,
+                                @RequestParam(required = false) LocalDate date) {
+        return bookings.barbers(me(), id, services, date);
+    }
+
+    /**
+     * Free start times for these services on this India date; with {@code staffId}, only that barber's (409
+     * BARBER_NOT_AVAILABLE when he can't be booked for them).
+     */
     @GetMapping("/api/v1/salons/{id}/availability")
     public Slots availability(@PathVariable UUID id, @RequestParam List<UUID> services,
                               @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date,
-                              @RequestParam(required = false) UUID moving) {
-        return bookings.availability(me(), id, services, date, moving);
+                              @RequestParam(required = false) UUID moving,
+                              @RequestParam(required = false) UUID staffId) {
+        return bookings.availability(me(), id, services, date, moving, staffId);
     }
 
     /** Book (Idempotency-Key header required). 201. */
@@ -136,10 +179,23 @@ public class BookingController {
         return bookings.cancel(me(), id);
     }
 
+    /**
+     * "Keep it" after the salon gave the booking to another barber than the one asked for: {@code barberId} is the one
+     * shown. 409 BARBER_CHANGED when it is with yet another one by now.
+     */
+    @PostMapping("/api/v1/bookings/{id}/keep-barber")
+    public BookingView keepBarber(@PathVariable UUID id, @Valid @RequestBody KeepBarber body) {
+        return bookings.keepBarber(me(), id, body.barberId());
+    }
+
+    /** @param barberId the barber they were shown */
+    public record KeepBarber(@jakarta.validation.constraints.NotNull UUID barberId) {
+    }
+
     /** Move to another free start. */
     @PostMapping("/api/v1/bookings/{id}/reschedule")
     public BookingView reschedule(@PathVariable UUID id, @Valid @RequestBody Reschedule body) {
-        return bookings.reschedule(me(), id, body.startAt());
+        return bookings.reschedule(me(), id, body.startAt(), body.staffId());
     }
 
     /**

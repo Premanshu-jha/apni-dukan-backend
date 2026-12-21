@@ -100,9 +100,9 @@ class LicenceCheckIntegrationTest {
     int phones;
 
     static LicenceExtract genuine(String number, String tradeName) {
-        return new LicenceExtract(true, true, false, false, true, "Greater Hyderabad Municipal Corporation", number,
-                tradeName, "Ravi Sharma", "Shop 4, Main Road, Kondapur", "500084", "Saloon",
-                LocalDate.of(2027, 3, 31));
+        return new LicenceExtract(true, true, false, false, false, "Greater Hyderabad Municipal Corporation", number,
+                tradeName, "Ravi Sharma", "Shop 4, Main Road, Kondapur", "500084", "Kirana store",
+                LocalDate.of(2027, 3, 31), false, true);
     }
 
     @BeforeEach
@@ -123,15 +123,13 @@ class LicenceCheckIntegrationTest {
         admin = person();
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", admin);
         owner = person();
-        salon = liveSalon(owner, "Sharma Hair");
+        salon = liveShop(owner, "Sharma Hair");
     }
 
     @Test
-    void aGenuineMatchingLicencePassesTheCardSaysLicensedAndTheOwnerIsTold() {
-        assertThat(card(salon).get("registered")).isEqualTo(false);
+    void aGenuineMatchingLicencePassesAndTheOwnerIsTold() {
         Reply added = setLicence(salon, owner, upload(salon, owner, "licence-1"));
         assertThat(field(added.body(), "licenceCheck")).as(added.text()).isEqualTo("PENDING");
-        assertThat(card(salon).get("registered")).isEqualTo(false);   // still being checked
 
         assertThat(job.runOnce()).isEqualTo(1);
 
@@ -139,8 +137,7 @@ class LicenceCheckIntegrationTest {
         assertThat(field(mine.body(), "licenceCheck")).as(mine.text()).isEqualTo("PASSED");
         assertThat(field(mine.body(), "licenceValidUntil")).isEqualTo("2027-03-31");
         assertThat(field(mine.body(), "registrationDocCheckedAt")).isNotNull();
-        assertThat(card(salon).get("registered")).isEqualTo(true);
-        assertThat(count("notification_jobs WHERE type = 'SHOP_LICENCE_PASSED' AND url = '/setup/document' "
+        assertThat(count("notification_jobs WHERE type = 'SHOP_LICENCE_PASSED' AND url = '/kirana/licences' "
                 + "AND user_id = '" + owner + "'")).isEqualTo(1);
         Map<?, ?> doc = (Map<?, ?>) field(get("/admin/shops/" + salon, admin).body(), "registrationDoc");
         assertThat(doc.get("check")).isEqualTo("PASSED");
@@ -156,13 +153,6 @@ class LicenceCheckIntegrationTest {
         assertThat(job.runOnce()).isZero();
         assertThat(READS.get()).isEqualTo(1);
 
-        // Through its last day in India, then no badge from India's midnight (the owner sees it expired)
-        CLOCK.set(Instant.parse("2027-03-31T18:29:00Z"));
-        assertThat(card(salon).get("registered")).isEqualTo(true);
-        assertThat(field(get("/salons/" + salon, person()).body(), "licensedUntil")).isEqualTo("2027-03-31");
-        CLOCK.set(Instant.parse("2027-03-31T18:31:00Z"));
-        assertThat(card(salon).get("registered")).isEqualTo(false);
-        assertThat(field(get("/salons/" + salon, person()).body(), "licensedUntil")).isNull();
     }
 
     @Test
@@ -170,15 +160,14 @@ class LicenceCheckIntegrationTest {
         ai = text -> genuine("TR-2002", "Royal Cuts");
         UUID file = upload(salon, owner, "licence-2");
         setLicence(salon, owner, file);
-        ai = text -> new LicenceExtract(true, true, false, false, true, null, "TR-2002", "Royal Cuts", "Mohammed Ali",
-                "Kondapur", "500084", "Saloon", LocalDate.of(2027, 3, 31));
+        ai = text -> new LicenceExtract(true, true, false, false, false, null, "TR-2002", "Royal Cuts", "Mohammed Ali",
+                "Kondapur", "500084", "Kirana store", LocalDate.of(2027, 3, 31), false, true);
         job.runOnce();
         Reply mine = get("/shops/me", owner);
         assertThat(field(mine.body(), "licenceCheck")).isEqualTo("FAILED");
         assertThat(field(mine.body(), "licenceCheckReason")).isEqualTo("NAME_MISMATCH");
-        assertThat(card(salon).get("registered")).isEqualTo(false);
         assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'SHOP_LICENCE_FAILED' "
-                + "AND user_id = ?", String.class, owner)).contains("doesn't match your salon's name");
+                + "AND user_id = ?", String.class, owner)).contains("doesn't match your shop's name");
 
         // The owner renames the salon as on the licence: checked again by itself
         Reply renamed = patch("/shops/me", Map.of("version", version(salon), "name", "Royal Cuts"), owner);
@@ -197,7 +186,7 @@ class LicenceCheckIntegrationTest {
     @Test
     void oneLicencePerSalon() {
         UUID other = person();
-        UUID second = liveSalon(other, "Sharma Hair Two");
+        UUID second = liveShop(other, "Sharma Hair Two");
         setLicence(salon, owner, upload(salon, owner, "a"));
         setLicence(second, other, upload(second, other, "b"));
         ai = text -> genuine(text.equals("a") ? "TR 7007" : "tr7007", "Sharma Hair");   // the same, printed two ways
@@ -294,13 +283,11 @@ class LicenceCheckIntegrationTest {
     void anAddressChangedByTheFieldTeamChecksTheLicenceAgain() {
         setLicence(salon, owner, upload(salon, owner, "x"));
         job.runOnce();
-        assertThat(card(salon).get("registered")).isEqualTo(true);
         Reply moved = call(HttpMethod.PATCH, "/admin/shops/" + salon + "/address", Map.of("version", version(salon),
                 "addressLine", "Plot 9, Hitech Road", "area", "Madhapur", "city", "Hyderabad", "pincode", "500081",
                 "latitude", 17.448, "longitude", 78.391), admin);
         assertThat(moved.status()).as(moved.text()).isEqualTo(200);
         assertThat(field(get("/shops/me", owner).body(), "licenceCheck")).isEqualTo("PENDING");
-        assertThat(field(get("/salons/" + salon, person()).body(), "licensedUntil")).isNull();
         job.runOnce();   // the licence says Kondapur 500084: not this address any more
         assertThat(field(get("/shops/me", owner).body(), "licenceCheckReason")).isEqualTo("ADDRESS_MISMATCH");
         // The field team sends it again (e.g. the owner showed a renewed one at the new address): checked once more
@@ -323,7 +310,7 @@ class LicenceCheckIntegrationTest {
 
         // A salon closed for good lets go of its licence: the same business registering again isn't DUPLICATE
         UUID other = person();
-        UUID second = liveSalon(other, "Sharma Hair");
+        UUID second = liveShop(other, "Sharma Hair");
         setLicence(second, other, upload(second, other, "a"));
         job.runOnce();
         assertThat(jdbc.queryForObject("SELECT licence_number FROM shops WHERE id = ?", String.class, second))
@@ -376,7 +363,7 @@ class LicenceCheckIntegrationTest {
                 String.class)).contains("31 Mar 2027");
         CLOCK.set(Instant.parse("2027-04-01T04:30:00Z"));
         assertThat(expiry.runOnce()).isEqualTo(1);
-        assertThat(count("notification_jobs WHERE type = 'SHOP_LICENCE_EXPIRED' AND url = '/setup/document'"))
+        assertThat(count("notification_jobs WHERE type = 'SHOP_LICENCE_EXPIRED' AND url = '/kirana/licences'"))
                 .isEqualTo(1);
     }
 
@@ -403,13 +390,10 @@ class LicenceCheckIntegrationTest {
         UUID kirana = UUID.randomUUID();
         TestData.shop(jdbc, kirana, kiranaOwner);
         jdbc.update("UPDATE shops SET name = 'Sharma General Store', owner_name = 'Ravi Sharma' WHERE id = ?", kirana);
-        // A salon's document type that a kirana can't send, and one a salon can't
+        // A document type that a kirana can't send
         Reply udyam = put("/shops/me/registration-document", Map.of("version", version(kirana), "type", "UDYAM",
                 "fileId", upload(kirana, kiranaOwner, "x").toString()), kiranaOwner);
         assertThat(udyam.status()).isEqualTo(400);
-        Reply salonSe = put("/shops/me/registration-document", Map.of("version", version(salon), "type",
-                "SHOPS_ESTABLISHMENT", "fileId", upload(salon, owner, "y").toString()), owner);
-        assertThat(salonSe.status()).isEqualTo(400);
 
         ai = text -> new LicenceExtract(true, false, false, false, false, "Labour Department, Telangana", "SEA/HYD/1234",
                 "Sharma General Stores", "Ravi Sharma", "Shop 4, Main Road, Kondapur 500084", "500084",
@@ -431,7 +415,8 @@ class LicenceCheckIntegrationTest {
         CLOCK.set(NOW);
 
         // A trade licence for a salon trade isn't a kirana's
-        ai = text -> genuine("TR-2002", "Sharma General Store");
+        ai = text -> new LicenceExtract(true, true, false, false, true, "GHMC", "TR-2002", "Sharma General Store",
+                "Ravi Sharma", "Shop 4, Main Road, Kondapur", "500084", "Saloon", LocalDate.of(2027, 3, 31));
         Reply hair = put("/shops/me/registration-document", Map.of("version", version(kirana), "type",
                 "TRADE_LICENCE", "fileId", upload(kirana, kiranaOwner, "tl-1").toString()), kiranaOwner);
         assertThat(hair.status()).as(hair.text()).isEqualTo(200);
@@ -441,26 +426,48 @@ class LicenceCheckIntegrationTest {
         assertThat(field(failed.body(), "licenceCheckReason")).isEqualTo("NOT_A_SHOP_TRADE");
     }
 
-    /** A live salon in Kondapur with a service, hours and a barber, so it shows in the salon list. */
-    private UUID liveSalon(UUID who, String name) {
+    @Test
+    void aSalonsLicenceIsNeverAskedForReadRemindedAboutOrListed() {
+        UUID who = person();
+        UUID hair = UUID.randomUUID();
+        TestData.salon(jdbc, hair, who);
+        jdbc.update("UPDATE shops SET status = 'APPROVED', name = 'Sharma Hair', owner_name = 'Ravi Sharma' WHERE id = ?",
+                hair);
+        UUID file = upload(hair, who, "x");
+        Reply refused = put("/shops/me/registration-document", Map.of("version", version(hair), "type", "TRADE_LICENCE",
+                "fileId", file.toString()), who);
+        assertThat(refused.status()).isEqualTo(409);
+        assertThat(field(refused.body(), "code")).isEqualTo("LICENCE_NOT_NEEDED");
+
+        // One from before: waiting for its check, then one that passed and ends soon
+        jdbc.update("UPDATE shops SET registration_doc_type = 'TRADE_LICENCE', registration_doc_file_id = ?, "
+                + "licence_check_status = 'PENDING', licence_check_due_at = ?, licence_check_since = ? WHERE id = ?", file,
+                java.sql.Timestamp.from(NOW.minusSeconds(60)), java.sql.Timestamp.from(NOW.minus(Duration.ofDays(1))), hair);
+        assertThat(job.runOnce()).isZero();
+        assertThat(READS.get()).isZero();
+        assertThat((List<?>) get("/admin/shops/licences-to-follow-up", admin).body()).isEmpty();
+        assertThat(field(post("/admin/shops/" + hair + "/registration-document/recheck", Map.of("version",
+                version(hair)), admin).body(), "code")).isEqualTo("LICENCE_NOT_NEEDED");
+        jdbc.update("UPDATE shops SET licence_check_status = 'PASSED', licence_number = 'TL1', licence_check_due_at = NULL, "
+                + "licence_valid_until = ? WHERE id = ?", LocalDate.of(2026, 12, 1), hair);
+        CLOCK.set(Instant.parse("2026-11-25T06:00:00Z"));
+        assertThat(expiry.runOnce()).isZero();
+        // A new name checks nothing again
+        Reply renamed = patch("/shops/me", Map.of("version", version(hair), "name", "Sharma Hair Studio"), who);
+        assertThat(renamed.status()).as(renamed.text()).isEqualTo(200);
+        assertThat(field(renamed.body(), "licenceCheck")).isEqualTo("PASSED");
+        assertThat(count("notification_jobs WHERE user_id = '" + who + "'")).isZero();
+        // He can still take it away
+        assertThat(call(HttpMethod.DELETE, "/shops/me/registration-document?version=" + version(hair), null, who)
+                .status()).isEqualTo(200);
+    }
+
+    /** A live kirana in Kondapur (a salon's licence is never read: see the last test). */
+    private UUID liveShop(UUID who, String name) {
         UUID id = UUID.randomUUID();
-        TestData.salon(jdbc, id, who);
+        TestData.shop(jdbc, id, who);
         jdbc.update("UPDATE shops SET status = 'APPROVED', name = ?, owner_name = 'Ravi Sharma' WHERE id = ?", name,
                 id);
-        Reply service = post("/salon/services", Map.of("name", "Haircut", "durationMinutes", 30, "pricePaise", 15000),
-                who);
-        List<Map<String, Object>> days = new ArrayList<>();
-        List<Map<String, Object>> hours = new ArrayList<>();
-        for (int d = 1; d <= 7; d++) {
-            days.add(Map.of("weekday", d, "open", "10:00", "close", "21:00"));
-            hours.add(Map.of("weekday", d, "start", "10:00", "end", "21:00"));
-        }
-        assertThat(put("/salon/hours", Map.of("days", days), who).status()).isEqualTo(200);
-        UUID barber = id(post("/salon/staff", Map.of("name", "Raju"), who));
-        Reply s = put("/salon/staff/" + barber + "/services", Map.of("version", 0, "serviceIds", List.of(id(service))),
-                who);
-        assertThat(put("/salon/staff/" + barber + "/hours", Map.of("version", field(s.body(), "version"), "hours",
-                hours), who).status()).isEqualTo(200);
         return id;
     }
 
@@ -481,13 +488,6 @@ class LicenceCheckIntegrationTest {
                 "fileId", file.toString()), who);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         return r;
-    }
-
-    private Map<?, ?> card(UUID shop) {
-        Reply list = get("/salons?lat=17.465&lng=78.364", person());
-        assertThat(list.status()).as(list.text()).isEqualTo(200);
-        return ((List<?>) list.body()).stream().map(c -> (Map<?, ?>) c)
-                .filter(c -> shop.toString().equals(c.get("id"))).findFirst().orElseThrow();
     }
 
     private long version(UUID shop) {

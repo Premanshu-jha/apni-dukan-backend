@@ -70,9 +70,13 @@ public class WalkInRetentionJob {
     private final Clock clock;
     private final boolean jobs;
 
+    private final in.apnidukan.common.context.WhatsAppNumbers numbers;
+
     public WalkInRetentionJob(CustomerStore customers, BirthdayStore birthdays, WalkInWhatsAppStore messages,
                               JobLeases leases, JobMarks marks, LongStatements statements, Clock clock,
-                              @Value("${app.jobs.enabled:true}") boolean jobs) {
+                              @Value("${app.jobs.enabled:true}") boolean jobs,
+                              in.apnidukan.common.context.WhatsAppNumbers numbers) {
+        this.numbers = numbers;
         this.customers = customers;
         this.birthdays = birthdays;
         this.messages = messages;
@@ -111,6 +115,10 @@ public class WalkInRetentionJob {
         } while (n == BATCH);
         marks.advance(NAMES_MARK, before, now);
         do {
+            n = statements.run(() -> birthdays.eraseWalkInBirthdays(BATCH));   // written by an older server meanwhile
+            gone += n;
+        } while (n == BATCH);
+        do {
             n = statements.run(() -> birthdays.deleteOrphans(BATCH));
             gone += n;
         } while (n == BATCH);
@@ -122,6 +130,18 @@ public class WalkInRetentionJob {
             n = statements.run(() -> messages.deleteOrphanNoticed(BATCH));   // N4: first notices of numbers gone
             gone += n;
         } while (n == BATCH);
+        do {
+            n = statements.run(() -> messages.deleteOrphanThanked(BATCH));   // thank-you marks of numbers gone
+            gone += n;
+        } while (n == BATCH);
+        do {
+            n = statements.run(() -> messages.deleteOrphanDayPeople(now, BATCH));   // WhatsApp day counts of numbers gone
+            gone += n;
+        } while (n == BATCH);
+        do {
+            n = statements.run(() -> numbers.forgetOrphans(BATCH));   // MSG91's words and user ids of numbers gone
+            gone += n;
+        } while (n >= BATCH);
         do {
             n = statements.run(() -> messages.forgetFollowUps(before, BATCH));
             gone += n;

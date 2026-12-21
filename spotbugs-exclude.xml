@@ -46,7 +46,7 @@
          purpose): no SMS/mail settings, production misconfiguration, a JWT_SECRET too short to sign safely, or a job's batch
          size, concurrency, retention or slice below 1, or a refresh grace longer than the 60 s retry time; the support
          emails' addresses missing, a helpdesk secret under 32 characters, a ticket limit below 1; a privacy policy version
-         that isn't a date, the privacy vault's key missing in production or not 32 bytes, an erase slice below 1. -->
+         that isn't a date, the privacy vault's key missing in production or not 32 bytes, an erase slice below 1; the walk-in queue's gap or limits out of range. -->
     <Match>
         <Bug pattern="CT_CONSTRUCTOR_THROW"/>
         <Or>
@@ -61,6 +61,7 @@
             <Class name="in.apnidukan.auth.service.SignInCleanupJob"/>
             <Class name="in.apnidukan.notifications.service.MessageCleanupJob"/>
             <Class name="in.apnidukan.notifications.service.NotificationSendJob"/>
+            <Class name="in.apnidukan.salon.service.WalkInWhatsApp"/>
             <Class name="in.apnidukan.salon.service.AutoEndJob"/>
             <Class name="in.apnidukan.salon.service.VisitFollowUpJob"/>
             <Class name="in.apnidukan.files.service.FileRefService"/>
@@ -102,6 +103,18 @@
         <Bug pattern="CRLF_INJECTION_LOGS"/>
         <Class name="in.apnidukan.common.security.SessionRevocations"/>
         <Method name="revokeAllOrWarn"/>
+    </Match>
+    <!-- The count of nearby salons: the list's statement inside count(*), found() builds both from constants. -->
+    <Match>
+        <Or>
+            <Bug pattern="SQL_INJECTION"/>
+            <Bug pattern="SQL_INJECTION_SPRING_JDBC"/>
+        </Or>
+        <Class name="in.apnidukan.shops.service.ShopDirectoryService"/>
+        <Or>
+            <Method name="countNearby"/>
+            <Method name="~lambda\$countNearby\$.*"/>
+        </Or>
     </Match>
     <!-- The salon search (GET /salons?q=): the nearby statement and the cards' statement add the search's conditions,
          which ShopDirectory.Search.textMatches builds only from constants (a fixed column from a short list it checks,

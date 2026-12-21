@@ -15,12 +15,34 @@ import java.util.UUID;
  * @param startedWithCode null until started; false when staff used "Start without code"
  * @param closureId     CLOSED blocks only: groups one closed day's rows
  * @param createdBy     who made it (the customer, or the salon person who added the walk-in or block)
+ * @param requestedStaffId bookings only: the barber the customer asked for; null = any barber. It stays when the salon
+ *                      gives the booking to someone else (staffId is who it is with now)
  */
 public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind kind, BlockType blockType,
                           UUID closureId, UUID customerId, String bookingNo, String guestName,
                           String startCode, Instant startsAt, Instant endsAt, AppointmentStatus status,
                           Instant startedAt, Boolean startedWithCode, String cancelReason, UUID createdBy,
-                          UUID clientRequestId, Instant createdAt, Instant updatedAt) {
+                          UUID clientRequestId, Instant createdAt, Instant updatedAt, UUID requestedStaffId,
+                          UUID barberKeptId) {
+
+    /** Nobody in particular asked for: a walk-in, a block, or a booking with any barber. */
+    public Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind kind, BlockType blockType,
+                       UUID closureId, UUID customerId, String bookingNo, String guestName,
+                       String startCode, Instant startsAt, Instant endsAt, AppointmentStatus status,
+                       Instant startedAt, Boolean startedWithCode, String cancelReason, UUID createdBy,
+                       UUID clientRequestId, Instant createdAt, Instant updatedAt) {
+        this(id, shopId, staffId, kind, blockType, closureId, customerId, bookingNo, guestName, startCode, startsAt,
+                endsAt, status, startedAt, startedWithCode, cancelReason, createdBy, clientRequestId, createdAt,
+                updatedAt, null, null);
+    }
+
+    /**
+     * The customer asked for a barber, the booking is with someone else now (the salon gave it away), and they haven't
+     * said they keep it with him.
+     */
+    public boolean barberChanged() {
+        return requestedStaffId != null && !requestedStaffId.equals(staffId) && !staffId.equals(barberKeptId);
+    }
 
     public Interval time() {
         return new Interval(startsAt, endsAt);
@@ -34,6 +56,6 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
     public Appointment withBookingNo(String number) {
         return new Appointment(id, shopId, staffId, kind, blockType, closureId, customerId, number, guestName,
                 startCode, startsAt, endsAt, status, startedAt, startedWithCode, cancelReason, createdBy,
-                clientRequestId, createdAt, updatedAt);
+                clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId);
     }
 }

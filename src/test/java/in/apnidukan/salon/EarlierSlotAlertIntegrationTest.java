@@ -173,6 +173,46 @@ class EarlierSlotAlertIntegrationTest {
     }
 
     @Test
+    void whoAskedForABarberIsToldOfHisFreedTimeAloneAlsoWhenAnotherWasFree() {
+        UUID rajus = id(bookWith(person(), raju, at("11:00"), false));
+        UUID waitsForRaju = id(bookWith(person(), raju, at("15:00"), true));
+        UUID anyone = id(book(person(), at("16:00"), haircut, true));
+        assertThat(post("/bookings/" + rajus + "/cancel", Map.of(), customerOf(rajus)).status()).isEqualTo(200);
+        assertThat(offeredStart(waitsForRaju)).isEqualTo(at("11:00"));   // Sunil was free at 11 already
+        assertThat(offers(waitsForRaju)).isEqualTo(1);
+        assertThat(offers(anyone)).isZero();   // so it's no news to who takes anyone
+
+        // Sunil's time is freed, and nobody else was free then: not theirs
+        UUID sunils = id(bookWith(person(), sunil, at("12:00"), false));
+        id(bookWith(person(), raju, at("12:00"), false));
+        assertThat(post("/bookings/" + sunils + "/cancel", Map.of(), customerOf(sunils)).status()).isEqualTo(200);
+        assertThat(offeredStart(anyone)).isEqualTo(at("12:00"));
+        assertThat(offeredStart(waitsForRaju)).isEqualTo(at("11:00"));
+        assertThat(offers(waitsForRaju)).isEqualTo(1);
+
+        // Given to Sunil, and they said they keep it with him: now his freed time is theirs to have, Raju's isn't
+        assertThat(post("/salon/appointments/" + waitsForRaju + "/reassign", Map.of("staffId", sunil.toString()), owner)
+                .status()).isEqualTo(200);
+        Reply kept = post("/bookings/" + waitsForRaju + "/keep-barber", Map.of("barberId", sunil.toString()),
+                customerOf(waitsForRaju));
+        assertThat(kept.status()).as(kept.text()).isEqualTo(200);
+        UUID sunilsLater = id(bookWith(person(), sunil, at("13:00"), false));
+        UUID rajusLater = id(bookWith(person(), raju, at("14:00"), false));
+        assertThat(post("/bookings/" + rajusLater + "/cancel", Map.of(), customerOf(rajusLater)).status())
+                .isEqualTo(200);
+        assertThat(offeredStart(waitsForRaju)).isEqualTo(at("11:00"));
+        assertThat(post("/bookings/" + sunilsLater + "/cancel", Map.of(), customerOf(sunilsLater)).status())
+                .isEqualTo(200);
+        assertThat(offeredStart(waitsForRaju)).isEqualTo(at("13:00"));
+    }
+
+    private Reply bookWith(UUID who, UUID staffId, Instant start, boolean earlierAlert) {
+        Map<String, Object> body = bookBody(start, haircut, earlierAlert);
+        body.put("staffId", staffId.toString());
+        return call(HttpMethod.POST, "/bookings", body, who, UUID.randomUUID());
+    }
+
+    @Test
     void aTimeAnotherBarberAlreadyHadFreeIsNoNews() {
         UUID cancelled = id(book(person(), at("12:00"), haircut, false));   // Raju; Sunil stays free at 12:00
         UUID asked = id(book(person(), at("15:00"), haircut, true));

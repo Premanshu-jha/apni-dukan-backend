@@ -302,7 +302,8 @@ class MessagesAtScaleIntegrationTest {
 
     /** A sender of its own (writing outcomes only by time: 50 a statement), so stopping it leaves the others alone. */
     private NotificationSendJob ownSender() {
-        return new NotificationSendJob(store, deviceStore, pushSender, AppPushSender.OFF, textMessages, smsTemplates, userDirectory,
+        return new NotificationSendJob(store, deviceStore,
+                new in.apnidukan.notifications.repo.TeamDeviceStore(jdbc), pushSender, AppPushSender.OFF, textMessages, smsTemplates, userDirectory,
                 rateLimiter, 100_000, 1000, 5, 4, 2, 50, 180_000, 50, CLOCK, false);
     }
 

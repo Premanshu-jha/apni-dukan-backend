@@ -190,7 +190,7 @@ class LanguagesIntegrationTest {
 
         verify(users, times(1)).languages(any());   // one query for the whole batch
         assertThat(notice(hindi, "CUSTOMERHELP_REPLIED").get("title")).isEqualTo("सपोर्ट ने CLZ-1001 पर जवाब दिया");
-        assertThat(notice(telugu, "CUSTOMERHELP_REPLIED").get("title")).isEqualTo("CLZ-1001కి సపోర్ట్ జవాబు ఇచ్చింది");
+        assertThat(notice(telugu, "CUSTOMERHELP_REPLIED").get("title")).isEqualTo("CLZ-1001\u200cకి సపోర్ట్ జవాబు ఇచ్చింది");
         Map<String, Object> english = notice(none, "CUSTOMERHELP_REPLIED");
         assertThat(english.get("title")).isEqualTo("Support replied on CLZ-1001");
         assertThat(english.get("body")).isEqualTo("We replied to your question. Tap to read it.");

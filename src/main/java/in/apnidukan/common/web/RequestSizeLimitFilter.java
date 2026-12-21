@@ -39,6 +39,7 @@ public class RequestSizeLimitFilter extends OncePerRequestFilter {
     static final String LEADS_REFRESH = "/api/v1/admin/leads/refresh/";
     /** The multipart uploads (see the class comment). */
     static final java.util.Set<String> UPLOADS = java.util.Set.of("/api/v1/files", "/api/v1/files/ticket",
+            "/api/v1/files/ticket/voice",
             "/api/v1/admin/kirana/catalogue/import");
 
     @Override

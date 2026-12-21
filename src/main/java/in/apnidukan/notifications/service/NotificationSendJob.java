@@ -11,6 +11,7 @@ import in.apnidukan.notifications.domain.PushSubscription;
 import in.apnidukan.notifications.repo.NotificationStore;
 import in.apnidukan.notifications.repo.NotificationStore.Outcome;
 import in.apnidukan.notifications.repo.PushSubscriptionStore;
+import in.apnidukan.notifications.repo.TeamDeviceStore;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -97,6 +98,8 @@ public class NotificationSendJob {
 
     private final NotificationStore jobs;
     private final PushSubscriptionStore devices;
+    /** The admin website's browsers: TEAM_ messages go to these and to nothing else. */
+    private final TeamDeviceStore teamDevices;
     private final PushSender sender;
     /** The Android apps' devices (kind APP) go through this one (FCM); browsers through {@link #sender}. */
     private final AppPushSender appSender;
@@ -124,7 +127,8 @@ public class NotificationSendJob {
     private final Clock clock;
     private final boolean enabled;
 
-    public NotificationSendJob(NotificationStore jobs, PushSubscriptionStore devices, PushSender sender,
+    public NotificationSendJob(NotificationStore jobs, PushSubscriptionStore devices, TeamDeviceStore teamDevices,
+                               PushSender sender,
                                AppPushSender appSender, TextMessages sms, SmsTemplates smsTemplates, UserDirectory users, RateLimiter limits,
                                @Value("${app.sms.booking-daily-limit:100000}") int smsBookingDailyLimit,
                                @Value("${app.sms.staff-per-person-daily-limit:1000}") int staffSmsPerPerson,
@@ -142,6 +146,7 @@ public class NotificationSendJob {
         }
         this.jobs = jobs;
         this.devices = devices;
+        this.teamDevices = teamDevices;
         this.sender = sender;
         this.appSender = appSender;
         this.sms = sms;
@@ -291,6 +296,7 @@ public class NotificationSendJob {
                         jobs.record(outcomes.subList(i, Math.min(outcomes.size(), i + recordEvery)));
                     }
                     devices.delete(devicesGone);
+                    teamDevices.delete(devicesGone);
                 } catch (RuntimeException e) {
                     // Not written: those messages become due again when their lease runs out (sent again then)
                     log.warn("Recording {} notification outcomes failed: {}", outcomes.size(),
@@ -310,14 +316,18 @@ public class NotificationSendJob {
         Set<UUID> pushTo = new HashSet<>();
         Set<UUID> smsTo = new HashSet<>();
         Set<UUID> exactDevices = new HashSet<>();
+        Set<UUID> teamTo = new HashSet<>();
         for (NotificationJob job : batch) {
             if (job.channel() == Channel.PUSH && job.toDevices() != null) {
                 exactDevices.addAll(job.toDevices());   // F2: exactly these devices, retired ones included
+            } else if (job.channel() == Channel.PUSH && job.type().startsWith(TeamPush.TYPE)) {
+                teamTo.add(job.userId());
             } else {
                 (job.channel() == Channel.SMS ? smsTo : pushTo).add(job.userId());
             }
         }
         Map<UUID, List<PushSubscription>> devicesByUser = devices.forUsers(pushTo);
+        Map<UUID, List<PushSubscription>> teamByUser = teamDevices.forUsers(teamTo, now());
         Map<UUID, PushSubscription> devicesById = new java.util.HashMap<>();
         devices.byIds(exactDevices).forEach(d -> devicesById.putIfAbsent(d.id(), d));
         Map<UUID, UserDirectory.Person> people = smsTo.isEmpty() ? Map.of() : users.find(smsTo);
@@ -357,7 +367,9 @@ public class NotificationSendJob {
                     try {
                         running.add(senders.submit(() -> {
                             try {
-                                Sent sent = sendOne(job, mine, devicesByUser, devicesById, people);
+                                Sent sent = sendOne(job, mine,
+                                        job.type().startsWith(TeamPush.TYPE) ? teamByUser : devicesByUser,
+                                        devicesById, people);
                                 if (sent != null) {
                                     outcomes.add(sent);
                                 }

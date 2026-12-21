@@ -680,7 +680,12 @@ class ShopOwnershipIntegrationTest {
                 () -> post("/shops/me/close", Map.of("version", version), owner));
         String status = jdbc.queryForObject("SELECT status FROM shops WHERE id = ?", String.class, salon);
         if (replies.get(0).status() == 200) {
-            assertThat(replies.get(1).status()).as(replies.get(1).text()).isEqualTo(404);
+            // The hand-over ends the old owner's sessions once it commits (as removed). His close is refused either way:
+            // 404 NO_SHOP when it was let in before that and then found no shop under the lock, 401 SIGNED_OUT when it
+            // came in after. Both leave the shop open and with its new owner; his app signs him out on the next call.
+            Reply closed = replies.get(1);
+            assertThat(closed.status()).as(closed.text()).isIn(401, 404);
+            assertThat(field(closed.body(), "code")).isEqualTo(closed.status() == 401 ? "SIGNED_OUT" : "NO_SHOP");
             assertThat(status).isEqualTo("APPROVED");
             assertThat(owners()).containsExactly(taker);
         } else {

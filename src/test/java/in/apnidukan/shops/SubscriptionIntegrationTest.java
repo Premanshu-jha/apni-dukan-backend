@@ -338,8 +338,8 @@ class SubscriptionIntegrationTest {
         assertThat(Instant.parse((String) mine.body().get("hiddenFrom"))).isEqualTo(HIDDEN);
         assertThat(HIDDEN).isEqualTo(LocalDate.of(2026, 12, 14).atStartOfDay(INDIA).toInstant());
         assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND body LIKE "
-                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026, with up to 150 "
-                + "WhatsApp messages a month. Before then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
+                + "'%Your free trial, with everything in Clozest Pro, runs until 10 Dec 2026. "
+                + "Before then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
                 + "now.%'"))
                 .isEqualTo(1);
 
@@ -362,7 +362,7 @@ class SubscriptionIntegrationTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> plans = (Map<String, Object>) mine.body().get("plans");
         assertThat(plans).containsEntry("plan", "PRO").containsEntry("trialPlan", "PRO")
-                .containsEntry("whatsAppCap", 150);
+                .containsEntry("whatsAppCap", 0);
         @SuppressWarnings("unchecked")
         Map<String, Object> prices = (Map<String, Object>) plans.get("prices");
         assertThat(prices).containsEntry("START", 499).containsEntry("GROW", 999).containsEntry("PRO", 1999);

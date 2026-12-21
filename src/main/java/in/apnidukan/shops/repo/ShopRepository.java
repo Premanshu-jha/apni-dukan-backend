@@ -51,6 +51,9 @@ public interface ShopRepository extends JpaRepository<Shop, UUID> {
     boolean existsByOwnerPhotoFileIdOrShopPhotoFileIdOrShopVideoFileId(UUID ownerPhotoFileId, UUID shopPhotoFileId,
                                                                        UUID shopVideoFileId);
 
+    /** Whether a file is the front photo customers see of some shop (ix_shops_shown_photo). */
+    boolean existsByShownPhotoFileId(UUID shownPhotoFileId);
+
     /** Whether a file is some shop's registration document. */
     boolean existsByRegistrationDocFileId(UUID registrationDocFileId);
 }

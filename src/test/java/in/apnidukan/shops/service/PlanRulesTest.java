@@ -68,6 +68,13 @@ class PlanRulesTest {
     }
 
     @Test
+    void afterTheTrialStartsFirstAutoPayChargeOnItsWayIsStart() {
+        // Neha's N6 (the removed cap test was its only check): Start's AutoPay running after the trial is Start
+        Instant after = TRIAL_END.plus(Duration.ofHours(2));
+        assertThat(PlanRules.inEffect(row(null, "AUTHENTICATED", "START", null, null), after)).isEqualTo(Plan.START);
+    }
+
+    @Test
     void aProFirstMonthSwitchedToGrowByASecondChargeAndARefundNeverBackdatesToTheTrialsEnd() {
         // Neha's follow-up: the trial ends 16 Jan, the first month is paid on Pro; on 20 Jan a second charge for the
         // month, the other refunded (SubscriptionStore.paidByInstead), leaves paid_plan GROW. Pro ended on 20 Jan,
@@ -79,23 +86,6 @@ class PlanRulesTest {
                 trialEnd.minus(Duration.ofDays(10)), "ACTIVE", null, null, 0, null).withPlans("GROW", "GROW", null);
         assertThat(PlanRules.inEffect(r, switched.plus(Duration.ofMinutes(40)))).isEqualTo(Plan.GROW);
         assertThat(PlanRules.proEndedAt(r, switched.plus(Duration.ofMinutes(40)))).isNull();
-    }
-
-    @Test
-    void theWhatsAppCapIsOneRuleForTheViewAndTheSending() {
-        // Sneha's A2: PlanRules.whatsAppCap, which both the plans view and SalonFeatures.cap use
-        Instant inTrial = TRIAL_END.minus(Duration.ofDays(5));
-        Instant after = TRIAL_END.plus(Duration.ofHours(2));
-        assertThat(PlanRules.whatsAppCap(row(null, null, null, null, null), inTrial)).as("the Pro trial").isEqualTo(150);
-        assertThat(PlanRules.whatsAppCap(row(null, "AUTHENTICATED", "PRO", null, null), after))
-                .as("Pro's AutoPay on its way, nothing paid yet").isEqualTo(150);
-        assertThat(PlanRules.whatsAppCap(row(null, "AUTHENTICATED", "START", null, null), after))
-                .as("Start's AutoPay on its way: Start has none").isZero();
-        assertThat(PlanRules.whatsAppCap(row(PAID_TO, "ACTIVE", "PRO", "PRO", null), after)).as("a paid Pro month")
-                .isEqualTo(300);
-        assertThat(PlanRules.whatsAppCap(row(PAID_TO, "ACTIVE", "GROW", "GROW", null), after)).isEqualTo(150);
-        assertThat(PlanRules.whatsAppCap(row(null, null, null, null, null), after)).as("unpaid after the trial")
-                .isZero();
     }
 
     @Test

@@ -37,9 +37,11 @@ public class ShopRetirement {
     private final List<ShopChangeListener> listeners;
     private final FileRefs files;
     private final PrivacyVault vault;
+    private final ShopPhotos photos;
 
     public ShopRetirement(ShopRepository shops, ShopRetirementStore store, List<ShopChangeListener> listeners,
-                          FileRefs files, PrivacyVault vault) {
+                          FileRefs files, PrivacyVault vault, ShopPhotos photos) {
+        this.photos = photos;
         this.shops = shops;
         this.store = store;
         this.listeners = listeners;
@@ -86,6 +88,7 @@ public class ShopRetirement {
         }
         shop.retirePersonalData(now);
         shops.saveAndFlush(shop);   // its file columns cleared before the files go
+        photos.forgetAll(shop.getId());
         data.put("files", files.retireProfileFiles(shop.getId()));
         data.putAll(store.others(shop.getId()));
         vault.keep(PrivacyVault.Subject.SHOP, shop.getId().toString(), REASON, data, now);

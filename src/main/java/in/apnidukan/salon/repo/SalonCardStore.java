@@ -34,7 +34,6 @@ public class SalonCardStore {
      * @param closedDay  today is one of its closed days (holidays)
      * @param services   its active services that an active barber does
      * @param top        the first TOP_SERVICES of them in the salon's order (with a search: those it matched first)
-     * @param registered the salon's trade licence (optional) passed the automatic check and is valid that day
      * @param worksToday a working barber has hours on today's weekday (none: the salon is closed today, whatever its
      *                   opening hours say)
      * @param offer      its offer running today or coming next (not ended early, its last day today or later, some
@@ -42,7 +41,7 @@ public class SalonCardStore {
      *                   none
      */
     public record Facts(int ratings, long starsSum, boolean hasHours, Integer openMin, Integer closeMin,
-                        boolean closedDay, int services, List<Top> top, boolean registered, boolean worksToday,
+                        boolean closedDay, int services, List<Top> top, boolean worksToday,
                         Offer offer) {
 
         public Facts {
@@ -62,8 +61,6 @@ public class SalonCardStore {
                 h.open_min, h.close_min,
                 EXISTS (SELECT 1 FROM salon_closed_days c WHERE c.shop_id = u.id
                         AND c.starts_at >= ? AND c.starts_at < ?) AS closed_day,
-                EXISTS (SELECT 1 FROM shops r WHERE r.id = u.id AND r.licence_check_status = 'PASSED'
-                        AND r.licence_valid_until >= ?) AS registered,
                 EXISTS (SELECT 1 FROM salon_staff w JOIN staff_hours wh ON wh.staff_id = w.id
                         WHERE w.shop_id = u.id AND w.active AND wh.weekday = h.weekday) AS works_today,
                 sv.n, sv.names, sv.prices, sv.froms, f.percent_off, f.starts_on, f.ends_on
@@ -108,15 +105,6 @@ public class SalonCardStore {
     }
 
     /**
-     * The last valid day of the salon's trade licence if it passed the automatic check and is still valid
-     * {@code today} (the salon's page says "Licensed until …"); empty otherwise. One primary-key read.
-     */
-    public java.util.Optional<LocalDate> licensedUntil(UUID shopId, LocalDate today) {
-        return jdbc.queryForList("SELECT licence_valid_until FROM shops WHERE id = ? AND licence_check_status = 'PASSED' "
-                + "AND licence_valid_until >= ?", LocalDate.class, shopId, today).stream().findFirst();
-    }
-
-    /**
      * The card facts of these salons for one India day.
      * @param weekday  that day's weekday (1 = Monday)
      * @param dayStart that day's first moment
@@ -144,7 +132,6 @@ public class SalonCardStore {
                 int i = 0;
                 ps.setObject(++i, AppointmentStore.at(dayStart));
                 ps.setObject(++i, AppointmentStore.at(dayEnd));
-                ps.setObject(++i, today);
                 ps.setArray(++i, ps.getConnection().createArrayOf("uuid", shopIds.toArray()));
                 ps.setInt(++i, weekday);
                 for (Object a : hitArgs) {
@@ -161,8 +148,8 @@ public class SalonCardStore {
                 }
                 out.put(rs.getObject("id", UUID.class), new Facts(rs.getInt("ratings"), rs.getLong("stars_sum"),
                         rs.getBoolean("has_hours"), (Integer) rs.getObject("open_min"), (Integer) rs.getObject("close_min"),
-                        rs.getBoolean("closed_day"), rs.getInt("n"), top, rs.getBoolean("registered"),
-                        rs.getBoolean("works_today"), rs.getObject("percent_off") == null ? null
+                        rs.getBoolean("closed_day"), rs.getInt("n"), top, rs.getBoolean("works_today"),
+                        rs.getObject("percent_off") == null ? null
                                 : new Offer(rs.getInt("percent_off"), rs.getObject("starts_on", LocalDate.class),
                                         rs.getObject("ends_on", LocalDate.class))));
             });

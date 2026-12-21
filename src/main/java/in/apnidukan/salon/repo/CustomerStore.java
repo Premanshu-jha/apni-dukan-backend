@@ -410,12 +410,18 @@ public class CustomerStore {
     /** The first words of the tick ("OK with WhatsApp reminders"): they cover visit reminders only (M2). */
     public static final String WORDS_REMINDERS_ONLY = "V1";
     /**
-     * The words of 17 Dec 2026 ("18 or older and OK with WhatsApp messages from Clozest for this salon: visit
-     * reminders and birthday wishes"): reminders and birthday wishes. The app sends this version with the tick.
+     * The words of 17 Dec 2026 ("... visit reminders and birthday wishes"). Today's partner app still sends them; a yes
+     * under them is kept, but covers nothing that goes on WhatsApp any more (those messages are in the app now).
      */
-    public static final String WORDS_CURRENT = "2026-12-17";
+    public static final String WORDS_REMINDERS_AND_BIRTHDAYS = "2026-12-17";
+    /**
+     * The words of 21 Dec 2026 ("18 or older and OK with one WhatsApp thank-you from Clozest for this salon, after this
+     * visit, with a link to book in the Clozest app"): the thank-you, the only WhatsApp message to walk-ins.
+     */
+    public static final String WORDS_CURRENT = "2026-12-21";
     /** The versions an app may send (an app without the new screens sends none: the first words). */
-    public static final java.util.Set<String> WORDS = java.util.Set.of(WORDS_REMINDERS_ONLY, WORDS_CURRENT);
+    public static final java.util.Set<String> WORDS = java.util.Set.of(WORDS_REMINDERS_ONLY,
+            WORDS_REMINDERS_AND_BIRTHDAYS, WORDS_CURRENT);
 
     /**
      * A salon's yes for a number (its latest walk-in row): the words' version, the language of whoever ticked (the
@@ -423,8 +429,8 @@ public class CustomerStore {
      */
     public record WhatsAppYes(String words, String language, Instant at) {
 
-        /** The words cover birthday wishes (only the current ones do). */
-        public boolean birthdays() {
+        /** The words cover the thank-you: only those of 21 Dec 2026 (POOJA-WORDING-2026-12-21-WHATSAPP, 2). */
+        public boolean thankYou() {
             return WORDS_CURRENT.equals(words);
         }
     }

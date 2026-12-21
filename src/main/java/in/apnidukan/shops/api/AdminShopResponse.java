@@ -1,10 +1,12 @@
 package in.apnidukan.shops.api;
 
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.shops.domain.ReviewGroup;
 import in.apnidukan.shops.domain.Shop;
 import in.apnidukan.shops.domain.ShopDetails;
 import in.apnidukan.shops.domain.ShopStatus;
 import in.apnidukan.shops.domain.ShopType;
+import in.apnidukan.shops.domain.StaffCount;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -41,7 +43,8 @@ public record AdminShopResponse(UUID id, long shopCode, String name, String owne
                                 long version, Instant createdAt, ReviewGroup group, String ownerPhone,
                                 String gstin, String udyamNumber, Instant statusSince, Assignee assignedTo,
                                 boolean waitingForVisit, boolean addressRequested, Instant productsReadyAt,
-                                List<String> statusReasonCodes, String ownerLanguage) {
+                                List<String> statusReasonCodes, String ownerLanguage, SalonCategory category,
+                                StaffCount staffCount) {
 
     public static AdminShopResponse from(Shop shop, String ownerPhotoUrl, String shopPhotoUrl, boolean everApproved,
                                          String ownerPhone, Instant statusSince, Assignee assignedTo,
@@ -55,7 +58,8 @@ public record AdminShopResponse(UUID id, long shopCode, String name, String owne
                 ownerPhone, shop.getType() == ShopType.SALON ? null : d.gstin(),
                 null, statusSince == null ? shop.getCreatedAt() : statusSince,
                 assignedTo, shop.waitingForVisit() && shop.visitBookable(), addressRequested,
-                shop.getProductsReadyAt(), shop.statusReasonCodes(), ownerLanguage);
+                shop.getProductsReadyAt(), shop.statusReasonCodes(), ownerLanguage, shop.salonCategory(),
+                shop.salonStaffCount());
     }
 
     /** @param name null if they haven't set one (or deleted their account) */

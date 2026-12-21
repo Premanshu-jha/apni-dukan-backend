@@ -91,6 +91,16 @@ public final class SalonRequests {
     }
 
     /**
+     * What this barber is best at; replaces the list. Empty = nothing ticked.
+     * @param version    the barber's version you last read; if someone saved in between you get 409 STAFF_CHANGED
+     * @param serviceIds at most 3, each an active service he does
+     */
+    public record SetBestAt(
+            @NotNull Long version,
+            @NotNull @Size(max = 3) List<@NotNull UUID> serviceIds) {
+    }
+
+    /**
      * The barber's whole week; replaces it. Empty = not working any day. Named hours, like the list in the
      * response, so the app can send back what it shows.
      * @param version the barber's version you last read; if someone saved in between you get 409 STAFF_CHANGED

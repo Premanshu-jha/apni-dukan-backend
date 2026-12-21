@@ -19,13 +19,11 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 /**
  * Every minute, after online bookings ended (rows written by the automatic end and Finish, VisitFollowUpStore):
@@ -64,6 +62,8 @@ public class VisitFollowUpJob {
     private final SalonFeatures features;
     private final Notifications notifications;
     private final JobLeases leases;
+    /** The walk-in queue, which orders and spaces one person's come-backs from every salon (since 21 Dec 2026). */
+    private final in.apnidukan.salon.repo.WalkInWhatsAppStore queue;
     private final LongStatements statements;
     private final Clock clock;
     private final boolean enabled;
@@ -73,7 +73,9 @@ public class VisitFollowUpJob {
                             JobLeases leases,
                             LongStatements statements, Clock clock,
                             @Value("${app.jobs.enabled:true}") boolean enabled,
-                            @Value("${app.jobs.follow-up-batch:500}") int batchSize) {
+                            @Value("${app.jobs.follow-up-batch:500}") int batchSize,
+                            in.apnidukan.salon.repo.WalkInWhatsAppStore queue) {
+        this.queue = queue;
         if (batchSize < 1) {   // 0 would loop forever (every batch "full"), below 0 fail every minute
             throw new IllegalStateException("app.jobs.follow-up-batch must be at least 1");
         }
@@ -102,7 +104,12 @@ public class VisitFollowUpJob {
         int taken;
         if (remindingHours(now)) {   // nothing at night: a visit done at 23:55 is asked about at 9:00
             do {
-                int[] counts = statements.run(() -> prompts(now));
+                int[] counts = statements.run(() -> prompts(now, false));
+                taken = counts[0];
+                sent += counts[1];
+            } while (taken == batchSize);
+            do {
+                int[] counts = statements.run(() -> prompts(now, true));   // walk-ins whose number has an account
                 taken = counts[0];
                 sent += counts[1];
             } while (taken == batchSize);
@@ -120,8 +127,8 @@ public class VisitFollowUpJob {
     }
 
     /** One batch of rating requests: {taken off the queue, queued as messages}. */
-    private int[] prompts(Instant now) {
-        List<Prompt> due = followUps.takePrompts(now, batchSize);
+    private int[] prompts(Instant now, boolean walkIns) {
+        List<Prompt> due = walkIns ? followUps.takeWalkInPrompts(now, batchSize) : followUps.takePrompts(now, batchSize);
         List<Notice> out = new ArrayList<>();
         for (Prompt p : due) {
             if (p.rated() || p.worksThere() || !p.salonLive() || !p.accountLive() || p.completedAt().isBefore(now.minus(PROMPT_STALE_AFTER))) {
@@ -145,30 +152,34 @@ public class VisitFollowUpJob {
         // Grow and Pro: the customer's own usual gap when they have one (V01), else the services' days
         VisitFollowUpStore.Taken taken = followUps.takeReminders(now, batchSize, plans::grow);
         List<Reminder> due = taken.due();
-        List<Notice> out = new ArrayList<>();
-        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        // Since 21 Dec 2026 (Premanshu: "reminders and birthdays aren't in Start"), an online customer's come-back goes
+        // through the walk-in queue (WalkInWhatsApp) as an in-app COME_BACK: Grow and Pro only, checked when it goes,
+        // under the same day rules as walk-ins' (the salon's opening, not before 08:00, closed days, 2 hours apart,
+        // the salon visited last first, 6 a day, 1 a day and 4 a month per salon)
+        int queued = 0;
         for (Reminder r : due) {
             if (!send(r)) {
                 continue;
             }
-            long days = ChronoUnit.DAYS.between(LocalDate.ofInstant(r.completedAt(), SalonTime.ZONE), today);
+            java.util.Optional<String> phone = queue.accountPhone(r.customerId());
+            if (phone.isEmpty()) {
+                continue;
+            }
+            String language = java.util.Optional.ofNullable(queue.accountLanguage(r.customerId())).orElse("en");
             List<String> named = r.serviceNames().subList(0, Math.min(MAX_LINK_SERVICES, r.serviceNames().size()));
-            String what = services(named);
-            out.add(new Notice(r.customerId(), COME_BACK_TYPE, r.appointmentId(), now,
-                    "Time for your next " + what + "?",
-                    "It's been " + ago(days) + " since your " + what + " at " + r.salonName()
-                            + ". Book your next visit in a few taps.",
-                    "/salons/" + r.shopId() + "?services="
-                            + r.serviceIds().stream().limit(MAX_LINK_SERVICES).map(UUID::toString)
-                                    .collect(Collectors.joining(",")),
-                    java.util.Map.of())
-                    .in(COME_BACK_TYPE, java.util.Map.of("services", servicesValue(named), "ago", agoValue(days),
-                            "salon", r.salonName())));
+            if (queue.queue(UUID.randomUUID(), r.shopId(), phone.get(), "COME_BACK", r.appointmentId(), language,
+                    List.of(services(named, Language.orEnglish(language)), r.salonName(),
+                            String.join(",", r.serviceIds().stream().limit(MAX_LINK_SERVICES).map(UUID::toString)
+                                    .toList())), now, now)) {
+                queued++;
+            }
         }
-        if (!out.isEmpty()) {
-            notifications.queueAll(out);
-        }
-        return new int[] {taken.taken(), out.size()};
+        return new int[] {taken.taken(), queued};
+    }
+
+    /** A salon's own line as its texts' {line}: after a space; empty for none. */
+    static String lineValue(String line) {
+        return line == null || line.isBlank() ? "" : " " + line;
     }
 
     /** Whether a due reminder should go out (see the class comment). */
@@ -201,6 +212,14 @@ public class VisitFollowUpJob {
     static String services(List<String> names, Language language) {
         return NoticeTexts.fill(language, "{services}", java.util.Map.of("services", servicesValue(names)))
                 .orElseGet(() -> services(names));
+    }
+
+    /** The text with no service name to say: its own words in te, kn and mr, which can't put "visit" in its place. */
+    static final String COME_BACK_VISIT_TEXT = "BOOKING_COME_BACK_VISIT";
+
+    /** The come-back reminder's text: by the services, or, with none to name, the words for a visit (Lakshmi, 21 Dec). */
+    static String comeBackText(List<String> names) {
+        return names.isEmpty() ? COME_BACK_VISIT_TEXT : COME_BACK_TYPE;
     }
 
     /** services() as a text's value: the names as they are, joined with the reader's "and". */

@@ -14,11 +14,13 @@ import in.apnidukan.salon.api.SalonDashboardResponses.DueItem;
 import in.apnidukan.salon.api.SalonDashboardResponses.DueView;
 import in.apnidukan.salon.api.SalonDashboardResponses.IncomeMonth;
 import in.apnidukan.salon.api.SalonDashboardResponses.IncomeView;
+import in.apnidukan.salon.api.SalonDashboardResponses.IncomeYearView;
 import in.apnidukan.salon.api.SalonDashboardResponses.MonthView;
 import in.apnidukan.salon.api.SalonDashboardResponses.RingView;
 import in.apnidukan.salon.api.SalonDashboardResponses.ServiceItem;
 import in.apnidukan.salon.api.SalonDashboardResponses.VisitsDay;
 import in.apnidukan.salon.api.SalonDashboardResponses.VisitsView;
+import in.apnidukan.salon.api.SalonDashboardResponses.YearCompared;
 import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.BusyHours;
 import in.apnidukan.salon.domain.CustomerFilter;
@@ -86,6 +88,8 @@ public class SalonDashboard {
     static final int WEEKS_BACK = 12;
     /** Months back on income, services and barbers. */
     static final int MONTHS_BACK = 5;
+    /** Years back on the yearly income. */
+    static final int YEARS_BACK = 5;
     /** Busy hours: each weekday's last open days counted, and how far back they are looked for. */
     static final int BUSY_DAYS = 4;
     static final int BUSY_WEEKS_LOOKED = 8;
@@ -122,6 +126,7 @@ public class SalonDashboard {
     private final OneLoad<CoreKey, Core> cores;
     private final OneLoad<MonthKey, MonthView> months;
     private final OneLoad<WeekKey, List<VisitsDay>> pastWeeks;
+    private final OneLoad<YearKey, IncomeYearView> years;
 
     /** The cached sections are per salon, plan and India day (Due runs from today). */
     private record CoreKey(UUID shopId, SalonPlan plan, LocalDate today) {
@@ -131,6 +136,9 @@ public class SalonDashboard {
     }
 
     private record WeekKey(UUID shopId, LocalDate monday) {
+    }
+
+    private record YearKey(UUID shopId, int year, LocalDate today) {
     }
 
     /** What the 5-minute cache keeps for a salon: the facts Visits needs too, and the heavier sections. */
@@ -166,6 +174,8 @@ public class SalonDashboard {
                 .<MonthKey, MonthView>build());
         this.pastWeeks = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT)
                 .ticker(this::nanos).<WeekKey, List<VisitsDay>>build());
+        this.years = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
+                .<YearKey, IncomeYearView>build());
     }
 
     private long nanos() {
@@ -237,6 +247,36 @@ public class SalonDashboard {
         return new DashboardView(plan.name(), now, approvedOn, hasAny, core.default14(),
                 new VisitsView(shownWeek, thisMonday, earliestWeek, days), core.busy(), core.customers(), core.due(),
                 core.back(), core.income(), monthView);
+    }
+
+    /**
+     * A calendar year's recorded income, month by month: Pro (409 PLAN_FEATURE otherwise), the owner only. The months
+     * come from the same statement as the Dashboard's income (DashboardStore.incomeByMonth), so the two always agree.
+     * At most a year of one salon's visits, by its index; counted as one of the heavy reads (a big salon's year is as
+     * much as its customers' parts) and kept 5 minutes, a year at a time.
+     * @param asked null: this year; else from the year of approval, at most 5 back, to this year
+     */
+    public IncomeYearView incomeYear(UUID userId, Integer asked) {
+        Caller c = access.caller(userId);
+        if (!c.isOwner()) {
+            throw SalonAccess.notAllowed();
+        }
+        requireReadsLeft(userId);
+        UUID shopId = c.shopId();
+        if (!planOf(shopId).includes(SalonPlan.PRO)) {
+            throw new ApiException(HttpStatus.CONFLICT, "PLAN_FEATURE", "This is part of Clozest Pro.");
+        }
+        Instant now = clock.instant();
+        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        int year = asked == null ? today.getYear() : asked;
+        requireYear(year, today.getYear() - YEARS_BACK, today.getYear());   // before anything is read
+        return years.get(new YearKey(shopId, year, today), () -> guarded(heavy, () -> year(shopId, year, now, today)));
+    }
+
+    private static void requireYear(int year, int earliest, int latest) {
+        if (year < earliest || year > latest) {
+            throw invalid("year", "a year from " + earliest + " to " + latest);
+        }
     }
 
     // ---------- the sections ----------
@@ -374,6 +414,58 @@ public class SalonDashboard {
             lastByNow = store.incomeBetween(shopId, start, end);
         }
         return new IncomeView(rows, lastByNow);
+    }
+
+    private IncomeYearView year(UUID shopId, int year, Instant now, LocalDate today) {
+        LocalDate approvedOn = store.firstApproved(shopId).map(a -> LocalDate.ofInstant(a, SalonTime.ZONE))
+                .orElse(null);
+        int thisYear = today.getYear();
+        int earliest = approvedOn == null ? thisYear
+                : Math.max(thisYear - YEARS_BACK, Math.min(thisYear, approvedOn.getYear()));
+        requireYear(year, earliest, thisYear);
+        YearMonth thisMonth = YearMonth.from(today);
+        YearMonth first = YearMonth.of(year, 1);
+        YearMonth last = year == thisYear ? thisMonth : YearMonth.of(year, 12);
+        // This year up to now; a past year to its end in India; with the year before, for the comparison, in one read
+        Instant to = year == thisYear ? now : Availability.dayStart(last.plusMonths(1).atDay(1));
+        Map<YearMonth, Long> paise = new HashMap<>();
+        for (DashboardStore.MonthIncome m : store.incomeByMonth(shopId,
+                Availability.dayStart((year > earliest ? first.minusYears(1) : first).atDay(1)), to)) {
+            paise.put(YearMonth.from(m.month()), m.paise());
+        }
+        YearMonth approvedIn = approvedOn == null ? null : YearMonth.from(approvedOn);
+        List<IncomeMonth> rows = new ArrayList<>(12);
+        long total = 0;
+        for (YearMonth m = first; !m.isAfter(last); m = m.plusMonths(1)) {
+            long p = paise.getOrDefault(m, 0L);
+            total += p;
+            rows.add(new IncomeMonth(m.toString(), p, m.equals(thisMonth),
+                    approvedIn == null || m.isBefore(approvedIn)));
+        }
+        return new IncomeYearView(year, thisYear, earliest, total, rows, now,
+                year == earliest ? null : compared(first, last, thisMonth, approvedOn, paise));
+    }
+
+    /** The months of this year that are over and were whole months here a year before too; null when there are none. */
+    private static YearCompared compared(YearMonth first, YearMonth last, YearMonth thisMonth, LocalDate approvedOn,
+                                         Map<YearMonth, Long> paise) {
+        if (approvedOn == null) {
+            return null;
+        }
+        YearMonth whole = approvedOn.getDayOfMonth() == 1 ? YearMonth.from(approvedOn)
+                : YearMonth.from(approvedOn).plusMonths(1);
+        YearMonth from = whole.plusYears(1).isAfter(first) ? whole.plusYears(1) : first;
+        YearMonth to = last.equals(thisMonth) ? last.minusMonths(1) : last;
+        if (from.isAfter(to)) {
+            return null;
+        }
+        long now = 0;
+        long before = 0;
+        for (YearMonth m = from; !m.isAfter(to); m = m.plusMonths(1)) {
+            now += paise.getOrDefault(m, 0L);
+            before += paise.getOrDefault(m.minusYears(1), 0L);
+        }
+        return new YearCompared(from.getMonthValue(), to.getMonthValue(), now, before, now - before);
     }
 
     /** Best services (the top 5 by income, then "Other services") and Each barber, for one month. */

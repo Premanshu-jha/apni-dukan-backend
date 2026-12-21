@@ -81,6 +81,11 @@ public class PincodeDirectory {
         this.jdbc = jdbc;
     }
 
+    /** Every pincode, in pincode order. */
+    public java.util.Collection<Pin> pins() {
+        return data().byPincode().values();
+    }
+
     public Optional<Pin> pin(String pincode) {
         return Optional.ofNullable(data().byPincode().get(pincode));
     }

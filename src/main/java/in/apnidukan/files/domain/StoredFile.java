@@ -46,6 +46,9 @@ public class StoredFile {
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
+    @Column(name = "duration_seconds")   // a voice message's length (V257); null for every other file
+    private Integer durationSeconds;
+
     protected StoredFile() {
         // for JPA
     }
@@ -64,6 +67,12 @@ public class StoredFile {
         this.createdAt = createdAt;
     }
 
+    /** The same file, with how long it plays. */
+    public StoredFile lasting(int seconds) {
+        this.durationSeconds = seconds;
+        return this;
+    }
+
     public UUID getId() { return id; }
     public UUID getShopId() { return shopId; }
     public FilePurpose getPurpose() { return purpose; }
@@ -74,4 +83,5 @@ public class StoredFile {
     public String getOriginalName() { return originalName; }
     public UUID getUploadedBy() { return uploadedBy; }
     public Instant getCreatedAt() { return createdAt; }
+    public Integer getDurationSeconds() { return durationSeconds; }
 }

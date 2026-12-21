@@ -155,10 +155,10 @@ public class SubscriptionService implements SmartInitializingSingleton {
      *                      first one reported: its own "s-", or for a promoted one or a card changed in place in the
      *                      app the change's first, PlayReports.initialFor), which the app passes to Google when the
      *                      owner changes plan there; null otherwise, or before its first payment was reported
-     * @param whatsAppCaps  each paid plan's WhatsApp messages to walk-ins a month: START 0, GROW 150, PRO 300, so the
-     *                      app shows them without a constant of its own
-     * @param trialWhatsAppCap the free trial's: 150 (Grow's, though the trial has everything else in Pro)
-     * @param whatsAppCap   this salon's now: its plan's, or 150 in the trial
+     * @param whatsAppCaps  0 for every plan since 21 Dec 2026: WhatsApp has no monthly count (one thank-you to each new
+     *                      walk-in, on every plan). Kept for older apps
+     * @param trialWhatsAppCap 0, as whatsAppCaps
+     * @param whatsAppCap   0, as whatsAppCaps
      */
     public record PlansView(String plan, String trialPlan, Map<String, Integer> prices, String autoPayPlan,
                             String scheduledPlan, Instant scheduledFrom, Map<String, String> inAppProducts,
@@ -1381,8 +1381,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
         if (row == null) {
             PlansView plans = new PlansView(Plan.START.name(), Plan.TRIAL.name(), catalog.prices(), null, null, null,
                     catalog.playProducts(), null, "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, null,
-                    "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps(), Plan.TRIAL_WHATSAPP_CAP,
-                    Plan.START.whatsAppCap());
+                    "PLAN_CHANGE_NEEDS_AUTOPAY", null, null, whatsAppCaps(), 0, 0);
             return new View("NONE", null, null, null, null, null, catalog.cheapest().priceRupees(), ready, false,
                     ready, test, false, false, inApp, false, null, plans, false, false, false);
         }
@@ -1435,15 +1434,14 @@ public class SubscriptionService implements SmartInitializingSingleton {
                 later ? row.accessUntil() : null, catalog.playProducts(), planChanges.waiting(row.shopId()), blocked,
                 "PLAN_CHANGE_TOO_CLOSE".equals(blocked) ? PlanRules.changesFrom(row) : null, card,
                 planChanges.dropped(row.shopId(), now), upgradeBlocked, upgradesUntil,
-                inPlayApp ? originalExternalTransactionId(row) : null, whatsAppCaps(), Plan.TRIAL_WHATSAPP_CAP,
-                PlanRules.whatsAppCap(row, now));
+                inPlayApp ? originalExternalTransactionId(row) : null, whatsAppCaps(), 0, 0);
     }
 
-    /** See PlansView.whatsAppCaps. */
+    /** See PlansView.whatsAppCaps: 0 for every plan since 21 Dec 2026 (no monthly count). */
     private static Map<String, Integer> whatsAppCaps() {
         Map<String, Integer> caps = new java.util.LinkedHashMap<>();
         for (Plan p : Plan.values()) {
-            caps.put(p.name(), p.whatsAppCap());
+            caps.put(p.name(), 0);
         }
         return caps;
     }
@@ -1463,16 +1461,6 @@ public class SubscriptionService implements SmartInitializingSingleton {
     @Transactional(readOnly = true)
     public Optional<Plan> planInEffect(UUID shopId) {
         return store.find(shopId).map(r -> PlanRules.inEffect(r, now()));
-    }
-
-    /**
-     * The salon's WhatsApp messages to walk-ins a month now (PlanRules.whatsAppCap: the trial's 150 on Pro in the free
-     * trial, else its plan's), what the plans view shows and the sending counts against; empty before approval.
-     */
-    @Transactional(readOnly = true)
-    public Optional<Integer> whatsAppCap(UUID shopId) {
-        Instant now = now();
-        return store.find(shopId).map(r -> PlanRules.whatsAppCap(r, now));
     }
 
     /**
@@ -1585,7 +1573,7 @@ public class SubscriptionService implements SmartInitializingSingleton {
 
     private static ApiException notStarted() {
         return new ApiException(HttpStatus.CONFLICT, "SUBSCRIPTION_NOT_STARTED",
-                "Your salon's free trial starts when our field team approves it. Nothing to pay until then.");
+                "Your salon's free trial starts when our team approves it. Nothing to pay until then.");
     }
 
     private static String nz(String s) {
