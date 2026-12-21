@@ -147,6 +147,40 @@ public class Msg91EventStore {
                 + "WHERE seen_at < ? LIMIT ?)", at(before), limit);
     }
 
+    // ---------- a number gone (WhatsAppNumbers) ----------
+
+    /** This number's words and user ids. */
+    public void forgetPhone(String phone) {
+        jdbc.update("DELETE FROM whatsapp_words WHERE phone = ?", phone);
+        jdbc.update("DELETE FROM whatsapp_user_ids WHERE phone = ?", phone);
+    }
+
+    /**
+     * The words and user ids of these numbers that no salon holds any more (walk_in_contacts, the salon module's, by
+     * ix_walk_in_contacts_phone).
+     */
+    public void forgetIfHeldNowhere(java.util.Collection<String> phones) {
+        if (phones.isEmpty()) {
+            return;
+        }
+        jdbc.update("DELETE FROM whatsapp_words t WHERE t.phone = ANY (?) AND NOT EXISTS (SELECT 1 FROM "
+                        + "walk_in_contacts w WHERE w.phone = t.phone)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray())));
+        jdbc.update("DELETE FROM whatsapp_user_ids t WHERE t.phone = ANY (?) AND NOT EXISTS (SELECT 1 FROM "
+                        + "walk_in_contacts w WHERE w.phone = t.phone)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray())));
+    }
+
+    /** Up to {@code limit} user ids, and words said before {@code wordsBefore}, of numbers no salon holds. */
+    public int forgetOrphans(Instant wordsBefore, int limit) {
+        int ids = jdbc.update("DELETE FROM whatsapp_user_ids WHERE bsuid IN (SELECT u.bsuid FROM whatsapp_user_ids u "
+                + "WHERE NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = u.phone) LIMIT ?)", limit);
+        int words = jdbc.update("DELETE FROM whatsapp_words WHERE phone IN (SELECT x.phone FROM whatsapp_words x "
+                + "WHERE x.said_at < ? AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = x.phone) "
+                + "LIMIT ?)", at(wordsBefore), limit);
+        return ids + words;
+    }
+
     // ---------- rows ----------
 
     private static Event event(ResultSet rs) throws SQLException {

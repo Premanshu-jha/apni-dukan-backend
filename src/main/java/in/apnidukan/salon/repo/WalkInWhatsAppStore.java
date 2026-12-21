@@ -350,6 +350,10 @@ public class WalkInWhatsAppStore {
             jdbc.update("DELETE FROM whatsapp_noticed n WHERE n.phone = ANY (?) "
                             + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = n.phone)",
                     ps -> ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray())));
+            // ...and their day counts (whatsapp_day_people), likewise
+            jdbc.update("DELETE FROM whatsapp_day_people d WHERE d.phone = ANY (?) "
+                            + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = d.phone)",
+                    ps -> ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray())));
         }
         // Its messages, whatever their status (their values hold names: P2, F1); one being sent is emptied
         jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND status <> 'SENDING'", shopId);
@@ -659,6 +663,17 @@ public class WalkInWhatsAppStore {
                 WHERE status = 'WAITING' AND kind = 'THANK_YOU' AND send_at < ?
                   AND phone NOT IN (SELECT phone FROM whatsapp_day_people WHERE counted_at > ?)""",
                 at(roomAt), at(now), at(roomAt), at(since));
+    }
+
+    /** The number's day count: it is gone (support's delete with no salon holding it, or its account deleted). */
+    public void forgetDayPerson(String phone) {
+        jdbc.update("DELETE FROM whatsapp_day_people WHERE phone = ?", phone);
+    }
+
+    /** Up to {@code limit} day counts of numbers no salon holds (the retention job's safety net); returns how many. */
+    public int deleteOrphanDayPeople(int limit) {
+        return jdbc.update("DELETE FROM whatsapp_day_people WHERE phone IN (SELECT d.phone FROM whatsapp_day_people d "
+                + "WHERE NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = d.phone) LIMIT ?)", limit);
     }
 
     /** Day rows no longer in any 24 hours (personal data: kept no longer), up to {@code limit}; returns how many. */

@@ -140,6 +140,9 @@ class Msg91WhatsAppIntegrationTest {
     @Autowired WalkInWhatsApp whatsApp;
     @Autowired WalkInWhatsAppStore store;
     @Autowired Msg91Events events;
+    @Autowired in.apnidukan.salon.service.WalkInRetentionJob retention;
+    @Autowired java.util.List<in.apnidukan.common.context.AccountDeletionListener> deletions;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
 
     RestClient http;
     UUID owner;
@@ -480,6 +483,68 @@ class Msg91WhatsAppIntegrationTest {
         assertThat(admin("/admin/whatsapp/resume", Map.of(), boss).status()).isEqualTo(200);
         assertThat(whatsApp.runOnce()).isEqualTo(1);
         assertThat(count("whatsapp_pauses WHERE by_user = '" + boss + "'")).as("both logged").isEqualTo(2);
+    }
+
+    // ---------- retention: the new tables that hold numbers ----------
+
+    @Test
+    void supportsDeleteOfTheLastSalonsNumberTakesItsDayCountWordsAndUserIds() {
+        thankYouFor(PHONE);
+        keep(PHONE);
+        UUID support = person("Sita");
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", support);
+        Reply deleted = admin("/admin/salon/walk-in-numbers/delete", Map.of("shopId", salon.toString(), "phone", PHONE),
+                support);
+        assertThat(deleted.status()).as(deleted.text()).isEqualTo(200);
+        assertThat(heldFor(PHONE)).isZero();
+        assertThat(count("whatsapp_opt_outs WHERE phone = '91" + PHONE + "'")).as("a STOP stays: their own choice")
+                .isEqualTo(1);
+    }
+
+    @Test
+    void aDeletedAccountsNumberLosesItsDayCountWordsAndUserIds() {
+        UUID account = person("Asha");
+        String phone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, account);
+        keep(phone);
+        keep(PHONE);
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(t ->
+                deletions.forEach(l -> l.accountDeleted(account, CLOCK.instant())));
+        assertThat(heldFor(phone)).isZero();
+        assertThat(heldFor(PHONE)).as("someone else's stay").isEqualTo(3);
+    }
+
+    @Test
+    void theRetentionJobTakesWhatNoSalonHoldsAndKeepsAFreshWord() {
+        thankYouFor(PHONE);
+        keep(PHONE);
+        keep("9848012390");   // no salon holds it
+        jdbc.update("UPDATE whatsapp_words SET said_at = ?", Timestamp.from(CLOCK.instant().minus(Duration.ofDays(2))));
+        keep("9848012391");   // nor this one, but its word is fresh: a late STOP or START still needs it
+        jdbc.update("DELETE FROM whatsapp_day_people WHERE phone IN ('9848012390', '9848012391')");
+        jdbc.update("INSERT INTO whatsapp_day_people (phone, counted_at) VALUES ('9848012392', ?)",
+                Timestamp.from(CLOCK.instant()));
+        retention.runOnce();
+        assertThat(heldFor(PHONE)).as("held by a salon").isEqualTo(3);
+        assertThat(heldFor("9848012390")).isZero();
+        assertThat(count("whatsapp_words WHERE phone = '9848012391'")).isEqualTo(1);
+        assertThat(count("whatsapp_user_ids WHERE phone = '9848012391'")).isZero();
+        assertThat(count("whatsapp_day_people WHERE phone = '9848012392'")).isZero();
+    }
+
+    /** A day count, a STOP and a user id for this number. */
+    private void keep(String phone) {
+        Timestamp now = Timestamp.from(CLOCK.instant());
+        jdbc.update("INSERT INTO whatsapp_day_people (phone, counted_at) VALUES (?, ?)", phone, now);
+        jdbc.update("INSERT INTO whatsapp_words (phone, word, said_at) VALUES (?, 'STOP', ?)", phone, now);
+        jdbc.update("INSERT INTO whatsapp_user_ids (bsuid, phone, seen_at) VALUES (?, ?, ?)", "IN." + phone, phone, now);
+        jdbc.update("INSERT INTO whatsapp_opt_outs (phone, since) VALUES (?, ?) ON CONFLICT DO NOTHING", "91" + phone,
+                now);
+    }
+
+    /** How many of those three rows this number still has. */
+    private int heldFor(String phone) {
+        return count("whatsapp_day_people WHERE phone = '" + phone + "'") + count("whatsapp_words WHERE phone = '"
+                + phone + "'") + count("whatsapp_user_ids WHERE phone = '" + phone + "'");
     }
 
     // ---------- helpers ----------

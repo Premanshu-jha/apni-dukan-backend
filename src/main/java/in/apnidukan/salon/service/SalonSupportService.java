@@ -58,14 +58,19 @@ public class SalonSupportService {
     /** M7: and when one person deletes this many walk-in numbers within an hour (a delete can't be undone). */
     static final int DELETE_ALERT_AT = 3;
 
+    /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
+    private final in.apnidukan.common.context.WhatsAppNumbers numbers;
+
     public SalonSupportService(UserDirectory users, StrikeStore strikes, AppointmentStore appointments,
                                ShopDirectory shops, in.apnidukan.salon.repo.CustomerStore customers,
                                in.apnidukan.salon.repo.BirthdayStore birthdays,
                                in.apnidukan.salon.repo.WalkInWhatsAppStore messages, RateLimiter limits,
                                in.apnidukan.salon.repo.SupportLog log,
                                in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock,
-                               in.apnidukan.common.notify.SecurityAlerts alerts) {
+                               in.apnidukan.common.notify.SecurityAlerts alerts,
+                               in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.alerts = alerts;
+        this.numbers = numbers;
         this.loyalty = loyalty;
         this.limits = limits;
         this.log = log;
@@ -213,6 +218,8 @@ public class SalonSupportService {
         loyalty.forgetAt(shopId, Loyalty.walkIn(phone));   // its loyalty visits and rewards held by the number
         if (!customers.heldAnywhere(phone)) {
             messages.forgetNoticed(phone);   // no salon holds it now: the first-notice record goes too
+            messages.forgetDayPerson(phone);   // and its WhatsApp day count, STOP/START words and Meta's user id
+            numbers.forget(phone);
         }
         // In the same transaction: who deleted, at which salon and how much; never the number
         log.record(adminId, "WALK_IN_NUMBER_DELETED", "salon: " + shopId + ", walk-in rows: " + rows + ", birthday: "

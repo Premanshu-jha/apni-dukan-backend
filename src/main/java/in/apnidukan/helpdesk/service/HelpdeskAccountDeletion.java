@@ -37,9 +37,13 @@ public class HelpdeskAccountDeletion implements AccountDeletionListener {
     private final WhatsAppStore whatsapp;
     private final WhatsAppSettings whatsappSettings;
 
+    /** MSG91's STOP/START words and Meta's user ids of the account's number. */
+    private final in.apnidukan.helpdesk.repo.Msg91EventStore msg91;
+
     public HelpdeskAccountDeletion(TicketStore store, UserDirectory users, FileRefs files, PrivacyVault vault,
                                    WhatsAppStore whatsapp, WhatsAppSettings whatsappSettings,
-                                   SupportChatStore chat) {
+                                   SupportChatStore chat, in.apnidukan.helpdesk.repo.Msg91EventStore msg91) {
+        this.msg91 = msg91;
         this.chat = chat;
         this.whatsapp = whatsapp;
         this.whatsappSettings = whatsappSettings;
@@ -61,6 +65,7 @@ public class HelpdeskAccountDeletion implements AccountDeletionListener {
         if (wa != null) {
             whatsapp.dropPendingFrom(whatsappSettings.senderKey(wa), now);
             whatsapp.clearOptOut(wa);
+            msg91.forgetPhone(person.phone());   // MSG91's STOP/START words and Meta's user id of the number
         }
         List<UUID> theirs = store.forgetRequester(userId, users.verifiedEmail(userId).orElse(null), wa, now,
                 (tickets, emails) -> {

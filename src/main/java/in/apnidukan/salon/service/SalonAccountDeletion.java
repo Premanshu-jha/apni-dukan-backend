@@ -70,11 +70,19 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
             .withZone(SalonTime.ZONE);
 
+    /** The account's number's WhatsApp day count goes with the account. */
+    private final in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp;
+    private final in.apnidukan.common.context.UserDirectory users;
+
     SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff, SalonAccessStore access,
                          ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
                          SalonOfferStore offers, SalonSummaryStore summaries, PrivacyVault vault,
-                         in.apnidukan.salon.repo.BirthdayStore birthdays) {
+                         in.apnidukan.salon.repo.BirthdayStore birthdays,
+                         in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
+                         in.apnidukan.common.context.UserDirectory users) {
+        this.whatsApp = whatsApp;
+        this.users = users;
         this.vault = vault;
         this.birthdays = birthdays;
         this.offers = offers;
@@ -147,5 +155,10 @@ class SalonAccountDeletion implements AccountDeletionListener {
         }
         followUps.forget(userId);
         offers.forget(userId);   // which salons' offers they stopped
+        // The number's WhatsApp day count (read before AuthService wipes the phone)
+        in.apnidukan.common.context.UserDirectory.Person person = users.find(java.util.List.of(userId)).get(userId);
+        if (person != null && person.phone() != null) {
+            whatsApp.forgetDayPerson(person.phone());
+        }
     }
 }

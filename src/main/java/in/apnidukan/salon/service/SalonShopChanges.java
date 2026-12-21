@@ -58,13 +58,17 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp;
     private final in.apnidukan.salon.repo.LoyaltyStore loyalty;
     private final Clock clock;
+    /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
+    private final in.apnidukan.common.context.WhatsAppNumbers numbers;
 
     SalonShopChanges(AppointmentStore appointments, ShopDirectory shops, SalonNotices notices,
                      SalonAccessStore access, SalonStaffRepository staff, SalonClosingStore closings,
                      StaffHistoryStore staffHistory, CustomerStore customers,
                      in.apnidukan.salon.repo.BirthdayStore birthdays,
                      in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
-                     in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock) {
+                     in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock,
+                     in.apnidukan.common.context.WhatsAppNumbers numbers) {
+        this.numbers = numbers;
         this.loyalty = loyalty;
         this.customers = customers;
         this.birthdays = birthdays;
@@ -228,6 +232,7 @@ class SalonShopChanges implements ShopChangeListener {
         walkIns.forEach(w -> phones.add((String) w.get("phone")));
         walkInBirthdays.forEach(b -> phones.add((String) b.get("phone")));
         whatsApp.retire(shopId, phones, now);
+        numbers.forgetIfHeldNowhere(phones);   // MSG91's words and user ids of those no other salon holds
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
         if (!barbers.isEmpty()) {
