@@ -1519,6 +1519,32 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void oneFriendlyAccountGetsOneRequestAtATimeAndOneRatingOfASalonIn30Days() {
+        UUID account = UUID.randomUUID();
+        TestData.user(jdbc, account, PHONE);
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(10))),
+                account);
+        Reply first = walkIn(Map.of("phone", PHONE));
+        CLOCK.advance(Duration.ofMinutes(5));
+        post("/salon/appointments/" + id(first) + "/finish", Map.of(), owner);
+        // The same number again the same day, before the first was rated: no second request
+        Reply second = walkIn(Map.of("phone", PHONE));
+        CLOCK.advance(Duration.ofMinutes(5));
+        post("/salon/appointments/" + id(second) + "/finish", Map.of(), owner);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM walk_in_follow_ups WHERE prompt_to = ?", Integer.class,
+                account)).isEqualTo(1);
+        // Even if two were asked (two servers finishing at once), the second rating within 30 days is refused
+        jdbc.update("UPDATE walk_in_follow_ups SET prompt_to = ? WHERE appointment_id = ?", account, id(second));
+        assertThat(post("/bookings/" + id(first) + "/rating", Map.of("stars", 5), account).status()).isEqualTo(200);
+        assertThat(post("/bookings/" + id(first) + "/rating", Map.of("stars", 4), account).status())
+                .as("changing the same rating is fine").isEqualTo(200);
+        Reply again = post("/bookings/" + id(second) + "/rating", Map.of("stars", 5), account);
+        assertThat(again.status()).as(again.text()).isEqualTo(409);
+        assertThat(again.code()).isEqualTo("RATED_RECENTLY");
+        assertThat(count("salon_ratings")).isEqualTo(1);
+    }
+
+    @Test
     void noRatingRequestForAnAccountMadeAfterTheWalkInOrOneThatWorksThere() {
         UUID late = UUID.randomUUID();
         Reply visit = walkIn(Map.of("phone", PHONE));

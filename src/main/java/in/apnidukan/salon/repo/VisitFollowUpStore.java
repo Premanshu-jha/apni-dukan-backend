@@ -28,13 +28,17 @@ public class VisitFollowUpStore {
     /**
      * The Clozest account a walk-in's visit is asked about ("How was your visit?"), for {@code w} at salon {@code a}
      * completed at {@code d.at}: the live account with the walk-in's number, made before the walk-in was added, that
-     * doesn't work in that salon and hasn't rated it in the last 30 days (so a salon can't collect ratings by typing
-     * numbers, or by the same few people again and again). Null: none.
+     * doesn't work in that salon, hasn't rated it in the last 30 days and has no other request about this salon still
+     * open (an earlier walk-in not rated yet, within its 14 days), so a salon can't collect ratings by typing numbers, or
+     * by the same few people again and again (Nikhil's H1; BookingService.rate checks the 30 days again). Null: none.
      */
     private static final String RATER = "(SELECT u.id FROM users u WHERE u.phone = w.phone AND u.deleted_at IS NULL "
             + "AND u.created_at < w.created_at AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = u.id "
             + "AND m.shop_id = a.shop_id) AND NOT EXISTS (SELECT 1 FROM salon_ratings r WHERE r.customer_id = u.id "
-            + "AND r.shop_id = a.shop_id AND r.created_at > d.at - interval '30 days'))";
+            + "AND r.shop_id = a.shop_id AND r.created_at > d.at - interval '30 days') AND NOT EXISTS (SELECT 1 FROM "
+            + "walk_in_follow_ups p WHERE p.prompt_to = u.id AND p.shop_id = a.shop_id AND p.appointment_id <> a.id "
+            + "AND p.completed_at > d.at - interval '14 days' AND NOT EXISTS (SELECT 1 FROM salon_ratings q "
+            + "WHERE q.appointment_id = p.appointment_id)))";
 
     /**
      * When to remind the customer of appointment {@code a} to come back: 10:00 India time, the shortest come-back

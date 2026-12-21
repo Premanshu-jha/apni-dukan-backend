@@ -625,6 +625,12 @@ public class BookingService {
             // The owner, a helper or a barber booking his own salon from his customer account
             throw new ApiException(HttpStatus.CONFLICT, "OWN_SALON", "You can't rate the salon you work in.");
         }
+        if (!a.isBooking() && ratings.ratedElseSince(customerId, a.shopId(), a.id(), now.minus(WALK_IN_RATING_GAP))) {
+            // A walk-in visit typed with this account's number: one rating of a salon in 30 days (Nikhil's H1), checked
+            // under the customer's lock, so two at once can't both pass
+            throw new ApiException(HttpStatus.CONFLICT, "RATED_RECENTLY",
+                    "You rated this salon in the last 30 days. You can rate it again later.");
+        }
         if (!now.isBefore(rateUntil(a))) {
             throw new ApiException(HttpStatus.CONFLICT, "RATING_CLOSED",
                     "Visits can be rated for " + RATE_FOR.toDays() + " days. This one can't be rated any more.");
@@ -646,6 +652,9 @@ public class BookingService {
         return booked.stream().map(s -> new BookedService(s.serviceId(), s.name(), s.durationMin(),
                 s.listPricePaise() == null ? s.pricePaise() : s.listPricePaise(), s.priceIsFrom())).toList();
     }
+
+    /** A walk-in visit's rater may rate the same salon once in this long (as VisitFollowUpStore's RATER asks). */
+    static final Duration WALK_IN_RATING_GAP = Duration.ofDays(30);
 
     /** When this visit can no longer be rated: 14 days after it ended. */
     static Instant rateUntil(Appointment a) {
