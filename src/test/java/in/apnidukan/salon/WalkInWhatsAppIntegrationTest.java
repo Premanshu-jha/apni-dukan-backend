@@ -1291,13 +1291,38 @@ class WalkInWhatsAppIntegrationTest {
         // Support can't release it; a super admin can
         UUID boss = person("Prem");
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
-        assertThat(adminPost("/admin/whatsapp/holds/" + salon + "/release", Map.of(), supportPerson()).status())
+        UUID support = supportPerson();
+        // The held list: super admins only
+        assertThat(adminGet("/admin/whatsapp/holds", support).status()).isEqualTo(403);
+        Reply holds = adminGet("/admin/whatsapp/holds", boss);
+        assertThat(holds.status()).as(holds.text()).isEqualTo(200);
+        assertThat((List<?>) holds.body()).hasSize(1);
+        Map<?, ?> held = map(((List<?>) holds.body()).get(0));
+        assertThat(held.get("shopId")).isEqualTo(salon.toString());
+        assertThat(held.get("day")).isEqualTo(jdbc.queryForObject("SELECT day::text FROM whatsapp_salon_holds",
+                String.class));
+        assertThat(held.get("yeses")).isEqualTo(51);
+        assertThat(held.get("heldAt")).isNotNull();
+        assertThat(adminPost("/admin/whatsapp/holds/" + salon + "/release", Map.of(), support).status())
                 .isEqualTo(403);
         Reply released = adminPost("/admin/whatsapp/holds/" + salon + "/release", Map.of(), boss);
         assertThat(released.status()).as(released.text()).isEqualTo(200);
         assertThat(map(released.body())).containsEntry("released", 1);
         CLOCK.advance(Duration.ofMinutes(31));
         assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat((List<?>) adminGet("/admin/whatsapp/holds", boss).body()).as("released: off the list").isEmpty();
+    }
+
+    @Test
+    void exactly50NewYesesInADayDontSetOffTheBrake() {
+        for (int i = 0; i < 49; i++) {
+            pastWalkIn(String.format("98400%05d", i), CLOCK.instant().minus(Duration.ofMinutes(1)));
+        }
+        Instant end = keptTime();   // the 50th new yes today: still within the limit
+        CLOCK.set(end);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(count("whatsapp_messages WHERE reason = 'HELD'")).isZero();
+        assertThat(count("whatsapp_salon_holds")).isZero();
     }
 
     @Test
@@ -1503,6 +1528,34 @@ class WalkInWhatsAppIntegrationTest {
         dueComeBackNow(PHONE);
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK'")).isEqualTo(1);
+    }
+
+    @Test
+    void aComeBackNotSentWithin7DaysOfBeingDueIsDropped() {
+        UUID account = UUID.randomUUID();
+        TestData.user(jdbc, account, PHONE);
+        madeLongAgo(account);
+        pastWalkIn(PHONE, CLOCK.instant().minus(Duration.ofDays(30)));
+        UUID visit = jdbc.queryForObject("SELECT appointment_id FROM walk_in_contacts WHERE phone = ? "
+                + "ORDER BY created_at DESC LIMIT 1", UUID.class, PHONE);
+        // Queued (due) 7 days and a minute ago, never sent since (say the queue was stopped): dropped, TOO_LATE
+        comeBackQueuedAt(visit, CLOCK.instant().minus(Duration.ofDays(7)).minus(Duration.ofMinutes(1)));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK' AND status = 'SKIPPED' AND reason = 'TOO_LATE'"))
+                .isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isZero();
+        // One queued a minute under 7 days ago still goes
+        jdbc.update("DELETE FROM whatsapp_messages");
+        comeBackQueuedAt(visit, CLOCK.instant().minus(Duration.ofDays(7)).plus(Duration.ofMinutes(1)));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isEqualTo(1);
+    }
+
+    private void comeBackQueuedAt(UUID visit, Instant at) {
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, status, "
+                + "created_at, updated_at) VALUES (?, ?, ?, 'COME_BACK', ?, 'en', ARRAY['Haircut', 'Sharma Hair'], ?, "
+                + "'READY', ?, ?)", UUID.randomUUID(), salon, PHONE, visit, Timestamp.from(CLOCK.instant()),
+                Timestamp.from(at), Timestamp.from(at));
     }
 
     @Test
@@ -2149,6 +2202,10 @@ class WalkInWhatsAppIntegrationTest {
 
     private Reply put(String path, Object body, UUID who) {
         return call(HttpMethod.PUT, path, body, who, null);
+    }
+
+    private Reply adminGet(String path, UUID who) {
+        return send(HttpMethod.GET, path, null, token(who, true), null);
     }
 
     private Reply adminPost(String path, Object body, UUID who) {
