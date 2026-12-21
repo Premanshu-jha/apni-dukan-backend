@@ -137,6 +137,7 @@ Body: `{app, clientMessageId, message?, fileIds?, topic?, bookingId?, about?}`
 | 400 | `FILE_NOT_FOUND` | a file not theirs, or deleted after a day unsent |
 | 404 | `BOOKING_NOT_FOUND` | not the caller's booking, nor a walk-in visit their account was asked to rate (the same answer whether or not it exists) |
 | 409 | `FILE_ALREADY_SENT` | a file that went with another message |
+| 503 | `SERVICE_BUSY` | the database is too busy to take it now; `Retry-After` (the apps' outboxes try again) |
 | 429 | `TOO_MANY_MESSAGES` | over 60 messages an hour, or 150 in 24 hours (100 without a verified email); `Retry-After` |
 | 429 | `TOO_MANY_REQUESTS` | over 120 calls a minute, reading and writing together; `Retry-After`. While Redis doesn't answer nobody is refused (the messages' limits are the database's) |
 

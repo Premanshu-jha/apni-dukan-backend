@@ -68,6 +68,13 @@ class PlanRulesTest {
     }
 
     @Test
+    void afterTheTrialStartsFirstAutoPayChargeOnItsWayIsStart() {
+        // Neha's N6 (the removed cap test was its only check): Start's AutoPay running after the trial is Start
+        Instant after = TRIAL_END.plus(Duration.ofHours(2));
+        assertThat(PlanRules.inEffect(row(null, "AUTHENTICATED", "START", null, null), after)).isEqualTo(Plan.START);
+    }
+
+    @Test
     void aProFirstMonthSwitchedToGrowByASecondChargeAndARefundNeverBackdatesToTheTrialsEnd() {
         // Neha's follow-up: the trial ends 16 Jan, the first month is paid on Pro; on 20 Jan a second charge for the
         // month, the other refunded (SubscriptionStore.paidByInstead), leaves paid_plan GROW. Pro ended on 20 Jan,

@@ -1348,6 +1348,24 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void aThankYouIsDropped3DaysAfterItWasQueuedAndNotSentForAMissedOrCancelledVisit() {
+        // Sneha's M1: TOO_LATE (3 days), CHANGED for a no-show and for a cancelled visit, each asserted by its reason
+        Instant end = keptTime();
+        CLOCK.set(end.plus(Duration.ofDays(3)).plusSeconds(1));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'TOO_LATE'")).isEqualTo(1);
+        for (String status : List.of("NO_SHOW", "CANCELLED_BY_SALON")) {
+            Reply visit = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+            jdbc.update("UPDATE appointments SET status = ? WHERE id = ?", status, id(visit));
+            CLOCK.advance(Duration.ofMinutes(31));
+            assertThat(whatsApp.runOnce()).isZero();
+            assertThat(jdbc.queryForObject("SELECT status || ' ' || reason FROM whatsapp_messages WHERE ref_id = ?",
+                    String.class, id(visit))).as(status).isEqualTo("SKIPPED CHANGED");
+        }
+        assertThat(SENT).isEmpty();
+    }
+
+    @Test
     void aKeptWalkInThatNeverStartedIsNotThankedAtItsPlannedEnd() {
         Instant at = NOW.plus(Duration.ofHours(3));
         Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
