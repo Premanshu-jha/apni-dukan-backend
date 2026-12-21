@@ -115,6 +115,10 @@ public class WalkInRetentionJob {
         } while (n == BATCH);
         marks.advance(NAMES_MARK, before, now);
         do {
+            n = statements.run(() -> birthdays.eraseWalkInBirthdays(BATCH));   // written by an older server meanwhile
+            gone += n;
+        } while (n == BATCH);
+        do {
             n = statements.run(() -> birthdays.deleteOrphans(BATCH));
             gone += n;
         } while (n == BATCH);

@@ -693,7 +693,11 @@ class WalkInWhatsAppIntegrationTest {
                 + "number's visit keeps its name").isEqualTo(1);
         assertThat(count("birthday_sent")).isZero();
         assertThat(count("walk_in_birthdays WHERE phone = '" + PHONE + "'")).isZero();
-        assertThat(count("walk_in_birthdays WHERE phone = '9848099999'")).isEqualTo(1);
+        assertThat(count("walk_in_birthdays WHERE phone = '9848099999'"))
+                .as("every walk-in birthday is erased now, an older server's too").isZero();
+        // One an older server writes again meanwhile
+        jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
+                + "VALUES (?, '9848099999', 5, 6, ?, now())", salon, owner);
 
         // The second number's come-back row and a message waiting for it (M11 takes them too)
         UUID visit = UUID.randomUUID();

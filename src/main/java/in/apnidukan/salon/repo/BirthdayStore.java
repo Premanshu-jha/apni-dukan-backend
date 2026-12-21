@@ -58,6 +58,20 @@ public class BirthdayStore {
      * Birthdays whose number has no walk-in row left at that salon (the number went: a cancelled or no-show walk-in,
      * the 12-month delete, support deleting it): the birthday goes with it (M10). Up to {@code limit}.
      */
+    /**
+     * Every walk-in birthday, up to {@code limit} (Siddharth's L4, Sneha's M3): this code never writes one (V270 erased
+     * them, DPDP s. 8(7)), but a server from before this round still does during the switch or after a rollback. The
+     * salons' "wished this year" marks for numbers go with them. Returns how many birthdays went.
+     */
+    public int eraseWalkInBirthdays(int limit) {
+        int n = jdbc.update("DELETE FROM walk_in_birthdays WHERE (shop_id, phone) IN (SELECT shop_id, phone FROM "
+                + "walk_in_birthdays LIMIT ?)", limit);
+        if (n > 0) {
+            jdbc.update("DELETE FROM birthday_sent WHERE who LIKE 'P%'");
+        }
+        return n;
+    }
+
     public int deleteOrphans(int limit) {
         return jdbc.update("""
                 DELETE FROM walk_in_birthdays b WHERE (b.shop_id, b.phone) IN (
