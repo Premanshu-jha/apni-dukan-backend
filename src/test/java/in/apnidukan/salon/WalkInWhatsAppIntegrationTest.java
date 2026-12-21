@@ -1483,6 +1483,42 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void theRaterMayNameTheWalkInVisitToSupportAndIsNotOfferedARatingOnceHeWorksThere() {
+        UUID account = UUID.randomUUID();
+        TestData.user(jdbc, account, PHONE);
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(10))),
+                account);
+        Reply visit = walkIn(Map.of("phone", PHONE));
+        CLOCK.set(NOW.plus(Duration.ofMinutes(20)));
+        post("/salon/appointments/" + id(visit) + "/finish", Map.of(), owner);
+        assertThat(followUps.runOnce()).isEqualTo(1);
+        Reply seen = get("/bookings/" + id(visit), account);
+        assertThat(map(seen.body()).get("rateUntil")).as(seen.text()).isNotNull();
+        assertThat(map(seen.body()).get("bookingNo")).as("a walk-in has no booking number").isNull();
+        // The support chat may name it, for the rater only
+        Map<String, Object> m = new HashMap<>(Map.of("app", "CUSTOMER", "clientMessageId", UUID.randomUUID().toString(),
+                "message", "The haircut was uneven", "topic", "SALON_PROBLEM", "bookingId", id(visit).toString()));
+        Reply sent = post("/helpdesk/chat/messages", m, account);
+        assertThat(sent.status()).as(sent.text()).isEqualTo(201);
+        Map<String, Object> shown = map(map(map(sent.body()).get("message")).get("visit"));
+        assertThat(shown).containsEntry("bookingId", id(visit).toString()).containsEntry("salonName", "Sharma Hair")
+                .containsEntry("status", "COMPLETED");
+        assertThat(shown.get("bookingNo")).isNull();
+        UUID someone = person("Someone");
+        m.put("clientMessageId", UUID.randomUUID().toString());
+        Reply refused = post("/helpdesk/chat/messages", m, someone);
+        assertThat(refused.status()).as(refused.text()).isEqualTo(404);
+        assertThat(refused.code()).isEqualTo("BOOKING_NOT_FOUND");
+        // He joins the salon as a helper: the visit is no longer offered for rating, as the rating is refused
+        TestData.member(jdbc, salon, account, "HELPER");
+        Reply now = get("/bookings/" + id(visit), account);
+        assertThat(map(now.body()).get("rateUntil")).as(now.text()).isNull();
+        Reply rated = post("/bookings/" + id(visit) + "/rating", Map.of("stars", 5), account);
+        assertThat(rated.status()).isEqualTo(409);
+        assertThat(rated.code()).isEqualTo("OWN_SALON");
+    }
+
+    @Test
     void noRatingRequestForAnAccountMadeAfterTheWalkInOrOneThatWorksThere() {
         UUID late = UUID.randomUUID();
         Reply visit = walkIn(Map.of("phone", PHONE));

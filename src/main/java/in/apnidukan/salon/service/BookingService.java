@@ -638,7 +638,7 @@ public class BookingService {
         ratings.save(rating, before.orElse(null));
         followUps.ratedNow(a.id());   // waits for a round about to queue the request, so the cancel below sees it
         notifications.cancelPending(a.id(), VisitFollowUpJob.RATE_TYPE);
-        return view(a, now);
+        return view(a, now, customerId);
     }
 
     /** A booking's services at the prices they were booked at before any offer (a move prices them again). */
@@ -814,7 +814,7 @@ public class BookingService {
     /** One of my bookings; 404 for anyone else's. */
     @Transactional(readOnly = true)
     public BookingView booking(UUID customerId, UUID bookingId) {
-        return view(mineOrAsked(customerId, appointments.find(bookingId)), now());
+        return view(mineOrAsked(customerId, appointments.find(bookingId)), now(), customerId);
     }
 
     /**
@@ -1278,10 +1278,20 @@ public class BookingService {
     // ---------- views ----------
 
     private BookingView view(Appointment a, Instant now) {
-        return views(List.of(a), now).get(0);
+        return views(List.of(a), now, null).get(0);
+    }
+
+    /** As seen by {@code viewer}: a walk-in visit has no customer, so whether it may be rated is the viewer's (the rater's). */
+    private BookingView view(Appointment a, Instant now, UUID viewer) {
+        return views(List.of(a), now, viewer).get(0);
     }
 
     private List<BookingView> views(List<Appointment> list, Instant now) {
+        return views(list, now, null);
+    }
+
+    /** @param viewer who looks (null: the bookings' own customer, all the same person's) */
+    private List<BookingView> views(List<Appointment> list, Instant now, UUID viewer) {
         Map<UUID, List<BookedService>> booked = appointments.services(list.stream().map(Appointment::id).toList());
         // Every barber of the page (who each is with, and who was asked for) in one read
         Map<UUID, SalonStaff> barbers = list.isEmpty() ? Map.of() : staff.findAllById(list.stream()
@@ -1303,8 +1313,10 @@ public class BookingService {
         Map<UUID, RatingStore.Rating> rated = ratings.forAppointments(list.stream()
                 .filter(a -> a.status() == AppointmentStatus.COMPLETED).map(Appointment::id).toList());
         // A customer's own list: the salon they work in, if any, isn't offered for rating (409 OWN_SALON)
-        UUID worksAt = list.isEmpty() || list.get(0).customerId() == null ? null
-                : memberships.find(list.get(0).customerId()).map(ShopMemberships.Membership::shopId).orElse(null);
+        // (a walk-in visit has no customer: then the viewer, the account asked to rate it, as rate() checks it)
+        UUID who = viewer != null ? viewer : list.isEmpty() ? null : list.get(0).customerId();
+        UUID worksAt = who == null ? null
+                : memberships.find(who).map(ShopMemberships.Membership::shopId).orElse(null);
         Map<UUID, Boolean> pausedNow = new HashMap<>();
         for (UUID id : shopIds) {
             if (!salons.containsKey(id)) {

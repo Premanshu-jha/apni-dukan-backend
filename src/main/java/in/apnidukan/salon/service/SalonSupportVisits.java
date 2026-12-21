@@ -19,15 +19,21 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-/** {@link SupportVisits}: the bookings, with their salons' and barbers' names. */
+/**
+ * {@link SupportVisits}: the bookings, with their salons' and barbers' names; and a walk-in visit for the one account
+ * asked to rate it (walk_in_follow_ups.prompt_to, as GET /bookings/{id}), which has no booking number.
+ */
 @Service
 public class SalonSupportVisits implements SupportVisits {
 
     private final AppointmentStore appointments;
     private final SalonStaffRepository staff;
     private final ShopDirectory shops;
+    private final in.apnidukan.salon.repo.VisitFollowUpStore followUps;
 
-    public SalonSupportVisits(AppointmentStore appointments, SalonStaffRepository staff, ShopDirectory shops) {
+    public SalonSupportVisits(AppointmentStore appointments, SalonStaffRepository staff, ShopDirectory shops,
+                              in.apnidukan.salon.repo.VisitFollowUpStore followUps) {
+        this.followUps = followUps;
         this.appointments = appointments;
         this.staff = staff;
         this.shops = shops;
@@ -36,7 +42,8 @@ public class SalonSupportVisits implements SupportVisits {
     @Override
     @Transactional(readOnly = true)
     public Optional<Visit> ofCustomer(UUID customerId, UUID bookingId) {
-        return appointments.find(bookingId).filter(a -> a.isBooking() && customerId.equals(a.customerId()))
+        return appointments.find(bookingId).filter(a -> a.isBooking() ? customerId.equals(a.customerId())
+                        : followUps.walkInRater(a.id()).filter(customerId::equals).isPresent())
                 .map(a -> visit(a, shops.find(a.shopId()).orElse(null),
                         staff.findById(a.staffId()).map(SalonStaff::getName).orElse(null)));
     }
