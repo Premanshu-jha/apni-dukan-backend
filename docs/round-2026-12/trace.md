@@ -17,6 +17,11 @@ reading: a migration that has run is never edited.
 | Walk-in messages | The 1-hour reminder goes; thank-you comes; first-message links go; the tick's words get a new version | STOP list, yeses given before and what they covered, month caps |
 | Plan texts | Every place that says "reminder an hour before on WhatsApp", lists plan features or caps | Prices Rs 499, Rs 999, Rs 1,999; 150 and 300; the plan never shown to customers |
 
+**Built on `feat/round-2026-12` (salon side):** the registration step, the licence job, its alerts and expiry messages, the follow-up
+list, the badge and `licensedUntil` are off for salons by shop type (`Shop.checkable`, `LicenceCheckStore`, `ShopService.setDocument`).
+Left for later: deleting the licence files salons already stored (waits for the approved policy text), and the apps' and
+websites' own step and badge texts.
+
 Two things the search turned up for whoever builds these:
 - **The licence code is shared with kirana.** `LicenceCheckJob`, `LicenceRules` and `RegistrationDocType` serve both. The salon
   side is switched off by shop type, not by deleting classes.

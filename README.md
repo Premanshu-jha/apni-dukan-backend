@@ -1946,6 +1946,15 @@ customers too, so a helper sees an online customer's number on that booking whil
 though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
 that customer; it was so before this round).
 
+### Salon sign-up: level, brands, photos, no licence (V263–V266; round 2026-12)
+
+The contract is in `docs/round-2026-12/api.md`, part 5. A salon picks a level (`shops.level`; a brand level waits in
+`level_requested` until our team links its `brands` row and approves); each branch is its own salon. Photos are kept one by
+one in `shop_photos` (the owner's and the front photo stay in `shops` too, for older apps): customers see only what a person
+approved (`shops.shown_photo_file_id`, `shop_photos.shown`), and a replaced photo stays up until its successor is approved.
+Approving a salon whose owner's photo nobody approved needs `sameOwner`. A salon is never asked for a trade licence, nor is one
+read, reminded or badged (`Shop.checkable`: kiranas only). `GET /salons/count` counts with the same statement as the list.
+
 ### Choosing a barber, and "Best at" (V251–V254; round 2026-12)
 
 The contract is in `docs/round-2026-12/api.md`, part 2. `appointments.requested_staff_id` is who the customer asked for

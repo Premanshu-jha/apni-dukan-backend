@@ -38,6 +38,10 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
     LIKE 'TEAM!_%' ESCAPE '!' AND status = 'PENDING';`. Run it **twice**: just
     before the rollback (an old server may start while a new one still runs), and again once the new servers have stopped (they
     may have added more).
+  - Left behind by a rollback of the sign-up part: levels, brands and photo states stay in their tables, unseen. The old code shows
+    a salon's front photo as the shop's own column says, which is the newest one the owner sent, even if our team hasn't looked at
+    it yet; and it asks a new salon for a trade licence again (optional there, as before). **Order for a rollback: the admin website
+    first, then the backend**, as the old admin can't send `sameOwner`.
   - "Best at" ticks stay in the database, unseen. The old code doesn't know the rule that a service switched off leaves the
     list, so after coming back an owner may find a tick on a service he switched off and on meanwhile; he unticks it.
   - The worker's new `X-Helpdesk-Copy-Failed` header is ignored by the old backend: no alert, the sender still tries again.
@@ -56,7 +60,8 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   - "Delete without the app" stays 15 days: that is our promise about deletions, not complaints.
 - **Migrations:** V251-V254 choose a barber (the column, its key and the checks apart, so none waits for a booking being made);
   V255-V256 salon category and staff number; V257-V259 support chat and voice messages; V260 the team's notifications; V261-V262
-  how far the chat was read, and an index for its lines. Yearly income, city search and Google need none. No CHECK list is
+  how far the chat was read, and an index for its lines; V263-V266 level and brands, the photos one by one (the shop's columns, the
+  two tables, then their keys and checks validated, then two indexes built `CONCURRENTLY`). Yearly income, city search and Google need none. No CHECK list is
   rewritten twice.
 
 ## 1. Support chat
@@ -367,7 +372,8 @@ sees there are no inside photos.
 said), `videoFromCamera`, and `level {now, requested, brandName, branchName, brand}`; `brand {id, name, branches}` or null.
 - `POST .../approve` gains `sameOwner`. **For a salon whose owner's photo wasn't approved yet it must be true**: "The same person as
   on our call or video", else 409 `OWNER_NOT_CHECKED`. It is written on the timeline (`ownerChecked`). The photo is asked for
-  only for this, so it is really used.
+  only for this, so it is really used. Sending a salon back or asking for a fix never turns the owner's own photo `OK`: only an
+  approval does.
 - Approving makes every photo `OK`, and a requested level the salon's. 409 `PHOTOS_NOT_CHECKED` while one is `SENT_BACK` (the owner
   hasn't taken it again); 409 `BRAND_NOT_LINKED` for a requested brand level without its brand: link it, or set another level.
 - `POST .../reject` and `.../ask-to-fix` gain `photos: [{photoId, reasons}]`; with it, `reasonCodes` and `reason` may be left out.
