@@ -276,7 +276,9 @@ included). No feature is removed; the channel changes. `WalkInWhatsApp`, its que
   account gets none. The account must have come-back reminders on (`/me/salon-preferences`), have been made before the
   number's latest walk-in there, and not work in that salon (the rating's guards); the Dashboard's "Clozest reminds" counts the
   same people. Birthday wishes come also from Grow/Pro salons where the account's number had a completed walk-in added after
-  the account was made (Premanshu, 21 Dec 2026), in the same day order (2 hours apart, at most 6, latest visited first). App customers' own come-backs (`VisitFollowUpJob`) and birthday wishes (`APP_WISH`, `BirthdayJob`) are
+  the account was made (Premanshu, 21 Dec 2026), in the same day order (2 hours apart, at most 6, latest visited first).
+  Such a salon sends the wish but never sees the account's birthday (Customers list, customer page): only salons the account
+  booked in the app see it, as before. App customers' own come-backs (`VisitFollowUpJob`) and birthday wishes (`APP_WISH`, `BirthdayJob`) are
   unchanged in what they say.
 - **One person's day**: come-backs and wishes from several salons go **2 hours apart** (`app.whatsapp.walk-in.gap-hours`), in
   one order, **the salon they visited last first** (walk-ins of the number and bookings of the account; ties: the one queued
