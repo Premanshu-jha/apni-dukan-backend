@@ -624,17 +624,13 @@ public class SalonDayService {
         if (!CustomerStore.WORDS.contains(words)) {
             throw SalonCalendar.invalid("waWords", "is not a version of the tick's words");
         }
-        // P5: a new yes is given only under the current words (an older app sends none: refused, so it can't record a
-        // yes the customer wasn't shown); yeses already kept under the first words keep working
-        if (whatsappOk && !CustomerStore.WORDS_CURRENT.equals(words)) {
+        // P5: a new yes is given only under words the customer was shown: today's (21 Dec 2026), or those of 17 Dec that
+        // today's partner app still shows (kept, covering nothing any more); an app that sends none is refused
+        if (whatsappOk && CustomerStore.WORDS_REMINDERS_ONLY.equals(words)) {
             throw SalonCalendar.invalid("waWords", "a new yes needs the current words (" + CustomerStore.WORDS_CURRENT
                     + ")");
         }
-        java.time.MonthDay birthday = birthday(in.birthdayMonth(), in.birthdayDay());
-        if (birthday != null && (phone == null || Boolean.FALSE.equals(in.whatsappOk())
-                || whatsappOk && !CustomerStore.WORDS_CURRENT.equals(words))) {
-            throw SalonCalendar.invalid("birthdayMonth", "needs the number and its WhatsApp yes (the current words)");
-        }
+        // Walk-ins' birthdays aren't kept since 21 Dec 2026 (no wish goes on WhatsApp): an older app's are ignored
         Caller c = access.walkIns(userId);
         UUID requestId = requestId(idempotencyKey);
         appointments.lockCustomer(c.userId());   // the same person's retries run one after the other
@@ -733,22 +729,10 @@ public class SalonDayService {
             if (Boolean.FALSE.equals(in.whatsappOk())) {
                 whatsApp.touchKeptTimes(c.shopId(), phone);   // a yes ended: its kept times' reminder lines go
             }
-            if (birthday != null) {
-                if (yes.isEmpty() || !yes.get().birthdays()) {
-                    // A number whose yes is under the first words (or none): no birthday without the new yes
-                    throw SalonCalendar.invalid("birthdayMonth", "needs this number's WhatsApp yes (the current "
-                            + "words): tick it first");
-                }
-                birthdays.saveWalkIn(c.shopId(), phone, birthday, c.userId(), now);
-            }
-            // Grow: a thank-you when the services end (the words of the yes must cover it); checked again when it goes
-            if (yes.isPresent() && yes.get().thankYou() && features.grow(c.shopId())) {
+            // Every plan: a thank-you when the services end (the words of the yes must cover it); checked again when it
+            // goes. No other WhatsApp message goes to walk-ins (the kept time's reminder went on 21 Dec 2026)
+            if (yes.isPresent() && yes.get().thankYou()) {
                 whatsApp.queueThankYou(a, phone, salonCard(c.shopId()).name(), yes.get().language(), now);
-            }
-            // Grow: a kept time gets its WhatsApp reminder an hour before (if kept more than 75 minutes ahead)
-            if (later && yes.isPresent() && features.grow(c.shopId())) {
-                whatsApp.queueKeptTime(a, phone, salonCard(c.shopId()).name(), barber.name(), yes.get().language(),
-                        now);
             }
         }
         appointments.event(a.id(), now, c.userId(), later ? "WALK_IN_KEPT" : "WALK_IN_STARTED", null);

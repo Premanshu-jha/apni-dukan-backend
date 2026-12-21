@@ -68,10 +68,28 @@ public class SalonWhatsAppController {
         return whatsApp.removeBirthday(currentUser.get().userId(), id);
     }
 
-    /** This month's WhatsApp messages and the cap (Subscription); cap 0 on Start. */
+    /** This month's WhatsApp thank-yous (Subscription); cap 0: no monthly count since 21 Dec 2026. */
     @GetMapping("/api/v1/salon/whatsapp/month")
     public WalkInWhatsApp.MonthView month() {
         return whatsApp.month(currentUser.get().userId());
+    }
+
+    /** The salon's own line in its in-app come-back reminders and birthday wishes (owner and helpers). */
+    @GetMapping("/api/v1/salon/message-lines")
+    public SalonWhatsApp.MessageLines messageLines() {
+        return whatsApp.messageLines(currentUser.get().userId());
+    }
+
+    /**
+     * Sets them (owner; Grow and Pro): {comeBack?, birthday?}, each at most 100 characters; left out stays, "" removes.
+     * 400 VALIDATION_FAILED, 403, 409 PLAN_FEATURE.
+     */
+    @PutMapping("/api/v1/salon/message-lines")
+    public SalonWhatsApp.MessageLines setMessageLines(@RequestBody MessageLinesRequest body) {
+        return whatsApp.setMessageLines(currentUser.get().userId(), body.comeBack(), body.birthday());
+    }
+
+    public record MessageLinesRequest(@Size(max = 400) String comeBack, @Size(max = 400) String birthday) {
     }
 
     /** The customer app: their own birthday (null when none). */

@@ -29,10 +29,13 @@ public class SalonWhatsApp {
     private final SalonFeatures features;
     private final NumberReads numberReads;
     private final Clock clock;
+    private final in.apnidukan.salon.repo.SalonMessageLineStore lines;
 
     public SalonWhatsApp(SalonAccess access, CustomerStore customers, BirthdayStore birthdays,
                          in.apnidukan.common.context.WhatsAppOptOuts optOuts, WalkInWhatsApp whatsApp,
-                         SalonFeatures features, NumberReads numberReads, Clock clock) {
+                         SalonFeatures features, NumberReads numberReads, Clock clock,
+                         in.apnidukan.salon.repo.SalonMessageLineStore lines) {
+        this.lines = lines;
         this.numberReads = numberReads;
         this.access = access;
         this.customers = customers;
@@ -45,14 +48,14 @@ public class SalonWhatsApp {
 
     /**
      * A number's state at this salon, for the walk-in form (W01 to W14).
-     * @param whatsApp     YES (a yes under the current words: no tick, W12/W14), YES_OLD_WORDS (a yes under the first
-     *                     words, reminders only: the normal tick shows, W13), STOPPED (replied STOP: one line, no
-     *                     tick, W05), NO (no yes at this salon: the normal tick, W01; a yes at another salon counts
-     *                     only there)
-     * @param birthday     its birthday at this salon, or null
-     * @param available    the salon's plan has WhatsApp (Grow, Pro) and WhatsApp is set up (Deepak 3): false on Start
-     *                     or before it is set up, where the tick and its WhatsApp lines aren't shown
-     * @param capUsedUp    this month's messages are used up (W04's line); null on Start
+     * @param whatsApp     YES (a yes under the current words, the thank-you: no tick, W12/W14), YES_OLD_WORDS (a yes
+     *                     under older words, which cover nothing that goes on WhatsApp now: the normal tick shows,
+     *                     W13), STOPPED (replied STOP: one line, no tick, W05), NO (no yes at this salon: the normal
+     *                     tick, W01; a yes at another salon counts only there)
+     * @param birthday     always null since 21 Dec 2026 (walk-ins' birthdays aren't kept)
+     * @param available    WhatsApp is set up (Deepak 3), on every plan (the thank-you): false before it is set up, where
+     *                     the tick and its WhatsApp lines aren't shown
+     * @param capUsedUp    always null since 21 Dec 2026: there is no monthly count (W04's line goes)t
      * @param since        when the yes (or the STOP) was given; null for NO
      */
     public record NumberState(String whatsApp, Instant since, Birthday birthday, boolean available,
@@ -76,10 +79,8 @@ public class SalonWhatsApp {
         Caller c = access.walkIns(userId);
         String phone = SalonDayService.walkInPhone(typed);
         numberReads.require(userId, typed);   // 120 distinct numbers an hour, with the loyalty number and the prices
-        MonthDay day = birthdays.walkIn(c.shopId(), phone).orElse(null);
         State s = state(c.shopId(), phone);
-        return new NumberState(s.state(), s.since(), Birthday.of(day), features.grow(c.shopId()) && whatsApp.live(),
-                capUsedUp(c.shopId()));
+        return new NumberState(s.state(), s.since(), null, whatsApp.live(), null);
     }
 
     /**
@@ -96,26 +97,20 @@ public class SalonWhatsApp {
             return new State("STOPPED", stopped.get());
         }
         return customers.whatsAppYesOf(shopId, phone)
-                .map(y -> new State(y.birthdays() ? "YES" : "YES_OLD_WORDS", y.at()))
+                .map(y -> new State(y.thankYou() ? "YES" : "YES_OLD_WORDS", y.at()))
                 .orElse(new State("NO", null));
-    }
-
-    private Boolean capUsedUp(UUID shopId) {
-        WalkInWhatsApp.MonthView m = whatsApp.month(shopId);
-        return m.cap() == 0 ? null : m.used() >= m.cap();
     }
 
     /**
      * A customer's WhatsApp and birthday rows on their page (owner and helpers).
      * @param whatsApp       a walk-in's state (as NumberState); null for an online customer or a walk-in without a
      *                       number (C09)
-     * @param birthday       a walk-in's birthday at this salon, or an online customer's own (only for a Grow or Pro
-     *                       salon they completed a visit at in the last 12 months: shown with one line, wished in the
-     *                       app); null when none or not shown
+     * @param birthday       an online customer's own (only for a Grow or Pro salon they completed a visit at in the
+     *                       last 12 months: shown with one line, wished in the app); null when none or not shown, and
+     *                       for every walk-in since 21 Dec 2026
      * @param online         the birthday is the customer's own, typed in the customer app (read-only here)
      * @param wishedOn       when this salon last wished them (only shown once a wish went); null when never
-     * @param canAddBirthday a walk-in with a yes under the current words and no birthday yet (C06 otherwise), while
-     *                       WhatsApp is set up (its wish goes on WhatsApp; Deepak 3)
+     * @param canAddBirthday always false since 21 Dec 2026
      * @param since          when the yes (or the STOP) was given; null otherwise
      */
     public record CustomerRows(String whatsApp, Instant since, Birthday birthday, boolean online, Instant wishedOn,
@@ -139,34 +134,18 @@ public class SalonWhatsApp {
             return new CustomerRows(null, null, null, false, null, false);
         }
         State state = state(c.shopId(), key.phone());
-        MonthDay day = birthdays.walkIn(c.shopId(), key.phone()).orElse(null);
-        return new CustomerRows(state.state(), state.since(), Birthday.of(day), false,
-                birthdays.lastWished(c.shopId(), "P" + key.phone()),
-                grow && "YES".equals(state.state()) && day == null && whatsApp.live());
+        return new CustomerRows(state.state(), state.since(), null, false, null, false);
     }
 
     /**
-     * Adds (or changes) a walk-in customer's birthday from their page: only with a yes under the current words (409
-     * BIRTHDAY_NEEDS_YES otherwise), on Grow or Pro (409 PLAN_FEATURE). 400 VALIDATION_FAILED for a day the month
-     * doesn't have.
+     * Adding a walk-in customer's birthday: 409 BIRTHDAY_NOT_KEPT since 21 Dec 2026 (no wish goes on WhatsApp, so it
+     * isn't kept: DPDP s. 8(7)). Kept as an endpoint so older apps get a clear answer.
      */
-    @Transactional
+    @Transactional(readOnly = true)
     public CustomerRows addBirthday(UUID userId, UUID customerRef, Integer month, Integer day) {
-        Caller c = access.ownerOrHelper(userId);
-        MonthDay d = SalonDayService.birthday(month, day);
-        if (d == null) {
-            throw SalonCalendar.invalid("birthdayMonth", "is needed, with birthdayDay");
-        }
-        CustomerStore.Key key = customers.key(c.shopId(), customerRef).orElseThrow(SalonWhatsApp::noCustomer);
-        if (!features.grow(c.shopId())) {
-            throw planFeature();
-        }
-        if (key.phone() == null || !"YES".equals(state(c.shopId(), key.phone()).state())) {
-            throw new ApiException(HttpStatus.CONFLICT, "BIRTHDAY_NEEDS_YES",
-                    "A birthday can be kept only for a number that said yes to WhatsApp from Clozest for this salon.");
-        }
-        birthdays.saveWalkIn(c.shopId(), key.phone(), d, c.userId(), clock.instant());
-        return customer(userId, customerRef);
+        access.ownerOrHelper(userId);
+        throw new ApiException(HttpStatus.CONFLICT, "BIRTHDAY_NOT_KEPT", "Walk-ins' birthdays aren't kept any more. "
+                + "Customers who use the Clozest app add their own, and get the salon's wish there.");
     }
 
     /** Removes a walk-in customer's birthday at once (owner and helpers). */
@@ -180,11 +159,78 @@ public class SalonWhatsApp {
         return customer(userId, customerRef);
     }
 
-    /** This month's WhatsApp messages and the plan's cap (Subscription, S01 to S03). */
+    /** This month's WhatsApp thank-yous (Subscription's line); no monthly count since 21 Dec 2026 (cap 0). */
     @Transactional(readOnly = true)
     public WalkInWhatsApp.MonthView month(UUID userId) {
         Caller c = access.caller(userId);
         return whatsApp.month(c.shopId());
+    }
+
+    // ---------- the salon's own line in its in-app messages ----------
+
+    /** A salon's line is at most this long (letters, any script). */
+    static final int LINE_MAX = 100;
+    /** A run of 6 or more digits, also written apart: a phone number, an account, a code. */
+    private static final java.util.regex.Pattern DIGITS = java.util.regex.Pattern.compile(
+            "\\p{Nd}(?:[ ().+-]{0,2}\\p{Nd}){5,}");
+
+    /**
+     * The salon's own line in its in-app come-back reminder and birthday wish; null for none.
+     * @param plan the salon's plan has these messages (Grow and Pro): otherwise the lines are kept but not used
+     */
+    public record MessageLines(String comeBack, String birthday, boolean plan) {
+    }
+
+    /** The salon's lines (owner and helpers). */
+    @Transactional(readOnly = true)
+    public MessageLines messageLines(UUID userId) {
+        Caller c = access.ownerOrHelper(userId);
+        java.util.Map<String, String> mine = lines.of(c.shopId());
+        return new MessageLines(mine.get(in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK),
+                mine.get(in.apnidukan.salon.repo.SalonMessageLineStore.BIRTHDAY), features.grow(c.shopId()));
+    }
+
+    /**
+     * Sets the salon's lines (owner, Grow and Pro: 409 PLAN_FEATURE otherwise): a field left out stays, an empty one
+     * removes the line. Each is used from the next message that goes, also those already waiting. 400 VALIDATION_FAILED
+     * naming the field for more than {@value #LINE_MAX} characters, a line break, a hidden or direction-changing
+     * character, a link, or a run of 6 or more digits (a phone number).
+     */
+    @Transactional
+    public MessageLines setMessageLines(UUID userId, String comeBack, String birthday) {
+        Caller c = access.owner(userId);
+        if (!features.grow(c.shopId())) {
+            throw planFeature();
+        }
+        java.time.Instant now = clock.instant();
+        if (comeBack != null) {
+            lines.put(c.shopId(), in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK, line("comeBack", comeBack),
+                    c.userId(), now);
+        }
+        if (birthday != null) {
+            lines.put(c.shopId(), in.apnidukan.salon.repo.SalonMessageLineStore.BIRTHDAY, line("birthday", birthday),
+                    c.userId(), now);
+        }
+        return messageLines(userId);
+    }
+
+    /** A line as kept: null for an empty one (removed); 400 naming {@code field} for one a message mustn't carry. */
+    static String line(String field, String typed) {
+        if (typed.isBlank()) {
+            return null;
+        }
+        if (typed.chars().anyMatch(ch -> ch == '\n' || ch == '\r' || ch == 0x2028 || ch == 0x2029 || ch == 0x85)) {
+            throw SalonCalendar.invalid(field, "must be one line");
+        }
+        String clean = in.apnidukan.common.text.TextCleaner.clean(
+                new in.apnidukan.common.text.TextCleaner.TextField(field, 1, LINE_MAX), typed);
+        if (in.apnidukan.common.notify.LockScreenName.hasLink(clean)) {
+            throw SalonCalendar.invalid(field, "can't have a link or a web or email address");
+        }
+        if (DIGITS.matcher(clean).find()) {
+            throw SalonCalendar.invalid(field, "can't have a phone number or 6 or more digits");
+        }
+        return clean;
     }
 
     // ---------- the customer app: their own birthday ----------

@@ -63,6 +63,8 @@ public class VisitFollowUpJob {
     private final VisitFollowUpStore followUps;
     private final SalonFeatures features;
     private final Notifications notifications;
+    /** The salons' own lines in their come-back reminders, read when each goes. */
+    private final in.apnidukan.salon.repo.SalonMessageLineStore lines;
     private final JobLeases leases;
     private final LongStatements statements;
     private final Clock clock;
@@ -73,7 +75,9 @@ public class VisitFollowUpJob {
                             JobLeases leases,
                             LongStatements statements, Clock clock,
                             @Value("${app.jobs.enabled:true}") boolean enabled,
-                            @Value("${app.jobs.follow-up-batch:500}") int batchSize) {
+                            @Value("${app.jobs.follow-up-batch:500}") int batchSize,
+                            in.apnidukan.salon.repo.SalonMessageLineStore lines) {
+        this.lines = lines;
         if (batchSize < 1) {   // 0 would loop forever (every batch "full"), below 0 fail every minute
             throw new IllegalStateException("app.jobs.follow-up-batch must be at least 1");
         }
@@ -152,6 +156,8 @@ public class VisitFollowUpJob {
         List<Reminder> due = taken.due();
         List<Notice> out = new ArrayList<>();
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        java.util.Map<UUID, String> extra = due.isEmpty() ? java.util.Map.of() : lines.lines(due.stream()
+                .map(Reminder::shopId).collect(Collectors.toSet()), in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK);
         for (Reminder r : due) {
             if (!send(r)) {
                 continue;
@@ -162,18 +168,23 @@ public class VisitFollowUpJob {
             out.add(new Notice(r.customerId(), COME_BACK_TYPE, r.appointmentId(), now,
                     "Time for your next " + what + "?",
                     "It's been " + ago(days) + " since your " + what + " at " + r.salonName()
-                            + ". Book your next visit in a few taps.",
+                            + ". Book your next visit in a few taps." + lineValue(extra.get(r.shopId())),
                     "/salons/" + r.shopId() + "?services="
                             + r.serviceIds().stream().limit(MAX_LINK_SERVICES).map(UUID::toString)
                                     .collect(Collectors.joining(",")),
                     java.util.Map.of())
                     .in(COME_BACK_TYPE, java.util.Map.of("services", servicesValue(named), "ago", agoValue(days),
-                            "salon", r.salonName())));
+                            "salon", r.salonName(), "line", lineValue(extra.get(r.shopId())))));
         }
         if (!out.isEmpty()) {
             notifications.queueAll(out);
         }
         return new int[] {taken.taken(), out.size()};
+    }
+
+    /** A salon's own line as its texts' {line}: after a space; empty for none. */
+    static String lineValue(String line) {
+        return line == null || line.isBlank() ? "" : " " + line;
     }
 
     /** Whether a due reminder should go out (see the class comment). */

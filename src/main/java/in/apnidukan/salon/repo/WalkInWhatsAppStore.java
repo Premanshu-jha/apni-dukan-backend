@@ -393,7 +393,8 @@ public class WalkInWhatsAppStore {
 
     /** How it went, for the order of the day: one salon's message to this person today, and when it went (null: still to go). */
     /** @param due it waits, and is due by the moment asked about ({@code sendAt} before it) */
-    public record Turn(UUID id, UUID shopId, Instant createdAt, Instant doneAt, Instant sendAt, boolean waiting) {
+    public record Turn(UUID id, UUID shopId, String kind, Instant createdAt, Instant doneAt, Instant sendAt,
+                       boolean waiting) {
 
         public boolean dueBy(Instant now) {
             return waiting && !sendAt.isAfter(now);
@@ -407,7 +408,7 @@ public class WalkInWhatsAppStore {
      */
     public List<Turn> turns(String phone, Collection<String> kinds, Instant since) {
         return jdbc.query("""
-                        SELECT id, shop_id, created_at, CASE WHEN status IN ('SENT', 'UNKNOWN', 'IN_APP')
+                        SELECT id, shop_id, kind, created_at, CASE WHEN status IN ('SENT', 'UNKNOWN', 'IN_APP')
                             OR (status = 'SENDING' AND asked_at IS NOT NULL) THEN updated_at END AS done_at,
                             send_at, status = 'WAITING' AS waiting
                         FROM whatsapp_messages WHERE phone = ? AND kind = ANY (?) AND created_at >= ?
@@ -419,7 +420,7 @@ public class WalkInWhatsAppStore {
                     ps.setObject(3, at(since));
                 },
                 (rs, i) -> new Turn(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class),
-                        rs.getObject("created_at", OffsetDateTime.class).toInstant(), instant(rs, "done_at"),
+                        rs.getString("kind"), rs.getObject("created_at", OffsetDateTime.class).toInstant(), instant(rs, "done_at"),
                         rs.getObject("send_at", OffsetDateTime.class).toInstant(), rs.getBoolean("waiting")));
     }
 
@@ -452,6 +453,22 @@ public class WalkInWhatsAppStore {
                     }
                 });
         return out;
+    }
+
+    /** Which of these numbers have a live Clozest account (users' unique phone index). */
+    public java.util.Set<String> withAccounts(Collection<String> phones) {
+        if (phones.isEmpty()) {
+            return java.util.Set.of();
+        }
+        return new java.util.HashSet<>(jdbc.query("SELECT phone FROM users WHERE phone = ANY (?) AND deleted_at IS NULL",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("text", phones.toArray())),
+                (rs, i) -> rs.getString(1)));
+    }
+
+    /** The language an account reads (null: English). */
+    public String accountLanguage(UUID account) {
+        return jdbc.queryForList("SELECT language FROM users WHERE id = ?", String.class, account).stream()
+                .filter(java.util.Objects::nonNull).findFirst().orElse(null);
     }
 
     /** The live Clozest account with this number (its owner signed in with it), if any. */

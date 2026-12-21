@@ -18,6 +18,11 @@ public final class LockScreenName {
     private LockScreenName() {
     }
 
+    /** Whether the text holds something that reads as a link or an address (www, ://, @, a name with .com or .in ...). */
+    public static boolean hasLink(String text) {
+        return text != null && LINK.matcher(text).find();
+    }
+
     /** The name in at most {@code max} characters ("…" when cut); {@code instead} for none, or one with a link or number. */
     public static String of(String name, int max, String instead) {
         String n = name == null ? "" : name.strip().replaceAll("\\s+", " ");

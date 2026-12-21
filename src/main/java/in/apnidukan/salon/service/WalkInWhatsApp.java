@@ -38,25 +38,16 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * WhatsApp to walk-ins who said yes at a salon (Grow and Pro), from the one Clozest number, paid by Clozest (see
- * "Grow and Pro features" in the README):
- * <ul>
- *   <li>T1, a kept time today: an hour before it, only when kept more than 75 minutes ahead (as bookings'
- *       reminders);</li>
- *   <li>T2, come back: at 10:00 India time when the services' come-back days (or, on Grow and Pro, the customer's own
- *       usual gap) have passed, unless they came again since;</li>
- *   <li>T3, a birthday wish at 10:00 India time on the day (BirthdayJob);</li>
- *   <li>T4, the answer to START.</li>
- * </ul>
- * Every message is queued (whatsapp_messages) and checked again just before it goes: the number hasn't replied STOP
- * (one list for every salon), the salon is live (APPROVED: a suspended, sent-back or closed salon sends nothing,
- * SALON_NOT_LIVE; nor is anything queued for it: Nikhil's N2), the salon's plan has WhatsApp and its monthly cap isn't used up (Grow 150, Pro 300; the
- * trial, Pro otherwise, keeps Grow's: SalonFeatures.cap(UUID); counted under the month row's lock, so two servers never pass it together), the salon's yes for
- * the number is still there and its words cover the message (the first words cover reminders only: M2), and for T1
- * that the kept time is still the same. No SMS instead, ever (M7). Not set up yet (no provider or no template
- * named: WhatsAppTemplates.ready): nothing is sent, the message is marked NOT_SET_UP, and nothing else changes (app
- * customers get their app notifications as always). The first message to a number takes its template's form with the
- * notice line (Pooja's W4).
+ * The walk-in message queue (whatsapp_messages). Since 21 Dec 2026 the only WhatsApp message to walk-ins is the
+ * thank-you (THANK_YOU): one, from the one Clozest number, paid by Clozest, on every plan, to a walk-in who said yes under
+ * the current words, when their services end (the planned end, or the day screen's Finish if earlier), between 10:00
+ * and 21:00 India time, once per person and salon ever, and never to a number with a Clozest account. The same queue
+ * orders the in-app messages to app customers (Grow and Pro): a walk-in's come-back reminder to the account their number
+ * has (COME_BACK) and an app customer's birthday wish (APP_WISH, BirthdayJob). One person's come-backs and wishes from
+ * several salons go two hours apart (a setting), the salon visited last first, each no earlier than its salon opens
+ * that day nor 08:00, and none from a salon closed that day (see {@link #turn}). A WhatsApp STOP stops WhatsApp only.
+ * Every message is checked again just before it goes; STARTED and STOPPED answer START and STOP. Not set up yet (no
+ * provider or no template named: WhatsAppTemplates.ready): no thank-you goes (NOT_SET_UP).
  */
 @Component
 public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.context.WalkInWhatsAppLive {
@@ -101,8 +92,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     static final Duration COME_BACK_DROP = Duration.ofDays(7);
     /** A message waiting for another salon's to the same person goes first is looked at again this soon. */
     static final Duration AFTER_ANOTHER = Duration.ofMinutes(1);
-    private static final List<String> WISHES = List.of("BIRTHDAY", "APP_WISH");
-    private static final List<String> COME_BACKS = List.of("COME_BACK");
+    /** The messages one person's day is ordered by: come-back reminders and birthday wishes, both in the app. */
+    private static final List<String> SHARED = List.of("COME_BACK", "APP_WISH");
     private static final DateTimeFormatter TWELVE_HOUR = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
             .withZone(SalonTime.ZONE);
 
@@ -120,6 +111,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     private final Clock clock;
     private final boolean jobs;
     private final in.apnidukan.common.notify.Notifications notifications;
+    /** The salons' own lines in their in-app messages, read when each goes. */
+    private final in.apnidukan.salon.repo.SalonMessageLineStore lines;
     /** Between two salons' come-back reminders, or birthday wishes, to the same person on one day. */
     private final Duration gap;
     /** Birthday wishes to one person in a day at most; the salons visited longest ago are left out. */
@@ -134,7 +127,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                           in.apnidukan.common.notify.Notifications notifications,
                           @Value("${app.whatsapp.walk-in.gap-hours:2}") long gapHours,
                           @Value("${app.whatsapp.walk-in.wishes-a-day:6}") int wishesADay,
-                          @Value("${app.whatsapp.walk-in.come-backs-a-day:6}") int comeBacksADay) {
+                          @Value("${app.whatsapp.walk-in.come-backs-a-day:6}") int comeBacksADay,
+                          in.apnidukan.salon.repo.SalonMessageLineStore lines) {
+        this.lines = lines;
         this.store = store;
         this.customers = customers;
         this.birthdays = birthdays;
@@ -158,37 +153,35 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     }
 
     /**
-     * Deepak 3: the provider is set up and the kept-time reminder's templates are named, both the first message's form
-     * and the later one's (application.properties' app.whatsapp.walk-in.templates). Until then nothing promises a
-     * WhatsApp message: no reminder is queued or shown, the tick isn't offered, Due counts no walk-in as reminded.
+     * Deepak 3: the provider is set up and the thank-you's template is named (application.properties'
+     * app.whatsapp.walk-in.templates). Until then nothing promises a WhatsApp message: the tick isn't offered.
      */
     @Override
     public boolean live() {
-        return templates.ready(Kind.REMINDER, true) && templates.ready(Kind.REMINDER, false);
+        return templates.ready(Kind.THANK_YOU, false);
     }
 
     // ---------- queueing (in the caller's transaction) ----------
 
     /**
-     * A walk-in kept for later today with a number that said yes: its T1 reminder an hour before, if it was kept more
-     * than 75 minutes ahead. Returns when it is due to go (W07's line), or null when none is queued. Whether it really
-     * goes is decided then (the cap, STOP, the salon still live, the plan, the time unchanged). A salon that isn't
-     * live (SALON_NOT_LIVE) queues nothing.
+     * When each of these walk-ins' WhatsApp reminder is due: none any more (the kept time's reminder went on 21 Dec 2026;
+     * only the thank-you goes on WhatsApp). Kept so the day screens' line stays empty for older apps.
      */
-    public Instant queueKeptTime(Appointment walkIn, String phone, String salonName, String barberName,
-                                 String language, Instant now) {
-        if (!live()   // Deepak 3: WhatsApp isn't set up: no reminder is promised
-                || walkIn.status() != AppointmentStatus.CONFIRMED
-                || !walkIn.startsAt().isAfter(now.plus(REMIND_IF_AHEAD))
-                || !store.salon(walkIn.shopId()).map(WalkInWhatsAppStore.Salon::live).orElse(false)
-                || optOuts.stopped(phone) || capUsedUp(walkIn.shopId(), features.cap(walkIn.shopId()), now)
-                || !customers.completedWalkIn(walkIn.shopId(), phone)) {
-            return null;   // it wouldn't go: nothing is queued and the screen shows no reminder line
+    public java.util.Map<UUID, Instant> remindersFor(java.util.Collection<UUID> walkInIds) {
+        return java.util.Map.of();
+    }
+
+    /**
+     * The Dashboard's "Clozest reminds" count among walk-ins: the numbers with a Clozest account, which get the come-back
+     * reminder in the app (on Grow and Pro, at a live salon). A walk-in without an account gets none since 21 Dec 2026.
+     */
+    @Override
+    public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
+        if (phones.isEmpty() || !features.grow(shopId)
+                || !store.salon(shopId).map(WalkInWhatsAppStore.Salon::live).orElse(false)) {
+            return 0;
         }
-        Instant at = walkIn.startsAt().minus(REMIND_BEFORE);
-        store.queue(UUID.randomUUID(), walkIn.shopId(), phone, "REMINDER", walkIn.id(), language,
-                List.of(salonName, TWELVE_HOUR.format(walkIn.startsAt()), barberName), at, now);
-        return at;
+        return store.withAccounts(phones).size();
     }
 
     /**
@@ -204,92 +197,6 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     /** The walk-in's planned end moved (started late or early), or it was finished now: its thank-you goes then. */
     public void thankAt(UUID walkInId, Instant at, Instant now) {
         store.thankAt(walkInId, at, now);
-    }
-
-    /**
-     * When each of these walk-ins' reminder is due to go, by walk-in: only one that would go as things are now (the
-     * number hasn't sent STOP, the salon is live and its yes is still there, its plan has WhatsApp and this month's
-     * messages aren't used up), so the screen never promises a reminder that won't come. It is checked again when it
-     * goes.
-     */
-    public java.util.Map<UUID, Instant> remindersFor(java.util.Collection<UUID> walkInIds) {
-        java.util.Map<UUID, Instant> out = new java.util.HashMap<>();
-        if (!live()) {
-            return out;   // Deepak 3: nothing would go, so no line says it will
-        }
-        Instant now = clock.instant();
-        SalonFeatures.Cache plans = features.cache();
-        java.util.Map<UUID, List<WalkInWhatsAppStore.Waiting>> bySalon = new java.util.LinkedHashMap<>();
-        for (WalkInWhatsAppStore.Waiting w : store.remindersFor(walkInIds)) {
-            bySalon.computeIfAbsent(w.shopId(), k -> new java.util.ArrayList<>()).add(w);
-        }
-        bySalon.forEach((shop, waiting) -> {
-            java.util.Set<String> going = wouldGo(shop, waiting.stream().map(WalkInWhatsAppStore.Waiting::phone)
-                    .toList(), now, plans);
-            for (WalkInWhatsAppStore.Waiting w : waiting) {
-                if (going.contains(w.phone())) {
-                    out.put(w.walkInId(), w.sendAt());
-                }
-            }
-        });
-        return out;
-    }
-
-    /**
-     * The Dashboard's "Clozest reminds" count: come-backs a message would really go to now. Sneha's A5b: decide() needs
-     * the come-back's own template (its first-message form for a number never messaged, else the later one), so a
-     * come-back whose template isn't named isn't counted, whatever the reminder's.
-     */
-    @Override
-    public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
-        if (!live()) {
-            return 0;
-        }
-        boolean firstReady = templates.ready(Kind.COME_BACK, true);
-        boolean laterReady = templates.ready(Kind.COME_BACK, false);
-        if (!firstReady && !laterReady) {
-            return 0;
-        }
-        java.util.Set<String> going = wouldGo(shopId, phones, clock.instant(), features.cache());
-        if (firstReady && laterReady) {
-            return going.size();
-        }
-        // One form named only: as decide() picks it, by whether the number was ever messaged
-        return (int) going.stream().filter(p -> store.noticed(p) ? laterReady : firstReady).count();
-    }
-
-    /**
-     * The one rule for whether a walk-in message from {@code shopId} to each number would go now (Sneha's A5), as
-     * decide() checks it when it goes: the salon live, its plan with WhatsApp, this month's messages not used up; the
-     * number not STOPped, under {@value #PER_NUMBER_DAY} an India day and {@value #PER_NUMBER_MONTH} an India month
-     * from this salon, with the salon's yes (its latest row) and a completed walk-in there. Few reads for many
-     * numbers. The kept-time reminder lines (remindersFor) and the Dashboard's "Clozest reminds" count use it.
-     */
-    java.util.Set<String> wouldGo(UUID shopId, java.util.Collection<String> phones, Instant now,
-                                  SalonFeatures.Cache plans) {
-        java.util.Set<String> numbers = new java.util.LinkedHashSet<>(phones);
-        if (numbers.isEmpty() || !plans.plan(shopId).includes(SalonPlan.GROW)
-                || !store.salon(shopId).map(WalkInWhatsAppStore.Salon::live).orElse(false)
-                || capUsedUp(shopId, plans.cap(shopId), now)) {
-            return java.util.Set.of();
-        }
-        numbers.removeAll(optOuts.stoppedAmong(numbers));
-        LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
-        java.util.Map<String, int[]> sent = store.sentToNumbers(shopId, numbers, dayStart(now),
-                month.atStartOfDay(SalonTime.ZONE).toInstant());
-        numbers.removeIf(p -> {
-            int[] n = sent.get(p);
-            return n != null && (n[0] >= PER_NUMBER_DAY || n[1] >= PER_NUMBER_MONTH);
-        });
-        numbers.retainAll(customers.withWhatsAppYes(shopId, numbers));
-        numbers.retainAll(customers.withCompletedWalkIn(shopId, numbers));
-        return numbers;
-    }
-
-    /** Whether the salon's messages for this month (India time) are used up: always on Start (a cap of 0). */
-    private boolean capUsedUp(UUID shopId, int cap, Instant now) {
-        LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
-        return store.sentIn(shopId, month) >= cap;
     }
 
     /**
@@ -404,16 +311,18 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 continue;
             }
             if (!f.salonLive() || f.visitedSince() || f.serviceNames().isEmpty() || !plans.grow(f.shopId())) {
-                continue;   // gone, came again, nothing to come back for, or no WhatsApp on its plan
+                continue;   // gone, came again, nothing to come back for, or not on its plan
             }
-            Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(f.shopId(), f.phone());
-            if (yes.isEmpty() || optOuts.stopped(f.phone())) {
+            // In the app only (21 Dec 2026): a number without a Clozest account gets none. Whether it still has one is
+            // checked again when it goes
+            Optional<UUID> account = store.accountOf(f.phone());
+            if (account.isEmpty()) {
                 continue;
             }
+            String language = Optional.ofNullable(store.accountLanguage(account.get())).orElse("en");
             String salon = shops.find(f.shopId()).map(ShopDirectory.ShopCard::name).orElse("");
-            store.queue(UUID.randomUUID(), f.shopId(), f.phone(), "COME_BACK", f.appointmentId(),
-                    yes.get().language(), List.of(VisitFollowUpJob.services(f.serviceNames(),
-                            Language.orEnglish(yes.get().language())), salon), now, now);
+            store.queue(UUID.randomUUID(), f.shopId(), f.phone(), "COME_BACK", f.appointmentId(), language,
+                    List.of(VisitFollowUpJob.services(f.serviceNames(), Language.orEnglish(language)), salon), now, now);
         }
         return taken.size();
     }
@@ -530,166 +439,111 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
             return templates.textReady() ? new Decision("SEND", null, null, false, "en", null, null, null)
                     : Decision.skip("NOT_SET_UP");
         }
+        // In the app only, to app customers: a WhatsApp STOP doesn't touch them
         if ("APP_WISH".equals(m.kind())) {
-            return appWish(m, now, plans);   // in the app only: a WhatsApp STOP doesn't touch it
+            return appWish(m, now, plans);
+        }
+        if ("COME_BACK".equals(m.kind())) {
+            return comeBack(m, now, plans);
+        }
+        if (!"THANK_YOU".equals(m.kind()) && !"STARTED".equals(m.kind())) {
+            return Decision.skip("RETIRED");   // the kept time's reminder and the walk-in birthday: gone on 21 Dec 2026
         }
         // The STOP check first, before anything else (S2: a STOP after the claim still stops it)
         if (optOuts.stopped(m.phone())) {
             return Decision.skip("STOPPED");
         }
-        // A salon's message whose salon row is gone is skipped, never sent: it would name no salon, and its first
-        // message's link would say clozest.in/?from=0 (Rahul's review of #122). Not counted.
-        Optional<WalkInWhatsAppStore.Salon> salon = m.shopId() == null ? Optional.empty() : store.salon(m.shopId());
-        if (m.shopId() != null && salon.isEmpty()) {
+        if ("STARTED".equals(m.kind())) {
+            boolean first = !store.noticed(m.phone());
+            return templates.ready(Kind.STARTED, first)
+                    ? new Decision("SEND", null, Kind.STARTED, first, m.language(), null, null, m.params())
+                    : Decision.skip("NOT_SET_UP");
+        }
+        // A salon's message whose salon row is gone is skipped, never sent: it would name no salon (Rahul's review of
+        // #122). N2: nor does a salon suspended, sent back for a check or closed since it was queued
+        Optional<WalkInWhatsAppStore.Salon> salon = store.salon(m.shopId());
+        if (salon.isEmpty()) {
             return Decision.skip("NO_SALON");
         }
-        // N2: a salon suspended, sent back for a check or closed since the message was queued sends nothing. Not
-        // counted
-        if (salon.isPresent() && !salon.get().live()) {
+        if (!salon.get().live()) {
             return Decision.skip("SALON_NOT_LIVE");
         }
-        Kind kind;
-        String language = m.language();
-        if ("STARTED".equals(m.kind())) {
-            kind = Kind.STARTED;
-        } else {
-            SalonPlan plan = plans.plan(m.shopId());
-            if (!plan.includes(SalonPlan.GROW)) {
-                return Decision.skip("PLAN");
-            }
-            Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(m.shopId(), m.phone());
-            if (yes.isEmpty()) {
-                return Decision.skip("NO_YES");
-            }
-            if (!"THANK_YOU".equals(m.kind()) && !customers.completedWalkIn(m.shopId(), m.phone())) {
-                // Only a number that really came (a completed walk-in at this salon) gets messages (Nikhil's F2)
-                return Decision.skip("NO_VISIT");
-            }
-            language = yes.get().language();
-            List<String> params = m.params();
-            switch (m.kind()) {
-                case "REMINDER" -> {
-                    Optional<Appointment> a = appointments.find(m.refId());
-                    if (a.isEmpty() || a.get().status() != AppointmentStatus.CONFIRMED
-                            || !a.get().startsAt().minus(REMIND_BEFORE).equals(m.sendAt())) {
-                        return Decision.skip("CHANGED");
-                    }
-                    if (!now.isBefore(a.get().startsAt())) {
-                        return Decision.skip("LATE");
-                    }
-                    kind = Kind.REMINDER;
-                    // A1: the barber it is with now (given to another barber since it was kept: his name), never the
-                    // one written when it was queued
-                    String barber = store.barberName(a.get().staffId()).orElse(null);
-                    if (barber != null && params.size() >= 3 && !barber.equals(params.get(2))) {
-                        List<String> current = new java.util.ArrayList<>(params);
-                        current.set(2, barber);
-                        params = List.copyOf(current);
-                    }
-                }
-                case "THANK_YOU" -> {
-                    // It brings walk-ins into the app: a number with an account gets none (its account is asked
-                    // "How was your visit?" instead: VisitFollowUpJob)
-                    if (store.accountOf(m.phone()).isPresent()) {
-                        return Decision.skip("HAS_APP");
-                    }
-                    Optional<Appointment> a = appointments.find(m.refId());
-                    if (a.isEmpty() || a.get().status() == AppointmentStatus.NO_SHOW
-                            || a.get().status() == AppointmentStatus.CANCELLED_BY_SALON
-                            || a.get().status() == AppointmentStatus.CANCELLED_BY_CUSTOMER
-                            || a.get().status() == AppointmentStatus.REMOVED) {
-                        return Decision.skip("CHANGED");   // cancelled or missed by then; still open, it goes
-                    }
-                    if (!yes.get().thankYou()) {
-                        return Decision.skip("OLD_WORDS");
-                    }
-                    if (now.isAfter(m.createdAt().plus(THANKS_DROP))) {
-                        return Decision.skip("TOO_LATE");
-                    }
-                    if (!thanksHours(now)) {
-                        return Decision.waitUntil(nextMorning(now), "HOURS");
-                    }
-                    store.lockPerson(m.phone());
-                    if (store.thanked(m.shopId(), m.phone(), m.id())) {
-                        return Decision.skip("ALREADY_THANKED");   // once per person and salon, ever
-                    }
-                    kind = Kind.THANK_YOU;
-                }
-                case "COME_BACK" -> {
-                    if (now.isAfter(m.createdAt().plus(COME_BACK_DROP))) {
-                        return Decision.skip("TOO_LATE");
-                    }
-                    Decision window = comeBackWindow(m.shopId(), now);
-                    if (window != null) {
-                        return window;
-                    }
-                    Decision turn = turn(m, COME_BACKS, now, false);
-                    if (turn != null) {
-                        return turn;
-                    }
-                    kind = Kind.COME_BACK;
-                }
-                case "BIRTHDAY" -> {
-                    if (!yes.get().birthdays()) {
-                        return Decision.skip("OLD_WORDS");   // the first words cover reminders only (M2)
-                    }
-                    Decision timing = wishTiming(m, now);
-                    if (timing != null) {
-                        return timing;
-                    }
-                    kind = m.params().size() == 1 ? Kind.BIRTHDAY_NO_NAME : Kind.BIRTHDAY;
-                }
-                default -> {
-                    return Decision.skip("UNKNOWN");
-                }
-            }
-            // F3: at most 1 an India day and 4 an India month from this salon to this number, T1 to T3 together (in
-            // the app too); a thank-you is apart from it
-            LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
-            if (kind != Kind.THANK_YOU && (store.sentToNumberSince(m.shopId(), m.phone(), dayStart(now)) >= PER_NUMBER_DAY
-                    || store.sentToNumberSince(m.shopId(), m.phone(),
-                    month.atStartOfDay(SalonTime.ZONE).toInstant()) >= PER_NUMBER_MONTH)) {
-                return Decision.skip("LIMIT");
-            }
-            // A number with a Clozest account gets a come-back or a wish in the app instead, from the same salon
-            if (kind == Kind.COME_BACK || kind == Kind.BIRTHDAY || kind == Kind.BIRTHDAY_NO_NAME) {
-                Optional<UUID> account = store.accountOf(m.phone());
-                if (account.isPresent()) {
-                    return Decision.inApp(kind == Kind.COME_BACK ? comeBackNotice(account.get(), m, now)
-                            : wishNotice(account.get(), m, now));
-                }
-            }
-            boolean first = kind != Kind.THANK_YOU && !store.noticed(m.phone());
-            if (!templates.ready(kind, first)) {
-                return Decision.skip("NOT_SET_UP");
-            }
-            List<String> values = params;
-            if (kind == Kind.THANK_YOU) {
-                // Its template names the salon and its code (clozest.in/?from=<code> is in the template's text)
-                values = List.of(params.get(0), Long.toString(salon.orElseThrow().code()));
-            }
-            if (first) {
-                // A1: the first message names where the salon is on Clozest and our walk-in privacy notice
-                values = new java.util.ArrayList<>(values);
-                values.add("clozest.in/?from=" + salon.orElseThrow().code());   // there (checked above): never 0
-                values.add("clozest.in/privacy?lang=" + language + "#walk-in");
-                values = List.copyOf(values);
-            }
-            if (!store.takeOne(m.shopId(), month, plans.cap(m.shopId()))) {
-                return Decision.skip("CAP");
-            }
-            if (store.sentIn(m.shopId(), month) >= plans.cap(m.shopId())) {
-                // This one used the month up: the salon's waiting kept-time reminders won't go, so its day screens
-                // drop their reminder lines
-                store.touchWaitingReminders(m.shopId(), null);
-            }
-            return new Decision("SEND", null, kind, first, language, month, null, values);
+        // The thank-you, on every plan (it brings walk-ins into the app)
+        Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(m.shopId(), m.phone());
+        if (yes.isEmpty()) {
+            return Decision.skip("NO_YES");
         }
-        boolean first = !store.noticed(m.phone());
-        if (!templates.ready(kind, first)) {
+        if (!yes.get().thankYou()) {
+            return Decision.skip("OLD_WORDS");
+        }
+        // A number with an account gets none (its account is asked "How was your visit?" instead: VisitFollowUpJob)
+        if (store.accountOf(m.phone()).isPresent()) {
+            return Decision.skip("HAS_APP");
+        }
+        Optional<Appointment> a = appointments.find(m.refId());
+        if (a.isEmpty() || a.get().status() == AppointmentStatus.NO_SHOW
+                || a.get().status() == AppointmentStatus.CANCELLED_BY_SALON
+                || a.get().status() == AppointmentStatus.CANCELLED_BY_CUSTOMER
+                || a.get().status() == AppointmentStatus.REMOVED) {
+            return Decision.skip("CHANGED");   // cancelled or missed by then; still in the chair, it goes
+        }
+        if (now.isAfter(m.createdAt().plus(THANKS_DROP))) {
+            return Decision.skip("TOO_LATE");
+        }
+        if (!thanksHours(now)) {
+            return Decision.waitUntil(nextMorning(now), "HOURS");
+        }
+        store.lockPerson(m.phone());
+        if (store.thanked(m.shopId(), m.phone(), m.id())) {
+            return Decision.skip("ALREADY_THANKED");   // once per person and salon, ever
+        }
+        if (!templates.ready(Kind.THANK_YOU, false)) {
             return Decision.skip("NOT_SET_UP");
         }
-        return new Decision("SEND", null, kind, first, language, null, null, m.params());
+        // Its template names the salon and its code (clozest.in/?from=<code>), and carries the notice line and STOP
+        List<String> values = List.of(m.params().isEmpty() ? "" : m.params().get(0), Long.toString(salon.get().code()));
+        // Counted for the salon's month (the Subscription line), with no limit since 21 Dec 2026; a clear refusal gives
+        // it back
+        LocalDate month = indiaDay(now).withDayOfMonth(1);
+        store.takeOne(m.shopId(), month, Integer.MAX_VALUE);
+        return new Decision("SEND", null, Kind.THANK_YOU, false, yes.get().language(), month, null, values);
+    }
+
+    /**
+     * A walk-in's come-back reminder, to the Clozest account their number has, in the app (Grow and Pro): at its salon's
+     * opening on an open day, in the person's order for the day (see {@link #turn}); F3's count per salon and number
+     * holds. Dropped 7 days after it was due.
+     */
+    private Decision comeBack(Message m, Instant now, SalonFeatures.Cache plans) {
+        Optional<WalkInWhatsAppStore.Salon> salon = store.salon(m.shopId());
+        if (salon.isEmpty() || !salon.get().live()) {
+            return Decision.skip("SALON_NOT_LIVE");
+        }
+        if (!plans.plan(m.shopId()).includes(SalonPlan.GROW)) {
+            return Decision.skip("PLAN");
+        }
+        if (now.isAfter(m.createdAt().plus(COME_BACK_DROP))) {
+            return Decision.skip("TOO_LATE");
+        }
+        Optional<UUID> account = store.accountOf(m.phone());
+        if (account.isEmpty()) {
+            return Decision.skip("NO_APP");   // deleted since it was queued: no WhatsApp instead
+        }
+        Decision window = comeBackWindow(m.shopId(), now);
+        if (window != null) {
+            return window;
+        }
+        Decision turn = turn(m, now, false);
+        if (turn != null) {
+            return turn;
+        }
+        LocalDate month = LocalDate.ofInstant(now, SalonTime.ZONE).withDayOfMonth(1);
+        if (store.sentToNumberSince(m.shopId(), m.phone(), dayStart(now)) >= PER_NUMBER_DAY
+                || store.sentToNumberSince(m.shopId(), m.phone(), month.atStartOfDay(SalonTime.ZONE).toInstant())
+                >= PER_NUMBER_MONTH) {
+            return Decision.skip("LIMIT");
+        }
+        return Decision.inApp(comeBackNotice(account.get(), m, now));
     }
 
     /** An app customer's birthday wish from a salon they visited (BirthdayJob): in the app, in the day's order. */
@@ -727,7 +581,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (now.isBefore(from)) {
             return Decision.waitUntil(from, "OPENS");
         }
-        return turn(m, WISHES, now, true);
+        return turn(m, now, true);
     }
 
     /**
@@ -763,23 +617,23 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     }
 
     /**
-     * Several salons' messages of one kind to the same person on one day go {@code gap} apart, the salon they visited
-     * last first (ties: the one queued first). Under the person's lock. Null: this one may go now. Else it waits: for a
-     * salon ahead of it that is due, or for the gap after the last one sent today. Wishes: the same salon wishes once a
-     * day (an app customer who is also its walk-in), past the day's most the salons visited longest ago are left out,
-     * and a gap that runs past 21:00 leaves it out too. Come-back reminders: past the day's most, or the gap past 21:00,
-     * they move to the next open day.
+     * A person's come-back reminders and birthday wishes from several salons on one day go {@code gap} apart, in one
+     * order: the salon they visited last first (ties: the one queued first). Under the person's lock. Null: this one may
+     * go now. Else it waits: for a message ahead of it that is due, or for the gap after the last one sent today. Wishes:
+     * the same salon wishes once a day (an app customer who is also its walk-in), past the day's most the salons visited
+     * longest ago are left out, and a gap that runs past 21:00 leaves it out too. Come-back reminders: past the day's
+     * most, or the gap past 21:00, they move to their salon's next open day.
      */
-    private Decision turn(Message m, List<String> kinds, Instant now, boolean wish) {
+    private Decision turn(Message m, Instant now, boolean wish) {
         store.lockPerson(m.phone());
         LocalDate today = indiaDay(now);
         Instant dayStart = dayStart(now);
-        List<WalkInWhatsAppStore.Turn> turns = store.turns(m.phone(), kinds, wish ? dayStart
-                : now.minus(COME_BACK_DROP));
-        // Today's: wishes queued today; come-backs sent today, or due and waiting
+        List<WalkInWhatsAppStore.Turn> turns = store.turns(m.phone(), SHARED, now.minus(COME_BACK_DROP));
+        // Today's: sent today; wishes queued today; come-backs due and waiting
         List<WalkInWhatsAppStore.Turn> todays = turns.stream().filter(t -> t.id().equals(m.id())
-                || (t.doneAt() != null ? !t.doneAt().isBefore(dayStart) : wish || dueNow(t, m, now))).toList();
-        if (wish && todays.stream().anyMatch(t -> !t.id().equals(m.id()) && t.doneAt() != null
+                || (t.doneAt() != null ? !t.doneAt().isBefore(dayStart)
+                : isWish(t.kind()) ? !t.createdAt().isBefore(dayStart) : t.dueBy(now))).toList();
+        if (wish && todays.stream().anyMatch(t -> !t.id().equals(m.id()) && t.doneAt() != null && isWish(t.kind())
                 && t.shopId().equals(m.shopId()))) {
             return Decision.skip("SAME_SALON");
         }
@@ -789,9 +643,11 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 .comparing((WalkInWhatsAppStore.Turn t) -> visits.getOrDefault(t.shopId(), Instant.EPOCH),
                         java.util.Comparator.reverseOrder())
                 .thenComparing(WalkInWhatsAppStore.Turn::createdAt).thenComparing(WalkInWhatsAppStore.Turn::id);
-        List<UUID> salons = todays.stream().sorted(order).map(WalkInWhatsAppStore.Turn::shopId).distinct().toList();
-        int place = salons.indexOf(m.shopId());
-        if (place >= (wish ? wishesADay : comeBacksADay)) {
+        List<WalkInWhatsAppStore.Turn> ordered = todays.stream().sorted(order).toList();
+        // The day's most counts this kind only: its salons, in the day's order
+        List<UUID> sameKind = ordered.stream().filter(t -> isWish(t.kind()) == wish)
+                .map(WalkInWhatsAppStore.Turn::shopId).distinct().toList();
+        if (sameKind.indexOf(m.shopId()) >= (wish ? wishesADay : comeBacksADay)) {
             return wish ? Decision.skip("TOO_MANY_TODAY") : Decision.waitUntil(nextOpening(m.shopId(), today), "TOMORROW");
         }
         Instant last = todays.stream().map(WalkInWhatsAppStore.Turn::doneAt).filter(java.util.Objects::nonNull)
@@ -800,38 +656,42 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (!after.isBefore(today.atTime(UNTIL).atZone(SalonTime.ZONE).toInstant())) {
             return wish ? Decision.skip("LATE") : Decision.waitUntil(nextOpening(m.shopId(), today), "TOMORROW");
         }
-        boolean ahead = todays.stream().filter(t -> t.doneAt() == null && !t.id().equals(m.id())
-                && dueNow(t, m, now) && salons.indexOf(t.shopId()) < place).findAny().isPresent();
+        int place = ordered.indexOf(ordered.stream().filter(t -> t.id().equals(m.id())).findFirst().orElseThrow());
+        boolean ahead = ordered.subList(0, place).stream().anyMatch(t -> t.doneAt() == null && t.dueBy(now));
         if (ahead) {
             return Decision.waitUntil(after.isAfter(now.plus(AFTER_ANOTHER)) ? after : now.plus(AFTER_ANOTHER), "TURN");
         }
         return after.isAfter(now) ? Decision.waitUntil(after, "GAP") : null;
     }
 
-    /** Whether a turn waits and is due by now (this one, claimed, is). */
-    private static boolean dueNow(WalkInWhatsAppStore.Turn t, Message m, Instant now) {
-        return t.id().equals(m.id()) || t.dueBy(now);
+    private static boolean isWish(String kind) {
+        return "APP_WISH".equals(kind);
     }
 
     private in.apnidukan.common.notify.Notifications.Notice comeBackNotice(UUID account, Message m, Instant now) {
         String services = m.params().isEmpty() ? "" : m.params().get(0);
         String salon = m.params().size() < 2 ? "" : m.params().get(1);
+        String line = VisitFollowUpJob.lineValue(lines.of(m.shopId())
+                .get(in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK));
         long days = appointments.find(m.refId()).map(a -> java.time.temporal.ChronoUnit.DAYS.between(
                 LocalDate.ofInstant(a.endsAt(), SalonTime.ZONE), indiaDay(now))).orElse(0L);
         return new in.apnidukan.common.notify.Notifications.Notice(account, VisitFollowUpJob.COME_BACK_TYPE, m.refId(), now,
                 "Time for your next " + services + "?", "It's been " + VisitFollowUpJob.ago(days) + " since your " + services
-                        + " at " + salon + ". Book your next visit in a few taps.", "/salons/" + m.shopId(),
+                        + " at " + salon + ". Book your next visit in a few taps." + line, "/salons/" + m.shopId(),
                 java.util.Map.of())
                 .in(VisitFollowUpJob.COME_BACK_TYPE, java.util.Map.of("services",
                         VisitFollowUpJob.servicesValue(List.of(services)), "ago", VisitFollowUpJob.agoValue(days),
-                        "salon", salon));
+                        "salon", salon, "line", line));
     }
 
     private in.apnidukan.common.notify.Notifications.Notice wishNotice(UUID account, Message m, Instant now) {
         String salon = m.params().isEmpty() ? "" : m.params().get(m.params().size() - 1);
+        String line = VisitFollowUpJob.lineValue(lines.of(m.shopId())
+                .get(in.apnidukan.salon.repo.SalonMessageLineStore.BIRTHDAY));
         return new in.apnidukan.common.notify.Notifications.Notice(account, BirthdayJob.APP_TYPE, m.shopId(), now,
-                "Happy birthday!", "Wishes from " + salon + ", on Clozest.", "/salons/" + m.shopId(), java.util.Map.of())
-                .in(BirthdayJob.APP_TYPE, java.util.Map.of("salon", salon));
+                "Happy birthday!", "Wishes from " + salon + ", on Clozest." + line, "/salons/" + m.shopId(),
+                java.util.Map.of())
+                .in(BirthdayJob.APP_TYPE, java.util.Map.of("salon", salon, "line", line));
     }
 
     /** A thank-you's hours: 10:00 to 21:00 India time. */
@@ -841,7 +701,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     }
 
     /**
-     * This month's count and cap for the salon (Subscription's line; India time).
+     * This month's thank-yous for the salon (Subscription's line; India time).
+     * @param cap  0: there is no monthly count since 21 Dec 2026 (was the plan's 150 or 300)
      * @param live WhatsApp is set up (Deepak 3): false, the line says messages aren't on yet, never that they go
      */
     public record MonthView(int used, int cap, LocalDate month, boolean live) {
@@ -849,7 +710,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
 
     public MonthView month(UUID shopId) {
         LocalDate month = LocalDate.ofInstant(clock.instant(), SalonTime.ZONE).withDayOfMonth(1);
-        return new MonthView(store.sentIn(shopId, month), features.cap(shopId), month, live());
+        return new MonthView(store.sentIn(shopId, month), 0, month, live());
     }
 
     static boolean sendingHours(Instant now) {
