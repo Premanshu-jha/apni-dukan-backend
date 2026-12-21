@@ -33,6 +33,12 @@ public interface ShopDirectory {
     java.util.Map<UUID, ShopCard> findAll(java.util.Collection<UUID> shopIds);
 
     /**
+     * Each shop's owner's phone, in one query (a shop whose owner deleted their account is left out). Only for our own team to
+     * call a salon (the ticket screen): never put it in an answer to customers or salons.
+     */
+    java.util.Map<UUID, String> ownerPhones(java.util.Collection<UUID> shopIds);
+
+    /**
      * Like find, and holds the shop's row in shared mode until the transaction ends (SELECT ... FOR SHARE). A
      * booking takes this: a change to the shop (a new address sending it back for a check) then waits for bookings
      * in progress to finish, and bookings after it see the new status and address.

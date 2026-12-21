@@ -446,6 +446,11 @@ class SupportChatIntegrationTest {
         Reply detail = get("/admin/tickets/" + ticket(sent), boss);
         assertThat(field(field(detail.body(), "ticket"), "topic")).isEqualTo("SALON_PROBLEM");
         assertThat(detail.text()).contains("SBAAAA11");
+        // Support can call the salon from the ticket; the customer's own answer never has the number
+        Object teamVisit = field(messages(detail).get(0), "visit");
+        assertThat(field(teamVisit, "salonPhone")).isEqualTo("9000000010");
+        assertThat(field(visit, "salonPhone")).isNull();
+        assertThat(get("/helpdesk/chat", ravi).text()).doesNotContain("9000000010");
 
         for (UUID other : List.of(theirs, UUID.randomUUID())) {
             m = message("Look at this one", UUID.randomUUID());

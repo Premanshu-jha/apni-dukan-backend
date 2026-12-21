@@ -82,7 +82,8 @@ requests, in order. Nobody picks or sees a "ticket" to write; the backend finds 
     `audio/aac`. A voice message alone has an empty `body`.
   - `topic`: `BOOKING`, `SALON_PROBLEM`, `MY_SALON`, `OTHER` or null. `visit`: `{bookingId, bookingNo, salonId, salonName,
     startsAt, status, barberName, bookedAt, startedAt, finishedAt}` or null; `startedAt` null until it was started, `finishedAt`
-    until it was completed. The admin's ticket shows the same.
+    until it was completed. The admin's ticket shows the same, **and `salonPhone`** (the salon owner's phone, for support to call; null
+    if he deleted his account). The customer's own messages never have it (null).
 - `request`: the current one, `{id, number, status, dueBy, resolvedAt, writingReopens}`. `writingReopens`: resolved less
   than 7 days ago, so the next message opens it again; later the next message starts a new one.
 

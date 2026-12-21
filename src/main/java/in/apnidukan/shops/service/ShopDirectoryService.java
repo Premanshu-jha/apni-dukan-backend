@@ -155,6 +155,22 @@ public class ShopDirectoryService implements ShopDirectory {
         return out;
     }
 
+    private static final String OWNER_PHONES = "SELECT m.shop_id, u.phone FROM shop_members m JOIN users u ON u.id = m.user_id "
+            + "WHERE m.role = 'OWNER' AND m.shop_id = ANY (?) AND u.phone IS NOT NULL";
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> ownerPhones(Collection<UUID> shopIds) {
+        Map<UUID, String> out = new HashMap<>();
+        if (!shopIds.isEmpty()) {
+            jdbc.query(OWNER_PHONES, ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid",
+                    new HashSet<>(shopIds).toArray())), rs -> {
+                out.put(rs.getObject("shop_id", UUID.class), rs.getString("phone"));
+            });
+        }
+        return out;
+    }
+
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<ShopCard> findForBooking(UUID shopId) {
@@ -201,8 +217,8 @@ public class ShopDirectoryService implements ShopDirectory {
         List<Object> args = new ArrayList<>();
         String sql = "SELECT count(*) FROM (" + found(args, type, latitude, longitude, radiusMetres, most, null,
                 skipPausedSalons, search, withTestSalons, reach) + ") counted";
-        Integer n = listReads.read(read -> read.queryForObject(sql, Integer.class, args.toArray()));
-        return n == null ? 0 : n;
+        List<Integer> n = listReads.read(read -> read.query(sql, (rs, i) -> rs.getInt(1), args.toArray()));
+        return n.isEmpty() ? 0 : n.get(0);
     }
 
     @Override

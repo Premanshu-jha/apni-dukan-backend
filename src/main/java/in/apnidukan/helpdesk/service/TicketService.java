@@ -2138,7 +2138,7 @@ public class TicketService {
                 .computeIfAbsent(d.messageId(), k -> new ArrayList<>()).add(Delivery.of(d)));
         Set<UUID> named = new HashSet<>();
         messages.forEach(m -> addIfSet(named, m.bookingId()));
-        Map<UUID, SupportVisits.Visit> visited = named.isEmpty() ? Map.of() : visits.find(named);
+        Map<UUID, SupportVisits.Visit> visited = named.isEmpty() ? Map.of() : visits.findForTeam(named);
         return messages.stream().map(m -> new Message(m.seq(), m.direction(), m.direction().equals("OUT")
                         ? (m.authorId() == null && m.whatsapp() ? OWNER_ON_PHONE
                         : names.getOrDefault(m.authorId(), "Support"))

@@ -55,9 +55,22 @@ public class SalonSupportVisits implements SupportVisits {
         return out;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Visit> findForTeam(Collection<UUID> bookingIds) {
+        Map<UUID, Visit> found = find(bookingIds);
+        Map<UUID, String> phones = found.isEmpty() ? Map.of() : shops.ownerPhones(found.values().stream()
+                .map(Visit::salonId).collect(Collectors.toSet()));
+        Map<UUID, Visit> out = new HashMap<>();
+        found.forEach((id, v) -> out.put(id, new Visit(v.bookingId(), v.bookingNo(), v.salonId(), v.salonName(),
+                v.startsAt(), v.status(), v.barberName(), v.bookedAt(), v.startedAt(), v.finishedAt(),
+                phones.get(v.salonId()))));
+        return out;
+    }
+
     private static Visit visit(Appointment a, ShopCard salon, String barber) {
         return new Visit(a.id(), a.bookingNo(), a.shopId(), salon == null ? null : salon.name(), a.startsAt(),
                 a.status().name(), barber, a.createdAt(), a.startedAt(),
-                a.status() == AppointmentStatus.COMPLETED ? a.endsAt() : null);
+                a.status() == AppointmentStatus.COMPLETED ? a.endsAt() : null, null);
     }
 }
