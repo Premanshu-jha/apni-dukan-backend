@@ -119,7 +119,7 @@ public class PlaySubscriptions {
         Long orderTotal = orderTotal(play);
         Boolean attached = transactions.execute(s -> {
             Row row = store.lock(shopId).orElseThrow(() -> new ApiException(HttpStatus.CONFLICT,
-                    "SUBSCRIPTION_NOT_STARTED", "Your salon's free trial starts once our field team approves it."));
+                    "SUBSCRIPTION_NOT_STARTED", "Your salon's free trial starts once our team approves it."));
             Optional<Row> holder = store.lockByPlayToken(purchaseToken);
             if (holder.isPresent() && !holder.get().shopId().equals(shopId) || store.dropped(purchaseToken)) {
                 throw new ApiException(HttpStatus.CONFLICT, "PLAY_PURCHASE_TAKEN",

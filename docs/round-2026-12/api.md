@@ -390,8 +390,9 @@ lists for the owner (who is next, who came back).
   - 409 `ADDRESS_LOCKED`: "Your address was checked by our team, so only we can change it. Ask us with Request address change."
     (was "...verified by our field team, so only they can change it. Ask them with...").
   - 409 `SUBSCRIPTION_NOT_STARTED`: "Your salon's free trial starts when our team approves it. Nothing to pay until then."
-    (was "...when our field team approves it..."). The Play billing answer's own sentence ("...starts once our field team
-    approves it.") was not in the list and is unchanged.
+    (was "...when our field team approves it...").
+  - 409 `SUBSCRIPTION_NOT_STARTED` from Google Play's purchase (`POST /shops/me/subscription/google-play`): "Your salon's free
+    trial starts once our team approves it." (was "...once our field team approves it.").
 - Notices (`notices/*.properties`, Lakshmi's backend corrections): Hindi and Marathi come-back bodies say "{ago} पहले आप ...
   आए थे" / "{ago} आधी तुम्ही ... आला होतात" (no "एक महीना हो गए"); Kannada's birthday title is ಹುಟ್ಟುಹಬ್ಬದ ಶುಭಾಶಯಗಳು!; every
   Telugu value followed by a case ending has a ZWNJ (U+200C) between them (`{salon}‌లో`). A come-back with no service name to
