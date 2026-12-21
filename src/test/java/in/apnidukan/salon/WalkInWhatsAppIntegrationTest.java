@@ -1223,6 +1223,40 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void onceEverStillHoldsAfterTheMessagesAre90DaysOldAndGoesWithTheNumber() {
+        Instant end = keptTime();
+        CLOCK.set(end);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        // 100 days later the sent message is cleaned up (90 days); the number comes back with its yes
+        CLOCK.set(end.plus(Duration.ofDays(100)));
+        assertThat(retention.runOnce()).isPositive();
+        assertThat(count("whatsapp_messages WHERE kind = 'THANK_YOU'")).isZero();
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        CLOCK.advance(Duration.ofMinutes(31));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE reason = 'ALREADY_THANKED'")).isEqualTo(1);
+        assertThat(SENT).hasSize(1);
+        // The number's walk-in rows go (12 months on): its mark goes with them
+        jdbc.update("DELETE FROM walk_in_contacts WHERE phone = ?", PHONE);
+        retention.runOnce();
+        assertThat(count("whatsapp_thanked")).isZero();
+    }
+
+    @Test
+    void aClearRefusalTakesTheMarkBackSoTheThankYouMayGoOnceLater() {
+        Instant end = keptTime();
+        CLOCK.set(end);
+        failWith = new WhatsAppTemplates.Failed("HTTP_400", false);
+        whatsApp.runOnce();
+        assertThat(count("whatsapp_thanked")).isZero();
+        failWith = new WhatsAppTemplates.Failed("NO_ANSWER", false, true);
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        CLOCK.advance(Duration.ofMinutes(31));
+        whatsApp.runOnce();
+        assertThat(count("whatsapp_thanked")).as("it may have gone: kept").isEqualTo(1);
+    }
+
+    @Test
     void aFinishedWalkInIsThankedThenAndAKeptOneFollowsItsRealStart() {
         Reply now = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
         CLOCK.set(NOW.plus(Duration.ofMinutes(10)));

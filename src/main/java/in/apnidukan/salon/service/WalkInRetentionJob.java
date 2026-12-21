@@ -127,6 +127,10 @@ public class WalkInRetentionJob {
             gone += n;
         } while (n == BATCH);
         do {
+            n = statements.run(() -> messages.deleteOrphanThanked(BATCH));   // thank-you marks of numbers gone
+            gone += n;
+        } while (n == BATCH);
+        do {
             n = statements.run(() -> messages.deleteOrphanDayPeople(BATCH));   // WhatsApp day counts of numbers gone
             gone += n;
         } while (n == BATCH);

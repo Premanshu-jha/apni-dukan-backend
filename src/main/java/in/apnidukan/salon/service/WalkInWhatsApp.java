@@ -449,6 +449,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                     store.giveBack(m.shopId(), d.month());   // a clear refusal: it didn't go, not counted
                 }
                 store.giveBackPerson(m.id(), m.phone());   // and the day's person, if this message counted one
+                if ("THANK_YOU".equals(m.kind()) && m.shopId() != null) {
+                    store.unmarkThanked(m.shopId(), m.phone());   // it didn't go: it may go once later
+                }
                 if (e.retryable() && m.tries() + 1 < MAX_TRIES) {
                     store.retryAt(m.id(), now.plus(Duration.ofMinutes(5L << Math.min(m.tries(), 4))), e.reason(),
                             now);
@@ -555,6 +558,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         // it back
         LocalDate month = indiaDay(now).withDayOfMonth(1);
         store.takeOne(m.shopId(), month, Integer.MAX_VALUE);
+        store.markThanked(m.shopId(), m.phone(), now);   // lasting: once per salon and number, ever
         return new Decision("SEND", null, Kind.THANK_YOU, false, yes.get().language(), month, null, values);
     }
 

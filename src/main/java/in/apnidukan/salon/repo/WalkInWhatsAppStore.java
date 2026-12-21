@@ -310,6 +310,7 @@ public class WalkInWhatsAppStore {
         jdbc.query("SELECT id FROM whatsapp_messages WHERE shop_id = ? AND phone = ? AND status IN ('WAITING', "
                 + "'SENDING') ORDER BY id FOR UPDATE", (rs, i) -> rs.getObject(1, UUID.class), shopId, phone);
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ? AND phone = ?", shopId, phone);
+        jdbc.update("DELETE FROM whatsapp_thanked WHERE shop_id = ? AND phone = ?", shopId, phone);
         jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND phone = ? AND status <> 'SENDING'", shopId,
                 phone);
         jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'DELETED', params = '{}', "
@@ -346,6 +347,7 @@ public class WalkInWhatsAppStore {
         jdbc.query("SELECT id FROM whatsapp_messages WHERE shop_id = ? AND status IN ('WAITING', 'SENDING') "
                 + "ORDER BY id FOR UPDATE", (rs, i) -> rs.getObject(1, UUID.class), shopId);
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ?", shopId);
+        jdbc.update("DELETE FROM whatsapp_thanked WHERE shop_id = ?", shopId);
         if (!phones.isEmpty()) {
             jdbc.update("DELETE FROM whatsapp_noticed n WHERE n.phone = ANY (?) "
                             + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = n.phone)",
@@ -524,11 +526,34 @@ public class WalkInWhatsAppStore {
                 + "AND status = 'WAITING'", at(at), at(now), walkInId);
     }
 
-    /** Whether this salon already thanked this number (or may have: UNKNOWN, or being sent), ever. */
+    /**
+     * Whether this salon already thanked this number (or may have: UNKNOWN, or being sent), ever: its lasting mark
+     * (whatsapp_thanked, which outlives the 90-day clean-up of the messages) or a message of it.
+     */
     public boolean thanked(UUID shopId, String phone, UUID other) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM whatsapp_messages WHERE phone = ? "
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM whatsapp_thanked WHERE shop_id = ? "
+                + "AND phone = ?) OR EXISTS (SELECT 1 FROM whatsapp_messages WHERE phone = ? "
                 + "AND shop_id = ? AND kind = 'THANK_YOU' AND id <> ? AND (status IN ('SENT', 'UNKNOWN', 'IN_APP') "
-                + "OR (status = 'SENDING' AND asked_at IS NOT NULL)))", Boolean.class, phone, shopId, other));
+                + "OR (status = 'SENDING' AND asked_at IS NOT NULL)))", Boolean.class, shopId, phone, phone, shopId,
+                other));
+    }
+
+    /** The lasting mark that this salon thanked this number (in the transaction that marks the send as being asked). */
+    public void markThanked(UUID shopId, String phone, Instant at) {
+        jdbc.update("INSERT INTO whatsapp_thanked (shop_id, phone, thanked_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                shopId, phone, at(at));
+    }
+
+    /** A clear refusal: the thank-you didn't go, so the mark is taken back. */
+    public void unmarkThanked(UUID shopId, String phone) {
+        jdbc.update("DELETE FROM whatsapp_thanked WHERE shop_id = ? AND phone = ?", shopId, phone);
+    }
+
+    /** Marks of numbers this salon no longer holds (its walk-in rows went at 12 months), up to {@code limit}. */
+    public int deleteOrphanThanked(int limit) {
+        return jdbc.update("DELETE FROM whatsapp_thanked t WHERE (t.shop_id, t.phone) IN (SELECT x.shop_id, x.phone "
+                + "FROM whatsapp_thanked x WHERE NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.shop_id = "
+                + "x.shop_id AND w.phone = x.phone) LIMIT ?)", limit);
     }
 
     // ---------- walk-ins' come-back reminders ----------
