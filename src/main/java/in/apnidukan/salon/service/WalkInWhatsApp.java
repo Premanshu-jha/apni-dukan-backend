@@ -771,12 +771,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 .get(in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK));
         long days = appointments.find(m.refId()).map(a -> java.time.temporal.ChronoUnit.DAYS.between(
                 LocalDate.ofInstant(a.endsAt(), SalonTime.ZONE), indiaDay(now))).orElse(0L);
-        // An online customer's opens the salon with that booking's services chosen, as it always did
-        String url = "/salons/" + m.shopId() + appointments.find(m.refId()).filter(Appointment::isBooking)
-                .map(b -> appointments.services(List.of(b.id())).getOrDefault(b.id(), List.of()).stream()
-                        .limit(VisitFollowUpJob.MAX_LINK_SERVICES).map(s -> s.serviceId().toString())
-                        .collect(java.util.stream.Collectors.joining(",")))
-                .filter(ids -> !ids.isEmpty()).map(ids -> "?services=" + ids).orElse("");
+        // An online customer's opens the salon with the services due chosen (their ids, queued with it), as it always did
+        String ids = m.params().size() > 2 ? m.params().get(2) : "";
+        String url = "/salons/" + m.shopId() + (ids.matches("[0-9a-f,-]+") ? "?services=" + ids : "");
         return new in.apnidukan.common.notify.Notifications.Notice(account, VisitFollowUpJob.COME_BACK_TYPE, m.refId(), now,
                 "Time for your next " + services + "?", "It's been " + VisitFollowUpJob.ago(days) + " since your " + services
                         + " at " + salon + ". Book your next visit in a few taps." + line, url,

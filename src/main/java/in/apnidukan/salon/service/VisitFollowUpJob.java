@@ -168,7 +168,9 @@ public class VisitFollowUpJob {
             String language = java.util.Optional.ofNullable(queue.accountLanguage(r.customerId())).orElse("en");
             List<String> named = r.serviceNames().subList(0, Math.min(MAX_LINK_SERVICES, r.serviceNames().size()));
             if (queue.queue(UUID.randomUUID(), r.shopId(), phone.get(), "COME_BACK", r.appointmentId(), language,
-                    List.of(services(named, Language.orEnglish(language)), r.salonName()), now, now)) {
+                    List.of(services(named, Language.orEnglish(language)), r.salonName(),
+                            String.join(",", r.serviceIds().stream().limit(MAX_LINK_SERVICES).map(UUID::toString)
+                                    .toList())), now, now)) {
                 queued++;
             }
         }

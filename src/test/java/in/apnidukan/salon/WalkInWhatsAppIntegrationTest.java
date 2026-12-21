@@ -1544,14 +1544,19 @@ class WalkInWhatsAppIntegrationTest {
         UUID account = UUID.randomUUID();
         TestData.user(jdbc, account, PHONE);
         madeLongAgo(account);
-        Instant ten = india("2026-12-16T10:00");
-        waitingAt(salon, PHONE, "COME_BACK", List.of("Haircut", "Sharma Hair"), ten);
-        for (int i = 1; i <= 6; i++) {
+        // Six salons' come-backs went today, two hours apart; a seventh is due at 20:30
+        for (int i = 0; i < 6; i++) {
             UUID other = otherSalon("Salon " + i);
-            waitingAt(other, PHONE, "COME_BACK", List.of("Haircut", "Salon " + i), ten);
+            Instant went = india("2026-12-16T08:00").plus(Duration.ofHours(2L * i));
+            jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, "
+                    + "status, created_at, updated_at) VALUES (?, ?, ?, 'COME_BACK', ?, 'en', ARRAY['Haircut', 'S'], ?, "
+                    + "'IN_APP', ?, ?)", UUID.randomUUID(), other, PHONE, UUID.randomUUID(), Timestamp.from(went),
+                    Timestamp.from(went), Timestamp.from(went));
         }
-        CLOCK.set(ten);
-        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        Instant late = india("2026-12-16T20:30");
+        waitingAt(salon, PHONE, "COME_BACK", List.of("Haircut", "Sharma Hair"), late);
+        CLOCK.set(late);
+        assertThat(whatsApp.runOnce()).isZero();
         List<Timestamp> moved = jdbc.queryForList("SELECT send_at FROM whatsapp_messages WHERE reason = 'TOMORROW'",
                 Timestamp.class);
         assertThat(moved).as("the seventh of the day").hasSize(1);
@@ -1613,7 +1618,8 @@ class WalkInWhatsAppIntegrationTest {
         CLOCK.set(two);
         waitingAt(salon, PHONE, "COME_BACK", List.of("Haircut", "Sharma Hair"), two);
         waitingAt(otherSalon("Anand Salon"), PHONE, "APP_WISH", List.of("Anand Salon"), two);
-        jdbc.update("UPDATE users SET deleted_at = now() WHERE id = ?", account);
+        jdbc.update("UPDATE users SET deleted_at = now(), phone = NULL, name = NULL, email = NULL, email_verified_at = NULL "
+                + "WHERE id = ?", account);   // as account deletion leaves it
         whatsApp.runOnce();
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NO_APP'")).isEqualTo(1);
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NO_ACCOUNT'")).isEqualTo(1);
