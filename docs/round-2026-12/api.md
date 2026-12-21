@@ -70,6 +70,17 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   - Rollback after V270: the old code would queue WhatsApp reminders, come-backs and birthdays again (none goes while WhatsApp
     isn't live), and shows the 150/300 caps. The erased birthdays don't come back. Roll back only before WhatsApp is live.
 
+- **The walk-in queue during the switch and after a rollback (V278):** this code writes waiting messages as `READY`, which a
+  server from before this round never claims (it claims only `WAITING`, and would skip this round's kinds, `THANK_YOU`,
+  `APP_WISH` and in-app `COME_BACK`, for good). This code takes both. After a rollback, the old code leaves `READY` rows alone;
+  rolling forward again sends them, or drops them by their own rules (a thank-you 3 days after it was queued). Walk-in
+  birthdays an old server writes meanwhile are erased by the hourly retention (V270 erased the rest).
+- **Older partner apps:** `POST /salon/walk-ins/number` offers the tick (`available: true`) only when the request carries
+  `waWords: "2026-12-21"`; the live app sends none and so shows no tick (its words promise reminders that no longer go).
+  **The partner app must send `waWords` with this request.**
+- **V275-V281:** the thank-you's lasting mark, the safety brake's holds and its index, the `READY` status (NOT VALID, then
+  validated, then an index `CONCURRENTLY`), and the day slots of deleted numbers.
+
 ## 1. Support chat
 
 One conversation per person, the same in both apps. It is a view over the helpdesk's tickets: the messages of all their
@@ -262,7 +273,10 @@ included). No feature is removed; the channel changes. `WalkInWhatsApp`, its que
 
 ### In the app: come-back reminders and birthday wishes (built; Grow and Pro)
 - A walk-in's come-back goes **in the app** to the account its number has (`COME_BACK`, status `IN_APP`); a number without an
-  account gets none. App customers' own come-backs (`VisitFollowUpJob`) and birthday wishes (`APP_WISH`, `BirthdayJob`) are
+  account gets none. The account must have come-back reminders on (`/me/salon-preferences`), have been made before the
+  number's latest walk-in there, and not work in that salon (the rating's guards); the Dashboard's "Clozest reminds" counts the
+  same people. Birthday wishes come also from Grow/Pro salons where the account's number had a completed walk-in added after
+  the account was made (Premanshu, 21 Dec 2026), in the same day order (2 hours apart, at most 6, latest visited first). App customers' own come-backs (`VisitFollowUpJob`) and birthday wishes (`APP_WISH`, `BirthdayJob`) are
   unchanged in what they say.
 - **One person's day**: come-backs and wishes from several salons go **2 hours apart** (`app.whatsapp.walk-in.gap-hours`), in
   one order, **the salon they visited last first** (walk-ins of the number and bookings of the account; ties: the one queued
@@ -277,7 +291,8 @@ included). No feature is removed; the channel changes. `WalkInWhatsApp`, its que
 ### The salon's own line (built)
 `GET /api/v1/salon/message-lines` (owner and helpers): `{comeBack, birthday, plan}`, each a string or null; `plan`: the salon's
 plan has these messages (Grow, Pro). `PUT /api/v1/salon/message-lines {comeBack?, birthday?}` (owner): a field left out stays,
-`""` removes it. One line, at most 100 characters, any language; 400 `VALIDATION_FAILED` naming the field for a line break, a
+`""` removes it (on any plan; setting one is Grow and Pro). The line is added only on Grow and Pro, also to online
+customers' come-backs. One line, at most 100 characters, any language; 400 `VALIDATION_FAILED` naming the field for a line break, a
 hidden or direction-changing character, a link or web or email address, or 6 or more digits; 403 `NOT_ALLOWED`; 409
 `PLAN_FEATURE` on Start. It is added after the message's text when **each message goes**, so a change counts for every message
 not sent yet. The WhatsApp thank-you stays fixed (Meta's template).
@@ -288,7 +303,9 @@ not sent yet. The WhatsApp thank-you stays fixed (Meta's template).
 - A walk-in whose number has a Clozest account is asked the same, once per visit, and **only that account** may see
   (`GET /bookings/{id}`) and rate it; never move or cancel it. Asked only when the account was made before the walk-in was added,
   doesn't work in the salon, and hasn't rated this salon in the last 30 days, so a salon can't gather ratings by typing numbers
-  or asking the same few people again and again. It counts for the salon like an online booking's rating.
+  or asking the same few people again and again. Also not while another request of that account about this salon is open,
+  and `POST /bookings/{id}/rating` on a walk-in visit answers 409 `RATED_RECENTLY` when that account rated another visit of
+  this salon in the last 30 days (changing the same rating is fine). It counts for the salon like an online booking's rating.
 
 - **The walk-in visit as that account sees it** (`GET /bookings/{id}`, and the answer of `POST /bookings/{id}/rating`): a
   booking's fields, with `bookingNo: null`, `startCode: null`, `changeable` and `movable` false. `rateUntil`: 14 days after the
@@ -325,11 +342,23 @@ The day counts (`whatsapp_day_people`), the newest STOP/START of a number (`what
   START is still ordered right).
 The opt-out list (`whatsapp_opt_outs`) stays on "delete number": a STOP is the person's own choice (as before).
 
-### What may stand in a message
-- The salon's name is the one our team **approved**: a changed name waits until a person has checked it; until then the
-  approved one goes. The service is Clozest's own name for its kind, never the owner's text.
-- A value with a link, a run of 6 or more digits, a line break or a direction-changing character is refused: `SKIPPED`/
-  `BAD_VALUE`.
+### What may stand in a message (built)
+- The salon's name is the one our team **approved** (its last approved version; the in-app come-back too): a changed name
+  waits until a person has checked it; until then the approved one goes. The service is Clozest's own name for its kind,
+  never the owner's text.
+- A value with a link, a run of 6 or more digits (also written apart by spaces or `().+-/,x`), a line break or a
+  direction-changing character is refused: `SKIPPED`/`BAD_VALUE`.
+
+### Thank-you guards added on review (built)
+- **Once per salon and number, ever**, by a lasting mark (`whatsapp_thanked`, V275) that outlives the 90-day message clean-up;
+  it goes with the number at that salon (support's delete, closing, 12-month retention). A clear refusal takes it back.
+- **Only a visit in the chair or done** is thanked: a kept walk-in not started at its planned end waits (`NOT_STARTED`).
+- **Not for a salon hidden for not paying** (`bookable_until` passed, payments live): `SKIPPED`/`UNPAID`.
+- **The safety brake** (not a plan cap): more than `WHATSAPP_YESES_A_DAY` (50) new yeses at one salon in one India day hold
+  its thank-yous (`READY`/`HELD`, looked at every 30 minutes) and email the super admins once. `GET /api/v1/admin/whatsapp/holds`
+  lists them; `POST /api/v1/admin/whatsapp/holds/{shopId}/release` (super admins; 403 `SUPER_ADMIN_ONLY`) answers
+  `{released: n}`. Unreleased ones are dropped 3 days after they were queued.
+- A deleted number's day count keeps its slot, without the number, until its 24 hours end (`whatsapp_day_slots`, V281).
 
 ### Sender: `Msg91WhatsApp implements WhatsAppProvider` (built)
 - `WHATSAPP_PROVIDER` = `cloud` (today's class, the default) or `msg91`. `WHATSAPP_INTEGRATED_NUMBER`,
@@ -375,6 +404,8 @@ The opt-out list (`whatsapp_opt_outs`) stays on "delete number": a STOP is the p
   `eventName`, `direction`, `integratedNumber`, `reason`, `text`, `ts` (and the BSUID field if MSG91 offers it). A 4xx answer
   pauses MSG91's webhook: switch it on again there after fixing the secret.
 
+- MSG91 on with no `WHATSAPP_WEBHOOK_SECRET`: the real server refuses to start (`ProductionSafetyCheck`).
+
 ### One stop for our team (built)
 `POST /api/v1/admin/whatsapp/pause {reason}` and `/resume`: super admins (403 `SUPER_ADMIN_ONLY`; 400 `VALIDATION_FAILED`
 without a reason or over 200 characters), logged in `whatsapp_pauses` (who, why, when). Both answer `{paused, reason, since}`;
@@ -417,6 +448,9 @@ gain `staffCount` too (customers never see it). Changing either needs no code an
 filter is on. Today's salons have none until their owners pick one.
 
 ### Level and brand (build)
+- **Super admins only** (Nikhil's M2): a brand level (City Brand, Big Brand), linking or unlinking a branch, and a new brand;
+  anyone else on the team: 403 `SUPER_ADMIN_ONLY`. Ordinary levels stay as before.
+
 Four levels: `NEIGHBOURHOOD`, `PREMIUM`, `CITY_BRAND`, `BIG_BRAND` (shown as Neighbourhood, Premium, City Brand, Big Brand).
 - `POST /api/v1/shops` and `PATCH /api/v1/shops/me` take `level`, and for the two brand levels also `brandName` and `branchName`
   (2 to 60 characters each). A salon only; ignored for a kirana. A brand level without both names: 400 naming them. With an

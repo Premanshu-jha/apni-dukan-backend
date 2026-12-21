@@ -1693,3 +1693,17 @@ beside them, learned only from a report of our own message naming both.
 | 34.113 | The hourly retention job; a word less than a day old | What no salon holds goes; the fresh word stays (a late STOP/START still ordered) | M91I `theRetentionJobTakesWhatNoSalonHolds…` | OK-tested |
 | 34.114 | A come-back "a month" ago in Hindi or Marathi; a Telugu salon name; a come-back with no service name | "एक महीना पहले…आए थे" / "एक महिना आधी…"; ZWNJ before the ending; its own words in te/kn/mr, "visit" in hi/ta, English unchanged | PanelNoticeTextsTest `comeBacksAgreeInHindiAndMarathi…` | OK-tested |
 | 34.115 | ADDRESS_LOCKED and SUBSCRIPTION_NOT_STARTED | "checked by our team, so only we can change it" / "when our team approves it" (apps' server.json keyed by these) | by reading; the apps' e2e | OK-untested here |
+| 34.116 | One friendly account: two walk-ins the same day; two ratings within 30 days | One request at a time; the second rating 409 RATED_RECENTLY | WWI `oneFriendlyAccountGetsOneRequestAtATime…` | OK-tested |
+| 34.117 | The number comes back 100 days after its thank-you | ALREADY_THANKED (lasting mark); the mark goes with the number | WWI `onceEverStillHolds…`, `aClearRefusalTakesTheMarkBack…` | OK-tested |
+| 34.118 | A renamed salon; a name with a number, a link, a line break, a direction mark | The approved name goes; SKIPPED BAD_VALUE | WWI `theThankYouNamesTheApprovedName…` | OK-tested |
+| 34.119 | A walk-in's come-back: reminders off, an account newer than the walk-in, staff there | None, and the Dashboard doesn't count them | WWI `aWalkInsComeBackRespectsTheAccountsSwitch…` | OK-tested |
+| 34.120 | msg91 on in production without the webhook secret | Refuses to start | ProductionSafetyCheckTest `msg91WithoutItsWebhookSecret…` | OK-tested |
+| 34.121 | A field agent: a brand level, a link, a new brand | 403 SUPER_ADMIN_ONLY | SalonPhotosAndLevelIT `onlyASuperAdminMakesBrands…` | OK-tested |
+| 34.122 | **Many at once:** 51 new yeses at one salon in a day | Thank-yous held (HELD), super admins told once; support can't release, a super admin can | WWI `moreThan50NewYeses…` | OK-tested |
+| 34.123 | A salon hidden for not paying | SKIPPED UNPAID | WWI `noThankYouInTheNameOfASalonHidden…` | OK-tested |
+| 34.124 | A Start salon with a line from its trial | Its come-backs go without it; removing it works, setting one 409 | SalonVisitsIT `aStartSalonsComeBacksGoWithoutItsOwnLine…` | OK-tested |
+| 34.125 | An older partner app asks about a number | `available` false (no tick) | WWI `theThankYouGoesWhenTheServicesEnd…` | OK-tested |
+| 34.126 | **Many at once:** an old server runs during the switch or after a rollback | It never claims READY rows; its walk-in birthdays are erased hourly | WWI `theThankYouGoesWhenTheServicesEnd…`, `aNumberGoes12Months…` | OK-tested (the old server itself: by reading) |
+| 34.127 | A number deleted within its 24 hours; a kept walk-in not started at its end; a START with no time | The slot stays until its 24 hours end; it waits (NOT_STARTED); counted as the oldest, a STOP stays | M91I `supportsDeleteOfTheLastSalons…`, WWI `aKeptWalkInThatNeverStarted…`, M91W `aStartWithoutATime…` | OK-tested |
+| 34.128 | An account is deleted with in-app messages waiting | They go at once | M91I `aDeletedAccountsNumberLoses…` | OK-tested |
+| 34.129 | An account whose number walked in (never booked) has a birthday | Wished in the app by that salon; not by an account made after the walk-in | WWI `anAccountWhoseNumberWalkedIn…` | OK-tested |

@@ -1680,6 +1680,10 @@ thank-you goes on WhatsApp, through MSG91; everything else about walk-ins is as 
 - **Retention:** day counts, words and user ids also go on support's "delete number" (when no other salon holds the number),
   a salon's closing (its numbers no other salon holds), account deletion (the account's number) and the hourly walk-in
   retention job (what no salon holds; words once a day old), through `WhatsAppNumbers` (helpdesk) and `WalkInWhatsAppStore`.
+- **Review fixes (21 Dec):** a lasting thank-you mark (`whatsapp_thanked`), the approved salon name and BAD_VALUE, the
+  safety brake (`WHATSAPP_YESES_A_DAY`, `whatsapp_salon_holds`, `/admin/whatsapp/holds`), no thank-you for unpaid-hidden salons
+  or not-started visits, `READY` for waiting rows (older servers never claim them), day slots of deleted numbers, walk-in
+  come-backs with the rating's guards and the account's switch, in-app wishes from walk-in salons, super-admin-only brands.
 - **Open:** a STOP or START that names only a user id we never learned (no report of ours named both) is logged and not acted
   on; MSG91's sample doesn't name the BSUID field yet, and the `CRQID` key's case follows MSG91's help page. Both to be
   confirmed on the first live delivery report.
