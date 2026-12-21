@@ -36,8 +36,10 @@ public class ProductionSafetyCheck {
                                  @Value("${spring.datasource.url:}") String appUrl, AddressLocator addresses,
                                  @Value("${spring.flyway.enabled:true}") boolean migrateOnStart,
                                  @Value("${app.sms.msg91.account-moved-template-id:}") String accountMovedTemplateId,
-                                 @Value("${app.payments.follow-ups.inline:false}") boolean followUpsInline) {
+                                 @Value("${app.payments.follow-ups.inline:false}") boolean followUpsInline,
+                                 in.apnidukan.helpdesk.service.Msg91Settings msg91) {
         checkFollowUpsInline(production, followUpsInline);
+        checkWhatsAppWebhookSecret(production, msg91.on(), msg91.hasSecret());
         check(production, sms, email, corsOrigins, push);
         noteAccountMovedSms(production, accountMovedSms);
         checkAccountMovedTemplate(production, accountMovedSms, accountMovedTemplateId);
@@ -52,6 +54,19 @@ public class ProductionSafetyCheck {
      * Imran's F7: app.payments.follow-ups.inline (APP_PAYMENTS_FOLLOWUPS_INLINE) is for tests only: on the real server
      * it would make Razorpay's webhook wait for the calls it starts (and time out). Refused there.
      */
+    /**
+     * Nikhil's M1: MSG91 switched on without WHATSAPP_WEBHOOK_SECRET would send thank-yous while refusing every STOP and
+     * delivery report (and MSG91 pauses a webhook that keeps getting 403). Refused on the real server; allowed in tests
+     * and locally.
+     */
+    static void checkWhatsAppWebhookSecret(boolean production, boolean msg91, boolean hasSecret) {
+        if (production && msg91 && !hasSecret) {
+            throw new IllegalStateException("APP_PRODUCTION=true and WHATSAPP_PROVIDER=msg91 but WHATSAPP_WEBHOOK_SECRET is "
+                    + "not set: every STOP and delivery report would be refused. Set it (32+ characters) here and in "
+                    + "MSG91's webhook header X-Clozest-Webhook-Secret.");
+        }
+    }
+
     static void checkFollowUpsInline(boolean production, boolean inline) {
         if (production && inline) {
             throw new IllegalStateException("APP_PRODUCTION=true but app.payments.follow-ups.inline is true "

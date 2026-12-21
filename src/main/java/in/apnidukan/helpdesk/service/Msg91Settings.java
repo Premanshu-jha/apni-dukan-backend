@@ -91,6 +91,11 @@ public final class Msg91Settings {
         }
     }
 
+    /** Whether WHATSAPP_WEBHOOK_SECRET is set (the production check refuses msg91 without it). */
+    public boolean hasSecret() {
+        return secret.length > 0;
+    }
+
     /** WHATSAPP_PROVIDER=msg91. */
     public boolean on() {
         return on;

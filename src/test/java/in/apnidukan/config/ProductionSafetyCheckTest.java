@@ -166,4 +166,13 @@ class ProductionSafetyCheckTest {
         assertThatCode(() -> ProductionSafetyCheck.checkFollowUpsInline(false, true)).as("tests")
                 .doesNotThrowAnyException();
     }
+
+    @Test
+    void msg91WithoutItsWebhookSecretIsRefusedOnTheRealServerOnly() {
+        assertThatThrownBy(() -> ProductionSafetyCheck.checkWhatsAppWebhookSecret(true, true, false))
+                .hasMessageContaining("WHATSAPP_WEBHOOK_SECRET");
+        ProductionSafetyCheck.checkWhatsAppWebhookSecret(true, true, true);
+        ProductionSafetyCheck.checkWhatsAppWebhookSecret(true, false, false);
+        ProductionSafetyCheck.checkWhatsAppWebhookSecret(false, true, false);
+    }
 }
