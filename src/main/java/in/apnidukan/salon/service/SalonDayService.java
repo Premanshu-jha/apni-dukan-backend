@@ -741,6 +741,10 @@ public class SalonDayService {
                 }
                 birthdays.saveWalkIn(c.shopId(), phone, birthday, c.userId(), now);
             }
+            // Grow: a thank-you when the services end (the words of the yes must cover it); checked again when it goes
+            if (yes.isPresent() && yes.get().thankYou() && features.grow(c.shopId())) {
+                whatsApp.queueThankYou(a, phone, salonCard(c.shopId()).name(), yes.get().language(), now);
+            }
             // Grow: a kept time gets its WhatsApp reminder an hour before (if kept more than 75 minutes ahead)
             if (later && yes.isPresent() && features.grow(c.shopId())) {
                 whatsApp.queueKeptTime(a, phone, salonCard(c.shopId()).name(), barber.name(), yes.get().language(),
@@ -891,6 +895,9 @@ public class SalonDayService {
             notes.add("early");
         }
         appointments.event(a.id(), now, c.userId(), "STARTED", notes.isEmpty() ? null : String.join(", ", notes));
+        if (!a.isBooking()) {
+            whatsApp.thankAt(a.id(), to, now);   // a kept walk-in's thank-you follows its new planned end
+        }
         notices.closed(a);
         return salonView(c, appointments.find(a.id()).orElseThrow());
     }
@@ -916,6 +923,9 @@ public class SalonDayService {
         }
         appointments.event(a.id(), now, c.userId(), "FINISHED", null);
         followUps.addFinished(a.id(), now);   // an online booking: its rating request and come-back reminder
+        if (!a.isBooking()) {
+            whatsApp.thankAt(a.id(), now, now);   // done before its planned end: the thank-you goes now
+        }
         return salonView(c, appointments.find(a.id()).orElseThrow());
     }
 

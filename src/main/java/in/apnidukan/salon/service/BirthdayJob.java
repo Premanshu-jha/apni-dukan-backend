@@ -4,8 +4,6 @@ import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.WhatsAppOptOuts;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
-import in.apnidukan.common.notify.Notifications;
-import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.BirthdayStore;
 import in.apnidukan.salon.repo.CustomerStore;
@@ -24,7 +22,6 @@ import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -45,7 +42,8 @@ public class BirthdayJob {
     private static final Logger log = LoggerFactory.getLogger(BirthdayJob.class);
 
     static final String APP_TYPE = "BOOKING_BIRTHDAY";
-    static final LocalTime WISH_AT = LocalTime.of(10, 0);
+    /** Wishes are queued from here; each goes no earlier than its salon opens that day (WalkInWhatsApp). */
+    static final LocalTime WISH_AT = WalkInWhatsApp.EARLIEST;
     static final int BATCH = 200;
     private static final Duration MAX_ROUND = Duration.ofMinutes(5);
 
@@ -55,7 +53,6 @@ public class BirthdayJob {
     private final SalonFeatures features;
     private final ShopDirectory shops;
     private final WhatsAppOptOuts optOuts;
-    private final Notifications notifications;
     private final JobLeases leases;
     private final LongStatements statements;
     private final Clock clock;
@@ -63,7 +60,7 @@ public class BirthdayJob {
 
     public BirthdayJob(BirthdayStore birthdays, CustomerStore customers, WalkInWhatsAppStore messages,
                        SalonFeatures features, ShopDirectory shops, WhatsAppOptOuts optOuts,
-                       Notifications notifications, JobLeases leases,
+                       JobLeases leases,
                        LongStatements statements, Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.birthdays = birthdays;
         this.customers = customers;
@@ -71,7 +68,6 @@ public class BirthdayJob {
         this.features = features;
         this.shops = shops;
         this.optOuts = optOuts;
-        this.notifications = notifications;
         this.leases = leases;
         this.statements = statements;
         this.clock = clock;
@@ -85,7 +81,7 @@ public class BirthdayJob {
         }
     }
 
-    /** One round (from 10:00 to 21:00 India time); returns how many wishes it queued. Called by tests too. */
+    /** One round (from 08:00 to 21:00 India time); returns how many wishes it queued. Called by tests too. */
     public int runOnce() {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         LocalTime t = LocalTime.ofInstant(now, SalonTime.ZONE);
@@ -188,22 +184,25 @@ public class BirthdayJob {
         return new int[] {due.size(), queued};
     }
 
-    /** One batch of app customers' birthdays: {looked at, wishes queued}. */
+    /**
+     * One batch of app customers' birthdays: {looked at, wishes queued}. Each salon's wish is queued for the person's
+     * number (APP_WISH), so every wish to them that day, from walk-in salons too, goes in one order and spacing; it goes
+     * in the app only (WalkInWhatsApp).
+     */
     private int[] appCustomers(LocalDate today, Instant now, SalonFeatures.Cache plans) {
         List<BirthdayStore.UserBirthday> due = birthdays.usersToWish(today, now.minus(Duration.ofDays(365)), BATCH);
-        List<Notice> out = new ArrayList<>();
+        int queued = 0;
         for (BirthdayStore.UserBirthday b : due) {
             if (!birthdays.markWished(b.shopId(), "U" + b.userId(), today.getYear(), now)
-                    || !plans.grow(b.shopId())) {
+                    || !plans.grow(b.shopId()) || b.phone() == null || !b.phone().matches("[6-9][0-9]{9}")) {
                 continue;
             }
-            out.add(new Notice(b.userId(), APP_TYPE, b.shopId(), now, "Happy birthday!",
-                    "Wishes from " + b.salonName() + ", on Clozest.", "/salons/" + b.shopId(), Map.of())
-                    .in(APP_TYPE, Map.of("salon", b.salonName() == null ? "" : b.salonName())));
+            if (messages.queue(UUID.randomUUID(), b.shopId(), b.phone(), "APP_WISH", null,
+                    b.language() == null ? "en" : b.language(), List.of(b.salonName() == null ? "" : b.salonName()),
+                    now, now)) {
+                queued++;
+            }
         }
-        if (!out.isEmpty()) {
-            notifications.queueAll(out);
-        }
-        return new int[] {due.size(), out.size()};
+        return new int[] {due.size(), queued};
     }
 }

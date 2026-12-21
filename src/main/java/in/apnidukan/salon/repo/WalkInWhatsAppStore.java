@@ -30,8 +30,9 @@ public class WalkInWhatsAppStore {
     }
 
     /** A message in the queue, as the job reads it. */
+    /** @param createdAt when it was queued (a thank-you or come-back is dropped this long after it) */
     public record Message(UUID id, UUID shopId, String phone, String kind, UUID refId, String language,
-                          List<String> params, Instant sendAt, int tries) {
+                          List<String> params, Instant sendAt, int tries, Instant createdAt) {
 
         public Message {
             params = List.copyOf(params);
@@ -94,7 +95,7 @@ public class WalkInWhatsAppStore {
                             updated_at = ?
                         FROM due WHERE m.id = due.id
                         RETURNING m.id, m.shop_id, m.phone, m.kind, m.ref_id, m.language, m.params, m.send_at,
-                                  m.tries""",
+                                  m.tries, m.created_at""",
                 (rs, i) -> message(rs), at(now), limit, at(now), at(now));
     }
 
@@ -132,7 +133,7 @@ public class WalkInWhatsAppStore {
      */
     public int sentToNumberSince(UUID shopId, String phone, Instant since) {
         Integer n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_messages WHERE shop_id = ? AND phone = ? "
-                + "AND status IN ('SENT', 'UNKNOWN') AND updated_at >= ? "
+                + "AND status IN ('SENT', 'UNKNOWN', 'IN_APP') AND updated_at >= ? "
                 + "AND kind IN ('REMINDER', 'COME_BACK', 'BIRTHDAY')", Integer.class, shopId, phone, at(since));
         return n == null ? 0 : n;
     }
@@ -208,6 +209,15 @@ public class WalkInWhatsAppStore {
                 reason, at(now), id);
     }
 
+    /**
+     * Waits until {@code at}, for a reason of its own (its hours, its salon's opening, another salon's turn): not a try,
+     * so the provider's own retries are still counted from 0.
+     */
+    public void postpone(UUID id, Instant at, String reason, Instant now) {
+        jdbc.update("UPDATE whatsapp_messages SET status = 'WAITING', send_at = ?, reason = ?, claimed_at = NULL, "
+                + "asked_at = NULL, updated_at = ? WHERE id = ? AND status = 'SENDING'", at(at), reason, at(now), id);
+    }
+
     /** Cancels the waiting message of this kind about this subject (a kept time cancelled, say). */
     public int cancel(String kind, UUID refId, Instant now) {
         return jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'CANCELLED', updated_at = ? "
@@ -217,7 +227,7 @@ public class WalkInWhatsAppStore {
     /** Cancels every waiting message to this number (it replied STOP), but the reply to a STOP itself (A3). */
     public int cancelForPhone(String phone, Instant now) {
         return jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'STOPPED', updated_at = ? "
-                + "WHERE phone = ? AND status = 'WAITING' AND kind <> 'STOPPED'", at(now), phone);
+                + "WHERE phone = ? AND status = 'WAITING' AND kind NOT IN ('STOPPED', 'APP_WISH')", at(now), phone);
     }
 
     /**
@@ -368,6 +378,116 @@ public class WalkInWhatsAppStore {
         return n.isEmpty() ? 0 : n.get(0);
     }
 
+    // ---------- one person's messages from several salons ----------
+
+    /** Lock number for one person's messages (with the number's hash): their order and spacing are decided one at a time. */
+    public static final int PERSON_LOCK = 7306;
+
+    /**
+     * Holds this number's turn until the caller's transaction ends: two servers deciding two salons' messages to the same
+     * person decide one after the other, so the order and the gap between them hold.
+     */
+    public void lockPerson(String phone) {
+        jdbc.query("SELECT pg_advisory_xact_lock(?, hashtext(?))", rs -> { }, PERSON_LOCK, phone);
+    }
+
+    /** How it went, for the order of the day: one salon's message to this person today, and when it went (null: still to go). */
+    /** @param due it waits, and is due by the moment asked about ({@code sendAt} before it) */
+    public record Turn(UUID id, UUID shopId, Instant createdAt, Instant doneAt, Instant sendAt, boolean waiting) {
+
+        public boolean dueBy(Instant now) {
+            return waiting && !sendAt.isAfter(now);
+        }
+    }
+
+    /**
+     * This person's messages of these kinds queued since {@code since} that went (or may have: UNKNOWN, or SENDING once the
+     * provider was asked), or still wait (WAITING, SENDING), oldest first (ix_whatsapp_messages_phone; a person has a
+     * few). Left out: those skipped, cancelled or failed, which take nobody's turn.
+     */
+    public List<Turn> turns(String phone, Collection<String> kinds, Instant since) {
+        return jdbc.query("""
+                        SELECT id, shop_id, created_at, CASE WHEN status IN ('SENT', 'UNKNOWN', 'IN_APP')
+                            OR (status = 'SENDING' AND asked_at IS NOT NULL) THEN updated_at END AS done_at,
+                            send_at, status = 'WAITING' AS waiting
+                        FROM whatsapp_messages WHERE phone = ? AND kind = ANY (?) AND created_at >= ?
+                          AND status IN ('WAITING', 'SENDING', 'SENT', 'UNKNOWN', 'IN_APP')
+                        ORDER BY created_at, id""",
+                (rs, i) -> new Turn(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class),
+                        rs.getObject("created_at", OffsetDateTime.class).toInstant(), instant(rs, "done_at"),
+                        rs.getObject("send_at", OffsetDateTime.class).toInstant(), rs.getBoolean("waiting")),
+                ps -> {
+                    ps.setString(1, phone);
+                    ps.setArray(2, ps.getConnection().createArrayOf("text", kinds.toArray()));
+                    ps.setObject(3, at(since));
+                });
+    }
+
+    /**
+     * When this person last completed a visit at each of these salons: walk-ins with this number, and, with an account,
+     * its own bookings (ix_walk_in_contacts_shop_phone_created, ix_appointments_customer_done). Salons never visited are
+     * left out.
+     */
+    public java.util.Map<UUID, Instant> latestVisits(String phone, UUID account, Collection<UUID> shopIds) {
+        java.util.Map<UUID, Instant> out = new java.util.HashMap<>();
+        if (shopIds.isEmpty()) {
+            return out;
+        }
+        jdbc.query("""
+                        SELECT s.id, GREATEST(
+                            (SELECT max(a.ends_at) FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
+                             WHERE w.shop_id = s.id AND w.phone = ? AND a.status = 'COMPLETED'),
+                            (SELECT max(b.ends_at) FROM appointments b WHERE b.shop_id = s.id AND b.customer_id = ?
+                             AND b.status = 'COMPLETED')) AS latest
+                        FROM unnest(?::uuid[]) AS s(id)""",
+                ps -> {
+                    ps.setString(1, phone);
+                    ps.setObject(2, account);
+                    ps.setArray(3, ps.getConnection().createArrayOf("uuid", shopIds.toArray()));
+                },
+                rs -> {
+                    Instant latest = instant(rs, "latest");
+                    if (latest != null) {
+                        out.put(rs.getObject("id", UUID.class), latest);
+                    }
+                });
+        return out;
+    }
+
+    /** The live Clozest account with this number (its owner signed in with it), if any. */
+    public java.util.Optional<UUID> accountOf(String phone) {
+        return jdbc.queryForList("SELECT id FROM users WHERE phone = ? AND deleted_at IS NULL", UUID.class, phone)
+                .stream().findFirst();
+    }
+
+    /**
+     * When the salon opens on this India day, in minutes (salon_hours); null when it is closed that day: no hours for that
+     * weekday, or a closed day (holiday) set for it.
+     */
+    public Integer opensAt(UUID shopId, LocalDate day) {
+        List<Integer> open = jdbc.queryForList("""
+                        SELECT h.open_min FROM salon_hours h WHERE h.shop_id = ? AND h.weekday = ?
+                          AND NOT EXISTS (SELECT 1 FROM salon_closed_days c WHERE c.shop_id = h.shop_id AND c.day = ?)""",
+                Integer.class, shopId, day.getDayOfWeek().getValue(), day);
+        return open.isEmpty() ? null : open.get(0);
+    }
+
+    /**
+     * A waiting thank-you goes at {@code at} from now: the visit's new planned end (started later or earlier), or now (done
+     * before it). One waiting for the sending hours is moved too, and waits for them again when it is due.
+     */
+    public void thankAt(UUID walkInId, Instant at, Instant now) {
+        jdbc.update("UPDATE whatsapp_messages SET send_at = ?, updated_at = ? WHERE kind = 'THANK_YOU' AND ref_id = ? "
+                + "AND status = 'WAITING'", at(at), at(now), walkInId);
+    }
+
+    /** Whether this salon already thanked this number (or may have: UNKNOWN, or being sent), ever. */
+    public boolean thanked(UUID shopId, String phone, UUID other) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM whatsapp_messages WHERE phone = ? "
+                + "AND shop_id = ? AND kind = 'THANK_YOU' AND id <> ? AND (status IN ('SENT', 'UNKNOWN', 'IN_APP') "
+                + "OR (status = 'SENDING' AND asked_at IS NOT NULL)))", Boolean.class, phone, shopId, other));
+    }
+
     // ---------- walk-ins' come-back reminders ----------
 
     /** A walk-in's come-back reminder taken off the queue, with what deciding needs. */
@@ -426,7 +546,8 @@ public class WalkInWhatsAppStore {
         return new Message(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class),
                 rs.getString("phone"), rs.getString("kind"), rs.getObject("ref_id", UUID.class),
                 rs.getString("language"), strings(rs.getArray("params")),
-                rs.getObject("send_at", OffsetDateTime.class).toInstant(), rs.getInt("tries"));
+                rs.getObject("send_at", OffsetDateTime.class).toInstant(), rs.getInt("tries"),
+                rs.getObject("created_at", OffsetDateTime.class).toInstant());
     }
 
     static List<String> strings(Array array) throws SQLException {

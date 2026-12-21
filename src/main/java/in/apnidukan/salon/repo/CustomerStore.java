@@ -423,9 +423,17 @@ public class CustomerStore {
      */
     public record WhatsAppYes(String words, String language, Instant at) {
 
-        /** The words cover birthday wishes (only the current ones do). */
+        /** The words cover birthday wishes: the words of 17 Dec 2026 and every later version. */
         public boolean birthdays() {
-            return WORDS_CURRENT.equals(words);
+            return !WORDS_REMINDERS_ONLY.equals(words);
+        }
+
+        /**
+         * The words cover a thank-you after a visit: only versions after 17 Dec 2026 (POOJA-WORDING-2026-12-19, 4.3). Until
+         * WORDS_CURRENT moves to those words, at release, no yes covers it and no thank-you goes.
+         */
+        public boolean thankYou() {
+            return !WORDS_REMINDERS_ONLY.equals(words) && !"2026-12-17".equals(words);
         }
     }
 

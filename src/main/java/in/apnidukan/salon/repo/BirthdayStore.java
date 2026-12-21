@@ -119,7 +119,8 @@ public class BirthdayStore {
     }
 
     /** An app customer's birthday today, and a salon where they completed a visit in the last 12 months. */
-    public record UserBirthday(UUID userId, UUID shopId, String salonName) {
+    /** @param phone their number (the queue's key for the day's order); {@code language}: what they read, null: English */
+    public record UserBirthday(UUID userId, UUID shopId, String salonName, String phone, String language) {
     }
 
     /**
@@ -129,7 +130,7 @@ public class BirthdayStore {
      */
     public List<UserBirthday> usersToWish(LocalDate today, Instant since, int limit) {
         return jdbc.query("""
-                        SELECT DISTINCT b.user_id, a.shop_id, s.name FROM user_birthdays b
+                        SELECT DISTINCT b.user_id, a.shop_id, s.name, u.phone, u.language FROM user_birthdays b
                         JOIN users u ON u.id = b.user_id AND u.deleted_at IS NULL
                         JOIN appointments a ON a.customer_id = b.user_id AND a.status = 'COMPLETED' AND a.ends_at >= ?
                         JOIN shops s ON s.id = a.shop_id AND s.status = 'APPROVED'
@@ -140,7 +141,7 @@ public class BirthdayStore {
                                           AND x.who = 'U' || b.user_id::text AND x.year = ?)
                         ORDER BY b.user_id, a.shop_id LIMIT ?""",
                 (rs, i) -> new UserBirthday(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
-                        rs.getString(3)),
+                        rs.getString(3), rs.getString(4), rs.getString(5)),
                 at(since), today.getMonthValue(), today.getDayOfMonth(), feb28OfCommonYear(today), today.getYear(),
                 limit);
     }

@@ -16,6 +16,8 @@ public interface WhatsAppTemplates {
     enum Kind {
         /** T1: a kept time today. Values: salon, time, barber. */
         REMINDER,
+        /** After a walk-in's services, once per person and salon. Values: salon, salon code. No first-message form. */
+        THANK_YOU,
         /** T2: time to come back. Values: service, salon. */
         COME_BACK,
         /** T3: a birthday wish with a name. Values: name, salon. */
