@@ -847,7 +847,7 @@ public class ShopAdminService {
      */
     @Transactional
     public AdminShopResponse setLevel(UUID adminId, UUID shopId, long version, SalonLevel level) {
-        if (level != null && level.isBrand()) {
+        if (level.isBrand()) {
             assignments.requireSuperAdmin(adminId);   // a brand level only by a super admin (Nikhil's M2)
         }
         Shop shop = salonToSet(adminId, shopId, version);
