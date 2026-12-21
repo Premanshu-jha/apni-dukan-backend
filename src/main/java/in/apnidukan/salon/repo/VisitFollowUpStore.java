@@ -19,8 +19,22 @@ import java.util.UUID;
 @Repository
 public class VisitFollowUpStore {
 
-    /** The rating request goes this long after the visit ended (SQL interval). */
-    public static final String PROMPT_DELAY = "10 minutes";
+    /**
+     * The rating request goes this long after the visit ended (SQL interval): at once (decided 21 Dec 2026), when the
+     * salon finishes it or at its planned end, whichever is first.
+     */
+    public static final String PROMPT_DELAY = "0 minutes";
+
+    /**
+     * The Clozest account a walk-in's visit is asked about ("How was your visit?"), for {@code w} at salon {@code a}
+     * completed at {@code d.at}: the live account with the walk-in's number, made before the walk-in was added, that
+     * doesn't work in that salon and hasn't rated it in the last 30 days (so a salon can't collect ratings by typing
+     * numbers, or by the same few people again and again). Null: none.
+     */
+    private static final String RATER = "(SELECT u.id FROM users u WHERE u.phone = w.phone AND u.deleted_at IS NULL "
+            + "AND u.created_at < w.created_at AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = u.id "
+            + "AND m.shop_id = a.shop_id) AND NOT EXISTS (SELECT 1 FROM salon_ratings r WHERE r.customer_id = u.id "
+            + "AND r.shop_id = a.shop_id AND r.created_at > d.at - interval '30 days'))";
 
     /**
      * When to remind the customer of appointment {@code a} to come back: 10:00 India time, the shortest come-back
@@ -82,8 +96,11 @@ public class VisitFollowUpStore {
      * (that is checked when it is due). One parameter: the moment of completion.
      */
     private static final String INSERT_WALK_IN = "INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, "
-            + "completed_at, remind_at, own_gap_at) SELECT a.id, a.shop_id, w.phone, ?, " + REMIND_AT + ", "
-            + ownGapAt(WALK_IN_VISITS) + " FROM appointments a JOIN walk_in_contacts w ON w.appointment_id = a.id ";
+            + "completed_at, remind_at, own_gap_at, prompt_to, prompt_at) SELECT a.id, a.shop_id, w.phone, d.at, "
+            + REMIND_AT + ", " + ownGapAt(WALK_IN_VISITS) + ", r.id, CASE WHEN r.id IS NULL THEN NULL ELSE d.at + "
+            + "interval '" + PROMPT_DELAY + "' END FROM (SELECT ?::timestamptz AS at) d CROSS JOIN appointments a "
+            + "JOIN walk_in_contacts w ON w.appointment_id = a.id LEFT JOIN LATERAL (SELECT " + RATER + " AS id) r "
+            + "ON true ";
 
     /** As FOR_DONE, for the walk-ins among {@code done}: one parameter, the moment of completion. */
     static final String WALK_INS_DONE = INSERT_WALK_IN + "WHERE a.id IN (SELECT id FROM done) AND a.kind = 'WALK_IN' "
@@ -336,6 +353,44 @@ public class VisitFollowUpStore {
      */
     public void ratedNow(UUID appointmentId) {
         jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL WHERE appointment_id = ?", appointmentId);
+        jdbc.update("UPDATE walk_in_follow_ups SET prompt_at = NULL WHERE appointment_id = ?", appointmentId);
+    }
+
+    /** The account asked to rate this walk-in's visit, if any: it may see and rate that visit. */
+    public java.util.Optional<UUID> walkInRater(UUID appointmentId) {
+        return jdbc.queryForList("SELECT prompt_to FROM walk_in_follow_ups WHERE appointment_id = ? AND prompt_to IS NOT NULL",
+                UUID.class, appointmentId).stream().findFirst();
+    }
+
+    /**
+     * Up to {@code limit} walk-ins' rating requests due by {@code now}, as {@link #takePrompts} (the account their number
+     * has is the customer).
+     */
+    public List<Prompt> takeWalkInPrompts(Instant now, int limit) {
+        return jdbc.query("""
+                        WITH due AS MATERIALIZED (
+                            SELECT appointment_id FROM walk_in_follow_ups WHERE prompt_at <= ?
+                            ORDER BY prompt_at LIMIT ? FOR UPDATE SKIP LOCKED),
+                        taken AS (
+                            UPDATE walk_in_follow_ups f SET prompt_at = NULL FROM due
+                            WHERE f.appointment_id = due.appointment_id AND f.prompt_to IS NOT NULL
+                            RETURNING f.appointment_id, f.prompt_to AS customer_id, f.shop_id, f.completed_at)
+                        SELECT t.appointment_id, t.customer_id, t.shop_id, t.completed_at, s.name AS salon_name,
+                            EXISTS (SELECT 1 FROM salon_ratings r WHERE r.appointment_id = t.appointment_id) AS rated,
+                            EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = t.customer_id
+                                    AND m.shop_id = t.shop_id) AS works_there,
+                            s.status = 'APPROVED' AS salon_live,
+                            EXISTS (SELECT 1 FROM users u WHERE u.id = t.customer_id AND u.deleted_at IS NULL)
+                                AS account_live,
+                            ARRAY(SELECT aps.name FROM appointment_services aps
+                                  WHERE aps.appointment_id = t.appointment_id ORDER BY aps.position) AS services
+                        FROM taken t JOIN shops s ON s.id = t.shop_id""",
+                (rs, i) -> new Prompt(rs.getObject("appointment_id", UUID.class),
+                        rs.getObject("customer_id", UUID.class), rs.getObject("shop_id", UUID.class),
+                        rs.getObject("completed_at", OffsetDateTime.class).toInstant(), rs.getString("salon_name"),
+                        rs.getBoolean("rated"), rs.getBoolean("works_there"), rs.getBoolean("salon_live"),
+                        rs.getBoolean("account_live"), strings(rs.getArray("services"))),
+                AppointmentStore.at(now), limit);
     }
 
     /** Saves the customer's choice. */
@@ -349,6 +404,7 @@ public class VisitFollowUpStore {
     /** A deleted account: nothing more is sent about their visits, and their choice goes. */
     public void forget(UUID customerId) {
         jdbc.update("DELETE FROM visit_follow_ups WHERE customer_id = ?", customerId);
+        jdbc.update("UPDATE walk_in_follow_ups SET prompt_to = NULL, prompt_at = NULL WHERE prompt_to = ?", customerId);
         jdbc.update("DELETE FROM salon_customer_prefs WHERE user_id = ?", customerId);
     }
 

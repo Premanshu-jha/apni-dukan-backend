@@ -102,7 +102,12 @@ public class VisitFollowUpJob {
         int taken;
         if (remindingHours(now)) {   // nothing at night: a visit done at 23:55 is asked about at 9:00
             do {
-                int[] counts = statements.run(() -> prompts(now));
+                int[] counts = statements.run(() -> prompts(now, false));
+                taken = counts[0];
+                sent += counts[1];
+            } while (taken == batchSize);
+            do {
+                int[] counts = statements.run(() -> prompts(now, true));   // walk-ins whose number has an account
                 taken = counts[0];
                 sent += counts[1];
             } while (taken == batchSize);
@@ -120,8 +125,8 @@ public class VisitFollowUpJob {
     }
 
     /** One batch of rating requests: {taken off the queue, queued as messages}. */
-    private int[] prompts(Instant now) {
-        List<Prompt> due = followUps.takePrompts(now, batchSize);
+    private int[] prompts(Instant now, boolean walkIns) {
+        List<Prompt> due = walkIns ? followUps.takeWalkInPrompts(now, batchSize) : followUps.takePrompts(now, batchSize);
         List<Notice> out = new ArrayList<>();
         for (Prompt p : due) {
             if (p.rated() || p.worksThere() || !p.salonLive() || !p.accountLive() || p.completedAt().isBefore(now.minus(PROMPT_STALE_AFTER))) {

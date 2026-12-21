@@ -616,7 +616,7 @@ public class BookingService {
     public BookingView rate(UUID customerId, UUID bookingId, RateVisit in) {
         appointments.lockCustomer(customerId);   // two saves of the same rating (a double tap) run one after the other
         requireLiveAccount(customerId);
-        Appointment a = mine(customerId, appointments.find(bookingId));
+        Appointment a = mineOrAsked(customerId, appointments.find(bookingId));
         Instant now = now();
         if (a.status() != AppointmentStatus.COMPLETED) {
             throw new ApiException(HttpStatus.CONFLICT, "NOT_RATEABLE", "You can rate a visit once it's done.");
@@ -814,7 +814,19 @@ public class BookingService {
     /** One of my bookings; 404 for anyone else's. */
     @Transactional(readOnly = true)
     public BookingView booking(UUID customerId, UUID bookingId) {
-        return view(mine(customerId, appointments.find(bookingId)), now());
+        return view(mineOrAsked(customerId, appointments.find(bookingId)), now());
+    }
+
+    /**
+     * My booking, or a walk-in visit my account was asked to rate (its number is mine): that one may only be seen and
+     * rated, never moved or cancelled (those take {@link #mine}).
+     */
+    private Appointment mineOrAsked(UUID customerId, Optional<Appointment> found) {
+        if (found.isPresent() && !found.get().isBooking()
+                && followUps.walkInRater(found.get().id()).filter(customerId::equals).isPresent()) {
+            return found.get();
+        }
+        return mine(customerId, found);
     }
 
     /**
