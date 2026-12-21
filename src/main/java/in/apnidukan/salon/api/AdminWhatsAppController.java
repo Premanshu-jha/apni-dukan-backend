@@ -39,6 +39,18 @@ public class AdminWhatsAppController {
         return pauses.resume(currentUser.get().userId());
     }
 
+    /** The safety brake's held salons (super admins). */
+    @org.springframework.web.bind.annotation.GetMapping("/holds")
+    public java.util.List<WhatsAppPauses.Held> holds() {
+        return pauses.holds(currentUser.get().userId());
+    }
+
+    /** A held salon's thank-yous go again (super admins): {@code {released: n}}. */
+    @PostMapping("/holds/{shopId}/release")
+    public java.util.Map<String, Integer> release(@org.springframework.web.bind.annotation.PathVariable java.util.UUID shopId) {
+        return java.util.Map.of("released", pauses.release(currentUser.get().userId(), shopId));
+    }
+
     /** @param reason why (at most 200 characters), kept in the log */
     public record Pause(String reason) {
     }

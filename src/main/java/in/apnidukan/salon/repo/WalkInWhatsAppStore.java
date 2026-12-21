@@ -780,6 +780,47 @@ public class WalkInWhatsAppStore {
         return n == null ? 0 : n;
     }
 
+    // ---------- the safety brake: a salon's new yeses of a day (V276) ----------
+
+    /** Different numbers given a new WhatsApp yes at this salon since {@code since} (ix_walk_in_contacts_yes_at). */
+    public int newYesesSince(UUID shopId, Instant since) {
+        Integer n = jdbc.queryForObject("SELECT count(DISTINCT phone) FROM walk_in_contacts WHERE shop_id = ? "
+                + "AND whatsapp_ok AND whatsapp_ok_at >= ?", Integer.class, shopId, at(since));
+        return n == null ? 0 : n;
+    }
+
+    /** A salon's hold for an India day: whether there is one, and whether a super admin released it. */
+    public record Hold(UUID shopId, LocalDate day, int yeses, Instant heldAt, boolean released) {
+    }
+
+    public java.util.Optional<Hold> hold(UUID shopId, LocalDate day) {
+        return jdbc.query("SELECT shop_id, day, yeses, held_at, released_at IS NOT NULL FROM whatsapp_salon_holds "
+                        + "WHERE shop_id = ? AND day = ?",
+                (rs, i) -> new Hold(rs.getObject(1, UUID.class), rs.getObject(2, LocalDate.class), rs.getInt(3),
+                        rs.getObject(4, OffsetDateTime.class).toInstant(), rs.getBoolean(5)), shopId, day)
+                .stream().findFirst();
+    }
+
+    /** Holds the salon's thank-yous for the day; false when it was held already (one alert, by the key). */
+    public boolean addHold(UUID shopId, LocalDate day, int yeses, Instant now) {
+        return jdbc.update("INSERT INTO whatsapp_salon_holds (shop_id, day, yeses, held_at) VALUES (?, ?, ?, ?) "
+                + "ON CONFLICT DO NOTHING", shopId, day, yeses, at(now)) == 1;
+    }
+
+    /** Holds not released yet, newest first, at most 100. */
+    public List<Hold> openHolds() {
+        return jdbc.query("SELECT shop_id, day, yeses, held_at, false FROM whatsapp_salon_holds WHERE released_at IS NULL "
+                        + "ORDER BY held_at DESC LIMIT 100",
+                (rs, i) -> new Hold(rs.getObject(1, UUID.class), rs.getObject(2, LocalDate.class), rs.getInt(3),
+                        rs.getObject(4, OffsetDateTime.class).toInstant(), false));
+    }
+
+    /** Releases every open hold of this salon; returns how many. */
+    public int releaseHolds(UUID shopId, UUID by, Instant now) {
+        return jdbc.update("UPDATE whatsapp_salon_holds SET released_by = ?, released_at = ? WHERE shop_id = ? "
+                + "AND released_at IS NULL", by, at(now), shopId);
+    }
+
     // ---------- our team's one stop (POST /admin/whatsapp/pause, /resume) ----------
 
     /** The newest pause or resume. */

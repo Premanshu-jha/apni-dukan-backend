@@ -101,6 +101,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     static final Duration AFTER_ANOTHER = Duration.ofMinutes(1);
     /** The messages one person's day is ordered by: come-back reminders and birthday wishes, both in the app. */
     private static final List<String> SHARED = List.of("COME_BACK", "APP_WISH");
+    /** A held salon's thank-you is looked at again this soon (released, or dropped by its 3 days). */
+    static final Duration HELD_LOOK_AGAIN = Duration.ofMinutes(30);
     /** The window Meta counts different people in. */
     static final Duration DAY = Duration.ofHours(24);
     /** A thank-you that went without any delivery report for this long is an alert (the webhook or MSG91 is down). */
@@ -137,6 +139,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     private final int comeBacksADay;
     /** Different people WhatsApp messages may go to in any 24 hours, all salons together (WHATSAPP_DAILY_PEOPLE). */
     private final int dailyPeople;
+    /** New WhatsApp yeses at one salon in one India day past which its thank-yous are held (WHATSAPP_YESES_A_DAY). */
+    private final int yesesADay;
     private final in.apnidukan.common.notify.SecurityAlerts alerts;
     /** The salon's name as our team last approved it: the only one that goes outside the app. */
     private final in.apnidukan.common.context.ApprovedShopNames approvedNames;
@@ -152,7 +156,12 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                           in.apnidukan.salon.repo.SalonMessageLineStore lines,
                           @Value("${app.whatsapp.daily-people:250}") int dailyPeople,
                           in.apnidukan.common.notify.SecurityAlerts alerts,
-                          in.apnidukan.common.context.ApprovedShopNames approvedNames) {
+                          in.apnidukan.common.context.ApprovedShopNames approvedNames,
+                          @Value("${app.whatsapp.yeses-a-day:50}") int yesesADay) {
+        if (yesesADay < 1) {
+            throw new IllegalArgumentException("WHATSAPP_YESES_A_DAY must be at least 1");
+        }
+        this.yesesADay = yesesADay;
         this.approvedNames = approvedNames;
         // Checked before anything is kept (a constructor that throws later leaves a half-built object: SpotBugs CT)
         if (gapHours < 1 || gapHours > 6 || wishesADay < 1 || comeBacksADay < 1) {
@@ -551,6 +560,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (store.thanked(m.shopId(), m.phone(), m.id())) {
             return Decision.skip("ALREADY_THANKED");   // once per person and salon, ever
         }
+        Decision held = brake(m.shopId(), now);
+        if (held != null) {
+            return held;
+        }
         if (!templates.ready(Kind.THANK_YOU, false)) {
             return Decision.skip("NOT_SET_UP");
         }
@@ -853,6 +866,33 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                             + "/api/v1/admin/whatsapp/pause.");
         }
         return missing;
+    }
+
+    /**
+     * The safety brake (Nikhil's M3; not a plan cap): more than WHATSAPP_YESES_A_DAY new yeses at one salon in one India
+     * day hold its thank-yous until a super admin releases them (WhatsAppPauses.release); the super admins are told once.
+     * Null: it may go.
+     */
+    private Decision brake(UUID shopId, Instant now) {
+        LocalDate day = indiaDay(now);
+        Optional<WalkInWhatsAppStore.Hold> hold = store.hold(shopId, day);
+        if (hold.isPresent()) {
+            return hold.get().released() ? null : Decision.waitUntil(now.plus(HELD_LOOK_AGAIN), "HELD");
+        }
+        int yeses = store.newYesesSince(shopId, dayStart(now));
+        if (yeses <= yesesADay) {
+            return null;
+        }
+        if (store.addHold(shopId, day, yeses, now)) {
+            String name = shops.find(shopId).map(ShopDirectory.ShopCard::name).orElse("a salon");
+            alerts.send(in.apnidukan.common.notify.SecurityAlerts.Kind.WHATSAPP_HELD,
+                    "a salon's WhatsApp thank-yous are held",
+                    name + " (" + shopId + ") gave " + yeses + " new WhatsApp yeses today, more than " + yesesADay
+                            + ", by " + alerts.now() + ". Its thank-yous wait until a super admin looks: if the numbers "
+                            + "are real walk-ins, release them with POST /api/v1/admin/whatsapp/holds/" + shopId
+                            + "/release. Unreleased, they are dropped 3 days after they were queued.");
+        }
+        return Decision.waitUntil(now.plus(HELD_LOOK_AGAIN), "HELD");
     }
 
     /** Hidden characters that turn the text's direction. */

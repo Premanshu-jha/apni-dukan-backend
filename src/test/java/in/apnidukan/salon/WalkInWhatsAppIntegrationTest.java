@@ -1256,6 +1256,28 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void moreThan50NewYesesInADayHoldTheSalonsThankYousUntilASuperAdminReleasesThem() {
+        for (int i = 0; i < 50; i++) {
+            pastWalkIn(String.format("98400%05d", i), CLOCK.instant().minus(Duration.ofMinutes(1)));
+        }
+        Instant end = keptTime();   // the 51st new yes today
+        CLOCK.set(end);
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'WAITING' AND reason = 'HELD'")).isEqualTo(1);
+        assertThat(count("whatsapp_salon_holds WHERE shop_id = '" + salon + "' AND yeses = 51")).isEqualTo(1);
+        // Support can't release it; a super admin can
+        UUID boss = person("Prem");
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", boss);
+        assertThat(adminPost("/admin/whatsapp/holds/" + salon + "/release", Map.of(), supportPerson()).status())
+                .isEqualTo(403);
+        Reply released = adminPost("/admin/whatsapp/holds/" + salon + "/release", Map.of(), boss);
+        assertThat(released.status()).as(released.text()).isEqualTo(200);
+        assertThat(map(released.body())).containsEntry("released", 1);
+        CLOCK.advance(Duration.ofMinutes(31));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+    }
+
+    @Test
     void onceEverStillHoldsAfterTheMessagesAre90DaysOldAndGoesWithTheNumber() {
         Instant end = keptTime();
         CLOCK.set(end);

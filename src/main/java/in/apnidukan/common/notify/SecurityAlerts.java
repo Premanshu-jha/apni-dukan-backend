@@ -67,7 +67,9 @@ public final class SecurityAlerts {
         /** MSG91's WhatsApp webhook keeps getting a wrong secret (10 in an hour): someone guessing, or a changed secret. */
         WHATSAPP_WEBHOOK(1),
         /** WhatsApp messages went but no delivery report came for 6 hours: the webhook or MSG91 is down. */
-        WHATSAPP_REPORTS(1);
+        WHATSAPP_REPORTS(1),
+        /** A salon gave more new WhatsApp yeses in a day than the safety brake allows: its thank-yous are held. */
+        WHATSAPP_HELD(5);
 
         private final int perHour;
 
@@ -114,6 +116,7 @@ public final class SecurityAlerts {
             case SUPPORT_INBOX_DOWN -> "Support emails aren't reaching the support inbox.";
             case WHATSAPP_WEBHOOK -> "The WhatsApp webhook keeps getting a wrong secret.";
             case WHATSAPP_REPORTS -> "No WhatsApp delivery reports for 6 hours.";
+            case WHATSAPP_HELD -> "A salon's WhatsApp thank-yous are held for a check.";
             case ADMIN_SIGN_IN, PAYMENTS_WAITING -> null;
         };
     }

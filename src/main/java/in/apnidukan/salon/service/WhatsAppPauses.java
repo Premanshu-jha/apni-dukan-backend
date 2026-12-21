@@ -63,6 +63,26 @@ public class WhatsAppPauses {
         return new State(false, null, now);
     }
 
+    /** A held salon's thank-yous go again (the safety brake): super admins only, logged. Returns how many holds ended. */
+    @Transactional
+    public int release(UUID by, UUID shopId) {
+        requireSuperAdmin(by);
+        int n = store.releaseHolds(shopId, by, clock.instant());
+        log.warn("A salon's held WhatsApp thank-yous were released by a super admin ({} holds)", n);
+        return n;
+    }
+
+    /** The salons held now (super admins). */
+    @Transactional(readOnly = true)
+    public java.util.List<Held> holds(UUID by) {
+        requireSuperAdmin(by);
+        return store.openHolds().stream().map(h -> new Held(h.shopId(), h.day(), h.yeses(), h.heldAt())).toList();
+    }
+
+    /** A salon held by the safety brake: its India day, its new yeses that day, since when. */
+    public record Held(UUID shopId, java.time.LocalDate day, int yeses, Instant heldAt) {
+    }
+
     @Transactional(readOnly = true)
     public State state() {
         return store.lastPause().map(p -> new State(p.paused(), p.reason(), p.at()))
