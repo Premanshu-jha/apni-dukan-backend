@@ -514,9 +514,16 @@ class Msg91WhatsAppIntegrationTest {
         String phone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, account);
         keep(phone);
         keep(PHONE);
+        for (String kind : List.of("APP_WISH", "COME_BACK")) {   // its in-app messages waiting in the queue
+            jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, "
+                    + "status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'en', ARRAY['Haircut', 'Sharma Hair'], ?, "
+                    + "'READY', ?, ?)", UUID.randomUUID(), salon, phone, kind, UUID.randomUUID(),
+                    Timestamp.from(CLOCK.instant()), Timestamp.from(CLOCK.instant()), Timestamp.from(CLOCK.instant()));
+        }
         new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(t ->
                 deletions.forEach(l -> l.accountDeleted(account, CLOCK.instant())));
         assertThat(heldFor(phone)).isZero();
+        assertThat(count("whatsapp_messages WHERE phone = '" + phone + "'")).as("its in-app messages go at once").isZero();
         assertThat(heldFor(PHONE)).as("someone else's stay").isEqualTo(3);
     }
 

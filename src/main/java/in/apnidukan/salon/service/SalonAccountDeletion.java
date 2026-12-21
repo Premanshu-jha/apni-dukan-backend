@@ -159,6 +159,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         in.apnidukan.common.context.UserDirectory.Person person = users.find(java.util.List.of(userId)).get(userId);
         if (person != null && person.phone() != null) {
             whatsApp.forgetDayPerson(person.phone(), now);
+            whatsApp.forgetInApp(person.phone());   // its in-app come-backs and wishes waiting or done
         }
     }
 }

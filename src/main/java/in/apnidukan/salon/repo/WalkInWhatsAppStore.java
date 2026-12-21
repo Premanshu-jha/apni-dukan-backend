@@ -755,6 +755,15 @@ public class WalkInWhatsAppStore {
                 + "WHERE counted_at < ? LIMIT ?)", at(before), limit);
     }
 
+    /**
+     * An account was deleted: its in-app come-backs and wishes in the queue (they hold the number, a salon's name and
+     * services) go at once, whatever their status, but one being sent this moment (Siddharth's L9).
+     */
+    public int forgetInApp(String phone) {
+        return jdbc.update("DELETE FROM whatsapp_messages WHERE phone = ? AND kind IN ('APP_WISH', 'COME_BACK') "
+                + "AND status <> 'SENDING'", phone);
+    }
+
     /** Up to {@code limit} day counts of numbers no salon holds (the retention job's safety net); returns how many. */
     public int deleteOrphanDayPeople(Instant now, int limit) {
         Integer n = jdbc.queryForObject("WITH gone AS (DELETE FROM whatsapp_day_people WHERE phone IN (SELECT d.phone "
