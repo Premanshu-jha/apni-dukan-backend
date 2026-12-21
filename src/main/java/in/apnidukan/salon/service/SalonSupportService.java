@@ -218,7 +218,7 @@ public class SalonSupportService {
         loyalty.forgetAt(shopId, Loyalty.walkIn(phone));   // its loyalty visits and rewards held by the number
         if (!customers.heldAnywhere(phone)) {
             messages.forgetNoticed(phone);   // no salon holds it now: the first-notice record goes too
-            messages.forgetDayPerson(phone);   // and its WhatsApp day count, STOP/START words and Meta's user id
+            messages.forgetDayPerson(phone, clock.instant());   // and its WhatsApp day count, STOP/START words and Meta's user id
             numbers.forget(phone);
         }
         // In the same transaction: who deleted, at which salon and how much; never the number

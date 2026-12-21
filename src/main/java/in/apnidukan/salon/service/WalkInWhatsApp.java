@@ -101,6 +101,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     static final Duration AFTER_ANOTHER = Duration.ofMinutes(1);
     /** The messages one person's day is ordered by: come-back reminders and birthday wishes, both in the app. */
     private static final List<String> SHARED = List.of("COME_BACK", "APP_WISH");
+    /** A kept walk-in's thank-you is looked at again this soon while it hasn't started (or been marked missed). */
+    static final Duration NOT_STARTED_LOOK_AGAIN = Duration.ofMinutes(5);
     /** A held salon's thank-you is looked at again this soon (released, or dropped by its 3 days). */
     static final Duration HELD_LOOK_AGAIN = Duration.ofMinutes(30);
     /** The window Meta counts different people in. */
@@ -561,6 +563,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (now.isAfter(m.createdAt().plus(THANKS_DROP))) {
             return Decision.skip("TOO_LATE");
         }
+        if (a.get().status() == AppointmentStatus.CONFIRMED) {
+            // A kept walk-in not started yet (Siddharth's L6): only a visit in the chair or done is thanked; it waits
+            return Decision.waitUntil(now.plus(NOT_STARTED_LOOK_AGAIN), "NOT_STARTED");
+        }
         if (!thanksHours(now)) {
             return Decision.waitUntil(nextMorning(now), "HOURS");
         }
@@ -857,6 +863,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         int gone;
         do {
             gone = statements.run(() -> store.forgetDayPeople(now.minus(DAY).minus(Duration.ofHours(1)), BATCH));
+        } while (gone == BATCH);
+        do {
+            gone = statements.run(() -> store.forgetOldSlots(now.minus(DAY).minus(Duration.ofHours(1)), BATCH));
         } while (gone == BATCH);
         if (!templates.deliveryReports()) {
             return 0;

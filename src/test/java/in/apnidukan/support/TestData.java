@@ -30,7 +30,9 @@ public final class TestData {
                 + "changed_at = NULL, changed_by = NULL");
         jdbc.update("UPDATE app_update_settings SET min_version_code = NULL, store_version_code = NULL, version = 0, "
                 + "changed_at = NULL, changed_by = NULL");
-        for (String table : new String[] {"plan_launch_notices", "leave_requests", "loyalty_settings", "loyalty_visits", "loyalty_rewards",
+        for (String table : new String[] {"whatsapp_thanked", "whatsapp_salon_holds", "whatsapp_day_slots",
+                "whatsapp_day_people", "whatsapp_events", "whatsapp_words", "whatsapp_user_ids", "whatsapp_pauses",
+                "plan_launch_notices", "leave_requests", "loyalty_settings", "loyalty_visits", "loyalty_rewards",
                 "loyalty_marks", "loyalty_seen", "job_marks", "walk_in_birthdays", "user_birthdays", "birthday_sent",
                 "whatsapp_noticed", "whatsapp_messages", "whatsapp_month_counts", "walk_in_follow_ups",
                 "razorpay_payment_methods", "policy_consents", "retained_personal_data", "security_events", "salon_summary_sent", "salon_summary_done", "salon_summary_settings", "salon_google_listing", "lead_events", "leads", "mapbox_usage", "kirana_khata_entries", "kirana_stock_moves", "kirana_unknown_scans", "kirana_purchase_scans", "kirana_purchase_lines",

@@ -1347,6 +1347,17 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void aKeptWalkInThatNeverStartedIsNotThankedAtItsPlannedEnd() {
+        Instant at = NOW.plus(Duration.ofHours(3));
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        assertThat(kept.status()).as(kept.text()).isBetween(200, 201);
+        CLOCK.set(at.plus(Duration.ofMinutes(31)));   // past its planned end, still not started (not marked missed yet)
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'READY' AND reason = 'NOT_STARTED'")).isEqualTo(1);
+        assertThat(SENT).isEmpty();
+    }
+
+    @Test
     void aFinishedWalkInIsThankedThenAndAKeptOneFollowsItsRealStart() {
         Reply now = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
         CLOCK.set(NOW.plus(Duration.ofMinutes(10)));

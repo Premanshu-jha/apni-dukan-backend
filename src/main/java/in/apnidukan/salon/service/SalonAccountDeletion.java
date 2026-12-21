@@ -158,7 +158,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         // The number's WhatsApp day count (read before AuthService wipes the phone)
         in.apnidukan.common.context.UserDirectory.Person person = users.find(java.util.List.of(userId)).get(userId);
         if (person != null && person.phone() != null) {
-            whatsApp.forgetDayPerson(person.phone());
+            whatsApp.forgetDayPerson(person.phone(), now);
         }
     }
 }

@@ -362,9 +362,13 @@ public class WalkInWhatsAppStore {
                             + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = n.phone)",
                     ps -> ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray())));
             // ...and their day counts (whatsapp_day_people), likewise
-            jdbc.update("DELETE FROM whatsapp_day_people d WHERE d.phone = ANY (?) "
-                            + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = d.phone)",
-                    ps -> ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray())));
+            jdbc.query("WITH gone AS (DELETE FROM whatsapp_day_people d WHERE d.phone = ANY (?) "
+                            + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = d.phone) "
+                            + "RETURNING counted_at)" + SLOT_KEPT,
+                    ps -> {
+                        ps.setArray(1, ps.getConnection().createArrayOf("varchar", phones.toArray()));
+                        ps.setObject(2, at(now.minus(java.time.Duration.ofHours(24))));
+                    }, rs -> { });
         }
         // Its messages, whatever their status (their values hold names: P2, F1); one being sent is emptied
         jdbc.update("DELETE FROM whatsapp_messages WHERE shop_id = ? AND status <> 'SENDING'", shopId);
@@ -671,15 +675,16 @@ public class WalkInWhatsAppStore {
 
     /** The different people counted after {@code since} (ix_whatsapp_day_people_counted). */
     public int peopleSince(Instant since) {
-        Integer n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_day_people WHERE counted_at > ?", Integer.class,
-                at(since));
+        Integer n = jdbc.queryForObject("SELECT (SELECT count(*) FROM whatsapp_day_people WHERE counted_at > ?) + "
+                + "(SELECT count(*) FROM whatsapp_day_slots WHERE counted_at > ?)", Integer.class, at(since), at(since));
         return n == null ? 0 : n;
     }
 
     /** The oldest count after {@code since}: room opens again 24 hours after it. */
     public java.util.Optional<Instant> oldestSince(Instant since) {
-        return java.util.Optional.ofNullable(jdbc.queryForObject("SELECT min(counted_at) FROM whatsapp_day_people "
-                + "WHERE counted_at > ?", OffsetDateTime.class, at(since))).map(OffsetDateTime::toInstant);
+        return java.util.Optional.ofNullable(jdbc.queryForObject("SELECT least((SELECT min(counted_at) FROM "
+                + "whatsapp_day_people WHERE counted_at > ?), (SELECT min(counted_at) FROM whatsapp_day_slots "
+                + "WHERE counted_at > ?))", OffsetDateTime.class, at(since), at(since))).map(OffsetDateTime::toInstant);
     }
 
     /**
@@ -732,14 +737,31 @@ public class WalkInWhatsAppStore {
     }
 
     /** The number's day count: it is gone (support's delete with no salon holding it, or its account deleted). */
-    public void forgetDayPerson(String phone) {
-        jdbc.update("DELETE FROM whatsapp_day_people WHERE phone = ?", phone);
+    public void forgetDayPerson(String phone, Instant now) {
+        jdbc.queryForObject("WITH gone AS (DELETE FROM whatsapp_day_people WHERE phone = ? RETURNING counted_at)"
+                + SLOT_KEPT, Integer.class, phone, at(now.minus(java.time.Duration.ofHours(24))));
+    }
+
+    /**
+     * Keeps, without the number, the slots of day counts just deleted (a CTE named gone) that are still inside Meta's
+     * 24 hours: that person still counts (Siddharth's L5).
+     */
+    private static final String SLOT_KEPT = ", kept AS (INSERT INTO whatsapp_day_slots (counted_at) SELECT counted_at "
+            + "FROM gone WHERE counted_at > ? RETURNING 1) SELECT count(*) FROM gone";
+
+    /** Slots past any 24 hours, up to {@code limit}. */
+    public int forgetOldSlots(Instant before, int limit) {
+        return jdbc.update("DELETE FROM whatsapp_day_slots WHERE id IN (SELECT id FROM whatsapp_day_slots "
+                + "WHERE counted_at < ? LIMIT ?)", at(before), limit);
     }
 
     /** Up to {@code limit} day counts of numbers no salon holds (the retention job's safety net); returns how many. */
-    public int deleteOrphanDayPeople(int limit) {
-        return jdbc.update("DELETE FROM whatsapp_day_people WHERE phone IN (SELECT d.phone FROM whatsapp_day_people d "
-                + "WHERE NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = d.phone) LIMIT ?)", limit);
+    public int deleteOrphanDayPeople(Instant now, int limit) {
+        Integer n = jdbc.queryForObject("WITH gone AS (DELETE FROM whatsapp_day_people WHERE phone IN (SELECT d.phone "
+                + "FROM whatsapp_day_people d WHERE NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.phone = d.phone) "
+                + "LIMIT ?) RETURNING counted_at)" + SLOT_KEPT, Integer.class, limit,
+                at(now.minus(java.time.Duration.ofHours(24))));
+        return n == null ? 0 : n;
     }
 
     /** Day rows no longer in any 24 hours (personal data: kept no longer), up to {@code limit}; returns how many. */

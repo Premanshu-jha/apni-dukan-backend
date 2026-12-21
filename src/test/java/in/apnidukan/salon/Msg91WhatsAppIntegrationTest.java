@@ -157,7 +157,8 @@ class Msg91WhatsAppIntegrationTest {
                 .baseUrl(base()).build();
         TestData.clean(jdbc);
         for (String t : List.of("whatsapp_events", "whatsapp_words", "whatsapp_user_ids", "whatsapp_day_people",
-                "whatsapp_pauses", "whatsapp_opt_outs", "whatsapp_messages")) {
+                "whatsapp_pauses", "whatsapp_opt_outs", "whatsapp_messages", "whatsapp_day_slots", "whatsapp_thanked",
+                "whatsapp_salon_holds")) {
             jdbc.update("DELETE FROM " + t);
         }
         redis.execute((RedisCallback<Object>) (RedisConnection c) -> {
@@ -499,6 +500,12 @@ class Msg91WhatsAppIntegrationTest {
         assertThat(heldFor(PHONE)).isZero();
         assertThat(count("whatsapp_opt_outs WHERE phone = '91" + PHONE + "'")).as("a STOP stays: their own choice")
                 .isEqualTo(1);
+        // Meta still counts that person today: the slot stays, without the number, until its 24 hours are over
+        assertThat(count("whatsapp_day_slots")).isEqualTo(1);
+        assertThat(store.peopleSince(CLOCK.instant().minus(Duration.ofHours(24)))).isEqualTo(1);
+        CLOCK.advance(Duration.ofHours(26));
+        whatsApp.checkReports();
+        assertThat(count("whatsapp_day_slots")).isZero();
     }
 
     @Test

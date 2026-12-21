@@ -135,7 +135,7 @@ public class WalkInRetentionJob {
             gone += n;
         } while (n == BATCH);
         do {
-            n = statements.run(() -> messages.deleteOrphanDayPeople(BATCH));   // WhatsApp day counts of numbers gone
+            n = statements.run(() -> messages.deleteOrphanDayPeople(now, BATCH));   // WhatsApp day counts of numbers gone
             gone += n;
         } while (n == BATCH);
         do {

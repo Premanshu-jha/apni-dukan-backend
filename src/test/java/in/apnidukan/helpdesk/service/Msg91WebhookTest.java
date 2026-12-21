@@ -100,4 +100,12 @@ class Msg91WebhookTest {
         assertThat(Msg91Webhook.time(JSON.readTree("{\"ts\":\"soon\"}"), NOW)).isEqualTo(NOW);
         assertThat(Duration.between(Instant.ofEpochSecond(1797839400), NOW).isNegative()).isFalse();
     }
+
+    @Test
+    void aStartWithoutATimeCountsAsTheOldestSoItNeverUndoesAStopWhileAStopTakesNow() {
+        String in = "{\"customerNumber\":\"919848012345\",\"uuid\":\"wamid.%s\",\"eventName\":\"inbound\","
+                + "\"integratedNumber\":\"919000000001\",\"text\":\"%s\"}";
+        assertThat(parse(String.format(in, "S", "START"))).extracting(Event::at).containsExactly(Instant.EPOCH);
+        assertThat(parse(String.format(in, "T", "STOP"))).extracting(Event::at).containsExactly(NOW);
+    }
 }

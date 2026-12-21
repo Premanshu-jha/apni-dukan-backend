@@ -174,7 +174,8 @@ public class Msg91Webhook {
         if (!integrated.isEmpty() && !settings.ours(integrated)) {
             return null;   // another number of the same MSG91 account
         }
-        Instant at = time(n, now);
+        Instant read = readTime(n, now);
+        Instant at = read == null ? now : read;
         if (at.isBefore(now.minus(TOO_OLD))) {
             return null;
         }
@@ -206,7 +207,10 @@ public class Msg91Webhook {
         }
         String id = msgId.isEmpty() ? sha256((phone == null ? "" : phone) + "|" + (bsuid == null ? "" : bsuid) + "|"
                 + word + "|" + at.toEpochMilli()) : msgId;
-        return new Event("in:" + id + ":" + word, "WORD", null, phone, bsuid, word, null, at);
+        // A START whose time can't be read counts as the oldest possible, so it never undoes a STOP (Siddharth's L7); a
+        // STOP without one takes now, the safe side
+        Instant wordAt = read == null && "START".equals(word) ? Instant.EPOCH : at;
+        return new Event("in:" + id + ":" + word, "WORD", null, phone, bsuid, word, null, wordAt);
     }
 
     /** Meta's business-scoped user id, under the first of {@link #USER_ID_FIELDS} that holds one (or in capitals). */
@@ -224,6 +228,12 @@ public class Msg91Webhook {
 
     /** The event's own time (ts, else requestedAt): ISO with a zone, India time without one, or epoch seconds or ms. */
     static Instant time(JsonNode n, Instant now) {
+        Instant at = readTime(n, now);
+        return at == null ? now : at;
+    }
+
+    /** The event's own time as {@link #time}, or null when it has none that can be read. */
+    static Instant readTime(JsonNode n, Instant now) {
         String t = text(n, "ts").isEmpty() ? text(n, "requestedAt") : text(n, "ts");
         Instant at = null;
         if (t.matches("[0-9]{10,13}")) {
@@ -241,7 +251,7 @@ public class Msg91Webhook {
                 }
             }
         }
-        return at == null || at.isAfter(now) ? now : at;
+        return at == null ? null : at.isAfter(now) ? now : at;
     }
 
     private static String text(JsonNode n, String field) {
