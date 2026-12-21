@@ -38,6 +38,11 @@ public class AppointmentStore {
             + "booking_no, guest_name, start_code, starts_at, ends_at, status, started_at, "
             + "started_with_code, cancel_reason, created_by, client_request_id, created_at, updated_at, "
             + "requested_staff_id, barber_kept_id";
+    /** COLUMNS, as read from appointments a (a constant: the SQL is never built at run time). */
+    private static final String A_COLUMNS = "a.id, a.shop_id, a.staff_id, a.kind, a.block_type, a.closure_id, "
+            + "a.customer_id, a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, a.started_at, a.started_with_code, "
+            + "a.cancel_reason, a.created_by, a.client_request_id, a.created_at, a.updated_at, "
+            + "a.requested_staff_id, a.barber_kept_id";
     private static final String HOLDING = "status IN ('CONFIRMED', 'IN_SERVICE', 'BLOCKED')";
     // Whole statements as constants: no SQL is ever built from values (they always go in as ? parameters)
     /**
@@ -96,7 +101,7 @@ public class AppointmentStore {
     // against 0.2 ms here with ix_appointments_customer and ix_walk_in_follow_ups_prompt_to). A visit in both (one of
     // the customer's own) comes once, from the first part
     private static final String PAST = "SELECT " + COLUMNS + " FROM (SELECT " + COLUMNS + " FROM appointments "
-            + "WHERE customer_id = ? UNION ALL SELECT " + COLUMNS.replaceAll("(\\w+)", "a.$1") + " FROM appointments a "
+            + "WHERE customer_id = ? UNION ALL SELECT " + A_COLUMNS + " FROM appointments a "
             + "JOIN walk_in_follow_ups f ON f.appointment_id = a.id WHERE f.prompt_to = ? "
             + "AND a.customer_id IS DISTINCT FROM ?) p "
             + "WHERE NOT (status IN ('CONFIRMED', 'IN_SERVICE') AND ends_at > ?)";
