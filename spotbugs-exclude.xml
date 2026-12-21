@@ -103,6 +103,18 @@
         <Class name="in.apnidukan.common.security.SessionRevocations"/>
         <Method name="revokeAllOrWarn"/>
     </Match>
+    <!-- The count of nearby salons: the list's statement inside count(*), found() builds both from constants. -->
+    <Match>
+        <Or>
+            <Bug pattern="SQL_INJECTION"/>
+            <Bug pattern="SQL_INJECTION_SPRING_JDBC"/>
+        </Or>
+        <Class name="in.apnidukan.shops.service.ShopDirectoryService"/>
+        <Or>
+            <Method name="countNearby"/>
+            <Method name="~lambda\$countNearby\$.*"/>
+        </Or>
+    </Match>
     <!-- The salon search (GET /salons?q=): the nearby statement and the cards' statement add the search's conditions,
          which ShopDirectory.Search.textMatches builds only from constants (a fixed column from a short list it checks,
          fixed SQL, the TYPO_SIMILARITY number). What the customer typed is never in the SQL: it is cleaned, escaped
@@ -122,14 +134,6 @@
             <And>
                 <Class name="in.apnidukan.shops.service.ShopDirectoryService"/>
                 <Method name="~lambda\$nearby\$.*"/>
-            </And>
-            <!-- The same statement, wrapped in count(*) (found() builds both; its pieces are constants) -->
-            <And>
-                <Class name="in.apnidukan.shops.service.ShopDirectoryService"/>
-                <Or>
-                    <Method name="countNearby"/>
-                    <Method name="~lambda\$countNearby\$.*"/>
-                </Or>
             </And>
             <And>
                 <Class name="in.apnidukan.salon.repo.SalonCardStore"/>
