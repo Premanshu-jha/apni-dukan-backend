@@ -549,7 +549,7 @@ class SalonVisitsIntegrationTest {
     // ---------- after the visit ----------
 
     @Test
-    void tenMinutesAfterTheVisitTheCustomerIsAskedToRateItUnlessTheyAlreadyDid() {
+    void whenTheVisitEndsTheCustomerIsAskedToRateItAtOnceUnlessTheyAlreadyDid() {
         UUID asked = person();
         UUID quick = person();
         UUID one = completedVisit(asked, at("11:00"));
@@ -558,13 +558,13 @@ class SalonVisitsIntegrationTest {
         // Rating took its request off the queue (and waits for a round that holds it: see BookingService.rate)
         assertThat(count("visit_follow_ups WHERE prompt_at IS NOT NULL AND appointment_id = '" + two + "'")).isZero();
         Instant completed = moment("completed_at", one);
-        assertThat(moment("prompt_at", one)).isEqualTo(completed.plusSeconds(600));
+        assertThat(moment("prompt_at", one)).isEqualTo(completed);   // at once (21 Dec 2026), no longer 10 minutes
         // Haircut: back after 21 days, at 10:00 India time
         assertThat(moment("remind_at", one)).isEqualTo(at("10:00").plus(Duration.ofDays(21)));
 
-        CLOCK.set(at("11:35"));
+        CLOCK.set(completed.minusSeconds(1));
         assertThat(followUps.runOnce()).isZero();   // not yet
-        CLOCK.set(at("12:15"));
+        CLOCK.set(completed);
         assertThat(followUps.runOnce()).isEqualTo(1);
         Map<String, Object> job = jdbc.queryForMap("SELECT user_id, title, body, url FROM notification_jobs "
                 + "WHERE type = 'BOOKING_RATE_VISIT'");
@@ -939,7 +939,7 @@ class SalonVisitsIntegrationTest {
         Reply finished = post("/salon/appointments/" + b + "/finish", Map.of(), owner);
         assertThat(finished.status()).as(finished.text()).isEqualTo(200);
         assertThat(jdbc.queryForObject("SELECT prompt_at FROM visit_follow_ups WHERE appointment_id = ?",
-                OffsetDateTime.class, b).toInstant()).isEqualTo(at("11:30"));
+                OffsetDateTime.class, b).toInstant()).isEqualTo(at("11:20"));   // asked at once
     }
 
     // ---------- offers ----------

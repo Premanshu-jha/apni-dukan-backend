@@ -224,10 +224,13 @@ public class WalkInWhatsAppStore {
                 + "WHERE kind = ? AND ref_id = ? AND status = 'WAITING'", at(now), kind, refId);
     }
 
-    /** Cancels every waiting message to this number (it replied STOP), but the reply to a STOP itself (A3). */
+    /**
+     * Cancels every waiting WhatsApp message to this number (it replied STOP), but the reply to a STOP itself (A3). The
+     * in-app ones (come-backs and wishes to an account) aren't WhatsApp: a STOP leaves them.
+     */
     public int cancelForPhone(String phone, Instant now) {
         return jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'STOPPED', updated_at = ? "
-                + "WHERE phone = ? AND status = 'WAITING' AND kind NOT IN ('STOPPED', 'APP_WISH')", at(now), phone);
+                + "WHERE phone = ? AND status = 'WAITING' AND kind NOT IN ('STOPPED', 'APP_WISH', 'COME_BACK')", at(now), phone);
     }
 
     /**

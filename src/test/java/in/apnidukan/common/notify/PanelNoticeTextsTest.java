@@ -173,12 +173,17 @@ class PanelNoticeTextsTest {
 
     @Test
     void theAppBirthdayWishIsInTheReadersLanguage() {
-        Text wish = Text.of("BOOKING_BIRTHDAY", Map.of("salon", "Sharma Hair"));
+        Text wish = Text.of("BOOKING_BIRTHDAY", Map.of("salon", "Sharma Hair", "line", ""));
         assertThat(NoticeTexts.title(Language.EN, wish)).contains("Happy birthday!");
-        assertThat(NoticeTexts.body(Language.EN, wish)).contains("Wishes from Sharma Hair, on Clozest.");
+        assertThat(NoticeTexts.body(Language.EN, wish)).hasValue("Wishes from Sharma Hair, on Clozest.");
+        // With the salon's own line (round 2026-12), after a space, in every language
+        Text withLine = Text.of("BOOKING_BIRTHDAY", Map.of("salon", "Sharma Hair", "line", " 20% off your next visit"));
+        assertThat(NoticeTexts.body(Language.EN, withLine))
+                .hasValue("Wishes from Sharma Hair, on Clozest. 20% off your next visit");
         for (Language l : Language.values()) {
-            assertThat(NoticeTexts.body(l, wish)).as(l.code())
-                    .hasValueSatisfying(b -> assertThat(b).contains("Sharma Hair").contains("Clozest"));
+            assertThat(NoticeTexts.body(l, withLine)).as(l.code())
+                    .hasValueSatisfying(b -> assertThat(b).contains("Sharma Hair").contains("Clozest")
+                            .endsWith(" 20% off your next visit").doesNotContain("{"));
         }
     }
 
@@ -187,15 +192,14 @@ class PanelNoticeTextsTest {
         Text trial = Text.of("SHOP_APPROVED.trialPlan", Map.of("day", new Day(LocalDate.of(2026, 12, 20), "d MMM yyyy"),
                 "start", IndianRupees.format(499), "grow", IndianRupees.format(999), "pro", IndianRupees.format(1999)));
         assertThat(NoticeTexts.render(Language.EN, "SHOP_APPROVED.trialPlan", trial.values()))
-                .contains(" Your free trial, with everything in Clozest Pro, runs until 20 Dec 2026, with up to 150 "
-                        + "WhatsApp messages a month. Before then, pick "
+                .contains(" Your free trial, with everything in Clozest Pro, runs until 20 Dec 2026. Before then, pick "
                         + "your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a "
                         + "month. Nothing to pay now.");
         for (Language l : Language.values()) {
             assertThat(NoticeTexts.render(l, "SHOP_APPROVED.trialPlan", trial.values())).as(l.code())
                     .hasValueSatisfying(t -> assertThat(t).startsWith(" ").contains("Clozest Pro")
                             .contains("₹499").contains("₹999").contains("₹1,999").contains("2026")
-                            .contains("150").contains("WhatsApp").doesNotContain("{"));
+                            .doesNotContain("150").doesNotContain("{"));
         }
     }
 }
