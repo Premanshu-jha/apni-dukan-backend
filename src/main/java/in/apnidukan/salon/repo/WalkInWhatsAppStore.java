@@ -499,6 +499,38 @@ public class WalkInWhatsAppStore {
                 .filter(java.util.Objects::nonNull).findFirst().orElse(null);
     }
 
+    /**
+     * The guards an account {@code u} must pass to get salon {@code s.id}'s walk-in come-backs in the app (Sneha's H1, as
+     * a rating's): live, made before the number's latest walk-in there (ix_walk_in_contacts_shop_phone), not working in
+     * that salon, with come-back reminders on.
+     */
+    private static final String COME_BACK_GUARDS = "u.deleted_at IS NULL "
+            + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.shop_id = s.id AND w.phone = u.phone "
+            + "AND w.created_at <= u.created_at AND NOT EXISTS (SELECT 1 FROM walk_in_contacts v WHERE v.shop_id = s.id "
+            + "AND v.phone = u.phone AND v.created_at > w.created_at)) "
+            + "AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = u.id AND m.shop_id = s.id) "
+            + "AND COALESCE((SELECT p.come_back_reminders FROM salon_customer_prefs p WHERE p.user_id = u.id), true)";
+
+    /** The account this salon's walk-in come-back to this number goes to in the app (see COME_BACK_GUARDS). */
+    public java.util.Optional<UUID> comeBackAccount(UUID shopId, String phone) {
+        return jdbc.queryForList("SELECT u.id FROM users u CROSS JOIN (SELECT ?::uuid AS id) s WHERE u.phone = ? AND "
+                + COME_BACK_GUARDS, UUID.class, shopId, phone).stream().findFirst();
+    }
+
+    /** Which of these numbers would get this salon's come-backs in the app (as comeBackAccount). */
+    public java.util.Set<String> withComeBackAccounts(UUID shopId, Collection<String> phones) {
+        if (phones.isEmpty()) {
+            return java.util.Set.of();
+        }
+        return new java.util.HashSet<>(jdbc.query("SELECT u.phone FROM users u CROSS JOIN (SELECT ?::uuid AS id) s "
+                        + "WHERE u.phone = ANY (?) AND " + COME_BACK_GUARDS,
+                ps -> {
+                    ps.setObject(1, shopId);
+                    ps.setArray(2, ps.getConnection().createArrayOf("text", phones.toArray()));
+                },
+                (rs, i) -> rs.getString(1)));
+    }
+
     /** The live Clozest account with this number (its owner signed in with it), if any. */
     public java.util.Optional<UUID> accountOf(String phone) {
         return jdbc.queryForList("SELECT id FROM users WHERE phone = ? AND deleted_at IS NULL", UUID.class, phone)

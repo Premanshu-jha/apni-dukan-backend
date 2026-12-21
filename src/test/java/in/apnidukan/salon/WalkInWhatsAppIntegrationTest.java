@@ -1362,6 +1362,7 @@ class WalkInWhatsAppIntegrationTest {
     void aWalkInsComeBackGoesInTheAppToTheAccountItsNumberHasNeverOnWhatsAppAndAStopDoesntStopIt() {
         UUID account = UUID.randomUUID();
         TestData.user(jdbc, account, PHONE);
+        madeLongAgo(account);
         String noAccount = "9848012366";
         dueComeBackNow(PHONE);
         dueComeBackNow(noAccount);
@@ -1379,6 +1380,46 @@ class WalkInWhatsAppIntegrationTest {
         dueComeBackNow(PHONE);
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK'")).isEqualTo(1);
+    }
+
+    @Test
+    void aWalkInsComeBackRespectsTheAccountsSwitchAndTheRatingsGuardsAndTheDashboardCountsTheSame() {
+        UUID account = UUID.randomUUID();
+        TestData.user(jdbc, account, PHONE);
+        madeLongAgo(account);
+        // Come-back reminders switched off in the customer app: none, and the Dashboard doesn't count them
+        jdbc.update("INSERT INTO salon_customer_prefs (user_id, come_back_reminders, updated_at) VALUES (?, false, now())",
+                account);
+        dueComeBackNow(PHONE);
+        assertThat(whatsApp.wouldMessage(salon, List.of(PHONE))).isZero();
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isZero();
+        // Switched on: it goes, and is counted
+        jdbc.update("UPDATE salon_customer_prefs SET come_back_reminders = true WHERE user_id = ?", account);
+        assertThat(whatsApp.wouldMessage(salon, List.of(PHONE))).isEqualTo(1);
+        dueComeBackNow(PHONE);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        // An account made after the walk-in (a salon typing a Clozest user's number), or one working there: none
+        String later = "9848012377";
+        pastWalkIn(later, CLOCK.instant().minus(Duration.ofDays(20)));
+        UUID newer = UUID.randomUUID();
+        TestData.user(jdbc, newer, later);
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(CLOCK.instant()), newer);
+        assertThat(whatsApp.wouldMessage(salon, List.of(later))).isZero();
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))),
+                newer);
+        TestData.member(jdbc, salon, newer, "HELPER");
+        assertThat(whatsApp.wouldMessage(salon, List.of(later))).isZero();
+        dueComeBackNow(later);
+        int before = count("notification_jobs WHERE type = 'BOOKING_COME_BACK'");
+        whatsApp.runOnce();
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isEqualTo(before);
+    }
+
+    /** The account was made long before any walk-in of its number (as a real customer's). */
+    private void madeLongAgo(UUID account) {
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))),
+                account);
     }
 
     @Test
@@ -1479,6 +1520,7 @@ class WalkInWhatsAppIntegrationTest {
                 .containsEntry("birthday", "A free head massage").containsEntry("plan", true);
         UUID account = UUID.randomUUID();
         TestData.user(jdbc, account, PHONE);
+        madeLongAgo(account);
         dueComeBackNow(PHONE);
         whatsApp.runOnce();
         assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_COME_BACK'",

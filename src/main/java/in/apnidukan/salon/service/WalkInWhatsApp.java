@@ -203,8 +203,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     }
 
     /**
-     * The Dashboard's "Clozest reminds" count among walk-ins: the numbers with a Clozest account, which get the come-back
-     * reminder in the app (on Grow and Pro, at a live salon). A walk-in without an account gets none since 21 Dec 2026.
+     * The Dashboard's "Clozest reminds" count among walk-ins: the numbers whose Clozest account gets the come-back
+     * reminder in the app (on Grow and Pro, at a live salon): reminders on, made before the walk-in, not working there.
+     * A walk-in without an account gets none since 21 Dec 2026.
      */
     @Override
     public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
@@ -212,7 +213,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 || !store.salon(shopId).map(WalkInWhatsAppStore.Salon::live).orElse(false)) {
             return 0;
         }
-        return store.withAccounts(phones).size();
+        return store.withComeBackAccounts(shopId, phones).size();
     }
 
     /**
@@ -356,9 +357,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
             if (!f.salonLive() || f.visitedSince() || f.serviceNames().isEmpty() || !plans.grow(f.shopId())) {
                 continue;   // gone, came again, nothing to come back for, or not on its plan
             }
-            // In the app only (21 Dec 2026): a number without a Clozest account gets none. Whether it still has one is
-            // checked again when it goes
-            Optional<UUID> account = store.accountOf(f.phone());
+            // In the app only (21 Dec 2026): a number without a Clozest account gets none; nor one whose account has
+            // come-back reminders off, was made after the walk-in or works in that salon (the rating's guards; Sneha's
+            // H1). Checked again when it goes
+            Optional<UUID> account = store.comeBackAccount(f.shopId(), f.phone());
             if (account.isEmpty()) {
                 continue;
             }
@@ -588,9 +590,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (now.isAfter(m.createdAt().plus(COME_BACK_DROP))) {
             return Decision.skip("TOO_LATE");
         }
-        Optional<UUID> account = store.accountOf(m.phone());
+        Optional<UUID> account = store.comeBackAccount(m.shopId(), m.phone());
         if (account.isEmpty()) {
-            return Decision.skip("NO_APP");   // deleted since it was queued: no WhatsApp instead
+            return Decision.skip("NO_APP");   // deleted, switched off or joined the salon since: no WhatsApp instead
         }
         Decision window = comeBackWindow(m.shopId(), now);
         if (window != null) {
