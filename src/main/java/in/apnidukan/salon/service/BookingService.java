@@ -816,8 +816,9 @@ public class BookingService {
             throw SalonCalendar.invalid("afterStart", "pages are only for when=past");
         }
         Instant now = now();
+        // Past ones include the walk-in visits this account was asked to rate (read-only; Ananya's FC7), seen as it
         return views(appointments.forCustomer(customerId, upcoming, now, after,
-                upcoming ? MY_BOOKINGS_LIMIT : PAST_PAGE), now);
+                upcoming ? MY_BOOKINGS_LIMIT : PAST_PAGE), now, customerId);
     }
 
     /** One of my bookings; 404 for anyone else's. */

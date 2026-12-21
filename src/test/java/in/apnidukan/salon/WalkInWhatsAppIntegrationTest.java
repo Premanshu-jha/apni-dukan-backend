@@ -1725,6 +1725,14 @@ class WalkInWhatsAppIntegrationTest {
         Reply seen = get("/bookings/" + id(visit), account);
         assertThat(map(seen.body()).get("rateUntil")).as(seen.text()).isNotNull();
         assertThat(map(seen.body()).get("bookingNo")).as("a walk-in has no booking number").isNull();
+        // Also in that account's own past list, read-only, and in nobody else's (Ananya's FC7)
+        Reply past = get("/me/bookings?when=past", account);
+        assertThat(past.status()).as(past.text()).isEqualTo(200);
+        assertThat(past.text()).contains(id(visit).toString());
+        Object item = ((List<?>) (past.body() instanceof List<?> l ? l : map(past.body()).get("items"))).stream()
+                .filter(i -> id(visit).toString().equals(map(i).get("id"))).findFirst().orElseThrow();
+        assertThat(map(item)).containsEntry("bookingNo", null).containsEntry("canChange", false);
+        assertThat(get("/me/bookings?when=past", person("Other")).text()).doesNotContain(id(visit).toString());
         // The support chat may name it, for the rater only
         Map<String, Object> m = new HashMap<>(Map.of("app", "CUSTOMER", "clientMessageId", UUID.randomUUID().toString(),
                 "message", "The haircut was uneven", "topic", "SALON_PROBLEM", "bookingId", id(visit).toString()));

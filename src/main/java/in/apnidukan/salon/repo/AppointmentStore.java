@@ -87,7 +87,12 @@ public class AppointmentStore {
     private static final String SALON_UPCOMING_AFTER_SQL = SALON_UPCOMING + AFTER_SOONEST + SOONEST;
     private static final String BARBER_UPCOMING_SQL = BARBER_UPCOMING + SOONEST;
     private static final String BARBER_UPCOMING_AFTER_SQL = BARBER_UPCOMING + AFTER_SOONEST + SOONEST;
-    private static final String PAST = "SELECT " + COLUMNS + " FROM appointments WHERE customer_id = ? "
+    /*
+     * A customer's past: their bookings, and the walk-in visits their account was asked to rate (walk_in_follow_ups
+     * .prompt_to, ix_walk_in_follow_ups_prompt_to), read-only for them (Ananya's FC7).
+     */
+    private static final String PAST = "SELECT " + COLUMNS + " FROM appointments WHERE (customer_id = ? OR id IN "
+            + "(SELECT f.appointment_id FROM walk_in_follow_ups f WHERE f.prompt_to = ?)) "
             + "AND NOT (status IN ('CONFIRMED', 'IN_SERVICE') AND ends_at > ?)";
     private static final String PAST_SQL = PAST + LATEST;
     private static final String PAST_AFTER_SQL = PAST + AFTER_LATEST + LATEST;
@@ -635,10 +640,11 @@ public class AppointmentStore {
     public List<Appointment> forCustomer(UUID customerId, boolean upcoming, Instant now, AppointmentCursor after,
                                          int limit) {
         if (upcoming || after == null) {
-            return jdbc.query(upcoming ? UPCOMING_SQL : PAST_SQL, ROW, customerId, at(now), limit);
+            return upcoming ? jdbc.query(UPCOMING_SQL, ROW, customerId, at(now), limit)
+                    : jdbc.query(PAST_SQL, ROW, customerId, customerId, at(now), limit);
         }
-        return jdbc.query(PAST_AFTER_SQL, ROW, customerId, at(now), at(after.afterStart()), at(after.afterStart()),
-                after.afterId(), limit);
+        return jdbc.query(PAST_AFTER_SQL, ROW, customerId, customerId, at(now), at(after.afterStart()),
+                at(after.afterStart()), after.afterId(), limit);
     }
 
     /**

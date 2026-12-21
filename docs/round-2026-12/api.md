@@ -315,6 +315,9 @@ not sent yet. The WhatsApp thank-you stays fixed (Meta's template).
   visit ended, **null when that account now works in the salon** (owner, helper or barber), exactly when `POST .../rating`
   answers 409 `OWN_SALON` (worked out from the account looking, as the walk-in has no customer). Anyone else: 404 for both;
   `/cancel` and `/reschedule`: 404 for that account too. The support chat may name the visit (`bookingId`, part 1).
+- **In that account's own past list** (`GET /me/bookings?when=past`, Ananya's FC7): the walk-in visits it was asked to rate
+  are among its past bookings, latest first in the same pages, read-only and with the same answers as above; in nobody
+  else's list.
 
 ### 250 people in any 24 hours, all salons together (built)
 `WHATSAPP_DAILY_PEOPLE` (250), as Meta counts: different people, rolling, not a calendar day. Every template sent outside a
