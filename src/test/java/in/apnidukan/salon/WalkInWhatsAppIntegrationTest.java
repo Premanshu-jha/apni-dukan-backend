@@ -1993,9 +1993,14 @@ class WalkInWhatsAppIntegrationTest {
                 account)).isEqualTo(1);
         // Even if two were asked (two servers finishing at once), the second rating within 30 days is refused
         jdbc.update("UPDATE walk_in_follow_ups SET prompt_to = ? WHERE appointment_id = ?", account, id(second));
+        assertThat(map(get("/bookings/" + id(second), account).body()).get("rateUntil")).as("offered before").isNotNull();
         assertThat(post("/bookings/" + id(first) + "/rating", Map.of("stars", 5), account).status()).isEqualTo(200);
         assertThat(post("/bookings/" + id(first) + "/rating", Map.of("stars", 4), account).status())
                 .as("changing the same rating is fine").isEqualTo(200);
+        // The second visit's page no longer offers the form, as its rating would be refused; the first still does
+        Reply page = get("/bookings/" + id(second), account);
+        assertThat(map(page.body()).get("rateUntil")).as(page.text()).isNull();
+        assertThat(map(get("/bookings/" + id(first), account).body()).get("rateUntil")).isNotNull();
         Reply again = post("/bookings/" + id(second) + "/rating", Map.of("stars", 5), account);
         assertThat(again.status()).as(again.text()).isEqualTo(409);
         assertThat(again.code()).isEqualTo("RATED_RECENTLY");

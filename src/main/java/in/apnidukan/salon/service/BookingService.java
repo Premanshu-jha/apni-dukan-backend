@@ -1323,6 +1323,17 @@ public class BookingService {
         UUID who = viewer != null ? viewer : list.isEmpty() ? null : list.get(0).customerId();
         UUID worksAt = who == null ? null
                 : memberships.find(who).map(ShopMemberships.Membership::shopId).orElse(null);
+        // A walk-in visit the viewer may not rate now (RATED_RECENTLY: another rating of that salon in the last 30 days):
+        // no form (rateUntil null), as rate() would refuse it (Sneha's re-check). Walk-ins are few on a page: one read each
+        Set<UUID> ratedRecently = new java.util.HashSet<>();
+        if (who != null) {
+            for (Appointment a : list) {
+                if (!a.isBooking() && a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
+                        && ratings.ratedElseSince(who, a.shopId(), a.id(), now.minus(WALK_IN_RATING_GAP))) {
+                    ratedRecently.add(a.id());
+                }
+            }
+        }
         Map<UUID, Boolean> pausedNow = new HashMap<>();
         for (UUID id : shopIds) {
             if (!salons.containsKey(id)) {
@@ -1353,7 +1364,8 @@ public class BookingService {
                     a.status() == AppointmentStatus.CONFIRMED && alertOn.contains(a.id()),
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
-                            && !a.shopId().equals(worksAt) ? rateUntil(a) : null, false, rewardEnds.get(a.id()),
+                            && !a.shopId().equals(worksAt) && !ratedRecently.contains(a.id()) ? rateUntil(a) : null,
+                    false, rewardEnds.get(a.id()),
                     shown(barbers.get(a.staffId()), ahead(a) ? photos : Map.of()),
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
                     ahead(a) && a.barberChanged(),
