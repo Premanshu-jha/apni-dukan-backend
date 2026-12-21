@@ -43,6 +43,22 @@ class PastQueryIntegrationTest {
         UUID customer = UUID.randomUUID();
         TestData.user(jdbc, customer, "9848000001");
         Instant now = Instant.parse("2026-12-17T06:30:00Z");
+        // A salon with 3,000 walk-ins, ten of them asked of this customer (the planner sees the real spread)
+        UUID owner = UUID.randomUUID();
+        TestData.user(jdbc, owner, "9848000002");
+        UUID salon = UUID.randomUUID();
+        TestData.salon(jdbc, salon, owner);
+        UUID barber = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_staff (id, shop_id, name, active, version, created_at, updated_at) "
+                + "VALUES (?, ?, 'Raju', true, 0, now(), now())", barber, salon);
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, "
+                + "created_at, updated_at) SELECT md5(? || i)::uuid, ?, ?, 'WALK_IN', "
+                + "?::timestamptz - i * interval '1 hour', ?::timestamptz - i * interval '1 hour' + interval '30 minutes', "
+                + "'COMPLETED', ?, now(), now() FROM generate_series(1, 3000) i",
+                salon.toString(), salon, barber, AppointmentStore.at(now), AppointmentStore.at(now), owner);
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, prompt_to) "
+                + "SELECT md5(? || i)::uuid, ?, '9848000003', now(), CASE WHEN i % 300 = 0 THEN ?::uuid END "
+                + "FROM generate_series(1, 3000) i", salon.toString(), salon, customer.toString());
         jdbc.execute("ANALYZE appointments");
         jdbc.execute("ANALYZE walk_in_follow_ups");
         for (boolean after : List.of(false, true)) {
