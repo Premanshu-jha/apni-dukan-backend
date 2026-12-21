@@ -44,6 +44,8 @@ public class Msg91Events {
     /** Waits before trying a report again whose message isn't recorded as sent yet; after the last, it is dropped. */
     static final List<Duration> BACKOFF = List.of(Duration.ofSeconds(10), Duration.ofSeconds(30), Duration.ofMinutes(2),
             Duration.ofMinutes(10), Duration.ofMinutes(30));
+    /** Taken this many times without an outcome (its handler kept stopping): given up, logged. */
+    static final int MAX_ATTEMPTS = 10;
     /** Events are kept this long (as the support inbox's: MSG91's late retries are still recognised). */
     static final Duration KEPT = Duration.ofDays(8);
     /** A user id not seen for this long is forgotten. */
@@ -105,6 +107,11 @@ public class Msg91Events {
                 return handled;
             }
             for (Claimed c : claimed) {
+                if (c.attempts() > MAX_ATTEMPTS) {
+                    transactions.executeWithoutResult(s -> store.done(c.event().key()));
+                    log.error("An MSG91 WhatsApp event was given up after {} tries", MAX_ATTEMPTS);
+                    continue;
+                }
                 try {
                     transactions.executeWithoutResult(s -> handle(c));
                     handled++;
