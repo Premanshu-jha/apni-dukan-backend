@@ -138,6 +138,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     /** Different people WhatsApp messages may go to in any 24 hours, all salons together (WHATSAPP_DAILY_PEOPLE). */
     private final int dailyPeople;
     private final in.apnidukan.common.notify.SecurityAlerts alerts;
+    /** The salon's name as our team last approved it: the only one that goes outside the app. */
+    private final in.apnidukan.common.context.ApprovedShopNames approvedNames;
 
     public WalkInWhatsApp(WalkInWhatsAppStore store, CustomerStore customers, BirthdayStore birthdays,
                           AppointmentStore appointments, SalonFeatures features, ShopDirectory shops,
@@ -149,7 +151,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                           @Value("${app.whatsapp.walk-in.come-backs-a-day:6}") int comeBacksADay,
                           in.apnidukan.salon.repo.SalonMessageLineStore lines,
                           @Value("${app.whatsapp.daily-people:250}") int dailyPeople,
-                          in.apnidukan.common.notify.SecurityAlerts alerts) {
+                          in.apnidukan.common.notify.SecurityAlerts alerts,
+                          in.apnidukan.common.context.ApprovedShopNames approvedNames) {
+        this.approvedNames = approvedNames;
         // Checked before anything is kept (a constructor that throws later leaves a half-built object: SpotBugs CT)
         if (gapHours < 1 || gapHours > 6 || wishesADay < 1 || comeBacksADay < 1) {
             throw new IllegalArgumentException("app.whatsapp.walk-in: gap-hours 1 to 6, and at least 1 a day");
@@ -359,7 +363,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 continue;
             }
             String language = Optional.ofNullable(store.accountLanguage(account.get())).orElse("en");
-            String salon = shops.find(f.shopId()).map(ShopDirectory.ShopCard::name).orElse("");
+            String salon = approvedNames.approvedName(f.shopId())
+                    .or(() -> shops.find(f.shopId()).map(ShopDirectory.ShopCard::name)).orElse("");
             store.queue(UUID.randomUUID(), f.shopId(), f.phone(), "COME_BACK", f.appointmentId(), language,
                     List.of(VisitFollowUpJob.services(f.serviceNames(), Language.orEnglish(language)), salon), now, now);
         }
@@ -547,8 +552,13 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (!templates.ready(Kind.THANK_YOU, false)) {
             return Decision.skip("NOT_SET_UP");
         }
-        // Its template names the salon and its code (clozest.in/?from=<code>), and carries the notice line and STOP
-        List<String> values = List.of(m.params().isEmpty() ? "" : m.params().get(0), Long.toString(salon.get().code()));
+        // Its template names the salon by its APPROVED name (a rename waiting for its check never goes out; Sneha's H2)
+        // and its code (clozest.in/?from=<code>), and carries the notice line and STOP
+        String name = approvedNames.approvedName(m.shopId()).orElse(m.params().isEmpty() ? "" : m.params().get(0));
+        if (badValue(name)) {
+            return Decision.skip("BAD_VALUE");
+        }
+        List<String> values = List.of(name, Long.toString(salon.get().code()));
         // The day's different people, all salons together: the last check, so a message that won't go takes no room
         Decision full = countPerson(m, now);
         if (full != null) {
@@ -841,6 +851,22 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                             + "/api/v1/admin/whatsapp/pause.");
         }
         return missing;
+    }
+
+    /** Hidden characters that turn the text's direction. */
+    private static final java.util.regex.Pattern BIDI = java.util.regex.Pattern.compile("[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]");
+    /** Six or more digits, also written apart by spaces or ().+-/,x. */
+    private static final java.util.regex.Pattern SIX_DIGITS = java.util.regex.Pattern.compile(
+            "\\p{Nd}(?:[\\s().+\\-/,x]*\\p{Nd}){5,}", java.util.regex.Pattern.UNICODE_CHARACTER_CLASS);
+
+    /**
+     * What may not stand in a WhatsApp value (api.md, "What may stand in a message"): a link, a run of 6 or more digits
+     * (a phone number however written), a line break, or a character that turns the text's direction.
+     */
+    static boolean badValue(String v) {
+        return v == null || v.isBlank() || in.apnidukan.common.notify.LockScreenName.hasLink(v)
+                || SIX_DIGITS.matcher(v).find() || v.indexOf('\n') >= 0 || v.indexOf('\r') >= 0
+                || BIDI.matcher(v).find();
     }
 
     /** A thank-you's hours: 10:00 to 21:00 India time. */

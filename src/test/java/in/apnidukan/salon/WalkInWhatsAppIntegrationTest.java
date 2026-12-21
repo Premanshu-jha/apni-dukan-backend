@@ -81,8 +81,17 @@ class WalkInWhatsAppIntegrationTest {
     /** Run once when the sender next asks whether a template is ready (after its claim check, before it asks). */
     static volatile Runnable onReady = null;
 
+    /** The salons' approved names (the shops module's review history), as the fake gives them. */
+    static final Map<UUID, String> APPROVED = new java.util.concurrent.ConcurrentHashMap<>();
+
     @TestConfiguration
     static class Fakes {
+        @Bean
+        @Primary
+        in.apnidukan.common.context.ApprovedShopNames approvedNames() {
+            return shopId -> java.util.Optional.ofNullable(APPROVED.get(shopId));
+        }
+
         @Bean
         @Primary
         TestClock testClock() {
@@ -177,6 +186,7 @@ class WalkInWhatsAppIntegrationTest {
         CLOCK.set(NOW);
         SENT.clear();
         TEXTS.clear();
+        APPROVED.clear();
         ready = true;
         NOT_NAMED.clear();
         failWith = null;
@@ -1219,6 +1229,29 @@ class WalkInWhatsAppIntegrationTest {
         CLOCK.advance(Duration.ofMinutes(31));
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'ALREADY_THANKED'")).isEqualTo(1);
+        assertThat(SENT).hasSize(1);
+    }
+
+    @Test
+    void theThankYouNamesTheApprovedNameAndRefusesANameWithANumberOrALink() {
+        // Renamed since its approval: the approved name goes, never the new one waiting for its check
+        APPROVED.put(salon, "Sharma Hair");
+        jdbc.update("UPDATE shops SET name = 'Sharma Hair 98480 12345' WHERE id = ?", salon);
+        Instant end = keptTime();
+        CLOCK.set(end);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT.get(0).values().get(0)).isEqualTo("Sharma Hair");
+        // An approved name that itself holds a number, a link, a line break or a direction mark: not sent
+        for (String bad : List.of("Sharma 98480 12345", "Sharma 98765/43210", "Sharma cheapdeals.in",
+                "Sharma\nHair", "Sharma \u202eriaH")) {
+            APPROVED.put(salon, bad);
+            jdbc.update("DELETE FROM whatsapp_thanked");
+            jdbc.update("DELETE FROM whatsapp_messages");
+            walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+            CLOCK.advance(Duration.ofMinutes(31));
+            assertThat(whatsApp.runOnce()).as(bad).isZero();
+            assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'BAD_VALUE'")).as(bad).isEqualTo(1);
+        }
         assertThat(SENT).hasSize(1);
     }
 
