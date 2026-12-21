@@ -671,7 +671,7 @@ class ShopOwnershipIntegrationTest {
 
     // ---------- races ----------
 
-    @org.junit.jupiter.api.RepeatedTest(40)   // TEMPORARY: the race, many times in CI; back to @Test before review
+    @Test
     void acceptingAndClosingAtTheSameMomentNeverBothHappen() throws Exception {
         UUID taker = person("9000000401");
         UUID handover = handOverTo("9000000401");
