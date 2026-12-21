@@ -160,6 +160,8 @@ class WalkInWhatsAppIntegrationTest {
     UUID haircut;
     UUID ravi;
     UUID lastCustomer;
+    /** The barber of each other salon (otherSalon), for its visits. */
+    final Map<UUID, UUID> staffOf = new HashMap<>();
     int phones;
 
     @BeforeEach
@@ -330,6 +332,7 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void stopCancelsTheWaitingThankYouAndStartBringsTheYesBack() {
+        cameBefore(PHONE);   // a STOP shows only where the number really came (F4)
         walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
         jdbc.update("INSERT INTO walk_in_birthdays (shop_id, phone, month, day, added_by, added_at) "
                 + "VALUES (?, ?, 1, 1, ?, now())", UUID.randomUUID(), PHONE, owner);   // one left from before
@@ -1515,6 +1518,10 @@ class WalkInWhatsAppIntegrationTest {
         TestData.salon(jdbc, id, person(name + " Owner"));
         jdbc.update("UPDATE shops SET status = 'APPROVED', name = ? WHERE id = ?", name, id);
         jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", id);
+        UUID barber = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_staff (id, shop_id, name, active, version, created_at, updated_at) "
+                + "VALUES (?, ?, 'Barber', true, 0, now(), now())", barber, id);
+        staffOf.put(id, barber);
         for (int d = 1; d <= 7; d++) {
             jdbc.update("INSERT INTO salon_hours (id, shop_id, weekday, open_min, close_min, updated_at) "
                     + "VALUES (?, ?, ?, 480, 1320, now())", UUID.randomUUID(), id, d);
@@ -1542,7 +1549,8 @@ class WalkInWhatsAppIntegrationTest {
         jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, customer_id, booking_no, start_code, "
                         + "starts_at, ends_at, status, created_by, created_at, updated_at) "
                         + "VALUES (?, ?, ?, 'BOOKING', ?, ?, '1234', ?, ?, 'COMPLETED', ?, ?, ?)",
-                UUID.randomUUID(), shop, ravi, customer, String.format("TB%06d", BOOKINGS.incrementAndGet()),
+                UUID.randomUUID(), shop, staffOf.getOrDefault(shop, ravi), customer,
+                String.format("TB%06d", BOOKINGS.incrementAndGet()),
                 Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))), customer, Timestamp.from(at),
                 Timestamp.from(at));
     }

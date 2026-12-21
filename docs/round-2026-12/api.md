@@ -61,8 +61,12 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
 - **Migrations:** V251-V254 choose a barber (the column, its key and the checks apart, so none waits for a booking being made);
   V255-V256 salon category and staff number; V257-V259 support chat and voice messages; V260 the team's notifications; V261-V262
   how far the chat was read, and an index for its lines; V263-V266 level and brands, the photos one by one (the shop's columns, the
-  two tables, then their keys and checks validated, then two indexes built `CONCURRENTLY`). Yearly income, city search and Google need none. No CHECK list is
-  rewritten twice.
+  two tables, then their keys and checks validated, then two indexes built `CONCURRENTLY`); V267-V269 the walk-in queue's new
+  kinds and status and the walk-in rating columns (checks NOT VALID, then validated, then indexes `CONCURRENTLY`); V270 ends the
+  waiting reminders, come-backs and birthdays on WhatsApp (SKIPPED, RETIRED) and erases walk-ins' birthdays; V271 the salons'
+  own lines. Yearly income, city search and Google need none. No CHECK list is rewritten twice.
+  - Rollback after V270: the old code would queue WhatsApp reminders, come-backs and birthdays again (none goes while WhatsApp
+    isn't live), and shows the 150/300 caps. The erased birthdays don't come back. Roll back only before WhatsApp is live.
 
 ## 1. Support chat
 
@@ -221,31 +225,68 @@ replaces the one before. 400 `VALIDATION_FAILED`, 403 `OWNER_ONLY`, 404
 `STAFF_NOT_FOUND`, 409 `STAFF_CHANGED` (an old `version`: the app reads him again and shows the list as it is now). The barber answers gain `bestAt: [serviceId]`.
 Switching a service off, removing it, or taking it from him removes it from his "Best at" in the same transaction.
 
-## 3. WhatsApp to walk-ins, through MSG91 (contract only)
+## 3. WhatsApp to walk-ins: the thank-you only (built), through MSG91
 
-Starts after a live test message has worked. **WhatsApp keeps working as it does in the code today**: messages go by
-themselves when due, the owner taps nothing. `WalkInWhatsApp`, its 10:00 job, its queue (one message per `(kind, ref_id)`),
-its checks just before each send, the salon's month (Grow and the trial 150, Pro 300) and STOP/START stay. Only this changes:
+Decided 21 Dec 2026 (Premanshu): **the only WhatsApp message to walk-ins is one thank-you**, to bring them into the app.
+Come-back reminders and birthday wishes go **only in the app**, to app customers (a walk-in whose number has a Clozest account
+included). No feature is removed; the channel changes. `WalkInWhatsApp`, its queue (`whatsapp_messages`, one message per
+`(kind, ref_id)`), its checks just before each send, and STOP/START stay.
 
-### What changes
-1. **MSG91 behind today's `WhatsAppProvider`:** a sender and a webhook reader (below).
-2. **No tickets from WhatsApp** (built now: part 1).
-3. **The 1-hour reminder goes:** `queueKeptTime`, `remindersFor`, `Kind.REMINDER`. `whatsAppReminderAt` stays in the answers,
-   always null, so older partner apps show no line. Rows waiting at deploy end `SKIPPED`/`RETIRED`.
-4. **A thank-you** (`THANK_YOU`) after a person's first completed visit to a salon: once per person and salon, ever (unique in
-   the database, queued with `ON CONFLICT DO NOTHING`). It goes in the 10:00 job the day after (my proposal). It needs a new
-   version of the tick's words that covers "a thank-you after a visit" (POOJA-WORDING-2026-12-19.md, 4.3). `CustomerStore.WORDS_CURRENT`
-   (now `2026-12-17`) changes to the release day in the same release as those words, never before; yeses under `V1` and
-   `2026-12-17` never get a thank-you, and the app asks again (`walkInWaOld`).
-5. **The salon code in the text**, so the first-message forms with two extra links, and the `_FIRST` templates, go:
+### The thank-you (`THANK_YOU`, built)
+- **Every plan**, Start and the trial included. Template `clozest_thank_you`: {1} salon, {2} salon code (its link). It carries
+  the notice line ("You get this because you said yes at the salon. Privacy: https://clozest.in/privacy") and "Reply STOP to
+  stop", so it has no first-message form.
+- Queued when a walk-in with a number is added under a yes in **the words of 21 Dec 2026** (`waWords: "2026-12-21"`). It goes
+  **when the services end**: the start plus the services' total length; a kept walk-in started late or early follows its real
+  start; Finish (`POST /salon/appointments/{id}/finish`) sends it at once. The job looks every 30 seconds.
+- Not sent: a cancelled or no-show visit (`CHANGED`), a number with a Clozest account (`HAS_APP`: that account is asked "How
+  was your visit?" instead), a number this salon thanked before, ever (`ALREADY_THANKED`), a STOP (`STOPPED`), older words
+  (`OLD_WORDS`). Between 10:00 and 21:00 India time; outside them, at the next 10:00. Dropped 3 days after it was queued
+  (`TOO_LATE`). One a salon and number at most, under the number's lock.
+- **No monthly count**: the 150 and 300 are gone. `GET /salon/whatsapp/month` still answers `{used, cap: 0, month, live}`; the
+  plans view's `whatsAppCaps`, `trialWhatsAppCap` and `whatsAppCap` answer 0 for older apps.
 
-| Kind | Template, as submitted to Meta on 19 Dec | Values |
-| --- | --- | --- |
-| `THANK_YOU` | `clozest_thank_you` | {1} salon, {2} salon code |
-| `COME_BACK` | `clozest_come_back_a` | {1} service, {2} salon, {3} salon code |
-| `BIRTHDAY` | to be named | name, salon |
+### The tick (walk-in form)
+- `waWords`: `"2026-12-21"` (today's words, the thank-you). `"2026-12-17"` (today's live partner app) is still accepted and
+  kept, but covers nothing that goes on WhatsApp now; none or `"V1"` with a new yes: 400.
+- `POST /salon/walk-ins/number`: `available` is true on every plan once WhatsApp is set up; `capUsedUp` and `birthday` always
+  null. `whatsApp`: `YES` only under today's words, `YES_OLD_WORDS` under older ones.
+- **Walk-ins' birthdays aren't kept** (V270 erased them, DPDP s. 8(7)): `birthdayMonth`/`birthdayDay` on the walk-in are ignored;
+  `PUT /salon/customers/{id}/birthday` answers 409 `BIRTHDAY_NOT_KEPT`; the customer's page shows none for a walk-in. App
+  customers' own birthdays stay.
+- The kept time's 1-hour reminder is gone: `whatsAppReminderAt` is always null.
 
-### 250 people in any 24 hours, all salons together
+### In the app: come-back reminders and birthday wishes (built; Grow and Pro)
+- A walk-in's come-back goes **in the app** to the account its number has (`COME_BACK`, status `IN_APP`); a number without an
+  account gets none. App customers' own come-backs (`VisitFollowUpJob`) and birthday wishes (`APP_WISH`, `BirthdayJob`) are
+  unchanged in what they say.
+- **One person's day**: come-backs and wishes from several salons go **2 hours apart** (`app.whatsapp.walk-in.gap-hours`), in
+  one order, **the salon they visited last first** (walk-ins of the number and bookings of the account; ties: the one queued
+  first). Each goes no earlier than its salon's opening that day nor 08:00 India time, before 21:00.
+- **Birthday wishes**: only on the day; none from a salon closed that day (`SALON_CLOSED`); at most 6 a day
+  (`app.whatsapp.walk-in.wishes-a-day`): the salons visited longest ago are left out (`TOO_MANY_TODAY`); a gap past 21:00 leaves
+  it out (`LATE`).
+- **Come-back reminders**: on a closed day, or past the day's most (`app.whatsapp.walk-in.come-backs-a-day`, 6) or 21:00, they move
+  to the salon's next open day; dropped 7 days after they were due.
+- A WhatsApp STOP doesn't stop in-app messages.
+
+### The salon's own line (built)
+`GET /api/v1/salon/message-lines` (owner and helpers): `{comeBack, birthday, plan}`, each a string or null; `plan`: the salon's
+plan has these messages (Grow, Pro). `PUT /api/v1/salon/message-lines {comeBack?, birthday?}` (owner): a field left out stays,
+`""` removes it. One line, at most 100 characters, any language; 400 `VALIDATION_FAILED` naming the field for a line break, a
+hidden or direction-changing character, a link or web or email address, or 6 or more digits; 403 `NOT_ALLOWED`; 409
+`PLAN_FEATURE` on Start. It is added after the message's text when **each message goes**, so a change counts for every message
+not sent yet. The WhatsApp thank-you stays fixed (Meta's template).
+
+### "How was your visit?" at once (built)
+- Online bookings: when the visit ends (its planned end, or Finish), no longer 10 minutes later. 09:00 to 21:00 India time; a
+  visit ending later is asked about at 09:00.
+- A walk-in whose number has a Clozest account is asked the same, once per visit, and **only that account** may see
+  (`GET /bookings/{id}`) and rate it; never move or cancel it. Asked only when the account was made before the walk-in was added,
+  doesn't work in the salon, and hasn't rated this salon in the last 30 days, so a salon can't gather ratings by typing numbers
+  or asking the same few people again and again. It counts for the salon like an online booking's rating.
+
+### 250 people in any 24 hours, all salons together (to build with the MSG91 sender)
 `WHATSAPP_DAILY_PEOPLE` (250), as Meta counts: different people, rolling, not a calendar day. Every template sent outside a
 person's 24-hour window shares it, the helpdesk's too.
 - `whatsapp_day_people`: **one row per phone**, `counted_at` and the message that counted it. A phone counted in the last 24
@@ -254,13 +295,12 @@ person's 24-hour window shares it, the helpdesk's too.
 - It is counted in the transaction there is today that decides and marks a message as being asked, not when it is claimed:
   one advisory lock for all servers, count the last 24 hours (by an index on `counted_at`), write this phone's row. **The lock
   is gone before MSG91 is called.**
-- A clear refusal gives back the month's one and the day's: the message keeps the `counted_at` it replaced, and that earlier time
+- A clear refusal gives back the day's: the message keeps the `counted_at` it replaced, and that earlier time
   is put back (none: the row goes), but only if no later message moved it since. `UNKNOWN` keeps both.
-- **Salons take turns**, one message each a round, the one that waited longest first. Short of room: birthdays (right only
-  today), thank-yous, then visit reminders, oldest due first.
+- **Salons take turns**, one message each a round, the one that waited longest first (only thank-yous go on WhatsApp now).
 - **No room:** the waiting rows move in one statement to when room next opens: the oldest `counted_at` in the window + 24 hours, or
   the next 10:00 if that is outside the sending hours. So nothing is claimed again and again, and no day with room is wasted. Dropped as
-  `SKIPPED`/`TOO_LATE`: a birthday after its day, a thank-you 3 days after it was due, a visit reminder 7 days after.
+  `SKIPPED`/`TOO_LATE`: a thank-you 3 days after it was queued.
 
 ### What may stand in a message
 - The salon's name is the one our team **approved**: a changed name waits until a person has checked it; until then the
@@ -297,14 +337,9 @@ keeps its dates and is dropped by the rule above.
 Later if needed: an alert when many people send STOP in one day, a daily share per salon, a limit per number over all salons, a limit on new yeses, an automatic pause, and
 lists for the owner (who is next, who came back).
 
-## 4. Extra messages (contract only, not sold yet)
+## 4. Extra messages: dropped
 
-- `GET /api/v1/salon/whatsapp/packs`: `{available, pack: {messages: 100, pricePaise: 14900}, left}`. `available` is false
-  until we switch selling on at Meta's 2,000 a day, and on Start.
-- Buying: a one-time Razorpay order, or Google Play in the Play Store app. **The server sets the price and the number of
-  messages**; the app sends neither. Credited once per payment id, only after the payment is verified with the provider (its
-  amount and order too). Used after the month's own messages. Open: whether unused ones expire, and refunds (Neha and
-  Pooja).
+Dropped on 21 Dec 2026 with the monthly counts: there is nothing to buy more of.
 
 ## 5. Salon sign-up
 
@@ -454,7 +489,9 @@ come before the rest of the city), the same pages.
 `GET /api/v1/salon/dashboard/income-year?year=2026`, owner only, Pro only (409 `PLAN_FEATURE`, the trial included in Pro).
 200 `{year, thisYear, earliestYear, totalPaise, months: [{month, paise, soFar, beforeApproval}], readAt, comparedWithYearBefore}`: 12 months
 for a past year, up to this month for this one.
-- `comparedWithYearBefore`: `{fromMonth, toMonth, paise, yearBeforePaise, differencePaise}`: the months that are over, beside the
+- `months[].month`: "2026-01" (year and month, text). `comparedWithYearBefore`: `{fromMonth, toMonth, paise, yearBeforePaise,
+  differencePaise}`, where `fromMonth` and `toMonth` are numbers 1 to 12 (months of `year`, both included) and the rest whole
+  paise: the months that are over, beside the
   same months a year before, both whole months with us. The app writes it as it is and never adds up itself. Null when there
   are none (the first year, January, the oldest year shown).
 - The monthly view's own rule: booked prices of completed visits, placed by their start, India time; the same query, so
