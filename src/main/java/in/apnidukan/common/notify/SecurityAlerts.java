@@ -63,7 +63,11 @@ public final class SecurityAlerts {
         /** One support email's copy didn't reach the support inbox (see InboundCopyAlert). */
         SUPPORT_INBOX(1),
         /** Several different ones within an hour: the inbox gets nothing. */
-        SUPPORT_INBOX_DOWN(1);
+        SUPPORT_INBOX_DOWN(1),
+        /** MSG91's WhatsApp webhook keeps getting a wrong secret (10 in an hour): someone guessing, or a changed secret. */
+        WHATSAPP_WEBHOOK(1),
+        /** WhatsApp messages went but no delivery report came for 6 hours: the webhook or MSG91 is down. */
+        WHATSAPP_REPORTS(1);
 
         private final int perHour;
 

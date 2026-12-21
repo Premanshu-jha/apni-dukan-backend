@@ -87,16 +87,35 @@ public class WalkInWhatsAppStore {
      * holds are skipped. A claim that ran out is handled by {@link #claimsRunOut}, never taken here.
      */
     public List<Message> claimDue(Instant now, int limit) {
+        return claimDue(now, limit, List.of(), false);
+    }
+
+    /**
+     * As {@link #claimDue(Instant, int)}, for salons taking turns: none of {@code servedThisRound}'s messages (each salon
+     * sends one a round; a message of no salon, a STOP or START reply, is never held back), and while WhatsApp is
+     * {@code paused} only the in-app ones (COME_BACK, APP_WISH): the WhatsApp ones wait with their dates unchanged.
+     */
+    public List<Message> claimDue(Instant now, int limit, Collection<UUID> servedThisRound, boolean paused) {
         return jdbc.query("""
                         WITH due AS MATERIALIZED (
                             SELECT id FROM whatsapp_messages WHERE send_at <= ? AND status = 'WAITING'
+                              AND (shop_id IS NULL OR NOT (shop_id = ANY (?)))
+                              AND (NOT ? OR kind IN ('COME_BACK', 'APP_WISH'))
                             ORDER BY send_at LIMIT ? FOR UPDATE SKIP LOCKED)
                         UPDATE whatsapp_messages m SET status = 'SENDING', claimed_at = ?, asked_at = NULL,
                             updated_at = ?
                         FROM due WHERE m.id = due.id
                         RETURNING m.id, m.shop_id, m.phone, m.kind, m.ref_id, m.language, m.params, m.send_at,
                                   m.tries, m.created_at""",
-                (rs, i) -> message(rs), at(now), limit, at(now), at(now));
+                ps -> {
+                    ps.setObject(1, at(now));
+                    ps.setArray(2, ps.getConnection().createArrayOf("uuid", servedThisRound.toArray()));
+                    ps.setBoolean(3, paused);
+                    ps.setInt(4, limit);
+                    ps.setObject(5, at(now));
+                    ps.setObject(6, at(now));
+                },
+                (rs, i) -> message(rs));
     }
 
     /**
@@ -558,6 +577,159 @@ public class WalkInWhatsAppStore {
     public void putBack(UUID appointmentId, Instant remindAt, Instant ownGapAt) {
         jdbc.update("UPDATE walk_in_follow_ups SET remind_at = ?, own_gap_at = ? WHERE appointment_id = ?",
                 remindAt == null ? null : at(remindAt), ownGapAt == null ? null : at(ownGapAt), appointmentId);
+    }
+
+    // ---------- 250 different people in any 24 hours, all salons together (WHATSAPP_DAILY_PEOPLE) ----------
+
+    /** The one lock every server counts the day's people under (pg_advisory_xact_lock with one key). */
+    public static final long DAY_LOCK = 7307;
+
+    /**
+     * Holds the day's count until the caller's transaction ends: two servers deciding two messages count one after the
+     * other. Taken after the person's lock ({@link #lockPerson}), never before; the transaction ends before the provider
+     * is asked.
+     */
+    public void lockDay() {
+        jdbc.queryForObject("SELECT count(*) FROM (SELECT pg_advisory_xact_lock(?)) l", Long.class, DAY_LOCK);
+    }
+
+    /** When this phone was last counted for the day, if it has a row (whatsapp_day_people's key). */
+    public java.util.Optional<Instant> countedAt(String phone) {
+        return jdbc.query("SELECT counted_at FROM whatsapp_day_people WHERE phone = ?",
+                (rs, i) -> rs.getObject(1, OffsetDateTime.class).toInstant(), phone).stream().findFirst();
+    }
+
+    /** The different people counted after {@code since} (ix_whatsapp_day_people_counted). */
+    public int peopleSince(Instant since) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_day_people WHERE counted_at > ?", Integer.class,
+                at(since));
+        return n == null ? 0 : n;
+    }
+
+    /** The oldest count after {@code since}: room opens again 24 hours after it. */
+    public java.util.Optional<Instant> oldestSince(Instant since) {
+        return java.util.Optional.ofNullable(jdbc.queryForObject("SELECT min(counted_at) FROM whatsapp_day_people "
+                + "WHERE counted_at > ?", OffsetDateTime.class, at(since))).map(OffsetDateTime::toInstant);
+    }
+
+    /**
+     * Counts this phone for the day by this message, now (the row moves forward on every message), and keeps on the
+     * message the time it replaced ({@code previous}; null: there was no row), for a clear refusal to give back.
+     */
+    public void countPerson(UUID messageId, String phone, Instant now, Instant previous) {
+        jdbc.update("INSERT INTO whatsapp_day_people (phone, counted_at, message_id) VALUES (?, ?, ?) "
+                + "ON CONFLICT (phone) DO UPDATE SET counted_at = EXCLUDED.counted_at, message_id = EXCLUDED.message_id",
+                phone, at(now), messageId);
+        jdbc.update("UPDATE whatsapp_messages SET day_counted = true, day_prev_at = ? WHERE id = ?", at(previous),
+                messageId);
+    }
+
+    /**
+     * A clear refusal: the message didn't go, so its count is given back. The phone's row gets back the time this message
+     * replaced (none: the row goes), but only while it is still this message's: a later message that moved it since
+     * keeps it.
+     */
+    public void giveBackPerson(UUID messageId, String phone) {
+        List<Instant> prev = new java.util.ArrayList<>();
+        boolean counted = !jdbc.query("SELECT day_prev_at FROM whatsapp_messages WHERE id = ? AND day_counted",
+                (rs, i) -> {
+                    prev.add(instant(rs, "day_prev_at"));
+                    return Boolean.TRUE;
+                }, messageId).isEmpty();
+        if (!counted) {
+            return;
+        }
+        if (prev.get(0) == null) {
+            jdbc.update("DELETE FROM whatsapp_day_people WHERE phone = ? AND message_id = ?", phone, messageId);
+        } else {
+            jdbc.update("UPDATE whatsapp_day_people SET counted_at = ?, message_id = NULL WHERE phone = ? "
+                    + "AND message_id = ?", at(prev.get(0)), phone, messageId);
+        }
+        jdbc.update("UPDATE whatsapp_messages SET day_counted = false WHERE id = ?", messageId);
+    }
+
+    /**
+     * No room for another person: every thank-you still waiting that is due before {@code roomAt} moves to it, in one
+     * statement, so none is claimed again and again meanwhile. Those to phones counted already (they cost nothing) stay.
+     * Returns how many moved.
+     */
+    public int waitForRoom(Instant roomAt, Instant since, Instant now) {
+        return jdbc.update("""
+                UPDATE whatsapp_messages SET send_at = ?, reason = 'DAY_FULL', updated_at = ?
+                WHERE status = 'WAITING' AND kind = 'THANK_YOU' AND send_at < ?
+                  AND phone NOT IN (SELECT phone FROM whatsapp_day_people WHERE counted_at > ?)""",
+                at(roomAt), at(now), at(roomAt), at(since));
+    }
+
+    /** Day rows no longer in any 24 hours (personal data: kept no longer), up to {@code limit}; returns how many. */
+    public int forgetDayPeople(Instant before, int limit) {
+        return jdbc.update("DELETE FROM whatsapp_day_people WHERE phone IN (SELECT phone FROM whatsapp_day_people "
+                + "WHERE counted_at < ? LIMIT ?)", at(before), limit);
+    }
+
+    // ---------- delivery reports (MSG91's webhook) ----------
+
+    /** What a message is now, for a delivery report: its status, phone, and whether its provider was asked. */
+    public record Sent(String status, String phone, boolean asked) {
+    }
+
+    /** A WhatsApp message (a thank-you, or a STOP or START reply), if there is one with this id. */
+    public java.util.Optional<Sent> whatsAppMessage(UUID id) {
+        return jdbc.query("SELECT status, phone, asked_at IS NOT NULL AS asked FROM whatsapp_messages WHERE id = ? "
+                        + "AND kind IN ('THANK_YOU', 'STARTED', 'STOPPED')",
+                (rs, i) -> new Sent(rs.getString(1), rs.getString(2), rs.getBoolean(3)), id).stream().findFirst();
+    }
+
+    /**
+     * Records a report on a message that went (or may have: UNKNOWN), forward only: {@code from} lists what may stand
+     * there before it (null: nothing yet, always allowed). False when it didn't apply (an older report, or not ours).
+     */
+    public boolean recordDelivery(UUID id, String phone, String delivery, String code, Instant at,
+                                  Collection<String> from) {
+        return jdbc.update("""
+                        UPDATE whatsapp_messages SET delivery = ?, delivery_code = ?, delivery_at = ?
+                        WHERE id = ? AND phone = ? AND status IN ('SENT', 'UNKNOWN')
+                          AND kind IN ('THANK_YOU', 'STARTED', 'STOPPED')
+                          AND (delivery IS NULL OR delivery = ANY (?))""",
+                ps -> {
+                    ps.setString(1, delivery);
+                    ps.setString(2, code);
+                    ps.setObject(3, at(at));
+                    ps.setObject(4, id);
+                    ps.setString(5, phone);
+                    ps.setArray(6, ps.getConnection().createArrayOf("varchar", from.toArray()));
+                }) == 1;
+    }
+
+    /** Thank-yous that went between {@code from} and {@code until} with no delivery report (ix_whatsapp_messages_no_report). */
+    public int sentWithoutReport(Instant from, Instant until) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM whatsapp_messages WHERE status = 'SENT' AND delivery IS NULL "
+                + "AND updated_at >= ? AND updated_at < ? AND kind = 'THANK_YOU'", Integer.class, at(from), at(until));
+        return n == null ? 0 : n;
+    }
+
+    // ---------- our team's one stop (POST /admin/whatsapp/pause, /resume) ----------
+
+    /** The newest pause or resume. */
+    public record Pause(boolean paused, String reason, UUID by, Instant at) {
+    }
+
+    /** The newest pause or resume, if there was ever one. */
+    public java.util.Optional<Pause> lastPause() {
+        return jdbc.query("SELECT paused, reason, by_user, at FROM whatsapp_pauses ORDER BY seq DESC LIMIT 1",
+                (rs, i) -> new Pause(rs.getBoolean(1), rs.getString(2), rs.getObject(3, UUID.class),
+                        rs.getObject(4, OffsetDateTime.class).toInstant())).stream().findFirst();
+    }
+
+    /** Whether WhatsApp is paused now (the newest row says so). */
+    public boolean paused() {
+        return lastPause().map(Pause::paused).orElse(false);
+    }
+
+    /** Logs a pause or a resume (the log is the state: the newest row wins). */
+    public void pauseLog(boolean paused, String reason, UUID by, Instant at) {
+        jdbc.update("INSERT INTO whatsapp_pauses (paused, reason, by_user, at) VALUES (?, ?, ?, ?)", paused, reason, by,
+                at(at));
     }
 
     // ---------- rows ----------

@@ -48,9 +48,16 @@ import java.util.UUID;
  * that day nor 08:00, and none from a salon closed that day (see {@link #turn}). A WhatsApp STOP stops WhatsApp only.
  * Every message is checked again just before it goes; STARTED and STOPPED answer START and STOP. Not set up yet (no
  * provider or no template named: WhatsAppTemplates.ready): no thank-you goes (NOT_SET_UP).
+ *
+ * <p>Through MSG91 (round 2026-12, api.md part 3): at most WHATSAPP_DAILY_PEOPLE different people in any 24 hours, all
+ * salons together ({@link #countPerson}), counted under one lock in the transaction that marks the message as being asked,
+ * which ends before MSG91 is called; salons take turns, one message each a round ({@link #runOnce}); our team's one stop
+ * ({@link WhatsAppPauses}) holds every WhatsApp message with its date; and MSG91's delivery reports are recorded on each
+ * message, forward only ({@link #delivery}), with an alert when thank-yous went but no report came for 6 hours.
  */
 @Component
-public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.context.WalkInWhatsAppLive {
+public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.context.WalkInWhatsAppLive,
+        in.apnidukan.common.context.WhatsAppDeliveries {
 
     private static final Logger log = LoggerFactory.getLogger(WalkInWhatsApp.class);
 
@@ -94,6 +101,15 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     static final Duration AFTER_ANOTHER = Duration.ofMinutes(1);
     /** The messages one person's day is ordered by: come-back reminders and birthday wishes, both in the app. */
     private static final List<String> SHARED = List.of("COME_BACK", "APP_WISH");
+    /** The window Meta counts different people in. */
+    static final Duration DAY = Duration.ofHours(24);
+    /** A thank-you that went without any delivery report for this long is an alert (the webhook or MSG91 is down). */
+    static final Duration REPORT_WITHIN = Duration.ofHours(6);
+    /**
+     * The hourly check looks at thank-yous that went 6 to 7 hours ago: each one missing its report is alerted about once
+     * (older ones were, in an earlier hour).
+     */
+    static final Duration REPORT_LOOKS_BACK = Duration.ofHours(7);
     private static final DateTimeFormatter TWELVE_HOUR = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
             .withZone(SalonTime.ZONE);
 
@@ -119,6 +135,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     private final int wishesADay;
     /** Come-back reminders to one person in a day at most; the others move to the next day. */
     private final int comeBacksADay;
+    /** Different people WhatsApp messages may go to in any 24 hours, all salons together (WHATSAPP_DAILY_PEOPLE). */
+    private final int dailyPeople;
+    private final in.apnidukan.common.notify.SecurityAlerts alerts;
 
     public WalkInWhatsApp(WalkInWhatsAppStore store, CustomerStore customers, BirthdayStore birthdays,
                           AppointmentStore appointments, SalonFeatures features, ShopDirectory shops,
@@ -128,11 +147,18 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                           @Value("${app.whatsapp.walk-in.gap-hours:2}") long gapHours,
                           @Value("${app.whatsapp.walk-in.wishes-a-day:6}") int wishesADay,
                           @Value("${app.whatsapp.walk-in.come-backs-a-day:6}") int comeBacksADay,
-                          in.apnidukan.salon.repo.SalonMessageLineStore lines) {
+                          in.apnidukan.salon.repo.SalonMessageLineStore lines,
+                          @Value("${app.whatsapp.daily-people:250}") int dailyPeople,
+                          in.apnidukan.common.notify.SecurityAlerts alerts) {
         // Checked before anything is kept (a constructor that throws later leaves a half-built object: SpotBugs CT)
         if (gapHours < 1 || gapHours > 6 || wishesADay < 1 || comeBacksADay < 1) {
             throw new IllegalArgumentException("app.whatsapp.walk-in: gap-hours 1 to 6, and at least 1 a day");
         }
+        if (dailyPeople < 1 || dailyPeople > 100_000) {
+            throw new IllegalArgumentException("WHATSAPP_DAILY_PEOPLE must be 1 to 100000");
+        }
+        this.dailyPeople = dailyPeople;
+        this.alerts = alerts;
         this.lines = lines;
         this.store = store;
         this.customers = customers;
@@ -281,14 +307,26 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         }
         int sent = 0;
         long stopAt = System.nanoTime() + ROUND.toNanos();
+        // Salons take turns: one message each a round, the one that waited longest first (the oldest due); a round ends
+        // when every salon with something due has had its turn
+        java.util.Set<UUID> served = new java.util.HashSet<>();
         while (System.nanoTime() - stopAt < 0) {
             // S1: one at a time, each claimed at its own moment, so a claim covers one provider call
             Instant claimedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
-            List<Message> due = statements.run(() -> store.claimDue(claimedAt, PER_CLAIM));
+            boolean paused = statements.run(store::paused);
+            List<UUID> turnTaken = List.copyOf(served);
+            List<Message> due = statements.run(() -> store.claimDue(claimedAt, PER_CLAIM, turnTaken, paused));
             if (due.isEmpty()) {
-                break;
+                if (served.isEmpty()) {
+                    break;
+                }
+                served.clear();   // the next round
+                continue;
             }
             for (Message m : due) {
+                if (m.shopId() != null) {
+                    served.add(m.shopId());
+                }
                 sent += send(m, claimedAt, plans) ? 1 : 0;
             }
         }
@@ -391,7 +429,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         }
         try {
             String id = d.values() == null ? templates.sendText(m.phone(), STOP_REPLY)
-                    : templates.send(m.phone(), d.kind(), d.first(), d.language(), d.values());
+                    : templates.send(m.phone(), d.kind(), d.first(), d.language(), d.values(), m.id());
             transactions.executeWithoutResult(s -> {
                 // Only while the row is still this send's: support's delete (M11) or the salon's closing (M10) may
                 // have ended it while the provider was asked, and then no first-notice record is written (N4)
@@ -410,6 +448,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 if (m.shopId() != null && d.month() != null) {
                     store.giveBack(m.shopId(), d.month());   // a clear refusal: it didn't go, not counted
                 }
+                store.giveBackPerson(m.id(), m.phone());   // and the day's person, if this message counted one
                 if (e.retryable() && m.tries() + 1 < MAX_TRIES) {
                     store.retryAt(m.id(), now.plus(Duration.ofMinutes(5L << Math.min(m.tries(), 4))), e.reason(),
                             now);
@@ -426,6 +465,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     private Decision decide(Message m, Instant now, SalonFeatures.Cache plans) {
         if (!store.stillClaimed(m.id(), now)) {
             return null;   // moved meanwhile (cancelled): nothing to do
+        }
+        // Our team's one stop: a WhatsApp message claimed just before it waits again, its date unchanged
+        if (!"APP_WISH".equals(m.kind()) && !"COME_BACK".equals(m.kind()) && store.paused()) {
+            return Decision.waitUntil(m.sendAt(), "PAUSED");
         }
         if ("STOPPED".equals(m.kind())) {
             // A3: the reply to their STOP goes only while they are still stopped (a START since makes it wrong)
@@ -503,6 +546,11 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         }
         // Its template names the salon and its code (clozest.in/?from=<code>), and carries the notice line and STOP
         List<String> values = List.of(m.params().isEmpty() ? "" : m.params().get(0), Long.toString(salon.get().code()));
+        // The day's different people, all salons together: the last check, so a message that won't go takes no room
+        Decision full = countPerson(m, now);
+        if (full != null) {
+            return full;
+        }
         // Counted for the salon's month (the Subscription line), with no limit since 21 Dec 2026; a clear refusal gives
         // it back
         LocalDate month = indiaDay(now).withDayOfMonth(1);
@@ -693,6 +741,101 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 "Happy birthday!", "Wishes from " + salon + ", on Clozest." + line, "/salons/" + m.shopId(),
                 java.util.Map.of())
                 .in(BirthdayJob.APP_TYPE, java.util.Map.of("salon", salon, "line", line));
+    }
+
+    /**
+     * WHATSAPP_DAILY_PEOPLE different people in any 24 hours, all salons together, as Meta counts (rolling, not a calendar
+     * day). Under {@link WalkInWhatsAppStore#DAY_LOCK}, in the transaction that marks the message as being asked (it ends
+     * before the provider is called): a phone counted in the last 24 hours costs nothing more, and its count moves forward
+     * to now; otherwise there must be room. No room: this one and every thank-you due before room opens wait for it (the
+     * oldest count + 24 hours, or the next 10:00 if that is outside the sending hours), so none is claimed again and again.
+     * Null: counted, it may go.
+     */
+    private Decision countPerson(Message m, Instant now) {
+        store.lockDay();
+        Instant since = now.minus(DAY);
+        Optional<Instant> last = store.countedAt(m.phone());
+        boolean already = last.isPresent() && last.get().isAfter(since);
+        if (!already && store.peopleSince(since) >= dailyPeople) {
+            Instant room = store.oldestSince(since).map(t -> t.plus(DAY)).orElse(now.plus(AFTER_ANOTHER));
+            if (!thanksHours(room)) {
+                room = nextMorning(room);
+            }
+            int moved = store.waitForRoom(room, since, now);
+            log.info("WhatsApp's {} people for 24 hours are used: {} more thank-yous wait for room", dailyPeople, moved);
+            return Decision.waitUntil(room, "DAY_FULL");
+        }
+        store.countPerson(m.id(), m.phone(), now, last.orElse(null));
+        return null;
+    }
+
+    // ---------- delivery reports (WhatsAppDeliveries: MSG91's webhook) ----------
+
+    @Override
+    public Outcome delivery(UUID ourId, String phone, String status, String code, Instant at) {
+        List<String> from = switch (status) {
+            case "SENT" -> List.of();
+            case "DELIVERED", "FAILED" -> List.of("SENT");
+            case "READ" -> List.of("SENT", "DELIVERED");
+            default -> null;
+        };
+        Optional<WalkInWhatsAppStore.Sent> m = store.whatsAppMessage(ourId);
+        if (from == null || m.isEmpty() || (phone != null && !phone.equals(m.get().phone()))) {
+            return Outcome.NOT_OURS;
+        }
+        String now = m.get().status();
+        if ("SENDING".equals(now)) {
+            return m.get().asked() ? Outcome.NOT_YET : Outcome.NOT_OURS;   // MSG91 answered us after its report came
+        }
+        if (!"SENT".equals(now) && !"UNKNOWN".equals(now)) {
+            return Outcome.NOT_OURS;   // deleted or cancelled while it was sent: nothing is kept about it
+        }
+        store.recordDelivery(ourId, m.get().phone(), status, code, at, from);
+        return Outcome.RECORDED;
+    }
+
+    @Override
+    public Optional<String> phoneOf(UUID ourId) {
+        return store.whatsAppMessage(ourId)
+                .filter(m -> "SENT".equals(m.status()) || "UNKNOWN".equals(m.status())
+                        || ("SENDING".equals(m.status()) && m.asked()))
+                .map(WalkInWhatsAppStore.Sent::phone);
+    }
+
+    @Scheduled(cron = "0 23 * * * *")
+    public void hourly() {
+        if (jobs) {
+            leases.runExclusively("walk-in-whatsapp-hourly", MAX_ROUND, this::checkReports);
+        }
+    }
+
+    /**
+     * Hourly: the day's rows no longer in any 24 hours go (personal data); and, when the provider reports deliveries
+     * (MSG91), thank-yous that went 6 to 7 hours ago without any report are an alert to the super admins (the webhook,
+     * its secret or MSG91 is down). Returns how many have no report. Called by tests.
+     */
+    public int checkReports() {
+        Instant now = clock.instant();
+        int gone;
+        do {
+            gone = statements.run(() -> store.forgetDayPeople(now.minus(DAY).minus(Duration.ofHours(1)), BATCH));
+        } while (gone == BATCH);
+        if (!templates.deliveryReports()) {
+            return 0;
+        }
+        int missing = statements.run(() -> store.sentWithoutReport(now.minus(REPORT_LOOKS_BACK),
+                now.minus(REPORT_WITHIN)));
+        if (missing > 0) {
+            alerts.send(in.apnidukan.common.notify.SecurityAlerts.Kind.WHATSAPP_REPORTS,
+                    "no WhatsApp delivery reports for 6 hours",
+                    missing + " thank-you message" + (missing == 1 ? "" : "s") + " went through MSG91 6 to 7 hours "
+                            + "before " + alerts.now() + " and no delivery report came for " + (missing == 1 ? "it" : "them")
+                            + ".\n\nCheck in MSG91 that the WhatsApp webhook is on (a 4xx answer pauses it), that its URL is "
+                            + "https://api.clozest.in/api/v1/webhooks/msg91/whatsapp and that its X-Clozest-Webhook-Secret "
+                            + "header is our WHATSAPP_WEBHOOK_SECRET. To stop sending meanwhile: POST "
+                            + "/api/v1/admin/whatsapp/pause.");
+        }
+        return missing;
     }
 
     /** A thank-you's hours: 10:00 to 21:00 India time. */
