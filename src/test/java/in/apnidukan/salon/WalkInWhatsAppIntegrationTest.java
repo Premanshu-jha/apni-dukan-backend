@@ -310,7 +310,8 @@ class WalkInWhatsAppIntegrationTest {
         UUID support = supportPerson();
         Reply system = send(HttpMethod.GET, "/admin/system/whatsapp", null, token(support, true), null);
         assertThat(system.status()).as(system.text()).isEqualTo(200);
-        assertThat(map(system.body())).containsOnlyKeys("live").containsEntry("live", false);
+        assertThat(map(system.body())).containsOnlyKeys("live", "paused").containsEntry("live", false)
+                .containsEntry("paused", false);
         assertThat(send(HttpMethod.GET, "/admin/system/whatsapp", null, token(owner, false), null).status())
                 .as("the team's only").isEqualTo(403);
         // When due, the thank-you is skipped: not sent, not counted

@@ -223,7 +223,7 @@ class Msg91WhatsAppIntegrationTest {
         webhook(report(UUID.randomUUID(), PHONE, "wamid.3", "delivered", "13:11:00"), SECRET);
         events.drain();
         assertThat(delivery(other)).as("our id with another number").isNull();
-        webhook(report(other, "9848012346", "wamid.2", "delivered", "13:12:00"), SECRET);
+        webhook(report(other, "9848012346", "wamid.4", "delivered", "13:12:00"), SECRET);
         events.drain();
         assertThat(delivery(other)).isEqualTo("DELIVERED");
         assertThat(count("whatsapp_events WHERE status = 'PENDING'")).isZero();
