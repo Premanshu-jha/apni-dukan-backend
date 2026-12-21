@@ -641,6 +641,7 @@ class WalkInWhatsAppIntegrationTest {
     private void waitingAgain() {
         jdbc.update("UPDATE whatsapp_messages SET status = 'WAITING', reason = NULL, claimed_at = NULL, "
                 + "asked_at = NULL WHERE kind = 'THANK_YOU'");
+        jdbc.update("DELETE FROM whatsapp_thanked");   // as a fresh thank-you: its lasting mark too
     }
 
     private long shopCode() {
@@ -1465,6 +1466,7 @@ class WalkInWhatsAppIntegrationTest {
         // Switched on: it goes, and is counted
         jdbc.update("UPDATE salon_customer_prefs SET come_back_reminders = true WHERE user_id = ?", account);
         assertThat(whatsApp.wouldMessage(salon, List.of(PHONE))).isEqualTo(1);
+        CLOCK.advance(Duration.ofDays(1));   // the next visit's come-back (its own row)
         dueComeBackNow(PHONE);
         assertThat(whatsApp.runOnce()).isEqualTo(1);
         // An account made after the walk-in (a salon typing a Clozest user's number), or one working there: none
