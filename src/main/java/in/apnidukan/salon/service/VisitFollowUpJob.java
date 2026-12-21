@@ -173,7 +173,7 @@ public class VisitFollowUpJob {
                             + r.serviceIds().stream().limit(MAX_LINK_SERVICES).map(UUID::toString)
                                     .collect(Collectors.joining(",")),
                     java.util.Map.of())
-                    .in(COME_BACK_TYPE, java.util.Map.of("services", servicesValue(named), "ago", agoValue(days),
+                    .in(comeBackText(named), java.util.Map.of("services", servicesValue(named), "ago", agoValue(days),
                             "salon", r.salonName(), "line", lineValue(extra.get(r.shopId())))));
         }
         if (!out.isEmpty()) {
@@ -217,6 +217,14 @@ public class VisitFollowUpJob {
     static String services(List<String> names, Language language) {
         return NoticeTexts.fill(language, "{services}", java.util.Map.of("services", servicesValue(names)))
                 .orElseGet(() -> services(names));
+    }
+
+    /** The text with no service name to say: its own words in te, kn and mr, which can't put "visit" in its place. */
+    static final String COME_BACK_VISIT_TEXT = "BOOKING_COME_BACK_VISIT";
+
+    /** The come-back reminder's text: by the services, or, with none to name, the words for a visit (Lakshmi, 21 Dec). */
+    static String comeBackText(List<String> names) {
+        return names.isEmpty() ? COME_BACK_VISIT_TEXT : COME_BACK_TYPE;
     }
 
     /** services() as a text's value: the names as they are, joined with the reader's "and". */

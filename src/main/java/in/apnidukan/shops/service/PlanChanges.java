@@ -1227,7 +1227,7 @@ public class PlanChanges {
 
     private static ApiException notStarted() {
         return new ApiException(HttpStatus.CONFLICT, "SUBSCRIPTION_NOT_STARTED",
-                "Your salon's free trial starts when our field team approves it. Nothing to pay until then.");
+                "Your salon's free trial starts when our team approves it. Nothing to pay until then.");
     }
 
     private static ApiException notConfirmed() {

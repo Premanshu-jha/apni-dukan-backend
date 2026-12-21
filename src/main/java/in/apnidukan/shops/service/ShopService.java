@@ -237,9 +237,9 @@ public class ShopService implements ShopMemberships {
         }
         boolean moved = !sameLocation(old, updated);
         if (moved && shop.addressLocked()) {
-            // Verified by the field team: only they change it now (POST /shops/me/address-request asks them)
-            throw new ApiException(HttpStatus.CONFLICT, "ADDRESS_LOCKED", "Your address was verified by our field "
-                    + "team, so only they can change it. Ask them with Request address change.");
+            // Checked by our team: only we change it now (POST /shops/me/address-request asks us)
+            throw new ApiException(HttpStatus.CONFLICT, "ADDRESS_LOCKED", "Your address was checked by our team, so "
+                    + "only we can change it. Ask us with Request address change.");
         }
         requireUnlocked(shop, userId);
         shop.apply(updated, now());

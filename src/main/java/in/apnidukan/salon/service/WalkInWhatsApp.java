@@ -728,8 +728,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 "Time for your next " + services + "?", "It's been " + VisitFollowUpJob.ago(days) + " since your " + services
                         + " at " + salon + ". Book your next visit in a few taps." + line, "/salons/" + m.shopId(),
                 java.util.Map.of())
-                .in(VisitFollowUpJob.COME_BACK_TYPE, java.util.Map.of("services",
-                        VisitFollowUpJob.servicesValue(List.of(services)), "ago", VisitFollowUpJob.agoValue(days),
+                .in(VisitFollowUpJob.comeBackText(services.isBlank() ? List.of() : List.of(services)),
+                        java.util.Map.of("services", VisitFollowUpJob.servicesValue(services.isBlank() ? List.of()
+                                : List.of(services)), "ago", VisitFollowUpJob.agoValue(days),
                         "salon", salon, "line", line));
     }
 

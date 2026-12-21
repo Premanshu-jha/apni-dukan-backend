@@ -172,6 +172,48 @@ class PanelNoticeTextsTest {
     }
 
     @Test
+    void comeBacksAgreeInHindiAndMarathiAndAVisitWithoutServicesHasItsOwnWords() {
+        Map<String, Object> v = Map.of("services", "Haircut", "ago", Text.of("ago.month"), "salon", "Sharma Hair",
+                "line", "");
+        Text back = Text.of("BOOKING_COME_BACK", v);
+        // "एक महीना हो गए" was wrong: now "एक महीना पहले ... आए थे"
+        assertThat(NoticeTexts.body(Language.HI, back)).hasValue(
+                "एक महीना पहले आप Sharma Hair में Haircut के लिए आए थे। कुछ ही टैप में अगली बुकिंग करें।");
+        assertThat(NoticeTexts.body(Language.MR, back)).hasValueSatisfying(t -> assertThat(t)
+                .startsWith("एक महिना आधी तुम्ही Sharma Hair मध्ये Haircut साठी आला होतात.").doesNotContain("झाले"));
+        // Telugu: a ZWNJ between a value and its case ending, so a Telugu name never fuses with it
+        assertThat(NoticeTexts.body(Language.TE, back)).hasValueSatisfying(t -> assertThat(t)
+                .startsWith("Sharma Hair\u200cలో "));
+        Text named = Text.of("BOOKING_COME_BACK", Map.of("services", "Haircut", "ago", Text.of("ago.week"), "salon",
+                "అనిత బ్యూటీ పార్లర్", "line", ""));
+        assertThat(NoticeTexts.body(Language.TE, named)).hasValueSatisfying(t -> assertThat(t)
+                .contains("పార్లర్\u200cలో").doesNotContain("పార్లర్లో"));
+        for (String key : NoticeTexts.keys(Language.TE)) {
+            assertThat(NoticeTexts.template(Language.TE, key).orElse("")).as(key)
+                    .doesNotContainPattern("\\}[\\u0C00-\\u0C7F]");
+        }
+        // No service name to say: te, kn and mr have their own words; hi and ta the same words with "visit"; English
+        // as it always said
+        Text visit = Text.of("BOOKING_COME_BACK_VISIT", Map.of("services", Text.of("followUp.visit"), "ago",
+                Text.of("ago.week"), "salon", "Sharma Hair", "line", ""));
+        assertThat(NoticeTexts.body(Language.EN, visit))
+                .hasValue("It's been a week since your visit at Sharma Hair. Book your next visit in a few taps.");
+        assertThat(NoticeTexts.body(Language.TE, visit)).hasValueSatisfying(t -> assertThat(t)
+                .startsWith("మీరు Sharma Hair\u200cకి వచ్చి").doesNotContain("చేయించుకుని"));
+        assertThat(NoticeTexts.body(Language.KN, visit)).hasValueSatisfying(t -> assertThat(t)
+                .startsWith("ನೀವು Sharma Hair ಗೆ ಬಂದು"));
+        assertThat(NoticeTexts.body(Language.MR, visit)).hasValueSatisfying(t -> assertThat(t)
+                .contains("Sharma Hair मध्ये आला होतात").doesNotContain("भेट साठी"));
+        assertThat(NoticeTexts.body(Language.HI, visit)).hasValueSatisfying(t -> assertThat(t)
+                .contains("Sharma Hair में विज़िट के लिए आए थे"));
+        assertThat(NoticeTexts.body(Language.TA, visit)).hasValueSatisfying(t -> assertThat(t)
+                .startsWith("Sharma Hair-இல் உங்கள் வருகை முடிந்து"));
+        // Kannada's birthday title is the word both apps use
+        assertThat(NoticeTexts.title(Language.KN, Text.of("BOOKING_BIRTHDAY", Map.of("salon", "S", "line", ""))))
+                .hasValue("ಹುಟ್ಟುಹಬ್ಬದ ಶುಭಾಶಯಗಳು!");
+    }
+
+    @Test
     void theAppBirthdayWishIsInTheReadersLanguage() {
         Text wish = Text.of("BOOKING_BIRTHDAY", Map.of("salon", "Sharma Hair", "line", ""));
         assertThat(NoticeTexts.title(Language.EN, wish)).contains("Happy birthday!");
