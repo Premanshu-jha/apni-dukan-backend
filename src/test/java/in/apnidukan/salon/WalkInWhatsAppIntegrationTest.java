@@ -1505,6 +1505,16 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(count("whatsapp_messages WHERE kind = 'APP_WISH' AND status = 'IN_APP' AND shop_id = '" + salon + "'"))
                 .isEqualTo(1);
         assertThat(SENT).as("never on WhatsApp").isEmpty();
+        // The walk-in salon sends the wish but never sees the birthday: not on its Customers list, nor the customer's page
+        Reply list = get("/salon/customers", owner);
+        assertThat(list.status()).as(list.text()).isEqualTo(200);
+        for (Object item : (List<?>) map(list.body()).get("items")) {
+            assertThat(map(item).get("birthday")).as(list.text()).isNull();
+            assertThat(map(item).get("kind")).as("never as an online customer of this salon").isEqualTo("WALK_IN");
+        }
+        assertThat(map(get("/salon/customers/" + walkInCustomerId() + "/whatsapp", owner).body()))
+                .containsEntry("birthday", null);
+        assertThat(list.text()).doesNotContain("\"month\":12").doesNotContain("\"day\":16");
     }
 
     /** The account was made long before any walk-in of its number (as a real customer's). */
