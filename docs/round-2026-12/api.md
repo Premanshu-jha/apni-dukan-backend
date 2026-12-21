@@ -24,8 +24,18 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   endpoint goes. What an old app sends means what it meant before.
 - **The backend refuses unknown JSON fields**, so a new app against the old backend gets 400. Order: 1. backend (its
   migrations run at start), health checked; 2. admin; 3. partner and customer apps; 4. websites and policy texts.
-- **Rollback:** the app screens first, then the backend. The old backend runs on the new schema: every new column is
-  nullable or has a default, and no old check gets narrower. Migrations are never undone.
+- **Rollback:** the backend alone (with the admin website first, see below). Apps already installed on phones can't be
+  rolled back, so these are the known costs while the old backend runs, until it comes forward again:
+  - **The partner app's number lookup** (`POST /salon/walk-ins/number`) sends `waWords`, which the old backend refuses (400):
+    every lookup shows an error line and no WhatsApp tick. The walk-in can still be added, without the tick (no thank-you).
+  - **The in-app support chat** (`/helpdesk/chat/...`) answers 404 on the old backend: no chat in either app until the new
+    backend is back (what each app shows then is the apps' own handling of a 404). Email and WhatsApp to support make
+    tickets again meanwhile (below).
+  - Anything else a new app sends to a new field is refused the same way (400): roll back only for a fault the backend
+    can't be fixed forward for.
+
+  The old backend runs on the new schema: every new column is nullable or has a default, and no old check gets narrower.
+  Migrations are never undone.
   - While an old server runs (during the deploy, or after a rollback) it doesn't know `requested_staff_id`: when the customer
     moves such a booking and it lands with another barber, the old request stays on it. Afterwards that booking shows "asked
     for Raju, with Suresh" though the salon gave nothing away, and its cancel isn't counted as late. Nothing is lost and
