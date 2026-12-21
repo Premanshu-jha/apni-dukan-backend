@@ -1537,6 +1537,120 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(list.text()).doesNotContain("\"month\":12").doesNotContain("\"day\":16");
     }
 
+    // ---------- rules that lost their tests this round (Sneha's M1, Siddharth's L8) ----------
+
+    @Test
+    void comeBacksPastTheDaysSixMoveToTheSalonsNextOpenDay() {
+        UUID account = UUID.randomUUID();
+        TestData.user(jdbc, account, PHONE);
+        madeLongAgo(account);
+        Instant ten = india("2026-12-16T10:00");
+        waitingAt(salon, PHONE, "COME_BACK", List.of("Haircut", "Sharma Hair"), ten);
+        for (int i = 1; i <= 6; i++) {
+            UUID other = otherSalon("Salon " + i);
+            waitingAt(other, PHONE, "COME_BACK", List.of("Haircut", "Salon " + i), ten);
+        }
+        CLOCK.set(ten);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        List<Timestamp> moved = jdbc.queryForList("SELECT send_at FROM whatsapp_messages WHERE reason = 'TOMORROW'",
+                Timestamp.class);
+        assertThat(moved).as("the seventh of the day").hasSize(1);
+        assertThat(java.time.LocalDate.ofInstant(moved.get(0).toInstant(), java.time.ZoneId.of("Asia/Kolkata")))
+                .isEqualTo(java.time.LocalDate.of(2026, 12, 17));
+    }
+
+    @Test
+    void onGrowAWalkInsComeBackGoesAtTheirOwnGapBeforeTheServicesDays() {
+        UUID account = UUID.randomUUID();
+        TestData.user(jdbc, account, PHONE);
+        madeLongAgo(account);
+        pastWalkIn(PHONE, CLOCK.instant().minus(Duration.ofDays(12)));
+        UUID visit = jdbc.queryForObject("SELECT appointment_id FROM walk_in_contacts WHERE phone = ?", UUID.class, PHONE);
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, remind_at, own_gap_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?)", visit, salon, PHONE,
+                Timestamp.from(CLOCK.instant().minus(Duration.ofDays(12))),
+                Timestamp.from(CLOCK.instant().plus(Duration.ofDays(9))), Timestamp.from(CLOCK.instant()));
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK' AND status = 'IN_APP'")).isEqualTo(1);
+        assertThat(count("walk_in_follow_ups WHERE remind_at IS NULL AND own_gap_at IS NULL")).isEqualTo(1);
+    }
+
+    @Test
+    void aKeptWalkInStartedEarlyIsThankedAtItsNewEnd() {
+        Instant at = NOW.plus(Duration.ofHours(3));
+        Reply kept = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS, "startAt", at.toString()));
+        CLOCK.set(at.minus(Duration.ofMinutes(10)));
+        Reply started = post("/salon/appointments/" + id(kept) + "/start", Map.of(), owner);
+        assertThat(started.status()).as(started.text()).isEqualTo(200);
+        Instant ends = jdbc.queryForObject("SELECT ends_at FROM appointments WHERE id = ?", Timestamp.class, id(kept))
+                .toInstant();
+        assertThat(ends).isBefore(at.plus(Duration.ofMinutes(30)));
+        assertThat(jdbc.queryForObject("SELECT send_at FROM whatsapp_messages WHERE ref_id = ?", Timestamp.class,
+                id(kept)).toInstant()).isEqualTo(ends);
+    }
+
+    @Test
+    void aSecondWishFromTheSameSalonTheSameDayIsLeftOut() {
+        UUID customer = appCustomerWithBirthday("Asha", 12, 16);
+        String phone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, customer);
+        Instant two = india("2026-12-16T14:00");
+        CLOCK.set(two);
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, language, params, send_at, status, created_at, "
+                + "updated_at) VALUES (?, ?, ?, 'APP_WISH', 'en', ARRAY['Sharma Hair'], ?, 'IN_APP', ?, ?)",
+                UUID.randomUUID(), salon, phone, Timestamp.from(two.minus(Duration.ofHours(3))),
+                Timestamp.from(two.minus(Duration.ofHours(3))), Timestamp.from(two.minus(Duration.ofHours(3))));
+        waitingAt(salon, phone, "APP_WISH", List.of("Sharma Hair"), two);
+        whatsApp.runOnce();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'SAME_SALON'")).isEqualTo(1);
+    }
+
+    @Test
+    void anAccountDeletedSinceQueuingGetsNoComeBackNorWish() {
+        UUID account = UUID.randomUUID();
+        TestData.user(jdbc, account, PHONE);
+        madeLongAgo(account);
+        Instant two = india("2026-12-16T14:00");
+        CLOCK.set(two);
+        waitingAt(salon, PHONE, "COME_BACK", List.of("Haircut", "Sharma Hair"), two);
+        waitingAt(otherSalon("Anand Salon"), PHONE, "APP_WISH", List.of("Anand Salon"), two);
+        jdbc.update("UPDATE users SET deleted_at = now() WHERE id = ?", account);
+        whatsApp.runOnce();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NO_APP'")).isEqualTo(1);
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'NO_ACCOUNT'")).isEqualTo(1);
+        assertThat(count("notification_jobs")).isZero();
+    }
+
+    @Test
+    void oneSalonsInAppComeBacksToANumberAreOneADayAndFourAMonth() {
+        UUID account = UUID.randomUUID();
+        TestData.user(jdbc, account, PHONE);
+        madeLongAgo(account);
+        Instant two = india("2026-12-16T14:00");
+        CLOCK.set(two);
+        // One went this morning (3 hours ago): today's one
+        inAppComeBack(two.minus(Duration.ofHours(3)));
+        waitingAt(salon, PHONE, "COME_BACK", List.of("Haircut", "Sharma Hair"), two);
+        whatsApp.runOnce();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'LIMIT'")).as("1 a day").isEqualTo(1);
+        // Four on earlier days this month: the month's four
+        jdbc.update("DELETE FROM whatsapp_messages");
+        for (int day : new int[] {2, 5, 8, 11}) {
+            inAppComeBack(india("2026-12-" + String.format("%02d", day) + "T10:00"));
+        }
+        waitingAt(salon, PHONE, "COME_BACK", List.of("Haircut", "Sharma Hair"), two);
+        whatsApp.runOnce();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'LIMIT'")).as("4 a month").isEqualTo(1);
+        assertThat(count("whatsapp_messages WHERE status = 'IN_APP' AND updated_at >= '2026-12-16'")).isZero();
+    }
+
+    /** A come-back from this salon to PHONE that went in the app at {@code at}. */
+    private void inAppComeBack(Instant at) {
+        jdbc.update("INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at, status, "
+                + "created_at, updated_at) VALUES (?, ?, ?, 'COME_BACK', ?, 'en', ARRAY['Haircut', 'Sharma Hair'], ?, "
+                + "'IN_APP', ?, ?)", UUID.randomUUID(), salon, PHONE, UUID.randomUUID(), Timestamp.from(at),
+                Timestamp.from(at), Timestamp.from(at));
+    }
+
     /** The account was made long before any walk-in of its number (as a real customer's). */
     private void madeLongAgo(UUID account) {
         jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))),
