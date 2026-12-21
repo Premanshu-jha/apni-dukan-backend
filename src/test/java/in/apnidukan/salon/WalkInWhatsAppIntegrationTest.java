@@ -84,8 +84,17 @@ class WalkInWhatsAppIntegrationTest {
     /** The salons' approved names (the shops module's review history), as the fake gives them. */
     static final Map<UUID, String> APPROVED = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** Whether payments are live (PaymentsReady), as the fake says: off unless a test says so. */
+    static volatile boolean paymentsReady = false;
+
     @TestConfiguration
     static class Fakes {
+        @Bean
+        @Primary
+        in.apnidukan.common.context.PaymentsReady paymentsReady() {
+            return () -> paymentsReady;
+        }
+
         @Bean
         @Primary
         in.apnidukan.common.context.ApprovedShopNames approvedNames() {
@@ -187,6 +196,7 @@ class WalkInWhatsAppIntegrationTest {
         SENT.clear();
         TEXTS.clear();
         APPROVED.clear();
+        paymentsReady = false;
         ready = true;
         NOT_NAMED.clear();
         failWith = null;
@@ -1275,6 +1285,19 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(map(released.body())).containsEntry("released", 1);
         CLOCK.advance(Duration.ofMinutes(31));
         assertThat(whatsApp.runOnce()).isEqualTo(1);
+    }
+
+    @Test
+    void noThankYouInTheNameOfASalonHiddenForNotPaying() {
+        jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
+                + "VALUES (?, ?, ?, now(), now())", salon, Timestamp.from(NOW.minus(Duration.ofDays(5))),
+                Timestamp.from(NOW.minus(Duration.ofDays(2))));
+        paymentsReady = true;
+        Instant end = keptTime();
+        CLOCK.set(end);
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'UNPAID'")).isEqualTo(1);
+        assertThat(SENT).isEmpty();
     }
 
     @Test

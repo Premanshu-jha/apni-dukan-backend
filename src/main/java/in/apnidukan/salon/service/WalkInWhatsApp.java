@@ -141,6 +141,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     private final int dailyPeople;
     /** New WhatsApp yeses at one salon in one India day past which its thank-yous are held (WHATSAPP_YESES_A_DAY). */
     private final int yesesADay;
+    /** Whether payments are live (only then is a salon hidden for not paying). */
+    private final in.apnidukan.common.context.PaymentsReady payments;
     private final in.apnidukan.common.notify.SecurityAlerts alerts;
     /** The salon's name as our team last approved it: the only one that goes outside the app. */
     private final in.apnidukan.common.context.ApprovedShopNames approvedNames;
@@ -157,7 +159,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                           @Value("${app.whatsapp.daily-people:250}") int dailyPeople,
                           in.apnidukan.common.notify.SecurityAlerts alerts,
                           in.apnidukan.common.context.ApprovedShopNames approvedNames,
-                          @Value("${app.whatsapp.yeses-a-day:50}") int yesesADay) {
+                          @Value("${app.whatsapp.yeses-a-day:50}") int yesesADay,
+                          in.apnidukan.common.context.PaymentsReady payments) {
+        this.payments = payments;
         if (yesesADay < 1) {
             throw new IllegalArgumentException("WHATSAPP_YESES_A_DAY must be at least 1");
         }
@@ -530,6 +534,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         }
         if (!salon.get().live()) {
             return Decision.skip("SALON_NOT_LIVE");
+        }
+        // Hidden for not paying (Neha's N2): customers can't find or book it, so nothing is sent in its name
+        if (payments.ready() && store.hiddenUnpaid(m.shopId(), now)) {
+            return Decision.skip("UNPAID");
         }
         // The thank-you, on every plan (it brings walk-ins into the app)
         Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(m.shopId(), m.phone());

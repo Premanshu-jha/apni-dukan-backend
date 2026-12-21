@@ -205,6 +205,15 @@ public class WalkInWhatsAppStore {
                 .findFirst();
     }
 
+    /**
+     * Whether the salon is hidden for not paying at {@code now}: its subscription's bookable_until has passed (as the
+     * come-back reminders' check, VisitFollowUpStore).
+     */
+    public boolean hiddenUnpaid(UUID shopId, Instant now) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_subscriptions WHERE shop_id = ? "
+                + "AND bookable_until <= ?)", Boolean.class, shopId, at(now)));
+    }
+
     /** The salon, if its row is there (one read by the primary key). */
     public java.util.Optional<Salon> salon(UUID shopId) {
         return jdbc.query("SELECT shop_code, status = 'APPROVED' FROM shops WHERE id = ?",
