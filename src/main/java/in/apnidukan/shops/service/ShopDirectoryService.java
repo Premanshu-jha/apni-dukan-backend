@@ -215,8 +215,8 @@ public class ShopDirectoryService implements ShopDirectory {
                            int radiusMetres, int most, boolean skipPausedSalons, Search search,
                            boolean withTestSalons, Reach reach) {
         List<Object> args = new ArrayList<>();
-        String sql = "SELECT count(*) FROM (" + found(args, type, latitude, longitude, radiusMetres, most, null,
-                skipPausedSalons, search, withTestSalons, reach) + ") counted";
+        String sql = countOf(found(args, type, latitude, longitude, radiusMetres, most, null, skipPausedSalons, search,
+                withTestSalons, reach));
         List<Integer> n = listReads.read(read -> read.query(sql, (rs, i) -> rs.getInt(1), args.toArray()));
         return n.isEmpty() ? 0 : n.get(0);
     }
@@ -228,6 +228,11 @@ public class ShopDirectoryService implements ShopDirectory {
         Brand brand = brands.find(shop.salonBrandId()).map(b -> new Brand(b.name(), shop.salonBranchName(), b.branches()))
                 .orElse(null);
         return new SalonLooks(photos.insideShown(shopId, ShopPhotos.INSIDE_MAX), brand);
+    }
+
+    /** How many rows a statement of found() gives. */
+    private static String countOf(String found) {
+        return "SELECT count(*) FROM (" + found + ") counted";
     }
 
     /** The statement of nearby(), its parameters added to {@code args}. */
