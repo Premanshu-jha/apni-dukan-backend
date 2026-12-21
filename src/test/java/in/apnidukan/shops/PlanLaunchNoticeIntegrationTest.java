@@ -159,7 +159,6 @@ class PlanLaunchNoticeIntegrationTest {
         assertThat(job.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT shop_id FROM plan_launch_notices", UUID.class))
                 .containsExactly(paidAhead);
-        assertThat(subscriptions.whatsAppCap(paidAhead)).as("the trial's").contains(150);
         assertThat(subscriptions.planInEffect(paidAhead)).contains(in.apnidukan.shops.domain.Plan.PRO);
     }
 

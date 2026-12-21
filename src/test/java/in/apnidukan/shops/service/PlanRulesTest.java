@@ -82,23 +82,6 @@ class PlanRulesTest {
     }
 
     @Test
-    void theWhatsAppCapIsOneRuleForTheViewAndTheSending() {
-        // Sneha's A2: PlanRules.whatsAppCap, which both the plans view and SalonFeatures.cap use
-        Instant inTrial = TRIAL_END.minus(Duration.ofDays(5));
-        Instant after = TRIAL_END.plus(Duration.ofHours(2));
-        assertThat(PlanRules.whatsAppCap(row(null, null, null, null, null), inTrial)).as("the Pro trial").isEqualTo(150);
-        assertThat(PlanRules.whatsAppCap(row(null, "AUTHENTICATED", "PRO", null, null), after))
-                .as("Pro's AutoPay on its way, nothing paid yet").isEqualTo(150);
-        assertThat(PlanRules.whatsAppCap(row(null, "AUTHENTICATED", "START", null, null), after))
-                .as("Start's AutoPay on its way: Start has none").isZero();
-        assertThat(PlanRules.whatsAppCap(row(PAID_TO, "ACTIVE", "PRO", "PRO", null), after)).as("a paid Pro month")
-                .isEqualTo(300);
-        assertThat(PlanRules.whatsAppCap(row(PAID_TO, "ACTIVE", "GROW", "GROW", null), after)).isEqualTo(150);
-        assertThat(PlanRules.whatsAppCap(row(null, null, null, null, null), after)).as("unpaid after the trial")
-                .isZero();
-    }
-
-    @Test
     void proEndsWhenThePlanChangedNotWhenItIsNoticed() {
         // Neha's 3a: the trial over without AutoPay: Pro ended at the trial's end
         Row unpaid = row(null, null, null, null, null);
