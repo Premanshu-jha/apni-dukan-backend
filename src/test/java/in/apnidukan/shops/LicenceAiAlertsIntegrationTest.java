@@ -87,7 +87,7 @@ class LicenceAiAlertsIntegrationTest {
 
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
-        TestContainers.register(registry);
+        TestContainers.register(registry, true);   // a licence is read for kiranas only: kirana on
     }
 
     @Autowired Environment environment;
