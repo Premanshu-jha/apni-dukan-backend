@@ -1643,6 +1643,44 @@ when each goes. "How was your visit?" goes when the visit ends, also to a walk-i
 alone may see and rate it). Walk-ins' birthdays are no longer kept (V270 erased them). The sections below describe the
 earlier design where they differ.
 
+## WhatsApp through MSG91 (V272-V274; `WHATSAPP_PROVIDER=msg91`)
+
+The contract is `docs/round-2026-12/api.md`, part 3 ("Sender", "Delivery webhook", "250 people", "One stop"). Only the
+thank-you goes on WhatsApp, through MSG91; everything else about walk-ins is as above.
+
+- **Sending:** `Msg91WhatsApp` (helpdesk module) is the `WhatsAppProvider` when `WHATSAPP_PROVIDER=msg91` (`CloudApiWhatsApp`
+  otherwise, the default). One JSON request per number to `WHATSAPP_MSG91_URL` (default MSG91's
+  `https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/`), header `authkey`, our queue row's id as `CRQID`,
+  the values as `body_1` (salon) and `body_2` (salon code). `ClozestTemplates` says every other kind and every plain text is
+  not set up, so nothing else is ever asked of MSG91. 2xx with `hasError`: FAILED; no answer, 502, 504, or 2xx without a
+  `request_id`: UNKNOWN, never sent again.
+- **The day's people:** `WHATSAPP_DAILY_PEOPLE` (250) different people in any 24 hours, all salons together
+  (`whatsapp_day_people`, one row per phone). Counted in `WalkInWhatsApp.countPerson` under the advisory lock 7307
+  (`WalkInWhatsAppStore.DAY_LOCK`), taken after the person's lock (7306), in the transaction that marks the message as asked;
+  it commits before MSG91 is called. No room: every waiting thank-you moves, in one statement, to when room opens. A clear
+  refusal gives the count back (to the time it replaced); UNKNOWN keeps it. Rows go 25 hours after their last message.
+- **Turns:** each round of the job takes one message per salon, the oldest due first, then starts the next round.
+- **Webhook:** `POST /api/v1/webhooks/msg91/whatsapp` (`Msg91WebhookController`, open, its secret checked before the body
+  is read; 64 KB at most by `RequestSizeLimitFilter`). `Msg91Webhook` keeps each event once in `whatsapp_events` (key: MSG91's
+  message id + status + out/in) and answers 200 at once; `Msg91Events` (every 5 s on every server, `SKIP LOCKED`) records
+  delivery reports on our message forward only (`WhatsAppDeliveries`, implemented by `WalkInWhatsApp`) and acts on STOP and
+  START by the event's own time (`whatsapp_words`). Matched on our id (`crqid`) and the number (`customerNumber`); Meta's
+  user id (BSUID) is learned from a report of ours naming both (`whatsapp_user_ids`), so a STOP naming only it finds its
+  phone. Handled events lose phone and user id at once and go after 8 days; words after 8 days; user ids 90 days after last seen.
+- **Alerts** (super admins, `SecurityAlerts`): `WHATSAPP_WEBHOOK` at the 10th wrong secret in an hour; `WHATSAPP_REPORTS`
+  when thank-yous went 6 to 7 hours ago with no report (the hourly check, `WalkInWhatsApp.checkReports`).
+- **Pause:** `POST /api/v1/admin/whatsapp/pause {reason}` and `/resume` (super admins; `WhatsAppPauses`, logged in
+  `whatsapp_pauses`). While paused the job claims no WhatsApp message; one claimed just before waits again with its date.
+- **The support number's own webhook** (`/api/v1/helpdesk/whatsapp/webhook`, Meta's format) makes no tickets since part 1 of
+  this round (a message only joins an open ticket, STOP/START as before), and with `msg91` it stays off (`WHATSAPP_ENABLED`
+  must be false, or the server refuses to start), so it answers 404 to anything, MSG91's events included.
+- **Settings:** `WHATSAPP_PROVIDER`, `WHATSAPP_INTEGRATED_NUMBER`, `WHATSAPP_AUTH_VALUE` (references `MSG91_AUTH_KEY` in
+  Railway), `WHATSAPP_MSG91_URL`, `WHATSAPP_WEBHOOK_SECRET` (32+), `WHATSAPP_WEBHOOK_SECRET_PREVIOUS`,
+  `WHATSAPP_DAILY_PEOPLE`, `WHATSAPP_WALK_IN_TEMPLATES=THANK_YOU=clozest_thank_you`.
+- **Open:** a STOP or START that names only a user id we never learned (no report of ours named both) is logged and not acted
+  on; MSG91's sample doesn't name the BSUID field yet, and the `CRQID` key's case follows MSG91's help page. Both to be
+  confirmed on the first live delivery report.
+
 ## Grow and Pro features: WhatsApp to walk-ins, birthdays, own-gap reminders (stream A, V123)
 
 Stream A of the Grow/Pro round (contract: `docs/grow-pro/api.md` §1, §2, §7; split: `docs/grow-pro/split.md`). On

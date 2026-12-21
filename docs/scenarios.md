@@ -1654,3 +1654,35 @@ TNI = TeamNotificationsIntegrationTest.
 | 34.84 | The salon's line: set, changed after a wish was queued, removed; links, digits, a line break, 101 letters, a helper, Start | Added when each goes; 400 naming the field; 403; 409 PLAN_FEATURE | WWI `theSalonsLineGoes…`, `theSalonsLineIsOneShortLine…` | OK-tested |
 | 34.85 | A visit ends; a walk-in whose number has an account; someone else's account; a new account, a helper, rated within 30 days | Asked at once; that account sees and rates it, can't cancel; 404; never asked | SVI `whenTheVisitEnds…`, `finishingEarly…`, WWI `aWalkInWithAnAccountIsAsked…`, `noRatingRequestForAnAccount…` | OK-tested |
 | 34.66 | The backend is rolled back with team notifications waiting | The old code would send them to the person's own app: they are cancelled first (api.md, section 0) | by hand, in the rollback steps | Procedure |
+
+### 34h. The thank-you through MSG91 (V272–V274; WHATSAPP_PROVIDER=msg91)
+
+M91I = Msg91WhatsAppIntegrationTest, M91 = Msg91WhatsAppTest, M91S = Msg91SettingsTest, M91W = Msg91WebhookTest. What
+webhook events are matched on: our message id (CRQID) and the 10-digit number in customerNumber; Meta's user id (BSUID)
+beside them, learned only from a report of our own message naming both.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 34.86 | A thank-you is due | One call to MSG91: JSON body, one number, CRQID = our message id, body_1 salon, body_2 its code, `authkey` header, no query string; SENT with MSG91's request id | M91 `theThankYouGoesAsOneNumber…`, M91I `theThankYouGoesThroughMsg91…` | OK-tested |
+| 34.87 | MSG91 answers 2xx with hasError; 2xx without request_id, not JSON or empty; 502/504; no answer | FAILED (clear, the day's person given back); UNKNOWN, never sent again, counts kept | M91 `hasErrorIsAClearRefusal…`, `gatewaysAndNoAnswer…`, M91I `aClearRefusalGivesBack…` | OK-tested |
+| 34.88 | MSG91 answers 429 or 500/503; 400/401/403 | Tried again later; FAILED | M91 `gatewaysAndNoAnswer…` | OK-tested |
+| 34.89 | Anything but a template through MSG91 (a STOP reply, START's T4, support's replies, media) | Never asked: NOT_SET_UP in the queue; NOT_WITH_MSG91 without a call | M91 `onlyTemplatesGoThroughMsg91…` | OK-tested |
+| 34.90 | msg91 without the number or key, with WHATSAPP_ENABLED on, over http, with a short secret | The server refuses to start | M91S `msg91RefusesToStart…` | OK-tested |
+| 34.91 | Webhook: wrong, empty or no secret; the previous secret while changing; no secret set | 403 BAD_SECRET, nothing read or kept; accepted; everything refused | M91S `theCurrentAndThePrevious…`, M91I `aWrongOrMissingSecret…` | OK-tested |
+| 34.92 | 10 wrong secrets in an hour | One alert to the super admins (WHATSAPP_WEBHOOK), at most one an hour | M91I `aWrongOrMissingSecret…` (the count) | OK-tested (the count), OK-untested (the email) |
+| 34.93 | Webhook body over 64 KB; not JSON; an unknown event; another integrated number; older than 7 days | 413 before anything reads it; 200, nothing kept | M91I `aWrongOrMissingSecret…`, M91W `notOursIsNotKept` | OK-tested |
+| 34.94 | **Many at once:** the same report delivered twice (MSG91 retries) | Kept once by message id + status + event type: `{"received": 0}` the second time | M91I `theThankYouGoes…`, M91W `aReportIsKept…` | OK-tested |
+| 34.95 | Reports out of order: delivered, then an older sent, a failed after delivered, then read | DELIVERED stays, then READ: forward only | M91I `theThankYouGoes…` | OK-tested |
+| 34.96 | A report with our id but another number; a report for an id that isn't ours | Ignored | M91I `theThankYouGoes…` | OK-tested |
+| 34.97 | **Many at once:** MSG91's report comes before its answer to us | Kept, tried again after 10 s, 30 s, 2, 10, 30 minutes; recorded once our send is | M91I `aReportThatComesBeforeOurSend…` | OK-tested |
+| 34.98 | A report naming only Meta's user id; a STOP naming only a user id we learned; one we never saw | Matched by our id alone; the phone stops; not acted on (logged) | M91I `aStopWithOnlyMetasUserId…`, M91W `metasUserIdIsKept…` | OK-tested (the unknown one: a GAP, see README) |
+| 34.99 | STOP; an older START arriving late; a newer START; an older STOP arriving last | Opt-out and waiting thank-yous cancelled; stays stopped; undone; stays started | M91I `stopStopsTheThankYou…` | OK-tested |
+| 34.100 | They write anything else to our number | Not kept at all (no ticket, nothing saved) | M91I `stopStopsTheThankYou…`, M91W `anIncomingMessage…` | OK-tested |
+| 34.101 | The support number's old webhook is called with an MSG91 body | 404 (WHATSAPP_ENABLED stays off with msg91), no inbox row, no ticket | M91I `theSupportNumbersOldWebhook…` | OK-tested |
+| 34.102 | The day's people are used up; a phone counted in the last 24 hours | It costs nothing (its count moves to now); the others wait, in one statement, until the oldest count + 24 h (or the next 10:00) | M91I `aPhoneCountedToday…` | OK-tested |
+| 34.103 | **Many at once:** two servers decide the last place at the same moment | One lock: one goes, the other waits for room; the lock is gone before MSG91 is called | M91I `twoServersAtOnce…` | OK-tested |
+| 34.104 | **Many at once:** one salon has many due, another one | Each salon one a round, the one waiting longest first | M91I `eachSalonSendsOneARound…` | OK-tested |
+| 34.105 | Pause by support, without a reason, by a super admin; then resume | 403 SUPER_ADMIN_ONLY; 400 VALIDATION_FAILED; nothing goes, dates unchanged, `/admin/system/whatsapp` paused; goes again, both logged | M91I `onlyASuperAdminPauses…` | OK-tested |
+| 34.106 | Thank-yous went, no report for 6 hours | One alert (WHATSAPP_REPORTS) for those 6 to 7 hours old, each once | M91I `aMissingReportIsAnAlert…` | OK-tested |
+| 34.107 | The event's time: India time without a zone, ISO, epoch s/ms, in the future, nonsense | Read; never later than now | M91W `theEventsOwnTime…` | OK-tested |
+| 34.108 | WHATSAPP_PROVIDER left as cloud | Today's provider, unchanged: every existing WhatsApp test | WWI, WhatsAppIntegrationTest | OK-tested |

@@ -10,7 +10,7 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
 | --- | --- | --- |
 | 1 | Support chat | build |
 | 2 | Choose a barber, "Best at" | build |
-| 3 | WhatsApp through MSG91 | contract only: waits for a live test of the templates |
+| 3 | WhatsApp through MSG91 | build: the thank-you only (`clozest_thank_you` sent live from MSG91's dashboard on 21 Dec) |
 | 4 | Extra messages | contract only: not sold before Meta's 2,000 a day |
 | 5 | Salon sign-up | category, staff number, level and brand, photos one by one, no licence, filters and their count: build |
 | 6 | Continue with Google | build (off until its client ids are set) |
@@ -64,7 +64,9 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   two tables, then their keys and checks validated, then two indexes built `CONCURRENTLY`); V267-V269 the walk-in queue's new
   kinds and status and the walk-in rating columns (checks NOT VALID, then validated, then indexes `CONCURRENTLY`); V270 ends the
   waiting reminders, come-backs and birthdays on WhatsApp (SKIPPED, RETIRED) and erases walk-ins' birthdays; V271 the salons'
-  own lines. Yearly income, city search and Google need none. No CHECK list is rewritten twice.
+  own lines; V272-V274 WhatsApp through MSG91 (the day's people, delivery reports, webhook events, words, user ids, pauses; the
+  new check NOT VALID then validated, the index `CONCURRENTLY`). Yearly income, city search and Google need none. No CHECK list is
+  rewritten twice.
   - Rollback after V270: the old code would queue WhatsApp reminders, come-backs and birthdays again (none goes while WhatsApp
     isn't live), and shows the 150/300 caps. The erased birthdays don't come back. Roll back only before WhatsApp is live.
 
@@ -286,9 +288,10 @@ not sent yet. The WhatsApp thank-you stays fixed (Meta's template).
   doesn't work in the salon, and hasn't rated this salon in the last 30 days, so a salon can't gather ratings by typing numbers
   or asking the same few people again and again. It counts for the salon like an online booking's rating.
 
-### 250 people in any 24 hours, all salons together (to build with the MSG91 sender)
+### 250 people in any 24 hours, all salons together (built)
 `WHATSAPP_DAILY_PEOPLE` (250), as Meta counts: different people, rolling, not a calendar day. Every template sent outside a
-person's 24-hour window shares it, the helpdesk's too.
+person's 24-hour window shares it. Through MSG91 only the thank-you is a template outside the window (support's WhatsApp and
+the STOP/START replies don't go through MSG91), so the thank-yous are what is counted (`WalkInWhatsApp.countPerson`).
 - `whatsapp_day_people`: **one row per phone**, `counted_at` and the message that counted it. A phone counted in the last 24
   hours costs nothing more.
 - `counted_at` moves forward on **every** message sent to that phone, so a person counts until 24 hours after the last one.
@@ -308,31 +311,55 @@ person's 24-hour window shares it, the helpdesk's too.
 - A value with a link, a run of 6 or more digits, a line break or a direction-changing character is refused: `SKIPPED`/
   `BAD_VALUE`.
 
-### Sender: `Msg91WhatsApp implements WhatsAppProvider`
+### Sender: `Msg91WhatsApp implements WhatsAppProvider` (built)
 - `WHATSAPP_PROVIDER` = `cloud` (today's class, the default) or `msg91`. `WHATSAPP_INTEGRATED_NUMBER`,
-  `WHATSAPP_AUTH_VALUE` (secret). Names only; values are set in Railway.
-- Template: `POST https://control.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/`, a JSON body, never a query
-  string (numbers must not end up in web addresses or logs). One number per call, with our message id as `crqid`.
-- 2xx with `hasError` is a refusal. No answer, 502, 504 or 2xx without `request_id`: `UNKNOWN`, never sent again.
+  `WHATSAPP_AUTH_VALUE` (secret; in Railway it references `MSG91_AUTH_KEY`), sent in the `authkey` header. Names only; values
+  are set in Railway. With `msg91` the server refuses to start without the number or the key, over plain http, or with
+  `WHATSAPP_ENABLED` on (the support number's webhook is in Meta's format, which MSG91 doesn't send).
+- Template: `POST <WHATSAPP_MSG91_URL>`, by default `https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/`
+  (MSG91's help page; this contract first said `control.msg91.com`, which MSG91's CRQID page uses: either can be set). A JSON
+  body, never a query string (numbers must not end up in web addresses or logs). One number per call, with our message id as
+  `CRQID` (the key's case as MSG91's help writes it; at the top and on the one number). The template's values are named in its
+  components: `body_1` the salon's name, `body_2` its code (as MSG91's send dialog showed for `clozest_thank_you` on 21 Dec).
+- Only `THANK_YOU` goes through MSG91: every other kind and every plain text is "not set up" in the queue, and the provider
+  refuses media and texts without a call (`NOT_WITH_MSG91`).
+- 2xx with `hasError` is a refusal (`FAILED`/`MSG91_REFUSED`, the day's person given back). No answer, 502, 504 or 2xx without
+  `request_id` (also an empty or non-JSON 2xx): `UNKNOWN` (`MSG91_NO_REQUEST_ID`), never sent again. 429 and other 5xx: tried
+  again later; other 4xx: `FAILED`.
   MSG91 accepting a message is not "sent": the status comes by webhook. MSG91's answers are never logged, only our own
   reason code.
 
-### Delivery webhook: `POST /api/v1/webhooks/msg91/whatsapp`
-- No sign-in. A body over 64 KB is refused **before** anything reads it. The header `X-Clozest-Webhook-Secret` is compared in
+### Delivery webhook: `POST /api/v1/webhooks/msg91/whatsapp` (built)
+- 404 unless `WHATSAPP_PROVIDER=msg91`. No sign-in; the secret is checked before the body is read. A body over 64 KB is refused **before** anything reads it. The header `X-Clozest-Webhook-Secret` is compared in
   constant time; wrong or missing: 403 and nothing saved. **With no secret set, everything is refused.**
   `WHATSAPP_WEBHOOK_SECRET` and `WHATSAPP_WEBHOOK_SECRET_PREVIOUS`: both are accepted while the secret is being changed.
-- Right: 200 at once, the event kept once and handled afterwards. Its key is **message id + status + event type**. An unknown
-  event or another number: 200, ignored.
+- Right: 200 `{"received": n}` at once, the event kept once (`whatsapp_events`) and handled afterwards on any server
+  (`Msg91Events`). Its key is **message id + status + event type**: MSG91's `uuid` (the WAMID; else its `requestId`) + the
+  status or word + out/in. One body may be one event or a list (100 at most). An unknown event, another integrated number, an
+  event older than 7 days, or a body that isn't JSON: 200, nothing kept.
+- **What is matched on:** our message id in `crqid` (a UUID we made) and the 10-digit number in `customerNumber`. Meta's
+  business-scoped user id (BSUID) is read from `bsuid`, `businessScopedUserId`, `business_scoped_user_id`, `userId` or `user_id`
+  (MSG91's sample doesn't name it yet). A report naming both: the number must match, and the user id is learned for that phone
+  (`whatsapp_user_ids`, 90 days). A report naming only the user id: our id alone decides. A STOP or START naming only a user
+  id: its learned phone; one never learned is logged and not acted on (an open point: see the README).
 - A status counts only for a message **we** sent (our `crqid` and number must match); it moves forward only (`SENT`,
   `DELIVERED`, `READ`, or `FAILED` with a code). One that arrives before our own send is recorded waits for it.
-- An incoming message is read for STOP and START only (today's word lists), by **the event's own time**: an older START never
+- An incoming message (`direction` 0, an inbound event) is read for STOP and START only (today's word lists), by **the event's
+  own time** (`ts`, else `requestedAt`; India time when it has no zone; never later than now; `whatsapp_words` keeps the newest): an older START never
   undoes a newer STOP, and START only undoes a STOP, it is never a yes. Anything else is dropped. Kept: the phone, the word
   and the time, nothing else.
-- We are alerted when wrong secrets keep coming (10 in an hour) and when messages went but no status came for 6 hours.
+- We are alerted when wrong secrets keep coming (10 in an hour: `WHATSAPP_WEBHOOK`) and when messages went but no status came
+  for 6 hours (`WHATSAPP_REPORTS`, hourly, each message once).
+- In MSG91's webhook settings (Premanshu, once): the URL above, JSON, events Sent/Delivered/Read/Failed and Inbound, the header
+  `X-Clozest-Webhook-Secret` with `WHATSAPP_WEBHOOK_SECRET`, and the fields `crqid`, `customerNumber`, `uuid`, `requestId`,
+  `eventName`, `direction`, `integratedNumber`, `reason`, `text`, `ts` (and the BSUID field if MSG91 offers it). A 4xx answer
+  pauses MSG91's webhook: switch it on again there after fixing the secret.
 
-### One stop for our team
-`POST /api/v1/admin/whatsapp/pause {reason}` and `/resume`: super admins, logged. While stopped nothing is sent; what waits
-keeps its dates and is dropped by the rule above.
+### One stop for our team (built)
+`POST /api/v1/admin/whatsapp/pause {reason}` and `/resume`: super admins (403 `SUPER_ADMIN_ONLY`; 400 `VALIDATION_FAILED`
+without a reason or over 200 characters), logged in `whatsapp_pauses` (who, why, when). Both answer `{paused, reason, since}`;
+`GET /admin/system/whatsapp` gains `paused`. While stopped nothing is sent on WhatsApp, on every server; what waits keeps its
+dates and is dropped by the rule above. In-app messages go on.
 
 Later if needed: an alert when many people send STOP in one day, a daily share per salon, a limit per number over all salons, a limit on new yeses, an automatic pause, and
 lists for the owner (who is next, who came back).
