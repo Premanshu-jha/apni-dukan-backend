@@ -1265,7 +1265,7 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(whatsApp.runOnce()).isEqualTo(1);
         assertThat(SENT.get(0).values().get(0)).isEqualTo("Sharma Hair");
         // An approved name that itself holds a number, a link, a line break or a direction mark: not sent
-        for (String bad : List.of("Sharma 98480 12345", "Sharma 98765/43210", "Sharma cheapdeals.in",
+        for (String bad : List.of("Sharma 98480 12345", "Sharma 98765/43210", "Sharma 98765X43210", "Sharma cheapdeals.in",
                 "Sharma\nHair", "Sharma \u202eriaH")) {
             APPROVED.put(salon, bad);
             jdbc.update("DELETE FROM whatsapp_thanked");
@@ -1820,7 +1820,7 @@ class WalkInWhatsAppIntegrationTest {
     void theSalonsLineIsOneShortLineWithoutLinksOrNumbersOwnerOnlyOnGrowAndPro() {
         for (String bad : List.of("Call 98480 12345", "Code 123456", "Book at www.example.com", "mail me@x.in",
                 "One\nTwo", "x".repeat(101), "Look\u202eright", "Call 98765/43210", "Call 98765x43210",
-                "Call 98765,43210")) {
+                "Call 98765,43210", "Call 98765X43210", "Call 98765 o 43210", "Call 98765.Y.43210")) {
             Reply r = put("/salon/message-lines", Map.of("comeBack", bad), owner);
             assertThat(r.status()).as(bad).isEqualTo(400);
             assertThat(map(map(r.body()).get("details"))).as(bad).containsKey("comeBack");

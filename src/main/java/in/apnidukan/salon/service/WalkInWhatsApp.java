@@ -928,9 +928,13 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
 
     /** Hidden characters that turn the text's direction. */
     private static final java.util.regex.Pattern BIDI = java.util.regex.Pattern.compile("[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]");
-    /** Six or more digits, also written apart by spaces or ().+-/,x. */
+    /**
+     * Six or more digits, also written apart: by spaces or ().+-/, and at most one letter in each gap, any case
+     * (98765x43210, 98765X43210), so ordinary words between numbers ("10am to 8pm") never join them.
+     */
     static final java.util.regex.Pattern SIX_DIGITS = java.util.regex.Pattern.compile(
-            "\\p{Nd}(?:[\\s().+\\-/,x]*\\p{Nd}){5,}", java.util.regex.Pattern.UNICODE_CHARACTER_CLASS);
+            "\\p{Nd}(?:[\\s().+\\-/,]*\\p{L}?[\\s().+\\-/,]*\\p{Nd}){5,}",
+            java.util.regex.Pattern.UNICODE_CHARACTER_CLASS);
 
     /**
      * What may not stand in a WhatsApp value (api.md, "What may stand in a message"): a link, a run of 6 or more digits
