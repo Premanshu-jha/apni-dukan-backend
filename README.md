@@ -1631,6 +1631,18 @@ Settings (`application.properties`): `MAPBOX_TOKEN` (console.mapbox.com › Toke
 `app.leads.requests-at-once`, `app.leads.checks-per-minute`, `app.leads.refreshes-per-minute`.
 V98 adds an index of salons by pincode (built without locking writes).
 
+## WhatsApp to walk-ins since 21 Dec 2026: the thank-you only (V267-V271)
+
+The contract is `docs/round-2026-12/api.md`, part 3. WhatsApp to walk-ins is one thank-you per person and salon, ever, on
+every plan, when the services end (Finish sends it at once), 10:00-21:00 India time, never to a number with a Clozest
+account, under the tick's words of 21 Dec 2026. There is no monthly count (the 150/300 caps went). Come-back reminders and
+birthday wishes go only in the app: one person's from several salons 2 hours apart, the salon visited last first, from each
+salon's opening (never before 08:00), none on a closed day for a wish (a come-back moves to the next open day). The queue
+(`whatsapp_messages`) orders both; in-app ones end `IN_APP`. A salon may add its own line to both (`salon_message_lines`), read
+when each goes. "How was your visit?" goes when the visit ends, also to a walk-in whose number has an account (that account
+alone may see and rate it). Walk-ins' birthdays are no longer kept (V270 erased them). The sections below describe the
+earlier design where they differ.
+
 ## Grow and Pro features: WhatsApp to walk-ins, birthdays, own-gap reminders (stream A, V123)
 
 Stream A of the Grow/Pro round (contract: `docs/grow-pro/api.md` §1, §2, §7; split: `docs/grow-pro/split.md`). On
