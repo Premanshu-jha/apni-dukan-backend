@@ -26,7 +26,11 @@ import java.util.UUID;
 public class SalonWhatsAppController {
 
     /** A typed number (in the body: a number never goes in a URL). */
-    public record NumberRequest(@NotBlank @Size(max = 20) String phone) {
+    /**
+     * @param waWords the tick's words the app shows ("2026-12-21"): only an app that sends today's words is offered the
+     *                tick (available); an older app, which shows the words of 17 Dec, isn't (Sneha's M5)
+     */
+    public record NumberRequest(@NotBlank @Size(max = 20) String phone, @Size(max = 20) String waWords) {
     }
 
     /** A birthday: day and month only. */
@@ -47,7 +51,7 @@ public class SalonWhatsAppController {
      */
     @PostMapping("/api/v1/salon/walk-ins/number")
     public SalonWhatsApp.NumberState number(@Valid @RequestBody NumberRequest body) {
-        return whatsApp.numberState(currentUser.get().userId(), body.phone());
+        return whatsApp.numberState(currentUser.get().userId(), body.phone(), body.waWords());
     }
 
     /** A customer's WhatsApp and birthday rows (owner and helpers). 404 CUSTOMER_NOT_FOUND. */

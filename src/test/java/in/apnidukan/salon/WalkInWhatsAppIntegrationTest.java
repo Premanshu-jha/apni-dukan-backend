@@ -1225,6 +1225,11 @@ class WalkInWhatsAppIntegrationTest {
     void theThankYouGoesWhenTheServicesEndOnEveryPlanOncePerSalonEver() {
         jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);   // Start: it goes on every plan
         assertThat(state(PHONE)).containsEntry("available", true).containsEntry("capUsedUp", null);
+        // An older partner app (it shows the words of 17 Dec, or none): no tick offered
+        for (Map<String, Object> old : List.<Map<String, Object>>of(Map.of("phone", PHONE),
+                Map.of("phone", PHONE, "waWords", "2026-12-17"))) {
+            assertThat(map(post("/salon/walk-ins/number", old, owner).body())).containsEntry("available", false);
+        }
         Instant end = keptTime();
         assertThat(end).isEqualTo(NOW.plus(Duration.ofMinutes(30)));   // the start + Haircut's 30 minutes
         CLOCK.set(end.minusSeconds(1));
@@ -1824,7 +1829,7 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     private Map<String, Object> state(String phone) {
-        Reply r = post("/salon/walk-ins/number", Map.of("phone", phone), owner);
+        Reply r = post("/salon/walk-ins/number", Map.of("phone", phone, "waWords", WORDS), owner);
         assertThat(r.status()).as(r.text()).isEqualTo(200);
         return map(r.body());
     }
