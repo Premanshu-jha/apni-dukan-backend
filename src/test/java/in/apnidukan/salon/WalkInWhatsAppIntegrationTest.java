@@ -7,6 +7,7 @@ import in.apnidukan.common.security.SessionRevocations;
 import in.apnidukan.helpdesk.service.TicketService;
 import in.apnidukan.salon.service.BirthdayJob;
 import in.apnidukan.salon.service.WalkInRetentionJob;
+import in.apnidukan.salon.service.VisitFollowUpJob;
 import in.apnidukan.salon.service.WalkInWhatsApp;
 import in.apnidukan.support.CapturingSenders;
 import in.apnidukan.support.TestClock;
