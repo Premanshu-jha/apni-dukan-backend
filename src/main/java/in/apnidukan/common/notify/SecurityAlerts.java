@@ -112,6 +112,8 @@ public final class SecurityAlerts {
             case SUPPORT_ACCOUNT_DELETION -> "Support deleted an account.";
             case SUPPORT_INBOX -> "One support email's copy failed.";
             case SUPPORT_INBOX_DOWN -> "Support emails aren't reaching the support inbox.";
+            case WHATSAPP_WEBHOOK -> "The WhatsApp webhook keeps getting a wrong secret.";
+            case WHATSAPP_REPORTS -> "No WhatsApp delivery reports for 6 hours.";
             case ADMIN_SIGN_IN, PAYMENTS_WAITING -> null;
         };
     }
