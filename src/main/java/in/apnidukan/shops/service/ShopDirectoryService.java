@@ -195,7 +195,7 @@ public class ShopDirectoryService implements ShopDirectory {
                                  Search search, boolean withTestSalons, Reach reach) {
         List<Object> args = new ArrayList<>();
         String sql = found(args, type, latitude, longitude, radiusMetres, limit, after, skipPausedSalons, search,
-                withTestSalons, reach);
+                withTestSalons, reach, false);
         return listReads.read(read -> read.query(sql, (rs, i) -> {
             double metres = rs.getDouble("metres");
             String category = rs.getString("category");
@@ -215,8 +215,8 @@ public class ShopDirectoryService implements ShopDirectory {
                            int radiusMetres, int most, boolean skipPausedSalons, Search search,
                            boolean withTestSalons, Reach reach) {
         List<Object> args = new ArrayList<>();
-        String sql = countOf(found(args, type, latitude, longitude, radiusMetres, most, null, skipPausedSalons, search,
-                withTestSalons, reach));
+        String sql = found(args, type, latitude, longitude, radiusMetres, most, null, skipPausedSalons, search,
+                withTestSalons, reach, true);
         List<Integer> n = listReads.read(read -> read.query(sql, (rs, i) -> rs.getInt(1), args.toArray()));
         return n.isEmpty() ? 0 : n.get(0);
     }
@@ -230,17 +230,14 @@ public class ShopDirectoryService implements ShopDirectory {
         return new SalonLooks(photos.insideShown(shopId, ShopPhotos.INSIDE_MAX), brand);
     }
 
-    /** How many rows a statement of found() gives. */
-    private static String countOf(String found) {
-        return "SELECT count(*) FROM (" + found + ") counted";
-    }
+    private static final String COUNT_OF = "SELECT count(*) FROM (";
 
-    /** The statement of nearby(), its parameters added to {@code args}. */
+    /** The statement of nearby(), its parameters added to {@code args}; {@code counted}: only how many rows it gives. */
     private String found(List<Object> args, String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
                          int radiusMetres, int limit, Cursor after, boolean skipPausedSalons, Search search,
-                         boolean withTestSalons, Reach reach) {
+                         boolean withTestSalons, Reach reach, boolean counted) {
         boolean wholeCity = search != null && "SALON".equals(type) && !reach.cityPincodes().isEmpty();
-        StringBuilder sql = new StringBuilder(POINT);
+        StringBuilder sql = new StringBuilder(counted ? COUNT_OF : "").append(POINT);
         args.addAll(List.of(longitude.doubleValue(), latitude.doubleValue()));
         sql.append(wholeCity ? "SELECT * FROM ((" : "").append(CARD).append(NEAR);
         args.add(type);
@@ -266,7 +263,7 @@ public class ShopDirectoryService implements ShopDirectory {
             sql.append(")) found ORDER BY metres, id LIMIT ?");
             args.add(limit);
         }
-        return sql.toString();
+        return (counted ? sql.append(") counted") : sql).toString();
     }
 
     /** What both parts leave out: paused and lapsed salons, test salons, and other categories than those asked for. */
