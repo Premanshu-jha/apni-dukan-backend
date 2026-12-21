@@ -839,11 +839,22 @@ public class WalkInWhatsAppStore {
 
     // ---------- the safety brake: a salon's new yeses of a day (V276) ----------
 
-    /** Different numbers given a new WhatsApp yes at this salon since {@code since} (ix_walk_in_contacts_yes_at). */
-    public int newYesesSince(UUID shopId, Instant since) {
-        Integer n = jdbc.queryForObject("SELECT count(DISTINCT phone) FROM walk_in_contacts WHERE shop_id = ? "
-                + "AND whatsapp_ok AND whatsapp_ok_at >= ?", Integer.class, shopId, at(since));
+    /**
+     * Different numbers given a WhatsApp yes at this salon in [{@code from}, {@code to}) that had no yes there before
+     * (regulars ticked again don't count; ix_walk_in_contacts_yes_at for both).
+     */
+    public int newYesesOn(UUID shopId, Instant from, Instant to) {
+        Integer n = jdbc.queryForObject("SELECT count(DISTINCT w.phone) FROM walk_in_contacts w WHERE w.shop_id = ? "
+                + "AND w.whatsapp_ok AND w.whatsapp_ok_at >= ? AND w.whatsapp_ok_at < ? AND NOT EXISTS (SELECT 1 FROM "
+                + "walk_in_contacts e WHERE e.shop_id = w.shop_id AND e.phone = w.phone AND e.whatsapp_ok "
+                + "AND e.whatsapp_ok_at < ?)", Integer.class, shopId, at(from), at(to), at(from));
         return n == null ? 0 : n;
+    }
+
+    /** Whether the salon has a hold no super admin released yet, of any day. */
+    public boolean openHold(UUID shopId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM whatsapp_salon_holds WHERE shop_id = ? "
+                + "AND released_at IS NULL)", Boolean.class, shopId));
     }
 
     /** A salon's hold for an India day: whether there is one, and whether a super admin released it. */

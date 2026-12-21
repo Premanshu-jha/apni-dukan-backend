@@ -574,7 +574,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (store.thanked(m.shopId(), m.phone(), m.id())) {
             return Decision.skip("ALREADY_THANKED");   // once per person and salon, ever
         }
-        Decision held = brake(m.shopId(), now);
+        Decision held = brake(m.shopId(), now, m.createdAt());
         if (held != null) {
             return held;
         }
@@ -894,16 +894,23 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
 
     /**
      * The safety brake (Nikhil's M3; not a plan cap): more than WHATSAPP_YESES_A_DAY new yeses at one salon in one India
-     * day hold its thank-yous until a super admin releases them (WhatsAppPauses.release); the super admins are told once.
+     * day (numbers with no earlier yes there: regulars ticked again don't count) hold all its thank-yous until a super admin
+     * releases them (WhatsAppPauses.release); the super admins are told once. The day is the yes's own.
      * Null: it may go.
      */
-    private Decision brake(UUID shopId, Instant now) {
-        LocalDate day = indiaDay(now);
-        Optional<WalkInWhatsAppStore.Hold> hold = store.hold(shopId, day);
-        if (hold.isPresent()) {
-            return hold.get().released() ? null : Decision.waitUntil(now.plus(HELD_LOOK_AGAIN), "HELD");
+    private Decision brake(UUID shopId, Instant now, Instant queuedAt) {
+        // A hold stays until a super admin releases it, whatever day it was for (Nikhil's and Siddharth's re-check)
+        if (store.openHold(shopId)) {
+            return Decision.waitUntil(now.plus(HELD_LOOK_AGAIN), "HELD");
         }
-        int yeses = store.newYesesSince(shopId, dayStart(now));
+        // Judged by the India day the yes was given (the thank-you was queued then), not the day it goes: 200 yeses
+        // typed after 21:00 go the next morning, and are counted on their own day
+        LocalDate day = indiaDay(queuedAt);
+        if (store.hold(shopId, day).isPresent()) {
+            return null;   // that day's hold was released by a super admin
+        }
+        Instant from = day.atStartOfDay(SalonTime.ZONE).toInstant();
+        int yeses = store.newYesesOn(shopId, from, day.plusDays(1).atStartOfDay(SalonTime.ZONE).toInstant());
         if (yeses <= yesesADay) {
             return null;
         }
@@ -922,7 +929,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     /** Hidden characters that turn the text's direction. */
     private static final java.util.regex.Pattern BIDI = java.util.regex.Pattern.compile("[\\u061C\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069]");
     /** Six or more digits, also written apart by spaces or ().+-/,x. */
-    private static final java.util.regex.Pattern SIX_DIGITS = java.util.regex.Pattern.compile(
+    static final java.util.regex.Pattern SIX_DIGITS = java.util.regex.Pattern.compile(
             "\\p{Nd}(?:[\\s().+\\-/,x]*\\p{Nd}){5,}", java.util.regex.Pattern.UNICODE_CHARACTER_CLASS);
 
     /**

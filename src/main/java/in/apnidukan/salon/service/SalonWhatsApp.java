@@ -180,9 +180,6 @@ public class SalonWhatsApp {
 
     /** A salon's line is at most this long (letters, any script). */
     static final int LINE_MAX = 100;
-    /** A run of 6 or more digits, also written apart: a phone number, an account, a code. */
-    private static final java.util.regex.Pattern DIGITS = java.util.regex.Pattern.compile(
-            "\\p{Nd}(?:[ ().+-]{0,2}\\p{Nd}){5,}");
 
     /**
      * The salon's own line in its in-app come-back reminder and birthday wish; null for none.
@@ -240,7 +237,7 @@ public class SalonWhatsApp {
         if (in.apnidukan.common.notify.LockScreenName.hasLink(clean)) {
             throw SalonCalendar.invalid(field, "can't have a link or a web or email address");
         }
-        if (DIGITS.matcher(clean).find()) {
+        if (WalkInWhatsApp.SIX_DIGITS.matcher(clean).find()) {   // the WhatsApp values' check: 98765/43210 too
             throw SalonCalendar.invalid(field, "can't have a phone number or 6 or more digits");
         }
         return clean;

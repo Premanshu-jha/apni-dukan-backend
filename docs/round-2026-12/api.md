@@ -65,8 +65,10 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   kinds and status and the walk-in rating columns (checks NOT VALID, then validated, then indexes `CONCURRENTLY`); V270 ends the
   waiting reminders, come-backs and birthdays on WhatsApp (SKIPPED, RETIRED) and erases walk-ins' birthdays; V271 the salons'
   own lines; V272-V274 WhatsApp through MSG91 (the day's people, delivery reports, webhook events, words, user ids, pauses; the
-  new check NOT VALID then validated, the index `CONCURRENTLY`). Yearly income, city search and Google need none. No CHECK list is
-  rewritten twice.
+  new check NOT VALID then validated, the index `CONCURRENTLY`). Yearly income, city search and Google need none.
+  The whatsapp_messages status list is rewritten twice, on this one branch: V267 (UNKNOWN, IN_APP) and V278 (READY); V278's
+  list (`WAITING, READY, SENDING, SENT, SKIPPED, FAILED, CANCELLED, UNKNOWN, IN_APP`) is the current one, and every value of
+  V267's stays. No other CHECK list is rewritten twice.
   - Rollback after V270: the old code would queue WhatsApp reminders, come-backs and birthdays again (none goes while WhatsApp
     isn't live), and shows the 150/300 caps. The erased birthdays don't come back. Roll back only before WhatsApp is live.
 
@@ -75,6 +77,10 @@ Every endpoint needs a signed-in person unless it says otherwise. Errors have th
   `APP_WISH` and in-app `COME_BACK`, for good). This code takes both. After a rollback, the old code leaves `READY` rows alone;
   rolling forward again sends them, or drops them by their own rules (a thank-you 3 days after it was queued). Walk-in
   birthdays an old server writes meanwhile are erased by the hourly retention (V270 erased the rest).
+- **After a rollback, once the new servers have stopped:** a claim one of them held but hadn't sent would be moved to
+  WAITING by the old code (which doesn't know READY) and skipped for good. Put it back first:
+  `UPDATE whatsapp_messages SET status = 'READY', claimed_at = NULL WHERE status = 'SENDING' AND asked_at IS NULL AND kind IN
+  ('THANK_YOU', 'APP_WISH', 'COME_BACK');` (at most one message per server).
 - **Older partner apps:** `POST /salon/walk-ins/number` offers the tick (`available: true`) only when the request carries
   `waWords: "2026-12-21"`; the live app sends none and so shows no tick (its words promise reminders that no longer go).
   **The partner app must send `waWords` with this request.**
@@ -365,8 +371,10 @@ The opt-out list (`whatsapp_opt_outs`) stays on "delete number": a STOP is the p
   it goes with the number at that salon (support's delete, closing, 12-month retention). A clear refusal takes it back.
 - **Only a visit in the chair or done** is thanked: a kept walk-in not started at its planned end waits (`NOT_STARTED`).
 - **Not for a salon hidden for not paying** (`bookable_until` passed, payments live): `SKIPPED`/`UNPAID`.
-- **The safety brake** (not a plan cap): more than `WHATSAPP_YESES_A_DAY` (50) new yeses at one salon in one India day hold
-  its thank-yous (`READY`/`HELD`, looked at every 30 minutes) and email the super admins once. `GET /api/v1/admin/whatsapp/holds`
+- **The safety brake** (not a plan cap): more than `WHATSAPP_YESES_A_DAY` (50) new yeses at one salon in one India day (by the day
+  each yes was given; numbers with an earlier yes there, regulars ticked again, don't count) hold all its thank-yous
+  (`READY`/`HELD`, looked at every 30 minutes) until a super admin releases them, whatever day it is, and email the super
+  admins once. `GET /api/v1/admin/whatsapp/holds`
   lists them; `POST /api/v1/admin/whatsapp/holds/{shopId}/release` (super admins; 403 `SUPER_ADMIN_ONLY`) answers
   `{released: n}`. Unreleased ones are dropped 3 days after they were queued.
 - A deleted number's day count keeps its slot, without the number, until its 24 hours end (`whatsapp_day_slots`, V281).
@@ -416,6 +424,17 @@ The opt-out list (`whatsapp_opt_outs`) stays on "delete number": a STOP is the p
   pauses MSG91's webhook: switch it on again there after fixing the secret.
 
 - MSG91 on with no `WHATSAPP_WEBHOOK_SECRET`: the real server refuses to start (`ProductionSafetyCheck`).
+
+- **Review lows not changed in code (Nikhil, 21 Dec), and why:**
+  - L1 ("I wasn't there" on the rating prompt and in-app messages): a new step in the customer app, which needs its own
+    design and texts. The backend limits what a salon can do by typing numbers: the account must predate the walk-in, staff
+    are left out, one open request and one rating a salon in 30 days, the account's own off switches, the safety brake.
+  - L2 (staff of a sister branch rating it): unverified that one person works in two branches' teams; branch links are now
+    set by super admins only, so a chain's branches are known. To revisit if multi-branch staff accounts come.
+  - L4 (the webhook's only proof is a shared secret): MSG91 doesn't sign its webhooks. The defences are outside the code: a
+    Cloudflare rule allowing that path only from MSG91's addresses (if MSG91 publishes them), and rotating the secret
+    (`WHATSAPP_WEBHOOK_SECRET_PREVIOUS` keeps both working meanwhile) whenever someone with dashboard access leaves.
+  - L3 (the salon's line filter) is now fixed: the line takes the WhatsApp values' checks (6+ digits however written).
 
 ### One stop for our team (built)
 `POST /api/v1/admin/whatsapp/pause {reason}` and `/resume`: super admins (403 `SUPER_ADMIN_ONLY`; 400 `VALIDATION_FAILED`

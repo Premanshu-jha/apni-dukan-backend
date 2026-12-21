@@ -1301,6 +1301,42 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
+    void aHoldStaysTheNextDayUntilReleasedAndLateYesesCountOnTheirOwnDay() {
+        // 51 new yeses after 21:00: their thank-yous go the next morning, still judged by the day the yes was given
+        CLOCK.set(india("2026-12-16T21:30"));
+        for (int i = 0; i < 50; i++) {
+            pastWalkIn(String.format("98400%05d", i), CLOCK.instant());
+        }
+        Reply late = walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
+        assertThat(late.status()).as(late.text()).isBetween(200, 201);
+        CLOCK.set(india("2026-12-17T10:00"));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE reason = 'HELD'")).isEqualTo(1);
+        assertThat(count("whatsapp_salon_holds WHERE day = DATE '2026-12-16'")).isEqualTo(1);
+        // The next day a single new walk-in: the hold stays until a super admin releases it
+        CLOCK.set(india("2026-12-18T10:00"));
+        walkIn(Map.of("phone", "9848012311", "whatsappOk", true, "waWords", WORDS));
+        CLOCK.advance(Duration.ofMinutes(31));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(count("whatsapp_messages WHERE reason = 'HELD'")).isEqualTo(2);
+        assertThat(SENT).isEmpty();
+    }
+
+    @Test
+    void regularsTickedAgainDontSetOffTheBrake() {
+        // 60 regulars who said yes before, ticked again today
+        for (int i = 0; i < 60; i++) {
+            String phone = String.format("98400%05d", i);
+            pastWalkIn(phone, CLOCK.instant().minus(Duration.ofDays(10)));
+            pastWalkIn(phone, CLOCK.instant().minus(Duration.ofMinutes(1)));
+        }
+        Instant end = keptTime();
+        CLOCK.set(end);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(count("whatsapp_salon_holds")).isZero();
+    }
+
+    @Test
     void noThankYouInTheNameOfASalonHiddenForNotPaying() {
         jdbc.update("INSERT INTO salon_subscriptions (shop_id, trial_ends_at, bookable_until, created_at, updated_at) "
                 + "VALUES (?, ?, ?, now(), now())", salon, Timestamp.from(NOW.minus(Duration.ofDays(5))),
@@ -1783,12 +1819,18 @@ class WalkInWhatsAppIntegrationTest {
     @Test
     void theSalonsLineIsOneShortLineWithoutLinksOrNumbersOwnerOnlyOnGrowAndPro() {
         for (String bad : List.of("Call 98480 12345", "Code 123456", "Book at www.example.com", "mail me@x.in",
-                "One\nTwo", "x".repeat(101), "Look\u202eright")) {
+                "One\nTwo", "x".repeat(101), "Look\u202eright", "Call 98765/43210", "Call 98765x43210",
+                "Call 98765,43210")) {
             Reply r = put("/salon/message-lines", Map.of("comeBack", bad), owner);
             assertThat(r.status()).as(bad).isEqualTo(400);
             assertThat(map(map(r.body()).get("details"))).as(bad).containsKey("comeBack");
         }
         assertThat(count("salon_message_lines")).isZero();
+        // Ordinary lines stay allowed
+        for (String ok : List.of("Ask for Dr. Raju", "Open 10am to 8pm, 20% off")) {
+            Reply r = put("/salon/message-lines", Map.of("comeBack", ok), owner);
+            assertThat(r.status()).as(ok + ": " + r.text()).isEqualTo(200);
+        }
         assertThat(put("/salon/message-lines", Map.of("comeBack", "धन्यवाद, फिर आइए"), owner).status()).isEqualTo(200);
         UUID helper = person("Helper");
         TestData.member(jdbc, salon, helper, "HELPER");
