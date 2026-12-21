@@ -407,7 +407,7 @@ class WalkInWhatsAppIntegrationTest {
         jdbc.update("DELETE FROM whatsapp_month_counts");
         failWith = new WhatsAppTemplates.Failed("HTTP_503", true);
         assertThat(whatsApp.runOnce()).isZero();
-        assertThat(count("whatsapp_messages WHERE status = 'WAITING' AND tries = 1")).isEqualTo(1);
+        assertThat(count("whatsapp_messages WHERE status = 'READY' AND tries = 1")).isEqualTo(1);
         assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("used", 0);
     }
 
@@ -1232,6 +1232,9 @@ class WalkInWhatsAppIntegrationTest {
         }
         Instant end = keptTime();
         assertThat(end).isEqualTo(NOW.plus(Duration.ofMinutes(30)));   // the start + Haircut's 30 minutes
+        // Queued READY: a server from before this round claims only WAITING rows, so it can't skip it for good
+        assertThat(count("whatsapp_messages WHERE kind = 'THANK_YOU' AND status = 'READY'")).isEqualTo(1);
+        assertThat(count("whatsapp_messages WHERE status = 'WAITING'")).isZero();
         CLOCK.set(end.minusSeconds(1));
         assertThat(whatsApp.runOnce()).isZero();
         CLOCK.set(end);
@@ -1278,7 +1281,7 @@ class WalkInWhatsAppIntegrationTest {
         Instant end = keptTime();   // the 51st new yes today
         CLOCK.set(end);
         assertThat(whatsApp.runOnce()).isZero();
-        assertThat(count("whatsapp_messages WHERE status = 'WAITING' AND reason = 'HELD'")).isEqualTo(1);
+        assertThat(count("whatsapp_messages WHERE status = 'READY' AND reason = 'HELD'")).isEqualTo(1);
         assertThat(count("whatsapp_salon_holds WHERE shop_id = '" + salon + "' AND yeses = 51")).isEqualTo(1);
         // Support can't release it; a super admin can
         UUID boss = person("Prem");
@@ -1391,7 +1394,7 @@ class WalkInWhatsAppIntegrationTest {
         CLOCK.set(india("2026-12-16T21:15"));
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(jdbc.queryForMap("SELECT status, reason, send_at FROM whatsapp_messages WHERE phone = ?", third))
-                .containsEntry("status", "WAITING").containsEntry("reason", "HOURS")
+                .containsEntry("status", "READY").containsEntry("reason", "HOURS")
                 .containsEntry("send_at", Timestamp.from(india("2026-12-17T10:00")));
         CLOCK.set(india("2026-12-17T10:00"));
         assertThat(whatsApp.runOnce()).isEqualTo(1);

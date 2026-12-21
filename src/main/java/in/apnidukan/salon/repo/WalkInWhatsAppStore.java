@@ -50,7 +50,7 @@ public class WalkInWhatsAppStore {
         return jdbc.update("""
                         INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at,
                                                        status, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'WAITING', ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'READY', ?, ?)
                         ON CONFLICT (kind, ref_id) WHERE ref_id IS NOT NULL DO NOTHING""",
                 ps -> {
                     ps.setObject(1, id);
@@ -76,7 +76,7 @@ public class WalkInWhatsAppStore {
         return jdbc.update("""
                         INSERT INTO whatsapp_messages (id, shop_id, phone, kind, ref_id, language, params, send_at,
                                                        status, answer_day, created_at, updated_at)
-                        VALUES (?, NULL, ?, ?, NULL, ?, '{}', ?, 'WAITING', ?, ?, ?)
+                        VALUES (?, NULL, ?, ?, NULL, ?, '{}', ?, 'READY', ?, ?, ?)
                         ON CONFLICT DO NOTHING""",
                 id, phone, kind, language, at(now), day, at(now), at(now)) == 1;
     }
@@ -98,7 +98,7 @@ public class WalkInWhatsAppStore {
     public List<Message> claimDue(Instant now, int limit, Collection<UUID> servedThisRound, boolean paused) {
         return jdbc.query("""
                         WITH due AS MATERIALIZED (
-                            SELECT id FROM whatsapp_messages WHERE send_at <= ? AND status = 'WAITING'
+                            SELECT id FROM whatsapp_messages WHERE send_at <= ? AND status IN ('WAITING', 'READY')
                               AND (shop_id IS NULL OR NOT (shop_id = ANY (?)))
                               AND (NOT ? OR kind IN ('COME_BACK', 'APP_WISH'))
                             ORDER BY send_at LIMIT ? FOR UPDATE SKIP LOCKED)
@@ -124,7 +124,7 @@ public class WalkInWhatsAppStore {
      * have gone, so it is never sent again, and its month count stays taken. Returns how many became UNKNOWN.
      */
     public int claimsRunOut(Instant stale, Instant now) {
-        jdbc.update("UPDATE whatsapp_messages SET status = 'WAITING', claimed_at = NULL, updated_at = ? "
+        jdbc.update("UPDATE whatsapp_messages SET status = 'READY', claimed_at = NULL, updated_at = ? "
                 + "WHERE status = 'SENDING' AND claimed_at < ? AND asked_at IS NULL", at(now), at(stale));
         return jdbc.update("UPDATE whatsapp_messages SET status = 'UNKNOWN', reason = 'NO_ANSWER', claimed_at = NULL, "
                 + "updated_at = ? WHERE status = 'SENDING' AND claimed_at < ? AND asked_at IS NOT NULL", at(now),
@@ -232,7 +232,7 @@ public class WalkInWhatsAppStore {
 
     /** Tried again later (the provider gave a clear answer: busy, or down). */
     public void retryAt(UUID id, Instant at, String reason, Instant now) {
-        jdbc.update("UPDATE whatsapp_messages SET status = 'WAITING', send_at = ?, tries = tries + 1, reason = ?, "
+        jdbc.update("UPDATE whatsapp_messages SET status = 'READY', send_at = ?, tries = tries + 1, reason = ?, "
                 + "claimed_at = NULL, asked_at = NULL, updated_at = ? WHERE id = ? AND status = 'SENDING'", at(at),
                 reason, at(now), id);
     }
@@ -242,14 +242,14 @@ public class WalkInWhatsAppStore {
      * so the provider's own retries are still counted from 0.
      */
     public void postpone(UUID id, Instant at, String reason, Instant now) {
-        jdbc.update("UPDATE whatsapp_messages SET status = 'WAITING', send_at = ?, reason = ?, claimed_at = NULL, "
+        jdbc.update("UPDATE whatsapp_messages SET status = 'READY', send_at = ?, reason = ?, claimed_at = NULL, "
                 + "asked_at = NULL, updated_at = ? WHERE id = ? AND status = 'SENDING'", at(at), reason, at(now), id);
     }
 
     /** Cancels the waiting message of this kind about this subject (a kept time cancelled, say). */
     public int cancel(String kind, UUID refId, Instant now) {
         return jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'CANCELLED', updated_at = ? "
-                + "WHERE kind = ? AND ref_id = ? AND status = 'WAITING'", at(now), kind, refId);
+                + "WHERE kind = ? AND ref_id = ? AND status IN ('WAITING', 'READY')", at(now), kind, refId);
     }
 
     /**
@@ -258,7 +258,7 @@ public class WalkInWhatsAppStore {
      */
     public int cancelForPhone(String phone, Instant now) {
         return jdbc.update("UPDATE whatsapp_messages SET status = 'CANCELLED', reason = 'STOPPED', updated_at = ? "
-                + "WHERE phone = ? AND status = 'WAITING' AND kind NOT IN ('STOPPED', 'APP_WISH', 'COME_BACK')", at(now), phone);
+                + "WHERE phone = ? AND status IN ('WAITING', 'READY') AND kind NOT IN ('STOPPED', 'APP_WISH', 'COME_BACK')", at(now), phone);
     }
 
     /**
@@ -272,7 +272,7 @@ public class WalkInWhatsAppStore {
                 WITH theirs AS MATERIALIZED (
                     SELECT a.id FROM appointments a WHERE a.id IN (
                         SELECT m.ref_id FROM whatsapp_messages m WHERE m.kind = 'REMINDER'
-                          AND m.status IN ('WAITING', 'SENDING')
+                          AND m.status IN ('WAITING', 'READY', 'SENDING')
                           AND (?::uuid IS NULL OR m.shop_id = ?) AND (?::text IS NULL OR m.phone = ?))
                     AND a.status = 'CONFIRMED' ORDER BY a.id FOR UPDATE)
                 UPDATE appointments SET change_seq = change_seq WHERE id IN (SELECT id FROM theirs)""",
@@ -289,7 +289,7 @@ public class WalkInWhatsAppStore {
             return List.of();
         }
         return jdbc.query("SELECT ref_id, shop_id, phone, send_at FROM whatsapp_messages WHERE kind = 'REMINDER' "
-                        + "AND ref_id = ANY (?) AND status IN ('WAITING', 'SENDING')",
+                        + "AND ref_id = ANY (?) AND status IN ('WAITING', 'READY', 'SENDING')",
                 ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", walkInIds.toArray())),
                 (rs, i) -> new Waiting(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getString(3),
                         rs.getObject(4, OffsetDateTime.class).toInstant()));
@@ -298,7 +298,7 @@ public class WalkInWhatsAppStore {
     /** Forgets sent and skipped messages older than {@code before}; returns how many. */
     public int forgetOld(Instant before, int limit) {
         return jdbc.update("DELETE FROM whatsapp_messages WHERE id IN (SELECT id FROM whatsapp_messages "
-                + "WHERE created_at < ? AND status NOT IN ('WAITING', 'SENDING') LIMIT ?)", at(before), limit);
+                + "WHERE created_at < ? AND status NOT IN ('WAITING', 'READY', 'SENDING') LIMIT ?)", at(before), limit);
     }
 
     /** M5: walk-in come-back rows of visits older than {@code before}; returns how many. */
@@ -316,7 +316,7 @@ public class WalkInWhatsAppStore {
         // First, the number's messages still to go or going here, held to the end of the transaction: a send that is
         // finishing waits for this delete (and then finds its row CANCELLED: no first-notice record), or this waits
         // for it (and then deletes what it wrote); a waiting one can't be claimed meanwhile (SKIP LOCKED)
-        jdbc.query("SELECT id FROM whatsapp_messages WHERE shop_id = ? AND phone = ? AND status IN ('WAITING', "
+        jdbc.query("SELECT id FROM whatsapp_messages WHERE shop_id = ? AND phone = ? AND status IN ('WAITING', 'READY', "
                 + "'SENDING') ORDER BY id FOR UPDATE", (rs, i) -> rs.getObject(1, UUID.class), shopId, phone);
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ? AND phone = ?", shopId, phone);
         jdbc.update("DELETE FROM whatsapp_thanked WHERE shop_id = ? AND phone = ?", shopId, phone);
@@ -353,7 +353,7 @@ public class WalkInWhatsAppStore {
     public void retire(UUID shopId, Collection<String> phones, Instant now) {
         // As deleteNumber: its messages still to go or going are held first, so a send finishing now can't write a
         // first-notice record after this
-        jdbc.query("SELECT id FROM whatsapp_messages WHERE shop_id = ? AND status IN ('WAITING', 'SENDING') "
+        jdbc.query("SELECT id FROM whatsapp_messages WHERE shop_id = ? AND status IN ('WAITING', 'READY', 'SENDING') "
                 + "ORDER BY id FOR UPDATE", (rs, i) -> rs.getObject(1, UUID.class), shopId);
         jdbc.update("DELETE FROM walk_in_follow_ups WHERE shop_id = ?", shopId);
         jdbc.update("DELETE FROM whatsapp_thanked WHERE shop_id = ?", shopId);
@@ -447,9 +447,9 @@ public class WalkInWhatsAppStore {
         return jdbc.query("""
                         SELECT id, shop_id, kind, created_at, CASE WHEN status IN ('SENT', 'UNKNOWN', 'IN_APP')
                             OR (status = 'SENDING' AND asked_at IS NOT NULL) THEN updated_at END AS done_at,
-                            send_at, status = 'WAITING' AS waiting
+                            send_at, status IN ('WAITING', 'READY') AS waiting
                         FROM whatsapp_messages WHERE phone = ? AND kind = ANY (?) AND created_at >= ?
-                          AND status IN ('WAITING', 'SENDING', 'SENT', 'UNKNOWN', 'IN_APP')
+                          AND status IN ('WAITING', 'READY', 'SENDING', 'SENT', 'UNKNOWN', 'IN_APP')
                         ORDER BY created_at, id""",
                 ps -> {
                     ps.setString(1, phone);
@@ -564,7 +564,7 @@ public class WalkInWhatsAppStore {
      */
     public void thankAt(UUID walkInId, Instant at, Instant now) {
         jdbc.update("UPDATE whatsapp_messages SET send_at = ?, updated_at = ? WHERE kind = 'THANK_YOU' AND ref_id = ? "
-                + "AND status = 'WAITING'", at(at), at(now), walkInId);
+                + "AND status IN ('WAITING', 'READY')", at(at), at(now), walkInId);
     }
 
     /**
@@ -726,7 +726,7 @@ public class WalkInWhatsAppStore {
     public int waitForRoom(Instant roomAt, Instant since, Instant now) {
         return jdbc.update("""
                 UPDATE whatsapp_messages SET send_at = ?, reason = 'DAY_FULL', updated_at = ?
-                WHERE status = 'WAITING' AND kind = 'THANK_YOU' AND send_at < ?
+                WHERE status IN ('WAITING', 'READY') AND kind = 'THANK_YOU' AND send_at < ?
                   AND phone NOT IN (SELECT phone FROM whatsapp_day_people WHERE counted_at > ?)""",
                 at(roomAt), at(now), at(roomAt), at(since));
     }

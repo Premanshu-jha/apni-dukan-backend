@@ -372,7 +372,7 @@ class Msg91WhatsAppIntegrationTest {
         assertThat(statusOf(known)).isEqualTo("SENT");
         Instant room = NOW.minus(Duration.ofHours(2)).plus(Duration.ofHours(24));   // tomorrow 10:00
         for (UUID v : List.of(fresh, later)) {
-            assertThat(statusOf(v)).isEqualTo("WAITING");
+            assertThat(statusOf(v)).isEqualTo("READY");
             assertThat(sendAt(v)).as("all moved in one go, not claimed again and again").isEqualTo(room);
         }
         assertThat(count("whatsapp_messages WHERE reason = 'DAY_FULL'")).isEqualTo(2);
@@ -434,7 +434,7 @@ class Msg91WhatsAppIntegrationTest {
         assertThat(sent).isEqualTo(1);
         assertThat(MSG91).hasSize(1);
         assertThat(count("whatsapp_day_people")).isEqualTo(2);
-        assertThat(count("whatsapp_messages WHERE status = 'WAITING' AND reason = 'DAY_FULL'")).isEqualTo(1);
+        assertThat(count("whatsapp_messages WHERE status = 'READY' AND reason = 'DAY_FULL'")).isEqualTo(1);
     }
 
     // ---------- salons take turns ----------
@@ -477,7 +477,7 @@ class Msg91WhatsAppIntegrationTest {
         CLOCK.set(due.plus(Duration.ofMinutes(5)));
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(MSG91).isEmpty();
-        assertThat(statusOf(visit)).isEqualTo("WAITING");
+        assertThat(statusOf(visit)).isEqualTo("READY");
         assertThat(sendAt(visit)).as("its date unchanged").isEqualTo(due);
 
         assertThat(admin("/admin/whatsapp/resume", Map.of(), boss).status()).isEqualTo(200);
