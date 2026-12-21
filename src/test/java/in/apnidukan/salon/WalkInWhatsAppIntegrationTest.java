@@ -1553,11 +1553,16 @@ class WalkInWhatsAppIntegrationTest {
         UUID newer = UUID.randomUUID();
         TestData.user(jdbc, newer, late);
         put("/me/birthday", Map.of("month", 12, "day", 16), newer);
+        // Renamed since its last approval: the wish names it as approved (Sneha's re-check)
+        APPROVED.put(salon, "Sharma Hair");
+        jdbc.update("UPDATE shops SET name = 'Sharma Hair Studio' WHERE id = ?", salon);
         CLOCK.set(india("2026-12-16T14:00"));
         assertThat(birthdayJob.runOnce()).isEqualTo(1);
         assertThat(whatsApp.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT user_id FROM notification_jobs WHERE type = 'BOOKING_BIRTHDAY'",
                 UUID.class)).isEqualTo(asha);
+        assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_BIRTHDAY' LIMIT 1",
+                String.class)).startsWith("Wishes from Sharma Hair,");
         assertThat(count("whatsapp_messages WHERE kind = 'APP_WISH' AND status = 'IN_APP' AND shop_id = '" + salon + "'"))
                 .isEqualTo(1);
         assertThat(SENT).as("never on WhatsApp").isEmpty();

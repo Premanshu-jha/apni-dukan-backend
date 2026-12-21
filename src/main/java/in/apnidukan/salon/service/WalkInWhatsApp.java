@@ -766,7 +766,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
 
     private in.apnidukan.common.notify.Notifications.Notice comeBackNotice(UUID account, Message m, Instant now) {
         String services = m.params().isEmpty() ? "" : m.params().get(0);
-        String salon = m.params().size() < 2 ? "" : m.params().get(1);
+        // The salon's APPROVED name at send time, like the thank-you (Sneha's re-check): a rename waiting for its check
+        // never shows; the name queued with it only for a salon never approved
+        String salon = approvedNames.approvedName(m.shopId())
+                .orElse(m.params().size() < 2 ? "" : m.params().get(1));
         String line = VisitFollowUpJob.lineValue(lines.of(m.shopId())
                 .get(in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK));
         long days = appointments.find(m.refId()).map(a -> java.time.temporal.ChronoUnit.DAYS.between(
@@ -785,7 +788,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     }
 
     private in.apnidukan.common.notify.Notifications.Notice wishNotice(UUID account, Message m, Instant now) {
-        String salon = m.params().isEmpty() ? "" : m.params().get(m.params().size() - 1);
+        String salon = approvedNames.approvedName(m.shopId())   // approved, as the come-back's
+                .orElse(m.params().isEmpty() ? "" : m.params().get(m.params().size() - 1));
         String line = VisitFollowUpJob.lineValue(lines.of(m.shopId())
                 .get(in.apnidukan.salon.repo.SalonMessageLineStore.BIRTHDAY));
         return new in.apnidukan.common.notify.Notifications.Notice(account, BirthdayJob.APP_TYPE, m.shopId(), now,

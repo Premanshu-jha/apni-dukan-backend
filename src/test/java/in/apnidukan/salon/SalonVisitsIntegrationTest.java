@@ -636,6 +636,30 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
+    void aComeBackNamesTheSalonAsLastApprovedNotByARenameMadeSince() {
+        // Approved by the field team for real (its review history), then renamed by the owner while live
+        jdbc.update("UPDATE shops SET status = 'PENDING_VISIT' WHERE id = ?", salon);
+        Reply approved = post("/admin/shops/" + salon + "/approve", Map.of("version", version(salon), "sameOwner", true),
+                admin);
+        assertThat(approved.status()).as(approved.text()).isEqualTo(200);
+        grow();
+        UUID plain = person();
+        completedVisit(plain, at("11:00"));
+        Reply renamed = call(HttpMethod.PATCH, "/shops/me", Map.of("version", version(salon), "name",
+                "Sharma Hair Studio"), owner, null);
+        assertThat(renamed.status()).as(renamed.text()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT name FROM shops WHERE id = ?", String.class, salon))
+                .isEqualTo("Sharma Hair Studio");
+        jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
+
+        CLOCK.set(at("10:00").plus(Duration.ofDays(21)));
+        comeBacks();
+        String body = jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_COME_BACK' "
+                + "AND channel = 'PUSH'", String.class);
+        assertThat(body).contains("since your Haircut at Sharma Hair.").doesNotContain("Studio");
+    }
+
+    @Test
     void onGrowAnAppCustomersComeBackReminderGoesAfterTheirOwnGap() {
         grow();
         UUID regular = person();
