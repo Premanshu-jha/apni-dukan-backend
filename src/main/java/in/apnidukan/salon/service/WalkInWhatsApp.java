@@ -129,6 +129,10 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                           @Value("${app.whatsapp.walk-in.wishes-a-day:6}") int wishesADay,
                           @Value("${app.whatsapp.walk-in.come-backs-a-day:6}") int comeBacksADay,
                           in.apnidukan.salon.repo.SalonMessageLineStore lines) {
+        // Checked before anything is kept (a constructor that throws later leaves a half-built object: SpotBugs CT)
+        if (gapHours < 1 || gapHours > 6 || wishesADay < 1 || comeBacksADay < 1) {
+            throw new IllegalArgumentException("app.whatsapp.walk-in: gap-hours 1 to 6, and at least 1 a day");
+        }
         this.lines = lines;
         this.store = store;
         this.customers = customers;
@@ -144,9 +148,6 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         this.clock = clock;
         this.jobs = jobs;
         this.notifications = notifications;
-        if (gapHours < 1 || gapHours > 6 || wishesADay < 1 || comeBacksADay < 1) {
-            throw new IllegalArgumentException("app.whatsapp.walk-in: gap-hours 1 to 6, and at least 1 a day");
-        }
         this.gap = Duration.ofHours(gapHours);
         this.wishesADay = wishesADay;
         this.comeBacksADay = comeBacksADay;
