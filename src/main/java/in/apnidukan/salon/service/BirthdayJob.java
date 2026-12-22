@@ -4,8 +4,6 @@ import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.WhatsAppOptOuts;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
-import in.apnidukan.common.notify.Notifications;
-import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.BirthdayStore;
 import in.apnidukan.salon.repo.CustomerStore;
@@ -24,19 +22,16 @@ import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Birthday wishes (Grow and Pro), from 10:00 India time on the day (a birthday on 29 February is wished on the 28th in
  * other years), once per salon, person and year (birthday_sent; two servers or a rerun never wish twice):
- * <ul>
- *   <li>a walk-in with a birthday and a yes under the current words: T3 on WhatsApp (queued; WalkInWhatsApp checks the
- *       STOP list, the plan and the cap again when it goes);</li>
- *   <li>an app customer with a birthday who completed a visit at the salon in the last 12 months: a message in the
- *       customer app from each such Grow or Pro salon (never on WhatsApp, never SMS).</li>
- * </ul>
+ * to an app customer with a birthday (their own, in the customer app) who completed a visit at the salon in the last
+ * 12 months: a message in the customer app from each such Grow or Pro salon, never on WhatsApp, never SMS. Since 21 Dec
+ * 2026 walk-ins' birthdays aren't kept, and each salon's wish waits for its opening, in the person's order for the day
+ * (WalkInWhatsApp).
  * A plain wish: no offer and no discount. A closed day or holiday doesn't stop it (a wish, not a booking).
  */
 @Component
@@ -45,7 +40,8 @@ public class BirthdayJob {
     private static final Logger log = LoggerFactory.getLogger(BirthdayJob.class);
 
     static final String APP_TYPE = "BOOKING_BIRTHDAY";
-    static final LocalTime WISH_AT = LocalTime.of(10, 0);
+    /** Wishes are queued from here; each goes no earlier than its salon opens that day (WalkInWhatsApp). */
+    static final LocalTime WISH_AT = WalkInWhatsApp.EARLIEST;
     static final int BATCH = 200;
     private static final Duration MAX_ROUND = Duration.ofMinutes(5);
 
@@ -55,7 +51,6 @@ public class BirthdayJob {
     private final SalonFeatures features;
     private final ShopDirectory shops;
     private final WhatsAppOptOuts optOuts;
-    private final Notifications notifications;
     private final JobLeases leases;
     private final LongStatements statements;
     private final Clock clock;
@@ -63,7 +58,7 @@ public class BirthdayJob {
 
     public BirthdayJob(BirthdayStore birthdays, CustomerStore customers, WalkInWhatsAppStore messages,
                        SalonFeatures features, ShopDirectory shops, WhatsAppOptOuts optOuts,
-                       Notifications notifications, JobLeases leases,
+                       JobLeases leases,
                        LongStatements statements, Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.birthdays = birthdays;
         this.customers = customers;
@@ -71,7 +66,6 @@ public class BirthdayJob {
         this.features = features;
         this.shops = shops;
         this.optOuts = optOuts;
-        this.notifications = notifications;
         this.leases = leases;
         this.statements = statements;
         this.clock = clock;
@@ -85,7 +79,7 @@ public class BirthdayJob {
         }
     }
 
-    /** One round (from 10:00 to 21:00 India time); returns how many wishes it queued. Called by tests too. */
+    /** One round (from 08:00 to 21:00 India time); returns how many wishes it queued. Called by tests too. */
     public int runOnce() {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         LocalTime t = LocalTime.ofInstant(now, SalonTime.ZONE);
@@ -96,10 +90,6 @@ public class BirthdayJob {
         SalonFeatures.Cache plans = features.cache();
         int queued = 0;
         int[] round;
-        do {
-            round = statements.run(() -> walkIns(today, now, plans));
-            queued += round[1];
-        } while (round[0] == BATCH);
         do {
             round = statements.run(() -> appCustomers(today, now, plans));
             queued += round[1];
@@ -163,47 +153,25 @@ public class BirthdayJob {
         return name != null && name.contains("VIRAMA");
     }
 
-    /** One batch of walk-ins' birthdays: {looked at, wishes queued}. */
-    private int[] walkIns(LocalDate today, Instant now, SalonFeatures.Cache plans) {
-        List<BirthdayStore.WalkInBirthday> due = birthdays.walkInsToWish(today, BATCH);
+    /**
+     * One batch of app customers' birthdays: {looked at, wishes queued}. Each salon's wish is queued for the person's
+     * number (APP_WISH), so every wish to them that day, from walk-in salons too, goes in one order and spacing; it goes
+     * in the app only (WalkInWhatsApp).
+     */
+    private int[] appCustomers(LocalDate today, Instant now, SalonFeatures.Cache plans) {
+        List<BirthdayStore.UserBirthday> due = birthdays.usersToWish(today, now.minus(Duration.ofDays(365)), BATCH);
         int queued = 0;
-        for (BirthdayStore.WalkInBirthday b : due) {
-            // Marked first, whatever happens next: one decision per salon, number and year
-            if (!birthdays.markWished(b.shopId(), "P" + b.phone(), today.getYear(), now)) {
+        for (BirthdayStore.UserBirthday b : due) {
+            if (!birthdays.markWished(b.shopId(), "U" + b.userId(), today.getYear(), now)
+                    || !plans.grow(b.shopId()) || b.phone() == null || !b.phone().matches("[6-9][0-9]{9}")) {
                 continue;
             }
-            Optional<CustomerStore.WhatsAppYes> yes = customers.whatsAppYesOf(b.shopId(), b.phone());
-            if (!plans.grow(b.shopId()) || yes.isEmpty() || !yes.get().birthdays() || optOuts.stopped(b.phone())
-                    || !customers.completedWalkIn(b.shopId(), b.phone())) {
-                continue;   // only a number that really came to this salon is wished (Nikhil's F2)
-            }
-            String salon = shops.find(b.shopId()).map(ShopDirectory.ShopCard::name).orElse("");
-            String name = templateName(customers.walkInName(b.shopId(), b.phone()));
-            List<String> values = name == null ? List.of(salon) : List.of(name, salon);
-            if (messages.queue(UUID.randomUUID(), b.shopId(), b.phone(), "BIRTHDAY", null, yes.get().language(),
-                    values, now, now)) {
+            if (messages.queue(UUID.randomUUID(), b.shopId(), b.phone(), "APP_WISH", null,
+                    b.language() == null ? "en" : b.language(), List.of(b.salonName() == null ? "" : b.salonName()),
+                    now, now)) {
                 queued++;
             }
         }
         return new int[] {due.size(), queued};
-    }
-
-    /** One batch of app customers' birthdays: {looked at, wishes queued}. */
-    private int[] appCustomers(LocalDate today, Instant now, SalonFeatures.Cache plans) {
-        List<BirthdayStore.UserBirthday> due = birthdays.usersToWish(today, now.minus(Duration.ofDays(365)), BATCH);
-        List<Notice> out = new ArrayList<>();
-        for (BirthdayStore.UserBirthday b : due) {
-            if (!birthdays.markWished(b.shopId(), "U" + b.userId(), today.getYear(), now)
-                    || !plans.grow(b.shopId())) {
-                continue;
-            }
-            out.add(new Notice(b.userId(), APP_TYPE, b.shopId(), now, "Happy birthday!",
-                    "Wishes from " + b.salonName() + ", on Clozest.", "/salons/" + b.shopId(), Map.of())
-                    .in(APP_TYPE, Map.of("salon", b.salonName() == null ? "" : b.salonName())));
-        }
-        if (!out.isEmpty()) {
-            notifications.queueAll(out);
-        }
-        return new int[] {due.size(), out.size()};
     }
 }

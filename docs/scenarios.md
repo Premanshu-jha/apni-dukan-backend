@@ -105,7 +105,7 @@ Tests: `SSI` = `SalonSearchIntegrationTest` (real Postgres), `SST` = `SalonSearc
 | 3.5d | Hindi: name in part ("राजू", "हेयर सैलून"), a vowel-sign slip ("राजु"), a service typed with "फ़" | Found; the slip needs a UTF-8 character type in the database (pg_trgm sees no Hindi words under `C`) | Card | SSI `whatWasTypedIsTidied…` (postgis image: en_US.utf8); checked on local PG 16 under `C.utf8` (found) and `C` (slip not found) | OK-tested |
 | 3.5e | The card of a salon found by a service: which services it names | The matched services first in `topServices` (same field), then the others in the salon's order; found by its name: the salon's order | The card says why it was found | SSI `theServicesASearchMatchedComeFirst…` | OK-tested |
 | 3.6 | Same cards as without search | Identical SalonSummary per salon | Same card | SSI compares card maps | OK-tested |
-| 3.7 | Switched-off service, service no working barber does, barber switched off, paused salon, salon > 2 km, a kirana | Never matched | — | SSI `aSwitchedOffService…NeverFound` | OK-tested |
+| 3.7 | Switched-off service, service no working barber does, barber switched off, paused salon, salon > 2 km (by a service: since round 2026-12 its own name finds it in the whole city, 34.13), a kirana | Never matched | — | SSI `aSwitchedOffService…NeverFound` | OK-tested |
 | 3.7a | The only barber who does the service has no weekly hours | Not found by that service (nobody can be booked); still found by its name | — | SSI `aServiceOnlyABarberWithoutWeeklyHours…`, SDN (staff_hours in the statement) | OK-tested |
 | 3.7b | Subscription lapsed (no switch; hidden while payments are set up, `PaymentsReady`) | With Razorpay's keys and a plan id set: not found by name or service, no new bookings; without them (a server that couldn't take payment): still found and booked | — | SIT `aLapsedSalonIsHidden…`; SSI `whilePaymentsArentSetUpASalonWhoseSubscriptionLapsedIsStillFound`, SBI `whilePaymentsArentSetUpALapsedSalonIsStillFoundAndBooked`, `ShopDirectoryNearbyTest` (both) | OK-tested |
 | 3.8 | Nothing matches | 200 `[]` | Empty state (see app) | IT, app e2e | OK-tested |
@@ -572,6 +572,9 @@ rows are in each app's `docs/scenarios.md`.
 
 ## 16. Support tickets on WhatsApp (V106–V110; `WHATSAPP_ENABLED`, off by default)
 
+**Since round 2026-12 a WhatsApp message makes no ticket (34.45).** Rows below about a new ticket or its "Got it" describe
+tickets made before; what such a ticket then does is unchanged.
+
 Checked against `main` `5a4fc16` and the branch `feat/whatsapp-tickets` (the panel's round included). Tests: `WIT` =
 `WhatsAppIntegrationTest` (real Postgres, Redis and MinIO; a fake provider in Meta's Cloud API format on a local HTTP
 server), `WWT` = `WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `CloudApiWhatsAppTest`, `HIT` =
@@ -585,14 +588,14 @@ server), `WWT` = `WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `Cl
 | 16.4 | Meta's subscription check with our token / another token | 200 with `hub.challenge` as text / 403 `BAD_VERIFY_TOKEN` | — | WIT `metasSubscriptionCheck…`, WWT | OK-tested |
 | 16.5 | `WHATSAPP_ENABLED` off (the default) | 404 on GET and POST; replies exactly as on main (email, `replyVia: EMAIL`, no WhatsApp rows) | As before | WWT `offAnswersNotFound…`, HIT `withWhatsAppSwitchedOff…` | OK-tested |
 | 16.6 | Switched on with: no auth value; a short verify token; no webhook secret or two of them; a short shared secret; no sender-key secret; an http base URL (not this machine); Meta's API without a phone-number id | The server refuses to start (deploy fails, the old one keeps running) | — | WWT `switchedOnWithoutWhatItNeeds…` | OK-tested |
-| 16.7 | The same webhook twice (Meta retries), also after it was handled | `received: 0`; one ticket, one message, one "Got it" | — | WIT `theSameWebhookTwice…` | OK-tested |
+| 16.7 | The same webhook twice (Meta retries), also after it was handled | `received: 0`; one message on their ticket | — | WIT `theSameWebhookTwice…` | OK-tested |
 | 16.8 | The inbox's sender key | HMAC of the number under `WHATSAPP_SENDER_KEY_SECRET`: a different secret gives a different key; never the number | — | WWT `theInboxKeyIsKeyed…`, WIT `theSameWebhookTwice…` | OK-tested |
 | 16.9 | Another number of the same WhatsApp account; another kind of update; not JSON | Ignored (`received: 0`) / 400 `NOT_JSON` | — | WIT `anotherNumbersChanges…`, WWT `messagesStatusesEchoes…` | OK-tested |
 | 16.10 | An unknown number writes (in Hindi) | Guest ticket `source: WHATSAPP`, requester = WhatsApp name, `requesterPhone`; "Got it" in Hindi naming Clozest, "reply here on WhatsApp", their words quoted, the privacy link | List and ticket show the number | WIT `anUnknownNumberIsAGuestTicket…`, WTT `theGotItNamesClozest…` | OK-tested |
 | 16.11 | A guest's language from their script: Devanagari, Telugu, Tamil, Kannada; Marathi; romanised Hindi | hi, te, ta, kn; Marathi gets Hindi (same script); romanised gets English | — | WTT `aNumberWithoutAnAccount…` | OK-tested (decision: no guessing beyond the script) |
 | 16.12 | A known customer writes | Ticket on their account, `matchedByWhatsApp: true`, in My requests; "Got it" in their saved language; a second message joins it | "Matched by WhatsApp number only" by the profile | WIT `aKnownCustomerGetsTheirOwnTicket…` | OK-tested |
 | 16.13 | A partner (in a salon's team) writes, support replies | Partner app notified (`PARTNERHELP_REPLIED`) | Partner app's My requests | WIT `aPartnersWhatsAppTicket…` | OK-tested |
-| 16.14 | The account's number quotes their own app ticket "CLZ-1001" | A new WhatsApp ticket; the app ticket stays as it was (no number set, replies by email) | — | WIT `aNumberOnlyJoinsTicketsThatCameByWhatsApp…` | OK-tested |
+| 16.14 | The account's number quotes their own app ticket "CLZ-1001" | No ticket (since round 2026-12); the app ticket stays as it was (no number set, replies by email) | — | WIT `aNumberOnlyJoinsTicketsThatCameByWhatsApp…` | OK-tested |
 | 16.15 | "CLZ-…" of their own WhatsApp ticket (resolved 9 days ago) / someone else's | Joins and reopens it / a ticket of their own | — | WIT same | OK-tested |
 | 16.16 | Writing again within 7 days of resolved / after 8 days | Reopens it / a new ticket | — | WIT `writingAgainSoonAfterResolved…` | OK-tested |
 | 16.17 | Two accounts with the same phone | Can't exist (`users.phone` UNIQUE, V2); if a lookup ever found two, a guest ticket and an ERROR log | — | WIT `phonesAreUnique…` (the constraint); the fallback by code reading | OK-tested / OK-untested (fallback) |
@@ -604,7 +607,7 @@ server), `WWT` = `WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `Cl
 | 16.22a | 360dialog answers the media download with a 308 to the file on its own host (relative or absolute `Location`) | Followed once, the key sent again to that same host only, within the same deadline and size limit; the file kept | Files on the message | CWT `aSameHost308IsFollowedOnce…`, `redirectTargetsAreHttpsOnTheSameHost…` | OK-tested |
 | 16.22b | The redirect goes to another host (or a look-alike, `//host`, user info, port 8443), to plain http, has no `Location`, or redirects a second time | Refused, not tried again; the key never sent elsewhere; one request (two for the second redirect); message keeps "[A photo couldn't be downloaded…]" | Note | CWT `aRedirectToAnotherHost…`, `aRedirectToPlainHttp…`, `aSecondRedirectIsRefused` | OK-tested |
 | 16.23 | Many downloads at once: a worker waits for a slot | Tried again in 15 s; the wait doesn't count as a try | — | code reading (`Later(…, false)`) | OK-untested |
-| 16.24 | A reaction; a sticker alone; then (a ticket open) a sticker, a location, a contact card; an unsupported message (131060) | No ticket; no ticket, not downloaded; each joins as a line; opens a ticket with a note asking for it another way | — | WIT `reactionsAndStickersOpenNoTicket…` | OK-tested |
+| 16.24 | A reaction; a sticker alone; then (a ticket open) a sticker, a location, a contact card; an unsupported message (131060) | No ticket; no ticket, not downloaded; each joins as a line; goes on their ticket with a note asking for it another way | — | WIT `reactionsAndStickersAreNoQuestion…` | OK-tested |
 | 16.25 | They delete a message after sending it | WhatsApp doesn't tell the API: it stays on the ticket | — | — | N/A-v1 (decision) |
 | 16.26 | Support replies inside the 24 hours | On WhatsApp, signed, not by email; delivered then read, never backwards | "WhatsApp: read" | WIT `supportsReplyGoesOnWhatsApp…`, WTT `aReplyIsSigned…` | OK-tested |
 | 16.27 | A reply over 4,096 characters (support may write 5,000) | Several messages in order, the signature on the last, nothing lost | — | WIT `aReplyLongerThanWhatsAppAllows…`, WTT `…GoesAsSeveralMessages…` | OK-tested |
@@ -631,14 +634,14 @@ server), `WWT` = `WhatsAppWebhookTest`, `WTT` = `WhatsAppTextsTest`, `CWT` = `Cl
 | 16.48 | A guest asks to be forgotten | Number, name, subject, every message's words and files of that number's guest tickets removed; locked copy (`WHATSAPP_FORGOTTEN_ASKED`); numbers, dates, history stay; an account's ticket 400 `NOT_A_GUEST` | "Forget this number" | WIT `aNumberWithNoAccountIsForgotten…` | OK-tested |
 | 16.49 | The account is deleted | Number forgotten on its tickets and that number's earlier guest tickets; waiting messages cancelled and blanked (locked copy); unhandled events dropped; opt-out removed | "Deleted account" | WIT `deletingTheAccountForgetsTheNumber…`, HIT `aDeletedAccountsTickets…` | OK-tested |
 | 16.50 | An event already claimed when the account is deleted | Locked after the helpdesk locks and checked still waiting: makes nothing | — | WIT `anEventDroppedByAnAccountsDeletion…` | OK-tested |
-| 16.51 | A burst of 100 messages from 100 numbers, 4 workers at once | 100 tickets with distinct numbers, 100 "Got it", sent once each | — | WIT `aBurstOfAHundredMessages…` | OK-tested |
+| 16.51 | A burst of 100 messages from 100 numbers, 4 workers at once | Each goes on its own number's ticket, once | — | WIT `aBurstOfAHundredMessages…` | OK-tested |
 | 16.52 | One number sends 35 messages in a row (same second for some) | Handled in the order written (timestamp, then arrival); past 30 an hour dropped | — | WIT `oneNumbersMessagesAreHandledInOrder…` | OK-tested |
 | 16.53 | A flood past the cap with media | Dropped before the media is even looked up | — | WIT `aFloodPastTheCap…` | OK-tested |
 | 16.54 | Events that keep failing | FAILED, kept 8 days; count for super admins; requeued by a super admin (support: 403) | Count and "Queue again" | WIT `eventsThatKeepFailing…` | OK-tested |
 | 16.55 | Two backend copies handle the inbox and send | Claims one at a time under an advisory lock, one sender at a time; one sender job (lease) at 20 a second | — | WIT burst (4 workers, one copy) | OK-tested (one copy) / OK-untested (two copies) |
 | 16.56 | Meta disconnects the number (PARTNER_REMOVED, ACCOUNT_OFFBOARDED; the 13-day rule) | WARN in the log; `GET /admin/tickets/whatsapp` `disconnectedAt`; cleared by the next message or PARTNER_ADDED | Banner "WhatsApp disconnected…" | WIT `metaDisconnectingTheNumber…` | OK-tested |
-| 16.57 | A grievance or legal question arrives on WhatsApp | A ticket like any other; the "Got it" is the 24-hour acknowledgement (with their words quoted); due by created + 15 days | Due by | WIT `anUnknownNumber…`, `theGrievancePromise…` | OK-tested |
-| 16.58 | Not resolved after 12 / 15 days | `DUE_SOON` / `OVERDUE` views and counts (a support person's own; a super admin's all); resolved: no longer due | Due soon / overdue filter and counts | WIT `theGrievancePromise…` | OK-tested |
+| 16.57 | A grievance or legal question arrives on WhatsApp | A ticket like any other; the "Got it" is the 24-hour acknowledgement (with their words quoted); due by created + 7 days | Due by | WIT `anUnknownNumber…`, `theGrievancePromise…` | OK-tested |
+| 16.58 | Not resolved after 5 / 7 days | `DUE_SOON` / `OVERDUE` views and counts (a support person's own; a super admin's all); resolved: no longer due | Due soon / overdue filter and counts | WIT `theGrievancePromise…` | OK-tested |
 | 16.59 | The "Got it" skipped (flood, opted out), cancelled (23 hours late) or not delivered; an email acknowledgement skipped | `notAcknowledged: true` | "Not acknowledged" | WIT `theGrievancePromise…` (not delivered) | OK-tested (not delivered) / OK-untested (skipped, late) |
 | 16.60 | WhatsApp switched off with WhatsApp guest tickets open | `replyVia: null`; reply 409 `WHATSAPP_OFF` | "WhatsApp is switched off… call them" | code reading | OK-untested |
 | 16.61 | INCONVENIENCE: a WhatsApp customer whose account has no verified email | Their ticket is in My requests, but the apps show My requests only after an email is verified (`HelpButton`) | Can't see it in the app (the reply reaches them on WhatsApp) | — | Decision (the planned in-app "Write to support" round) |
@@ -672,8 +675,8 @@ came in", replies to our emails, the manual acknowledgement, edited resends) is 
 | 17.2 | The address in capitals with spaces; "+91 98765 43210" or "098765 43210" | Kept trimmed in lower case; the phone as 10 digits (`requesterPhone` "+91 98765 43210") | — | HIT same, `aPhoneThatIsAnAccounts…` | OK-tested |
 | 17.3 | Someone who isn't support (a field agent, a customer) | 404 / 403, as every ticket page | — | HIT `aTicketFromAnEmailIsChecked…` | OK-tested |
 | 17.3a | A support person types their own account's phone and confirms it | 400 `OWN_TICKET` (it would go to someone else, out of their reach); nothing saved | The backend's words in the banner | HIT `aTicketFromAnEmailIsChecked…` | OK-tested |
-| 17.4 | No phone | `EMAIL_MANUAL`, CLZ number, given to whoever made it, `replyVia: BY_HAND`, `notAcknowledged: true` (`ACK_BY_HAND`), `manualAck` in English: `text` for an email ("we've got your request", the number, "We'll resolve it by 27 November 2026", reply keeping the number in the subject) and `callText` for a call or letter (the same without "reply to this email"), Due by = arrival + 15 days, no email or WhatsApp sent | Both texts to copy and "I've sent the acknowledgement" | HIT `anEmailWithNoPhoneIsAnsweredByHand…`, TET `theManualAcknowledgement…`, `theAcknowledgementForACallOrALetter…` | OK-tested |
-| 17.5 | Not resolved after 12 / 15 days | In `DUE_SOON` / `OVERDUE` | Due soon / Overdue | HIT same | OK-tested |
+| 17.4 | No phone | `EMAIL_MANUAL`, CLZ number, given to whoever made it, `replyVia: BY_HAND`, `notAcknowledged: true` (`ACK_BY_HAND`), `manualAck` in English: `text` for an email ("we've got your request", the number, "We'll resolve it by 19 November 2026", reply keeping the number in the subject) and `callText` for a call or letter (the same without "reply to this email"), Due by = arrival + 7 days, no email or WhatsApp sent | Both texts to copy and "I've sent the acknowledgement" | HIT `anEmailWithNoPhoneIsAnsweredByHand…`, TET `theManualAcknowledgement…`, `theAcknowledgementForACallOrALetter…` | OK-tested |
+| 17.5 | Not resolved after 5 / 7 days | In `DUE_SOON` / `OVERDUE` | Due soon / Overdue | HIT same | OK-tested |
 | 17.6 | Support replies to a BY_HAND ticket; then "I've sent the acknowledgement" (twice); someone it isn't given to | Kept on the ticket ("to send by hand"), WAITING, still `notAcknowledged` (a reply never clears it), nothing sent; with a file 400 `FILES_NEED_APP` / cleared once, `ACK_SENT_BY_HAND` once, the second 200 with nothing changed / 404 | "Kept here: send it yourself" | HIT same | OK-tested |
 | 17.7 | A phone that is a live account's, **confirmed** as the sender's own (WhatsApp off) | Linked (`requesterId`, `matchedByWhatsApp: true`, `phoneConfirmed: true`), the account's name; in their My requests with its words; `replyVia: APP`; the reply in the app with a push, never emailed; their own new-ticket limit untouched | "Matched by the phone number only" | HIT `aPhoneThatIsAnAccounts…`, `aTypedPhoneThatIsntConfirmed…` | OK-tested |
 | 17.8 | A phone that is nobody's (WhatsApp off) | No account, the phone shown and searchable; `BY_HAND` | — | HIT `aPhoneThatIsAnAccounts…` | OK-tested |
@@ -692,14 +695,14 @@ came in", replies to our emails, the manual acknowledgement, edited resends) is 
 | 17.19 | That form's id from another support person | 404 (not theirs to see) | — | HIT same | OK-tested |
 | 17.20 | Many at once: a double tap ×4 at the same moment, two people making 20 together | One ticket for the tap; 20 tickets, distinct numbers, each with whoever made it | — | HIT same | OK-tested |
 | 17.21 | An app sends `app: EMAIL`, `EMAIL_MANUAL` or `WHATSAPP` | 400 `VALIDATION_FAILED`; nothing saved | — | HIT `theAppsCantMakeATicketOfAnotherSource` | OK-tested |
-| 17.22 | A ticket that came by email (the worker), no account / an account's | As before this round: `replyVia: EMAIL` to the address it came from / to the verified email; the reply emailed with "reply to this email"; files to an address with no account 400 `FILES_NEED_APP` ("They wrote by email and have no Clozest account…") | The "sender not proven" and "wrote by email" banners as before | HIT `theSupportPersonReplies…`, `supportSendsAFile…`, the email intake's tests (as on #97) | OK-tested |
+| 17.22 | A ticket that came by email (the worker, before round 2026-12), no account / an account's | As before this round: `replyVia: EMAIL` to the address it came from / to the verified email; the reply emailed with "reply to this email"; files to an address with no account 400 `FILES_NEED_APP` ("They wrote by email and have no Clozest account…") | The "sender not proven" and "wrote by email" banners as before | HIT `theSupportPersonReplies…`, `supportSendsAFile…`, the email intake's tests (as on #97) | OK-tested |
 | 17.23 | An old unproven email on an account's ticket / from an address they gave up | Still never in their app / shown as "Someone else…" | — | HIT `anEmailWeCouldNotProve…`, `anEmailFromAnAddressTheyGaveUp…` | OK-tested |
 | 17.24 | Our emails (acknowledgement, reply, resolved) to an account or to an emailed ticket | Say "reply to this email" (keep the number in the subject), in all six languages, as before | — | TET, HIT `ourEmailsAreInTheLanguage…`, `theSupportPersonReplies…` | OK-tested |
 | 17.25 | A ticket with a phone and no account is forgotten on request / its number was only typed in and never confirmed | The phone, name, address, subject and words go (locked copy) / left alone by "Forget this number" and by deleting the account with that phone (the number may be someone else's) | "Forget this number" | WIT `aNumberWithNoAccountIsForgotten…`, `forgettingANumberLeavesATicketWhereThatNumberWasOnlyTypedIn…`, `deletingAnAccountLeavesATicket…` | OK-tested |
 | 17.26 | A ticket with only an address: the person asks to be forgotten | No button; the README runbook (SQL in Neon, then the original emails deleted in the inbox) | — | — | OK-untested (runbook; a "forget" action is a later decision) |
-| 17.27 | Someone emails support@ after this round is deployed | A ticket by itself, as before (the worker, its routing rule and `HELPDESK_INBOUND_SECRET` unchanged); its copy in the company inbox (`GMAIL_COPY`) | — | HIT the email intake's tests; worker `node --test` in CI | OK-tested (the copy's address: a Cloudflare setting) |
+| 17.27 | Someone emails support@ | **Since round 2026-12: no ticket and no answer** (34.40); the copy in the company inbox (`GMAIL_COPY`) is read by the team | — | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer`; worker `node --test` in CI | OK-tested (the copy's address: a Cloudflare setting) |
 | 17.28 | INCONVENIENCE: a complaint by phone, letter or in person is typed in by hand | Every field typed or pasted; a letter's photo uploaded | — | — | Decision (no other way for these; emails come in by themselves) |
-| 17.29 | "When it came in" 6 days back / 3 minutes ahead (a fast browser clock) | `createdAt` and the first message at the arrival; Due by = arrival + 15 days; history "Made by hand (it came in 6 Nov 2026, 12:00)" / read as now | "Came in …" on the ticket | HIT `emailArrivedAtIsTheTicketsStart…` | OK-tested |
+| 17.29 | "When it came in" 6 days back / 3 minutes ahead (a fast browser clock) | `createdAt` and the first message at the arrival; Due by = arrival + 7 days; history "Made by hand (it came in 6 Nov 2026, 12:00)" / read as now | "Came in …" on the ticket | HIT `emailArrivedAtIsTheTicketsStart…` | OK-tested |
 | 17.30 | A pasted email about CLZ-1001 (from the company inbox) from the address on the ticket (any case), the ticket resolved | `POST /{id}/from-email`: an incoming message (`IN`) starting "(Pasted by support from an email: sender not proven)", no author, `senderVerified: false`, never in their app; the ticket OPEN again, `EMAIL_ADDED` "… pasted by …: sender not proven"; the same again within 10 minutes: once | The message with "· sender not proven" | HIT `anEmailAboutATicketIsAdded…` | OK-tested |
 | 17.31 | …from another address | Support's note (`NOTE`, "Email from … (not the address on this ticket), arrived …"), author the support person, never in their app, `lastIncomingSeq` unchanged | "Internal note" | HIT same | OK-tested |
 | 17.32 | …a bad address / someone it isn't given to | 400 `VALIDATION_FAILED` / 404 | — | HIT same | OK-tested |
@@ -1169,7 +1172,7 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 | 22.89 | A super admin stops AutoPay (Deepak 4) | The owner gets `SUBSCRIPTION_STOPPED_CLOZEST` in the app (6 languages, checked by Lakshmi) | Inbox | SIT `aSuperAdminStopsAutoPayWithAReason…` | OK-tested |
 | 22.90 | A charge for a closed shop or a deleted owner's shop (Deepak 5) | Recorded, refunded in full (`SHOP_CLOSED`, an ERROR), pays for nothing; webhook result `REFUNDING_CLOSED` | — | SIT `aChargeForAClosedShopOrADeletedOwnersShopIsRefundedInFullAndPaysForNothing` | OK-tested |
 | 22.91 | A call-back rang, nobody answered (Deepak 6) | `POST /admin/tickets/{id}/no-answer`: counted with its time (`attempts`, `lastAttemptAt` in the waiting list), still waiting; "Called them" closes it; asking again starts from 0 | Admin helpdesk | PSIT `callBacksWaitingAreListed…` | OK-tested |
-| 22.92 | api.md's call-back due note (Deepak 14) | Says the ticket's 15-day due day (TicketService.DUE_DAYS) | — | docs | OK-untested (doc) |
+| 22.92 | api.md's call-back due note (Deepak 14) | Says the ticket's 7-day due day (TicketService.DUE_DAYS) | — | docs | OK-untested (doc) |
 | 22.93 | A charge made before the closing, its webhook late (B1, Neha) | Kept (credited): only a payment made after the closing or owner deletion is refunded, by the payment's `created_at`; "Check payment again" follows the same rule (a lost charge made after: `REFUNDING_CLOSED`) | — | SIT `aChargeMadeBeforeTheClosingIsKeptEvenWhenItsWebhookComesAfter`, `aChargeForAClosedShop…` | OK-tested |
 | 22.94 | Razorpay charges after the AutoPay stop was asked (B2) | Refunded in full (`AFTER_STOP`, `REFUNDING_AFTER_STOP`), pays for nothing; a charge made before the stop is kept. Confirmed cancels are kept (V240 `confirmed_at`) so a later charge is known | — | SIT `aChargeMadeAfterTheAutoPayStopWasAskedIsRefundedAndOneMadeBeforeIsKept` | OK-tested |
 | 22.95 | An old Play purchase's stop waits while the current one renews (B3) | `googlePlayStopPending` false until no Play purchase of the salon renews; support's summary says ON with the method in use, STOP_PENDING naming the method whose stop waits | Subscription, admin ticket | SIT `googlePlayStopPendingOnlyWhileNoPlayPurchaseOfTheSalonStillRenews`; PSIT `supportSeesThePlanAndPayments…` | OK-tested |
@@ -1485,3 +1488,226 @@ Tests: `LIT` = `LoyaltyIntegrationTest`, `LT` = `LoyaltyTest`, `PCIT` = `PlanCha
 | 33.31 | Last Lows: the same verified email verified again | `email_verified_at` unchanged (a day-old email stays day-old); no second `EMAIL_ADDED` | AIT `verifyingTheSameEmailAgainKeepsWhenItWasVerified` | OK-tested |
 | 33.32 | Last Lows: a short email in `EMAIL_ADDED` | Local part of 3 letters or fewer: 1 letter and the domain's first label masked ("a•••@g•••.com"); longer: "pr•••@gmail.com" | MDT `aLongLocalPartShowsTwoLettersAndTheDomainAShortOneOneLetterAndTheDomainMaskedToo` | OK-tested |
 | 33.33 | M1/M2: a deleted account's devices and cancelled alerts | The device delete re-checks the account is deleted on the row; a cancel (cancelPending*) empties a message for exactly some devices of a deleted account, as record and giveUp do | AIT `aCancelledMessageForExactlySomeDevicesOfADeletedAccountIsEmptied`; L2 test | OK-tested |
+
+## 34. Round 2026-12 (Arjun; `feat/round-2026-12` from main `4f15cf2`; V251 on; contract: `docs/round-2026-12/api.md`)
+
+SBIT = SalonBookingIntegrationTest. "Built, CI" means the named test proves it in GitHub's CI.
+
+### 34a. Choose a barber and "Best at" (V251–V254)
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.1 | Pick services, see the barbers | Only those who do all of them, with photo, name and "Best at" (active services only); none does them all: 409 `NO_BARBER_FOR_SERVICES` | SBIT `theBarbersToChooseFromDoAllTheServices…` | OK-tested |
+| 34.2 | One working barber | `choose: false`: the app shows no choice | SBIT same | OK-tested |
+| 34.3 | Free times with a barber chosen / with any barber | Only his / as before | SBIT `aChosenBarbersFreeTimesAreHisOwn…` | OK-tested |
+| 34.4 | **Many at once:** two customers ask for the same barber at the same moment | One gets him; the other 409 `SLOT_TAKEN` with his own nearest times (never the one just taken) and `anyBarberFree`. Never swapped for someone else | SBIT `twoCustomersRacingForTheSameChosenBarber…` | OK-tested |
+| 34.5 | The barber is switched off while the booking arrives | 409 `BARBER_NOT_AVAILABLE`, nothing booked | SBIT `aChosenBarberBeingSwitchedOffIsRefusedNotSwapped` | OK-tested |
+| 34.6 | Double tap / the same key with another barber | The same booking / 409 `IDEMPOTENCY_KEY_REUSED` | SBIT `theSameKeyWithAnotherBarberIsAnotherBooking` | OK-tested |
+| 34.7 | The salon gives a requested booking to someone else | "Requested: Raju" stays for the salon; the customer is told by name (`BOOKING_YOUR_BARBER_CHANGED`, six languages) and may cancel without a strike until the start | SBIT `givingAwayARequestedBooking…` | OK-tested |
+| 34.7a | Given on again (Raju asked for, then Suresh, then Imran), then back to Raju | Told each time: "You asked for Raju… now with …"; back with Raju: the usual message | SBIT `whoeverItIsGivenToNext…` | OK-tested |
+| 34.7b | Someone collecting barbers' faces: over 200 lists of barbers in a day | 429 `TOO_MANY_REQUESTS`; booking with any barber still works | SBIT `theListsOfBarbersAreLimitedADay` | OK-tested |
+| 34.8 | The same with "Any barber" | Today's message; the late-cancel rule unchanged | SBIT `aBookingWithAnyBarberGivenAway…` | OK-tested |
+| 34.9 | Moving a booking, with and without a chosen barber | With one: only him. Without: him first; landing with another drops the request | SBIT `movingWithAChosenBarber…` | OK-tested |
+| 34.10 | "Best at": four, a service he doesn't do, one switched off, a barber trying, an old version | 400, 400, 400, 403 `OWNER_ONLY`, 409 `STAFF_CHANGED` | SBIT `bestAtTakesUpToThree…` | OK-tested |
+| 34.11 | A "Best at" service is switched off, or taken from him | Gone from his list in the same save; switched on again, it isn't ticked by itself | SBIT same | OK-tested |
+| 34.12 | An app from before this round | Sends no `staffId`: any barber, as before; new fields in answers are ignored | every older booking test, unchanged | OK-tested |
+| 34.9a | "Keep it" after the salon gave the booking to another: twice, on an old screen after it was given on again, someone else's booking, then cancelled in the last hour; kept with Sunil, then back to Raju (by the salon, or by their own move) and to Sunil again | Not asked again; 409 `BARBER_CHANGED` and asked about the new one; 404; late, as any other; asked again, and a cancel isn't late | SBIT `keepingTheBarber…`, `aBookingGivenBackAndAwayAgain…`, `aBookingMovedBack…`, `movingToAnotherTimeWithTheBarberKept…` | OK-tested |
+| 34.9b | "Tell me if an earlier slot opens" with a barber asked for: his time is freed while another was free; the other's is freed; kept with the other | Told; not told; from then on the other's | EarlierSlotAlertIntegrationTest `whoAskedForABarber…`, EarlierSlotOfferTest | OK-tested |
+| 34.9c | The barber asked for is removed before the visit | Refused while the booking is his; once given to another he goes, the booking still names him, and earlier times of anyone count | SBIT `theBarberAskedForCanBeRemoved…`, EarlierSlotOfferTest | OK-tested |
+| 34.9d | **Many at once:** two customers move to the same chosen barber and time | One has it, the other keeps the booking it had | SBIT `twoMovesRacing…` | OK-tested |
+| 34.9e | The barbers for a chosen day, one of them full; the salon's photo on a booking | Free or not for each; a link | SBIT `theBarbersToChooseFromSay…` | OK-tested |
+
+### 34b. Salon names over the whole city; kinds of salon (V255–V256)
+
+SSI = SalonSearchIntegrationTest, SDN = ShopDirectoryNearbyTest, SHI = ShopIntegrationTest.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.13 | Type a salon's name that is 15 km away, in another district of the same city | Found, after the nearer ones; its distance on the card | SSI `aSalonsNameIsFoundInTheWholeCity…` | OK-tested |
+| 34.14 | The same word is only a service of a far salon; a paused salon; a salon of another city | Not found | SSI same | OK-tested |
+| 34.15 | More than one page, half of it outside 2 km (20 + 25) | 30, then 15, nearest first, each once, the same cursor | SSI `theCitysSalonsPage…` | OK-tested |
+| 34.15a | Which of them are far; the city's name for the search box; no city there | The city's name on those beyond 2 km only; the name; null | SSI `aSalonsNameIsFound…` | OK-tested |
+| 34.16 | No search | Within 2 km, the same statement as before | SSI `aSalonsNameIsFound…`, SDN `withACity…` | OK-tested |
+| 34.17 | Somewhere more than 50 km from any trusted pincode position | No city: within 2 km only | read (`PincodeCityAreas`) | OK-reviewed |
+| 34.18 | **Many at once:** 20,000 salons in one city | One statement; the city's salons by `ix_shops_salon_pincode`, each name checked: 105–130 ms measured on a local Postgres 16 (80,000 salons; PostGIS functions stood in for). It grows with the city's salons: past about 20,000 in one city, a table of name words is the next step | by hand | Measured |
+| 34.19 | Filter by one kind, by two, with a search, an unknown kind | Only those; salons without a kind are left out; 400 for an unknown one | SSI `theListCanBeNarrowed…` | OK-tested |
+| 34.20 | Register without them (older app) / add or change later / an approved salon whose details are locked changes them / an old version / a kirana sending them / what customers see | Null / saved, the rest unchanged / saved, no code, no new check / 409 `SHOP_CHANGED` / ignored / the kind, never the staff number | SHI `aSalonsCategoryAndStaffNumber…`, SSI `theListCanBeNarrowed…` | OK-tested |
+
+### 34c. Yearly income (Pro)
+
+SDI = SalonDashboardIntegrationTest.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.21 | This year, month by month | January to this month, the total, the same months as the Dashboard's | SDI `aYearsIncomeMonthByMonth…` | OK-tested |
+| 34.22 | 31 December 11:30 PM and 1 January 12:15 AM, India time | Each in its own year | SDI same | OK-tested |
+| 34.23 | Last year; the year of approval | 12 months, those before approval marked | SDI same | OK-tested |
+| 34.24 | The first half hour of a new year | One month; last year is complete | SDI same | OK-tested |
+| 34.25 | Start or Grow / a helper or barber / signed out | 409 `PLAN_FEATURE` / 403 `NOT_ALLOWED` / 401 | SDI `theYearsIncomeIsTheOwnersOnPro…` | OK-tested |
+| 34.26 | A year before approval, over 5 back, in the future, not a number; a salon approved in 2019 | 400, nothing read for one out of range; exactly 5 years back answers, the sixth is 400 | SDI `theYearsIncomeIsTheOwnersOnPro…`, `aSalonApprovedLongAgo…` | OK-tested |
+| 34.27 | **Many at once:** many owners open it | One salon's two years by its index, one heavy read at a time per server (503 `SERVICE_BUSY`, which the apps wait out); 60 calls a minute a person with the Dashboard's | read (the Dashboard's own shared code) | OK-reviewed |
+| 34.27a | Opened again within 5 minutes | The answer kept in memory | SDI `theYearsIncomeIsTheOwnersOnPro…` | OK-tested |
+| 34.27b | This year beside the same months a year before: approved in mid-November, the first January, two full months, less than before, the oldest year shown | Only whole months of both years, with the difference worked out; null when there are none | SDI `aYearsIncomeMonthByMonth…`, `aSalonApprovedLongAgo…` | OK-tested |
+
+### 34d. Support chat, voice messages, email to support (V257–V259, V261–V262)
+
+SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceFormatTest, HIT = HelpdeskIntegrationTest.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.28 | First message, no email and no name | 201 `STARTED`, a number and a due day; our answer shows in the chat | SCI `theFirstMessageStartsARequest…` | OK-tested |
+| 34.29 | Writing again: open / resolved 6 days ago / resolved over 7 days ago | Added / opened again / a new request in the same conversation | SCI `aResolvedRequestOpensAgain…` | OK-tested |
+| 34.30 | **Many at once:** two phones send the first message together | One request, both messages | SCI `twoPhonesWriting…` | OK-tested |
+| 34.31 | The same message sent twice, also at the same moment | Saved once, the second answers `REPEATED` | SCI `theSameMessageSentTwice…` | OK-tested |
+| 34.32 | A conversation over several pages; exactly one full page of 30; a screen left open while 130 came | A page at a time, each once; no "more" at exactly 30; `after` brings 100, then the rest, none twice or missing | SCI `aLongConversation…`, `exactlyOnePage…` | OK-tested |
+| 34.33 | Someone else's chat, our internal notes, signed out | Never shown / 401 | SCI `nobodySeesAnothersChat…` | OK-tested |
+| 34.34 | "Problem with a salon" about a visit: their own / someone else's | The team sees the number and the salon / 404 `BOOKING_NOT_FOUND`, nothing saved | SCI `aProblemWithASalon…` | OK-tested |
+| 34.34a | The choices of each app; the other app's choice | Saved; 400 | SCI `eachAppHasItsOwnChoices` | OK-tested |
+| 34.34b | Solved, opened again, a new request after 7 days; read page by page; solved while the screen is open | A line between the messages at its place, each on one page; the very first request has none | SCI `solvedOpenedAgain…` | OK-tested |
+| 34.34c | Unread answers on the home page: read on one phone, an older screen on another, over 100, answers from before this was kept, the account deleted | The same on every phone, never back, counted to 100, only the last 7 days, forgotten | SCI `theHomePageIsTold…` | OK-tested |
+| 34.34d | A chat message while a "Call me back" waits | A request of its own, never on the call's | SCI `aChatMessageNeverGoesOnACallMeBack…` | OK-tested |
+| 34.35 | Our reply to someone who uses both apps | Told in the app they last wrote in | SCI `ourAnswerIsTold…` | OK-tested |
+| 34.36 | With a verified email | One acknowledgement by email per request, not one per message | SCI `withAVerifiedEmail…` | OK-tested |
+| 34.37 | Over 60 messages an hour; over 150 in 24 hours (100 without an email) | 429 `TOO_MANY_MESSAGES` with Retry-After | SCI `sixtyMessagesAnHour…`, `aDayHasItsOwnLimit…` | OK-tested |
+| 34.37a | **Many at once:** a repeated send, or a script past its limit, while the helpdesk lock is held | Answered at once, without waiting for it | SCI `aRepeatedSendAndOnePastTheLimitNeverWait…` | OK-tested |
+| 34.37b | Our answer took its number before his own message but became visible after it, while others wrote 40 | `after=` still brings it | SCI `aMessageThatBecameVisibleLate…` | OK-tested |
+| 34.37c | She writes while her account is being deleted | The message waits for the deletion, then 401; no ticket or email left | SCI `aMessageWrittenWhileTheAccountIsBeingDeleted…` | OK-tested |
+| 34.37f | The same from "Need help" in an older app | 401, nothing left | SCI `aRequestFromAnOlderApp…` | OK-tested |
+| 34.37g | A script on an older app's "My requests" instead of the chat | One day's limit for both, and the same calls a minute | SCI `myRequestsInAnOlderApp…` | OK-tested |
+| 34.37d | The team opens a request of 220 messages | The newest 100, then 100, then 20 | SCI `theTeamReadsALongRequestAPageAtATime` | OK-tested |
+| 34.37e | Over 120 calls a minute; Redis down | 429 `TOO_MANY_REQUESTS`; everyone let through, the database's limits hold | SupportChatCallsTest, SCI `myRequestsInAnOlderApp…` | OK-tested |
+| 34.38 | A voice message alone, from Android and iPhone recorders | Sent without words, with its length | SCI `aVoiceMessageNeedsNoWords…`, VFT `everyKindPhonesRecord…` | OK-tested |
+| 34.39 | A video, a text named .webm, over 3 minutes, a cut-off or scrambled file, a zip or a page added after the sound | Refused, never a hang or a 500 | SCI `aVideoATextOrTooLong…`, VFT `cutOffOrScrambled…`, `anythingAfterTheRecording…` | OK-tested |
+| 34.39a | A recorder that writes the place or the phone into the file | Blanked before it is stored; the sound is untouched | VFT `whatThePhoneWroteBesideTheSound…` | OK-tested |
+| 34.39b | A file named "bill[turned text]gpj.exe" | Kept and shown as "billgpj.exe" | TicketFileNameTest | OK-tested |
+| 34.39c | One person has 150 MB with us and no email; then verifies one | 409 `FILES_FULL`; then room again, up to 500 MB | SCI `whatOnePersonHasStored…` | OK-tested |
+| 34.40 | A new email to support@: from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
+| 34.41 | A reply to one of our emails, its sender proven by Cloudflare and the ticket's own account (or, on a ticket with no account, its address) | Goes onto its ticket and opens it again if resolved, with its files | HIT `aReplyToAResolvedTicket…`, `aReplyFromTheirNewVerifiedEmail…`, `everyFileOfAnEmail…` | OK-tested |
+| 34.42 | Someone else quotes the number; an unproven sender with the ticket's own address; an address the account gave up | Nothing is added, no ticket, no file stored | HIT `aReplyToAResolvedTicket…`, `anUnprovenReplyIsNeverAdded`, `anEmailFromAnAddressTheyGaveUpIsNeverAdded` | OK-tested |
+| 34.42a | A genuine reply whose sender can't be proven (their own mail server without DMARC) | Not on its ticket and no answer: only in the mailbox, where a person reads it and writes back | HIT `anUnprovenReplyIsNeverAdded` | OK-tested, needs the named reader |
+| 34.42b | Emails kept from before this round: never proven; from an address the account gave up | Never in their app; support sees "Someone else (from an email address they no longer use)" | HIT `anEmailWeCouldNotProveFromBefore…`, `anEmailFromAnAddressTheyGaveUpFromBefore…` | OK-tested |
+| 34.43 | An email over 1 MB: a new one / a proven reply / an unproven one / a reply whose parked copy is missing | No ticket, its parked copy deleted unread / added with its files / read, not added, deleted / not added: it is in the company inbox | HIT `aBigEmailIsRead…` | OK-tested |
+| 34.43a | **Many at once:** forged big emails naming someone's ticket and address | 10 an hour read for that ticket, his own proven one still added as the tenth; the rest not read, their parked copies deleted, in the mailbox; other tickets go on | HIT `tenBigEmailsAnHour…` | OK-tested |
+| 34.44 | The worker can't put the copy in the company mailbox; the backend is down too | The backend still gets it; the worker then refuses it for now, so the sender's server tries again; a reply is on its ticket once; the super admins are told of one email once an hour; from 3 different emails within an hour, that the inbox gets nothing (the same email tried again counts once) | support-email-worker tests, HIT `aSupportEmailWhoseCopyFailed…`; Cloudflare's "try later" is from its docs | OK-tested (ours) |
+| 34.45 | A WhatsApp message to our number: a stranger, an account, a photo | No ticket, no answer, the photo not even downloaded, nothing kept | WIT `aMessageToOurNumberMakesNoTicketAndGetsNoAnswer` | OK-tested |
+| 34.45a | The same from a number with a ticket from before (open, or resolved within 7 days), or naming its CLZ number | Goes onto that ticket; never onto an app or email ticket | WIT `aNumberOnlyJoinsTicketsThatCameByWhatsApp…`, `writingAgainSoonAfterResolved…LaterDoesNothing` | OK-tested |
+| 34.45b | STOP and START | As before | WIT `stopMeansNoMoreWhatsApp…`, WalkInWhatsAppIntegrationTest | OK-tested |
+| 34.45c | A new chat message or a voice message, read in an older app's "My requests" | The words as any message; a voice message as a file to open or download | read (`MyMessage`, same fields) | OK-reviewed |
+| 34.45d | Support moves a message and all later ones off a ticket of 700 messages | Only theirs go, with their files; the others are not read; the old ticket is as before them | HIT `movingFromAVeryLongTicket…`, `movingTheMessageThatReopenedIt…` | OK-tested |
+
+### 34e. Continue with Google (the customer's email)
+
+GEI = GoogleEmailIntegrationTest (its own key pair and key server, never Google's).
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.46 | A Google account with a gmail.com address | The verified email, without a code | GEI `aGoogleAccountsEmail…` | OK-tested |
+| 34.47 | Wrong audience, issuer, signature or nonce, run out, unverified | 400 `GOOGLE_TOKEN_INVALID`, one answer for all | GEI `anyTokenThatIsntGooglesForUs…` | OK-tested |
+| 34.48 | The same token again, someone else's nonce, after 10 minutes | Refused; Redis itself keeps a nonce 10 minutes, no longer | GEI `aTokenWorksOnce…`, the helper `nonce` (its time to live) | OK-tested |
+| 34.49 | The address is on another account / isn't Google's to vouch for | 409 `EMAIL_IN_USE` / 400 `GOOGLE_EMAIL_NOT_PROVEN` | GEI `anEmailAnotherAccountHas…` | OK-tested |
+| 34.50 | Replacing a verified email | 403 `PHONE_CODE_REQUIRED` until the code sent to the phone is given; the refusal doesn't use up the token | GEI `replacingAVerifiedEmail…` | OK-tested |
+| 34.51 | Over 20 calls an hour / signed out | 429 / 401 | GEI `triesAreLimited…` | OK-tested |
+| 34.52 | `GOOGLE_SIGN_IN_CLIENT_IDS` not set | 503 `GOOGLE_SIGN_IN_OFF`; the emailed code still works | read (`GoogleEmail`) | OK-reviewed |
+| 34.52a | Google's keys don't answer | 503 `SERVICE_BUSY`; the emailed code still works | GoogleIdTokensTest `aRealLookingToken…` | OK-tested |
+| 34.53 | A text that isn't a token, on a server that has read no key yet | 400, not "try again" | GoogleIdTokensTest `whatIsNoToken…`, GEI `triesAreLimited…` | OK-tested |
+
+### 34f. Notifications on the admin website (V260)
+
+TNI = TeamNotificationsIntegrationTest.
+
+| # | Scenario | What happens | Test | Verdict |
+|---|---|---|---|---|
+| 34.54 | A customer writes three times before support looks | One notification, with the first name and the ticket number, never the words; opening it and a new message make the next | TNI `theHolderIsToldOnceUntilTheyOpenIt…` | OK-tested |
+| 34.55 | The same person's own customer and partner apps | No push there, and nothing in their list or its count | TNI `theHolderIsToldOnce…` (push), `tenBrowsersAPerson…` (the list) | OK-tested |
+| 34.56 | A ticket nobody has; then given to someone | The super admins; then "A ticket for you" to its holder | TNI `aTicketNobodyHas…` | OK-tested |
+| 34.56a | Turning notifications on with a backlog: tickets read, read before this was kept, given but never opened | Only the last is told (over three: one notification) | TNI `aTicketReadBeforeNotificationsWereTurnedOn…` | OK-tested |
+| 34.56b | The helpdesk itself gives a ticket on, because its holder is away; one a super admin read goes to who joins support; one taken by oneself | "A ticket for you" to the new holder, twice; nothing | TNI `aTicketTheHelpdeskGivesOn…`, `aTicketWaitingUnassigned…` | OK-tested |
+| 34.57 | **Many at once:** three new things of a kind; four; five people in a minute | Three notifications; one; "5 tickets need you." | TeamWorkJobTest `threeAtOnce…`, TNI `manyAtOnceAreOneNotification` | OK-tested |
+| 34.57a | **Many at once:** two servers look at the same moment | They take turns: told once | TNI `twoServersLookingAtOnce…` | OK-tested |
+| 34.57b | One module's read fails | The others' notifications go; it is tried again in 15 seconds | TeamWorkJobTest `oneModuleInTrouble…` | OK-tested |
+| 34.58 | The 24-hour acknowledgement or the 7 days come close | Told once, 4 hours before / from day 5 | TNI `aPromiseComingUp…` | OK-tested |
+| 34.59 | "Call me back"; then they write more on that request | One notification, as a call; then one for the message, and the call still waits | TNI `aCallMeBack…` | OK-tested |
+| 34.60 | A salon sent for approval; a live one sends photos again | Whoever checks it, else the super admins | TNI `aSalonSentForApproval…` | OK-tested |
+| 34.60a | A business or person named with a link or a number | "A new business" / "Someone"; a long name is cut | TNI `aNameWithALink…`, LockScreenNameTest | OK-tested |
+| 34.61 | A copied sign-in is used; an admin signs in as every day | The super admins, no name; nothing | TNI `aSecurityAlert…` | OK-tested |
+| 34.62 | Signs out on one of two browsers; signs out, or leaves the team, with one still waiting; an 11th browser | Only the other is told; it isn't sent, nor anything later; the oldest goes | TNI `signingOutOnOneBrowser…`, `signingOutOrLeavingTheTeam…`, `tenBrowsersAPerson…` | OK-tested |
+| 34.63 | Someone not on the team; an address inside our network; two people on one browser | 404 / 400 / the last one signed in has it | TNI `onlyTheTeamCanTurnItOn…` | OK-tested |
+| 34.64 | Refunds and cancels failing: 2, still 2, 1, 2 again | Told, silent, silent, told | TNI `paymentsAreToldAgain…`, PaymentTeamWorkTest | OK-tested |
+| 34.65 | Support opens the request | Their messages say Seen | SCI `theirMessagesSaySeen…` | OK-tested |
+| 34.67 | A salon picks an ordinary level; a brand level with no names; a brand level with names; only the branch name again | Ordinary: its level at once. Brand: 400 naming the missing name; with both, it waits (`levelRequested`) and customers still see the old level | SPLI `anOrdinaryLevelIsTheSalonsAtOnce…`, `aNewSalonSendsItsLevel…` | OK-tested |
+| 34.68 | A brand level approved before the brand is linked; brand made twice with other capitals; linked; a second branch; one branch suspended | BRAND_NOT_LINKED; one brand (BRAND_EXISTS); approved, customers see our team's name and the branches count (2, then 1) | SPLI `aBrandIsApprovedOnlyOnceOurTeamLinkedIt…` | OK-tested |
+| 34.69 | Our team corrects the level; sets the one already set; agrees with what was asked | Owner told once with the old level; no second message; no message when it agrees | SPLI `theOwnerIsToldWhenOurTeamCorrects…`, `aLiveSalonThatAsksForABrand…` | OK-tested |
+| 34.70 | Customers filter by level and category with a search word; paused salons; a page past the first | The count equals the list each time; paused ones are in neither; each salon once over the pages | SPLI `customersFilterByLevelAndTheCountIs…`, `theCountIsRightPastTheListsFirstPage` | OK-tested |
+| 34.71 | The owner reads his photos; a barber reads them; 2 to 6 inside photos, doubles, the front photo, another salon's file, 7 | Each with its state and no camera claim; no owner photo for the barber; 400 naming `insidePhotoFileIds` | SPLI `theOwnerSeesEveryPhoto…`, `insidePhotosAreThisSalons…` | OK-tested |
+| 34.72 | Our team sends the front and one inside photo back; the owner takes only those again; Submit before | Others `OK`; old apps get the general reasons; Submit 409 with `photoIds` until retaken | SPLI `ourTeamSendsPhotosBackOneByOne…`, `aMarkMustFitItsPhoto…` | OK-tested |
+| 34.73 | Approve without comparing the owner; with it; a new front photo later | OWNER_NOT_CHECKED; approved and written on the timeline; no second comparison | SPLI `theOwnersPhotoIsComparedOnce…` | OK-tested |
+| 34.74 | A live salon sends new photos; our team fixes one; approves early; the owner replaces it | Customers keep the approved ones; PHOTOS_NOT_CHECKED; new ones show only after approval; replaced rows go | SPLI `customersGoOnSeeingTheApprovedPhotos…`, `aLiveSalonTakesAPhotoAway…` | OK-tested |
+| 34.75 | Approve and send back at the same moment; the owner or a salon's own member sets a level | One of the two counts; 403 / OWN_SHOP | SPLI `ofTwoDecisionsAtTheSameMoment…`, `onlyOurTeamSetsALevel…` | OK-tested |
+| 34.76 | A salon adds a trade licence; one it added before; a kirana's | 409 LICENCE_NOT_NEEDED; never read, reminded or badged, can be removed; a kirana's unchanged | LCI `aSalonsLicenceIsNeverAskedFor…`, SVI `aLicenceASalonAddedBefore…`, `ShopRecheckTest` | OK-tested |
+| 34.77 | A walk-in with today's yes, on Start; its services end; the next visit | The thank-you goes at the end (salon, code), once per salon ever; no monthly count | WWI `theThankYouGoesWhenTheServicesEnd…` | OK-tested |
+| 34.78 | Finished early; a kept walk-in started 5 minutes late | At Finish; at the new end | WWI `aFinishedWalkInIsThankedThen…` | OK-tested |
+| 34.79 | The number has an account; the visit is cancelled; it ends at 21:15 | HAS_APP; not sent; at 10:00 the next day | WWI `noThankYouToANumberWithAnAccount…` | OK-tested |
+| 34.80 | Old words (17 Dec), none, V1; a birthday from an older app; the old kinds waiting | Kept but no thank-you / 400 / ignored / SKIPPED RETIRED | WWI `aYesStaysUntilAnUntick…`, `theKindsThatWentAreNeverSent`, `aWalkInsBirthdayIsNotKeptAnyMore` | OK-tested |
+| 34.81 | A walk-in's come-back: number with an account, without, after a STOP, on Start | In the app; none; still in the app; none | WWI `aWalkInsComeBackGoesInTheApp…` | OK-tested |
+| 34.82 | Three salons' come-backs due at 10:00, one closed that day | Latest visited at 10:00, next at 12:00, the closed one at 08:00 its next open day | WWI `severalSalonsComeBacksGoTwoHoursApart…` | OK-tested |
+| 34.83 | Eight salons wish one person, one closed that day; a salon opening at 11:00; still waiting at midnight | 6 wishes 2 hours apart by latest visit, the oldest left out, none from the closed one; waits for 11:00; LATE | WWI `birthdayWishesGoTwoHoursApart…`, `aWishWaitsForItsSalonToOpen…` | OK-tested |
+| 34.84 | The salon's line: set, changed after a wish was queued, removed; links, digits, a line break, 101 letters, a helper, Start | Added when each goes; 400 naming the field; 403; 409 PLAN_FEATURE | WWI `theSalonsLineGoes…`, `theSalonsLineIsOneShortLine…` | OK-tested |
+| 34.85 | A visit ends; a walk-in whose number has an account; someone else's account; a new account, a helper, rated within 30 days | Asked at once; that account sees and rates it, can't cancel; 404; never asked | SVI `whenTheVisitEnds…`, `finishingEarly…`, WWI `aWalkInWithAnAccountIsAsked…`, `noRatingRequestForAnAccount…` | OK-tested |
+| 34.66 | The backend is rolled back with team notifications waiting | The old code would send them to the person's own app: they are cancelled first (api.md, section 0) | by hand, in the rollback steps | Procedure |
+
+### 34h. The thank-you through MSG91 (V272–V274; WHATSAPP_PROVIDER=msg91)
+
+M91I = Msg91WhatsAppIntegrationTest, M91 = Msg91WhatsAppTest, M91S = Msg91SettingsTest, M91W = Msg91WebhookTest. What
+webhook events are matched on: our message id (CRQID) and the 10-digit number in customerNumber; Meta's user id (BSUID)
+beside them, learned only from a report of our own message naming both.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 34.86 | A thank-you is due | One call to MSG91: JSON body, one number, CRQID = our message id, body_1 salon, body_2 its code, `authkey` header, no query string; SENT with MSG91's request id | M91 `theThankYouGoesAsOneNumber…`, M91I `theThankYouGoesThroughMsg91…` | OK-tested |
+| 34.87 | MSG91 answers 2xx with hasError; 2xx without request_id, not JSON or empty; 502/504; no answer | FAILED (clear, the day's person given back); UNKNOWN, never sent again, counts kept | M91 `hasErrorIsAClearRefusal…`, `gatewaysAndNoAnswer…`, M91I `aClearRefusalGivesBack…` | OK-tested |
+| 34.88 | MSG91 answers 429 or 500/503; 400/401/403 | Tried again later; FAILED | M91 `gatewaysAndNoAnswer…` | OK-tested |
+| 34.89 | Anything but a template through MSG91 (a STOP reply, START's T4, support's replies, media) | Never asked: NOT_SET_UP in the queue; NOT_WITH_MSG91 without a call | M91 `onlyTemplatesGoThroughMsg91…` | OK-tested |
+| 34.90 | msg91 without the number or key, with WHATSAPP_ENABLED on, over http, with a short secret | The server refuses to start | M91S `msg91RefusesToStart…` | OK-tested |
+| 34.91 | Webhook: wrong, empty or no secret; the previous secret while changing; no secret set | 403 BAD_SECRET, nothing read or kept; accepted; everything refused | M91S `theCurrentAndThePrevious…`, M91I `aWrongOrMissingSecret…` | OK-tested |
+| 34.92 | 10 wrong secrets in an hour | One alert to the super admins (WHATSAPP_WEBHOOK), at most one an hour | M91I `aWrongOrMissingSecret…` (the count) | OK-tested (the count), OK-untested (the email) |
+| 34.93 | Webhook body over 64 KB; not JSON; an unknown event; another integrated number; older than 7 days | 413 before anything reads it; 200, nothing kept | M91I `aWrongOrMissingSecret…`, M91W `notOursIsNotKept` | OK-tested |
+| 34.94 | **Many at once:** the same report delivered twice (MSG91 retries) | Kept once by message id + status + event type: `{"received": 0}` the second time | M91I `theThankYouGoes…`, M91W `aReportIsKept…` | OK-tested |
+| 34.95 | Reports out of order: delivered, then an older sent, a failed after delivered, then read | DELIVERED stays, then READ: forward only | M91I `theThankYouGoes…` | OK-tested |
+| 34.96 | A report with our id but another number; a report for an id that isn't ours | Ignored | M91I `theThankYouGoes…` | OK-tested |
+| 34.97 | **Many at once:** MSG91's report comes before its answer to us | Kept, tried again after 10 s, 30 s, 2, 10, 30 minutes; recorded once our send is | M91I `aReportThatComesBeforeOurSend…` | OK-tested |
+| 34.98 | A report naming only Meta's user id; a STOP naming only a user id we learned; one we never saw | Matched by our id alone; the phone stops; not acted on (logged) | M91I `aStopWithOnlyMetasUserId…`, M91W `metasUserIdIsKept…` | OK-tested (the unknown one: a GAP, see README) |
+| 34.99 | STOP; an older START arriving late; a newer START; an older STOP arriving last | Opt-out and waiting thank-yous cancelled; stays stopped; undone; stays started | M91I `stopStopsTheThankYou…` | OK-tested |
+| 34.100 | They write anything else to our number | Not kept at all (no ticket, nothing saved) | M91I `stopStopsTheThankYou…`, M91W `anIncomingMessage…` | OK-tested |
+| 34.101 | The support number's old webhook is called with an MSG91 body | 404 (WHATSAPP_ENABLED stays off with msg91), no inbox row, no ticket | M91I `theSupportNumbersOldWebhook…` | OK-tested |
+| 34.102 | The day's people are used up; a phone counted in the last 24 hours | It costs nothing (its count moves to now); the others wait, in one statement, until the oldest count + 24 h (or the next 10:00) | M91I `aPhoneCountedToday…` | OK-tested |
+| 34.103 | **Many at once:** two servers decide the last place at the same moment | One lock: one goes, the other waits for room; the lock is gone before MSG91 is called | M91I `twoServersAtOnce…` | OK-tested |
+| 34.104 | **Many at once:** one salon has many due, another one | Each salon one a round, the one waiting longest first | M91I `eachSalonSendsOneARound…` | OK-tested |
+| 34.105 | Pause by support, without a reason, by a super admin; then resume | 403 SUPER_ADMIN_ONLY; 400 VALIDATION_FAILED; nothing goes, dates unchanged, `/admin/system/whatsapp` paused; goes again, both logged | M91I `onlyASuperAdminPauses…` | OK-tested |
+| 34.106 | Thank-yous went, no report for 6 hours | One alert (WHATSAPP_REPORTS) for those 6 to 7 hours old, each once | M91I `aMissingReportIsAnAlert…` | OK-tested |
+| 34.107 | The event's time: India time without a zone, ISO, epoch s/ms, in the future, nonsense | Read; never later than now | M91W `theEventsOwnTime…` | OK-tested |
+| 34.108 | WHATSAPP_PROVIDER left as cloud | Today's provider, unchanged: every existing WhatsApp test | WWI, WhatsAppIntegrationTest | OK-tested |
+| 34.109 | The rater's walk-in visit named in the support chat; someone else names it | 201, `visit.bookingNo` null; 404 BOOKING_NOT_FOUND | WWI `theRaterMayNameTheWalkInVisitToSupport…` | OK-tested |
+| 34.110 | The rater starts working at that salon after being asked | `rateUntil` null on the visit, and POST rating 409 OWN_SALON (the same rule) | WWI `theRaterMayNameTheWalkInVisitToSupport…` | OK-tested |
+| 34.111 | Support deletes the last salon's copy of a number | Its day count, STOP/START word and user id go; the opt-out stays | M91I `supportsDeleteOfTheLastSalonsNumber…` | OK-tested |
+| 34.112 | An account is deleted | Its number's day count, words and user ids go; others' stay | M91I `aDeletedAccountsNumberLoses…` | OK-tested |
+| 34.113 | The hourly retention job; a word less than a day old | What no salon holds goes; the fresh word stays (a late STOP/START still ordered) | M91I `theRetentionJobTakesWhatNoSalonHolds…` | OK-tested |
+| 34.114 | A come-back "a month" ago in Hindi or Marathi; a Telugu salon name; a come-back with no service name | "एक महीना पहले…आए थे" / "एक महिना आधी…"; ZWNJ before the ending; its own words in te/kn/mr, "visit" in hi/ta, English unchanged | PanelNoticeTextsTest `comeBacksAgreeInHindiAndMarathi…` | OK-tested |
+| 34.115 | ADDRESS_LOCKED and SUBSCRIPTION_NOT_STARTED | "checked by our team, so only we can change it" / "when our team approves it" (apps' server.json keyed by these) | by reading; the apps' e2e | OK-untested here |
+| 34.116 | One friendly account: two walk-ins the same day; two ratings within 30 days | One request at a time; the second rating 409 RATED_RECENTLY | WWI `oneFriendlyAccountGetsOneRequestAtATime…` | OK-tested |
+| 34.117 | The number comes back 100 days after its thank-you | ALREADY_THANKED (lasting mark); the mark goes with the number | WWI `onceEverStillHolds…`, `aClearRefusalTakesTheMarkBack…` | OK-tested |
+| 34.118 | A renamed salon; a name with a number, a link, a line break, a direction mark | The approved name goes; SKIPPED BAD_VALUE | WWI `theThankYouNamesTheApprovedName…` | OK-tested |
+| 34.119 | A walk-in's come-back: reminders off, an account newer than the walk-in, staff there | None, and the Dashboard doesn't count them | WWI `aWalkInsComeBackRespectsTheAccountsSwitch…` | OK-tested |
+| 34.120 | msg91 on in production without the webhook secret | Refuses to start | ProductionSafetyCheckTest `msg91WithoutItsWebhookSecret…` | OK-tested |
+| 34.121 | A field agent: a brand level, a link, a new brand | 403 SUPER_ADMIN_ONLY | SalonPhotosAndLevelIT `onlyASuperAdminMakesBrands…` | OK-tested |
+| 34.122 | **Many at once:** 51 new yeses at one salon in a day | Thank-yous held (HELD), super admins told once; support can't release, a super admin can | WWI `moreThan50NewYeses…` | OK-tested |
+| 34.123 | A salon hidden for not paying | SKIPPED UNPAID | WWI `noThankYouInTheNameOfASalonHidden…` | OK-tested |
+| 34.124 | A Start salon with a line from its trial | Its come-backs go without it; removing it works, setting one 409 | SalonVisitsIT `aStartSalonsComeBacksGoWithoutItsOwnLine…` | OK-tested |
+| 34.125 | An older partner app asks about a number | `available` false (no tick) | WWI `theThankYouGoesWhenTheServicesEnd…` | OK-tested |
+| 34.126 | **Many at once:** an old server runs during the switch or after a rollback | It never claims READY rows; its walk-in birthdays are erased hourly | WWI `theThankYouGoesWhenTheServicesEnd…`, `aNumberGoes12Months…` | OK-tested (the old server itself: by reading) |
+| 34.127 | A number deleted within its 24 hours; a kept walk-in not started at its end; a START with no time | The slot stays until its 24 hours end; it waits (NOT_STARTED); counted as the oldest, a STOP stays | M91I `supportsDeleteOfTheLastSalons…`, WWI `aKeptWalkInThatNeverStarted…`, M91W `aStartWithoutATime…` | OK-tested |
+| 34.128 | An account is deleted with in-app messages waiting | They go at once | M91I `aDeletedAccountsNumberLoses…` | OK-tested |
+| 34.129 | An account whose number walked in (never booked) has a birthday | Wished in the app by that salon; not by an account made after the walk-in | WWI `anAccountWhoseNumberWalkedIn…` | OK-tested |
+| 34.130 | The rater looks at their past bookings later; someone else does | The walk-in visit is there, read-only, bookingNo null; not in anyone else's | WWI `theRaterMayNameTheWalkInVisitToSupport…` | OK-tested |
+| 34.131 | An online customer's come-back at a Start salon; at a Grow salon | None (SKIPPED PLAN, decided when it goes); in the app at 10:00 with the booking's services in its link | SalonVisitsIT `onStartAnAppCustomersComeBackReminderGoesNowhere`, `theComeBackReminderGoesAtTenOnTheDay…` | OK-tested |
+| 34.132 | 51 new yeses after 21:00 (thank-yous go next morning); a held salon the day after; 60 regulars ticked again | Held by the yes's own day; stays held until a super admin releases it; regulars don't count | WWI `aHoldStaysTheNextDay…`, `regularsTickedAgainDontSetOffTheBrake` | OK-tested |
+| 34.133 | The salon's line: 98765/43210, 98765x43210, 98765,43210; "Ask for Dr. Raju", "Open 10am to 8pm, 20% off" | 400; 200 | WWI `theSalonsLineIsOneShortLine…` | OK-tested |

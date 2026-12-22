@@ -274,7 +274,20 @@ public class SalonNotices {
         Who to = barber(moved.staffId());
         Who from = barber(before.staffId());
         Who who = moved.isBooking() ? customer(moved) : guest(moved);
-        if (moved.isBooking()) {
+        if (moved.isBooking() && moved.requestedStaffId() != null
+                && !moved.staffId().equals(moved.requestedStaffId())) {
+            // It is with someone they didn't choose, each time it is given on (Raju, then Suresh, then Imran): said
+            // plainly, with what they can do about it. Given back to the one they asked for: the usual message
+            Who asked = barber(moved.requestedStaffId());
+            notifications.queue(new Notice(moved.customerId(), "BOOKING_YOUR_BARBER_CHANGED", moved.id(), now,
+                    "Your barber changed",
+                    "You asked for " + asked.english() + " at " + salon.name() + ". Your booking on "
+                            + DAY_TIME.format(moved.startsAt()) + " is now with " + to.english()
+                            + ". You can keep it, move it or cancel it.",
+                    url(moved), Map.of())
+                    .in("BOOKING_YOUR_BARBER_CHANGED", Map.of("from", asked.value(), "salon", salon.name(), "when",
+                            new DayTime(moved.startsAt()), "to", to.value())));
+        } else if (moved.isBooking()) {
             notifications.queue(new Notice(moved.customerId(), "BOOKING_BARBER_CHANGED", moved.id(), now,
                     "Your barber changed",
                     salon.name() + ", " + DAY_TIME.format(moved.startsAt()) + ": now with " + to.english()

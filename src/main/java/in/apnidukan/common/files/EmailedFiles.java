@@ -16,6 +16,9 @@ public interface EmailedFiles {
      */
     Optional<byte[]> takeInbound(String key, int max);
 
+    /** A raw email parked the same way that nobody needs (it goes on no ticket): deleted soon, never read. */
+    void dropInbound(String key);
+
     /**
      * Stores one file of an email as a ticket file (a cleaned JPEG for a JPEG or PNG photo; a PDF; an MP4, MOV or WebM
      * video), to go with the email's message. Deleted after a day unless a message carries it (as an upload from the

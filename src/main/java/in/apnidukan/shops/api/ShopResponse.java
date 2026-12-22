@@ -1,5 +1,7 @@
 package in.apnidukan.shops.api;
 
+import in.apnidukan.common.context.SalonLevel;
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.shops.domain.LicenceCheckReason;
 import in.apnidukan.shops.domain.LicenceCheckStatus;
 import in.apnidukan.shops.domain.RegistrationDocType;
@@ -8,6 +10,7 @@ import in.apnidukan.shops.domain.ShopDetails;
 import in.apnidukan.shops.domain.ShopRole;
 import in.apnidukan.shops.domain.ShopStatus;
 import in.apnidukan.shops.domain.ShopType;
+import in.apnidukan.shops.domain.StaffCount;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -45,6 +48,11 @@ import java.util.UUID;
  *                     owner's only
  * @param addressLocked the address and pin were verified by the field team: the owner can't change them any more
  *                     (PATCH /shops/me answers 409 ADDRESS_LOCKED); the field team does
+ * @param category     what kind of salon it is, as the owner said; null until picked, and for a kirana
+ * @param staffCount   how many people work there, as the owner said; null as category, and for barbers
+ * @param level        the level customers see; null for none
+ * @param levelRequested a brand level that waits for our team; null for none, and for barbers (so are the names)
+ * @param brandName    the owner's words for his brand, with a brand level; {@code branchName}: for this branch
  */
 public record ShopResponse(UUID id, long shopCode, String name, String ownerName, String addressLine, String area,
                            String city, String pincode, BigDecimal latitude, BigDecimal longitude, String gstin,
@@ -55,7 +63,8 @@ public record ShopResponse(UUID id, long shopCode, String name, String ownerName
                            LicenceCheckReason licenceCheckReason, LocalDate licenceValidUntil,
                            Instant licenceCheckSince, tools.jackson.databind.JsonNode licenceRead, long version,
                            Instant createdAt, Instant updatedAt, Instant recheckSince, boolean addressLocked,
-                           java.util.List<String> statusReasonCodes) {
+                           java.util.List<String> statusReasonCodes, SalonCategory category, StaffCount staffCount,
+                           SalonLevel level, SalonLevel levelRequested, String brandName, String branchName) {
 
     private static final tools.jackson.databind.json.JsonMapper READ =
             tools.jackson.databind.json.JsonMapper.builder().build();
@@ -65,7 +74,8 @@ public record ShopResponse(UUID id, long shopCode, String name, String ownerName
         return new ShopResponse(id, shopCode, name, ownerName, addressLine, area, city, pincode, latitude, longitude,
                 null, null, status, null, type, myRole, null, shopPhotoFileId, null, null, null, null, null, null, null,
                 null, null, version,
-                createdAt, updatedAt, null, addressLocked, java.util.List.of());
+                createdAt, updatedAt, null, addressLocked, java.util.List.of(), category, null,
+                level, null, null, null);
     }
 
     public static ShopResponse from(Shop shop, ShopRole myRole) {
@@ -85,6 +95,7 @@ public record ShopResponse(UUID id, long shopCode, String name, String ownerName
                 owner && shop.getLicenceExtract() != null ? READ.readTree(shop.getLicenceExtract()) : null,
                 shop.getVersion(),
                 shop.getCreatedAt(), shop.getUpdatedAt(), myRole == ShopRole.OWNER ? shop.getRecheckSince() : null,
-                shop.addressLocked(), shop.statusReasonCodes());
+                shop.addressLocked(), shop.statusReasonCodes(), shop.salonCategory(), shop.salonStaffCount(),
+                shop.salonLevel(), shop.salonLevelRequested(), shop.salonBrandName(), shop.salonBranchName());
     }
 }

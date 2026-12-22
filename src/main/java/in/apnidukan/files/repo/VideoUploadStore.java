@@ -93,6 +93,14 @@ public class VideoUploadStore {
         return n == null ? 0 : n;
     }
 
+    /** The sizes of this person's ticket videos still on their way (links given since then, not completed). */
+    public long personalBytesSince(UUID userId, Instant since) {
+        Long n = jdbc.queryForObject("SELECT coalesce(sum(size_bytes), 0) FROM video_uploads WHERE shop_id IS NULL "
+                + "AND created_by = ? AND created_at >= ? AND file_id IS NULL", Long.class, userId,
+                Timestamp.from(since));
+        return n == null ? 0 : n;
+    }
+
     /** Whether some upload completed with this file (it may have been purged or replaced since). */
     public boolean completedWith(UUID fileId) {
         return !jdbc.queryForList("SELECT 1 FROM video_uploads WHERE file_id = ? LIMIT 1", Integer.class, fileId)

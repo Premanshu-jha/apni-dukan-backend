@@ -1,6 +1,10 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.shops.repo.ShopPhotoStore;
+import in.apnidukan.shops.repo.BrandStore;
+import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.PaymentsReady;
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.shops.domain.Shop;
 import in.apnidukan.shops.domain.ShopDetails;
@@ -33,11 +37,23 @@ public class ShopDirectoryService implements ShopDirectory {
      * and returns one page. Distances are on a sphere (use_spheroid = false): within 0.3% of the exact earth, the
      * same function for the filter, the sort and the page cursor, and cheaper.
      */
-    private static final String NEARBY_SQL = "WITH p AS (SELECT ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography AS g) "
-            + "SELECT s.id, s.name, s.address_line, s.area, s.city, s.pincode, s.latitude, s.longitude, s.status, "
-            + "s.type, s.shop_photo_file_id, ST_Distance(s.location, p.g, false) AS metres "
-            + "FROM shops s, p "
-            + "WHERE s.status = 'APPROVED' AND s.type = ? AND ST_DWithin(s.location, p.g, ?, false)";
+    private static final String POINT = "WITH p AS (SELECT ST_SetSRID(ST_MakePoint(?, ?), 4326)::geography AS g) ";
+    private static final String CARD = "SELECT s.id, s.name, s.address_line, s.area, s.city, s.pincode, s.latitude, "
+            + "s.longitude, s.status, s.type, COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) AS photo_file_id, "
+            + "s.category, s.level, CASE WHEN s.level IN ('CITY_BRAND', 'BIG_BRAND') THEN (SELECT b.name FROM brands b "
+            + "WHERE b.id = s.brand_id) END AS brand_name, ST_Distance(s.location, p.g, false) AS metres FROM shops s, p ";
+    private static final String NEAR = "WHERE s.status = 'APPROVED' AND s.type = ? "
+            + "AND ST_DWithin(s.location, p.g, ?, false)";
+
+    /**
+     * The city's salons outside the radius (those inside are the first part's), by pincode: the pincodes come as one
+     * comma-separated text. The type is written out, as ix_shops_salon_pincode is for salons only.
+     */
+    private static final String IN_CITY = "WHERE s.status = 'APPROVED' AND s.type = 'SALON' "
+            + "AND s.pincode = ANY (string_to_array(?, ',')) AND NOT ST_DWithin(s.location, p.g, ?, false)";
+
+    private static final String OF_CATEGORY = " AND s.category = ANY (string_to_array(?, ','))";
+    private static final String OF_LEVEL = " AND s.level = ANY (string_to_array(?, ','))";
 
     /** Deepak 7: shops whose owner is a test account (the Play review salon), for real customers. */
     private static final String NOT_TEST_SALON = " AND NOT EXISTS (SELECT 1 FROM shop_members o JOIN users ou "
@@ -83,9 +99,13 @@ public class ShopDirectoryService implements ShopDirectory {
     private final ReadCopy listReads;
     private final Clock clock;
     private final PaymentsReady payments;
+    private final ShopPhotoStore photos;
+    private final BrandStore brands;
 
     public ShopDirectoryService(ShopRepository shops, JdbcTemplate jdbc, ReadCopy readCopy, Clock clock,
-                                PaymentsReady payments) {
+                                PaymentsReady payments, ShopPhotoStore photos, BrandStore brands) {
+        this.photos = photos;
+        this.brands = brands;
         this.payments = payments;
         this.shops = shops;
         this.jdbc = jdbc;
@@ -121,7 +141,8 @@ public class ShopDirectoryService implements ShopDirectory {
     @Override
     public boolean usesFile(UUID fileId) {
         return shops.existsByOwnerPhotoFileIdOrShopPhotoFileIdOrShopVideoFileId(fileId, fileId, fileId)
-                || shops.existsByRegistrationDocFileId(fileId);
+                || shops.existsByRegistrationDocFileId(fileId) || shops.existsByShownPhotoFileId(fileId)
+                || photos.uses(fileId);
     }
 
     @Override
@@ -130,6 +151,22 @@ public class ShopDirectoryService implements ShopDirectory {
         Map<UUID, ShopCard> out = new HashMap<>();
         if (!shopIds.isEmpty()) {
             shops.findAllById(new HashSet<>(shopIds)).forEach(s -> out.put(s.getId(), card(s)));
+        }
+        return out;
+    }
+
+    private static final String OWNER_PHONES = "SELECT m.shop_id, u.phone FROM shop_members m JOIN users u ON u.id = m.user_id "
+            + "WHERE m.role = 'OWNER' AND m.shop_id = ANY (?) AND u.phone IS NOT NULL";
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> ownerPhones(Collection<UUID> shopIds) {
+        Map<UUID, String> out = new HashMap<>();
+        if (!shopIds.isEmpty()) {
+            jdbc.query(OWNER_PHONES, ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid",
+                    new HashSet<>(shopIds).toArray())), rs -> {
+                out.put(rs.getObject("shop_id", UUID.class), rs.getString("phone"));
+            });
         }
         return out;
     }
@@ -146,14 +183,92 @@ public class ShopDirectoryService implements ShopDirectory {
         shops.holdAgainstBookings(shopId);
     }
 
-    /** No transaction: one statement, read from the read copy when there is one (holding none of the main's). */
+    /**
+     * No transaction: one statement, read from the read copy when there is one (holding none of the main's). With a
+     * city (Reach.cityPincodes) and a search, a second part of the same statement finds the salons outside the radius
+     * whose own name matches, by their pincode (ix_shops_salon_pincode, V98). Each part is ordered, starts after the
+     * cursor and stops at the page's size by itself, so together they hold the page, read from two short lists.
+     */
     @Override
     public List<ShopCard> nearby(String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
                                  int radiusMetres, int limit, Cursor after, boolean skipPausedSalons,
-                                 Search search, boolean withTestSalons) {
-        StringBuilder sql = new StringBuilder(NEARBY_SQL);
-        List<Object> args = new ArrayList<>(List.of(longitude.doubleValue(), latitude.doubleValue(), type,
-                (double) radiusMetres));
+                                 Search search, boolean withTestSalons, Reach reach) {
+        List<Object> args = new ArrayList<>();
+        String sql = found(args, type, latitude, longitude, radiusMetres, limit, after, skipPausedSalons, search,
+                withTestSalons, reach, false);
+        return listReads.read(read -> read.query(sql, (rs, i) -> {
+            double metres = rs.getDouble("metres");
+            String category = rs.getString("category");
+            String level = rs.getString("level");
+            return new ShopCard(rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("address_line"),
+                    rs.getString("area"), rs.getString("city"), rs.getString("pincode"),
+                    rs.getBigDecimal("latitude"), rs.getBigDecimal("longitude"), rs.getString("status"),
+                    rs.getString("type"), rs.getObject("photo_file_id", UUID.class),
+                    Math.round(metres / 100.0) / 10.0, metres,
+                    category == null ? null : SalonCategory.valueOf(category),
+                    level == null ? null : SalonLevel.valueOf(level), rs.getString("brand_name"));
+        }, args.toArray()));
+    }
+
+    @Override
+    public int countNearby(String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
+                           int radiusMetres, int most, boolean skipPausedSalons, Search search,
+                           boolean withTestSalons, Reach reach) {
+        List<Object> args = new ArrayList<>();
+        String sql = found(args, type, latitude, longitude, radiusMetres, most, null, skipPausedSalons, search,
+                withTestSalons, reach, true);
+        List<Integer> n = listReads.read(read -> read.query(sql, (rs, i) -> rs.getInt(1), args.toArray()));
+        return n.isEmpty() ? 0 : n.get(0);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public SalonLooks salonLooks(UUID shopId) {
+        Shop shop = shops.findById(shopId).orElseThrow();
+        Brand brand = brands.find(shop.salonBrandId()).map(b -> new Brand(b.name(), shop.salonBranchName(), b.branches()))
+                .orElse(null);
+        return new SalonLooks(photos.insideShown(shopId, ShopPhotos.INSIDE_MAX), brand);
+    }
+
+    private static final String COUNT_OF = "SELECT count(*) FROM (";
+
+    /** The statement of nearby(), its parameters added to {@code args}; {@code counted}: only how many rows it gives. */
+    private String found(List<Object> args, String type, java.math.BigDecimal latitude, java.math.BigDecimal longitude,
+                         int radiusMetres, int limit, Cursor after, boolean skipPausedSalons, Search search,
+                         boolean withTestSalons, Reach reach, boolean counted) {
+        boolean wholeCity = search != null && "SALON".equals(type) && !reach.cityPincodes().isEmpty();
+        StringBuilder sql = new StringBuilder(counted ? COUNT_OF : "").append(POINT);
+        args.addAll(List.of(longitude.doubleValue(), latitude.doubleValue()));
+        sql.append(wholeCity ? "SELECT * FROM ((" : "").append(CARD).append(NEAR);
+        args.add(type);
+        args.add((double) radiusMetres);
+        narrow(sql, args, skipPausedSalons, withTestSalons, reach);
+        if (search != null) {
+            sql.append(" AND (").append(search.textMatches("lower(s.name)"));
+            args.addAll(search.textArgs());
+            sql.append(SERVICE_MATCHES).append(search.textMatches("lower(v.name)"));
+            args.addAll(search.textArgs());
+            sql.append(SERVICE_DONE);
+            args.add(String.join(",", search.serviceIcons()));
+        }
+        page(sql, args, after, limit);
+        if (wholeCity) {
+            sql.append(") UNION ALL (").append(CARD).append(IN_CITY);
+            args.add(String.join(",", reach.cityPincodes()));
+            args.add((double) radiusMetres);
+            narrow(sql, args, skipPausedSalons, withTestSalons, reach);
+            sql.append(" AND ").append(search.textMatches("lower(s.name)"));
+            args.addAll(search.textArgs());
+            page(sql, args, after, limit);
+            sql.append(")) found ORDER BY metres, id LIMIT ?");
+            args.add(limit);
+        }
+        return (counted ? sql.append(") counted") : sql).toString();
+    }
+
+    /** What both parts leave out: paused and lapsed salons, test salons, and other categories than those asked for. */
+    private void narrow(StringBuilder sql, List<Object> args, boolean skipPausedSalons, boolean withTestSalons,
+                        Reach reach) {
         if (skipPausedSalons) {
             sql.append(NOT_PAUSED);
             args.add(Timestamp.from(Instant.now(clock)));
@@ -165,14 +280,19 @@ public class ShopDirectoryService implements ShopDirectory {
         if (!withTestSalons) {
             sql.append(NOT_TEST_SALON);
         }
-        if (search != null) {
-            sql.append(" AND (").append(search.textMatches("lower(s.name)"));
-            args.addAll(search.textArgs());
-            sql.append(SERVICE_MATCHES).append(search.textMatches("lower(v.name)"));
-            args.addAll(search.textArgs());
-            sql.append(SERVICE_DONE);
-            args.add(String.join(",", search.serviceIcons()));
+        if (!reach.categories().isEmpty()) {
+            sql.append(OF_CATEGORY);
+            args.add(reach.categories().stream().map(Enum::name).sorted()
+                    .collect(java.util.stream.Collectors.joining(",")));
         }
+        if (!reach.levels().isEmpty()) {
+            sql.append(OF_LEVEL);
+            args.add(reach.levels().stream().map(Enum::name).sorted()
+                    .collect(java.util.stream.Collectors.joining(",")));
+        }
+    }
+
+    private static void page(StringBuilder sql, List<Object> args, Cursor after, int limit) {
         if (after != null) {
             sql.append(AFTER);
             args.add(after.distanceMetres());
@@ -180,19 +300,12 @@ public class ShopDirectoryService implements ShopDirectory {
         }
         sql.append(" ORDER BY metres, s.id LIMIT ?");
         args.add(limit);
-        return listReads.read(read -> read.query(sql.toString(), (rs, i) -> {
-            double metres = rs.getDouble("metres");
-            return new ShopCard(rs.getObject("id", UUID.class), rs.getString("name"), rs.getString("address_line"),
-                    rs.getString("area"), rs.getString("city"), rs.getString("pincode"),
-                    rs.getBigDecimal("latitude"), rs.getBigDecimal("longitude"), rs.getString("status"),
-                    rs.getString("type"), rs.getObject("shop_photo_file_id", UUID.class),
-                    Math.round(metres / 100.0) / 10.0, metres);
-        }, args.toArray()));
     }
 
     private static ShopCard card(Shop s) {
         ShopDetails d = s.details();
         return new ShopCard(s.getId(), d.name(), d.addressLine(), d.area(), d.city(), d.pincode(), d.latitude(),
-                d.longitude(), s.getStatus().name(), s.getType().name(), s.getShopPhotoFileId(), null, null);
+                d.longitude(), s.getStatus().name(), s.getType().name(), s.customerPhotoFileId(), null, null,
+                s.salonCategory(), s.salonLevel(), null);
     }
 }

@@ -45,7 +45,8 @@ class ShopDirectoryNearbyTest {
     private final PaymentsReady payments = mock(PaymentsReady.class);
     private final ShopDirectoryService directory = new ShopDirectoryService(mock(ShopRepository.class), jdbc,
             new ReadCopy(jdbc, "", "", "", 10, "5s"),
-            Clock.fixed(Instant.parse("2026-11-10T04:30:00Z"), ZoneOffset.UTC), payments);
+            Clock.fixed(Instant.parse("2026-11-10T04:30:00Z"), ZoneOffset.UTC), payments,
+            mock(in.apnidukan.shops.repo.ShopPhotoStore.class), mock(in.apnidukan.shops.repo.BrandStore.class));
 
     private String nearby(ShopDirectory.Search search, ShopDirectory.Cursor after) {
         directory.nearby("SALON", new BigDecimal("17.466"), new BigDecimal("78.365"), 2000, 30, after, true, search);
@@ -77,6 +78,30 @@ class ShopDirectoryNearbyTest {
         assertThat(sql).contains("o.role = 'OWNER' AND ou.test_account");
         assertThat(sql.indexOf("test_account")).isLessThan(sql.indexOf("ORDER BY metres, s.id"));
         assertThat(sql.chars().filter(c -> c == '?').count()).as(sql).isEqualTo(jdbc.args.get(0).size());
+    }
+
+    @Test
+    void withACityASecondPartFindsItsSalonsByNameOnlyAndWithoutASearchNothingChanges() {
+        when(payments.ready()).thenReturn(true);
+        ShopDirectory.Reach city = new ShopDirectory.Reach(List.of("500084", "500003"),
+                java.util.Set.of(in.apnidukan.common.context.SalonCategory.MENS_SALON),
+                java.util.Set.of(in.apnidukan.common.context.SalonLevel.PREMIUM));
+        ShopDirectory.Search search = new ShopDirectory.Search("%raju%", "raju", List.of());
+        directory.nearby("SALON", new BigDecimal("17.466"), new BigDecimal("78.365"), 2000, 30,
+                new ShopDirectory.Cursor(120.5, UUID.randomUUID()), true, search, false, city);
+        String sql = jdbc.sql.get(0);
+        assertThat(sql.chars().filter(c -> c == '?').count()).as(sql).isEqualTo(jdbc.args.get(0).size());
+        assertThat(sql.chars().filter(c -> c == '(').count()).isEqualTo(sql.chars().filter(c -> c == ')').count());
+        String second = sql.substring(sql.indexOf("UNION ALL"));
+        assertThat(second).contains("s.pincode = ANY", "NOT ST_DWithin", "salon_pauses", "salon_subscriptions",
+                "test_account", "s.category = ANY", "s.level = ANY", ") > (?, ?)").doesNotContain("salon_services");
+        assertThat(jdbc.args.get(0)).contains("500084,500003", "MENS_SALON", "PREMIUM");
+
+        jdbc.sql.clear();
+        jdbc.args.clear();
+        directory.nearby("SALON", new BigDecimal("17.466"), new BigDecimal("78.365"), 2000, 30, null, true, null,
+                true, new ShopDirectory.Reach(List.of("500084"), java.util.Set.of(), java.util.Set.of()));
+        assertThat(jdbc.sql.get(0)).doesNotContain("UNION", "s.pincode = ANY", "s.category = ANY");
     }
 
     @Test

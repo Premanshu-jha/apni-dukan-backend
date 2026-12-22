@@ -86,6 +86,7 @@ class SalonVisitsIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired AutoEndJob autoEnd;
     @Autowired VisitFollowUpJob followUps;
+    @Autowired in.apnidukan.salon.service.WalkInWhatsApp queue;
     @Autowired List<AccountDeletionListener> deletionListeners;
     @Autowired TransactionTemplate tx;
     @Autowired in.apnidukan.salon.service.SalonOfferService offers;
@@ -198,105 +199,66 @@ class SalonVisitsIntegrationTest {
         assertThat(put("/salon/hours", Map.of("version", field(set.body(), "version"), "days", List.of()),
                 newOwner).status()).isEqualTo(400);
 
-        // The document: a REG_DOC upload of this salon only
-        UUID photo = file(draft, newOwner, "SHOP_PHOTO", "image/jpeg");
-        Reply wrong = put("/shops/me/registration-document", Map.of("version", version(draft), "type",
-                "TRADE_LICENCE", "fileId", photo.toString()), newOwner);
-        assertThat(wrong.status()).isEqualTo(400);
+        // A trade licence isn't asked for any more: an older app that sends one is told so, and goes on without it
         UUID doc = file(draft, newOwner, "REG_DOC", "application/pdf");
-        // Only a trade licence counts now
-        Reply otherKind = put("/shops/me/registration-document", Map.of("version", version(draft), "type",
-                "SHOPS_ESTABLISHMENT", "fileId", doc.toString()), newOwner);
-        assertThat(otherKind.status()).isEqualTo(400);
-        assertThat(otherKind.text()).contains("type");
-        Reply docSet = put("/shops/me/registration-document", Map.of("version", version(draft), "type",
+        Reply licence = put("/shops/me/registration-document", Map.of("version", version(draft), "type",
                 "TRADE_LICENCE", "fileId", doc.toString()), newOwner);
-        assertThat(docSet.status()).as(docSet.text()).isEqualTo(200);
-        assertThat(field(docSet.body(), "registrationDocType")).isEqualTo("TRADE_LICENCE");
-        assertThat(field(docSet.body(), "registrationDocFileId")).isEqualTo(doc.toString());
-        assertThat(field(docSet.body(), "licenceCheck")).isEqualTo("PENDING");   // the job checks it
-        // In use: can't be deleted
-        Reply inUse = http.method(HttpMethod.DELETE).uri("/files/" + doc)
-                .headers(h -> h.setBearerAuth(jwt.issue(new AuthPrincipal(newOwner, draft, "OWNER", false),
-                        sessions.currentGeneration(newOwner)).token()))
-                .exchange((rq, res) -> read(res));
-        assertThat(field(inUse.body(), "code")).as(inUse.text()).isEqualTo("FILE_IN_USE");
+        assertThat(licence.status()).isEqualTo(409);
+        assertThat(field(licence.body(), "code")).isEqualTo("LICENCE_NOT_NEEDED");
 
         Reply submitted = post("/shops/me/submit", Map.of("version", version(draft)), newOwner);
         assertThat(field(submitted.body(), "status")).as(submitted.text()).isEqualTo("PENDING_VISIT");
 
         Reply detail = get("/admin/shops/" + draft, admin);
         assertThat(detail.status()).as(detail.text()).isEqualTo(200);
-        Map<?, ?> regDoc = (Map<?, ?>) field(detail.body(), "registrationDoc");
-        assertThat(regDoc.get("label")).isEqualTo("Trade licence");
-        assertThat(regDoc.get("check")).isEqualTo("PENDING");
-        assertThat((String) regDoc.get("url")).isNotBlank();
+        assertThat(field(detail.body(), "registrationDoc")).isNull();
         Map<?, ?> facts = (Map<?, ?>) field(detail.body(), "salon");
         assertThat((List<?>) facts.get("hours")).hasSize(6);
         assertThat((List<?>) facts.get("serviceList")).extracting(s -> field(s, "name"))
                 .containsExactly("Haircut", "Hair wash");
 
-        // Approved: the visit doesn't decide on the licence (the automatic check does)
-        assertThat(post("/admin/shops/" + draft + "/approve", Map.of("version", version(draft)), admin).status())
-                .isEqualTo(200);
-        Reply mine = get("/shops/me", newOwner);
-        assertThat(field(mine.body(), "registrationDocCheckedAt")).isNull();
-        assertThat(field(mine.body(), "licenceCheck")).isEqualTo("PENDING");
+        // Approved once the owner's photo was compared with him
+        assertThat(field(post("/admin/shops/" + draft + "/approve", Map.of("version", version(draft)), admin).body(),
+                "code")).isEqualTo("OWNER_NOT_CHECKED");
+        assertThat(post("/admin/shops/" + draft + "/approve", Map.of("version", version(draft), "sameOwner", true), admin)
+                .status()).isEqualTo(200);
     }
 
     @Test
-    void aLiveSalonChangesItsLicenceAndStaysLiveLicensedOnlyWhileItsCheckPassedAndItIsValid() {
-        assertThat(card().get("registered")).isEqualTo(false);
+    void aLicenceASalonAddedBeforeGivesNoBadgeAndCanStillBeTakenAway() {
         UUID licence = file(salon, owner, "REG_DOC", "image/jpeg");
-        Reply added = put("/shops/me/registration-document", Map.of("version", version(salon), "type",
-                "TRADE_LICENCE", "fileId", licence.toString()), owner);
-        assertThat(field(added.body(), "status")).as(added.text()).isEqualTo("APPROVED");   // stays live
-        assertThat(field(added.body(), "licenceCheck")).isEqualTo("PENDING");
-        assertThat(card().get("registered")).isEqualTo(false);   // not checked yet
-        // The field team's manual check is gone (the job checks it)
-        assertThat(post("/admin/shops/" + salon + "/registration-document/check", Map.of("version", version(salon)),
-                admin).status()).isNotEqualTo(200);
-        assertThat(get("/admin/shops/documents-to-check", admin).status()).isNotEqualTo(200);
-
-        // Passed (as LicenceCheckJob writes it): "Licensed" until its last valid day, then no badge
-        jdbc.update("UPDATE shops SET licence_check_status = 'PASSED', licence_number = 'TL-1', "
-                + "licence_valid_until = '2026-11-10', registration_doc_checked_at = now() WHERE id = ?", salon);
-        assertThat(card().get("registered")).isEqualTo(true);
-        CLOCK.set(TUESDAY_10_00.plus(Duration.ofDays(1)));
-        assertThat(card().get("registered")).isEqualTo(false);   // expired
-        CLOCK.set(TUESDAY_10_00);
-        Map<?, ?> doc = (Map<?, ?>) field(get("/admin/shops/" + salon, admin).body(), "registrationDoc");
-        assertThat(doc.get("check")).isEqualTo("PASSED");
-        assertThat(doc.get("licenceNumber")).isEqualTo("TL-1");
-
-        // The field team takes a wrong one off, with the reason the owner is told
-        Reply removed = post("/admin/shops/" + salon + "/registration-document/remove", Map.of("version",
-                version(salon), "reason", "This licence is for another shop."), admin);
-        assertThat(removed.status()).as(removed.text()).isEqualTo(200);
-        Reply mine = get("/shops/me", owner);
-        assertThat(field(mine.body(), "registrationDocFileId")).isNull();
-        assertThat(field(mine.body(), "licenceCheck")).isNull();
+        licensed(licence);
         assertThat(card().get("registered")).isEqualTo(false);
-        assertThat(count("notification_jobs WHERE type = 'SHOP_DOCUMENT_REMOVED' AND url = '/setup/document' "
-                + "AND user_id = '" + owner + "'")).isPositive();
+        assertThat(field(get("/salons/" + salon, person()).body(), "licensedUntil")).isNull();
+        Map<?, ?> doc = (Map<?, ?>) field(get("/admin/shops/" + salon, admin).body(), "registrationDoc");
+        assertThat(doc.get("check")).isEqualTo("PASSED");   // still held: our team sees it until it is deleted
+
+        Reply removed = post("/admin/shops/" + salon + "/registration-document/remove", Map.of("version",
+                version(salon), "reason", "We don't need it any more."), admin);
+        assertThat(removed.status()).as(removed.text()).isEqualTo(200);
+        assertThat(field(get("/shops/me", owner).body(), "registrationDocFileId")).isNull();
         assertThat(field(post("/admin/shops/" + salon + "/registration-document/remove", Map.of("version",
                 version(salon), "reason", "Again please"), admin).body(), "code")).isEqualTo("NO_DOCUMENT");
 
-        // The owner adds one again, then removes it himself
-        put("/shops/me/registration-document", Map.of("version", version(salon), "type", "TRADE_LICENCE", "fileId",
-                licence.toString()), owner);
+        licensed(licence);
         Reply gone = call(HttpMethod.DELETE, "/shops/me/registration-document?version=" + version(salon), null, owner,
                 null);
         assertThat(gone.status()).as(gone.text()).isEqualTo(200);
         assertThat(field(gone.body(), "registrationDocType")).isNull();
-        assertThat(field(gone.body(), "licenceCheck")).isNull();
         assertThat(field(gone.body(), "status")).isEqualTo("APPROVED");
         assertThat(call(HttpMethod.DELETE, "/shops/me/registration-document?version=0", null, owner, null).status())
                 .isEqualTo(409);   // stale version
     }
 
+    /** A trade licence that passed its check, from before December 2026. */
+    private void licensed(UUID file) {
+        jdbc.update("UPDATE shops SET registration_doc_type = 'TRADE_LICENCE', registration_doc_file_id = ?, "
+                + "registration_doc_checked_at = now(), licence_check_status = 'PASSED', licence_number = 'TL-1', "
+                + "licence_valid_until = '2027-03-31' WHERE id = ?", file, salon);
+    }
+
     @Test
-    void theDocumentIsTheOwnersAndOnlyForSalons() {
+    void theDocumentIsTheOwnersAndOnlyAKiranaAddsOne() {
         UUID helper = person();
         TestData.member(jdbc, salon, helper, "HELPER");
         UUID doc = file(salon, owner, "REG_DOC", "application/pdf");
@@ -306,8 +268,7 @@ class SalonVisitsIntegrationTest {
         assertThat(byHelper.status()).isEqualTo(403);
         assertThat(get("/files/" + doc + "/link", helper).status()).isEqualTo(403);
         // A barber never sees it on My shop; a helper doesn't either
-        put("/shops/me/registration-document", Map.of("version", version(salon), "type", "TRADE_LICENCE", "fileId",
-                doc.toString()), owner);
+        licensed(doc);
         assertThat(field(get("/shops/me", helper).body(), "registrationDocFileId")).isNull();
         assertThat(field(get("/shops/me", helper).body(), "licenceCheck")).isNull();
 
@@ -369,13 +330,7 @@ class SalonVisitsIntegrationTest {
         assertThat(field(card.get("today"), "close")).isEqualTo("21:00");
         assertThat(field(card.get("rating"), "count")).isEqualTo(0);
         assertThat(field(card.get("rating"), "average")).isNull();
-        assertThat(card.get("registered")).isEqualTo(false);   // no registration document
-        UUID doc = file(salon, owner, "REG_DOC", "application/pdf");
-        jdbc.update("UPDATE shops SET registration_doc_type = 'TRADE_LICENCE', registration_doc_file_id = ?, "
-                + "registration_doc_checked_at = now(), licence_check_status = 'PASSED', licence_number = 'TL-9', "
-                + "licence_valid_until = '2027-03-31' WHERE id = ?", doc, salon);
-        assertThat(card().get("registered")).isEqualTo(true);
-
+        assertThat(card.get("registered")).isEqualTo(false);
         CLOCK.set(at("21:30"));
         assertThat(card().get("openNow")).isEqualTo(false);
         CLOCK.set(TUESDAY_10_00);
@@ -595,7 +550,7 @@ class SalonVisitsIntegrationTest {
     // ---------- after the visit ----------
 
     @Test
-    void tenMinutesAfterTheVisitTheCustomerIsAskedToRateItUnlessTheyAlreadyDid() {
+    void whenTheVisitEndsTheCustomerIsAskedToRateItAtOnceUnlessTheyAlreadyDid() {
         UUID asked = person();
         UUID quick = person();
         UUID one = completedVisit(asked, at("11:00"));
@@ -604,13 +559,13 @@ class SalonVisitsIntegrationTest {
         // Rating took its request off the queue (and waits for a round that holds it: see BookingService.rate)
         assertThat(count("visit_follow_ups WHERE prompt_at IS NOT NULL AND appointment_id = '" + two + "'")).isZero();
         Instant completed = moment("completed_at", one);
-        assertThat(moment("prompt_at", one)).isEqualTo(completed.plusSeconds(600));
+        assertThat(moment("prompt_at", one)).isEqualTo(completed);   // at once (21 Dec 2026), no longer 10 minutes
         // Haircut: back after 21 days, at 10:00 India time
         assertThat(moment("remind_at", one)).isEqualTo(at("10:00").plus(Duration.ofDays(21)));
 
-        CLOCK.set(at("11:35"));
+        CLOCK.set(completed.minusSeconds(1));
         assertThat(followUps.runOnce()).isZero();   // not yet
-        CLOCK.set(at("12:15"));
+        CLOCK.set(completed);
         assertThat(followUps.runOnce()).isEqualTo(1);
         Map<String, Object> job = jdbc.queryForMap("SELECT user_id, title, body, url FROM notification_jobs "
                 + "WHERE type = 'BOOKING_RATE_VISIT'");
@@ -621,7 +576,28 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
+    void aStartSalonsComeBacksGoWithoutItsOwnLineWhichTheOwnerCanStillRemove() {
+        jdbc.update("INSERT INTO salon_message_lines (shop_id, kind, line, updated_at) VALUES (?, 'COME_BACK', "
+                + "'Ask for Raju', now())", salon);   // set during the trial; the salon is on Start now
+        UUID plain = person();
+        completedVisit(plain, at("11:00"));
+        CLOCK.set(at("10:00").plus(Duration.ofDays(21)));
+        comeBacks();
+        // Start has no come-back reminders (Premanshu, 21 Dec 2026): none goes, with or without the line
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isZero();
+        assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK' AND status = 'SKIPPED' AND reason = 'PLAN'"))
+                .as("decided when it goes").isEqualTo(1);
+        // Setting one on Start is refused; taking it off isn't
+        Reply set = put("/salon/message-lines", Map.of("comeBack", "Ask for Ravi"), owner);
+        assertThat(set.status()).isEqualTo(409);
+        Reply removed = put("/salon/message-lines", Map.of("comeBack", ""), owner);
+        assertThat(removed.status()).as(removed.text()).isEqualTo(200);
+        assertThat(count("salon_message_lines")).isZero();
+    }
+
+    @Test
     void theComeBackReminderGoesAtTenOnTheDayUnlessTheCustomerBookedVisitedAgainOrSwitchedItOff() {
+        grow();
         UUID plain = person();
         UUID optedOut = person();
         UUID booked = person();
@@ -648,7 +624,7 @@ class SalonVisitsIntegrationTest {
         jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
         assertThat(followUps.runOnce()).isZero();
         CLOCK.set(due);
-        followUps.runOnce();
+        comeBacks();
         List<Map<String, Object>> sent = jdbc.queryForList("SELECT user_id, title, body, url FROM notification_jobs "
                 + "WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH'");
         assertThat(sent).extracting(r -> r.get("user_id")).containsExactly(plain);
@@ -660,8 +636,32 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
+    void aComeBackNamesTheSalonAsLastApprovedNotByARenameMadeSince() {
+        // Approved by the field team for real (its review history), then renamed by the owner while live
+        jdbc.update("UPDATE shops SET status = 'PENDING_VISIT' WHERE id = ?", salon);
+        Reply approved = post("/admin/shops/" + salon + "/approve", Map.of("version", version(salon), "sameOwner", true),
+                admin);
+        assertThat(approved.status()).as(approved.text()).isEqualTo(200);
+        grow();
+        UUID plain = person();
+        completedVisit(plain, at("11:00"));
+        Reply renamed = call(HttpMethod.PATCH, "/shops/me", Map.of("version", version(salon), "name",
+                "Sharma Hair Studio"), owner, null);
+        assertThat(renamed.status()).as(renamed.text()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT name FROM shops WHERE id = ?", String.class, salon))
+                .isEqualTo("Sharma Hair Studio");
+        jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
+
+        CLOCK.set(at("10:00").plus(Duration.ofDays(21)));
+        comeBacks();
+        String body = jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_COME_BACK' "
+                + "AND channel = 'PUSH'", String.class);
+        assertThat(body).contains("since your Haircut at Sharma Hair.").doesNotContain("Studio");
+    }
+
+    @Test
     void onGrowAnAppCustomersComeBackReminderGoesAfterTheirOwnGap() {
-        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
+        grow();
         UUID regular = person();
         // Haircuts 10 days apart (the service says 21): from the third visit day on, their own gap is 10 days
         completedVisit(regular, at("11:00"));
@@ -675,7 +675,7 @@ class SalonVisitsIntegrationTest {
         jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
 
         CLOCK.set(ownGap);
-        followUps.runOnce();
+        comeBacks();
         // One reminder, from the latest visit (the earlier visits' are dropped: they came again since)
         assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH' AND user_id = '"
                 + regular + "'")).isEqualTo(1);
@@ -684,7 +684,7 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
-    void onStartAnAppCustomersComeBackReminderKeepsTheServicesDays() {
+    void onStartAnAppCustomersComeBackReminderGoesNowhere() {
         UUID regular = person();
         completedVisit(regular, at("11:00"));
         CLOCK.set(at("09:00").plus(Duration.ofDays(10)));
@@ -700,9 +700,21 @@ class SalonVisitsIntegrationTest {
         assertThat(count("visit_follow_ups WHERE appointment_id = '" + third
                 + "' AND own_gap_at IS NULL AND remind_at IS NOT NULL")).isEqualTo(1);
         CLOCK.set(at("10:00").plus(Duration.ofDays(41)));
+        comeBacks();
+        // Start: no come-back reminders since 21 Dec 2026 (checked when it would go: SKIPPED, PLAN)
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND user_id = '" + regular + "'"))
+                .isZero();
+        assertThat(count("whatsapp_messages WHERE kind = 'COME_BACK' AND reason = 'PLAN'")).isEqualTo(1);
+    }
+
+    /** Online come-backs: queued by the follow-up job, then sent by the walk-in queue (in the app). */
+    private void comeBacks() {
         followUps.runOnce();
-        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH' AND user_id = '"
-                + regular + "'")).isEqualTo(1);
+        queue.runOnce();
+    }
+
+    private void grow() {
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
     }
 
     @Test
@@ -719,6 +731,7 @@ class SalonVisitsIntegrationTest {
 
     @Test
     void theReminderIsAboutTheServicesDueAndIsDroppedWhenTheSalonIsNoLongerLive() {
+        grow();
         UUID both = person();
         UUID other = person();
         // Haircut every 21 days, beard trim every 7: the reminder comes after 7 days, about the beard trim only
@@ -728,7 +741,7 @@ class SalonVisitsIntegrationTest {
         jdbc.update("UPDATE visit_follow_ups SET prompt_at = NULL");
         CLOCK.set(at("10:00").plus(Duration.ofDays(7)));
         jdbc.update("UPDATE visit_follow_ups SET remind_at = NULL WHERE customer_id = ?", other);
-        followUps.runOnce();
+        comeBacks();
         Map<String, Object> sent = jdbc.queryForMap("SELECT title, url FROM notification_jobs "
                 + "WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH'");
         assertThat(sent.get("title")).isEqualTo("Time for your next Beard trim?");
@@ -742,6 +755,7 @@ class SalonVisitsIntegrationTest {
         CLOCK.set(at("10:00").plus(Duration.ofDays(14)));
         assertThat(moment("remind_at", c)).isEqualTo(at("10:00").plus(Duration.ofDays(14)));
         assertThat(followUps.runOnce()).isEqualTo(1);
+        queue.runOnce();
         assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK' AND channel = 'PUSH' AND user_id = '"
                 + third + "'")).isEqualTo(1);
 
@@ -985,7 +999,7 @@ class SalonVisitsIntegrationTest {
         Reply finished = post("/salon/appointments/" + b + "/finish", Map.of(), owner);
         assertThat(finished.status()).as(finished.text()).isEqualTo(200);
         assertThat(jdbc.queryForObject("SELECT prompt_at FROM visit_follow_ups WHERE appointment_id = ?",
-                OffsetDateTime.class, b).toInstant()).isEqualTo(at("11:30"));
+                OffsetDateTime.class, b).toInstant()).isEqualTo(at("11:20"));   // asked at once
     }
 
     // ---------- offers ----------

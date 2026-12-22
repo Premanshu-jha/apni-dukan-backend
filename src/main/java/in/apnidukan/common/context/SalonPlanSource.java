@@ -16,14 +16,6 @@ public interface SalonPlanSource {
     Optional<String> planOf(UUID shopId);
 
     /**
-     * The salon's WhatsApp messages to walk-ins a month now, by the subscription's one rule (the free trial's 150 on
-     * Pro, else its plan's: Sneha's A2); empty for a salon this source knows nothing of.
-     */
-    default Optional<Integer> whatsAppCap(UUID shopId) {
-        return Optional.empty();
-    }
-
-    /**
      * When the salon's plan in effect stopped being Pro, from its subscription, for loyalty's 30 days (Neha's 3a);
      * empty when this source can't say (the salon module then takes the moment it noticed).
      */

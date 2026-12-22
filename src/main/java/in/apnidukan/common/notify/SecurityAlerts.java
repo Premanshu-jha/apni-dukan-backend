@@ -4,6 +4,7 @@ import in.apnidukan.common.async.BackgroundTasks;
 import in.apnidukan.common.security.RateLimiter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -58,7 +59,17 @@ public final class SecurityAlerts {
         ADMIN_SIGN_IN(20), ADMIN_CHANGED(20), TOKEN_REUSED(10), WALK_IN_LOOKUPS(10), WALK_IN_DELETES(10),
         PLAY_REVIEW(10), SUPPORT_ACCOUNT_DELETION(30),
         /** Deepak's 2: refunds or AutoPay cancels stuck (a digest, itself at most once every 6 hours). */
-        PAYMENTS_WAITING(2);
+        PAYMENTS_WAITING(2),
+        /** One support email's copy didn't reach the support inbox (see InboundCopyAlert). */
+        SUPPORT_INBOX(1),
+        /** Several different ones within an hour: the inbox gets nothing. */
+        SUPPORT_INBOX_DOWN(1),
+        /** MSG91's WhatsApp webhook keeps getting a wrong secret (10 in an hour): someone guessing, or a changed secret. */
+        WHATSAPP_WEBHOOK(1),
+        /** WhatsApp messages went but no delivery report came for 6 hours: the webhook or MSG91 is down. */
+        WHATSAPP_REPORTS(1),
+        /** A salon gave more new WhatsApp yeses in a day than the safety brake allows: its thank-yous are held. */
+        WHATSAPP_HELD(5);
 
         private final int perHour;
 
@@ -77,12 +88,37 @@ public final class SecurityAlerts {
     private final Clock clock;
     /** While Redis doesn't answer: this server's own count per kind, {window start (epoch ms), count}. */
     private final Map<Kind, long[]> localCounts = new EnumMap<>(Kind.class);
+    /** The super admins' admin website browsers, told too (looked up when needed: it uses the modules' own beans). */
+    private final ObjectProvider<TeamAlarm> alarm;
 
-    public SecurityAlerts(TeamEmails emails, BackgroundTasks background, RateLimiter limits, Clock clock) {
+    public SecurityAlerts(TeamEmails emails, BackgroundTasks background, RateLimiter limits, Clock clock,
+                          ObjectProvider<TeamAlarm> alarm) {
+        this.alarm = alarm;
         this.emails = emails;
         this.background = background;
         this.limits = limits;
         this.clock = clock;
+    }
+
+    /**
+     * The notification beside the email: what happened, never who. Null: the email is enough. An admin signing in is
+     * every day's work, and waiting payments have a notification of their own (PaymentTeamWork).
+     */
+    static String shortly(Kind kind) {
+        return switch (kind) {
+            case ADMIN_CHANGED -> "Someone on the team was added, removed or changed.";
+            case TOKEN_REUSED -> "A copied sign-in was used. That account was signed out everywhere.";
+            case WALK_IN_LOOKUPS -> "Many walk-in numbers were looked up.";
+            case WALK_IN_DELETES -> "Many walk-in numbers were deleted.";
+            case PLAY_REVIEW -> "The Play review number was used.";
+            case SUPPORT_ACCOUNT_DELETION -> "Support deleted an account.";
+            case SUPPORT_INBOX -> "One support email's copy failed.";
+            case SUPPORT_INBOX_DOWN -> "Support emails aren't reaching the support inbox.";
+            case WHATSAPP_WEBHOOK -> "The WhatsApp webhook keeps getting a wrong secret.";
+            case WHATSAPP_REPORTS -> "No WhatsApp delivery reports for 6 hours.";
+            case WHATSAPP_HELD -> "A salon's WhatsApp thank-yous are held for a check.";
+            case ADMIN_SIGN_IN, PAYMENTS_WAITING -> null;
+        };
     }
 
     /**
@@ -153,6 +189,11 @@ public final class SecurityAlerts {
                     log.error("Security alert {}: the email reached no super admin", kind);
                 }
             });
+            String words = shortly(kind);
+            if (words != null) {
+                background.runAlways("security alert push " + kind, () -> alarm.getObject().superAdmins("TEAM_SECURITY",
+                        "Clozest security", words + " Details are in the email.", null));
+            }
         } catch (RuntimeException e) {   // never let the alert fail what it reports
             log.error("Security alert {}: not sent ({})", kind, e.getClass().getSimpleName());
         }

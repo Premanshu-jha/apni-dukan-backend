@@ -8,6 +8,7 @@ import in.apnidukan.auth.api.AuthRequests.AdminCode;
 import in.apnidukan.auth.api.AuthRequests.ChangePhone;
 import in.apnidukan.auth.api.AuthRequests.CompleteRecovery;
 import in.apnidukan.auth.api.AuthRequests.DeleteAccount;
+import in.apnidukan.auth.api.AuthRequests.GoogleEmailToken;
 import in.apnidukan.auth.api.AuthRequests.Logout;
 import in.apnidukan.auth.api.AuthRequests.Refresh;
 import in.apnidukan.auth.api.AuthRequests.SendEmailCode;
@@ -24,6 +25,7 @@ import in.apnidukan.auth.service.AuthService;
 import in.apnidukan.auth.service.AuthTokens;
 import in.apnidukan.auth.service.PolicyConsents;
 import in.apnidukan.auth.service.EditUnlockStore;
+import in.apnidukan.auth.service.GoogleEmail;
 import in.apnidukan.auth.service.AuthService.PhoneChangeSent;
 import in.apnidukan.auth.domain.User;
 import in.apnidukan.common.context.CurrentUser;
@@ -57,9 +59,11 @@ public class AuthController {
     private final CurrentUserProvider currentUser;
     private final ClientAddress client;
     private final PolicyConsents consents;
+    private final GoogleEmail googleEmail;
 
     public AuthController(AuthService auth, EditUnlockStore editUnlocks, CurrentUserProvider currentUser,
-                          ClientAddress client, PolicyConsents consents) {
+                          ClientAddress client, PolicyConsents consents, GoogleEmail googleEmail) {
+        this.googleEmail = googleEmail;
         this.consents = consents;
         this.auth = auth;
         this.editUnlocks = editUnlocks;
@@ -237,6 +241,26 @@ public class AuthController {
     public UserResponse verifyEmail(@Valid @RequestBody VerifyEmail body, HttpServletRequest request) {
         return userResponse(auth.verifyEmail(currentUser.get().userId(), currentUser.get().sessionId(), body.email(),
                 body.code(), client.of(request)));
+    }
+
+    /**
+     * Signed in: "Continue with Google" for the email, 1 of 2: {nonce, expiresAt} to ask Google's token with (one use, 10
+     * minutes). 503 GOOGLE_SIGN_IN_OFF until it is set up; 429 TOO_MANY_REQUESTS; 503 SERVICE_BUSY.
+     */
+    @PostMapping("/email/google/start")
+    public GoogleEmail.Start startGoogleEmail() {
+        return googleEmail.start(currentUser.get().userId());
+    }
+
+    /**
+     * 2 of 2: the token Google gave; its email is now yours, as after /email/verify. 400 GOOGLE_TOKEN_INVALID,
+     * GOOGLE_EMAIL_NOT_PROVEN; 403 PHONE_CODE_REQUIRED (replacing a verified email without phoneCode); 409
+     * EMAIL_IN_USE; 429; 503 as above.
+     */
+    @PostMapping("/email/google")
+    public UserResponse verifyGoogleEmail(@Valid @RequestBody GoogleEmailToken body, HttpServletRequest request) {
+        return userResponse(googleEmail.verify(currentUser.get().userId(), currentUser.get().sessionId(),
+                body.idToken(), body.phoneCode(), client.of(request)));
     }
 
     /**

@@ -21,6 +21,9 @@ import java.util.UUID;
 @Repository
 public class LicenceCheckStore {
 
+    // Kiranas only: since December 2026 no salon is asked for a licence, and one it added before is never read again
+
+
     /**
      * A check taken by the job.
      * @param attempt  this is the job's n-th try at this check (1 the first time); its answer must still find it
@@ -71,8 +74,7 @@ public class LicenceCheckStore {
                             licence_check_attempts = 0, licence_check_unusable = 0, licence_check_due_at = ?,
                             licence_check_since = ?, licence_expiry_notice = 0, registration_doc_checked_at = NULL
                         WHERE id = ? AND registration_doc_file_id IS NOT NULL
-                          AND (registration_doc_type = 'TRADE_LICENCE'
-                            OR (registration_doc_type = 'SHOPS_ESTABLISHMENT' AND type = 'KIRANA'))""",
+                          AND type = 'KIRANA' AND registration_doc_type IN ('TRADE_LICENCE', 'SHOPS_ESTABLISHMENT')""",
                 Timestamp.from(dueAt), Timestamp.from(now), shopId);
     }
 
@@ -87,9 +89,8 @@ public class LicenceCheckStore {
                         UPDATE shops s SET licence_check_attempts = s.licence_check_attempts + 1,
                             licence_check_due_at = ?
                         FROM (SELECT id FROM shops WHERE licence_check_status = 'PENDING' AND licence_check_due_at <= ?
-                                AND (registration_doc_type = 'TRADE_LICENCE'
-                                  OR (registration_doc_type = 'SHOPS_ESTABLISHMENT' AND type = 'KIRANA'))
-                                AND (?::boolean OR type <> 'KIRANA')
+                                AND type = 'KIRANA' AND ?::boolean
+                                AND registration_doc_type IN ('TRADE_LICENCE', 'SHOPS_ESTABLISHMENT')
                               ORDER BY licence_check_due_at, id LIMIT ? FOR UPDATE SKIP LOCKED) d
                         WHERE s.id = d.id
                         RETURNING s.id, s.registration_doc_file_id, s.name, s.owner_name, s.address_line, s.area,
@@ -158,12 +159,12 @@ public class LicenceCheckStore {
     }
 
     /**
-     * Salons whose licence wasn't accepted, or has waited for its check since {@code waitingSince} or longer, longest
+     * Kiranas whose licence wasn't accepted, or has waited for its check since {@code waitingSince} or longer, longest
      * first (ix_shops_licence_follow_up).
      */
     public List<UUID> followUp(Instant waitingSince, int limit) {
         return jdbc.queryForList("SELECT id FROM shops WHERE licence_check_status IN ('PENDING', 'FAILED') "
-                        + "AND (licence_check_status = 'FAILED' OR licence_check_since <= ?) "
+                        + "AND type = 'KIRANA' AND (licence_check_status = 'FAILED' OR licence_check_since <= ?) "
                         + "ORDER BY licence_check_since, id LIMIT ?",
                 UUID.class, Timestamp.from(waitingSince), limit);
     }
@@ -179,7 +180,7 @@ public class LicenceCheckStore {
                         WHERE licence_check_status = 'PASSED' AND licence_expiry_notice < 2
                           AND licence_valid_until <= ? AND status <> 'CLOSED'
                           AND (licence_expiry_notice = 0 OR licence_valid_until < ?)
-                          AND (?::boolean OR type <> 'KIRANA')
+                          AND type = 'KIRANA' AND ?::boolean
                         ORDER BY licence_valid_until, id LIMIT ?""",
                 (rs, i) -> new Expiring(rs.getObject("id", UUID.class),
                         rs.getObject("licence_valid_until", LocalDate.class), "DRAFT".equals(rs.getString("status")),

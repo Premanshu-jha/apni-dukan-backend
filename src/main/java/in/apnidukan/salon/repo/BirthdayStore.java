@@ -58,6 +58,20 @@ public class BirthdayStore {
      * Birthdays whose number has no walk-in row left at that salon (the number went: a cancelled or no-show walk-in,
      * the 12-month delete, support deleting it): the birthday goes with it (M10). Up to {@code limit}.
      */
+    /**
+     * Every walk-in birthday, up to {@code limit} (Siddharth's L4, Sneha's M3): this code never writes one (V270 erased
+     * them, DPDP s. 8(7)), but a server from before this round still does during the switch or after a rollback. The
+     * salons' "wished this year" marks for numbers go with them. Returns how many birthdays went.
+     */
+    public int eraseWalkInBirthdays(int limit) {
+        int n = jdbc.update("DELETE FROM walk_in_birthdays WHERE (shop_id, phone) IN (SELECT shop_id, phone FROM "
+                + "walk_in_birthdays LIMIT ?)", limit);
+        if (n > 0) {
+            jdbc.update("DELETE FROM birthday_sent WHERE who LIKE 'P%'");
+        }
+        return n;
+    }
+
     public int deleteOrphans(int limit) {
         return jdbc.update("""
                 DELETE FROM walk_in_birthdays b WHERE (b.shop_id, b.phone) IN (
@@ -119,30 +133,38 @@ public class BirthdayStore {
     }
 
     /** An app customer's birthday today, and a salon where they completed a visit in the last 12 months. */
-    public record UserBirthday(UUID userId, UUID shopId, String salonName) {
+    /** @param phone their number (the queue's key for the day's order); {@code language}: what they read, null: English */
+    public record UserBirthday(UUID userId, UUID shopId, String salonName, String phone, String language) {
     }
 
     /**
      * Up to {@code limit} (customer, salon) pairs to wish today: the customer's birthday is today, they completed a
-     * visit at that live salon since {@code since}, they don't work there, their account isn't deleted, and that
-     * salon hasn't wished them this year.
+     * visit at that live salon since {@code since} (a booking of the account, or a walk-in with its number added after
+     * the account was made: Premanshu, 21 Dec 2026), they don't work there, their account isn't deleted, and that
+     * salon hasn't wished them this year. The day's order, spacing and limit are the queue's (APP_WISH).
      */
     public List<UserBirthday> usersToWish(LocalDate today, Instant since, int limit) {
         return jdbc.query("""
-                        SELECT DISTINCT b.user_id, a.shop_id, s.name FROM user_birthdays b
+                        SELECT DISTINCT b.user_id, v.shop_id, s.name, u.phone, u.language FROM user_birthdays b
                         JOIN users u ON u.id = b.user_id AND u.deleted_at IS NULL
-                        JOIN appointments a ON a.customer_id = b.user_id AND a.status = 'COMPLETED' AND a.ends_at >= ?
-                        JOIN shops s ON s.id = a.shop_id AND s.status = 'APPROVED'
+                        JOIN LATERAL (
+                            SELECT a.shop_id FROM appointments a WHERE a.customer_id = b.user_id
+                              AND a.status = 'COMPLETED' AND a.ends_at >= ?
+                            UNION
+                            SELECT w.shop_id FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
+                            WHERE w.phone = u.phone AND a.status = 'COMPLETED' AND a.ends_at >= ?
+                              AND w.created_at > u.created_at) v ON true
+                        JOIN shops s ON s.id = v.shop_id AND s.status = 'APPROVED'
                         WHERE ((b.month = ? AND b.day = ?) OR (? AND b.month = 2 AND b.day = 29))
                           AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = b.user_id
-                                          AND m.shop_id = a.shop_id)
-                          AND NOT EXISTS (SELECT 1 FROM birthday_sent x WHERE x.shop_id = a.shop_id
+                                          AND m.shop_id = v.shop_id)
+                          AND NOT EXISTS (SELECT 1 FROM birthday_sent x WHERE x.shop_id = v.shop_id
                                           AND x.who = 'U' || b.user_id::text AND x.year = ?)
-                        ORDER BY b.user_id, a.shop_id LIMIT ?""",
+                        ORDER BY b.user_id, v.shop_id LIMIT ?""",
                 (rs, i) -> new UserBirthday(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class),
-                        rs.getString(3)),
-                at(since), today.getMonthValue(), today.getDayOfMonth(), feb28OfCommonYear(today), today.getYear(),
-                limit);
+                        rs.getString(3), rs.getString(4), rs.getString(5)),
+                at(since), at(since), today.getMonthValue(), today.getDayOfMonth(), feb28OfCommonYear(today),
+                today.getYear(), limit);
     }
 
     // ---------- wishes ----------

@@ -20,6 +20,15 @@ public interface WhatsAppProvider {
     String sendTemplate(String to, String name, String languageCode, List<String> bodyParams, String quickReply);
 
     /**
+     * As {@link #sendTemplate(String, String, String, List, String)}, with our own id for the message, which a provider
+     * that takes one (MSG91's CRQID) returns in its delivery reports. Meta's format has none: the id is not sent.
+     */
+    default String sendTemplate(String to, String name, String languageCode, List<String> bodyParams, String quickReply,
+                                java.util.UUID requestId) {
+        return sendTemplate(to, name, languageCode, bodyParams, quickReply);
+    }
+
+    /**
      * A photo, video or document by a link the provider fetches at once (our signed URL).
      * @param type     image, video or document
      * @param caption  null for none
@@ -36,6 +45,16 @@ public interface WhatsAppProvider {
      */
     byte[] download(String url, long maxBytes, java.time.Duration deadline);
 
+    /** Whether a failed send may still have gone. */
+    enum Clarity {
+        /** Judged by the HTTP status (no answer, a gateway's 502 or 504, or taken without an id: it may have). */
+        BY_STATUS,
+        /** It may have gone: never sent again (MSG91 took it but gave no request id). */
+        MAY_HAVE_GONE,
+        /** A clear answer that it didn't go (MSG91's 2xx with hasError). */
+        DID_NOT_GO
+    }
+
     /** @param sizeBytes as the provider says; 0 when it didn't say */
     record Media(String url, String mimeType, long sizeBytes) {
     }
@@ -51,12 +70,27 @@ public interface WhatsAppProvider {
         private final int status;
         private final String code;
         private final boolean retryable;
+        /** Our own reason code, when the provider's status and code don't say it (null: from them). */
+        private final String ownReason;
+        /** Whether the message may have gone, when the provider's answer itself says (else: judged by the status). */
+        private final Clarity clarity;
 
         public ProviderException(int status, String code, boolean retryable) {
+            this(status, code, retryable, null, Clarity.BY_STATUS);
+        }
+
+        /** @param ownReason our reason code (at most 20 characters), or null for the usual one */
+        public ProviderException(int status, String code, boolean retryable, String ownReason, Clarity clarity) {
             super("WhatsApp provider: HTTP " + status + (code == null ? "" : ", code " + code));
             this.status = status;
             this.code = code;
             this.retryable = retryable;
+            this.ownReason = ownReason;
+            this.clarity = clarity;
+        }
+
+        public Clarity clarity() {
+            return clarity;
         }
 
         public int status() {
@@ -78,6 +112,9 @@ public interface WhatsAppProvider {
 
         /** What is saved on the message (never a text or a number). */
         public String reason() {
+            if (ownReason != null) {
+                return ownReason;
+            }
             return code != null ? "META_" + code : status == 0 ? "NO_ANSWER" : "HTTP_" + status;
         }
     }

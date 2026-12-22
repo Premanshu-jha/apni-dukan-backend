@@ -15,7 +15,11 @@ class ShopRecheckTest {
     private static final Instant T0 = Instant.parse("2026-11-12T04:00:00Z");
 
     private static Shop liveSalon() {
-        Shop shop = new Shop(1001, ShopType.SALON, new ShopDetails("Sharma Salon", "Ravi Sharma", "Shop 4, Main Road",
+        return live(ShopType.SALON);
+    }
+
+    private static Shop live(ShopType type) {
+        Shop shop = new Shop(1001, type, new ShopDetails("Sharma Salon", "Ravi Sharma", "Shop 4, Main Road",
                 "Kondapur", "Hyderabad", "500084", new BigDecimal("17.465000"), new BigDecimal("78.364000"), null,
                 null), T0);
         shop.setPhotos(UUID.randomUUID(), UUID.randomUUID(), T0);
@@ -86,8 +90,8 @@ class ShopRecheckTest {
     }
 
     @Test
-    void aNewDocumentWaitsForTheLicenceCheckAndRemovingItEndsTheCheck() {
-        Shop shop = liveSalon();
+    void aKiranasNewDocumentWaitsForTheLicenceCheckAndRemovingItEndsTheCheck() {
+        Shop shop = live(ShopType.KIRANA);
         assertThat(shop.restartLicenceCheck(T0)).isFalse();   // nothing to check
         assertThat(shop.getLicenceCheckStatus()).isNull();
         UUID file = UUID.randomUUID();
@@ -111,6 +115,15 @@ class ShopRecheckTest {
         shop.close(null, T0.plusSeconds(180));
         assertThat(shop.getRegistrationDocFileId()).isNull();
         assertThat(shop.getLicenceCheckStatus()).isNull();
+    }
+
+    @Test
+    void aSalonsLicenceFromBeforeIsNeverCheckedAgain() {
+        Shop shop = liveSalon();
+        shop.setRegistrationDoc(RegistrationDocType.TRADE_LICENCE, UUID.randomUUID(), T0);
+        assertThat(shop.checkable(RegistrationDocType.TRADE_LICENCE)).isFalse();
+        assertThat(shop.restartLicenceCheck(T0.plusSeconds(60))).isFalse();
+        assertThat(shop.getRegistrationDocFileId()).isNotNull();   // held until its owner takes it away, or it is deleted
     }
 
     @Test

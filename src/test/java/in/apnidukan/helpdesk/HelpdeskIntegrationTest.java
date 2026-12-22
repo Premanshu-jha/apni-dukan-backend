@@ -4,8 +4,11 @@ import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
 import in.apnidukan.helpdesk.repo.TicketStore;
+import in.apnidukan.helpdesk.service.EmailTickets;
 import in.apnidukan.helpdesk.service.HelpdeskAccountDeletion;
+import in.apnidukan.helpdesk.service.TicketAssigner;
 import in.apnidukan.helpdesk.service.TicketEmailJob;
+import in.apnidukan.helpdesk.service.TicketService;
 import in.apnidukan.helpdesk.service.WhatsAppInbox;
 import in.apnidukan.helpdesk.service.WhatsAppSendJob;
 import in.apnidukan.support.CapturingSenders;
@@ -89,6 +92,8 @@ class HelpdeskIntegrationTest {
     @Autowired TicketEmailJob emailJob;
     @Autowired TicketStore ticketStore;
     @Autowired HelpdeskAccountDeletion deletion;
+    @Autowired TicketService ticketService;
+    @Autowired TicketAssigner assigner;
     @Autowired org.springframework.transaction.support.TransactionOperations transactions;
 
     RestClient http;
@@ -332,9 +337,7 @@ class HelpdeskIntegrationTest {
                 "<hi1@mail.test>")).body()).isEqualTo(Map.of("result", "ADDED"));
 
         // Someone with no account (they only emailed): English, as before
-        inbound(email("vikram@gmail.com", "Vikram S", "", "Can you list my salon?", "<en1@x>"));
-        String emailed = jdbc.queryForObject("SELECT id::text FROM tickets WHERE requester_email = 'vikram@gmail.com'",
-                String.class);
+        String emailed = emailTicket("vikram@gmail.com", "Vikram S", "(no subject)", "Can you list my salon?");
         emailJob.runOnce();
         assertThat(ticketEmail(emailed, false).get("subject")).isEqualTo("[CLZ-1002] We've got your request");
         assertThat(ticketEmail(emailed, false).get("body")).asString()
@@ -737,28 +740,22 @@ class HelpdeskIntegrationTest {
     // ---------------- emails to the support address ----------------
 
     @Test
-    void anEmailFromAnUnknownAddressBecomesATicketAndTheSameEmailTwiceIsOne() {
-        UUID neha = support("9800000001", "Neha");
+    void aNewEmailToSupportMakesNoTicketAndGetsNoAnswer() throws Exception {
+        support("9800000001", "Neha");
         byte[] mail = email("vikram@gmail.com", "Vikram S", "Salon listing", "Can you list my salon?", "<a1@x>");
-        assertThat(inbound(mail).body()).isEqualTo(Map.of("result", "CREATED"));
-        assertThat(inbound(mail).body()).isEqualTo(Map.of("result", "DUPLICATE"));
-        Map<?, ?> t = only(get("/admin/tickets", neha));
-        assertThat(t.get("requester")).isEqualTo("Vikram S");
-        assertThat(t.get("source")).isEqualTo("EMAIL");
-        Reply detail = get("/admin/tickets/" + t.get("id"), neha);
-        assertThat((List<?>) field(detail.body(), "profile")).isEmpty();
-        assertThat(field(detail.body(), "requesterEmail")).isEqualTo("vikram@gmail.com");
+        assertThat(inbound(mail).body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(inbound(mail).body()).isEqualTo(Map.of("result", "IGNORED"));   // the worker tried twice
+        // From an account's verified address too: they ask in the app. Its files aren't stored either
+        assertThat(inbound(withFiles("9000000003@test.in", "<a2@x>", "My booking is missing",
+                new Part("bill.pdf", "application/pdf", pdf(), false))).body()).isEqualTo(Map.of("result", "IGNORED"));
+        // A number that was never given out
+        assertThat(inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-4444] Booking", "Any news?", "<a3@x>"))
+                .body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("tickets")).isZero();
+        assertThat(count("ticket_messages")).isZero();
+        assertThat(count("files")).isZero();
         emailJob.runOnce();
-        assertThat(LAST_EMAIL.get("vikram@gmail.com")).contains("Hi Vikram,");
-    }
-
-    @Test
-    void anEmailFromAVerifiedAddressIsMatchedToTheAccount() {
-        UUID neha = support("9800000001", "Neha");
-        inbound(email("9000000003@TEST.in", "", "Booking", "My booking is missing", "<a2@x>"));
-        Map<?, ?> t = only(get("/admin/tickets", neha));
-        assertThat(t.get("requester")).isEqualTo("Asha Rao");
-        assertThat((List<?>) field(get("/admin/tickets/" + t.get("id"), neha).body(), "profile")).isNotEmpty();
+        assertThat(EMAILS_SENT).isEmpty();
     }
 
     @Test
@@ -785,10 +782,11 @@ class HelpdeskIntegrationTest {
         assertThat(field(field(detail.body(), "ticket"), "status")).isEqualTo("OPEN");
         assertThat(count("ticket_events WHERE event = 'REOPENED'")).isEqualTo(1);
 
-        // Someone else quoting the number gets their own ticket
+        // Someone else quoting the number never gets into it, and makes none of their own
         assertThat(inbound(email("other@gmail.com", "", "Re: [CLZ-1001] Your request", "Me too", "<r3@x>")).body())
-                .isEqualTo(Map.of("result", "CREATED"));
-        assertThat(count("tickets")).isEqualTo(2);
+                .isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("tickets")).isEqualTo(1);
+        assertThat(get("/admin/tickets/" + id, neha).text()).doesNotContain("Me too");
     }
 
     @Test
@@ -804,23 +802,15 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
-    void tooManyEmailsInAnHourGoIntoTheLatestOpenTicket() {
-        support("9800000001", "Neha");
-        for (int i = 0; i < 4; i++) {
-            inbound(email("spam@gmail.com", "", "Hello " + i, "Message number " + i, "<m" + i + "@x>"));
-        }
-        assertThat(count("tickets")).isEqualTo(3);
-        assertThat(count("ticket_messages")).isEqualTo(4);
-    }
-
-    @Test
     void aForgedSenderNeverShowsTheAccountNorGetsTheirWordsBack() {
         UUID neha = support("9800000001", "Neha");
-        // No proof from Cloudflare (and a fake "pass" written below it by the sender doesn't count)
+        emailTicket("9000000003@test.in", null, "Refund", "Click http://evil.example", false);
+        // A reply with no proof from Cloudflare (a fake "pass" written below it by the sender doesn't count)
         String raw = "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=fail header.from=test.in\r\n"
                 + "Authentication-Results: mx.cloudflare.net; dmarc=pass\r\n"
-                + "From: 9000000003@test.in\r\nSubject: Refund\r\nMessage-ID: <f1@x>\r\n\r\nClick http://evil.example";
-        assertThat(inbound(raw.getBytes(StandardCharsets.UTF_8)).body()).isEqualTo(Map.of("result", "CREATED"));
+                + "From: 9000000003@test.in\r\nSubject: Re: [CLZ-1001] Refund\r\nMessage-ID: <f1@x>\r\n\r\n"
+                + "Click http://evil.example again";
+        assertThat(inbound(raw.getBytes(StandardCharsets.UTF_8)).body()).isEqualTo(Map.of("result", "IGNORED"));
         Map<?, ?> t = only(get("/admin/tickets", neha));
         assertThat(t.get("requester")).isEqualTo("9000000003@test.in");
         Reply detail = get("/admin/tickets/" + t.get("id"), neha);
@@ -831,14 +821,23 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
-    void anUnprovenReplyJoinsByAddressButIsNeverWrittenAsTheirs() {
+    void anUnprovenReplyIsNeverAdded() throws Exception {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question from the app first");
-        inbound(email("9000000003@test.in", "", "Re: [CLZ-1001] x", "Forged words", "<u1@x>", false));
-        assertThat(jdbc.queryForObject("SELECT author_id IS NULL FROM ticket_messages WHERE body = 'Forged words'",
-                Boolean.class)).isTrue();
-        List<?> messages = (List<?>) field(get("/admin/tickets/" + id, neha).body(), "messages");
-        assertThat(field(messages.get(1), "senderVerified")).isEqualTo(false);
+        assertThat(inbound(email("9000000003@test.in", "", "Re: [CLZ-1001] x", "Forged words", "<u1@x>", false)).body())
+                .isEqualTo(Map.of("result", "IGNORED"));
+        // With a file: not stored either. The same on a ticket with no account
+        emailTicket("vikram@gmail.com", null, "Files", "My haircut went wrong");
+        for (String from : List.of("9000000003@test.in", "vikram@gmail.com")) {
+            String raw = new String(answering(from.startsWith("9") ? "CLZ-1001" : "CLZ-1002", withFiles(from,
+                    "<u2" + from + ">", "My ID card", new Part("id.pdf", "application/pdf", pdf(), false))),
+                    StandardCharsets.UTF_8);
+            raw = raw.substring(raw.indexOf("\r\n") + 2);   // no ARC-Authentication-Results line
+            assertThat(inbound(raw.getBytes(StandardCharsets.UTF_8)).body()).isEqualTo(Map.of("result", "IGNORED"));
+        }
+        assertThat(count("ticket_messages")).isEqualTo(2);
+        assertThat(count("files")).isZero();
+        assertThat(get("/admin/tickets/" + id, neha).text()).doesNotContain("Forged words");
     }
 
     @Test
@@ -870,19 +869,6 @@ class HelpdeskIntegrationTest {
         assertThat(post("/admin/tickets/" + id + "/close", Map.of("seenSeq", now), neha).status()).isEqualTo(200);
         emailJob.runOnce();
         assertThat(EMAILS_SENT.get("9000000003@test.in")).isEqualTo(1);   // only the acknowledgement: closing emails nobody
-    }
-
-    @Test
-    void overTheHourlyLimitAResolvedTicketIsOpenedAgainInsteadOfDropped() {
-        UUID neha = support("9800000001", "Neha");
-        for (int i = 0; i < 3; i++) {
-            inbound(email("spam@gmail.com", "", "Hello " + i, "Message number " + i, "<l" + i + "@x>"));
-        }
-        jdbc.update("UPDATE tickets SET status = 'RESOLVED'");
-        inbound(email("spam@gmail.com", "", "Hello again", "Message number 4", "<l4@x>"));
-        assertThat(count("tickets")).isEqualTo(3);
-        assertThat(count("tickets WHERE status = 'OPEN'")).isEqualTo(1);
-        assertThat(open(neha)).isEqualTo(1);
     }
 
     @Test
@@ -951,10 +937,11 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
-    void aTooLargeEmailThroughTheInboxSaysToReadItInGmail() {
+    void aTooLargeEmailWithoutItsParkedCopyCantBeProvenAndIsNotAdded() {
         support("9800000001", "Neha");
-        byte[] headers = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass\r\nFrom: big@gmail.com\r\n"
-                + "Subject: Photos\r\nMessage-ID: <big@x>\r\n\r\n").getBytes(StandardCharsets.UTF_8);
+        emailTicket("big@gmail.com", null, "Photos", "My haircut went wrong");
+        byte[] headers = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\nFrom: big@gmail.com\r\n"
+                + "Subject: Re: [CLZ-1001] Photos\r\nMessage-ID: <big@x>\r\n\r\n").getBytes(StandardCharsets.UTF_8);
         long ts = CLOCK.instant().getEpochSecond();
         Reply r = http.post().uri("/helpdesk/inbound").contentType(MediaType.parseMediaType("message/rfc822"))
                 .headers(h -> {
@@ -962,8 +949,8 @@ class HelpdeskIntegrationTest {
                     h.set("X-Helpdesk-Signature", sign(ts, headers));
                     h.set("X-Helpdesk-Truncated", "1");
                 }).body(headers).exchange((rq, res) -> read(res));
-        assertThat(r.body()).isEqualTo(Map.of("result", "CREATED"));
-        assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages", String.class)).contains("support inbox");
+        assertThat(r.body()).isEqualTo(Map.of("result", "IGNORED"));   // it is in the support Gmail
+        assertThat(count("ticket_messages")).isEqualTo(1);
     }
 
     // ---------------- round 2: search, move, reopen, "My requests" ----------------
@@ -972,7 +959,7 @@ class HelpdeskIntegrationTest {
     void ticketsAreFoundByNumberPhoneEmailOrAccount() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
-        inbound(email("vikram@gmail.com", "", "Hi", "Another question", "<s1@x>"));
+        emailTicket("vikram@gmail.com", null, "Hi", "Another question");
         assertThat((List<?>) get("/admin/tickets/search?q=CLZ-1001", neha).body()).hasSize(1);
         assertThat((List<?>) get("/admin/tickets/search?q=1001", neha).body()).hasSize(1);
         assertThat((List<?>) get("/admin/tickets/search?q=90000 00003", neha).body()).hasSize(1);
@@ -1193,17 +1180,6 @@ class HelpdeskIntegrationTest {
         Reply r = post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "Too many now"), customer);
         assertThat(r.status()).isEqualTo(429);
         assertThat(field(r.body(), "code")).isEqualTo("TOO_MANY_MESSAGES");
-    }
-
-    @Test
-    void anEmailWeCouldNotProveIsNeverShownInTheirApp() {
-        support("9800000001", "Neha");
-        String id = ask(customer, "Question about my booking");
-        inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-1001] Question", "Someone pretending", "<f1@x>",
-                false));
-        List<?> messages = (List<?>) field(get("/helpdesk/tickets/" + id, customer).body(), "messages");
-        assertThat(messages).hasSize(1);
-        assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("Someone pretending");
     }
 
     // ---------------- round 3: away, and "Support replied" ----------------
@@ -1457,21 +1433,50 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
-    void anEmailFromAnAddressTheyGaveUpIsNeverShownAsTheirs() {
+    void anEmailWeCouldNotProveFromBeforeThisRoundIsNeverShownInTheirApp() {
+        support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        storedEmail(id, "Someone pretending", false);
+        assertThat((List<?>) field(get("/helpdesk/tickets/" + id, customer).body(), "messages")).hasSize(1);
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("Someone pretending");
+        assertThat(get("/helpdesk/chat", customer).text()).doesNotContain("Someone pretending");
+        assertThat(get("/admin/tickets/" + id, boss).text()).contains("Someone pretending");   // support still sees it
+    }
+
+    @Test
+    void anEmailFromAnAddressTheyGaveUpFromBeforeThisRoundIsShownToSupportAsSomeoneElses() {
+        support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        storedEmail(id, "Not Asha writing", true);
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("Not Asha writing");
+        List<?> messages = (List<?>) field(get("/admin/tickets/" + id, boss).body(), "messages");
+        Object last = messages.get(messages.size() - 1);
+        assertThat(field(last, "body")).isEqualTo("Not Asha writing");
+        assertThat(field(last, "author")).isEqualTo("Someone else (from an email address they no longer use)");
+        assertThat(field(last, "senderVerified")).isEqualTo(false);
+        assertThat(field(last, "movable")).isEqualTo(false);
+    }
+
+    /** An email on a ticket as the backend kept it before December 2026: no author unless it was proven theirs. */
+    private void storedEmail(String ticket, String words, boolean proven) {
+        jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, sender_verified, "
+                        + "email_message_id, created_at) VALUES (?, ?, 'IN', NULL, ?, ?, ?, ?)", UUID.randomUUID(),
+                UUID.fromString(ticket), words, proven, UUID.randomUUID().toString(),
+                java.sql.Timestamp.from(CLOCK.instant()));
+    }
+
+    @Test
+    void anEmailFromAnAddressTheyGaveUpIsNeverAdded() {
         support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
         // They moved to a new address; someone else verified the old one since and writes on the old ticket
         jdbc.update("UPDATE users SET email = 'asha.new@test.in' WHERE id = ?", customer);
         UUID other = person("9000000004");
         jdbc.update("UPDATE users SET email = '9000000003@test.in' WHERE id = ?", other);
-        inbound(email("9000000003@test.in", "Someone", "Re: [CLZ-1001] Question", "Not Asha writing", "<g1@x>"));
-        assertThat(get("/helpdesk/tickets/" + id, customer).text()).doesNotContain("Not Asha writing");
-        // Support sees it isn't her, not proven as hers
-        List<?> messages = (List<?>) field(get("/admin/tickets/" + id, boss).body(), "messages");
-        Map<?, ?> last = (Map<?, ?>) messages.get(messages.size() - 1);
-        assertThat(last.get("body")).isEqualTo("Not Asha writing");
-        assertThat(last.get("author")).isEqualTo("Someone else (from an email address they no longer use)");
-        assertThat(last.get("senderVerified")).isEqualTo(false);
+        assertThat(inbound(email("9000000003@test.in", "Someone", "Re: [CLZ-1001] Question", "Not Asha writing",
+                "<g1@x>")).body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("ticket_messages")).isEqualTo(1);
+        assertThat(get("/admin/tickets/" + id, boss).text()).doesNotContain("Not Asha writing");
     }
 
     @Test
@@ -1515,9 +1520,7 @@ class HelpdeskIntegrationTest {
                 String.class, id))
                 .contains("We sent 1 file with this reply. See them in the Clozest app");
 
-        inbound(email("vikram@gmail.com", "Vikram", "Refund", "Where is my refund for the haircut", "<v9@x>"));
-        String emailed = jdbc.queryForObject("SELECT id::text FROM tickets WHERE requester_email = 'vikram@gmail.com'",
-                String.class);
+        String emailed = emailTicket("vikram@gmail.com", "Vikram", "Refund", "Where is my refund for the haircut");
         reply.put("fileIds", List.of((String) field(upload(pdf(), "refund.pdf", neha).body(), "id")));
         Reply refused = post("/admin/tickets/" + emailed + "/reply", reply, neha);
         assertThat(refused.status()).isEqualTo(400);
@@ -1563,23 +1566,22 @@ class HelpdeskIntegrationTest {
     @Test
     void everyFileOfAnEmailGoesOnItsMessageLogosAreSkipped() throws Exception {
         UUID neha = support("9800000001", "Neha");
-        byte[] raw = withFiles("vikram@gmail.com", "<f1@x>", "The cut was uneven, photos attached",
+        String id = emailTicket("vikram@gmail.com", null, "Files", "My haircut went wrong");
+        byte[] raw = answering("CLZ-1001", withFiles("vikram@gmail.com", "<f1@x>", "The cut was uneven, photos attached",
                 new Part("IMG_1.jpg", "image/jpeg", noisyJpeg(), false),
                 new Part("bill.pdf", "application/pdf", pdf(), false),
                 new Part("notes.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         "PK not really".getBytes(StandardCharsets.UTF_8), false),
-                new Part("logo.png", "image/png", jpeg(), true));   // a small inline image: a signature logo
-        assertThat(inbound(raw).body()).isEqualTo(Map.of("result", "CREATED"));
-        String id = jdbc.queryForObject("SELECT id::text FROM tickets", String.class);
+                new Part("logo.png", "image/png", jpeg(), true)));   // a small inline image: a signature logo
+        assertThat(inbound(raw).body()).isEqualTo(Map.of("result", "ADDED"));
         Reply detail = get("/admin/tickets/" + id, neha);
         assertThat(detail.text()).contains("IMG_1.jpg").contains("bill.pdf").contains("notes.docx")
                 .doesNotContain("logo.png").contains("\"url\":\"http")
                 .contains("response-content-disposition");   // the Word file (and each download link) saves it
         assertThat(jdbc.queryForList("SELECT name FROM ticket_message_files", String.class))
                 .containsExactlyInAnyOrder("IMG_1.jpg", "bill.pdf", "notes.docx");
-        assertThat(jdbc.queryForObject("SELECT attachments FROM ticket_messages", Integer.class)).isZero();
-        assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages", String.class))
-                .isEqualTo("The cut was uneven, photos attached");
+        assertThat(jdbc.queryForObject("SELECT sum(attachments) FROM ticket_messages", Integer.class)).isZero();
+        assertThat(lastBody()).isEqualTo("The cut was uneven, photos attached");
         // Kept like an app upload: off the deletion queue; a cleaned JPEG, the PDF, the Word file only to download
         assertThat(count("file_deletions WHERE storage_key LIKE 'tickets/email/%'")).isZero();
         assertThat(jdbc.queryForList("SELECT content_type FROM files ORDER BY content_type", String.class))
@@ -1668,38 +1670,62 @@ class HelpdeskIntegrationTest {
     @Test
     void aFloodOfEmailsFromOneSenderIsCutOffAfterThirtyAnHour() throws Exception {
         support("9800000001", "Neha");
+        emailTicket("robot@gmail.com", null, "Files", "The first one");
         for (int i = 0; i < 30; i++) {
-            assertThat(field(inbound(withFiles("robot@gmail.com", "<fl" + i + "@x>", "Spam number " + i)).body(),
-                    "result")).isIn("CREATED", "ADDED");
+            assertThat(inbound(answering("CLZ-1001", withFiles("robot@gmail.com", "<fl" + i + "@x>",
+                    "Spam number " + i))).body()).isEqualTo(Map.of("result", "ADDED"));
         }
-        assertThat(inbound(withFiles("robot@gmail.com", "<fl30@x>", "Spam number 30")).body())
+        assertThat(inbound(answering("CLZ-1001", withFiles("robot@gmail.com", "<fl30@x>", "Spam number 30",
+                new Part("bill.pdf", "application/pdf", pdf(), false)))).body())
                 .isEqualTo(Map.of("result", "IGNORED"));
-        assertThat(count("ticket_messages")).isEqualTo(30);
+        assertThat(count("ticket_messages")).isEqualTo(31);
+        assertThat(count("files")).isZero();
     }
 
     @Test
     void aBigEmailIsReadFromWhereTheWorkerParkedItAndThenDeleted() throws Exception {
         support("9800000001", "Neha");
-        byte[] whole = withFiles("vikram@gmail.com", "<big2@x>", "Video of the problem",
-                new Part("cut.mp4", "video/mp4", video(), false));
+        emailTicket("vikram@gmail.com", null, "Files", "My haircut went wrong");
+        byte[] whole = answering("CLZ-1001", withFiles("vikram@gmail.com", "<big2@x>", "Video of the problem",
+                new Part("cut.mp4", "video/mp4", video(), false)));
         String key = "inbound/" + UUID.randomUUID() + ".eml";
         storage.put(key, new java.io.ByteArrayInputStream(whole), whole.length, "message/rfc822");
         byte[] headers = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\n"
-                + "From: vikram@gmail.com\r\nSubject: Video\r\nMessage-ID: <big2@x>\r\nX-Clozest-Raw: " + key
+                + "From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Video\r\nMessage-ID: <big2@x>\r\nX-Clozest-Raw: " + key
                 + "\r\n\r\n").getBytes(StandardCharsets.UTF_8);
-        assertThat(truncatedInbound(headers).body()).isEqualTo(Map.of("result", "CREATED"));
-        assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages", String.class))
-                .isEqualTo("Video of the problem");
+        assertThat(truncatedInbound(headers).body()).isEqualTo(Map.of("result", "ADDED"));
+        assertThat(lastBody()).isEqualTo("Video of the problem");
         assertThat(jdbc.queryForObject("SELECT content_type FROM ticket_message_files", String.class))
                 .isEqualTo("video/mp4");
         assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).isEqualTo(1);   // read: deleted soon
 
         // A key outside inbound/ is never read: headers only
-        byte[] forged = ("From: vikram@gmail.com\r\nSubject: Again\r\nMessage-ID: <big3@x>\r\nX-Clozest-Raw: "
+        byte[] forged = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\n"
+                + "From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Again\r\nMessage-ID: <big3@x>\r\nX-Clozest-Raw: "
                 + "tickets/someone/secret.pdf\r\n\r\n").getBytes(StandardCharsets.UTF_8);
-        truncatedInbound(forged);
-        assertThat(jdbc.queryForList("SELECT body FROM ticket_messages ORDER BY seq", String.class))
-                .anyMatch(b -> b.contains("support inbox"));
+        assertThat(truncatedInbound(forged).body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("file_deletions WHERE storage_key LIKE '%secret.pdf'")).isZero();
+
+        // Its headers say it answers the ticket, but the whole email proves nobody: read, not added, deleted
+        String unproven = "inbound/" + UUID.randomUUID() + ".eml";
+        byte[] noProof = new String(whole, StandardCharsets.UTF_8).replaceFirst("ARC-Authentication-Results: [^\r]*\r\n", "")
+                .replace("<big2@x>", "<big5@x>").getBytes(StandardCharsets.UTF_8);
+        storage.put(unproven, new java.io.ByteArrayInputStream(noProof), noProof.length, "message/rfc822");
+        assertThat(truncatedInbound(new String(headers, StandardCharsets.UTF_8).replace(key, unproven)
+                .replace("<big2@x>", "<big5@x>").getBytes(StandardCharsets.UTF_8)).body())
+                .isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("file_deletions WHERE storage_key = '" + unproven + "'")).isEqualTo(1);
+        assertThat(count("ticket_messages")).isEqualTo(2);
+
+        // One that answers no ticket: nothing is made of it, and the parked copy is deleted unread
+        String unread = "inbound/" + UUID.randomUUID() + ".eml";
+        storage.put(unread, new java.io.ByteArrayInputStream(whole), whole.length, "message/rfc822");
+        byte[] fresh = ("From: vikram@gmail.com\r\nSubject: Something new\r\nMessage-ID: <big4@x>\r\n"
+                + "X-Clozest-Raw: " + unread + "\r\n\r\n").getBytes(StandardCharsets.UTF_8);
+        assertThat(truncatedInbound(fresh).body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("file_deletions WHERE storage_key = '" + unread + "'")).isEqualTo(1);
+        assertThat(count("tickets")).isEqualTo(1);
+        assertThat(count("files")).isEqualTo(1);
     }
 
     @Test
@@ -1722,45 +1748,145 @@ class HelpdeskIntegrationTest {
             parts.add(new Part("bill" + i + ".pdf", "application/pdf",
                     ("%PDF-1.4\n% bill " + i + "\n").getBytes(StandardCharsets.UTF_8), false));
         }
-        byte[] raw = withFiles("vikram@gmail.com", "<many@x>", "All my bills", parts.toArray(new Part[0]));
+        emailTicket("vikram@gmail.com", null, "Files", "My bills");
+        byte[] raw = answering("CLZ-1001", withFiles("vikram@gmail.com", "<many@x>", "All my bills",
+                parts.toArray(new Part[0])));
         // and a part in an encoding nobody can decode
         raw = new String(raw, StandardCharsets.UTF_8).replace("--b1--", "--b1\r\nContent-Type: image/jpeg; "
                 + "name=\"x.jpg\"\r\nContent-Disposition: attachment; filename=\"x.jpg\"\r\n"
                 + "Content-Transfer-Encoding: x-made-up\r\n\r\nabc\r\n--b1--").getBytes(StandardCharsets.UTF_8);
-        assertThat(inbound(raw).body()).isEqualTo(Map.of("result", "CREATED"));
+        assertThat(inbound(raw).body()).isEqualTo(Map.of("result", "ADDED"));
         assertThat(count("ticket_message_files")).isEqualTo(30);
-        assertThat(jdbc.queryForObject("SELECT attachments FROM ticket_messages", Integer.class)).isEqualTo(3);
-        assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages", String.class))
-                .endsWith("(Only in the email: bill31.pdf, bill32.pdf, x.jpg)");
+        assertThat(jdbc.queryForObject("SELECT sum(attachments) FROM ticket_messages", Integer.class)).isEqualTo(3);
+        assertThat(lastBody()).endsWith("(Only in the email: bill31.pdf, bill32.pdf, x.jpg)");
     }
 
     @Test
     void aReplyQuotingOurEmailDoesNotKeepItsPhotoTwice() throws Exception {
         support("9800000001", "Neha");
         byte[] photo = noisyJpeg();
-        inbound(withFiles("vikram@gmail.com", "<q1@x>", "Photo of the cut",
-                new Part("IMG_1.jpg", "image/jpeg", photo, false)));
-        String label = jdbc.queryForObject("SELECT 'CLZ-' || number FROM tickets", String.class);
-        byte[] reply = new String(withFiles("vikram@gmail.com", "<q2@x>", "Any news?",
-                new Part("IMG_1.jpg", "image/jpeg", photo, true)), StandardCharsets.UTF_8)
-                .replace("Subject: Files", "Subject: Re: [" + label + "] Files").getBytes(StandardCharsets.UTF_8);
+        emailTicket("vikram@gmail.com", null, "Files", "My haircut went wrong");
+        inbound(answering("CLZ-1001", withFiles("vikram@gmail.com", "<q1@x>", "Photo of the cut",
+                new Part("IMG_1.jpg", "image/jpeg", photo, false))));
+        assertThat(count("ticket_message_files")).isEqualTo(1);
+        byte[] reply = answering("CLZ-1001", withFiles("vikram@gmail.com", "<q2@x>", "Any news?",
+                new Part("IMG_1.jpg", "image/jpeg", photo, true)));
         assertThat(inbound(reply).body()).isEqualTo(Map.of("result", "ADDED"));
         assertThat(count("ticket_message_files")).isEqualTo(1);
     }
 
     @Test
-    void deletingTheAccountDeletesTheFilesItEmailedEvenUnproven() throws Exception {
+    void deletingTheAccountDeletesTheFilesItEmailed() throws Exception {
         String id = ask(customer, "Question about my booking");
         String label = jdbc.queryForObject("SELECT 'CLZ-' || number FROM tickets WHERE id = ?::uuid", String.class, id);
-        // From their address but without Cloudflare's proof: kept on the ticket, never written as theirs
         String raw = new String(withFiles("9000000003@test.in", "<u1@x>", "My ID card",
                 new Part("id.pdf", "application/pdf", pdf(), false)), StandardCharsets.UTF_8)
                 .replace("Subject: Files", "Subject: Re: [" + label + "] Question");
-        raw = raw.substring(raw.indexOf("\r\n") + 2);   // no ARC-Authentication-Results line
         inbound(raw.getBytes(StandardCharsets.UTF_8));
         assertThat(count("ticket_message_files WHERE removed_at IS NULL")).isEqualTo(1);
         deletion.accountDeleted(customer, CLOCK.instant());
         assertThat(count("ticket_message_files WHERE removed_at IS NULL")).isZero();
+    }
+
+    @Test
+    void tenBigEmailsAnHourAreReadForOneTicketAndTheRestAreLeftInTheInbox() throws Exception {
+        support("9800000001", "Neha");
+        emailTicket("vikram@gmail.com", null, "Files", "My haircut went wrong");
+        emailTicket("meena@gmail.com", null, "Files", "The price was wrong");
+        // Anyone can write his address and number; only the whole email proves who sent it
+        for (int i = 1; i <= 9; i++) {
+            String key = parked("forged" + i, "vikram@gmail.com", "CLZ-1001", false);
+            assertThat(truncatedInbound(bigHeaders("vikram@gmail.com", "CLZ-1001", "<forged" + i + "@x>", key)).body())
+                    .isEqualTo(Map.of("result", "IGNORED"));
+            assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).isEqualTo(1);   // never left behind
+        }
+        // The tenth is his own, and is read; the eleventh isn't, though it is his too: it is in the support inbox
+        String tenth = parked("tenth", "vikram@gmail.com", "CLZ-1001", true);
+        assertThat(truncatedInbound(bigHeaders("vikram@gmail.com", "CLZ-1001", "<tenth@x>", tenth)).body())
+                .isEqualTo(Map.of("result", "ADDED"));
+        String his = parked("his", "vikram@gmail.com", "CLZ-1001", true);
+        assertThat(truncatedInbound(bigHeaders("vikram@gmail.com", "CLZ-1001", "<his@x>", his)).body())
+                .isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("file_deletions WHERE storage_key = '" + his + "'")).isEqualTo(1);
+        // Another ticket's are read, and his an hour later
+        String hers = parked("hers", "meena@gmail.com", "CLZ-1002", true);
+        assertThat(truncatedInbound(bigHeaders("meena@gmail.com", "CLZ-1002", "<hers@x>", hers)).body())
+                .isEqualTo(Map.of("result", "ADDED"));
+        redis.delete("rl:inbound-big:1001");
+        String later = parked("later", "vikram@gmail.com", "CLZ-1001", true);
+        assertThat(truncatedInbound(bigHeaders("vikram@gmail.com", "CLZ-1001", "<later@x>", later)).body())
+                .isEqualTo(Map.of("result", "ADDED"));
+        assertThat(count("ticket_messages")).isEqualTo(5);
+    }
+
+    /** A whole email parked as the worker parks it; its key. */
+    private String parked(String id, String from, String number, boolean proven) {
+        byte[] whole = answering(number, withFiles(from, "<" + id + "@x>", "The whole of it"));
+        if (!proven) {
+            whole = new String(whole, StandardCharsets.UTF_8).replaceFirst("ARC-Authentication-Results: [^\r]*\r\n", "")
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+        String key = "inbound/" + UUID.randomUUID() + ".eml";
+        storage.put(key, new java.io.ByteArrayInputStream(whole), whole.length, "message/rfc822");
+        return key;
+    }
+
+    private static byte[] bigHeaders(String from, String number, String messageId, String key) {
+        return ("From: " + from + "\r\nSubject: Re: [" + number + "] Files\r\nMessage-ID: " + messageId
+                + "\r\nX-Clozest-Raw: " + key + "\r\n\r\n").getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void aSupportEmailWhoseCopyFailedIsStillTakenAndTheSuperAdminsAreToldOnceAnHour() {
+        support("9800000001", "Neha");
+        jdbc.update("UPDATE users SET email = 'prem@test.in', email_verified_at = now() WHERE id = ?", boss);
+        emailTicket("vikram@gmail.com", null, "Hi", "My haircut went wrong");
+        CapturingSenders.ALERTS.clear();
+        byte[] raw = email("vikram@gmail.com", "", "Re: [CLZ-1001] Hi", "One more thing", "<copy1@x>");
+        assertThat(copyFailed(raw, true).status()).isEqualTo(403);   // not from our worker: nobody is alarmed
+        assertThat(copyFailed(raw, false).body()).isEqualTo(Map.of("result", "ADDED"));
+        // The sender's server tries again, as the worker asked: the reply is there once
+        assertThat(copyFailed(raw, false).body()).isEqualTo(Map.of("result", "DUPLICATE"));
+        awaitInboxAlerts(1);
+        assertThat(inboxAlerts()).singleElement().satisfies(e -> {
+            assertThat(e.subject()).endsWith("one support email's copy failed");
+            assertThat(e.body()).contains("One support email couldn't be copied").doesNotContain("reach nobody")
+                    .doesNotContain("vikram").doesNotContain("One more thing");
+        });
+        assertThat(redis.opsForValue().get("rl:security-alert:SUPPORT_INBOX")).isEqualTo("2");   // one email, one only counted
+        assertThat(count("ticket_messages")).isEqualTo(2);
+
+        // A second different email, also one that answers nothing: still no stronger words; the third: the inbox is down
+        assertThat(copyFailed(email("a@gmail.com", "", "Hello", "Hi", "<copy2@x>"), false).status()).isEqualTo(200);
+        assertThat(redis.hasKey("rl:security-alert:SUPPORT_INBOX_DOWN")).isFalse();
+        assertThat(copyFailed(email("b@gmail.com", "", "Hello", "Hi", "<copy3@x>"), false).status()).isEqualTo(200);
+        assertThat(copyFailed(email("c@gmail.com", "", "Hello", "Hi", "<copy4@x>"), false).status()).isEqualTo(200);
+        awaitInboxAlerts(2);
+        assertThat(inboxAlerts()).hasSize(2);
+        assertThat(inboxAlerts().get(1).subject()).endsWith("support emails aren't reaching the support inbox");
+        assertThat(inboxAlerts().get(1).body()).contains("At least 3 different support emails", "reach nobody");
+    }
+
+    private static void awaitInboxAlerts(int many) {
+        long until = System.currentTimeMillis() + 5_000;
+        while (inboxAlerts().size() < many && System.currentTimeMillis() < until) {
+            Thread.onSpinWait();
+        }
+    }
+
+    private static List<CapturingSenders.Email> inboxAlerts() {
+        return CapturingSenders.ALERTS.stream().filter(e -> e.to().equals("prem@test.in")
+                && e.subject().contains("support email")).toList();
+    }
+
+    private Reply copyFailed(byte[] raw, boolean forged) {
+        long ts = CLOCK.instant().getEpochSecond();
+        return http.post().uri("/helpdesk/inbound").contentType(MediaType.parseMediaType("message/rfc822"))
+                .headers(h -> {
+                    h.set("X-Helpdesk-Timestamp", String.valueOf(ts));
+                    h.set("X-Helpdesk-Signature", forged ? "00" : sign(ts, raw));
+                    h.set("X-Helpdesk-Copy-Failed", "1");
+                }).body(raw).exchange((rq, res) -> read(res));
     }
 
     @Test
@@ -1770,10 +1896,13 @@ class HelpdeskIntegrationTest {
         byte[] other = withFiles("someone@gmail.com", "<p0@x>", "Not yours", new Part("a.pdf", "application/pdf",
                 pdf(), false));
         storage.put(key, new java.io.ByteArrayInputStream(other), other.length, "message/rfc822");
+        emailTicket("vikram@gmail.com", null, "Hi", "My haircut went wrong");
         // A sender's own X-Clozest-Raw in an email posted whole is never followed, even if marked truncated
-        byte[] forged = ("From: vikram@gmail.com\r\nSubject: Hi\r\nMessage-ID: <p1@x>\r\nX-Clozest-Raw: " + key
+        byte[] forged = ("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass header.from=gmail.com\r\n"
+                + "From: vikram@gmail.com\r\nSubject: Re: [CLZ-1001] Hi\r\nMessage-ID: <p1@x>\r\nX-Clozest-Raw: " + key
                 + "\r\n\r\nHello").getBytes(StandardCharsets.UTF_8);
-        truncatedInbound(forged);
+        assertThat(truncatedInbound(forged).body()).isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("ticket_messages")).isEqualTo(1);
         assertThat(count("ticket_message_files")).isZero();
         assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).isZero();   // never read
     }
@@ -1800,6 +1929,12 @@ class HelpdeskIntegrationTest {
         }
         raw.append("--b1--\r\n");
         return raw.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** The same email as a reply about this ticket (its number in the subject). */
+    private static byte[] answering(String number, byte[] email) {
+        return new String(email, StandardCharsets.UTF_8).replace("Subject: Files", "Subject: Re: [" + number
+                + "] Files").getBytes(StandardCharsets.UTF_8);
     }
 
     private Reply truncatedInbound(byte[] headers) {
@@ -1927,20 +2062,20 @@ class HelpdeskIntegrationTest {
         assertThat(field(ticket, "subject")).isEqualTo("The barber cut my hair too short. I want a refund.");
         assertThat(field(ticket, "requester")).isEqualTo("Vikram S");
         assertThat(field(ticket, "assigneeName")).isEqualTo("Neha");   // whoever made it, not the usual rule
-        // Its 24 hours and 15 days count from when the email arrived (an hour before it was typed in)
+        // Its 24 hours and 7 days count from when the email arrived (an hour before it was typed in)
         assertThat(Instant.parse((String) field(ticket, "createdAt"))).isEqualTo(ARRIVED);
         assertThat(Instant.parse((String) field(((List<?>) field(made.body(), "messages")).get(0), "at")))
                 .isEqualTo(ARRIVED);
-        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(ARRIVED.plus(Duration.ofDays(15)));
+        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(ARRIVED.plus(Duration.ofDays(7)));
         assertThat(field(ticket, "notAcknowledged")).isEqualTo(true);   // nothing is sent to them from here
-        // The acknowledgement to copy: the number and the Due by day (27 Nov in India), in English (no language known)
+        // The acknowledgement to copy: the number and the Due by day (19 Nov in India), in English (no language known)
         List<?> ack = (List<?>) field(made.body(), "manualAck");
         assertThat(ack).hasSize(1);
         assertThat(field(ack.get(0), "language")).isEqualTo("en");
         assertThat((String) field(ack.get(0), "text")).contains("CLZ-1001")
-                .contains("We'll resolve it by 27 November 2026");
+                .contains("We'll resolve it by 19 November 2026");
         // For a call or a letter: the same without "reply to this email"
-        assertThat((String) field(ack.get(0), "callText")).endsWith("We'll resolve it by 27 November 2026.")
+        assertThat((String) field(ack.get(0), "callText")).endsWith("We'll resolve it by 19 November 2026.")
                 .doesNotContain("reply");
         assertThat(field(made.body(), "replyVia")).isEqualTo("BY_HAND");
         assertThat(field(made.body(), "requesterId")).isNull();
@@ -1950,10 +2085,12 @@ class HelpdeskIntegrationTest {
                 .contains("CREATED", "ASSIGNED", "ACK_BY_HAND");
         assertThat(count("ticket_emails")).isZero();
         assertThat(count("ticket_whatsapp")).isZero();
-        // In the due-soon view after 12 days, overdue after 15
-        CLOCK.set(NOW.plus(Duration.ofDays(13)));
+        // In the due-soon view after 5 days, overdue after 7
+        CLOCK.set(NOW.plus(Duration.ofDays(4)));
+        assertThat((List<?>) get("/admin/tickets?view=DUE_SOON", neha).body()).isEmpty();
+        CLOCK.set(NOW.plus(Duration.ofDays(6)));
         assertThat((List<?>) get("/admin/tickets?view=DUE_SOON", neha).body()).hasSize(1);
-        CLOCK.set(NOW.plus(Duration.ofDays(16)));
+        CLOCK.set(NOW.plus(Duration.ofDays(8)));
         assertThat((List<?>) get("/admin/tickets?view=OVERDUE", neha).body()).hasSize(1);
         // Support's reply is kept on the ticket (they send it themselves); it doesn't clear "Not acknowledged"
         Reply replied = post("/admin/tickets/" + id + "/reply", Map.of("seenSeq", 999_999,
@@ -2224,7 +2361,7 @@ class HelpdeskIntegrationTest {
         Reply sixDays = post("/admin/tickets/from-email", old, neha);
         assertThat(sixDays.status()).as(sixDays.text()).isEqualTo(201);
         assertThat(Instant.parse((String) field(field(sixDays.body(), "ticket"), "dueBy")))
-                .isEqualTo(NOW.plus(Duration.ofDays(9)));
+                .isEqualTo(NOW.plus(Duration.ofDays(1)));
         assertThat(field(sixDays.body(), "events").toString()).contains("Made by hand (it came in 6 Nov 2026, 12:00)");
         // A browser clock 3 minutes fast: read as now, never a ticket from the future
         Map<String, Object> fast = emailForm("b@gmail.com", null, "B", "", "Arrived just now");
@@ -2443,14 +2580,15 @@ class HelpdeskIntegrationTest {
         post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "It happened again"), customer);
         Object ticket = field(get("/admin/tickets/" + id, neha).body(), "ticket");
         assertThat(Instant.parse((String) field(ticket, "reopenedAt"))).isEqualTo(reopened);
-        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(reopened.plus(Duration.ofDays(15)));
+        assertThat(Instant.parse((String) field(ticket, "dueBy"))).isEqualTo(reopened.plus(Duration.ofDays(7)));
         Object mine = ((List<?>) get("/helpdesk/tickets?open=true", customer).body()).get(0);
-        assertThat(Instant.parse((String) field(mine, "dueBy"))).isEqualTo(reopened.plus(Duration.ofDays(15)));
-        // 16 days after it first came in, 11 after the reopen: neither overdue nor due soon
-        CLOCK.advance(Duration.ofDays(11));
+        assertThat(Instant.parse((String) field(mine, "dueBy"))).isEqualTo(reopened.plus(Duration.ofDays(7)));
+        // 9 days after it first came in, 4 after the reopen: neither overdue nor due soon
+        CLOCK.advance(Duration.ofDays(4));
         assertThat((List<?>) get("/admin/tickets?view=OVERDUE", neha).body()).isEmpty();
         assertThat(field(get("/admin/tickets/counts", neha).body(), "overdue")).isEqualTo(0);
-        // 16 days after the reopen: overdue
+        assertThat((List<?>) get("/admin/tickets?view=DUE_SOON", neha).body()).isEmpty();
+        // 9 days after the reopen: overdue
         CLOCK.advance(Duration.ofDays(5));
         assertThat((List<?>) get("/admin/tickets?view=OVERDUE", neha).body()).hasSize(1);
     }
@@ -2565,7 +2703,7 @@ class HelpdeskIntegrationTest {
         assertThat(emailJob.runOnce()).as(queuedEmails()).isEqualTo(1);
         assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("CLZ-1002")
                 .contains("moved your message of 12 November 2026 from ticket CLZ-1001 to a new ticket, CLZ-1002")
-                .contains("resolve it by 27 November 2026")
+                .contains("resolve it by 19 November 2026")
                 .contains("Different problem: my payout did not come");   // their words: their own verified address
 
         // Support's own reply is not theirs to move
@@ -2584,12 +2722,13 @@ class HelpdeskIntegrationTest {
     void onlyTheirOwnProvenMessagesMoveAndAnUnprovenEmailNeverDoes() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
-        inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-1001] Question", "Someone pretending to be her",
-                "<u1@x>", false));
+        // Pasted by support from an inbox: never proven
+        assertThat(post("/admin/tickets/" + id + "/from-email", Map.of("email", "9000000003@test.in", "message",
+                "Someone pretending to be her", "arrivedAt", CLOCK.instant().toString()), neha).status()).isEqualTo(200);
         Object d = get("/admin/tickets/" + id, neha).body();
         List<?> messages = (List<?>) field(d, "messages");
         Object unproven = messages.get(messages.size() - 1);
-        assertThat(field(unproven, "body")).isEqualTo("Someone pretending to be her");
+        assertThat(field(unproven, "body")).asString().endsWith("Someone pretending to be her");
         assertThat(field(unproven, "movable")).isEqualTo(false);
         assertThat(field(messages.get(0), "movable")).isEqualTo(false);   // the first one stays
         Reply r = post("/admin/tickets/" + id + "/messages/" + field(unproven, "seq") + "/move",
@@ -2664,19 +2803,53 @@ class HelpdeskIntegrationTest {
     }
 
     @Test
+    void movingFromAVeryLongTicketTakesOnlyTheirLaterMessagesAndReadsNoneOfTheOthers() {
+        UUID neha = support("9800000001", "Neha");
+        String id = ask(customer, "Question about my booking");
+        fill(id, customer, "IN", 600);
+        fill(id, neha, "OUT", 1);
+        fill(id, customer, "IN", 1);
+        long from = jdbc.queryForObject("SELECT max(seq) FROM ticket_messages", Long.class);
+        fill(id, neha, "OUT", 1);
+        fill(id, neha, "NOTE", 1);
+        fill(id, null, "IN", 1);   // an email nobody proved
+        fill(id, customer, "IN", 120);
+        Object d = get("/admin/tickets/" + id, neha).body();
+        Reply moved = post("/admin/tickets/" + id + "/messages/" + from + "/move", Map.of("version", field(d, "version"),
+                "andLater", true), neha);
+        assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+        String made = (String) field(field(moved.body(), "ticket"), "id");
+        assertThat(count("ticket_messages WHERE ticket_id = '" + made + "'")).isEqualTo(121);
+        assertThat(count("ticket_messages WHERE ticket_id = '" + made + "' AND (direction <> 'IN' OR author_id IS NULL)"))
+                .isZero();
+        assertThat(count("ticket_messages WHERE ticket_id = '" + id + "'")).isEqualTo(605);
+        assertThat(get("/admin/tickets/" + id, neha).text()).contains("Their 121 messages from ");
+        // A message that is on another ticket isn't there
+        assertThat(post("/admin/tickets/" + id + "/messages/" + from + "/move", Map.of("version",
+                field(get("/admin/tickets/" + id, neha).body(), "version")), neha).status()).isEqualTo(404);
+    }
+
+    private void fill(String ticket, UUID author, String direction, int many) {
+        jdbc.update("INSERT INTO ticket_messages (id, ticket_id, direction, author_id, body, sender_verified, created_at) "
+                        + "SELECT gen_random_uuid(), ?, ?, CAST(? AS uuid), 'Words', ?, ? FROM generate_series(1, ?)",
+                UUID.fromString(ticket), direction, author == null ? null : author.toString(), author != null,
+                java.sql.Timestamp.from(CLOCK.instant()), many);
+    }
+
+    @Test
     void supportsOwnReopenNeitherRestartsDueByNorCountsTowardTheirLimit() {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question about my booking");
-        Object due = field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "dueBy");   // day 15
+        Object due = field(field(get("/admin/tickets/" + id, neha).body(), "ticket"), "dueBy");   // day 7
         for (int i = 0; i < 3; i++) {
             post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
-            CLOCK.advance(Duration.ofDays(i == 0 ? 10 : 0).plusMinutes(1));
+            CLOCK.advance(Duration.ofDays(i == 0 ? 5 : 0).plusMinutes(1));
             long version = ((Number) field(get("/admin/tickets/" + id, neha).body(), "version")).longValue();
             post("/admin/tickets/" + id + "/reopen", Map.of("version", version), neha);
         }
         Object t = field(get("/admin/tickets/" + id, neha).body(), "ticket");
         assertThat(field(t, "reopenedAt")).isNull();
-        assertThat(field(t, "dueBy")).isEqualTo(due);   // support reopened on day 10: still due on day 15
+        assertThat(field(t, "dueBy")).isEqualTo(due);   // support reopened on day 5: still due on day 7
         post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
         assertThat(post("/helpdesk/tickets/" + id + "/messages", Map.of("message", "It happened again"), customer)
                 .status()).isEqualTo(200);   // support's three don't count: this is their first
@@ -2692,7 +2865,7 @@ class HelpdeskIntegrationTest {
         inbound(email("9000000003@test.in", "Asha", "Re: [CLZ-1001] Question", "It broke again", "<r1@x>"));
         assertThat(emailJob.runOnce()).as(queuedEmails()).isEqualTo(1);
         assertThat(LAST_EMAIL.get("9000000003@test.in")).contains("Your message has opened ticket CLZ-1001 again")
-                .contains("resolve it by 6 December 2026").contains("We'll reply by email and in the Clozest app.");
+                .contains("resolve it by 28 November 2026").contains("We'll reply by email and in the Clozest app.");
         // Back after more than a week: support is told to check whether it's a new problem
         assertThat(strings(((List<?>) field(get("/admin/tickets/" + id, neha).body(), "events")).stream()
                 .map(e -> field(e, "event")).toList())).contains("LATE_RETURN");
@@ -2859,6 +3032,21 @@ class HelpdeskIntegrationTest {
         Reply r = post("/helpdesk/tickets", Map.of("app", "CUSTOMER", "message", message), who);
         assertThat(r.status()).as(r.text()).isEqualTo(201);
         return (String) field(r.body(), "id");
+    }
+
+    /** A ticket that came by email, as they did before the round of December 2026; its id. */
+    private String emailTicket(String from, String name, String subject, String message) {
+        return emailTicket(from, name, subject, message, true);
+    }
+
+    private String emailTicket(String from, String name, String subject, String message, boolean proven) {
+        return EmailTickets.open(ticketService, assigner, transactions, from, name, subject, message, proven,
+                CLOCK.instant());
+    }
+
+    /** The newest message on any ticket. */
+    private String lastBody() {
+        return jdbc.queryForObject("SELECT body FROM ticket_messages ORDER BY seq DESC LIMIT 1", String.class);
     }
 
     private long open(UUID assignee) {

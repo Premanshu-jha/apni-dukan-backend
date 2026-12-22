@@ -59,6 +59,13 @@ public class RatingStore {
         this.jdbc = jdbc;
     }
 
+    /** Whether this customer rated another visit at this salon since {@code since} (ix by customer and salon). */
+    public boolean ratedElseSince(UUID customerId, UUID shopId, UUID appointmentId, java.time.Instant since) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_ratings WHERE customer_id = ? "
+                + "AND shop_id = ? AND appointment_id <> ? AND created_at > ?)", Boolean.class, customerId, shopId,
+                appointmentId, java.sql.Timestamp.from(since)));
+    }
+
     public Optional<Rating> find(UUID appointmentId) {
         return jdbc.query("SELECT * FROM salon_ratings WHERE appointment_id = ?", ROW, appointmentId).stream()
                 .findFirst();

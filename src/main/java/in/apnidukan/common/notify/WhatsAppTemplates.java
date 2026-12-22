@@ -16,6 +16,8 @@ public interface WhatsAppTemplates {
     enum Kind {
         /** T1: a kept time today. Values: salon, time, barber. */
         REMINDER,
+        /** After a walk-in's services, once per person and salon. Values: salon, salon code. No first-message form. */
+        THANK_YOU,
         /** T2: time to come back. Values: service, salon. */
         COME_BACK,
         /** T3: a birthday wish with a name. Values: name, salon. */
@@ -51,6 +53,23 @@ public interface WhatsAppTemplates {
      * @throws Failed when the provider refused it or couldn't be reached
      */
     String send(String phone, Kind kind, boolean first, String language, List<String> values);
+
+    /**
+     * As {@link #send(String, Kind, boolean, String, List)}, with our own id for the message (the queue row's), which a
+     * provider that takes one (MSG91) returns in its delivery reports.
+     */
+    default String send(String phone, Kind kind, boolean first, String language, List<String> values,
+                        java.util.UUID messageId) {
+        return send(phone, kind, first, language, values);
+    }
+
+    /**
+     * Whether the provider reports each message's delivery to us by our own id (MSG91's webhook): then a thank-you
+     * without any report for hours is an alert. Meta's format reports to the support number's webhook instead.
+     */
+    default boolean deliveryReports() {
+        return false;
+    }
 
     /** Whether a plain text (inside the 24 hours after the person wrote) can be sent now: the provider is set up. */
     default boolean textReady() {

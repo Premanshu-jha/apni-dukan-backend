@@ -11,6 +11,9 @@ public interface FileRefs {
 
     Optional<FileRef> find(UUID fileId);
 
+    /** Several files by id, in one read; unknown ones are left out. */
+    java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds);
+
     /** A link that opens the file for at least 15 more minutes, at most an hour (signed R2 URL; FileRefService). */
     String link(UUID fileId);
 
@@ -84,9 +87,15 @@ public interface FileRefs {
      * @param contentType e.g. image/jpeg
      * @param uploadedBy  who sent it
      * @param name        the name it had on the phone or computer; may be null
+     * @param durationSeconds how long a voice message plays; null for every other file
      */
     record FileRef(UUID id, UUID shopId, String purpose, String contentType, UUID uploadedBy, long sizeBytes,
-                   String name) {
+                   String name, Integer durationSeconds) {
+
+        public FileRef(UUID id, UUID shopId, String purpose, String contentType, UUID uploadedBy, long sizeBytes,
+                       String name) {
+            this(id, shopId, purpose, contentType, uploadedBy, sizeBytes, name, null);
+        }
 
         public boolean isPhoto() {
             return contentType.startsWith("image/");

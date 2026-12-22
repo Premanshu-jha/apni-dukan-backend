@@ -26,11 +26,6 @@ public class SubscriptionPlanSource implements SalonPlanSource {
     }
 
     @Override
-    public Optional<Integer> whatsAppCap(UUID shopId) {
-        return subscriptions.whatsAppCap(shopId);
-    }
-
-    @Override
     public Optional<java.time.Instant> proEndedAt(UUID shopId) {
         return subscriptions.proEndedAt(shopId);
     }

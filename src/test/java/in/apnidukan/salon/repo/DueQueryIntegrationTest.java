@@ -171,8 +171,12 @@ class DueQueryIntegrationTest {
             String sql = "SELECT " + VisitFollowUpStore.ownGapAt(c[0]) + " FROM appointments a "
                     + "LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id WHERE a.id = ?";
             String json = new org.springframework.transaction.support.TransactionTemplate(transactions).execute(t -> {
+                jdbc.execute("ANALYZE appointments, walk_in_contacts");
                 jdbc.execute("SET LOCAL enable_seqscan = off");
                 jdbc.execute("SET LOCAL enable_bitmapscan = off");
+                // Siddharth: with a few rows the planner may pick another index and a tiny top-N sort; with sorts off,
+                // a sort can appear only when no ordered index exists, which is what this test is about
+                jdbc.execute("SET LOCAL enable_sort = off");
                 return jdbc.queryForObject("EXPLAIN (FORMAT JSON) " + sql, String.class, last);
             });
             // On this small table Postgres may take another index already in start order (ix_appointments_shop_completed);
@@ -189,8 +193,10 @@ class DueQueryIntegrationTest {
     void aRegularsOldVisitsAreFoundFromTheVisitsWithOneRewardProbeEachNotByGroupingEveryReward() {
         // F2 (Siddharth): LoyaltyStore.forgetOld's first statement probes ix_loyalty_rewards_shop_who_earned (V181)
         String json = new org.springframework.transaction.support.TransactionTemplate(transactions).execute(t -> {
+            jdbc.execute("ANALYZE appointments, walk_in_contacts");
             jdbc.execute("SET LOCAL enable_seqscan = off");
             jdbc.execute("SET LOCAL enable_bitmapscan = off");
+            jdbc.execute("SET LOCAL enable_sort = off");
             return jdbc.queryForObject("EXPLAIN (FORMAT JSON) " + LoyaltyStore.FORGET_BEFORE_LATEST_REWARD,
                     String.class, java.sql.Timestamp.from(NOW), 5000);
         });

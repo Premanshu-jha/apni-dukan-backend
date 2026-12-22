@@ -3,6 +3,7 @@ package in.apnidukan.salon.api;
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.salon.api.SalonDashboardResponses.DashboardStatus;
 import in.apnidukan.salon.api.SalonDashboardResponses.DashboardView;
+import in.apnidukan.salon.api.SalonDashboardResponses.IncomeYearView;
 import in.apnidukan.salon.service.SalonDashboard;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -39,5 +40,15 @@ public class SalonDashboardController {
     public DashboardView dashboard(@RequestParam(required = false) String week,
                                    @RequestParam(required = false) String month) {
         return dashboard.dashboard(currentUser.get().userId(), week, month);
+    }
+
+    /**
+     * A year's recorded income, month by month (Pro). year: this year (the default) or up to 5 back, not before the
+     * year of approval; else 400 VALIDATION_FAILED. 403 NOT_ALLOWED for anyone but the owner; 409 PLAN_FEATURE without
+     * Pro; 429 and 503 as the Dashboard.
+     */
+    @GetMapping("/api/v1/salon/dashboard/income-year")
+    public IncomeYearView incomeYear(@RequestParam(required = false) Integer year) {
+        return dashboard.incomeYear(currentUser.get().userId(), year);
     }
 }

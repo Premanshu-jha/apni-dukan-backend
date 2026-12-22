@@ -195,6 +195,12 @@ public class TicketAdminController {
         return tickets.get(me(), id);
     }
 
+    /** Older messages of the ticket, 100 a page, oldest first: {@code before} is the first shown one's seq. */
+    @GetMapping("/{id}/messages")
+    public TicketService.MessagePage olderMessages(@PathVariable UUID id, @RequestParam long before) {
+        return tickets.olderMessages(me(), id, before);
+    }
+
     /**
      * Answers by email, or on WhatsApp when their newest message came by WhatsApp (files as WhatsApp media);
      * resolve=true also resolves the ticket. See TicketService.reply for the refusals.

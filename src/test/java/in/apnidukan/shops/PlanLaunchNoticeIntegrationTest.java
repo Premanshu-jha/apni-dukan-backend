@@ -50,7 +50,7 @@ class PlanLaunchNoticeIntegrationTest {
     static final TestClock CLOCK = new TestClock(NOW);
     static final String BODY = "Clozest now has three plans: Clozest Start ₹499, Clozest Grow ₹999 and Clozest Pro "
             + "₹1,999 a month. Your salon has everything in Clozest Pro, at no extra cost, for at least 30 days from "
-            + "17 Dec 2026, with up to 150 WhatsApp messages a month. See what each plan gives and pick yours in Subscription before then. Our terms, "
+            + "17 Dec 2026. See what each plan gives and pick yours in Subscription before then. Our terms, "
             + "refund policy and privacy policy changed on 17 Dec 2026: read them.";
 
     @TestConfiguration
@@ -159,7 +159,6 @@ class PlanLaunchNoticeIntegrationTest {
         assertThat(job.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT shop_id FROM plan_launch_notices", UUID.class))
                 .containsExactly(paidAhead);
-        assertThat(subscriptions.whatsAppCap(paidAhead)).as("the trial's").contains(150);
         assertThat(subscriptions.planInEffect(paidAhead)).contains(in.apnidukan.shops.domain.Plan.PRO);
     }
 

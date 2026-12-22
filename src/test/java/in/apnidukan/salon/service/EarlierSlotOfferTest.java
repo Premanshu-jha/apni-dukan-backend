@@ -114,13 +114,36 @@ class EarlierSlotOfferTest {
                 at("12:00"), List.of())).isEmpty();
     }
 
+    @Test
+    void aCustomerWhoAskedForABarberIsOfferedHisFreedTimeAloneAndTheOthersFreeTimesDontMatter() {
+        Interval freed = between("11:00", "11:30");
+        // Sunil was free at 11 all along: no news for anyone, but it is for who waits for Raju
+        List<BarberDay> days = List.of(day(RAJU), day(SUNIL), day(ASIF));
+        assertThat(earliest(wanting(RAJU), List.of(HAIRCUT_30), days, freed, at("11:00"), List.of()))
+                .contains(at("11:00"));
+        assertThat(earliest(wanting(null), List.of(HAIRCUT_30), days, freed, at("11:00"), List.of())).isEmpty();
+        // Raju's time is freed, Sunil (or nobody) was free: nothing for who waits for Sunil
+        assertThat(earliest(wanting(SUNIL), List.of(HAIRCUT_30), days, freed, at("11:00"), List.of())).isEmpty();
+        List<BarberDay> full = List.of(day(RAJU), day(SUNIL, between("10:00", "21:00")), day(ASIF));
+        assertThat(earliest(wanting(SUNIL), List.of(HAIRCUT_30), full, freed, at("11:00"), List.of())).isEmpty();
+        // The one they asked for no longer works here: as any other booking
+        UUID gone = new UUID(0, 9);
+        assertThat(earliest(wanting(gone), List.of(HAIRCUT_30), full, freed, at("11:00"), List.of()))
+                .contains(at("11:00"));
+        assertThat(earliest(wanting(gone), List.of(HAIRCUT_30), days, freed, at("11:00"), List.of())).isEmpty();
+    }
+
+    private static Candidate wanting(UUID barber) {
+        return new Candidate(UUID.randomUUID(), UUID.randomUUID(), SUNIL, at("15:00"), at("15:30"), null, barber);
+    }
+
     private static Optional<Instant> earliest(Candidate c, List<BookedService> services, List<BarberDay> days,
                                               Interval freed, Instant from, List<Interval> others) {
         return EarlierSlotAlerts.earliest(c, services, BARBERS.get(0), BARBERS, days, freed, from, others);
     }
 
     private static Candidate candidate(UUID staffId, String from, String to) {
-        return new Candidate(UUID.randomUUID(), UUID.randomUUID(), staffId, at(from), at(to), null);
+        return new Candidate(UUID.randomUUID(), UUID.randomUUID(), staffId, at(from), at(to), null, null);
     }
 
     private static SalonSetups.Barber barber(UUID id, UUID... services) {

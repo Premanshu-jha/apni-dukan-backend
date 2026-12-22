@@ -41,17 +41,6 @@ public class SalonPlanStore {
                 shopId);
     }
 
-    /** The salon's WhatsApp cap now, as its subscription's source works it out (Sneha's A2); empty without one. */
-    public Optional<Integer> whatsAppCap(UUID shopId) {
-        for (SalonPlanSource source : sources) {
-            Optional<Integer> cap = source.whatsAppCap(shopId);
-            if (cap.isPresent()) {
-                return cap;
-            }
-        }
-        return Optional.empty();
-    }
-
     /** When the salon's plan stopped being Pro, as its subscription's source says; empty when none can say. */
     public Optional<java.time.Instant> proEndedAt(UUID shopId) {
         for (SalonPlanSource source : sources) {

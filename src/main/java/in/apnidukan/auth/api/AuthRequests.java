@@ -49,6 +49,13 @@ public final class AuthRequests {
     public record VerifyEmail(@NotBlank @Size(max = 254) String email, @NotBlank @Size(max = 10) String code) {
     }
 
+    /**
+     * @param idToken   the ID token Google gave the app, asked for with the nonce of /email/google/start
+     * @param phoneCode only when replacing an already verified email: the code from /email/change-phone-code
+     */
+    public record GoogleEmailToken(@NotBlank @Size(max = 4096) String idToken, @Size(max = 10) String phoneCode) {
+    }
+
     /** @param code the 6-digit code from POST /auth/me/edit-code */
     public record EditUnlock(@NotBlank @Size(max = 10) String code) {
     }

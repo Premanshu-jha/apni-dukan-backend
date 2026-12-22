@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.WalkInWhatsAppLive;
+import in.apnidukan.salon.service.WhatsAppPauses;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -14,9 +15,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminSystemController {
 
     private final WalkInWhatsAppLive whatsApp;
+    private final WhatsAppPauses pauses;
 
-    public AdminSystemController(WalkInWhatsAppLive whatsApp) {
+    public AdminSystemController(WalkInWhatsAppLive whatsApp, WhatsAppPauses pauses) {
         this.whatsApp = whatsApp;
+        this.pauses = pauses;
     }
 
     /**
@@ -25,10 +28,13 @@ public class AdminSystemController {
      */
     @GetMapping("/whatsapp")
     public WhatsAppStatus whatsApp() {
-        return new WhatsAppStatus(whatsApp.live());
+        return new WhatsAppStatus(whatsApp.live(), pauses.state().paused());
     }
 
-    /** @param live messages to walk-ins can go now */
-    public record WhatsAppStatus(boolean live) {
+    /**
+     * @param live   messages to walk-ins can go now (set up)
+     * @param paused our team stopped WhatsApp (POST /admin/whatsapp/pause): nothing goes until resumed
+     */
+    public record WhatsAppStatus(boolean live, boolean paused) {
     }
 }

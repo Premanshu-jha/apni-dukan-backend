@@ -8,18 +8,15 @@ import java.util.Optional;
  * own copy of the names (salon.domain.SalonPlan, for the Dashboard's sections): modules don't share classes.
  */
 public enum Plan {
-    START(499, 0),
-    GROW(999, 150),
-    PRO(1999, 300);
+    START(499),
+    GROW(999),
+    PRO(1999);
 
     /**
-     * The free trial's plan (30 days from approval): everything in Pro (Premanshu, 18 Dec 2026), except WhatsApp
-     * messages to walk-ins, which stay at Grow's {@link #TRIAL_WHATSAPP_CAP}.
+     * The free trial's plan (30 days from approval): everything in Pro (Premanshu, 18 Dec 2026). WhatsApp has no monthly
+     * count on any plan since 21 Dec 2026 (one thank-you to each new walk-in, on every plan).
      */
     public static final Plan TRIAL = PRO;
-
-    /** The trial's WhatsApp messages to walk-ins a month: Grow's 150, not Pro's 300 (a paid Pro month has 300). */
-    public static final int TRIAL_WHATSAPP_CAP = 150;
 
     /**
      * The plan taken when none is picked or recorded: a checkout without a choice, a subscription row without a plan
@@ -29,23 +26,13 @@ public enum Plan {
     public static final Plan DEFAULT = GROW;
 
     private final int priceRupees;
-    private final int whatsAppCap;
 
-    Plan(int priceRupees, int whatsAppCap) {
+    Plan(int priceRupees) {
         this.priceRupees = priceRupees;
-        this.whatsAppCap = whatsAppCap;
     }
 
     public int priceRupees() {
         return priceRupees;
-    }
-
-    /**
-     * WhatsApp messages to walk-ins a month (India time) on this plan (decided 17 Dec 2026; the trial, Pro's features, keeps Grow's: TRIAL_WHATSAPP_CAP).
-     * The salon module counts against its own copy (salon.service.SalonFeatures.cap); PlanCapsTest keeps them equal.
-     */
-    public int whatsAppCap() {
-        return whatsAppCap;
     }
 
     /** Whether this plan has everything the other has. */

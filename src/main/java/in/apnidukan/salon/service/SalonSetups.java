@@ -53,12 +53,26 @@ public class SalonSetups {
     /**
      * An active barber: when he was added (ties in who is offered first), his name, what he does, his week and his own
      * sign-in (null if he has none: the salon's messages about his bookings go to it).
+     * @param photoFileId his photo, or null
+     * @param bestAt      the services the owner says he is best at (at most 3), each one he does
      */
-    public record Barber(UUID id, String name, Instant addedAt, Set<UUID> serviceIds, List<Shift> week, UUID login) {
+    public record Barber(UUID id, String name, Instant addedAt, Set<UUID> serviceIds, List<Shift> week, UUID login,
+                         UUID photoFileId, Set<UUID> bestAt) {
 
         public Barber {
             serviceIds = Set.copyOf(serviceIds);
             week = List.copyOf(week);
+            bestAt = Set.copyOf(bestAt);
+        }
+
+        /** Without the photo and "Best at" (working out free times needs neither). */
+        public Barber(UUID id, String name, Instant addedAt, Set<UUID> serviceIds, List<Shift> week, UUID login) {
+            this(id, name, addedAt, serviceIds, week, login, null, Set.of());
+        }
+
+        /** Someone can be booked with him: he does a service and has weekly hours. */
+        public boolean bookable() {
+            return !serviceIds.isEmpty() && !week.isEmpty();
         }
     }
 
@@ -241,7 +255,10 @@ public class SalonSetups {
         java.util.Collection<UUID> shopIds = versionsByShop.keySet();
         List<SalonStaff> active = staff.findByShopIdInAndActiveTrueOrderByCreatedAtAscIdAsc(shopIds);
         List<UUID> ids = active.stream().map(SalonStaff::getId).toList();
-        Map<UUID, Set<UUID>> does = ids.isEmpty() ? Map.of() : skills.findByStaffIdIn(ids).stream()
+        List<StaffSkill> allSkills = ids.isEmpty() ? List.of() : skills.findByStaffIdIn(ids);
+        Map<UUID, Set<UUID>> does = allSkills.stream().collect(Collectors.groupingBy(StaffSkill::getStaffId,
+                Collectors.mapping(StaffSkill::getServiceId, Collectors.toSet())));
+        Map<UUID, Set<UUID>> best = allSkills.stream().filter(StaffSkill::isBestAt)
                 .collect(Collectors.groupingBy(StaffSkill::getStaffId,
                         Collectors.mapping(StaffSkill::getServiceId, Collectors.toSet())));
         Map<UUID, List<Shift>> weeks = ids.isEmpty() ? Map.of() : shifts.findByStaffIdIn(ids).stream()
@@ -266,7 +283,7 @@ public class SalonSetups {
             List<Barber> barbers = staffByShop.getOrDefault(shopId, List.of()).stream()
                     .map(b -> new Barber(b.getId(), b.getName(), b.getCreatedAt(),
                             does.getOrDefault(b.getId(), Set.of()), weeks.getOrDefault(b.getId(), List.of()),
-                            b.getUserId()))
+                            b.getUserId(), b.getPhotoFileId(), best.getOrDefault(b.getId(), Set.of())))
                     .toList();
             List<SalonServiceItem> activeServices = servicesByShop.getOrDefault(shopId, List.of());
             List<BookedService> offered = activeServices.stream()

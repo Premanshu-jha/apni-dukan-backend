@@ -34,12 +34,16 @@ public final class BookingRequests {
     /**
      * @param expectedPricePaise optional: the total the app showed (the free time's price, with the reward when
      *                           shown); a different total now is 409 PRICE_CHANGED and nothing is booked
+     * @param staffId            optional: the barber the customer chose; only he is booked (409 SLOT_TAKEN when his time
+     *                           is gone, 409 BARBER_NOT_AVAILABLE when he can't be booked for these services). Left out:
+     *                           any barber
      */
     public record Book(@NotNull UUID salonId,
                        @NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                        @NotNull Instant startAt,
                        Boolean earlierAlert,
-                       @PositiveOrZero Long expectedPricePaise) {
+                       @PositiveOrZero Long expectedPricePaise,
+                       UUID staffId) {
     }
 
     /** Switch "tell me if an earlier slot opens" on or off for my booking. */
@@ -64,8 +68,12 @@ public final class BookingRequests {
     public record SalonPreferences(Boolean comeBackReminders, Boolean salonOffers) {
     }
 
-    /** Move my booking to another start (from the availability call). */
-    public record Reschedule(@NotNull Instant startAt) {
+    /**
+     * Move my booking to another start (from the availability call).
+     * @param staffId optional: only with this barber, from now on the one asked for. Left out: the barber it is with
+     *                when he is free, else any other
+     */
+    public record Reschedule(@NotNull Instant startAt, UUID staffId) {
     }
 
     /**
@@ -83,12 +91,11 @@ public final class BookingRequests {
      *                phone: 400 VALIDATION_FAILED otherwise), recorded with the time, who ticked it and their language;
      *                false: they said no (a yes this salon had for the number ends); left out: the number keeps the yes
      *                (or no) it had at this salon (the tick isn't shown for a number that said yes)
-     * @param waWords optional, with whatsappOk true: the version of the tick's words on the screen
-     *                ("2026-12-17": visit reminders and birthday wishes); left out: the first words ("V1"), which
-     *                cover visit reminders only. Another value: 400 VALIDATION_FAILED
-     * @param birthdayMonth optional, with birthdayDay (both or neither): the customer's birthday, kept only with a
-     *                yes under the current words (ticked now, or the number's yes); never the year. 29 February is
-     *                fine. 400 VALIDATION_FAILED otherwise
+     * @param waWords optional, with whatsappOk true: the version of the tick's words on the screen ("2026-12-21":
+     *                the thank-you; "2026-12-17", today's app: kept, covers nothing any more); left out: the first
+     *                words ("V1"). Another value: 400 VALIDATION_FAILED
+     * @param birthdayMonth ignored since 21 Dec 2026 (walk-ins' birthdays aren't kept: no wish goes on WhatsApp);
+     *                accepted so older apps aren't refused. {@code birthdayDay} too
      */
     public record WalkIn(@NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                          @NotNull UUID staffId,

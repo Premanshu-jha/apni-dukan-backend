@@ -307,6 +307,7 @@ coming back counts as copied; an old device retrying a signed-out token just get
 | `POST /email/send-code` `{email, phoneCode?}` | Sends a 6-digit code to the email (10 min). Replacing an already verified email also needs `phoneCode` |
 | `POST /email/change-phone-code` | Sends a code to your own phone, needed to replace a verified email. The old email is told after the change |
 | `POST /email/verify` `{email, code}` | Marks the email verified |
+| `POST /email/google/start`, `POST /email/google` `{idToken, phoneCode?}` | The same, proven by a Google account instead of a code (see "Continue with Google") |
 | `POST /recover/start` `{email, newPhone, captchaToken}` | Lost phone: a code to the verified email and one to the new phone |
 | `POST /recover/complete` | Both codes right: moves the account to the new phone and ends every old session |
 | `POST /admin-code/send` | Admins only (the admin website's second step): a 6-digit code to your verified email, for this device's sign-in (10 min). 202; 403 `NOT_AN_ADMIN`; 409 `EMAIL_REQUIRED`; 401 `SIGN_IN_AGAIN`; 429 past 20 a day; 503 `EMAIL_FAILED`. See "The admin website's email step" |
@@ -1630,6 +1631,63 @@ Settings (`application.properties`): `MAPBOX_TOKEN` (console.mapbox.com › Toke
 `app.leads.requests-at-once`, `app.leads.checks-per-minute`, `app.leads.refreshes-per-minute`.
 V98 adds an index of salons by pincode (built without locking writes).
 
+## WhatsApp to walk-ins since 21 Dec 2026: the thank-you only (V267-V271)
+
+The contract is `docs/round-2026-12/api.md`, part 3. WhatsApp to walk-ins is one thank-you per person and salon, ever, on
+every plan, when the services end (Finish sends it at once), 10:00-21:00 India time, never to a number with a Clozest
+account, under the tick's words of 21 Dec 2026. There is no monthly count (the 150/300 caps went). Come-back reminders and
+birthday wishes go only in the app: one person's from several salons 2 hours apart, the salon visited last first, from each
+salon's opening (never before 08:00), none on a closed day for a wish (a come-back moves to the next open day). The queue
+(`whatsapp_messages`) orders both; in-app ones end `IN_APP`. A salon may add its own line to both (`salon_message_lines`), read
+when each goes. "How was your visit?" goes when the visit ends, also to a walk-in whose number has an account (that account
+alone may see and rate it). Walk-ins' birthdays are no longer kept (V270 erased them). The sections below describe the
+earlier design where they differ.
+
+## WhatsApp through MSG91 (V272-V274; `WHATSAPP_PROVIDER=msg91`)
+
+The contract is `docs/round-2026-12/api.md`, part 3 ("Sender", "Delivery webhook", "250 people", "One stop"). Only the
+thank-you goes on WhatsApp, through MSG91; everything else about walk-ins is as above.
+
+- **Sending:** `Msg91WhatsApp` (helpdesk module) is the `WhatsAppProvider` when `WHATSAPP_PROVIDER=msg91` (`CloudApiWhatsApp`
+  otherwise, the default). One JSON request per number to `WHATSAPP_MSG91_URL` (default MSG91's
+  `https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/`), header `authkey`, our queue row's id as `CRQID`,
+  the values as `body_1` (salon) and `body_2` (salon code). `ClozestTemplates` says every other kind and every plain text is
+  not set up, so nothing else is ever asked of MSG91. 2xx with `hasError`: FAILED; no answer, 502, 504, or 2xx without a
+  `request_id`: UNKNOWN, never sent again.
+- **The day's people:** `WHATSAPP_DAILY_PEOPLE` (250) different people in any 24 hours, all salons together
+  (`whatsapp_day_people`, one row per phone). Counted in `WalkInWhatsApp.countPerson` under the advisory lock 7307
+  (`WalkInWhatsAppStore.DAY_LOCK`), taken after the person's lock (7306), in the transaction that marks the message as asked;
+  it commits before MSG91 is called. No room: every waiting thank-you moves, in one statement, to when room opens. A clear
+  refusal gives the count back (to the time it replaced); UNKNOWN keeps it. Rows go 25 hours after their last message.
+- **Turns:** each round of the job takes one message per salon, the oldest due first, then starts the next round.
+- **Webhook:** `POST /api/v1/webhooks/msg91/whatsapp` (`Msg91WebhookController`, open, its secret checked before the body
+  is read; 64 KB at most by `RequestSizeLimitFilter`). `Msg91Webhook` keeps each event once in `whatsapp_events` (key: MSG91's
+  message id + status + out/in) and answers 200 at once; `Msg91Events` (every 5 s on every server, `SKIP LOCKED`) records
+  delivery reports on our message forward only (`WhatsAppDeliveries`, implemented by `WalkInWhatsApp`) and acts on STOP and
+  START by the event's own time (`whatsapp_words`). Matched on our id (`crqid`) and the number (`customerNumber`); Meta's
+  user id (BSUID) is learned from a report of ours naming both (`whatsapp_user_ids`), so a STOP naming only it finds its
+  phone. Handled events lose phone and user id at once and go after 8 days; words after 8 days; user ids 90 days after last seen.
+- **Alerts** (super admins, `SecurityAlerts`): `WHATSAPP_WEBHOOK` at the 10th wrong secret in an hour; `WHATSAPP_REPORTS`
+  when thank-yous went 6 to 7 hours ago with no report (the hourly check, `WalkInWhatsApp.checkReports`).
+- **Pause:** `POST /api/v1/admin/whatsapp/pause {reason}` and `/resume` (super admins; `WhatsAppPauses`, logged in
+  `whatsapp_pauses`). While paused the job claims no WhatsApp message; one claimed just before waits again with its date.
+- **The support number's own webhook** (`/api/v1/helpdesk/whatsapp/webhook`, Meta's format) makes no tickets since part 1 of
+  this round (a message only joins an open ticket, STOP/START as before), and with `msg91` it stays off (`WHATSAPP_ENABLED`
+  must be false, or the server refuses to start), so it answers 404 to anything, MSG91's events included.
+- **Settings:** `WHATSAPP_PROVIDER`, `WHATSAPP_INTEGRATED_NUMBER`, `WHATSAPP_AUTH_VALUE` (references `MSG91_AUTH_KEY` in
+  Railway), `WHATSAPP_MSG91_URL`, `WHATSAPP_WEBHOOK_SECRET` (32+), `WHATSAPP_WEBHOOK_SECRET_PREVIOUS`,
+  `WHATSAPP_DAILY_PEOPLE`, `WHATSAPP_WALK_IN_TEMPLATES=THANK_YOU=clozest_thank_you`.
+- **Retention:** day counts, words and user ids also go on support's "delete number" (when no other salon holds the number),
+  a salon's closing (its numbers no other salon holds), account deletion (the account's number) and the hourly walk-in
+  retention job (what no salon holds; words once a day old), through `WhatsAppNumbers` (helpdesk) and `WalkInWhatsAppStore`.
+- **Review fixes (21 Dec):** a lasting thank-you mark (`whatsapp_thanked`), the approved salon name and BAD_VALUE, the
+  safety brake (`WHATSAPP_YESES_A_DAY`, `whatsapp_salon_holds`, `/admin/whatsapp/holds`), no thank-you for unpaid-hidden salons
+  or not-started visits, `READY` for waiting rows (older servers never claim them), day slots of deleted numbers, walk-in
+  come-backs with the rating's guards and the account's switch, in-app wishes from walk-in salons, super-admin-only brands.
+- **Open:** a STOP or START that names only a user id we never learned (no report of ours named both) is logged and not acted
+  on; MSG91's sample doesn't name the BSUID field yet, and the `CRQID` key's case follows MSG91's help page. Both to be
+  confirmed on the first live delivery report.
+
 ## Grow and Pro features: WhatsApp to walk-ins, birthdays, own-gap reminders (stream A, V123)
 
 Stream A of the Grow/Pro round (contract: `docs/grow-pro/api.md` §1, §2, §7; split: `docs/grow-pro/split.md`). On
@@ -1916,7 +1974,8 @@ page, see "Pages" below),
 409 `TOO_LATE_TO_MOVE`, so moving can't dodge a late-cancel strike; `canMove` says when),
 `PUT /bookings/{id}/earlier-alert {on}` ("tell me if an earlier slot opens", see "Earlier-slot alerts"),
 `PATCH /auth/me {name}`.
-The customer picks services and a time; the backend picks the barber. Another person's booking is 404.
+The customer picks services and a time, and may choose a barber (`GET /salons/{id}/barbers`, `staffId` on free times,
+booking and moving: "Choosing a barber" below); with any barber, the backend picks him. Another person's booking is 404.
 
 **Salon (`/api/v1/salon/...`):**
 
@@ -1943,6 +2002,29 @@ IN_SERVICE): once it is over, the history shows the name only (DPDP, see "Privac
 customers too, so a helper sees an online customer's number on that booking while it is ahead or in progress, even
 though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
 that customer; it was so before this round).
+
+### Salon sign-up: level, brands, photos, no licence (V263–V266; round 2026-12)
+
+The contract is in `docs/round-2026-12/api.md`, part 5. A salon picks a level (`shops.level`; a brand level waits in
+`level_requested` until our team links its `brands` row and approves); each branch is its own salon. Photos are kept one by
+one in `shop_photos` (the owner's and the front photo stay in `shops` too, for older apps): customers see only what a person
+approved (`shops.shown_photo_file_id`, `shop_photos.shown`), and a replaced photo stays up until its successor is approved.
+Approving a salon whose owner's photo nobody approved needs `sameOwner`. A salon is never asked for a trade licence, nor is one
+read, reminded or badged (`Shop.checkable`: kiranas only). `GET /salons/count` counts with the same statement as the list.
+
+### Choosing a barber, and "Best at" (V251–V254; round 2026-12)
+
+The contract is in `docs/round-2026-12/api.md`, part 2. `appointments.requested_staff_id` is who the customer asked for
+(null: any barber); `staff_id` stays who the booking is with, so the salon can still reassign it.
+- **No double booking:** a chosen barber goes through the same steps as any barber (his row locked, then
+  `ex_appointments_no_overlap`), but only he is tried. If it fails, the reason is read again: `BARBER_NOT_AVAILABLE`
+  (switched off, or no longer doing the services) or `SLOT_TAKEN` with his own nearest times and `anyBarberFree`.
+- **Given away by the salon:** the request stays, the customer gets `BOOKING_YOUR_BARBER_CHANGED`, and
+  `lateCancelFrom` becomes the start, so their cancel is never a strike. "Keep it" (`POST /bookings/{id}/keep-barber`,
+  `barber_kept_id`) ends that until it is given on again.
+- **Earlier slots:** a booking that asked for a barber is offered his freed times only (`EarlierSlotAlerts.earliest`).
+- **"Best at"** is `staff_services.best_at`, so it goes with the row when he no longer does the service; switching a
+  service off clears it under the salon's calendar lock, which `PUT /salon/staff/{id}/best-at` takes too.
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 
@@ -2261,6 +2343,12 @@ is 503 `SERVICE_BUSY` with `Retry-After: 2`, which the apps wait out. Two calls 
 goes live (the Dashboard is on with it): Siddharth's (database architect) check, timing the RING and DUE queries on a
 Neon branch for the largest salon and confirming (Customers 3 + heavy 2) × replicas ≤ about 1.5 × Neon read vCPUs.
 
+### Yearly income (Pro; round 2026-12, no migration)
+
+`GET /salon/dashboard/income-year?year=` (`SalonDashboard.incomeYear`): a calendar year's recorded income by month, from
+the same statement as the Dashboard's monthly income, so the two agree. The owner, on Pro; up to 5 years back, not before
+the year of approval. It counts as one of the heavy reads and is kept 5 minutes.
+
 ### Grow and Pro, stream C: loyalty, offer results, the Monday summary, priority support, own-gap Due (V140–V141; always on, no switch)
 
 **What it is.** The Pro features and one Grow change of the Grow/Pro round (design: partner `design/plan-features`
@@ -2558,7 +2646,8 @@ wait until the new deployment shows **Active** before the next action.
      Networking; replace the whole `<service>` part, angle brackets included):
      `curl -i -H "X-Clozest-Edge: wrong" https://<service>.up.railway.app/api/v1/auth/me` → a line appears at once with
      `with a wrong value: 1` (not 6: the five through Cloudflare were fixed by the rule).
-   - Send an email to support@clozest.in: it must become a ticket.
+   - Reply to one of our request emails (keep `[CLZ-…]` in the subject): it must show on that ticket. A new email to
+     support@clozest.in must arrive in the company inbox, and makes no ticket.
    - Security → Events: nothing blocked that should pass.
    *Undo (only before step 6):* `EDGE_SECRET` empty → Deploy.
 6. **Switch the live address** (late at night, salons closed):
@@ -2569,7 +2658,7 @@ wait until the new deployment shows **Active** before the next action.
    turn api.clozest.in grey too (after the deploy is Active).
 7. **Check:**
    - The Railway address answers 503 to `/api/v1/auth/me`; api.clozest.in answers 401.
-   - The apps work; a support email becomes a ticket; the next merge's screen release succeeds in CI.
+   - The apps work; a reply to a request's email shows on its ticket; the next merge's screen release succeeds in CI.
    - Razorpay → Webhooks (and RazorpayX → My Account & Settings → Developer Controls → Webhooks) still show the
      webhook Active; Razorpay emails when a webhook keeps failing (it turns it off after 24 hours of failures). Pub/Sub
      → the subscription shows pushes acknowledged.
@@ -2945,6 +3034,11 @@ an active service that an active barber with weekly hours does, matches `q`.
   doesn't find "Raju Hair Salon", "lakme salon" not "Style Salon", "raju hair salon" not "Ravi Hair Salon", "head
   massage" not "Body Massage", "shave" not "Shampoo". `%`, `_` and `\` are taken literally. A switched-off service,
   one no working barber with weekly hours does, a paused or lapsed salon or one outside 2 km is never found.
+- **The whole city by name (round 2026-12):** a salon outside 2 km is found when its own name matches and its pincode is
+  one of the customer's city (`CityAreas`: the nearest trusted pincode's district, then that city's districts, all from
+  the directory kept in memory). A service is still looked for within 2 km only. A second part of the same statement
+  (`ix_shops_salon_pincode`), one list, the same cursor.
+- **Kinds of salon (V255–V256):** `&category=MENS_SALON` (one or more of `SalonCategory`), with or without `q`.
 - **Cleaning:** `q` is tidied as saved names are (`TextCleaner.tidy`: NFKC, any kind of space made one) before the
   length check and lower case, so full-width "Ｒａｊｕ", the one-character "फ़" (U+095E) and a no-break space match.
 - **The card:** with `q`, `topServices` names the services the search matched first (same field), then the others
@@ -3318,15 +3412,71 @@ Deploy the backend first (an old partner app that sends a Udyam or Shops and Est
 `type`; an old admin site's "Mark as checked" and documents list stop working), then the apps, then set
 `ANTHROPIC_API_KEY` in Railway.
 
+### Continue with Google for the email step (round 2026-12, no migration)
+
+The contract is in `docs/round-2026-12/api.md`, part 6. It proves the email of someone already signed in with their phone;
+it never signs anyone in. `GoogleEmail` gives a one-use `nonce` (Redis, 10 minutes) and takes the app's ID token;
+`GoogleIdTokens` checks signature, issuer, audience, expiry, `email_verified` and that Google vouches for the address
+(gmail.com or a Workspace domain); `AuthService.verifyEmailByGoogle` then saves it exactly as an emailed code does.
+`common.google.GoogleKeys` (Google's public keys, cached) is shared with Google Play's payment messages
+(`GooglePushTokens`), whose checks are unchanged.
+
+**Setting:** `GOOGLE_SIGN_IN_CLIENT_IDS` (comma-separated OAuth client ids, not secrets). Empty: 503 `GOOGLE_SIGN_IN_OFF`
+and the emailed code is the way, as today.
+
+### Notifications on the admin website (V260; round 2026-12)
+
+The contract is in `docs/round-2026-12/api.md`, part 9. A browser turns them on for its sign-in (`TeamPush`,
+`admin_push_devices`); `TeamWorkJob` asks each module every 15 seconds what waits for whom (`TeamWork`: `TicketTeamWork`,
+`ShopTeamWork`, `PaymentTeamWork`), remembers what each person was told (`team_told`) and queues `TEAM_` messages, which
+`NotificationSendJob` sends only to the admin website's browsers. Security alerts come beside their email (`TeamAlarm`). A new
+kind of work needs only another `TeamWork`. No new settings: the VAPID keys there are.
+Rounds take turns across servers (an advisory lock besides the job's lease). A name with a link or a long number never goes on a
+lock screen (`LockScreenName`). Cancel the waiting `TEAM_` messages just before a rollback and again after it (api.md, section 0).
+
+### Support chat (V257–V259, V261–V262; round 2026-12)
+
+The contract is in `docs/round-2026-12/api.md`, part 1. One conversation per person over the same tickets support already
+answers: `SupportChatController` → `SupportChat` (which request a message goes to) → `TicketService` (the ticket itself)
+and `SupportChatStore` (the conversation, read by `seq` through one index).
+
+- **No ticket choosing.** Under the person's lock a message goes to their newest open request written in an app, else one
+  resolved within 7 days (opened again), else a new one. `client_message_id` (unique per author) makes a retry one message.
+- **No email or name needed.** Without a verified email the app's own answer is the acknowledgement (history
+  `ACK_IN_APP`), and our reply is a push and a bell entry in the app they last wrote in.
+- **The team's screen** reads the newest 100 messages of a ticket and the older ones a page at a time
+  (`GET /admin/tickets/{id}/messages?before=`).
+- **Lines between the messages and unread:** `ticket_events` gives "solved", "opened again" and "a new request"
+  (`ix_ticket_events_turns`); `support_chat_reads` how far each person has read, on all their phones.
+- **Visits:** `common.context.SupportVisits` (the salon module) checks that the visit is the caller's and gives its number,
+  salon, barber, state and times; the admin sees the topic and the visit on the message.
+- **Voice messages:** `POST /files/ticket/voice`. `VoiceFormat` reads the kind and the length from the file's own bytes
+  (WebM, Ogg, MP4, AAC); a video track, anything after the recording, over 3 minutes or over 5 MB is refused, and what the
+  phone wrote beside the sound is blanked. Same daily limit, retention and deletion as
+  other ticket files.
+- **Limits:** 60 messages an hour and 150 in 24 hours a person (100 without a verified email), 120 calls a minute (not counted while Redis is down), 30 files a
+  day, 500 MB stored (150 MB without a verified email). Limits and repeats are looked at before any lock, then decided
+  under the person's lock; deleting an account takes that lock too.
+  "My requests" in older apps shares the day's messages and the calls a minute.
+- **Email to support makes no ticket.** `TicketService.joins` lets in only a reply to one of our emails; for any other,
+  nothing is saved, no file is stored and nobody is answered. It must come from a proven sender who is the ticket's own
+  person. **The copy in the company inbox is then the only one**:
+  before deploying, check that `GMAIL_COPY` works. When it can't be made, the worker hands the email to the backend and then
+  fails, so the sender's mail server tries again, and the super admins are alerted (`SUPPORT_INBOX`; `SUPPORT_INBOX_DOWN` from 3 different emails in an hour). **The new
+  `support-email-worker/worker.js` has to be pasted and deployed in Cloudflare by hand**, after the backend. Emails over 1 MB
+  are read for one ticket at most 10 times an hour; the rest stay in the inbox. `HELPDESK_EMAILS_PER_HOUR` is gone (remove it from Railway if set).
+- **Rollback:** the old code reads every chat ticket; one from someone without an email has no address for its emails, so it
+  is answered in the new code only. Emails become tickets again.
+
 ### New ticket by hand (V111–V113; admin website "Unreleased — New ticket by hand")
 
-Extra to the automatic email tickets, which stay exactly as they are (support@clozest.in → Cloudflare Email Routing →
-the Email Worker `clozest-support-email` → `POST /api/v1/helpdesk/inbound` → a ticket, with a copy of every email to
-the company inbox; see "By email" under "Support tickets"). **New ticket by hand** on the admin website is for a
+Since round 2026-12 a new email to support@clozest.in makes no ticket by itself (see "Support chat"): the team reads it
+in the company inbox, and this is how it becomes one when it should. **New ticket by hand** on the admin website is for a
 complaint that didn't arrive as a ticket: **by phone, by letter, in person, or an email that didn't arrive as a
 ticket** (sent straight to the company inbox, forwarded by someone, or one the backend didn't take: it was down, or
 the sender was over the limits). From then on it is a ticket like any other, with its number and its 24-hour and
-15-day tracking (the Consumer Protection (E-Commerce) Rules' complaint tracking).
+7-day tracking (the IT Rules' time to resolve a complaint, 7 days since 20 February 2026; it also satisfies the Consumer
+Protection (E-Commerce) Rules).
 
 **How it works** (module `in.apnidukan.helpdesk`, `TicketService.fromEmail`, `addEmail`, `acknowledged`):
 
@@ -3345,7 +3495,7 @@ the sender was over the limits). From then on it is a ticket like any other, wit
   400 `OWN_TICKET` (someone else makes it). The path and the source value keep their first names (`from-email`,
   `EMAIL_MANUAL`).
 - A numbered ticket (`CLZ-1043`, source **`EMAIL_MANUAL`**), given to the support person who makes it. **"When it came
-  in"** is its `created_at` and its first message's time, so the 24-hour acknowledgement and the 15-day **Due by**
+  in"** is its `created_at` and its first message's time, so the 24-hour acknowledgement and the 7-day **Due by**
   count from when the complaint came in, not from when support typed it; due soon and overdue as every ticket. The
   ticket screen shows "Came in …"; its history "Made by hand (it came in …), entered by …".
 - **A typed phone never exposes the complaint.** The phone may not be the person's own (copied from an email, said on
@@ -3398,8 +3548,8 @@ the sender was over the limits). From then on it is a ticket like any other, wit
   sender; otherwise it is support's **internal note**
   (`NOTE`, "Email from … (not the address on this ticket)": never in their app nor sent anywhere; history
   `NOTE_ADDED`). The same email added again within 10 minutes is added once.
-- **Emailed tickets are unchanged**: an email to support@ still becomes a ticket by itself, its acknowledgement and
-  every reply are emailed with "reply to this email", and its warnings stay on the admin website ("We couldn't prove
+- **Tickets that came by email before round 2026-12** stay as they are: every reply is
+  emailed with "reply to this email", and its warnings stay on the admin website ("We couldn't prove
   this email came from …", "sender not proven", files "only in the support Gmail", "They wrote by email and have no
   Clozest account"). "Need help" accepts only `CUSTOMER` and `PARTNER` (400 for `EMAIL`, `EMAIL_MANUAL`, `WHATSAPP`).
 - **Privacy**: the address and phone are kept like a WhatsApp guest's. "Forget this number" (a ticket with a phone and
@@ -3426,12 +3576,10 @@ Variables and Secrets; the address must be a verified destination in Email Routi
 
 **The company inbox (owner and support)**:
 
-- Every email to support@ arrives there as a copy **and** becomes a ticket by itself: nothing to do for those (no
-  label: they are tickets already).
-- **"To ticket" label, only for what didn't become a ticket**: a complaint written straight to the company inbox (not to
-  support@), or forwarded there by someone, gets the label "To ticket" by hand. Once a day, also check the day's
-  support@ copies against the admin website (search the sender's address): one with no ticket (the backend was down
-  when it came, or the sender was over the limits) gets the label too. Each labelled email is made a ticket with **New
+- Every email to support@ arrives there as a copy. **Since round 2026-12 that copy is the only place a new email is**:
+  only a reply to one of our own emails (its `[CLZ-…]` in the subject) also goes onto its ticket by itself.
+- **"To ticket" label**: read every new email daily. One that needs work (a complaint, a data request, the grievance
+  officer) gets the label "To ticket" by hand, whether it came through support@, straight to the inbox or forwarded. Each labelled email is made a ticket with **New
   ticket by hand** (or added to its ticket with "Add to CLZ-…"), and the label comes off only once its ticket exists
   **and** the acknowledgement is sent. Name a **backup person** for when the owner is away, with access to that inbox;
   write who it is here: ______.
@@ -3489,7 +3637,7 @@ kept for a year first, as "Forget this number" keeps one, is a legal call: ask b
 | Adding | `POST /api/v1/helpdesk/tickets/{id}/messages {message, fileIds?, about?}` | In this order: 400 VALIDATION_FAILED (the words, a bad `about`), 404 (not theirs), **409 TICKET_CLOSED** (resolved more than 7 days ago: send a new request), the same send repeated after a lost answer kept once (same words and files, within 2 minutes, still the newest, not resolved since), 429 TOO_MANY_MESSAGES (20 an hour), **429 TOO_MANY_REOPENS** (this resolved ticket opened again 3 times in the last day, counted from ticket_events REOPENED). |
 | The copy | (queued with the message) | An app add now sends the same kind of copy as a new request: `email.ticket.added` ("We've added your message to ticket CLZ-1001…", their words quoted) to their address; with no address and a WhatsApp number the ticket is answered on, `whatsapp.ticket.added` (never their words). A repeated send sends none. |
 | The screen | `about` on new questions and adds | A screen key (`bookings`, `salon/day`, `bookings/:id`: lowercase, digits, `/ : _ . -`, at most 60), never translated text; kept on the message (`ticket_messages.about`) and shown to support as "Opened from: …". |
-| Due by | `dueBy` (admin and apps), the DUE_SOON / OVERDUE views and counts | Counts 15 days from the **last reopen** (`tickets.reopened_at`, set when the person writes on a resolved ticket or support reopens it), else from when it came in. Reasoning: a message after a resolve is a new complaint received then, and the original one was already resolved inside its 15 days (Contact page: "We acknowledge a complaint within 24 hours and resolve it within 15 days"). To be confirmed by a lawyer. |
+| Due by | `dueBy` (admin and apps), the DUE_SOON / OVERDUE views and counts | Counts 7 days from the **last reopen** (`tickets.reopened_at`, set when the person writes on a resolved ticket or support reopens it), else from when it came in. Reasoning: a message after a resolve is a new complaint received then, and the original one was already resolved inside its 7 days (Contact page: "We acknowledge a complaint within 24 hours, give you its number, and resolve it within 7 days"). To be confirmed by a lawyer. |
 | Admin list | `GET /admin/tickets`, `/admin/tickets/search` | Each row has `preview` (the newest message's first 140 characters), `previewFrom` (IN, OUT, NOTE) and `unread` (they wrote after support last opened it: `tickets.support_seen_seq`, set when the ticket page is opened). One extra query per page, no per-row queries. |
 | Move | `POST /admin/tickets/{id}/messages/{seq}/move {version}` | A new ticket for the same person and source, dated at that message, given to the same support person; the message and its files move (seq kept, so both conversations keep their order); MOVED_OUT on the old ticket, "Moved from CLZ-…" on the new. The person is told where our replies reach them (WhatsApp `whatsapp.ticket.moved`, else email `email.ticket.moved`) and, with an account, in their app's list (HELP_MOVED). 400 NOT_THEIRS (support's own message), FIRST_MESSAGE (the one the ticket began with stays); 404; 409 TICKET_CHANGED. |
 
@@ -3532,6 +3680,10 @@ Tests: `HelpdeskIntegrationTest` "the open requests list…", "adding to a reque
   - A ticket made by hand never gets a WhatsApp acknowledgement or copy on the email/app path unless support confirmed the phone as the sender's own; otherwise it is told by hand (G1). Past the hourly WhatsApp limit, a reopen is told by hand the same way (tell-by and resolve-by times), its event still WHATSAPP_SKIPPED (G2). `GET /admin/tickets/counts` also says how many "Tell them yourself" tickets are past their 24 hours (`toTellLate`).
 
 ### Support tickets on WhatsApp (V106–V110; admin website "Unreleased — WhatsApp tickets"; off until `WHATSAPP_ENABLED=true`)
+
+**Since round 2026-12 a WhatsApp message makes no ticket** and gets no answer (people write to support in the apps). It only
+goes onto a ticket that came by WhatsApp before, or one made by hand with that number confirmed. STOP, START, delivery
+statuses and support's replies on those tickets are unchanged. What follows about new tickets describes the time before.
 
 A WhatsApp message to the support number **+91 63016 47629** becomes a ticket (`CLZ-1043`), just as "Need help" or an
 email does, and support answers it from the same ticket screen. The number stays in the **WhatsApp Business app** on
@@ -3579,8 +3731,8 @@ tested).
   script they wrote in (Devanagari: Hindi, also for Marathi; Telugu, Tamil, Kannada; romanised Hindi gets English).
   At most `WHATSAPP_ACKS_PER_HOUR` (300) an hour; skipped, cancelled (over 23 hours late) or not delivered, the ticket
   is marked **not acknowledged**.
-- **The 15-day grievance promise** (Contact page), for every ticket: the list and ticket show **Due by** (came in +
-  15 days) until resolved; views `DUE_SOON` (12 to 15 days) and `OVERDUE` (past 15) and their counts on
+- **The 7-day grievance promise** (15 until December 2026) (Contact page), for every ticket: the list and ticket show **Due by** (came in +
+  7 days) until resolved; views `DUE_SOON` (5 to 7 days) and `OVERDUE` (past 7) and their counts on
   `/admin/tickets/counts` (a support person's own, a super admin's everyone's).
 - **"STOP"** (or रोकें, ఆపు, थांबवा, நிறுத்து, ನಿಲ್ಲಿಸಿ…, the whole message) records that the number doesn't want
   WhatsApp messages from us (`whatsapp_opt_outs`): nothing waiting is sent, replies go only in the app (an account) or
@@ -3781,6 +3933,8 @@ own fee):
 
 ### Support tickets, round 4b: files that come by email (V52–V53; admin app 0.14.0, customer app 0.19.0, partner app 0.20.0)
 
+- **Since round 2026-12** this is for replies to our own emails only: the files of any other email are never stored, and
+  its parked copy is deleted unread.
 - **What is kept**: the photos (JPEG, PNG; stored as a cleaned JPEG), PDFs (at most 10 MB) and videos (MP4, MOV,
   WebM, at most 25 MB: Cloudflare's limit for a whole email) in an email to support@clozest.in, at most 10, become
   ticket files on that email's message, shown on the admin ticket and, when it is from the account (proven), in My
@@ -3892,7 +4046,7 @@ own fee):
 
 ### Support tickets (V46; admin app 0.10.0, customer app 0.15.0, partner app 0.16.0)
 
-Questions to **support@clozest.in** and from **Need help** in the customer and partner apps become tickets
+Questions from **Need help** and the support chat in the customer and partner apps become tickets
 (`CLZ-1001`, `CLZ-1002`, …), answered on the admin website. Module `in.apnidukan.helpdesk`.
 
 - **Support people**: an `ADMIN` with the new designation `SUPPORT` (Team page; no pincodes). They see only the
@@ -3916,9 +4070,8 @@ Questions to **support@clozest.in** and from **Need help** in the customer and p
   `ARC-Authentication-Results`/`Authentication-Results` from `mx.cloudflare.net`) says `dmarc=pass` is the sender's
   account found by verified email (profile shown); otherwise the ticket is from an unknown sender, marked
   `senderVerified: false`, and the acknowledgement doesn't quote their words. A reply with `[CLZ-n]` in the subject
-  from the ticket's address (or the account's current verified email) goes into that ticket and reopens it; past the
-  hourly limit a sender's emails join their latest ticket (reopened). Past `app.helpdesk.emails-per-hour` (300) new
-  emailed tickets get no acknowledgement (a flood can't use us to send mail). HTML is read in one pass (at most
+  from the ticket's address (or the account's current verified email) goes into that ticket and reopens it. **Any other
+  email makes no ticket and gets no answer (round 2026-12)**: it stays in the support Gmail. HTML is read in one pass (at most
   200 KB), NUL and control characters are dropped.
 - **Emails we send** (queued in `ticket_emails` with the change, sent by `TicketEmailJob` every 15 s, one at a time,
   each claimed just before sending and with Resend's `Idempotency-Key` = the email's id, so none goes twice; from
@@ -3941,7 +4094,7 @@ Questions to **support@clozest.in** and from **Need help** in the customer and p
 
 New settings: `HELPDESK_INBOUND_SECRET` (at least 32 characters; the worker's `HELPDESK_SECRET`; empty refuses every
 email), `SUPPORT_EMAIL_FROM` (default `Clozest Support <support@clozest.in>`), `SUPPORT_EMAIL` (reply-to, default
-`support@clozest.in`), `HELPDESK_EMAILS_PER_HOUR` (default 300). Deploy the backend first, then the apps, then the worker.
+`support@clozest.in`). Deploy the backend first, then the apps, then the worker.
 
 ### API changes for the edit code per device, closing and handing over (V45; partner app 0.15.0)
 
@@ -4458,7 +4611,7 @@ accepts but its answer times out, or Redis fails right after a send) one SMS can
 | To the salon: moved | `SMS_TEMPLATE_SALON_BOOKING_MOVED` | `##CUSTOMER##`, `##WHEN##` (the new time), `##BARBER##`, `##BOOKING##` |
 | To the salon: cancelled | `SMS_TEMPLATE_SALON_BOOKING_CANCELLED` | `##CUSTOMER##`, `##WHEN##`, `##BARBER##`, `##BOOKING##` |
 
-In the app only (no SMS): `BOOKING_BARBER_CHANGED`, `BOOKING_NO_SHOW_UNDONE`, `BOOKING_EARLIER_SLOT`,
+In the app only (no SMS): `BOOKING_BARBER_CHANGED`, `BOOKING_YOUR_BARBER_CHANGED`, `BOOKING_NO_SHOW_UNDONE`, `BOOKING_EARLIER_SLOT`,
 `SALON_BOOKING_REASSIGNED`, `SALON_CANCELLED_BY_SALON`, `SALON_WALK_IN_CANCELLED` (to the owner).
 
 Example DLT text for the reminder: "Reminder: {#var#} at {#var#} today, {#var#}. Show code {#var#} at the counter.
