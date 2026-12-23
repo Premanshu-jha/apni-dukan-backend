@@ -64,7 +64,7 @@ public class SalonOwnCardStore {
 
     /** This version is the salon's card of its kind now. The caller holds the salon's row (one save at a time). */
     public void replace(SalonCard c) {
-        retireCurrent(c.shopId(), c.kind());
+        retireCurrent(c.shopId(), c.kind(), c.createdAt());
         insert(c, false, false);
     }
 
@@ -105,9 +105,9 @@ public class SalonOwnCardStore {
     }
 
     /** It isn't his next card any more; returns its id. */
-    public Optional<UUID> dropNext(UUID shopId, CardKind kind) {
-        return jdbc.queryForList("UPDATE salon_cards SET is_next = false, next_on = false WHERE shop_id = ? AND kind = ? "
-                + "AND is_next RETURNING id", UUID.class, shopId, kind.name()).stream().findFirst();
+    public Optional<UUID> dropNext(UUID shopId, CardKind kind, Instant now) {
+        return jdbc.queryForList("UPDATE salon_cards SET is_next = false, next_on = false, replaced_at = ? WHERE shop_id = ? "
+                + "AND kind = ? AND is_next RETURNING id", UUID.class, at(now), shopId, kind.name()).stream().findFirst();
     }
 
     public void nextGoesOn(UUID cardId, boolean on) {
@@ -115,8 +115,8 @@ public class SalonOwnCardStore {
     }
 
     /** It is the salon's card now, in place of the one before. False: it isn't the next one any more. */
-    public boolean nextPassed(Next n, Instant since, boolean madeWithAi) {
-        retireCurrent(n.card().shopId(), n.card().kind());
+    public boolean nextPassed(Next n, Instant since, boolean madeWithAi, Instant now) {
+        retireCurrent(n.card().shopId(), n.card().kind(), now);
         return jdbc.update("UPDATE salon_cards SET is_next = false, next_on = false, check_state = 'OK', is_current = true, "
                         + "is_on = ?, on_since = ?, made_with_ai = made_with_ai OR ?, ai_found = ai_found OR ? WHERE id = ? "
                         + "AND is_next", since != null, at(since), madeWithAi, madeWithAi, n.card().id()) == 1;
@@ -164,7 +164,7 @@ public class SalonOwnCardStore {
                 + ")", Boolean.class, picture));
     }
 
-    private static final String UNUSED = "NOT EXISTS (SELECT 1 FROM salon_cards c WHERE c.design = 0 "
+    private static final String UNUSED = "NOT f.locked AND NOT EXISTS (SELECT 1 FROM salon_cards c WHERE c.design = 0 "
             + "AND c.photo_file_id = f.id)";
 
     /** Not of a closed salon: those go with the rest of its files, into its locked copy. */
@@ -186,9 +186,9 @@ public class SalonOwnCardStore {
     }
 
     /** The salon has no card of this kind any more; those already sent stay as they are. */
-    public void retireCurrent(UUID shopId, CardKind kind) {
-        jdbc.update("UPDATE salon_cards SET is_current = false, is_on = false, on_since = NULL WHERE shop_id = ? "
-                + "AND kind = ? AND is_current", shopId, kind.name());
+    public void retireCurrent(UUID shopId, CardKind kind, Instant now) {
+        jdbc.update("UPDATE salon_cards SET is_current = false, is_on = false, on_since = NULL, replaced_at = ? "
+                + "WHERE shop_id = ? AND kind = ? AND is_current", at(now), shopId, kind.name());
     }
 
     /** @param since null: it goes with no message from now */
@@ -291,6 +291,34 @@ public class SalonOwnCardStore {
         return off;
     }
 
+    private static final String SAME = "((c.design = 0 AND c.photo_file_id = ?) OR c.words = ?)";
+
+    /**
+     * A verdict on a picture, or on words, ends every version of the salon with the same, but for the next cards: taken off by
+     * nobody of our team. Returns those that were still seen, as they were.
+     */
+    public List<SalonCard> endWith(UUID shopId, UUID ownerId, UUID picture, String words, CardOffReason reason, Instant now) {
+        List<SalonCard> off = jdbc.query(COLUMNS + "WHERE c.shop_id = ? AND c.owner_id = ? AND c.taken_off_at IS NULL "
+                        + "AND c.ended_at IS NULL AND NOT c.is_next AND c.check_state = 'OK' AND " + SAME
+                        + " ORDER BY c.id FOR UPDATE", (rs, i) -> read(rs), shopId, ownerId, picture, words);
+        if (!off.isEmpty()) {
+            jdbc.update("UPDATE salon_cards SET taken_off_at = ?, taken_off_reason = ?, is_on = false, on_since = NULL "
+                    + "WHERE id = ANY (?)", ps -> {
+                        ps.setObject(1, at(now));
+                        ps.setString(2, reason.name());
+                        ps.setArray(3, ps.getConnection().createArrayOf("uuid", off.stream().map(SalonCard::id).toArray()));
+                    });
+        }
+        return off;
+    }
+
+    /** Our team says yes to it after all: what {@link #endWith} ended is seen again where it was sent. */
+    public void undoEnd(UUID shopId, UUID picture, String words) {
+        jdbc.update("UPDATE salon_cards c SET taken_off_at = NULL, taken_off_reason = NULL WHERE c.shop_id = ? "
+                + "AND c.taken_off_at IS NOT NULL AND c.taken_off_by IS NULL AND c.ended_at IS NULL AND " + SAME, shopId,
+                picture, words);
+    }
+
     /** Undoes the take-off this version went with, all of it. The card stays stopped: turning it on is the owner's. */
     public List<UUID> putBack(SalonCard c) {
         return jdbc.queryForList("UPDATE salon_cards SET taken_off_at = NULL, taken_off_by = NULL, "
@@ -328,6 +356,11 @@ public class SalonOwnCardStore {
         return out;
     }
 
+    public Optional<UUID> ownerOf(UUID shopId) {
+        return jdbc.queryForList("SELECT user_id FROM shop_members WHERE shop_id = ? AND role = 'OWNER'", UUID.class, shopId)
+                .stream().findFirst();
+    }
+
     public boolean isShop(UUID shopId) {
         return exists("SELECT EXISTS (SELECT 1 FROM shops WHERE id = ?)", shopId);
     }
@@ -354,21 +387,43 @@ public class SalonOwnCardStore {
     // ---------- clean-up ----------
 
     /**
-     * Versions nobody can see any more: not the card now, and no message left that went with them. One our team took off
-     * stays {@code offBefore}'s time longer, so it can't be chosen again meanwhile; a refused one {@code refusedBefore}'s.
+     * Versions nobody can see any more: not the card now, and no message left that went with them. One never checked, or of
+     * an ended salon, goes once {@code dropped}; one that was fine, or refused, 30 days after it was replaced or refused
+     * ({@code unused}): until then he may choose it again without another check, and the same can't be tried again. One our
+     * team took off stays {@code offBefore}'s time.
      */
-    public int purge(Instant before, Instant offBefore, Instant refusedBefore, int max) {
+    public int purge(Instant dropped, Instant unused, Instant offBefore, int max) {
         return jdbc.update("DELETE FROM salon_cards WHERE id IN (SELECT c.id FROM salon_cards c WHERE NOT c.is_current "
-                + "AND NOT c.is_next AND c.created_at < ? AND (c.check_state <> 'REFUSED' OR c.created_at < ?) "
-                + "AND NOT EXISTS (SELECT 1 FROM salon_card_checks k WHERE k.card_id = c.id AND k.locked) AND (c.taken_off_at IS NULL OR c.ended_at IS NOT NULL OR c.taken_off_at < ?) "
+                + "AND NOT c.is_next AND c.created_at < ? AND CASE WHEN c.ended_at IS NOT NULL OR c.check_state = 'CHECKING' "
+                + "THEN COALESCE(c.replaced_at, c.created_at) < ? WHEN c.check_state = 'REFUSED' THEN NOT EXISTS (SELECT 1 "
+                + "FROM salon_card_checks k WHERE k.card_id = c.id AND k.decided_at >= ?) "
+                + "ELSE COALESCE(c.replaced_at, c.created_at) < ? END "
+                + "AND (c.taken_off_at IS NULL OR c.ended_at IS NOT NULL OR c.taken_off_at < ?) "
                 + "AND NOT EXISTS (SELECT 1 FROM salon_card_sends d WHERE d.card_id = c.id) LIMIT ? "
-                + "FOR UPDATE SKIP LOCKED)", at(before), at(refusedBefore), at(offBefore), max);
+                + "FOR UPDATE SKIP LOCKED)", at(dropped), at(dropped), at(unused), at(unused), at(offBefore), max);
     }
 
-    /** A refusal he left there is no longer shown to him. */
-    public int forgetRefused(Instant before) {
-        return jdbc.update("UPDATE salon_cards SET is_next = false, next_on = false WHERE is_next AND check_state = 'REFUSED' "
-                + "AND created_at < ?", at(before));
+    /** A refusal he left there, decided before then, is no longer shown to him. */
+    public int forgetRefused(Instant before, Instant now) {
+        return jdbc.update("UPDATE salon_cards c SET is_next = false, next_on = false, replaced_at = ? FROM salon_card_checks k "
+                + "WHERE k.card_id = c.id AND c.is_next AND c.check_state = 'REFUSED' AND k.decided_at < ?", at(now), at(before));
+    }
+
+    // ---------- the plan, for the public copies of own pictures ----------
+
+    /** The salons whose card for the next visit is an own picture now, and whether it is marked as in the plan. */
+    public Map<UUID, Boolean> ownOnCard() {
+        Map<UUID, Boolean> out = new java.util.HashMap<>();
+        jdbc.query("SELECT shop_id, in_plan FROM salon_cards WHERE is_current AND kind = 'NEXT_VISIT' AND design = 0",
+                rs -> {
+                    out.put(rs.getObject("shop_id", UUID.class), rs.getBoolean("in_plan"));
+                });
+        return out;
+    }
+
+    public void inPlan(UUID shopId, boolean in) {
+        jdbc.update("UPDATE salon_cards SET in_plan = ? WHERE shop_id = ? AND is_current AND kind = 'NEXT_VISIT' AND design = 0 "
+                + "AND in_plan <> ?", in, shopId, in);
     }
 
     private static SalonCard read(ResultSet rs) throws SQLException {

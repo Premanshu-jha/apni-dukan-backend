@@ -15,6 +15,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -30,8 +31,8 @@ public class SalonCardCleanupJob {
     static final Duration JUST_REPLACED = Duration.ofDays(1);
     /** What our team took off can't be chosen again for this long. */
     static final Duration KEEP_TAKEN_OFF = Duration.ofDays(365);
-    /** A refused picture or words: as long as the same can't be tried again; then the picture goes too. */
-    static final Duration KEEP_REFUSED = Duration.ofDays(30);
+    /** A card replaced or refused: chosen again without a check, or not to be tried again, as long; then its picture goes. */
+    static final Duration KEEP_UNUSED = Duration.ofDays(30);
     /** The checks themselves, without pictures or words: a little longer than the limits look back. */
     static final Duration KEEP_CHECKS = Duration.ofDays(40);
     private static final Duration MAX_ROUND = Duration.ofMinutes(10);
@@ -42,19 +43,22 @@ public class SalonCardCleanupJob {
     private final OwnCardReads reads;
     private final CardCheckStore checks;
     private final OwnPictures pictures;
+    private final SalonFeatures features;
     private final JobLeases leases;
     private final LongStatements statements;
     private final Clock clock;
     private final boolean jobs;
 
     public SalonCardCleanupJob(SalonOwnCardStore cards, CardSendStore sends, OwnCardReads reads,
-                               CardCheckStore checks, OwnPictures pictures, JobLeases leases,
+                               CardCheckStore checks, OwnPictures pictures, SalonFeatures features,
+                               JobLeases leases,
                                LongStatements statements, Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.cards = cards;
         this.sends = sends;
         this.reads = reads;
         this.checks = checks;
         this.pictures = pictures;
+        this.features = features;
         this.leases = leases;
         this.statements = statements;
         this.clock = clock;
@@ -68,6 +72,26 @@ public class SalonCardCleanupJob {
         }
     }
 
+    /** With the plan, the public copy of an own picture comes and goes: nothing else is written when a plan changes. */
+    @Scheduled(fixedDelay = 300_000, initialDelay = 90_000)
+    public void scheduledPlans() {
+        if (jobs) {
+            leases.runExclusively("salon-card-plans", Duration.ofMinutes(4), this::plans);
+        }
+    }
+
+    public void plans() {
+        Map<UUID, Boolean> marked = cards.ownOnCard();
+        SalonFeatures.Cache plans = features.cache();
+        plans.load(marked.keySet());
+        marked.forEach((shopId, in) -> {
+            boolean now = SalonOwnCards.sends(plans.plan(shopId));
+            if (now != in) {
+                cards.inPlan(shopId, now);
+            }
+        });
+    }
+
     /** One round; returns how many rows went. Called by tests too. */
     public int runOnce() {
         Instant now = clock.instant();
@@ -77,10 +101,10 @@ public class SalonCardCleanupJob {
             n = statements.run(() -> sends.purge(reads.oldest(), BATCH));
             gone += n;
         } while (n == BATCH);
-        statements.run(() -> cards.forgetRefused(now.minus(KEEP_REFUSED)));
+        statements.run(() -> cards.forgetRefused(now.minus(KEEP_UNUSED), now));
         do {
-            n = statements.run(() -> cards.purge(now.minus(JUST_REPLACED), now.minus(KEEP_TAKEN_OFF),
-                    now.minus(KEEP_REFUSED), BATCH));
+            n = statements.run(() -> cards.purge(now.minus(JUST_REPLACED), now.minus(KEEP_UNUSED),
+                    now.minus(KEEP_TAKEN_OFF), BATCH));
             gone += n;
         } while (n == BATCH);
         do {

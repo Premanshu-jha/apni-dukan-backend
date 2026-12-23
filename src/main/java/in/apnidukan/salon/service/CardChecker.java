@@ -51,11 +51,23 @@ public interface CardChecker {
         private final long inputTokens;
         private final long outputTokens;
 
+        private final boolean declined;
+
         /** The tokens it was billed for; 0 when the question itself was refused. */
         public UnusableException(String message, long inputTokens, long outputTokens) {
+            this(message, inputTokens, outputTokens, false);
+        }
+
+        /** @param declined it chose not to answer about this */
+        public UnusableException(String message, long inputTokens, long outputTokens, boolean declined) {
             super(message);
+            this.declined = declined;
             this.inputTokens = inputTokens;
             this.outputTokens = outputTokens;
+        }
+
+        public boolean declined() {
+            return declined;
         }
 
         public long inputTokens() {

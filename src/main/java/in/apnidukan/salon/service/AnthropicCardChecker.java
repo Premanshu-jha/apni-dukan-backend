@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.http.WholeAnswer;
 import in.apnidukan.salon.domain.CardFacts;
 import in.apnidukan.salon.domain.CardFacts.Level;
 import in.apnidukan.salon.domain.CardFacts.Name;
@@ -87,7 +88,7 @@ final class AnthropicCardChecker implements CardChecker {
                 .build();
         HttpResponse<String> answer;
         try {
-            answer = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            answer = WholeAnswer.of(http, request, timeout.plus(WholeAnswer.LONGER));
         } catch (IOException e) {
             log.warn("Card check failed: {}", e.getClass().getSimpleName());
             throw new NoAnswerException("no answer", null, true);
@@ -181,7 +182,7 @@ final class AnthropicCardChecker implements CardChecker {
         long out = usage.path("output_tokens").asLong(0);
         String stop = root.path("stop_reason").asString("");
         if ("refusal".equals(stop) || "max_tokens".equals(stop)) {
-            throw new UnusableException("stopped early: " + stop, in, out);
+            throw new UnusableException("stopped early: " + stop, in, out, "refusal".equals(stop));
         }
         for (JsonNode block : root.path("content")) {
             if ("text".equals(block.path("type").asString(""))) {

@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.salon.api.SalonOwnCardViews.OwnAllowed;
@@ -28,14 +29,17 @@ import java.util.UUID;
 /**
  * An owner's own picture and own words, from "Use this" until somebody decided: what has to be checked, how often a salon
  * may, and the card waiting beside the one he has (SalonOwnCards calls it, inside its transaction and holding the salon's
- * row). CardCheckJob asks the AI, CardVerdicts writes what came of it.
+ * and the owner's rows). CardCheckJob asks the AI, CardVerdicts writes what came of it.
+ *
+ * <p>One verdict for a picture, and one for words, in the whole salon: refused on one card, they are refused on the other,
+ * whichever answer came first. Limits, refusals and locks are the salon's and the person's: a new salon starts nothing anew.
  */
 @Service
 class CardChecks {
 
     static final int A_DAY = 10;
     static final int IN_30_DAYS = 40;
-    /** This many refusals in {@link #MONTH} stop own pictures and words until our team allows them again. */
+    /** This many refusals and take-offs in {@link #MONTH} stop own pictures and words until our team allows them again. */
     static final int STOP_AT = 5;
     static final Duration MONTH = Duration.ofDays(30);
 
@@ -43,12 +47,15 @@ class CardChecks {
     private final SalonOwnCardStore cards;
     private final CardCheckSettings settings;
     private final FileRefs files;
+    private final ShopDirectory shops;
 
-    CardChecks(CardCheckStore checks, SalonOwnCardStore cards, CardCheckSettings settings, FileRefs files) {
+    CardChecks(CardCheckStore checks, SalonOwnCardStore cards, CardCheckSettings settings, FileRefs files,
+               ShopDirectory shops) {
         this.checks = checks;
         this.cards = cards;
         this.settings = settings;
         this.files = files;
+        this.shops = shops;
     }
 
     /**
@@ -61,30 +68,49 @@ class CardChecks {
         }
     }
 
-    /** What of this card nobody has looked at yet. Words he didn't change aren't checked again. */
+    /**
+     * What of this card nobody has looked at yet. Words he didn't change aren't checked again. 409 CARD_REFUSED for what was
+     * refused, asked first: a yes on another card never comes before a no.
+     */
     Unchecked unchecked(UUID shopId, UUID ownerId, CardContent c) {
+        refused(shopId, c).ifPresent(r -> {
+            throw new ApiException(HttpStatus.CONFLICT, "CARD_REFUSED", "This was checked already and can't be used. Choose "
+                    + "another picture, or write other words.", Map.of("part", r.part().name(), "reason", r.reason().name()));
+        });
+        return open(shopId, ownerId, c);
+    }
+
+    Optional<CardCheck> refused(UUID shopId, CardContent c) {
+        UUID picture = c.own() ? c.photoFileId() : null;
+        String print = print(c.words());
+        return picture == null && print == null ? Optional.empty() : checks.refusedBefore(shopId, picture, print);
+    }
+
+    Unchecked open(UUID shopId, UUID ownerId, CardContent c) {
         UUID picture = c.own() && !cards.fine(shopId, ownerId, c.photoFileId(), null) ? c.photoFileId() : null;
         String words = c.words() != null && !cards.fine(shopId, ownerId, null, c.words()) ? c.words() : null;
         return new Unchecked(picture, words);
     }
 
-    OwnAllowed allowed(UUID shopId, Instant now) {
+    OwnAllowed allowed(UUID shopId, UUID ownerId, Instant now) {
         if (!settings.on()) {
             return OwnAllowed.OFF;
         }
-        if (checks.refusalsSince(shopId, now.minus(MONTH)) >= STOP_AT || checks.lockedSinceAllowed(shopId)) {
+        if (checks.anyLocked(shopId, ownerId) || checks.strikesSince(shopId, ownerId, now.minus(MONTH)) >= STOP_AT) {
             return OwnAllowed.STOPPED;
         }
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
-        if (checks.startedSince(shopId, today.atStartOfDay(SalonTime.ZONE).toInstant()) >= A_DAY) {
+        if (checks.startedSince(shopId, ownerId, today.atStartOfDay(SalonTime.ZONE).toInstant()) >= A_DAY) {
             return OwnAllowed.DAY_LIMIT;
         }
-        return checks.startedSince(shopId, now.minus(MONTH)) >= IN_30_DAYS ? OwnAllowed.MONTH_LIMIT : OwnAllowed.YES;
+        return checks.startedSince(shopId, ownerId, now.minus(MONTH)) >= IN_30_DAYS ? OwnAllowed.MONTH_LIMIT
+                : OwnAllowed.YES;
     }
 
     /**
      * This is the next card, once it is checked; the one he has now goes on. The same again while it is being checked (a
-     * double tap) starts nothing new.
+     * double tap) starts nothing new. Before the salon's first approval it only waits: nobody could see it yet, and made-up
+     * salons don't use up the day's money.
      */
     void start(UUID shopId, UUID ownerId, CardKind kind, CardContent content, Unchecked what, boolean on, Instant now) {
         Optional<Next> before = cards.next(shopId, kind);
@@ -93,18 +119,18 @@ class CardChecks {
             cards.nextGoesOn(before.get().card().id(), on);
             return;
         }
-        String print = what.words() == null ? null : print(what.words());
-        checks.refusedBefore(shopId, ownerId, what.picture(), print).ifPresent(r -> {
-            throw new ApiException(HttpStatus.CONFLICT, "CARD_REFUSED", "This was checked already and can't be used. Choose "
-                    + "another picture, or write other words.", Map.of("part", r.part().name(), "reason", r.reason().name()));
-        });
-        requireAllowed(allowed(shopId, now));
-        drop(shopId, kind);
+        requireAllowed(allowed(shopId, ownerId, now));
+        drop(shopId, kind, now);
         SalonCard card = new SalonCard(UUID.randomUUID(), shopId, kind, ownerId, content, SalonCard.Check.CHECKING, false,
                 null, now, null);
         cards.addNext(card, on);
         checks.add(new CardCheck(UUID.randomUUID(), card.id(), shopId, ownerId, kind, what.picture(), what.words() != null,
-                CardCheck.State.WAITING, null, null, null, false, now, null, null, false), print);
+                CardCheck.State.WAITING, null, null, null, false, now, approvedOnce(shopId) ? now : null, null, null, null,
+                false), print(what.words()));
+    }
+
+    private boolean approvedOnce(UUID shopId) {
+        return shops.needsEditCode(shopId);
     }
 
     CardCheck of(SalonCard next) {
@@ -112,8 +138,8 @@ class CardChecks {
     }
 
     /** Only the card he has now is left; an answer still to come changes nothing. */
-    void drop(UUID shopId, CardKind kind) {
-        cards.dropNext(shopId, kind).ifPresent(checks::drop);
+    void drop(UUID shopId, CardKind kind, Instant now) {
+        cards.dropNext(shopId, kind, now).ifPresent(checks::drop);
     }
 
     /** "Is this a mistake?". Again while our team looks: nothing changes. 409 NOTHING_REFUSED. */
@@ -161,7 +187,11 @@ class CardChecks {
         return new ApiException(HttpStatus.CONFLICT, "NOTHING_REFUSED", "There is nothing to ask our team about.");
     }
 
+    /** null for none. */
     static String print(String words) {
+        if (words == null) {
+            return null;
+        }
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(words.getBytes(StandardCharsets.UTF_8)));

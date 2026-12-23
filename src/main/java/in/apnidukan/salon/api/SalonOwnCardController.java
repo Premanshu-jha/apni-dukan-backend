@@ -45,37 +45,47 @@ public class SalonOwnCardController {
     }
 
     /**
-     * The whole card, from the next message on. 400 CARD_WORDS_PHONE, CARD_WORDS_LINK, CARD_LINK (details.reason),
+     * The whole card, from the next message on. 400 CARD_WORDS_PHONE, CARD_WORDS_LINK, CARD_WORDS_PRICE, CARD_LINK (details.reason),
      * PHOTO_NOT_APPROVED, CARD_PICTURE_GONE, VALIDATION_FAILED; 409 PLAN_FEATURE, CARD_TAKEN_OFF, CARD_CHECK_OFF,
      * CARD_OWN_STOPPED, CARD_REFUSED (details part, reason); 429 CARD_CHECKS_LIMIT (details.per DAY or MONTH). With a new
      * picture or new words of his own it is the card's {@code next} until it is checked.
      */
     @PutMapping("/{kind}")
     public OwnerCards save(@PathVariable CardKind kind, @Valid @RequestBody SetCard body) {
-        return cards.save(me(), kind, body);
+        UUID me = me();
+        cards.save(me, kind, body);
+        return cards.get(me);
     }
 
     /** Stops it (any plan), or turns it on again. 404 NO_CARD; 409 PLAN_FEATURE, CARD_TAKEN_OFF. */
     @PutMapping("/{kind}/on")
     public OwnerCards on(@PathVariable CardKind kind, @Valid @RequestBody SetOn body) {
-        return cards.setOn(me(), kind, body.on());
+        UUID me = me();
+        cards.setOn(me, kind, body.on());
+        return cards.get(me);
     }
 
     @DeleteMapping("/{kind}")
     public OwnerCards remove(@PathVariable CardKind kind) {
-        return cards.remove(me(), kind);
+        UUID me = me();
+        cards.remove(me, kind);
+        return cards.get(me);
     }
 
     /** "Don't use this photo", or a refusal put away: only the card he has now is left. */
     @DeleteMapping("/{kind}/next")
     public OwnerCards dropNext(@PathVariable CardKind kind) {
-        return cards.dropNext(me(), kind);
+        UUID me = me();
+        cards.dropNext(me, kind);
+        return cards.get(me);
     }
 
     /** "Is this a mistake? Tell us": our team looks at the refusal, once. 409 NOTHING_REFUSED. */
     @PostMapping("/{kind}/next/ask")
     public OwnerCards ask(@PathVariable CardKind kind) {
-        return cards.ask(me(), kind);
+        UUID me = me();
+        cards.ask(me, kind);
+        return cards.get(me);
     }
 
     /** What a typed link is; saves nothing. 400 CARD_LINK (details.reason). */

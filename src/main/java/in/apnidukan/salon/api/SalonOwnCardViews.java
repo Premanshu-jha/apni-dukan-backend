@@ -13,6 +13,7 @@ import in.apnidukan.salon.domain.PrivateTotal;
 import in.apnidukan.salon.domain.SalonCard;
 import in.apnidukan.salon.domain.SocialLink;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -120,11 +121,12 @@ public final class SalonOwnCardViews {
     /**
      * @param state       CHECKING or REFUSED
      * @param withOurTeam a person decides: by tomorrow, not in minutes
+     * @param afterApproval it is checked once the salon is approved
      * @param goesOn      it goes with the messages as soon as it is checked
      * @param refused     why; null while it is being checked
      * @param canAsk      "Is this a mistake?" can be asked, once
      */
-    public record NextCard(SalonCard.Check state, boolean withOurTeam, boolean goesOn, Refused refused, boolean canAsk,
+    public record NextCard(SalonCard.Check state, boolean withOurTeam, boolean afterApproval, boolean goesOn, Refused refused, boolean canAsk,
                            Instant since, CardView card) {
     }
 
@@ -199,13 +201,15 @@ public final class SalonOwnCardViews {
 
     /**
      * What our team decides about a card's own picture or words.
-     * @param why      ASKED, NO_ANSWER or SPEAKS (CardCheck.WhyPerson)
+     * @param why      ASKED, NO_ANSWER, SPEAKS or TAKEN_OFF (CardCheck.WhyPerson)
+     * @param hidden   nobody has looked at the picture, or it was refused as indecent or violent: no link here, only after a
+     *                 deliberate tap (POST .../show); then photoUrl is null
      * @param refused  what the check said, when he asked about it
      * @param checked  the parts to look at; the others were fine before
      */
     public record TeamCheck(UUID id, UUID shopId, String salonName, long shopCode, CardKind kind,
-                            CardCheck.WhyPerson why, Refused refused, List<CardPart> checked, String photoUrl, String words,
-                            boolean madeWithAi, Instant createdAt, Instant since) {
+                            CardCheck.WhyPerson why, Refused refused, List<CardPart> checked, String photoUrl, boolean hidden,
+                            String words, boolean madeWithAi, Instant createdAt, Instant since) {
         public TeamCheck {
             checked = List.copyOf(checked);
         }
@@ -213,19 +217,40 @@ public final class SalonOwnCardViews {
 
     /**
      * @param stopped salons that can't use own pictures and words until they are allowed again
+     * @param locked  pictures locked away, for super admins only (else empty): where each lies, never a link
      * @param usdSpentToday what the checks cost today, of {@code usdPerDay}; over it they wait until tomorrow
      * @param problem CREDIT, KEY or MODEL while the AI refuses our account; null: none
      */
-    public record TeamChecks(boolean on, List<TeamCheck> checks, List<StoppedSalon> stopped, BigDecimal usdSpentToday,
+    public record TeamChecks(boolean on, List<TeamCheck> checks, List<StoppedSalon> stopped,
+                             List<LockedPicture> locked, BigDecimal usdSpentToday,
                              BigDecimal usdPerDay, boolean limitReached, String problem) {
         public TeamChecks {
             checks = List.copyOf(checks);
             stopped = List.copyOf(stopped);
+            locked = List.copyOf(locked);
         }
     }
 
-    /** @param locked one of its pictures is locked away: see the written procedure before allowing it */
+    /**
+     * @param refusals with the times our team took a picture or words of his off
+     * @param locked   a picture is locked away: only a super admin can end that, by the written procedure
+     */
     public record StoppedSalon(UUID shopId, String salonName, long shopCode, int refusals, boolean locked) {
+    }
+
+    /**
+     * @param why        CHILD, NO_LOOK or TEAM (CardCheck.WhyLocked)
+     * @param storageKey where its bytes lie, for whoever the written procedure names
+     */
+    public record LockedPicture(UUID pictureId, UUID shopId, String salonName, long shopCode, CardCheck.WhyLocked why,
+                                Instant lockedAt, String storageKey) {
+    }
+
+    /** @param why what was decided, and by whom: kept with the lock */
+    public record Unlock(@NotBlank @Size(max = 500) String why) {
+    }
+
+    public record TeamPicture(String photoUrl) {
     }
 
     /** @param madeWithAi the picture must say so, though he didn't; null: no */

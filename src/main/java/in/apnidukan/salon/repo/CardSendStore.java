@@ -147,6 +147,20 @@ public class CardSendStore {
                 + "AND reported_at IS NULL", AppointmentStore.at(now), reason, userId, id);
     }
 
+    /**
+     * Reports that a card isn't right to show, which our team wasn't emailed about: taken by this server. @return how many
+     */
+    public int takeUntold(Instant now) {
+        return jdbc.update("UPDATE salon_card_sends SET report_told_at = ? WHERE reported_at IS NOT NULL "
+                + "AND report_reason = 'NOT_RIGHT' AND report_told_at IS NULL", AppointmentStore.at(now));
+    }
+
+    /** The email reached nobody: told again in the next round. */
+    public void untold(Instant taken) {
+        jdbc.update("UPDATE salon_card_sends SET report_told_at = NULL WHERE reported_at IS NOT NULL AND report_told_at = ?",
+                AppointmentStore.at(taken));
+    }
+
     // ---------- totals ----------
 
     /** People, each once however many messages they got. Exact: only for rounding (PrivateTotal). */
@@ -156,7 +170,8 @@ public class CardSendStore {
 
     /**
      * What came of this owner's cards that were seen since then (ix_salon_card_sends_shown). "Booked": a booking they made
-     * at the salon after they saw it, within {@link #THEN_BOOKED}, and that wasn't cancelled.
+     * at the salon after they saw it, within {@link #THEN_BOOKED}, and that wasn't cancelled. Without the salon's own people:
+     * they know what they did themselves, so "5 or more" would tell them of the fifth.
      */
     public Map<CardKind, Totals> totals(UUID shopId, UUID ownerId, Instant since) {
         Map<CardKind, Totals> out = new EnumMap<>(CardKind.class);
@@ -168,7 +183,8 @@ public class CardSendStore {
                         + "AND a.kind = 'BOOKING' AND a.created_at >= d.shown_at AND a.created_at < d.shown_at "
                         + "+ make_interval(days => ?) AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', "
                         + "'CANCELLED_BY_SALON')) AS booked FROM salon_card_sends d JOIN salon_cards c ON c.id = d.card_id "
-                        + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ?) x GROUP BY kind",
+                        + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ? AND NOT EXISTS (SELECT 1 FROM "
+                        + "shop_members m WHERE m.shop_id = d.shop_id AND m.user_id = d.user_id)) x GROUP BY kind",
                 rs -> {
                     out.put(CardKind.valueOf(rs.getString("kind")), new Totals(rs.getInt("shown"), rs.getInt("opened"),
                             rs.getInt("link"), rs.getInt("called"), rs.getInt("booked")));

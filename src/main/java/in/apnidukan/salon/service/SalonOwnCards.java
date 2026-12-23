@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import com.github.benmanes.caffeine.cache.Caffeine;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.common.context.ShopMemberships;
@@ -24,6 +25,7 @@ import in.apnidukan.salon.domain.CardDesign;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardLine;
 import in.apnidukan.salon.domain.CardSalon;
+import in.apnidukan.salon.domain.PriceWords;
 import in.apnidukan.salon.domain.SalonCard;
 import in.apnidukan.salon.domain.SalonPlan;
 import in.apnidukan.salon.domain.SocialLink;
@@ -45,6 +47,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -70,6 +73,11 @@ public class SalonOwnCards {
     /** Letters in his own words, as in a message's line (SalonWhatsApp). */
     static final int WORDS_MAX = SalonWhatsApp.LINE_MAX;
     static final Duration COUNTED = Duration.ofDays(30);
+    static final Duration TOTALS_KEPT = Duration.ofMinutes(5);
+
+    private record Whose(UUID shopId, UUID ownerId) {
+    }
+
     /** The plan from which a salon has these messages. */
     private static final SalonPlan FROM = SalonPlan.GROW;
     /** Zero-width (non-)joiners: Telugu and Hindi keyboards put them inside words. */
@@ -86,6 +94,8 @@ public class SalonOwnCards {
     private final FileRefs files;
     private final UserDirectory users;
     private final CardChecks checks;
+    /** 0.7 s for the biggest salon, and asked again every 15 s while a check runs. */
+    private final OneLoad<Whose, Map<CardKind, CardSendStore.Totals>> totals;
     private final Clock clock;
 
     public SalonOwnCards(SalonAccess access, ShopMemberships memberships, ShopDirectory shops, SalonFeatures features,
@@ -100,6 +110,8 @@ public class SalonOwnCards {
         this.files = files;
         this.users = users;
         this.checks = checks;
+        this.totals = new OneLoad<>(Caffeine.newBuilder().maximumSize(5_000).expireAfterWrite(TOTALS_KEPT)
+                .ticker(() -> TimeUnit.MILLISECONDS.toNanos(clock.millis())).build());
         this.clock = clock;
     }
 
@@ -128,13 +140,13 @@ public class SalonOwnCards {
     }
 
     /**
-     * "Use this": this is the card from the next message on; what was sent keeps the card it went with. The salon's and
+     * "Use this" (the answer is read after it is written, by get: nothing slow while the salon is held): this is the card from the next message on; what was sent keeps the card it went with. The salon's and
      * the owner's rows are held, so two phones at once are one after the other (the last card stays, whole), and a closing
      * or a hand-over either sees this card and ends it, or went first and this is refused. The same card again changes
      * nothing.
      */
     @Transactional
-    public OwnerCards save(UUID userId, CardKind kind, SetCard in) {
+    public void save(UUID userId, CardKind kind, SetCard in) {
         UUID shopId = access.owner(userId).shopId();
         SocialLink link = in.link() == null || in.link().isBlank() ? null : link(in.link());
         hold(shopId, userId);
@@ -148,9 +160,9 @@ public class SalonOwnCards {
         CardChecks.Unchecked unchecked = checks.unchecked(shopId, userId, content);
         if (unchecked.any()) {
             checks.start(shopId, userId, kind, content, unchecked, on, now());
-            return view(shopId, userId);
+            return;
         }
-        checks.drop(shopId, kind);   // he chose something else than what is being checked
+        checks.drop(shopId, kind, now());   // he chose something else than what is being checked
         if (now != null && now.content().equals(content)) {
             turn(now, on);
         } else {
@@ -160,12 +172,11 @@ public class SalonOwnCards {
             store.replace(new SalonCard(UUID.randomUUID(), shopId, kind, userId, content, SalonCard.Check.OK, true, since,
                     at, null));
         }
-        return view(shopId, userId);
     }
 
     /** Stops the card (any plan) or turns it on again. 404 NO_CARD. */
     @Transactional
-    public OwnerCards setOn(UUID userId, CardKind kind, boolean on) {
+    public void setOn(UUID userId, CardKind kind, boolean on) {
         UUID shopId = access.owner(userId).shopId();
         hold(shopId, userId);
         SalonCard card = store.current(shopId, kind).orElse(null);
@@ -185,35 +196,31 @@ public class SalonOwnCards {
         if (next != null) {   // stopped while the new one is being checked: it doesn't start by itself
             store.nextGoesOn(next.card().id(), on);
         }
-        return view(shopId, userId);
     }
 
     /** What is being checked, or was refused, is put away; the card he has now stays as it is. */
     @Transactional
-    public OwnerCards dropNext(UUID userId, CardKind kind) {
+    public void dropNext(UUID userId, CardKind kind) {
         UUID shopId = access.owner(userId).shopId();
         hold(shopId, userId);
-        checks.drop(shopId, kind);
-        return view(shopId, userId);
+        checks.drop(shopId, kind, now());
     }
 
     /** "Is this a mistake? Tell us", once a refusal. 409 NOTHING_REFUSED. */
     @Transactional
-    public OwnerCards ask(UUID userId, CardKind kind) {
+    public void ask(UUID userId, CardKind kind) {
         UUID shopId = access.owner(userId).shopId();
         hold(shopId, userId);
         checks.ask(shopId, kind, now());
-        return view(shopId, userId);
     }
 
     /** The salon has no card of this kind any more (any plan); his number leaves the ones already sent. */
     @Transactional
-    public OwnerCards remove(UUID userId, CardKind kind) {
+    public void remove(UUID userId, CardKind kind) {
         UUID shopId = access.owner(userId).shopId();
         hold(shopId, userId);
-        store.retireCurrent(shopId, kind);
-        checks.drop(shopId, kind);
-        return view(shopId, userId);
+        store.retireCurrent(shopId, kind, now());
+        checks.drop(shopId, kind, now());
     }
 
     private void hold(UUID shopId, UUID userId) {
@@ -327,6 +334,10 @@ public class SalonOwnCards {
         if (LockScreenName.hasLink(tidy)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "CARD_WORDS_LINK", "The words can't have a link in them.");
         }
+        if (PriceWords.in(tidy)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "CARD_WORDS_PRICE",
+                    "Prices and discounts go in Offers, not in the words.");
+        }
         String clean = SalonWhatsApp.line("words", plain);
         if (kept.equals(plain)) {
             return clean;
@@ -377,8 +388,8 @@ public class SalonOwnCards {
                         nexts.values().stream().map(SalonOwnCardStore.Next::card)).map(SalonCard::content)
                 .filter(CardContent::own).map(CardContent::photoFileId)).distinct().toList();
         Map<UUID, String> urls = pictures.isEmpty() ? Map.of() : files.links(pictures);
-        Map<CardKind, CardSendStore.Totals> totals = cards.isEmpty() ? Map.of()
-                : sends.totals(shopId, ownerId, now().minus(COUNTED));
+        Map<CardKind, CardSendStore.Totals> counted = cards.isEmpty() ? Map.of()
+                : totals.get(new Whose(shopId, ownerId), () -> sends.totals(shopId, ownerId, now().minus(COUNTED)));
         UUID front = shops.find(shopId).map(ShopCard::shopPhotoFileId).filter(photos::contains).orElse(null);
         List<OwnerCard> out = Arrays.stream(CardKind.values()).map(kind -> {
             SalonCard c = cards.get(kind);
@@ -389,12 +400,12 @@ public class SalonOwnCards {
             }
             return new OwnerCard(kind, state(c, plan), c.onSince(), c.check(), TakenOff.of(c.takenOff()),
                     drawn(c.content(), photos, urls, front), next,
-                    totals(kind, totals.getOrDefault(kind, CardSendStore.Totals.NONE)));
+                    totals(kind, counted.getOrDefault(kind, CardSendStore.Totals.NONE)));
         }).toList();
         return new OwnerCards(sends(plan), canChoose(shopId, plan), out,
                 photos.stream().filter(urls::containsKey)
                         .map(id -> new Photo(id, urls.get(id), id.equals(front))).toList(),
-                salon(shopId), services(shopId), store.bridal(shopId), checks.allowed(shopId, now()));
+                salon(shopId), services(shopId), store.bridal(shopId), checks.allowed(shopId, ownerId, now()));
     }
 
     private static CardView drawn(CardContent x, List<UUID> photos, Map<UUID, String> urls, UUID front) {
@@ -407,7 +418,7 @@ public class SalonOwnCards {
     private NextCard next(SalonOwnCardStore.Next n, List<UUID> photos, Map<UUID, String> urls, UUID front) {
         CardCheck check = checks.of(n.card());
         boolean refused = n.card().check() == SalonCard.Check.REFUSED;
-        return new NextCard(n.card().check(), check.state() == CardCheck.State.PERSON, n.goesOn(),
+        return new NextCard(n.card().check(), check.state() == CardCheck.State.PERSON, check.readyAt() == null, n.goesOn(),
                 refused ? new Refused(check.part(), check.reason()) : null, check.canAsk(), check.createdAt(),
                 drawn(n.card().content(), photos, check.locked() ? Map.of() : urls, front));
     }

@@ -1,6 +1,7 @@
 package in.apnidukan.salon.service;
 
 import in.apnidukan.common.notify.TeamEmails;
+import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.CardCheckStore;
 import org.slf4j.Logger;
@@ -10,6 +11,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * What the card checks may cost a day (CARD_CHECK_USD_PER_DAY, India's day). Over it nothing is asked until tomorrow: the
@@ -81,6 +83,18 @@ class CardCheckBudget {
             } + " The checks wait and are tried again by themselves; after 24 hours one goes to our team (admin website, "
                     + "Salon cards). Nothing is shown unchecked.");
         }
+    }
+
+    /** Not a word about the salon or the owner, and no link: who acts, and how, is in the written procedure. */
+    void lockedEmail(CardCheck.WhyLocked why, UUID picture) {
+        email("Clozest: a card picture was locked", switch (why) {
+            case CHILD -> "The check of a salon's own card picture found what may be a sexual picture of a child.";
+            case NO_LOOK -> "The AI refused to look at a salon's own card picture. That proves nothing about the owner, but it "
+                    + "may be a sexual picture of a child.";
+            case TEAM -> "Somebody of our team locked a salon's own card picture.";
+        } + " Nobody gets a link to it, it can't be deleted, and the salon's own pictures are stopped until a super admin "
+                + "decides. Follow the written procedure first: don't open, send or delete the picture. It is on the admin "
+                + "website, Salon cards, Locked. Picture: " + picture);
     }
 
     void email(String subject, String body) {

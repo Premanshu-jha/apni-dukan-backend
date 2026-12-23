@@ -6,7 +6,9 @@ import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCheck;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamChecks;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamNo;
+import in.apnidukan.salon.api.SalonOwnCardViews.TeamPicture;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamYes;
+import in.apnidukan.salon.api.SalonOwnCardViews.Unlock;
 import in.apnidukan.salon.service.CardCheckDesk;
 import in.apnidukan.salon.service.SalonCardDesk;
 import jakarta.validation.Valid;
@@ -72,6 +74,30 @@ public class AdminSalonCardController {
         return checks.one(currentUser.get().userId(), id);
     }
 
+    /** Its picture, where the list had none: after a warning, on a tap of its own. In the security log. */
+    @PostMapping("/checks/{id}/show")
+    public TeamPicture show(@PathVariable UUID id) {
+        return checks.show(currentUser.get().userId(), id);
+    }
+
+    /** Nobody may see this picture: refused, locked away, and the super admins are told. 409 CHECK_OVER. */
+    @PostMapping("/checks/{id}/lock")
+    public TeamChecks lockCheck(@PathVariable UUID id) {
+        return checks.lock(currentUser.get().userId(), id);
+    }
+
+    /** The same for a card's own picture: off everywhere, and locked away. 400 for one of the salon's own photos. */
+    @PostMapping("/{cardId}/lock")
+    public TeamCard lock(@PathVariable UUID cardId) {
+        return checks.lockCard(currentUser.get().userId(), cardId);
+    }
+
+    /** Super admins only (403 SUPER_ADMIN_ONLY), by the written procedure. 409 NOT_LOCKED. */
+    @PostMapping("/locked/{pictureId}/unlock")
+    public TeamChecks unlock(@PathVariable UUID pictureId, @Valid @RequestBody Unlock body) {
+        return checks.unlock(currentUser.get().userId(), pictureId, body.why());
+    }
+
     /** It goes on; the owner is told. 409 CHECK_OVER. */
     @PostMapping("/checks/{id}/yes")
     public TeamChecks yes(@PathVariable UUID id, @Valid @RequestBody TeamYes body) {
@@ -84,7 +110,7 @@ public class AdminSalonCardController {
         return checks.no(currentUser.get().userId(), id, body.part(), body.reason());
     }
 
-    /** A stopped salon may add own pictures and words again. */
+    /** A stopped salon may add own pictures and words again. 409 SALON_LOCKED while a picture is locked. */
     @PostMapping("/checks/allow/{shopId}")
     public TeamChecks allow(@PathVariable UUID shopId) {
         return checks.allow(currentUser.get().userId(), shopId);

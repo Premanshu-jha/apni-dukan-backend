@@ -9,6 +9,7 @@ import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakenOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
+import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardOffReason;
@@ -48,10 +49,12 @@ public class SalonCardDesk {
     private final CardSendStore sends;
     private final FileRefs files;
     private final Notifications notifications;
+    private final CardVerdicts verdicts;
     private final Clock clock;
 
-    public SalonCardDesk(UserDirectory users, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
-                         FileRefs files, Notifications notifications, Clock clock) {
+    SalonCardDesk(UserDirectory users, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
+                  FileRefs files, Notifications notifications, CardVerdicts verdicts, Clock clock) {
+        this.verdicts = verdicts;
         this.users = users;
         this.memberships = memberships;
         this.store = store;
@@ -102,6 +105,26 @@ public class SalonCardDesk {
         return view(cardId);
     }
 
+    /** Off everywhere, and nobody gets a link to its picture any more. Own pictures only. Returns the picture. */
+    @Transactional
+    public UUID lock(UUID adminId, UUID cardId) {
+        requireSupport(adminId);
+        SalonCard card = find(cardId);
+        if (!card.content().own()) {
+            throw SalonCalendar.invalid("cardId", "isn't an own picture; for one of the salon's photos, take the card off "
+                    + "and suspend the salon");
+        }
+        takeOff(adminId, cardId, CardOffReason.PICTURE);
+        verdicts.lock(card.content().photoFileId(), card.shopId(), card.ownerId(), CardCheck.WhyLocked.TEAM, adminId);
+        return card.content().photoFileId();
+    }
+
+    @Transactional(readOnly = true)
+    public TeamCard card(UUID adminId, UUID cardId) {
+        requireSupport(adminId);
+        return view(cardId);
+    }
+
     /** Its photo was made with AI, somebody told us: every card of the salon with it says so from now on. */
     @Transactional
     public TeamCard madeWithAi(UUID adminId, UUID cardId) {
@@ -128,7 +151,7 @@ public class SalonCardDesk {
         return view(cardId);
     }
 
-    private static Notice notice(SalonCard c, CardOffReason reason, Instant now) {
+    static Notice notice(SalonCard c, CardOffReason reason, Instant now) {
         boolean visit = c.kind() == CardKind.NEXT_VISIT;
         String why = switch (reason) {
             case PICTURE -> "its picture isn't right to show";
