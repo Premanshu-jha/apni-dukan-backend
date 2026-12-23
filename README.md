@@ -897,7 +897,7 @@ here; a browser never calls it.
 | `hours` | `openNow`, `openUntil` or `opensAt`, `closedToday` | the salon card's rule (nobody works: closed) |
 | `takingBookings`, `pausedUntil` | false while paused, or its subscription lapsed (then without a reason) | `SalonSetups` |
 | `services[]` | price, and `offer` **only when really lower**, with the lowest price before it | `SalonOffer`, `OfferPriceView`: the app's own |
-| `registration` | the one line, always | `SalonRegistrations` |
+| `registration` | `{paper}`: which paper, always; **never its number**, which only the app shows (anybody can read this page) | `SalonRegistrations` |
 | `frontPhotoUrl`, `insidePhotoUrls`, `previewPhotoUrl` | links that don't run out | public copies, below |
 | `card`, `link` | the salon's own card for the next visit and its link, only while it goes out (see "Salon cards") and the salon takes bookings; else null | `SalonOwnCards.onWebPage` |
 | `shopNumber` | for the Play Store link only; never taken as an address | `SalonLinks` |
@@ -915,7 +915,7 @@ first; they are as far apart as the service takes, and how many there are is nev
 | --- | --- |
 | 503 `WEB_PAGE_OFF` | `SALON_WEB_PAGE_ENABLED=false`, or no secret of at least 32 characters. **This is the switch:** the website shows its general page |
 | 403 `BAD_SECRET` | no secret, or a wrong one (counted in the log once a minute) |
-| 429 `TOO_MANY_REQUESTS` | over `SALON_WEB_PAGE_PER_MINUTE`, all reads together (every read comes from the website; a visitor's own limit is Cloudflare's) |
+| 429 `TOO_MANY_REQUESTS` | over 120 links a minute that name no live salon we know of (their ids and codes are in memory; one approved this minute isn't in it yet, so these aren't called gone); or over `SALON_WEB_PAGE_PER_MINUTE` pages and days **worked out**, all together (an answer we still have counts for nothing; a visitor's own limit is Cloudflare's) |
 | 400 `VALIDATION_FAILED` | `day` or `service` isn't one |
 | 404 `SALON_NOT_FOUND` | not a live salon (a draft, suspended, closed, a kirana, a test salon), or a shop number: those could be counted through |
 | 503 `SERVICE_BUSY` | `SALON_WEB_PAGE_READS_AT_ONCE` are being worked out already |
@@ -954,7 +954,9 @@ shop's number, never changed. The owner's `linkCode` is in `GET /shops/me` (null
    `PUBLIC_PHOTOS_BASE_URL=https://photos.clozest.in`, `SALON_WEB_PAGE_SECRET` (random, 32 or more characters).
 5. Cloudflare Pages, the website's project, as encrypted secrets: `SALON_WEB_PAGE_SECRET` (the same), and `EDGE_SECRET` (the
    backend's; a Function's own call may not pass the rule that adds it, as with the support-email Worker).
-6. Changing the secret: `SALON_WEB_PAGE_SECRET=new,old` on Railway, then the new one in Pages, then only the new one.
+6. Cloudflare → clozest.in → Security → a rate limiting rule for paths starting with `/s/` and `/salons/`, for each visitor's
+   address: our server can't tell visitors apart here, so this is the only limit for one of them.
+7. Changing the secret: `SALON_WEB_PAGE_SECRET=new,old` on Railway, then the new one in Pages, then only the new one.
 
 ## Salon cards (V290)
 
@@ -973,7 +975,7 @@ their language, his own words as typed.
 - **What he may choose** (`CardDesign`, `CardSalon`): lines by the kind of salon, as in the apps; no chair or barber's pole for
   a spa; `SERVICES` with two services or more, `BRIDAL` with a bridal one. If that, or the photo, isn't true any more when a
   message goes, it is put right then (`CardLine.trueFor`, the front photo). Own words: at most 100 characters, the rules of a
-  message's line. They aren't checked by anyone before they go; `check_state` is kept for that.
+  message's line. They, and his own picture (design 0), are checked first: "Own pictures and words" below.
 - **The link** (`SocialLink`): only its text is read, the server never opens it. `https`, a site and a kind of page on the
   list, so no redirect page of theirs gets through; what is kept is a clean address built from the parts we knew. No short
   links but `youtu.be`, `fb.watch` and Facebook's own share links. None on a birthday card, nor a number.
@@ -984,15 +986,20 @@ their language, his own words as typed.
   the salon isn't live, or it has another owner. The number goes at once from every card when he switches it off. A photo
   customers may not see any more isn't shown.
 - **Totals for the owner:** people in the last 30 days, rounded (`PrivateTotal`; below 5 no number): shown to, opened, opened
-  the link, tapped Call, then booked (a booking made within 14 days after seeing it, not cancelled). One row a person and
+  the link, tapped Call, then booked (a booking made within 14 days after seeing it, not cancelled). Without the salon's own
+  people, and kept 5 minutes (0.7 s for the biggest salon). One row a person and
   message; each step is written once. Kept 90 days, deleted with the account.
-- **"Tell us"** becomes the customer's own message in the support chat, once a card, 10 in 24 hours. Support people and super
+- **"Tell us"** becomes the customer's own message in the support chat, once a card, 10 in 24 hours. The chat only tells whoever
+  holds the ticket that somebody wrote; so support people and super admins get a notification of their own on the admin website,
+  and the super admins an email within a minute (`CardReports`), at any hour. Never who told us. Support people and super
   admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture,
   words or link; the owner is told why in his language (`SALON_CARD_OFF`), and can't choose that part again. `put-back` undoes
   a mistake.
 - **Closed or handed over:** the cards end (`ended_at`), words and link are emptied (a closed salon's go into the locked
   copy), and the new owner starts without any. Only a card its present owner chose is ever read.
 - `SalonCardCleanupJob`, every hour: rows over 90 days old, then versions nobody can see (one taken off stays a year).
+- **A customer's list** is told "nothing changed" for up to 15 minutes, so the small picture of a salon just suspended, closed
+  or handed over may stay there that long; opened, the card is gone at once. Taking a card off is seen at once everywhere.
 - **Under load:** a page of messages costs one read more, and one for the photos, only when a message has a card; taking a
   card off moves the inbox versions of the people who have it (`Notifications.listsChanged`).
 
@@ -1000,17 +1007,109 @@ their language, his own words as typed.
 | --- | --- | --- |
 | `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
 | `GET /api/v1/me/cards/{id}`, `POST /me/cards/seen`, `POST /me/cards/{id}/report` | the person it went to | 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
-| `GET /api/v1/admin/salon-cards?shopId=`, `/reported`, `POST /{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported |
+| `GET /api/v1/admin/salon-cards?shopId=`, `/reported`, `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
 
 **On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one) and `link`. A card's
 photo is always one of the salon's approved ones, so it has its copy already, and loses it when it is taken off the salon.
 Stopped, taken off, on Start or while bookings are paused, the card is out of the answer within half a minute, and off the
-page once the website's own copy runs out (5 minutes at most). A photo said to be made with AI is never `previewPhotoUrl`.
+page once the website's own copy runs out (5 minutes at most). A photo said to be made with AI is never `previewPhotoUrl`,
+`frontPhotoUrl` or in `insidePhotoUrls`, which have no label; only the card shows it. As long as he says so on a card he has.
 
 **Setup at go-live:** the public photos bucket needs a CORS policy too: `https://clozest.in`, `GET` and `HEAD` (the page tones
 the photo to the card's colours). And the apps read the photos as data to make a picture for sharing, so the R2 bucket (`R2_BUCKET`) must
 answer both apps' addresses: in its CORS policy (see "The salon video") `https://partner-app.clozest.in` and
 `https://app.clozest.in` with `GET` and `HEAD` (`PUT` stays for the partner app only).
+
+### Own pictures and words (V291)
+
+An owner may put his own picture on a card (`design` 0; `POST /files` with purpose `CARD_PHOTO`, JPEG or PNG up to 10 MB, only
+the owner) and his own words on any card but the quiet one. No customer sees either before it is checked.
+
+```mermaid
+flowchart LR
+    A["Use this"] --> B{"New picture<br/>or new words?"}
+    B -- no --> ON["The salon's card"]
+    B -- yes --> C["The next card: waits<br/>(the card before goes on)"]
+    C --> D["Smaller model"]
+    D -- "plainly fine" --> ON
+    D -- "anything else" --> E["Bigger model"]
+    E -- fine --> ON
+    E -- "no, with a reason,<br/>or not sure" --> R["Refused: he is told why"]
+    R -- "Is this a mistake?" --> P["Our team"]
+    E -- "no answer in 24 hours, or the<br/>text talks to the checker" --> P
+    P -- yes --> ON
+    P -- no --> R
+```
+
+- **The next card** (`salon_cards.is_next`): a version beside the current one, at most one a kind. A database rule keeps what
+  isn't checked from ever being current. Another "Use this" replaces it, `DELETE …/next` puts it away. Stopping the card
+  while the next one waits means that one doesn't start by itself.
+- **One verdict for a picture, and one for words, in the whole salon** (`CardVerdicts`): found fine on one card, they aren't
+  checked again; refused on one, they are refused on the other, and a card that already has them is taken off. The no is asked
+  for first, everywhere, and only our team's yes overturns it, on both cards; until then a refusal he asked about stands, also when he puts the card
+  away. Refused ones can't be tried again for 30 days (409 `CARD_REFUSED`). The same file again is the same picture (its SHA-256).
+- **Taken off while a card with the same is checked:** only that card ends (`refused` `{part: CARD, reason: LINK}`, or `PICTURE`,
+  `WORDS`, `RULES`). That says nothing of the picture beside a bad link: no refusal, no strike, and put-back ends it. Our team's
+  yes to such a card is 409 `CARD_TAKEN_OFF`.
+- **Before a salon's first approval** its picture only waits (`next.afterApproval`): nobody could see it yet, and made-up
+  salons don't use up the day's money. The 24 hours count from the approval. Never approved: it goes after 90 days.
+- **What is sent to the AI** (`AnthropicCardChecker`; the question is in `src/main/resources/card-check`): the picture as drawn
+  again by us, the words, and the question. Not the salon's name, nor anything about a person. The AI only reports what it
+  sees; `CardCheckRules` decides, and `SalonNames` compares the names it read with the salon's own. Text in a picture is
+  something to report, never an instruction; text that talks to the checker goes to a person, also when only our own pattern
+  sees it, and a picture with more than six words on it is never passed by the smaller model alone. A QR code a phone could
+  read, dark or light, is found in code (`QrCodes`), before anything is asked; its corner marks are counted first, as the
+  library tries every three of them and would not come back from a picture covered with them; with more than 20 a person decides,
+  whatever the AI sees.
+- **Prices and discounts** go in Offers. A number or a percentage alone is none ("100% Ayurvedic"); one with rupees, only, just,
+  off, discount or free is, and a service's name followed by a bare number, in the six languages. Refused in the words by our own pattern (`PriceWords`, 400 `CARD_WORDS_PRICE`), on a
+  picture by the check (`PRICE`), and in the salon's line under its reminders (400 `LINE_PRICE`; one saved before isn't sent).
+- **`CardCheckJob`**, every 15 seconds, one server at a time, no transaction open while it reads a picture or asks. The lease
+  is for two checks and 7 minutes, then taken again, so a server that stops in the middle holds the others up for minutes
+  only. An answer counts only for the try it was asked in, and only while that card is still the next one (`CardVerdicts` holds
+  the salon's and the owner's rows, as every save does). No answer, or one that stops in the middle (`WholeAnswer`): again
+  after 1, 2, 4 ... minutes, at most an hour. An answer we can't use: the bigger model, then three times. A check two servers
+  began and never ended goes to our team. What waits too long is found by a schedule of its own. Nothing passes unchecked.
+- **The limit a day** (`CARD_CHECK_USD_PER_DAY`, India's day): a question's highest cost is held in the same statement that
+  looks at the limit, so servers can't go over it together. Over it, checks wait (asked again every hour, in case the limit was
+  raised) and the super admins get one email. Also one a day when the AI refuses our account.
+- **Limits**, of the salon and of the person, who may have closed another: 10 checks a day, 40 in 30 days (429
+  `CARD_CHECKS_LIMIT`). Five refusals in 30 days, with the times our team took a picture or words of his off, stop own
+  pictures and words (409 `CARD_OWN_STOPPED`) until our team allows them again. A price, or a photo that is only dark, unclear
+  or unsure, doesn't count. For 30 days after such a take-off, what the AI finds fine goes to a person too.
+- **"Made with AI"** is on the card when he ticks it, when the file says so (`AiMark`, read before the photo is drawn again
+  without what is hidden in it), when the bigger model is sure, or when our team adds it after a complaint
+  (`POST /admin/salon-cards/{id}/made-with-ai`). He can only take off his own tick. It is of the photo, not of the card: ticked
+  on any card he has now, or ever found by us, the photo says so on every card, also in another one's place, and never stands
+  for the salon on the web page (`SalonOwnCardStore.KNOWN_AI`).
+- **Locked pictures** (`salon_card_locks`, `files.locked`): one that may be a sexual picture of a child (a plain yes locks it,
+  whatever else the AI says; a "maybe" never passes; that a child is on a photo is no reason at all), one the AI refuses to look
+  at, or one our team locks (`/checks/{id}/lock`, `/{cardId}/lock`). The lock is on the file: no call gives a link to it, to
+  anyone, and the database itself keeps the row (trigger `tr_files_keep_locked`), and so the bytes, through a closing, a
+  hand-over, a clean-up or an older server. For the owner it is refused like any other, he can't ask about it, and own pictures
+  are stopped, in his next salon too. Super admins get an email without a link; they see where the bytes lie (`storageKey`), and
+  only they end a lock (`/locked/{pictureId}/unlock`, with a reason), by the written procedure. A link given before the lock
+  works until it runs out: 30 minutes at most for a card's own picture (`FileRefService.OWN_PICTURE`). If a hand-over or a
+  closing took the file while the AI was looking, its bytes are kept all the same (`salon_card_locks.storage_key`). When the
+  smaller model refuses to look, the bigger one's yes isn't enough. An answer HTTP 400 isn't a refusal to look (a wrong setting would lock every
+  picture): it goes to our team as "no answer", without a link in the list.
+- **What our team isn't met with by surprise:** a picture nobody has looked at, or that was found indecent, violent or unsure,
+  has no link in the list (`hidden`); `POST /checks/{id}/show` gives it.
+- **Files:** a picture on no card any more goes by itself (`SalonCardCleanupJob`): never used after a day, refused or replaced
+  after 30, sent with the last message that has it (90). As for every file taken out of use, its bytes follow a year later. A closed
+  salon's go with its other photos, a former owner's when he leaves.
+- **On the salon web page** the picture of the card for the next visit has a public copy while it goes out, by the job for the
+  salon's photos (V291's triggers); it is never among the salon's photos nor the preview. When the plan ends it goes within five minutes
+  (`salon_cards.in_plan`).
+- **Before switching it on:** the written procedure for a locked picture exists and names who acts; `tools/card-check/measure.py`
+  asks the same question about folders of real photos and of attack pictures.
+
+| Call | Who | |
+| --- | --- | --- |
+| `PUT /api/v1/salon/cards/{kind}` | the owner | also 400 `CARD_PICTURE_GONE`; 409 `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`, `CARD_REFUSED` (`details` part, reason); 429 `CARD_CHECKS_LIMIT` |
+| `DELETE /{kind}/next`, `POST /{kind}/next/ask` | the owner | 409 `NOTHING_REFUSED` |
+| `GET /api/v1/admin/salon-cards/checks`, `/checks/{id}`, `POST /checks/{id}/yes`, `/no`, `/show`, `/lock`, `/checks/allow/{shopId}`, `/{cardId}/lock` | support people, super admins | 404 `CHECK_NOT_FOUND`; 409 `CHECK_OVER`, `SALON_LOCKED` |
+| `POST /api/v1/admin/salon-cards/locked/{pictureId}/unlock` | super admins (403 `SUPER_ADMIN_ONLY`) | 409 `NOT_LOCKED` |
 
 ## Salon offers
 
@@ -2212,7 +2311,8 @@ curl "http://localhost:8080/api/v1/files/<id>/link" -H "Authorization: Bearer <a
 curl -X DELETE "http://localhost:8080/api/v1/files/<id>" -H "Authorization: Bearer <accessToken>"
 ```
 
-`purpose` is one of `SHOP_PHOTO`, `OWNER_PHOTO`, `STAFF_PHOTO` (a salon barber), `BILL`, `RECEIPT`. A barber's
+`purpose` is one of `SHOP_PHOTO`, `OWNER_PHOTO`, `STAFF_PHOTO` (a salon barber), `CARD_PHOTO` (the owner's own picture for
+his card, only the owner), `BILL`, `RECEIPT`. A barber's
 sign-in can't use files at all (403). Accepted types: JPEG, PNG, WEBP, PDF (checked from the
 file's bytes, not its name), up to 10 MB. Another shop's file returns `404`.
 
@@ -4526,6 +4626,14 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
 
+### API changes for own pictures and words (V291; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/cards` | adds `own`, and `next` on each card; `state` may be `CHECKING` or `REFUSED` | partner app: "My own photo", the card being checked, why it was refused |
+| `POST /files` | takes `CARD_PHOTO` | partner app: the upload |
+| `/admin/salon-cards/checks` | new | admin app: "A person must decide" |
+
 ### API changes for the salon cards (V290; deploy the backend first; old apps keep working)
 
 Only added calls and fields; see "Salon cards".
@@ -5486,8 +5594,11 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `R2_ATTEMPT_TIMEOUT` / `R2_CALL_TIMEOUT` | `5s` / `15s` | One try of an R2 call / the whole call with retries (links are signed locally; deletes) |
 | `R2_UPLOAD_TIMEOUT` | `60s` | One try of an upload to R2 (up to 10 MB); the whole upload with retries at most twice that |
 | `SALON_READS_PER_MINUTE` | 60 | Salon pages, service lists and free-time checks per person per minute (then 429) |
+| `CARD_CHECK_ON`, `CARD_CHECK_AI_KEY` | false, none | The check of own card pictures and words; its own key. Off: new ones are refused (409 `CARD_CHECK_OFF`) |
+| `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
+| `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
-| `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Its reads a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
+| `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages and days worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
 | `SALON_WEB_PAGE_READS_AT_ONCE` | 3 | How many of them one server works out at the same moment (then 503) |
 | `PUBLIC_PHOTOS_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY`, `_BASE_URL` | none | The public photo bucket; any missing: no photos on the web page |
 | `SALON_SETUP_CACHE_WEIGHT` | 2000000 | Salons' setups each server keeps for free-time checks, by size (1 unit per salon, barber, service and hour block; about 50,000 salons, 100 MB). Replaces `SALON_SETUP_CACHE_SIZE` |
@@ -5613,10 +5724,23 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
 
+**V291** (own pictures and words): three new, empty tables, columns with a constant default on `salon_cards` (empty until this
+release) and `files` (no rewrite), an index on `files` of rows there are none of yet, two triggers on `salon_cards`. Rolled
+back, an older server ignores them: a card waiting for its check stays unseen, since it is never the current one, and a locked
+picture's row can't be deleted by it either; but it would give its owner a link by the file's id. Never use V289: Flyway refuses
+a number below the newest one applied.
+
 **V290** (salon cards): the new, empty `salon_cards` and `salon_card_sends`; their keys take a short lock on `shops` and `users`.
 Rolled back, an older server ignores both tables: messages go without cards, and an
 account it deletes keeps its rows for at most 90 days (`DELETE FROM salon_card_sends d USING users u WHERE u.id = d.user_id AND
 u.deleted_at IS NOT NULL` right after going forward again).
+
+**Rolling back below V288:** an older server has no job for the public photo store, so photos of a salon suspended or closed
+meanwhile stay open at their links. Take the custom domain off the public bucket first; put it back once a newer server runs.
+**A new public bucket** (`PUBLIC_PHOTOS_BUCKET` changed): `UPDATE public_photos SET put_at = NULL;` and `INSERT INTO
+public_photo_checks (shop_id, due_at) SELECT id, now() FROM shops WHERE type = 'SALON' AND status = 'APPROVED' ON CONFLICT DO
+NOTHING;` then empty the old bucket by hand. **V288 itself** holds writes to `shops` from its first statement (a second with
+20,000 shops), and a request that read `shops` before may be cancelled as a deadlock: run it in a quiet hour.
 
 **V288** (salon web page): the new `public_photos` and `public_photo_checks` (filled with the live salons, one row each),
 `shops.link_code`, and triggers on `shop_photos` and `shops`. The new column writes `shops` once anew, each row with its own

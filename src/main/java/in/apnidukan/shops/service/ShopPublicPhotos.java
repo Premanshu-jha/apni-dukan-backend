@@ -3,6 +3,7 @@ package in.apnidukan.shops.service;
 import in.apnidukan.common.context.PublicPhotos;
 import in.apnidukan.common.files.PublicPhotoFiles;
 import in.apnidukan.shops.repo.PublicPhotoStore;
+import in.apnidukan.shops.repo.PublicPhotoStore.Place;
 import in.apnidukan.shops.repo.PublicPhotoStore.Shown;
 import org.springframework.stereotype.Service;
 
@@ -31,8 +32,8 @@ public class ShopPublicPhotos implements PublicPhotos {
             return Links.NONE;
         }
         List<Shown> shown = store.shown(shopId);
-        return new Links(shown.stream().filter(Shown::front).map(s -> files.url(s.key())).findFirst().orElse(null),
-                shown.stream().filter(s -> !s.front()).map(s -> files.url(s.key())).toList(),
+        return new Links(shown.stream().filter(s -> s.place() == Place.FRONT).map(s -> files.url(s.key())).findFirst().orElse(null),
+                shown.stream().filter(s -> s.place() == Place.INSIDE).map(s -> files.url(s.key())).toList(),
                 // A photo that is both the front one and an inside one has one copy
                 shown.stream().collect(Collectors.toMap(Shown::fileId, s -> files.url(s.key()), (one, same) -> one)));
     }

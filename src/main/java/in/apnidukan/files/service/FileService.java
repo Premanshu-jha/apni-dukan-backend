@@ -158,6 +158,7 @@ public class FileService {
         // Photos of people and shops are drawn again as a smaller JPEG without the phone's hidden details (EXIF);
         // bills and receipts are stored exactly as they came
         byte[] cleaned = null;
+        boolean madeWithAi = false;
         // A registration document may be a PDF (stored as it came) or a photo (cleaned like the others: it may carry
         // where it was taken)
         boolean photoDocument = purpose == FilePurpose.REG_DOC && type != FileType.PDF;
@@ -166,7 +167,9 @@ public class FileService {
                 throw ApiException.badRequest("UNSUPPORTED_FILE_TYPE", "Photos must be JPEG or PNG");
             }
             try {
-                cleaned = photos.clean(upload.getBytes());   // a few at a time per server
+                byte[] original = upload.getBytes();
+                cleaned = photos.clean(original);   // a few at a time per server
+                madeWithAi = purpose == FilePurpose.CARD_PHOTO && AiMark.in(original);   // gone from the clean one
             } catch (IOException e) {
                 throw new UncheckedIOException("Could not read the uploaded file", e);
             }
@@ -186,6 +189,9 @@ public class FileService {
 
         StoredFile file = new StoredFile(id, user.shopId(), purpose, key, type.contentType(), size,
                 inspection.sha256(), cleanName(upload.getOriginalFilename()), user.userId(), Instant.now(clock));
+        if (madeWithAi) {
+            file.saysMadeWithAi();
+        }
         try {
             return new FileUploadResult(repository.saveAndFlush(file), false);
         } catch (DataIntegrityViolationException race) {
@@ -203,7 +209,7 @@ public class FileService {
     /** A link that opens the file straight from R2 for a few minutes. Only the file's own shop can get one. */
     public FileLink link(UUID fileId, boolean download) {
         CurrentUser user = shopStaff();
-        StoredFile file = repository.findByIdAndShopId(fileId, user.shopId())
+        StoredFile file = repository.findByIdAndShopId(fileId, user.shopId()).filter(f -> !f.isLocked())
                 .orElseThrow(() -> ApiException.notFound("File"));
         requireOwnerFor(user, file.getPurpose());
         String downloadName = download ? downloadName(file) : null;
@@ -272,6 +278,10 @@ public class FileService {
     private static void requireOwnerFor(CurrentUser user, FilePurpose purpose) {
         if (purpose == FilePurpose.SHOP_VIDEO && !"OWNER".equals(user.role())) {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the shop owner can open the salon video.");
+        }
+        if (purpose == FilePurpose.CARD_PHOTO && !"OWNER".equals(user.role())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY",
+                    "Only the shop owner can add or open a picture for the salon's card.");
         }
         if (purpose == FilePurpose.REG_DOC && !"OWNER".equals(user.role())) {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY",
@@ -351,7 +361,8 @@ public class FileService {
 
     private static boolean isPhotoPurpose(FilePurpose purpose) {
         return purpose == FilePurpose.SHOP_PHOTO || purpose == FilePurpose.OWNER_PHOTO
-                || purpose == FilePurpose.STAFF_PHOTO || purpose == FilePurpose.PRODUCT_PHOTO;
+                || purpose == FilePurpose.STAFF_PHOTO || purpose == FilePurpose.PRODUCT_PHOTO
+                || purpose == FilePurpose.CARD_PHOTO;
     }
 
     /** A kirana's bill and pack photos: their own daily limit. */

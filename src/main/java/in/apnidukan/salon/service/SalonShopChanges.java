@@ -61,6 +61,7 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.LoyaltyStore loyalty;
     private final in.apnidukan.salon.repo.SalonRegistrationStore registrations;
     private final in.apnidukan.salon.repo.SalonOwnCardStore cards;
+    private final OwnPictures pictures;
     private final Clock clock;
     /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
     private final in.apnidukan.common.context.WhatsAppNumbers numbers;
@@ -72,11 +73,12 @@ class SalonShopChanges implements ShopChangeListener {
                      in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
                      in.apnidukan.salon.repo.LoyaltyStore loyalty,
                      in.apnidukan.salon.repo.SalonRegistrationStore registrations,
-                     in.apnidukan.salon.repo.SalonOwnCardStore cards, Clock clock,
+                     in.apnidukan.salon.repo.SalonOwnCardStore cards, OwnPictures pictures, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.numbers = numbers;
         this.registrations = registrations;
         this.cards = cards;
+        this.pictures = pictures;
         this.loyalty = loyalty;
         this.customers = customers;
         this.birthdays = birthdays;
@@ -99,6 +101,7 @@ class SalonShopChanges implements ShopChangeListener {
         unlinkBarber(shopId, userId);
         registrations.forgetOwner(shopId, userId);
         cards.forgetOwner(shopId, userId, clock.instant());
+        pictures.forgetOwner(shopId, userId);
     }
 
     /**

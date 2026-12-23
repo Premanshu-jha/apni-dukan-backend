@@ -2,23 +2,26 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.context.SalonLinks;
 import in.apnidukan.common.error.ApiException;
-import in.apnidukan.salon.api.SalonRegistrationViews.RegistrationShown;
 import in.apnidukan.salon.api.SalonWebPageViews.DayState;
 import in.apnidukan.salon.api.SalonWebPageViews.WebDay;
 import in.apnidukan.salon.api.SalonWebPageViews.WebHours;
 import in.apnidukan.salon.api.SalonWebPageViews.WebPage;
 import in.apnidukan.salon.api.SalonWebPageViews.WebRating;
+import in.apnidukan.salon.api.SalonWebPageViews.WebRegistration;
 import in.apnidukan.salon.api.SalonWebPageViews.WebService;
+import in.apnidukan.salon.domain.RegistrationKind;
 import in.apnidukan.salon.service.SalonWebPageReads.Facts;
 import in.apnidukan.support.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -29,8 +32,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -47,21 +53,22 @@ class SalonWebPageTest {
     private final TestClock clock = new TestClock(NOW);
     private final SalonWebPageReads reads = mock(SalonWebPageReads.class);
     private final SalonLinks links = mock(SalonLinks.class);
-    private final SalonWebPage pages = new SalonWebPage(mock(WebPageDoor.class), reads, links, clock, 2);
+    private final WebPageDoor door = mock(WebPageDoor.class);
+    private final SalonWebPage pages = new SalonWebPage(door, reads, links, clock, 2);
 
     @BeforeEach
     void aSalonOpenAllDay() {
         live(true, Instant.parse("2026-12-16T18:30:00Z"));
         when(reads.day(any(), any(), any())).thenAnswer(i -> Optional.of(new WebDay(i.getArgument(1), DayState.FULL,
                 null)));
-        when(links.find("k7m2q9x")).thenReturn(Optional.of(SALON));
+        when(links.live()).thenReturn(Map.of("k7m2q9x", SALON));
     }
 
     private void live(boolean taking, Instant changesAt) {
         when(reads.facts(SALON)).thenReturn(Optional.of(new Facts(new WebPage(SALON, "Sharma Hair", "Kondapur",
                 "Hyderabad", null, new WebRating(null, 0, false), new WebHours(true, "21:00", null, false), taking, null,
                 "https://maps", List.of(new WebService(HAIRCUT, "Haircut", null, 30, 20000, false, null),
-                new WebService(SHAVE, "Shave", null, 15, 8000, false, null)), RegistrationShown.of(null), null, List.of(),
+                new WebService(SHAVE, "Shave", null, 15, 8000, false, null)), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(),
                 null, null, null, 1001, null, 0), changesAt)));
     }
 
@@ -121,11 +128,12 @@ class SalonWebPageTest {
     void aShortLinkIsTheSameSalonAndAShopNumberIsNone() {
         assertThat(pages.page("s", "k7m2q9x", null, null).id()).isEqualTo(SALON);
         assertThat(pages.page("s", "K7M2Q9X", null, null).id()).isEqualTo(SALON);
-        verify(links, times(1)).find(anyString());
+        verify(links, never()).find(anyString());   // known: the live ones are read once a minute
+        verify(links, times(1)).live();
         for (String none : new String[] {"1001", "10011001", "k7m2q9", "k7m2q9xx", "k7m2q91", "%27%20or", "1-1-1-1-1"}) {
             assertThat(gone(none)).as(none).isEqualTo("SALON_NOT_FOUND");
         }
-        verify(links, times(1)).find(anyString());
+        verify(links, never()).find(anyString());
         // Looks like a code: looked up once in 30 seconds
         when(links.find("aaaaaaa")).thenReturn(Optional.empty());
         gone("aaaaaaa");
@@ -136,6 +144,49 @@ class SalonWebPageTest {
 
     private String gone(String salon) {
         return catchThrowableOfType(ApiException.class, () -> pages.page("s", salon, null, null)).getCode();
+    }
+
+    @Test
+    void oneVisitorCantUseUpEverybodysReads() {
+        page(null, null);
+        verify(door, times(1)).count();
+        // Kept answers, made-up services and days: nothing more than one past and one far day is worked out
+        for (int i = 1; i <= 200; i++) {
+            page(null, UUID.randomUUID().toString());
+            page(LocalDate.of(1900, 1, 1).plusDays(i).toString(), UUID.randomUUID().toString());
+        }
+        verify(door, times(2)).count();
+        // Made-up links: never counted with the real ones, and past their own number not even looked up; "try again", not
+        // "gone", as a salon approved a moment ago may be behind one
+        doThrow(new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "x")).when(door).countUnknown();
+        for (int i = 0; i < 50; i++) {
+            assertThat(gone(UUID.randomUUID().toString())).isEqualTo("TOO_MANY_REQUESTS");
+        }
+        assertThat(gone("bbbbbbb")).isEqualTo("TOO_MANY_REQUESTS");
+        verify(door, times(2)).count();
+        verify(links, never()).find(anyString());
+        verify(reads, times(1)).facts(any());
+        assertThat(page(null, null).name()).isEqualTo("Sharma Hair");
+        // A salon approved this minute isn't known yet: looked up
+        doNothing().when(door).countUnknown();
+        when(links.find("ccccccc")).thenReturn(Optional.of(SALON));
+        assertThat(pages.page("s", "ccccccc", null, null).id()).isEqualTo(SALON);
+    }
+
+    @Test
+    void whenTheLiveSalonsCantBeReadTheLastOnesCount() {
+        page(null, null);
+        when(links.live()).thenThrow(new org.springframework.dao.QueryTimeoutException("slow"));
+        clock.advance(Duration.ofMinutes(2));
+        page(null, null);
+        verify(door, times(2)).count();
+        // No connection to be had: the same
+        reset(links);
+        when(links.live()).thenThrow(new org.springframework.transaction.CannotCreateTransactionException("none free"));
+        clock.advance(Duration.ofMinutes(2));
+        page(null, null);
+        verify(door, times(3)).count();
+        verify(door, never()).countUnknown();
     }
 
     @Test
@@ -184,7 +235,7 @@ class SalonWebPageTest {
             Thread.sleep(200);
             return Optional.of(new Facts(new WebPage(SALON, "Sharma Hair", "Kondapur", "Hyderabad", null,
                     new WebRating(null, 0, false), new WebHours(null, null, null, false), true, null, "https://maps",
-                    List.of(), RegistrationShown.of(null), null, List.of(), null, null, null, 1001, null, 0), NOW.plusSeconds(900)));
+                    List.of(), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(), null, null, null, 1001, null, 0), NOW.plusSeconds(900)));
         });
         ExecutorService many = Executors.newFixedThreadPool(50);
         try {

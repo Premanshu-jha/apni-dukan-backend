@@ -9,7 +9,7 @@ import java.util.Optional;
  * (written by a newer server) is passed on as it is: the app then draws a safe card.
  */
 public enum CardDesign {
-    /** The owner's own picture. Not offered yet: such a picture is checked first. */
+    /** The owner's own picture, on either kind of card; checked before anyone sees it. Words are his choice. */
     OWN(0, null, true, true),
     /** Barber pole, with the salon's photo. */
     POSTER(1, CardKind.NEXT_VISIT, false, true),
@@ -41,7 +41,7 @@ public enum CardDesign {
 
     /** The design with this number that an owner may choose for this kind of card. */
     public static Optional<CardDesign> choice(int number, CardKind kind, boolean spa) {
-        return Arrays.stream(values()).filter(d -> d.number == number && d.kind == kind && (!spa || d.forSpa)).findFirst();
+        return Arrays.stream(values()).filter(d -> d.number == number && (d.kind == null || d.kind == kind) && (!spa || d.forSpa)).findFirst();
     }
 
     public int number() {

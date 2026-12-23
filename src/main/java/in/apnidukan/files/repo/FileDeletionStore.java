@@ -109,6 +109,17 @@ public class FileDeletionStore {
         return !jdbc.queryForList("SELECT 1 FROM files WHERE id = ? FOR KEY SHARE", Integer.class, fileId).isEmpty();
     }
 
+    /**
+     * Locked away, or not any more: nobody gets a link to it, and the database keeps its row (tr_files_keep_locked), which
+     * keeps its bytes. Queued for deletion already: taken off the queue.
+     */
+    public void lockAway(java.util.UUID fileId, boolean locked) {
+        jdbc.update("UPDATE files SET locked = ? WHERE id = ?", locked, fileId);
+        if (locked) {
+            jdbc.update("DELETE FROM file_deletions d USING files f WHERE f.id = ? AND d.storage_key = f.storage_key", fileId);
+        }
+    }
+
     /** One more failed try; the next one not before {@code nextTry}. */
     public void failed(String storageKey, Instant nextTry) {
         jdbc.update("UPDATE file_deletions SET attempts = attempts + 1, next_try_at = ? WHERE storage_key = ?",

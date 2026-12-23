@@ -193,7 +193,7 @@ class SalonWebPageIntegrationTest {
                 "closedToday", false));
         assertThat(field(page, "takingBookings")).isEqualTo(true);
         assertThat((String) field(page, "mapLink")).startsWith("https://www.google.com/maps/dir/");
-        assertThat(field(page, "registration")).isEqualTo(map("paper", "NOT_TOLD", "number", null));
+        assertThat(field(page, "registration")).isEqualTo(map("paper", "NOT_TOLD"));
         assertThat(field(page, "frontPhotoUrl")).as("no public store in this test").isNull();
         assertThat(field(page, "insidePhotoUrls")).isEqualTo(List.of());
         assertThat(field(page, "day")).isNull();
@@ -270,12 +270,12 @@ class SalonWebPageIntegrationTest {
     }
 
     @Test
-    void theRegistrationLineIsTheAppsOwn() {
+    void theRegistrationLineSaysWhichPaperNeverItsNumber() {
         String gst = "27AAPFU0939F1ZV";
         ok(put("/salon/registration", Map.of("kind", "GST", "number", gst), owner));
-        assertThat(field(ok(page("")), "registration")).isEqualTo(map("paper", "GST", "number", gst));
+        assertThat(field(ok(page("")), "registration")).isEqualTo(map("paper", "GST"));
         ok(put("/salon/registration", Map.of("kind", "NONE"), owner));
-        assertThat(field(ok(page("")), "registration")).isEqualTo(map("paper", "NONE_GIVEN", "number", null));
+        assertThat(field(ok(page("")), "registration")).isEqualTo(map("paper", "NONE_GIVEN"));
     }
 
     // ---------- the salon's own card ----------
@@ -311,6 +311,11 @@ class SalonWebPageIntegrationTest {
         ok(post("/salon/pause", Map.of("until", at("2026-12-16T18:00").toString()), owner));
         shows(null);
         CLOCK.set(at("2026-12-16T18:00"));
+        shows(2);
+        // No service has a come-back time: no reminders, so no card
+        jdbc.update("UPDATE salon_services SET return_after_days = 0 WHERE shop_id = ?", salon);
+        shows(null);
+        jdbc.update("UPDATE salon_services SET return_after_days = 21 WHERE shop_id = ?", salon);
         shows(2);
         // Our team takes it off
         UUID support = person();
@@ -505,6 +510,15 @@ class SalonWebPageIntegrationTest {
         assertThat(r.text()).doesNotContain("lowestPricePaise");
     }
 
+    @Test
+    void thePageIsKeptNoLongerThanAnOfferThatEndsToday() {
+        offer("2026-12-16", "14:00", "15:00");
+        CLOCK.set(at("2026-12-16T14:57").minusSeconds(31));
+        assertThat(field(ok(page("")), "keepSeconds")).isEqualTo(180);
+        CLOCK.set(at("2026-12-16T15:01"));
+        assertThat(field(ok(page("")), "keepSeconds")).isEqualTo(300);
+    }
+
     // ---------- who may read it, and what it costs ----------
 
     @Test
@@ -525,9 +539,16 @@ class SalonWebPageIntegrationTest {
 
     @Test
     void allItsReadsTogetherHaveALimitThatNobodyBookingFeels() {
+        CLOCK.advance(Duration.ofDays(2));   // later than any other test here: the live salons are read again
         assertThat(page("").status()).isEqualTo(200);
+        // Made-up links use up only their own small number, whatever else is asked
+        for (int i = 0; i < 130; i++) {
+            assertThat(read("/web/salons/" + UUID.randomUUID(), SECRET).status()).as("link " + i).isEqualTo(i < 120 ? 404 : 429);
+        }
+        assertThat(redis.opsForValue().get("rl:salon-web-page")).as("the one page worked out").isEqualTo("1");
         redis.opsForValue().set("rl:salon-web-page", "1200", Duration.ofSeconds(40));
-        Reply r = page("");
+        assertThat(read("/web/salons/" + salon, SECRET).status()).as("still kept: costs nothing").isEqualTo(200);
+        Reply r = page("?day=" + THURSDAY);
         assertThat(r.status()).isEqualTo(429);
         assertThat(code(r)).isEqualTo("TOO_MANY_REQUESTS");
         assertThat(Integer.parseInt(r.retryAfter())).isBetween(1, 40);

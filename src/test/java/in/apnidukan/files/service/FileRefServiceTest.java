@@ -24,7 +24,12 @@ class FileRefServiceTest {
     private final UUID fileId = UUID.randomUUID();
 
     private FileRefService copy(TestClock clock) {
+        return copy(clock, in.apnidukan.files.domain.FilePurpose.SHOP_PHOTO);
+    }
+
+    private FileRefService copy(TestClock clock, in.apnidukan.files.domain.FilePurpose purpose) {
         StoredFile file = mock(StoredFile.class);
+        when(file.getPurpose()).thenReturn(purpose);
         when(file.getId()).thenReturn(fileId);
         when(file.getStorageKey()).thenReturn("shops/s/photos/p.jpg");
         StoredFileRepository repository = mock(StoredFileRepository.class);
@@ -50,6 +55,15 @@ class FileRefServiceTest {
         one.link(fileId);
         early.set(Instant.parse("2026-11-10T05:00:00Z"));
         assertThat(one.link(fileId)).contains("at=2026-11-10T05:00:00Z");
+    }
+
+    @Test
+    void aCardsOwnPictureHasALinkForAtMostThirtyMinutesAndAtLeastFifteen() {
+        TestClock clock = new TestClock(Instant.parse("2026-11-10T04:59:59.900Z"));
+        FileRefService files = copy(clock, in.apnidukan.files.domain.FilePurpose.CARD_PHOTO);
+        assertThat(files.link(fileId)).contains("at=2026-11-10T04:45:00Z&for=PT30M");
+        clock.set(Instant.parse("2026-11-10T05:00:00Z"));
+        assertThat(files.links(List.of(fileId)).get(fileId)).contains("at=2026-11-10T05:00:00Z&for=PT30M");
     }
 
     @org.junit.jupiter.api.Test

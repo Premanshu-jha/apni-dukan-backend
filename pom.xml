@@ -149,6 +149,13 @@
             <version>3.0.5</version>
         </dependency>
 
+        <!-- QR codes on an owner's own card picture, found in code (QrCodes) -->
+        <dependency>
+            <groupId>com.google.zxing</groupId>
+            <artifactId>core</artifactId>
+            <version>3.5.3</version>
+        </dependency>
+
         <!-- Tests -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

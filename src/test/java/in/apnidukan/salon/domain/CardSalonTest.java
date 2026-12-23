@@ -46,10 +46,10 @@ class CardSalonTest {
     void aDesignsNumberIsNeverGivenToAnother() {
         assertThat(Arrays.stream(CardDesign.values()).map(d -> d.number() + " " + d.name())).containsExactly("0 OWN",
                 "1 POSTER", "2 CHAIR", "3 ARCH", "4 QUIET", "5 MIRROR", "6 MARIGOLD", "7 VANITY", "8 POLES", "9 GOLD");
-        assertThat(choices(CardKind.NEXT_VISIT, false)).containsExactly(1, 2, 3, 4, 5);
-        assertThat(choices(CardKind.NEXT_VISIT, true)).containsExactly(3, 4, 5);
-        assertThat(choices(CardKind.BIRTHDAY, false)).containsExactly(6, 7, 8, 9);
-        assertThat(choices(CardKind.BIRTHDAY, true)).containsExactly(6, 7, 9);
+        assertThat(choices(CardKind.NEXT_VISIT, false)).containsExactly(0, 1, 2, 3, 4, 5);
+        assertThat(choices(CardKind.NEXT_VISIT, true)).containsExactly(0, 3, 4, 5);
+        assertThat(choices(CardKind.BIRTHDAY, false)).containsExactly(0, 6, 7, 8, 9);
+        assertThat(choices(CardKind.BIRTHDAY, true)).containsExactly(0, 6, 7, 9);
     }
 
     private static List<Integer> choices(CardKind kind, boolean spa) {

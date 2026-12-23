@@ -6,6 +6,11 @@ public enum FilePurpose {
     SHOP_PHOTO("profile"),
     /** The owner's own photo, for the field team's visit. */
     OWNER_PHOTO("owners"),
+    /**
+     * The owner's own picture for his salon's card. Only the owner uploads or opens it; customers see it once it is checked.
+     * Nobody deletes it by hand: it goes by itself when no card has it (SalonCardCleanupJob).
+     */
+    CARD_PHOTO("cards"),
     /** A salon barber's photo (optional). */
     STAFF_PHOTO("staff"),
     /** A short video of the salon for the field team (registration); customers never see it. */
