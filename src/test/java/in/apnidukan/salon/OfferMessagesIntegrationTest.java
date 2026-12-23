@@ -616,8 +616,14 @@ class OfferMessagesIntegrationTest {
         publish(offer(20, List.of(haircut), "2026-12-11", "2026-12-12", null, null));
         waitingOffers(asha, 600);
         assertThat(job.runOnce()).as("the push service is slow").isZero();
-        jdbc.update("UPDATE notification_jobs SET status = 'SENT', finished_at = now() WHERE id IN (SELECT id FROM "
-                + "notification_jobs LIMIT 1)");
+        // The messages about her booking wait in the same table: those that go make no room for offers
+        assertThat(jdbc.update("UPDATE notification_jobs SET status = 'SENT', finished_at = now() "
+                + "WHERE type <> 'BOOKING_OFFER' AND status = 'PENDING'")).isPositive();
+        assertThat(job.runOnce()).as("600 offers still wait").isZero();
+        // One offer goes (named by its type: any row would do for the database, and it may pick a booking's)
+        assertThat(jdbc.update("UPDATE notification_jobs SET status = 'SENT', finished_at = now() WHERE id = (SELECT id "
+                + "FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND status = 'PENDING' ORDER BY id LIMIT 1)"))
+                .isEqualTo(1);
         assertThat(job.runOnce()).as("only what is missing to 600").isEqualTo(1);
         allSent();
         assertThat(job.runOnce()).isEqualTo(1);
