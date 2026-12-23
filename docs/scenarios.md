@@ -1884,3 +1884,44 @@ Tests: `SRI` = `SalonRegistrationIntegrationTest`, `SRT` = `SalonRegistrationTes
 | 40.16 | A helper leaves | Nothing changes | SRI `aHelperLeaving…` | OK-tested |
 | 40.17 | Our team opens the shop's page; an agent it isn't assigned to | Kind, number, when; refused | SRI `ourTeam…` | OK-tested |
 | 40.18 | Rolled back, handed over by the older server, then forward again | The old owner's answer is never read; the new owner is asked | SRI `anAnswerAnOlderServer…` | OK-tested |
+
+## 41. The salon web page and its short link (V288; `feat/part-c-2026-12`)
+
+Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` = `WebPageDoorTest`, `PPI` = `PublicPhotosIntegrationTest`, `PPJ` = `PublicPhotosJobTest`, `PPB` = `PublicPhotoBucketTest`, `LCT` = `LinkCodeTest`. The page itself is the website's; here is what it is told.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 41.1 | A friend opens a salon's link | Name, area, kind, rating, hours, services with prices, registration, directions | WPI `theLinkSays…` | OK-tested |
+| 41.2 | Someone looks for more in the answer | No staff, owner, phone, street line, shop number, or how many times are free | WPI `theLinkSays…`, `aFreeDay…` | OK-tested |
+| 41.3 | The short link; typed in capitals; a shop number in its place | The same page; the same page; 404 | WPI `theShortLink…`, WPT `aShortLink…`, LCT | OK-tested |
+| 41.4 | No rating yet; 1 to 4; 5 | `count` 0; `fewerThan5`; the average and the number | WPI `ratingsUnderFive…` | OK-tested |
+| 41.5 | Before it opens, while open, after it closed, a holiday | `opensAt`; `openUntil`; neither; `closedToday` | WPI `openNow…` | OK-tested |
+| 41.6 | It closes in two minutes | The website keeps the answer two minutes, not five | WPI `openNow…`, WPT `theWebsiteKeeps…` | OK-tested |
+| 41.7 | The day is free | 3 times as far apart as the service takes, as the app has them; today with the salon's notice | WPI `aFreeDay…`, WPT `threeTimes…` | OK-tested |
+| 41.8 | That day filled up | `FULL`, and the first day with a time, today included; none in 14 days: null | WPI `aDayThatFilledUp…` | OK-tested |
+| 41.9 | She opens it a week later; after today's last hour; just after midnight in India | `OVER`, and the next free day | WPI `aDayThatIsOver…` | OK-tested |
+| 41.10 | A day the salon is closed; further than it takes bookings | `CLOSED`; `NOT_YET`; the next free day | WPI same | OK-tested |
+| 41.11 | A day that is none; other words in the link | 400; ignored | WPI same, WPT `aDayOrService…` | OK-tested |
+| 41.12 | A service switched off since, or another salon's | Times for the first service, named in the answer | WPI `theTimesAre…` | OK-tested |
+| 41.13 | Bookings paused; its subscription lapsed | No times; until when; without a reason | WPI `aPausedOrLapsed…` | OK-tested |
+| 41.14 | A draft, waiting, suspended, closed, a kirana, a test salon, an unknown id | 404 `SALON_NOT_FOUND`, nothing of it | WPI `onlyALiveSalon…` | OK-tested |
+| 41.15 | An offer that is really lower | Its price with the lowest before it, days and hours, the same as in the app; each time at its own price | WPI `anOffer…` | OK-tested |
+| 41.16 | An offer that isn't lower than the last 30 days | Just the price at those times; nothing calls it an offer | WPI `aPriceThatIsNoLower…` | OK-tested |
+| 41.17 | Today's offer after its last hour | Gone from the list of services | WPI `anOffer…` | OK-tested |
+| 41.18 | Someone calls the address without the secret, with a wrong one, or signed in | 403, logged once a minute without the value | WPI `onlyOurWebsite…`, WDT | OK-tested |
+| 41.19 | The page is switched off, or the secret isn't set or too short | 503 `WEB_PAGE_OFF`: the general page | WDT `switchedOff…` | OK-tested |
+| 41.20 | Too many reads in a minute | 429 with `Retry-After`; the app isn't touched | WPI `allItsReads…`, WDT | OK-tested |
+| 41.21 | Redis is down | The page goes on; how many at once is still limited | WDT `withoutRedis…` | OK-tested |
+| 41.22 | A hundred people open one link at once | Read once; a booking made meanwhile shows after half a minute at the latest | WPI `aLinkOpened…`, WPT `manyOpening…` | OK-tested |
+| 41.23 | Many different salons at once | 3 at once per server, the next 503 at once; kept answers go on | WPT `withEveryPlace…` | OK-tested |
+| 41.24 | Someone makes up days, services or codes | No more reads than for one | WPT `madeUpDays…`, `aSalonThatIsGone…` | OK-tested |
+| 41.25 | A salon is approved | Its front and inside photos get public copies within a minute or two; never the owner's photo, the video or a licence | PPI `approvedPhotos…` | OK-tested |
+| 41.26 | The phone wrote a place into the photo | Not in the copy | PPI same | OK-tested |
+| 41.27 | A new photo, not seen by our team yet; then approved | The old one stays; then the new one, the old copy is deleted. No front photo for a minute in between | PPI `aNewPhoto…` | OK-tested (INCONVENIENCE: that minute) |
+| 41.28 | An inside photo is taken away or moved | Off the page at once, its copy deleted; the new order | PPI `anInsidePhoto…` | OK-tested |
+| 41.29 | Suspended; reinstated and approved again; closed | Copies deleted; made again; deleted | PPI `aSuspended…`, `aClosed…` | OK-tested |
+| 41.30 | The store is down while copying or deleting; the server stops in between | Tried again, under the name written down before; never left behind | PPJ, PPI `aPhotoTheStore…` | OK-tested |
+| 41.31 | A photo that can't be read | No copy; the others go on | PPI `aPhotoThatCant…` | OK-tested |
+| 41.32 | The public bucket isn't set up, or is the main one by mistake | No photos on the page; the server refuses to start | PPB, PPJ `withoutAPublicStore…` | OK-tested |
+| 41.33 | WhatsApp keeps a preview's picture after it was changed | WhatsApp's own copy, out of our reach | by reading | N/A-v1 |
+| 41.34 | The owner wants his phone on the page | Not there: no switch for it yet | WPI `theLinkSays…` | GAP (planned) |

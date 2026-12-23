@@ -882,6 +882,77 @@ page always has exactly one line about it (`SalonRegistrations`, `RegistrationKi
   (`GET /admin/shops/{id}`, `salon.registration`), by that page's rules: a field agent only for a business of theirs.
 - The old `shops.gstin` and `udyam_number` of a salon are neither asked for nor shown.
 
+## The salon web page (V288)
+
+The page behind a salon's shared link: `clozest.in/salons/{id}` and its short form `clozest.in/s/{linkCode}`, both with
+`?day=2026-12-29` for that day's free times. Our website's server (a Cloudflare Function) makes the page from one address
+here; a browser never calls it.
+
+**`GET /api/v1/web/salons/{id or linkCode}?day=&service=`**, with our secret in `X-Clozest-Web-Page`. No sign-in, read only.
+
+| Part | What | From |
+| --- | --- | --- |
+| `name`, `area`, `city`, `category`, `mapLink` | as in the app; not the street line, the owner or anyone who works there | `ShopDirectory` |
+| `rating` | `{average, count, fewerThan5}`: no number below 5 ratings | the salon card's sum |
+| `hours` | `openNow`, `openUntil` or `opensAt`, `closedToday` | the salon card's rule (nobody works: closed) |
+| `takingBookings`, `pausedUntil` | false while paused, or its subscription lapsed (then without a reason) | `SalonSetups` |
+| `services[]` | price, and `offer` **only when really lower**, with the lowest price before it | `SalonOffer`, `OfferPriceView`: the app's own |
+| `registration` | the one line, always | `SalonRegistrations` |
+| `frontPhotoUrl`, `insidePhotoUrls`, `previewPhotoUrl` | links that don't run out | public copies, below |
+| `day` | with `?day=`: `state` and up to 3 free times | `SalonCalendar`, `Availability`: the app's own |
+| `keepSeconds` | how long the website may keep the answer | 300; 60 with a day; less before it opens, closes or ends a pause |
+
+The day's `state`: `FREE`; `FULL`; `CLOSED` (weekly off, holiday, nobody works); `OVER` (past, or its last hour is);
+`NOT_YET` (further than the salon takes bookings). Except for `FREE`, `free` is the first day that has a time, today
+included, at most 14 days ahead; null: none. The times are for the service named, else (none, unknown, another salon's) the
+first; they are as far apart as the service takes, and how many there are is never said. No phone number: an owner has no
+switch for that yet.
+
+**Who may read it (`WebPageDoor`), in this order:**
+
+| Answer | When |
+| --- | --- |
+| 503 `WEB_PAGE_OFF` | `SALON_WEB_PAGE_ENABLED=false`, or no secret of at least 32 characters. **This is the switch:** the website shows its general page |
+| 403 `BAD_SECRET` | no secret, or a wrong one (counted in the log once a minute) |
+| 429 `TOO_MANY_REQUESTS` | over `SALON_WEB_PAGE_PER_MINUTE`, all reads together (every read comes from the website; a visitor's own limit is Cloudflare's) |
+| 400 `VALIDATION_FAILED` | `day` or `service` isn't one |
+| 404 `SALON_NOT_FOUND` | not a live salon (a draft, suspended, closed, a kirana, a test salon), or a shop number: those could be counted through |
+| 503 `SERVICE_BUSY` | `SALON_WEB_PAGE_READS_AT_ONCE` are being worked out already |
+
+**A link in a big WhatsApp group is not felt by anyone booking.** Each server keeps an answer 30 seconds; many asking at
+once read it once; a salon that isn't there is kept too. Made-up links don't make more reads: every past day is one entry,
+every far one too, and an unknown service is the first. One answer is about 8 short reads by key, at most 3 at once per
+server (of 20 connections), and one more is refused at once instead of waiting. The free times use what free-time checks keep
+in memory anyway.
+
+**Public copies of photos.** The bucket of all files holds licences and owners' photos and stays closed. The photos customers
+already see of a **live** salon (the approved front photo, the approved inside ones) are copied to a second, public bucket:
+- Database triggers on `shops` and `shop_photos` write the salon into `public_photo_checks` in the transaction that changes it,
+  so an approval, a new photo, a suspension, a reinstatement and a closing can't be missed. `PublicPhotosJob` (every minute,
+  one server, outside any transaction) then makes the bucket equal to what customers see: copies, or deletes.
+- Each copy is drawn again (`PhotoCleaner`), so nothing hidden in the file goes along, and has a random name
+  (`public_photos.object_key`), written down before the copy is made: none is left behind there.
+- The page takes only copies of photos customers see **at that moment**, so a photo taken away is off the page before it is
+  deleted. Copies may be kept 5 minutes (`max-age=300`) by Cloudflare and browsers.
+- A failure is tried again after 1, 2, 4 ... minutes, at most 6 hours. A photo that can't be read has no copy.
+- Without the four `PUBLIC_PHOTOS_*` settings nothing is copied, the page has no photos, and the salons wait in
+  `public_photo_checks`. The main bucket as the public one is refused at the start.
+
+**The short link.** `shops.link_code`: 7 random letters and digits without 0, o, 1, l (`LinkCode`), unique, never made from the
+shop's number, never changed. The owner's `linkCode` is in `GET /shops/me` (null for a kirana). Capitals work too.
+
+**Before going live** (names only; nobody writes a value anywhere else than in the two dashboards):
+1. Cloudflare R2: a **new** bucket for public photos (such as `clozest-public-photos`), in the same account. Settings → Custom
+   Domains → `photos.clozest.in`; leave the `r2.dev` address off. **Never** connect a domain to the main bucket.
+2. R2 → Manage API tokens: a token with Object Read & Write on **that bucket only**.
+3. Cloudflare → clozest.in → a Cache Rule for `photos.clozest.in`: browser and edge cache time "use the origin's" (else the
+   zone's default keeps a deleted photo for hours).
+4. Railway: `PUBLIC_PHOTOS_BUCKET`, `PUBLIC_PHOTOS_ACCESS_KEY`, `PUBLIC_PHOTOS_SECRET_KEY`,
+   `PUBLIC_PHOTOS_BASE_URL=https://photos.clozest.in`, `SALON_WEB_PAGE_SECRET` (random, 32 or more characters).
+5. Cloudflare Pages, the website's project, as encrypted secrets: `SALON_WEB_PAGE_SECRET` (the same), and `EDGE_SECRET` (the
+   backend's; a Function's own call may not pass the rule that adds it, as with the support-email Worker).
+6. Changing the secret: `SALON_WEB_PAGE_SECRET=new,old` on Railway, then the new one in Pages, then only the new one.
+
 ## Salon offers
 
 A discount the owner publishes whenever he likes (nothing is automatic, and there is no limit on how often): 5 to 50%
@@ -4380,6 +4451,13 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
 
+### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
+
+| Call | Now | Who uses it |
+| --- | --- | --- |
+| `GET /web/salons/{id or linkCode}` | new; with our website's secret only | the website's server; see "The salon web page" |
+| `GET /shops/me`, `POST /shops`, `PATCH /shops/me` and the other answers with the shop | add `linkCode`, a salon's; null for a kirana | partner app: `clozest.in/s/{linkCode}` where it shares the salon's link (the long link keeps working) |
+
 ### API changes after the reviews of 23 Dec 2026 (V287; nothing of it was live before)
 
 | Call | Now | What the apps should do |
@@ -5337,6 +5415,10 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `R2_ATTEMPT_TIMEOUT` / `R2_CALL_TIMEOUT` | `5s` / `15s` | One try of an R2 call / the whole call with retries (links are signed locally; deletes) |
 | `R2_UPLOAD_TIMEOUT` | `60s` | One try of an upload to R2 (up to 10 MB); the whole upload with retries at most twice that |
 | `SALON_READS_PER_MINUTE` | 60 | Salon pages, service lists and free-time checks per person per minute (then 429) |
+| `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
+| `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Its reads a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
+| `SALON_WEB_PAGE_READS_AT_ONCE` | 3 | How many of them one server works out at the same moment (then 503) |
+| `PUBLIC_PHOTOS_BUCKET`, `_ACCESS_KEY`, `_SECRET_KEY`, `_BASE_URL` | none | The public photo bucket; any missing: no photos on the web page |
 | `SALON_SETUP_CACHE_WEIGHT` | 2000000 | Salons' setups each server keeps for free-time checks, by size (1 unit per salon, barber, service and hour block; about 50,000 salons, 100 MB). Replaces `SALON_SETUP_CACHE_SIZE` |
 | `SALON_BUSY_CACHE_ROWS` | 500000 | Rows of salons' busy time per day each server keeps (about 100 bytes a row) |
 | `OWNER_BOOKING_SMS` | false | The owner also gets an SMS per booking, move and cancel (barbers keep theirs) |
@@ -5459,6 +5541,12 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V288** (salon web page): the new `public_photos` and `public_photo_checks` (filled with the live salons, one row each),
+`shops.link_code`, and triggers on `shop_photos` and `shops`. The new column writes `shops` once anew, each row with its own
+code, under its lock: 20,000 rows took under half a second (measured on a laptop-sized Postgres); with far more shops than
+that, deploy it at night. An older server during the deploy, or after a rollback, needs nothing: the triggers and the
+column's default work for it too, and what it changes is copied or deleted once a new server runs.
 
 **V287** (rounds of offer messages): a nullable column and a wider check on the new `salon_offer_messages`; and the offers sent
 in the 8 days before are written into `salon_message_turns`, so they count for "one a week".
