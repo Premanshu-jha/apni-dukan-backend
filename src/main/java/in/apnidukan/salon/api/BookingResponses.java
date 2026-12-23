@@ -8,9 +8,11 @@ import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.AppointmentKind;
 import in.apnidukan.salon.domain.AppointmentStatus;
 import in.apnidukan.salon.domain.BlockType;
+import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.RatingTag;
+import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonTime;
 
 import java.math.BigDecimal;
@@ -18,6 +20,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /** What the booking, walk-in and daily-work endpoints return. Times are exact moments (ISO-8601, UTC). */
@@ -34,14 +37,17 @@ public final class BookingResponses {
      *                       own price
      * @param pricedAs       OFFER (the salon's offer), LOYALTY (a Pro loyalty reward: Loyalty) or LIST (its own price)
      * @param loyaltyPercent the reward's percent on a line priced with a loyalty reward (every read); null otherwise
+     * @param offerPrice     booked with the salon's offer: its lowest price before that offer, and whether what is paid
+     *                       is really lower; null otherwise
      */
     public record ServiceLine(UUID serviceId, String name, int durationMinutes, long pricePaise,
-                              boolean priceIsFrom, Long listPricePaise, String pricedAs, Integer loyaltyPercent) {
+                              boolean priceIsFrom, Long listPricePaise, String pricedAs, Integer loyaltyPercent,
+                              OfferPriceView offerPrice) {
 
         public static List<ServiceLine> from(List<BookedService> services) {
             return services.stream()
                     .map(s -> new ServiceLine(s.serviceId(), s.name(), s.durationMin(), s.pricePaise(),
-                            s.priceIsFrom(), s.listPricePaise(), pricedAs(s), null))
+                            s.priceIsFrom(), s.listPricePaise(), pricedAs(s), null, OfferPriceView.of(s)))
                     .toList();
         }
 
@@ -54,7 +60,7 @@ public final class BookingResponses {
         static List<ServiceLine> withLoyalty(List<ServiceLine> lines, Integer percent) {
             return percent == null ? lines : lines.stream().map(l -> "LOYALTY".equals(l.pricedAs())
                     ? new ServiceLine(l.serviceId(), l.name(), l.durationMinutes(), l.pricePaise(), l.priceIsFrom(),
-                    l.listPricePaise(), l.pricedAs(), percent) : l).toList();
+                    l.listPricePaise(), l.pricedAs(), percent, l.offerPrice()) : l).toList();
         }
     }
 
@@ -134,8 +140,30 @@ public final class BookingResponses {
         }
     }
 
-    /** A salon card's offer badge: "20% off · till 16 Nov" (or "from 14 Nov" while still to come). */
-    public record OfferBadge(int percentOff, LocalDate startsOn, LocalDate endsOn) {
+    /**
+     * A salon card's offer: of those running today or to come (the soonest, the biggest of those starting the same day)
+     * the first that is really lower; when none is, the first.
+     * @param percentOff   what the owner typed; customers are told percentShown (OfferView)
+     * @param from         each day from this time; null: all day (then until is null too)
+     * @param lower        some service in it is really lower; false: the card shows no offer
+     * @param service      the first really lower one, in the salon's order; null when none is
+     * @param moreServices how many others are really lower
+     */
+    public record OfferBadge(int percentOff, LocalDate startsOn, LocalDate endsOn, UUID id, String from, String until,
+                             Integer percentShown, boolean lower, OfferedService service, int moreServices) {
+
+        /** @param bookable the services customers can book there, in the salon's order */
+        public static OfferBadge of(SalonOffer o, List<BookedService> bookable) {
+            OfferView v = OfferView.of(o, bookable);
+            List<OfferPriceView> lower = v.prices().stream().filter(OfferPriceView::lower).toList();
+            OfferedService first = lower.isEmpty() ? null : new OfferedService(lower.get(0).name(), lower.get(0));
+            return new OfferBadge(o.percentOff(), o.startsOn(), o.endsOn(), o.id(), v.from(), v.until(),
+                    v.percentShown(), v.lower(), first, Math.max(0, lower.size() - 1));
+        }
+    }
+
+    /** A service named on a card with its price in the offer. */
+    public record OfferedService(String name, OfferPriceView price) {
     }
 
     /** What a salon card shows besides the salon's own details (see SalonSummary). */
@@ -216,9 +244,10 @@ public final class BookingResponses {
      * A service as customers see it.
      * @param offerPricePaise its price in the salon's best offer for it that is running or still to come (only at
      *                        that offer's days and hours: the free times give each start's price); null if none
+     * @param offerPrice      the same price with its lowest before the offer (null with it)
      */
     public record SalonService(UUID id, String name, int durationMinutes, long pricePaise, boolean priceIsFrom,
-                               Long offerPricePaise, String icon) {
+                               Long offerPricePaise, String icon, OfferPriceView offerPrice) {
     }
 
     /**
@@ -263,13 +292,29 @@ public final class BookingResponses {
      *               their next booking uses; null when none (or when moving a booking)
      * @param loyalty the salon's loyalty rule, with this customer's count (Pooja's H2); null while the salon's
      *                loyalty isn't counting (not on Pro, also in the 30 days after Pro), or when moving a booking
+     * @param offerPrices the chosen services' prices in the offers that apply at some of these starts, each with its
+     *                lowest before the offer; a start's are those of its offerIds
+     * @param rewardPrices the chosen services' prices with the reward, where it is paid at some of these starts
      */
     public record Slots(LocalDate date, int durationMinutes, int freeCancelMinutes, List<Slot> starts,
-                        List<DayBusyView> days, RewardShown reward, LoyaltyRule loyalty) {
+                        List<DayBusyView> days, RewardShown reward, LoyaltyRule loyalty,
+                        List<OfferPriceView> offerPrices, List<RewardPriceView> rewardPrices) {
 
         public Slots {
+            rewardPrices = List.copyOf(rewardPrices);
+            offerPrices = List.copyOf(offerPrices);
             starts = List.copyOf(starts);
             days = List.copyOf(days);
+        }
+    }
+
+    /** A service's price with the customer's loyalty reward, and its list price. */
+    public record RewardPriceView(UUID serviceId, String name, long pricePaise, long listPricePaise) {
+
+        /** Null when this line isn't paid with a reward. */
+        public static RewardPriceView of(BookedService s) {
+            return "LOYALTY".equals(ServiceLine.pricedAs(s))
+                    ? new RewardPriceView(s.serviceId(), s.name(), s.pricePaise(), s.listPricePaise()) : null;
         }
     }
 
@@ -297,21 +342,37 @@ public final class BookingResponses {
      *                       this start, each service at the lower of its offer price and the reward's price (as
      *                       Loyalty prices the booking); null when there's no reward or it lowers nothing here (the
      *                       reward is then kept for a later visit)
+     * @param offerIds       the offers some of the services are paid at here (Slots.offerPrices); not one whose every
+     *                       service the reward makes cheaper still
+     * @param rewardServiceIds the services paid with the reward here (Slots.rewardPrices): each shows the reward, never
+     *                       an offer; empty without rewardTotalPaise
+     * @param lowestTotalPaise the earlier total to show crossed out beside what is paid (rewardTotalPaise when set, else
+     *                       pricePaise): each really lower service at its lowest before the offer, the others at what
+     *                       is paid; null when none is really lower
      */
     public record Slot(Instant startAt, String time, Instant lateCancelFrom, long pricePaise, Long listPricePaise,
-                       Long rewardTotalPaise) {
+                       Long rewardTotalPaise, List<UUID> offerIds, List<UUID> rewardServiceIds,
+                       Long lowestTotalPaise) {
 
-        public static Slot of(Instant t, Instant lateCancelFrom, List<BookedService> priced) {
-            return of(t, lateCancelFrom, priced, null);
+        public Slot {
+            offerIds = List.copyOf(offerIds);
+            rewardServiceIds = List.copyOf(rewardServiceIds);
         }
 
-        public static Slot of(Instant t, Instant lateCancelFrom, List<BookedService> priced, Long rewardTotalPaise) {
+        /** @param rewarded the same services with the customer's reward; null when there's none or it lowers nothing */
+        public static Slot of(Instant t, Instant lateCancelFrom, List<BookedService> priced,
+                              List<BookedService> rewarded) {
+            List<BookedService> paid = rewarded == null ? priced : rewarded;
             long price = priced.stream().mapToLong(BookedService::pricePaise).sum();
             boolean offer = priced.stream().anyMatch(s -> s.offerId() != null);
             long list = priced.stream()
                     .mapToLong(s -> s.listPricePaise() == null ? s.pricePaise() : s.listPricePaise()).sum();
             return new Slot(t, SalonTime.format(t.atZone(SalonTime.ZONE).toLocalTime().toSecondOfDay() / 60),
-                    lateCancelFrom, price, offer ? list : null, rewardTotalPaise);
+                    lateCancelFrom, price, offer ? list : null,
+                    rewarded == null ? null : rewarded.stream().mapToLong(BookedService::pricePaise).sum(),
+                    paid.stream().map(BookedService::offerId).filter(Objects::nonNull).distinct().toList(),
+                    paid.stream().map(RewardPriceView::of).filter(Objects::nonNull).map(RewardPriceView::serviceId)
+                            .toList(), BookedService.lowestTotal(paid));
         }
     }
 
@@ -329,6 +390,8 @@ public final class BookingResponses {
      * @param rateUntil    while set, the customer can rate the visit (or change the rating) until this moment:
      *                     completed online bookings, for 14 days after the visit; null otherwise
      * @param totalListPricePaise the total before the salon's offer or loyalty reward; null if booked without one
+     * @param totalLowestPricePaise the earlier total to show crossed out (as Slot.lowestTotalPaise); null when nothing
+     *                     in it is really lower than before the offer
      * @param loyaltyKept  the answer of a new booking only: the customer had an earned loyalty reward, but the offer
      *                     gave the lower price, so the reward stays for their next visit (W10); false otherwise
      * @param rewardEnds   a booking holding a loyalty reward: when that reward stops being valid (the salon left Pro:
@@ -349,7 +412,7 @@ public final class BookingResponses {
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
                               MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
-                              String salonPhotoUrl) {
+                              String salonPhotoUrl, Long totalLowestPricePaise) {
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
@@ -357,7 +420,7 @@ public final class BookingResponses {
                     ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
                     lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
-                    barberChanged, salonPhotoUrl);
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise);
         }
     }
 
@@ -538,7 +601,8 @@ public final class BookingResponses {
     /**
      * What a service costs for a walk-in starting now: {@code pricePaise} is what the customer pays (the salon's offer
      * price when one applies now, as for a booking starting now; with the number's loyalty reward, the lower of the
-     * two), {@code listPricePaise} its own price when an offer or the reward applies (null otherwise), and
+     * two), {@code listPricePaise} its own price when an offer or the reward applies (null otherwise; never shown crossed
+     * out for an OFFER: the lowest price of the 30 days before isn't here), and
      * {@code offerUntil} the India time today the offer's hours end ("14:00"; null when no offer applies or it runs
      * all day). {@code pricedAs}: OFFER, LOYALTY or LIST (as the walk-in's service lines).
      */

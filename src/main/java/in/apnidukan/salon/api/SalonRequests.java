@@ -28,6 +28,8 @@ public final class SalonRequests {
      * @param sortOrder       optional, 0 if left out; lower comes first in the list
      * @param returnAfterDays optional, 14 if left out: days after a visit to remind the customer to come back for
      *                        it (1 to 180), or 0 for no reminder
+     * @param priceChecked    as in UpdateService, for a price under half of one the same name had here in the last 30
+     *                        days (a service switched off and added again)
      */
     public record CreateService(
             @NotBlank @Size(min = 2, max = 60) String name,
@@ -36,7 +38,8 @@ public final class SalonRequests {
             Boolean priceIsFrom,
             @Min(0) @Max(999) Integer sortOrder,
             @Min(0) @Max(180) Integer returnAfterDays,
-            String icon) {
+            String icon,
+            Boolean priceChecked) {
     }
 
     /**
@@ -49,6 +52,9 @@ public final class SalonRequests {
     /**
      * Edit a service, or switch it off and on with active.
      * @param version the version you last read; if someone saved in between you get 409 SERVICE_CHANGED
+     * @param priceChecked about a new price under half the old one, perhaps a typing mistake (it would count as the
+     *                     lowest price of 30 days): false asks first (409 PRICE_UNDER_HALF, nothing saved), true says
+     *                     it is right; left out (older apps): saved
      */
     public record UpdateService(
             @NotNull Long version,
@@ -59,7 +65,8 @@ public final class SalonRequests {
             Boolean active,
             @Min(0) @Max(999) Integer sortOrder,
             @Min(0) @Max(180) Integer returnAfterDays,
-            String icon) {
+            String icon,
+            Boolean priceChecked) {
     }
 
     /**

@@ -33,10 +33,10 @@ class ConfigurationDefaultsTest {
     }
 
     @Test
-    void thePolicyVersionsAre17DecemberUnlessTheEnvironmentSetsThem() throws IOException {
+    void thePolicyVersionsAre23DecemberUnlessTheEnvironmentSetsThem() throws IOException {
         PropertySourcesPropertyResolver r = defaults();
-        assertThat(r.getProperty("app.policy.customer-version")).isEqualTo("2026-12-17");
-        assertThat(r.getProperty("app.policy.partner-version")).isEqualTo("2026-12-17");
+        assertThat(r.getProperty("app.policy.customer-version")).isEqualTo("2026-12-23");
+        assertThat(r.getProperty("app.policy.partner-version")).isEqualTo("2026-12-23");
         // Sneha's M5: a moved release day is set in Railway, no new build
         MutablePropertySources sources = new MutablePropertySources();
         sources.addFirst(new PropertiesPropertySource("application",
