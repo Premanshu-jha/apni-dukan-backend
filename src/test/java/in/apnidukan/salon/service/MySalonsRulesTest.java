@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.context.SalonMessageStops.Waiting;
 import in.apnidukan.salon.api.MySalonsResponses.SavedState;
 import in.apnidukan.salon.api.SalonDashboardResponses.SavedBy;
+import in.apnidukan.salon.api.SalonOfferResponses.Few;
 import in.apnidukan.salon.repo.SalonStopStore;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -26,11 +27,19 @@ class MySalonsRulesTest {
     static final Instant NOW = Instant.parse("2026-12-16T06:30:00Z");
 
     @Test
-    void theOwnerIsToldANumberFromFiveOnly() {
+    void theOwnerIsToldStepsFromFiveOnlyNeverTheNumber() {
         for (int few : List.of(0, 1, 4)) {
             assertThat(SavedBy.of(few)).isEqualTo(new SavedBy(null, true));
+            assertThat(Few.rounded(few)).isEqualTo(new Few(null, true));
+            assertThat(Few.plain(few)).isZero();
         }
-        assertThat(SavedBy.of(5)).isEqualTo(new SavedBy(5, false));
+        int[][] steps = {{5, 5}, {9, 5}, {10, 10}, {19, 10}, {20, 20}, {29, 20}, {30, 30}, {34, 30}, {99, 90},
+            {100, 100}, {1239, 1230}};
+        for (int[] s : steps) {
+            assertThat(SavedBy.of(s[0])).as("%d saved it", s[0]).isEqualTo(new SavedBy(s[1], false));
+            assertThat(Few.rounded(s[0])).as("%d get it", s[0]).isEqualTo(new Few(s[1], false));
+            assertThat(Few.plain(s[0])).as("older apps, %d", s[0]).isEqualTo(s[1]);
+        }
     }
 
     @Test

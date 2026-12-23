@@ -381,6 +381,19 @@ class MySalonsIntegrationTest {
         assertThat(count("salon_saves WHERE user_id = '" + asha + "'")).isZero();
     }
 
+    @Test
+    void theOwnerCantTellFromTheTotalThatOnePersonSavedTheSalonOrTookItOff() {
+        for (int i = 0; i < 33; i++) {
+            savedAt(person(), salon, NOW);
+        }
+        Object with33 = savedBy();
+        assertThat(with33).isEqualTo(Map.of("count", 30, "fewerThan5", false));
+        save(salon, asha);
+        assertThat(savedBy()).as("34").isEqualTo(with33);
+        remove(salon, asha);
+        assertThat(savedBy()).isEqualTo(with33);
+    }
+
     // ---------- stop ----------
 
     @Test

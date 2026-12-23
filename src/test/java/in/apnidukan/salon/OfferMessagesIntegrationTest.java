@@ -331,7 +331,7 @@ class OfferMessagesIntegrationTest {
     private record Read(String preview, String published, String waiting, String sent, String previewAgain,
                         String publishedAgain, String sentAgain) {
 
-        /** Without the exact totals: from 5 on they are told. */
+        /** Without the totals. */
         Read withoutTotals() {
             return new Read(plain(preview), plain(published), plain(waiting), plain(sent), plain(previewAgain),
                     plain(publishedAgain), plain(sentAgain));
@@ -422,10 +422,78 @@ class OfferMessagesIntegrationTest {
         // Once it went, and of the next one, he reads the same
         assertThat(stopped.previewAgain()).isEqualTo(takes.previewAgain());
         assertThat(stopped.publishedAgain()).isEqualTo(takes.publishedAgain());
-        // Before: 5, then "fewer than 5" (a total of 5 or more is told); nothing else differs
+        // Before: 5, then "fewer than 5" (the known limit: at the edge of a step one person still shows); nothing else
+        // differs
         assertThat(takes.waiting()).contains("\"count\":5");
         assertThat(stopped.waiting()).doesNotContain("\"count\":5");
         assertThat(stopped.withoutTotals()).isEqualTo(takes.withoutTotals());
+    }
+
+    @Test
+    void amongThirtyFourTheOwnersWeekReadsTheSameWithAndWithoutOnePersonsStop() {
+        List<UUID> all = visitors(34);
+        Read takes = week(List.of());
+        assertThat(count("(SELECT DISTINCT user_id FROM notification_jobs WHERE type = 'BOOKING_OFFER') x"))
+                .as("everybody got it").isEqualTo(34);
+        for (String read : List.of(takes.preview(), takes.published(), takes.waiting(), takes.sent())) {
+            assertThat(read).as("before, waiting and sent")
+                    .contains("\"customers\":{\"count\":30,\"fewerThan5\":false}").doesNotContain("\":34");
+        }
+        assertThat(takes.sent()).as("older apps").contains("\"notified\":30");
+        takesOffers(all.get(7), false, true);
+        assertThat(week(List.of())).as("stopped the salon").isEqualTo(takes);
+        assertThat(count("(SELECT DISTINCT user_id FROM notification_jobs WHERE type = 'BOOKING_OFFER') x"))
+                .isEqualTo(33);
+        takesOffers(all.get(7), true, false);
+        assertThat(week(List.of())).as("switched off for every salon").isEqualTo(takes);
+    }
+
+    @Test
+    void theTotalsStepAtFiveTenAndEveryTenBeforeAndAfterItGoes() {
+        List<UUID> all = new ArrayList<>();
+        Map<Integer, Integer> steps = new java.util.TreeMap<>(Map.of(4, 0, 5, 5, 9, 5, 10, 10, 19, 10, 20, 20));
+        steps.forEach((people, shown) -> {
+            all.addAll(visitors(people - all.size()));
+            assertThat(told(people)).as("%d customers", people).isEqualTo(shown);
+        });
+        // One of 20 stops: the known limit, at the edge of a step. A second one: nothing to see
+        takesOffers(all.get(0), false, true);
+        assertThat(told(19)).isEqualTo(10);
+        takesOffers(all.get(1), false, true);
+        assertThat(told(18)).isEqualTo(10);
+    }
+
+    /** What the owner is told of an offer going now to this many: the same before and after (0: no number). */
+    private int told(int people) {
+        forgetOffers();
+        CLOCK.set(NOW);
+        Map<String, Object> body = offer(20, List.of(haircut), "2026-12-11", "2026-12-12", null, null);
+        Object preview = preview(body);
+        int shown = (Integer) field(preview, "customers");
+        Object number = shown == 0 ? few() : number(shown);
+        assertThat(field(field(preview, "message"), "customers")).isEqualTo(number);
+        Reply published = publish(body);
+        for (Object offer : List.of(published.body(), listed(offerId(published)))) {
+            assertThat(field(offer, "notified")).as("waiting").isEqualTo(shown);
+            assertThat(field(field(offer, "message"), "customers")).isEqualTo(number);
+        }
+        assertThat(job.runOnce()).as("really sent").isEqualTo(people);
+        allSent();
+        Object sent = listed(offerId(published));
+        assertThat(field(sent, "message")).isEqualTo(message("SENT", NOW, shown));
+        assertThat(field(sent, "notified")).isEqualTo(shown);
+        return shown;
+    }
+
+    /** New customers who came once each, booked in the app. */
+    private List<UUID> visitors(int many) {
+        List<UUID> out = new ArrayList<>();
+        for (int i = 0; i < many; i++) {
+            UUID who = person();
+            visitOf(who, at("2026-10-01T10:00").minus(Duration.ofHours(phones)));
+            out.add(who);
+        }
+        return out;
     }
 
     @Test
@@ -448,14 +516,15 @@ class OfferMessagesIntegrationTest {
 
     @Test
     void anOfferFromBeforeMessagesWereNotedWasSentWhenItWasPublished() {
-        for (int told : new int[] {0, 3, 6}) {
+        for (int told : new int[] {0, 3, 6, 34}) {
+            int shown = told == 34 ? 30 : told == 6 ? 5 : 0;
             UUID old = UUID.randomUUID();
             jdbc.update("INSERT INTO salon_offers (id, shop_id, percent_off, all_services, starts_on, ends_on, notified, "
                     + "created_by, created_at) VALUES (?, ?, 20, true, '2026-12-01', '2026-12-02', ?, ?, ?)", old, salon,
                     told, owner, Timestamp.from(SEPTEMBER));
             assertThat(field(listed(old), "message")).as("told " + told)
-                    .isEqualTo(told == 0 ? message("NONE", null, 0) : message("SENT", SEPTEMBER, told));
-            assertThat(field(listed(old), "notified")).isEqualTo(told == 6 ? 6 : 0);
+                    .isEqualTo(told == 0 ? message("NONE", null, 0) : message("SENT", SEPTEMBER, shown));
+            assertThat(field(listed(old), "notified")).isEqualTo(shown);
         }
     }
 
