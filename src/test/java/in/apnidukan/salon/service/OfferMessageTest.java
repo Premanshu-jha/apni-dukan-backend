@@ -45,7 +45,7 @@ class OfferMessageTest {
         assertThat(OfferMessage.englishTitle(OfferMessage.of("BOOKING_OFFER", "Sharma Hair", List.of(HAIRCUT), o)))
                 .isEqualTo("New offer at Sharma Hair");
         assertThat(body(o, HAIRCUT)).isEqualTo("Haircut ₹160. Lowest in the 30 days before this offer: ₹180. "
-                + "29 Dec, 10 AM to 12 PM. See all prices in the app.");
+                + "Offer: 29 Dec, 10 AM to 12 PM. See all prices in the app.");
     }
 
     @Test
@@ -54,9 +54,9 @@ class OfferMessageTest {
         BookedService colour = line("Hair colour", 160_000, 210_050, true, false);
         String two = "Haircut ₹160. Lowest in the 30 days before this offer: ₹180. Hair colour from ₹1,600. "
                 + "Lowest price before this offer: from ₹2,100.50. ";
-        assertThat(body(o, HAIRCUT, colour)).isEqualTo(two + "29 Dec – 2 Jan. See all prices in the app.");
-        assertThat(body(o, HAIRCUT, colour, HAIRCUT)).startsWith(two + "Offer on 1 more service. 29 Dec");
-        assertThat(body(o, HAIRCUT, colour, HAIRCUT, HAIRCUT)).startsWith(two + "Offers on 2 more services. 29 Dec");
+        assertThat(body(o, HAIRCUT, colour)).isEqualTo(two + "Offer: 29 Dec – 2 Jan. See all prices in the app.");
+        assertThat(body(o, HAIRCUT, colour, HAIRCUT)).startsWith(two + "Offer on 1 more service. Offer: 29 Dec");
+        assertThat(body(o, HAIRCUT, colour, HAIRCUT, HAIRCUT)).startsWith(two + "Offers on 2 more services. Offer: 29 Dec");
     }
 
     @Test

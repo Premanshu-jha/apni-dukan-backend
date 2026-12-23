@@ -851,7 +851,7 @@ publishes, at whatever time, with no limit on how often (the owner's choice; cus
 page), to the
 salon's past customers: anyone who completed an online booking there, whose account isn't deleted, who doesn't work in
 the salon, and who hasn't switched offer messages off (for every salon: `salon_customer_prefs.salon_offers`; for this
-one: `salon_offer_mutes`). "New offer at Sharma Hair", "Haircut ₹160. Lowest in the 30 days before this offer: ₹180. 29
+one: `salon_offer_mutes`). "New offer at Sharma Hair", "Haircut ₹160. Lowest in the 30 days before this offer: ₹180. Offer: 29
 Dec, 10 AM to 12 PM. See all prices in the app." (`OfferMessage`: up to two really lower services with both prices, the
 others counted, never a percentage; a service nobody at the salon does isn't named). Nothing really lower: no message (`notified` 0). It opens
 `/salons/{salonId}?offer={offerId}` (the app picks the services it covers). `notified` keeps how many. Who to tell is

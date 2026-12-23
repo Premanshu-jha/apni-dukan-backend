@@ -16,7 +16,7 @@ import java.util.Map;
 
 /**
  * The message about a new offer: "New offer at Sharma Hair", "Haircut ₹160. Lowest in the 30 days before this offer:
- * ₹180. 29 Dec, 10 AM to 12 PM. See all prices in the app." Only services that are really lower are named, each with
+ * ₹180. Offer: 29 Dec, 10 AM to 12 PM. See all prices in the app." Only services that are really lower are named, each with
  * both prices as the law wants them; never a percentage.
  */
 final class OfferMessage {
