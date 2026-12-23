@@ -1,5 +1,7 @@
 package in.apnidukan.common.context;
 
+import java.util.Collection;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -28,5 +30,10 @@ public interface ReviewAccounts {
      */
     default boolean hiddenFrom(UUID customerId, UUID salonId) {
         return false;
+    }
+
+    /** Which of these salons are hidden from this customer (as hiddenFrom), for a list: one read for all of them. */
+    default Set<UUID> hiddenAmong(UUID customerId, Collection<UUID> salonIds) {
+        return Set.of();
     }
 }

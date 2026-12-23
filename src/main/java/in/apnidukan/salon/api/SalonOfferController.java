@@ -51,7 +51,7 @@ public class SalonOfferController {
         return offers.preview(me(), body);
     }
 
-    /** Publishes the offer: 201; its message goes to past customers at once, if anything in it is really lower. */
+    /** Publishes the offer: 201, with when its message goes to past customers (9:00 to 20:35, one a week each). */
     @PostMapping("/api/v1/salon/offers")
     @ResponseStatus(HttpStatus.CREATED)
     public OwnerOffer publish(@Valid @RequestBody NewOffer body) {

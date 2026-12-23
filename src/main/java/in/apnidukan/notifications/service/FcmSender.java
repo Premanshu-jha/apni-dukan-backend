@@ -72,12 +72,17 @@ public final class FcmSender implements AppPushSender {
 
     @Override
     public PushSender.Result send(PushSubscription device, NotificationJob message) {
+        return send(device, message, NotificationSendJob.ttl(message.type()));
+    }
+
+    @Override
+    public PushSender.Result send(PushSubscription device, NotificationJob message, Duration ttl) {
         try {
             HttpRequest request = HttpRequest.newBuilder(sendUri)
                     .timeout(Duration.ofSeconds(10))
                     .header("Authorization", "Bearer " + account.accessToken())
                     .header("Content-Type", "application/json; charset=UTF-8")
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body(device, message))))
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body(device, message, ttl))))
                     .build();
             HttpResponse<String> answer = http.send(request, HttpResponse.BodyHandlers.ofString());
             int status = answer.statusCode();
@@ -148,7 +153,7 @@ public final class FcmSender implements AppPushSender {
     }
 
     /** The FCM v1 message for one device. */
-    static Map<String, Object> body(PushSubscription device, NotificationJob message) {
+    static Map<String, Object> body(PushSubscription device, NotificationJob message, Duration ttl) {
         Map<String, String> data = new LinkedHashMap<>();
         data.put("type", message.type());
         if (message.url() != null) {
@@ -160,7 +165,7 @@ public final class FcmSender implements AppPushSender {
         Map<String, Object> android = new LinkedHashMap<>();
         android.put("priority", "HIGH");
         // Nikhil's F2: the account-moved message waits up to 28 days (FCM's longest) for a phone that is off
-        android.put("ttl", NotificationSendJob.ttl(message.type()).toSeconds() + "s");
+        android.put("ttl", ttl.toSeconds() + "s");
         android.put("notification", androidNotification);
         Map<String, Object> msg = new LinkedHashMap<>();
         msg.put("token", device.endpoint());

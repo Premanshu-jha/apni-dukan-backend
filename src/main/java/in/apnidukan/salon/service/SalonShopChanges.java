@@ -26,6 +26,7 @@ import java.util.UUID;
  * <ul>
  *   <li>moved (new address or map pin): pending booking reminders are rewritten with the new place;</li>
  *   <li>suspended by Apni Dukan: upcoming online bookings are cancelled and each customer is told;</li>
+ *   <li>its owner left (a hand-over): his answer about the registration goes, the new owner is asked;</li>
  *   <li>someone left or was removed: their walk-in access goes, and a barber's sign-in is unlinked (his name,
  *       hours and bookings stay with the salon);</li>
  *   <li>closed by its owner: like a suspension, upcoming online bookings are cancelled and each customer is told,
@@ -57,6 +58,7 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp;
     private final in.apnidukan.salon.repo.LoyaltyStore loyalty;
+    private final in.apnidukan.salon.repo.SalonRegistrationStore registrations;
     private final Clock clock;
     /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
     private final in.apnidukan.common.context.WhatsAppNumbers numbers;
@@ -66,9 +68,11 @@ class SalonShopChanges implements ShopChangeListener {
                      StaffHistoryStore staffHistory, CustomerStore customers,
                      in.apnidukan.salon.repo.BirthdayStore birthdays,
                      in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
-                     in.apnidukan.salon.repo.LoyaltyStore loyalty, Clock clock,
+                     in.apnidukan.salon.repo.LoyaltyStore loyalty,
+                     in.apnidukan.salon.repo.SalonRegistrationStore registrations, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.numbers = numbers;
+        this.registrations = registrations;
         this.loyalty = loyalty;
         this.customers = customers;
         this.birthdays = birthdays;
@@ -89,6 +93,7 @@ class SalonShopChanges implements ShopChangeListener {
         access.revokeWalkIns(shopId, userId);
         notices.forgetSalonMessages(userId);
         unlinkBarber(shopId, userId);
+        registrations.forgetOwner(shopId, userId);
     }
 
     /**
@@ -197,13 +202,14 @@ class SalonShopChanges implements ShopChangeListener {
         closings.queue(shopId, SUSPENDED_REASON, SUSPENDED_DETAIL, now.minus(SalonDayService.LATE_ALLOWANCE), now);
     }
 
-    /** What a retired salon's barbers are called from then on (past bookings still show a barber). */
-    static final String RETIRED_BARBER = "Barber";
+    /** What a retired salon's staff are called from then on (past bookings still show a person). */
+    static final String RETIRED_BARBER = "Staff";
 
     /**
      * A closed salon's personal data goes (ShopRetirement): every barber, removed ones too, loses his name and photo,
-     * here and in the history; the walk-ins' phone numbers typed at the counter are deleted. Returns their names (and
-     * which photo each had) and the numbers for the salon's locked copy.
+     * here and in the history; the walk-ins' phone numbers typed at the counter are deleted, and the owner's answer about
+     * the registration. Returns their names (and which photo each had), the numbers and that answer for the salon's
+     * locked copy.
      */
     @Override
     public java.util.Map<String, Object> retiring(UUID shopId, Instant now) {
@@ -235,6 +241,13 @@ class SalonShopChanges implements ShopChangeListener {
         numbers.forgetIfHeldNowhere(phones);   // MSG91's words and user ids of those no other salon holds
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        registrations.retire(shopId).ifPresent(r -> {
+            java.util.Map<String, Object> kept = new java.util.LinkedHashMap<>();
+            kept.put("kind", r.kind().name());
+            kept.put("number", r.number());
+            kept.put("answeredAt", r.answeredAt().toString());
+            out.put("registration", kept);
+        });
         if (!barbers.isEmpty()) {
             out.put("barbers", barbers);
         }

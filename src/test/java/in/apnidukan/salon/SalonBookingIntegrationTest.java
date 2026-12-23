@@ -920,6 +920,24 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void theServersOwnWordsSayStaffOrThePersonNotBarber() {
+        linkBarber(raju, "9000000201");
+        assertThat(jdbc.queryForList("SELECT DISTINCT body FROM notification_jobs WHERE user_id = ? "
+                + "AND type = 'SHOP_INVITE_ACCEPTED'", String.class, owner))
+                .anySatisfy(body -> assertThat(body).endsWith(" as staff."));
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        Reply unknown = post("/salon/appointments/" + b + "/reassign",
+                Map.of("staffId", UUID.randomUUID().toString()), owner);
+        assertThat(field(unknown.body(), "code")).as(unknown.text()).isEqualTo("STAFF_NOT_FOUND");
+        assertThat(field(unknown.body(), "message")).isEqualTo("We couldn't find this person.");
+        assertThat(post("/salon/appointments/" + b + "/reassign", Map.of("staffId", sunil.toString()), owner)
+                .status()).isEqualTo(200);
+        assertThat(jdbc.queryForList("SELECT DISTINCT title FROM notification_jobs WHERE ref_id = ? "
+                + "AND type = 'BOOKING_YOUR_BARBER_CHANGED'", String.class, b))
+                .containsExactly("Someone else will serve you");
+    }
+
+    @Test
     void whoeverItIsGivenToNextTheCustomerIsToldEachTimeWhomTheyAskedFor() {
         UUID imran = barber("Imran", List.of(haircut));
         UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));

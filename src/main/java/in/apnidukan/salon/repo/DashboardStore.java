@@ -71,21 +71,13 @@ public class DashboardStore {
     }
 
     /**
-     * The customers due in the days asked: how many, how many Clozest reminds by itself in the app (an online customer
-     * with come-back reminders on and the reminder of that visit not sent yet), the walk-ins' numbers it would remind
-     * on WhatsApp (their latest row at the salon has a yes and that visit's come-back reminder is still to go: the
-     * caller leaves out the numbers that replied STOP), and the soonest few. Who in the list is
-     * reminded is never said: that would show that a customer turned the reminders off.
+     * The customers due in the days asked: how many, and the soonest few. Whether Clozest reminds them isn't read: any
+     * number would show who turned the reminders off or stopped the salon.
      */
-    public record DueList(int count, int auto, List<Due> items, List<String> walkInPhones) {
+    public record DueList(int count, List<Due> items) {
 
         public DueList {
             items = List.copyOf(items);
-            walkInPhones = List.copyOf(walkInPhones);
-        }
-
-        public DueList(int count, int auto, List<Due> items) {
-            this(count, auto, items, List.of());
         }
     }
 
@@ -280,10 +272,7 @@ public class DashboardStore {
      * Each customer's last visit, its due day by the reminder's own rule (CustomerStore.DUE_ON: on Grow and Pro their
      * own usual gap when they have one, else the visit's India end date plus the shortest non-zero come-back interval
      * of its services), leaving out customers with a booking or a walk-in kept for later still to come (keyed as in
-     * VISITS_WITH_KEYS). "auto": an online customer whose come-back reminder of that visit is still to go (the
-     * services' time, or on Grow and Pro their own gap's); "wa_phone": a walk-in with a number whose latest row at the
-     * salon has a WhatsApp yes and whose come-back reminder of that visit is still to go (DashboardStore.due's
-     * walkInPhones). Parameters: now, shop, shop (still to come), own gap three times,
+     * VISITS_WITH_KEYS). Parameters: now, shop, shop (still to come), own gap,
      * first day, last day, how many items.
      */
     static final String DUE = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
@@ -310,27 +299,13 @@ public class DashboardStore {
                        (SELECT ss.name
                         FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
                         WHERE aps.appointment_id = a.id AND ss.return_after_days > 0
-                        ORDER BY ss.return_after_days, aps.position LIMIT 1) AS service,
-                       a.kind = 'BOOKING'
-                           AND coalesce((SELECT p.come_back_reminders FROM salon_customer_prefs p
-                                         WHERE p.user_id = a.customer_id), true)
-                           AND EXISTS (SELECT 1 FROM visit_follow_ups f WHERE f.appointment_id = a.id
-                                       AND (f.remind_at IS NOT NULL OR (?::boolean AND f.own_gap_at IS NOT NULL)))
-                           AS auto,
-                       CASE WHEN a.kind = 'WALK_IN' AND w.phone IS NOT NULL
-                                 AND coalesce((SELECT x.whatsapp_ok FROM walk_in_contacts x
-                                               WHERE x.shop_id = a.shop_id AND x.phone = w.phone
-                                               ORDER BY x.created_at DESC, x.appointment_id DESC LIMIT 1), false)
-                                 AND EXISTS (SELECT 1 FROM walk_in_follow_ups f WHERE f.appointment_id = a.id
-                                             AND (f.remind_at IS NOT NULL OR (?::boolean AND f.own_gap_at IS NOT NULL)))
-                            THEN w.phone END AS wa_phone
+                        ORDER BY ss.return_after_days, aps.position LIMIT 1) AS service
                 FROM lastv l JOIN appointments a ON a.id = l.id
                 LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = l.k)
             )
             SELECT d.ref_id, CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE d.guest_name END AS name, d.service, d.due_on,
-                   count(*) OVER () AS n_all, count(*) FILTER (WHERE d.auto) OVER () AS n_auto,
-                   array_agg(d.wa_phone) FILTER (WHERE d.wa_phone IS NOT NULL) OVER () AS wa_phones
+                   count(*) OVER () AS n_all
             FROM d LEFT JOIN users u ON u.id = d.customer_id
             WHERE d.due_on BETWEEN ?::date AND ?::date
             ORDER BY d.due_on, name NULLS LAST, d.k
@@ -374,20 +349,13 @@ public class DashboardStore {
     public DueList due(UUID shopId, Instant now, LocalDate from, LocalDate to, int size) {
         return reads.read(jdbc -> {
             List<Due> items = new ArrayList<>();
-            int[] counts = new int[2];
-            List<String> phones = new ArrayList<>();
+            int[] counts = new int[1];
             jdbc.query(DUE, rs -> {
                 counts[0] = rs.getInt("n_all");
-                counts[1] = rs.getInt("n_auto");
-                if (phones.isEmpty() && rs.getArray("wa_phones") != null) {
-                    for (Object p : (Object[]) rs.getArray("wa_phones").getArray()) {
-                        phones.add((String) p);
-                    }
-                }
                 items.add(new Due(rs.getObject("ref_id", UUID.class), rs.getString("name"), rs.getString("service"),
                         rs.getObject("due_on", LocalDate.class)));
-            }, at(now), shopId, shopId, true, true, true, from, to, size);
-            return new DueList(counts[0], counts[1], items, phones);
+            }, at(now), shopId, shopId, true, from, to, size);
+            return new DueList(counts[0], items);
         });
     }
 
@@ -406,5 +374,80 @@ public class DashboardStore {
 
     private static OffsetDateTime at(Instant instant) {
         return AppointmentStore.at(instant);
+    }
+
+    /** How many people saved this salon (salon_saves, V285), its own people left out. Never shown as it is: SavedBy.of. */
+    public int savedBy(UUID shopId) {
+        Integer n = reads.read(jdbc -> jdbc.queryForObject("SELECT count(*) FROM salon_saves s WHERE s.shop_id = ? "
+                + "AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = s.shop_id AND m.user_id = s.user_id)",
+                Integer.class, shopId));
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * Each person's first online booking here that was done (ix_appointments_customer_done), those who work here and
+     * deleted accounts left out; its id is the customer's, as on Customers. One parameter: the salon.
+     */
+    private static final String FIRST_ONLINE = """
+            WITH f AS (
+                SELECT DISTINCT ON (a.customer_id) a.id, a.customer_id, a.starts_at, a.shop_id FROM appointments a
+                WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.customer_id IS NOT NULL AND a.kind = 'BOOKING'
+                ORDER BY a.customer_id, a.starts_at, a.id
+            ),
+            p AS (
+                SELECT f.id, f.starts_at, u.name FROM f JOIN users u ON u.id = f.customer_id AND u.deleted_at IS NULL
+                WHERE NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = f.shop_id AND m.user_id = f.customer_id)
+            )
+            """;
+
+    /** How many of them were first here in [from, middle), and from {@code middle} on. */
+    public int[] firstOnline(UUID shopId, Instant from, Instant middle) {
+        return reads.read(jdbc -> jdbc.queryForObject(FIRST_ONLINE + "SELECT count(*) FILTER (WHERE starts_at >= ? "
+                        + "AND starts_at < ?), count(*) FILTER (WHERE starts_at >= ?) FROM p",
+                (rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)}, shopId, at(from), at(middle), at(middle)));
+    }
+
+    /** One of them: the visit, whose id is the customer's on Customers. */
+    public record FirstVisit(UUID id, String name, Instant at, List<String> services) {
+
+        public FirstVisit {
+            services = List.copyOf(services);
+        }
+    }
+
+    /** Those first here in [from, to), the latest first, after {@code after} (null: the first page). */
+    public List<FirstVisit> firstOnlinePage(UUID shopId, Instant from, Instant to,
+                                            in.apnidukan.salon.domain.AppointmentCursor after, int limit) {
+        OffsetDateTime afterStart = after == null ? null : at(after.afterStart());
+        UUID afterId = after == null ? null : after.afterId();
+        return reads.read(jdbc -> jdbc.query(FIRST_ONLINE + """
+                        SELECT p.id, p.name, p.starts_at, ARRAY(SELECT s.name FROM appointment_services s
+                            WHERE s.appointment_id = p.id ORDER BY s.position) AS services
+                        FROM p WHERE starts_at >= ? AND starts_at < ?
+                          AND (?::timestamptz IS NULL OR (starts_at, id) < (?::timestamptz, ?::uuid))
+                        ORDER BY starts_at DESC, id DESC LIMIT ?""",
+                (rs, n) -> new FirstVisit(rs.getObject("id", UUID.class), rs.getString("name"),
+                        instant(rs, "starts_at"), List.of((String[]) rs.getArray("services").getArray())), shopId,
+                at(from), at(to), afterStart, afterStart, afterId, limit));
+    }
+
+    /**
+     * The salon's customers (as on Customers), and those of them who booked in the app; deleted accounts and the salon's
+     * own people are customers there, but don't count as using it (as in FIRST_ONLINE).
+     */
+    public int[] onClozest(UUID shopId) {
+        return reads.read(jdbc -> jdbc.queryForObject("""
+                SELECT count(*), count(*) FILTER (WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = x.who
+                                                                AND u.deleted_at IS NULL)
+                        AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = ? AND m.user_id = x.who)) FROM (
+                    SELECT DISTINCT CASE WHEN a.kind = 'BOOKING' THEN a.customer_id END AS who, CASE WHEN a.kind = 'BOOKING' THEN 'u' || a.customer_id::text
+                                         WHEN w.phone IS NOT NULL THEN 'p' || w.phone
+                                         WHEN btrim(coalesce(a.guest_name, '')) <> '' THEN 'n' || lower(btrim(a.guest_name))
+                                    END AS k
+                    FROM appointments a
+                    LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
+                    WHERE a.shop_id = ? AND a.status = 'COMPLETED') x
+                WHERE k IS NOT NULL""", (rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)}, shopId,
+                shopId));
     }
 }

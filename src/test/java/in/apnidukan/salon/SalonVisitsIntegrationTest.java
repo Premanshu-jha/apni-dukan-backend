@@ -90,6 +90,7 @@ class SalonVisitsIntegrationTest {
     @Autowired List<AccountDeletionListener> deletionListeners;
     @Autowired TransactionTemplate tx;
     @Autowired in.apnidukan.salon.service.SalonOfferService offers;
+    @Autowired in.apnidukan.salon.service.OfferMessageJob offerMessages;
 
     RestClient http;
     UUID owner;
@@ -156,6 +157,16 @@ class SalonVisitsIntegrationTest {
         List<?> catalog = (List<?>) get("/salon/service-catalog", newOwner).body();
         assertThat(catalog).extracting(c -> field(c, "name")).contains("Haircut", "Beard trim", "Facial");
         assertThat(field(catalog.get(0), "returnAfterDays")).isEqualTo(21);
+        assertThat(field(catalog.get(0), "priceIsFrom")).isEqualTo(false);
+        // A parlour's list is the same services in her order, make-up priced "from"
+        jdbc.update("UPDATE shops SET category = 'BEAUTY_PARLOUR' WHERE id = ?", draft);
+        List<?> parlour = (List<?>) get("/salon/service-catalog", newOwner).body();
+        assertThat(parlour).hasSize(catalog.size());
+        assertThat(field(parlour.get(0), "name")).isEqualTo("Threading");
+        assertThat(field(parlour.get(5), "name")).isEqualTo("Make-up");
+        assertThat(field(parlour.get(5), "priceIsFrom")).isEqualTo(true);
+        // Back to no kind said: a kind also asks for the newer photos at submit, which this test is not about
+        jdbc.update("UPDATE shops SET category = NULL WHERE id = ?", draft);
         Reply twice = post("/salon/services/batch", Map.of("services", List.of(service("Haircut", 30, 15000, null),
                 service("haircut", 30, 15000, null))), newOwner);
         assertThat(twice.status()).isEqualTo(400);
@@ -1034,7 +1045,9 @@ class SalonVisitsIntegrationTest {
         Map<String, Object> offer = offer(20, List.of(haircut), "2026-11-12", "2026-11-14", "12:00", "16:00");
         Reply preview = post("/salon/offers/preview", offer, owner);
         assertThat(preview.status()).as(preview.text()).isEqualTo(200);
-        assertThat(field(preview.body(), "customers")).isEqualTo(1);   // Alice only
+        // Alice only; no number below 5, for older apps 0
+        assertThat(field(preview.body(), "customers")).isEqualTo(0);
+        assertThat(field(field(preview.body(), "message"), "goes")).isEqualTo(true);
         Map<?, ?> previewed = byService(field(preview.body(), "services"), haircut);
         assertThat(previewed.get("name")).isEqualTo("Haircut");
         assertThat(previewed.get("pricePaise")).isEqualTo(15000);
@@ -1045,8 +1058,9 @@ class SalonVisitsIntegrationTest {
         Reply published = post("/salon/offers", offer, owner);
         assertThat(published.status()).as(published.text()).isEqualTo(201);
         assertThat(field(published.body(), "state")).isEqualTo("UPCOMING");
-        assertThat(field(published.body(), "notified")).isEqualTo(1);
+        assertThat(field(published.body(), "notified")).isEqualTo(0);
         UUID offerId = UUID.fromString((String) field(field(published.body(), "offer"), "id"));
+        assertThat(offerMessages.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT user_id FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = 'PUSH'",
                 UUID.class)).containsExactly(alice);
         assertThat(jdbc.queryForObject("SELECT title FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = 'PUSH'",

@@ -11,7 +11,7 @@ public enum JobStatus {
      * or (SMS) the daily booking-SMS limit for the person or for everyone was reached.
      */
     FAILED,
-    /** The subject changed (booking cancelled or moved) before it went out. */
+    /** Before it went out, the subject changed (booking cancelled or moved) or the person stopped that salon's messages. */
     CANCELLED,
     /**
      * Nowhere to send it: Web Push, the person has no device that accepts notifications; SMS, the type's template

@@ -1,6 +1,7 @@
 package in.apnidukan.shops.service;
 
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.text.Gstin;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -13,8 +14,8 @@ class ShopTextTest {
 
     @Test
     void gstinCheckCharacterMatchesRealNumbers() {
-        assertThat(ShopService.gstinCheckChar("27AAPFU0939F1ZV")).isEqualTo('V');
-        assertThat(ShopService.gstinCheckChar("29AAGCB7383J1Z4")).isEqualTo('4');
+        assertThat(Gstin.checkChar("27AAPFU0939F1ZV")).isEqualTo('V');
+        assertThat(Gstin.checkChar("29AAGCB7383J1Z4")).isEqualTo('4');
     }
 
     @Test

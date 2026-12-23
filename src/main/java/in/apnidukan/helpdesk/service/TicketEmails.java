@@ -18,7 +18,10 @@ import java.util.Map;
  */
 final class TicketEmails {
 
-    /** How much of the person's own message the acknowledgement quotes back. */
+    /**
+     * How much of their last message our reply quotes. An acknowledgement gives back the whole complaint (the
+     * Consumer Protection (E-Commerce) Rules: with a copy of it).
+     */
     static final int QUOTE = 1000;
 
     private static final String KEY = "email.ticket.";
@@ -26,30 +29,39 @@ final class TicketEmails {
     private static final List<String> KEYS = List.of("ackSubject", "hi", "hiName", "ack", "yourMessage", "addMore",
             "signature", "signedBy", "resolved", "replyMore", "youWrote", "yourRequest", "files.one", "files.other",
             "manualAck", "manualAckCall", "addedSubject", "added", "movedSubject", "moved", "reopenedSubject",
-            "reopened", "repliesApp", "repliesEmail", "appCustomer", "appPartner");
+            "reopened", "repliesApp", "repliesEmail", "appCustomer", "appPartner",
+            "wroteDown");
 
     private TicketEmails() {
     }
 
     /**
      * The acknowledgement support sends by hand to someone no reply reaches from here (BY_HAND): the ticket number and
-     * the day it will be resolved by ({@code dueBy}, in India's time, with the language's month name).
+     * the day it will be resolved by ({@code dueBy}, in India's time, with the language's month name), and all of what
+     * they wrote.
      */
-    static String manualAck(Ticket t, Instant dueBy, Language language) {
+    static String manualAck(Ticket t, Instant dueBy, String message, Language language) {
         Language l = usable(language);
         String due = DateTimeFormatter.ofPattern("d MMMM yyyy", l.locale()).withZone(ZoneId.of("Asia/Kolkata"))
                 .format(dueBy);
-        return text(l, "manualAck", Map.of("ticket", t.label(), "due", due));
+        return text(l, "manualAck", Map.of("ticket", t.label(), "due", due))
+                + copy(text(l, "yourMessage", Map.of()), message);
     }
 
     /**
-     * The same acknowledgement for a call or a letter: the ticket number and the day, without "reply to this email".
+     * The same acknowledgement for a call or a letter: the ticket number and the day, without "reply to this email", and
+     * what support wrote down.
      */
-    static String manualAckCall(Ticket t, Instant dueBy, Language language) {
+    static String manualAckCall(Ticket t, Instant dueBy, String message, Language language) {
         Language l = usable(language);
         String due = DateTimeFormatter.ofPattern("d MMMM yyyy", l.locale()).withZone(ZoneId.of("Asia/Kolkata"))
                 .format(dueBy);
-        return text(l, "manualAckCall", Map.of("ticket", t.label(), "due", due));
+        return text(l, "manualAckCall", Map.of("ticket", t.label(), "due", due))
+                + copy(text(l, "wroteDown", Map.of()), message);
+    }
+
+    private static String copy(String heading, String message) {
+        return message == null || message.isBlank() ? "" : "\n\n" + heading + "\n" + quoted(message);
     }
 
     static String ackSubject(Ticket t) {
@@ -66,7 +78,7 @@ final class TicketEmails {
 
     /**
      * "We've got it": sent once the ticket is made and given to someone.
-     * @param message their message, quoted back; null for an email whose sender couldn't be proven (the address may
+     * @param message their message, quoted back whole; null for an email whose sender couldn't be proven (the address may
      *                not be theirs, so nothing they wrote is sent to it)
      */
     static String ackBody(Ticket t, String name, String message, Language language) {
@@ -80,9 +92,18 @@ final class TicketEmails {
                 + text(l, "signature", Map.of());
     }
 
+    /** All of a message, each line quoted. */
     private static String quoted(String message) {
-        String cut = message.length() <= QUOTE ? message : message.substring(0, QUOTE) + "…";
-        return cut.replaceAll("(?m)^", "> ");
+        return message.replaceAll("(?m)^", "> ");
+    }
+
+    /** Its first QUOTE letters, never half of one that takes two. */
+    static String shortened(String message) {
+        if (message.length() <= QUOTE) {
+            return message;
+        }
+        int end = Character.isHighSurrogate(message.charAt(QUOTE - 1)) ? QUOTE - 1 : QUOTE;
+        return message.substring(0, end) + "…";
     }
 
     static String addedSubject(Ticket t, Language language) {
@@ -193,7 +214,7 @@ final class TicketEmails {
                 + "\n\n"
                 + (agentName == null || agentName.isBlank() ? text(l, "signature", Map.of())
                 : text(l, "signedBy", Map.of("name", firstName(agentName))))
-                + (theirLast == null ? "" : "\n\n" + text(l, "youWrote", Map.of()) + "\n" + quoted(theirLast));
+                + (theirLast == null ? "" : "\n\n" + text(l, "youWrote", Map.of()) + "\n" + quoted(shortened(theirLast)));
     }
 
     /** "(We sent 2 files with this reply. See them in the Clozest app: ...)": under a reply that came with files. */

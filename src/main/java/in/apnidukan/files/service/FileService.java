@@ -260,7 +260,7 @@ public class FileService {
     private CurrentUser shopStaff() {
         CurrentUser user = currentUser.requireShop();
         if ("BARBER".equals(user.role())) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "NOT_ALLOWED", "Barbers can't use the shop's files.");
+            throw new ApiException(HttpStatus.FORBIDDEN, "NOT_ALLOWED", "Staff can't use the shop's files.");
         }
         return user;
     }

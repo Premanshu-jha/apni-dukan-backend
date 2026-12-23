@@ -24,8 +24,8 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The salon_offers, salon_offer_services, salon_offer_prices (V282) and salon_offer_mutes tables, and the offer switch
- * in salon_customer_prefs (V37), in plain SQL.
+ * The salon_offers, salon_offer_services, salon_offer_prices (V282) tables, and the offer switch in
+ * salon_customer_prefs (V37), in plain SQL. Who stopped one salon's offers: SalonStopStore.
  */
 @Repository
 public class SalonOfferStore {
@@ -50,23 +50,37 @@ public class SalonOfferStore {
             , (SELECT count(DISTINCT s.appointment_id) FROM appointment_services s
                JOIN appointments a ON a.id = s.appointment_id
                WHERE s.offer_id = o.id AND a.kind = 'BOOKING'
-                 AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON')) AS bookings
-            FROM salon_offers o WHERE o.shop_id = ?
+                 AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON')) AS bookings,
+            m.offer_id IS NOT NULL AS has_message, m.due_at, m.told, m.sent_at,
+            m.due_at IS NOT NULL AND EXISTS (SELECT 1 FROM salon_offer_messages b JOIN salon_offers p ON p.id = b.offer_id
+                WHERE b.shop_id = o.shop_id AND b.due_at IS NOT NULL
+                  AND (p.created_at, p.id) < (o.created_at, o.id)) AS after_another
+            FROM salon_offers o LEFT JOIN salon_offer_messages m ON m.offer_id = o.id""";
+
+    private static final String LIST = LISTED + """
+             WHERE o.shop_id = ?
             ORDER BY (o.ended_at IS NULL AND o.ends_on >= ?) DESC, o.created_at DESC, o.id LIMIT ?""";
+
+    /**
+     * Everyone who could get an offer message if they take them (RECIPIENTS before the switches). What the owner is told
+     * is decided from these, so it never changes when somebody stops his messages. One parameter: the salon, twice.
+     */
+    static final String VISITORS = "SELECT DISTINCT a.customer_id FROM appointments a "
+            + "CROSS JOIN (SELECT ?::uuid AS id) s JOIN users u ON u.id = a.customer_id WHERE a.shop_id = ? "
+            + "AND a.customer_id IS NOT NULL AND "
+            + SalonMessageRules.BOOKED_AND_CAME + " AND " + SalonMessageRules.OUTSIDER;
+
+    /** Whether r.customer_id (r: VISITORS) takes this salon's offers. One parameter: the salon. */
+    static final String TAKES_OFFERS = """
+            NOT EXISTS (SELECT 1 FROM salon_customer_prefs p WHERE p.user_id = r.customer_id AND NOT p.salon_offers)
+              AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = r.customer_id AND x.shop_id = ?)""";
 
     /**
      * The salon's past customers an offer message goes to: anyone who completed an online booking there, whose
      * account isn't deleted, who doesn't work in it (owner, helper or barber), and who hasn't switched offer messages
-     * off (from every salon, or from this one). One parameter: the salon, five times.
+     * off (from every salon, or from this one). One parameter: the salon, three times.
      */
-    private static final String RECIPIENTS = """
-            SELECT DISTINCT a.customer_id FROM appointments a
-            JOIN users u ON u.id = a.customer_id AND u.deleted_at IS NULL
-            WHERE a.shop_id = ? AND a.kind = 'BOOKING' AND a.status = 'COMPLETED' AND a.customer_id IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = a.customer_id AND m.shop_id = ?)
-              AND NOT EXISTS (SELECT 1 FROM salon_customer_prefs p WHERE p.user_id = a.customer_id
-                              AND NOT p.salon_offers)
-              AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = a.customer_id AND x.shop_id = ?)""";
+    static final String RECIPIENTS = "SELECT r.customer_id FROM (" + VISITORS + ") r WHERE " + TAKES_OFFERS;
 
     private final JdbcTemplate jdbc;
 
@@ -74,8 +88,16 @@ public class SalonOfferStore {
         this.jdbc = jdbc;
     }
 
-    /** An offer and how many bookings (not cancelled) were made with it. */
-    public record Listed(SalonOffer offer, int bookings) {
+    /** An offer, how many bookings (not cancelled) were made with it, and its message (null: none was noted, V283). */
+    public record Listed(SalonOffer offer, int bookings, Message message) {
+    }
+
+    /**
+     * @param dueAt        when it goes, or goes on; null once it is done
+     * @param sentAt       when it went; null when it hasn't, or was dropped
+     * @param afterAnother an offer published before this one has a message waiting: that one goes first
+     */
+    public record Message(Instant dueAt, int told, Instant sentAt, boolean afterAnother) {
     }
 
     public void insert(SalonOffer o, UUID by) {
@@ -149,15 +171,18 @@ public class SalonOfferStore {
      * (so each can be ended), then the rest; newest first within each.
      */
     public List<Listed> list(UUID shopId, LocalDate today, int limit) {
-        return jdbc.query(LISTED, (rs, i) -> new Listed(offer(rs, i), rs.getInt("bookings")), shopId, today, limit);
+        return jdbc.query(LIST, SalonOfferStore::listed, shopId, today, limit);
     }
 
-    /** How many online bookings (not cancelled) were made with this offer; walk-ins priced with it don't count. */
-    public int bookings(UUID offerId) {
-        Integer n = jdbc.queryForObject("SELECT count(DISTINCT s.appointment_id) FROM appointment_services s "
-                + "JOIN appointments a ON a.id = s.appointment_id WHERE s.offer_id = ? AND a.kind = 'BOOKING' AND a.status NOT IN "
-                + "('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON')", Integer.class, offerId);
-        return n == null ? 0 : n;
+    /** One offer as list() has it. */
+    public Listed listed(UUID offerId) {
+        return jdbc.queryForObject(LISTED + " WHERE o.id = ?", SalonOfferStore::listed, offerId);
+    }
+
+    private static Listed listed(ResultSet rs, int i) throws SQLException {
+        return new Listed(offer(rs, i), rs.getInt("bookings"), !rs.getBoolean("has_message") ? null
+                : new Message(instant(rs, "due_at"), rs.getInt("told"), instant(rs, "sent_at"),
+                        rs.getBoolean("after_another")));
     }
 
     /** One of the salon's offers, its row locked until the transaction ends. */
@@ -172,16 +197,9 @@ public class SalonOfferStore {
                 AppointmentStore.at(now), offerId);
     }
 
-    /** Who an offer message from this salon goes to (see RECIPIENTS). */
-    public List<UUID> recipients(UUID shopId) {
-        return jdbc.queryForList(RECIPIENTS + " ORDER BY 1", UUID.class, shopId, shopId, shopId);
-    }
-
-    /** How many people an offer message from this salon would go to now. */
-    public int countRecipients(UUID shopId) {
-        Integer n = jdbc.queryForObject("SELECT count(*) FROM (" + RECIPIENTS + ") r", Integer.class,
-                shopId, shopId, shopId);
-        return n == null ? 0 : n;
+    /** How many got its message, once nothing more of it goes (until then: how many were expected). */
+    public void setNotified(UUID offerId, int people) {
+        jdbc.update("UPDATE salon_offers SET notified = ? WHERE id = ? AND notified <> ?", people, offerId, people);
     }
 
     // ---------- the customer's switches ----------
@@ -207,23 +225,9 @@ public class SalonOfferStore {
                 customerId, shopId));
     }
 
-    public boolean muted(UUID customerId, UUID shopId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_offer_mutes WHERE "
-                + "user_id = ? AND shop_id = ?)", Boolean.class, customerId, shopId));
-    }
-
-    public void setMuted(UUID customerId, UUID shopId, boolean muted, Instant now) {
-        if (muted) {
-            jdbc.update("INSERT INTO salon_offer_mutes (user_id, shop_id, created_at) VALUES (?, ?, ?) "
-                    + "ON CONFLICT DO NOTHING", customerId, shopId, AppointmentStore.at(now));
-        } else {
-            jdbc.update("DELETE FROM salon_offer_mutes WHERE user_id = ? AND shop_id = ?", customerId, shopId);
-        }
-    }
-
-    /** A deleted account: its choices about salons' offers go (the general switch goes with the prefs row). */
-    public void forget(UUID customerId) {
-        jdbc.update("DELETE FROM salon_offer_mutes WHERE user_id = ?", customerId);
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime t = rs.getObject(column, OffsetDateTime.class);
+        return t == null ? null : t.toInstant();
     }
 
     private static SalonOffer offer(ResultSet rs, int i) throws SQLException {

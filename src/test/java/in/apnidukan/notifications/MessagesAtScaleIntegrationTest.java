@@ -304,7 +304,7 @@ class MessagesAtScaleIntegrationTest {
     private NotificationSendJob ownSender() {
         return new NotificationSendJob(store, deviceStore,
                 new in.apnidukan.notifications.repo.TeamDeviceStore(jdbc), pushSender, AppPushSender.OFF, textMessages, smsTemplates, userDirectory,
-                rateLimiter, 100_000, 1000, 5, 4, 2, 50, 180_000, 50, CLOCK, false);
+                rateLimiter, messages -> java.util.Set.of(), 100_000, 1000, 5, 4, 2, 50, 180_000, 50, CLOCK, false);
     }
 
     @Test

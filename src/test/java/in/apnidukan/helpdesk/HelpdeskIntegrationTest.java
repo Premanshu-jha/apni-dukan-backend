@@ -824,8 +824,10 @@ class HelpdeskIntegrationTest {
     void anUnprovenReplyIsNeverAdded() throws Exception {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question from the app first");
+        long emails = count("ticket_emails");
         assertThat(inbound(email("9000000003@test.in", "", "Re: [CLZ-1001] x", "Forged words", "<u1@x>", false)).body())
                 .isEqualTo(Map.of("result", "IGNORED"));
+        assertThat(count("ticket_emails")).as("no acknowledgement, so no copy of the words").isEqualTo(emails);
         // With a file: not stored either. The same on a ticket with no account
         emailTicket("vikram@gmail.com", null, "Files", "My haircut went wrong");
         for (String from : List.of("9000000003@test.in", "vikram@gmail.com")) {
@@ -2075,8 +2077,8 @@ class HelpdeskIntegrationTest {
         assertThat((String) field(ack.get(0), "text")).contains("CLZ-1001")
                 .contains("We'll resolve it by 19 November 2026");
         // For a call or a letter: the same without "reply to this email"
-        assertThat((String) field(ack.get(0), "callText")).endsWith("We'll resolve it by 19 November 2026.")
-                .doesNotContain("reply");
+        assertThat((String) field(ack.get(0), "callText")).endsWith("We'll resolve it by 19 November 2026.\n\n"
+                + "What we wrote down:\n> The barber cut my hair too short.\n> I want a refund.").doesNotContain("reply");
         assertThat(field(made.body(), "replyVia")).isEqualTo("BY_HAND");
         assertThat(field(made.body(), "requesterId")).isNull();
         assertThat(field(made.body(), "matchedByWhatsApp")).isEqualTo(false);
