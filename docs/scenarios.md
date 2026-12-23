@@ -1892,7 +1892,7 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
 | 41.1 | A friend opens a salon's link | Name, area, kind, rating, hours, services with prices, registration, directions | WPI `theLinkSays…` | OK-tested |
-| 41.2 | Someone looks for more in the answer | No staff, owner, phone, street line, shop number, or how many times are free | WPI `theLinkSays…`, `aFreeDay…` | OK-tested |
+| 41.2 | Someone looks for more in the answer | No staff, owner, phone, street line, or how many times are free | WPI `theLinkSays…`, `aFreeDay…` | OK-tested |
 | 41.3 | The short link; typed in capitals; a shop number in its place | The same page; the same page; 404 | WPI `theShortLink…`, WPT `aShortLink…`, LCT | OK-tested |
 | 41.4 | No rating yet; 1 to 4; 5 | `count` 0; `fewerThan5`; the average and the number | WPI `ratingsUnderFive…` | OK-tested |
 | 41.5 | Before it opens, while open, after it closed, a holiday | `opensAt`; `openUntil`; neither; `closedToday` | WPI `openNow…` | OK-tested |
@@ -1924,4 +1924,51 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 | 41.31 | A photo that can't be read | No copy; the others go on | PPI `aPhotoThatCant…` | OK-tested |
 | 41.32 | The public bucket isn't set up, or is the main one by mistake | No photos on the page; the server refuses to start | PPB, PPJ `withoutAPublicStore…` | OK-tested |
 | 41.33 | WhatsApp keeps a preview's picture after it was changed | WhatsApp's own copy, out of our reach | by reading | N/A-v1 |
-| 41.34 | The owner wants his phone on the page | Not there: no switch for it yet | WPI `theLinkSays…` | GAP (planned) |
+| 41.34 | The owner wants his phone on the page | Not there, also with "Show my number" on his card | WPI `theLinkSays…` | GAP (planned) |
+
+## 42. Salon cards (V290; `feat/part-c-cards-2026-12` on `feat/part-c-2026-12`)
+
+Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `SLT` = `SocialLinkTest`, `CST` = `CardSalonTest`, `CWT` = `CardWordsTest`, `WPI` = `SalonWebPageIntegrationTest`, `PPI` = `PublicPhotosIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 42.1 | Nothing chosen yet; what he may choose | Both kinds `NONE`; approved photos only, the front one first; the kind of salon, his first services | OCI `beforeHeChooses…` | OK-tested |
+| 42.2 | A card chosen, the same again (a double tap), changed while on | Kept whole; nothing written; "On since" stays, one card a kind | OCI `aCardIsKeptWhole…` | OK-tested |
+| 42.3 | Words with a phone number (also spelled apart, in Hindi digits, behind a hidden joiner), a link, over 100 characters, two lines | 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `VALIDATION_FAILED` | CWT all, OCI `whatDoesntFit…` | OK-tested |
+| 42.4 | Telugu words typed with joiners | Kept as typed | CWT `ordinaryWords…` | OK-tested |
+| 42.5 | A birthday design on the other card, number 0 or an unknown one, a link or his number on a birthday card, line and words together | 400 on that field | OCI `whatDoesntFit…` | OK-tested |
+| 42.6 | A line of another kind of salon; `SERVICES` with one service; `BRIDAL` without; chair or pole for a spa | 400 on `line` or `design` | OCI `theLinesFollow…`, CST `eachKind…` | OK-tested |
+| 42.7 | Another salon's photo, or one our team hasn't approved | 400 `PHOTO_NOT_APPROVED` | OCI `whatDoesntFit…` | OK-tested |
+| 42.8 | A link to each of the ten sites, with tracking, from the phone's site, a name alone | A clean address of the site; says which app it opens | SLT `aKnownPage…`, OCI `theLinkIsRead…` | OK-tested |
+| 42.9 | A site's own redirect page, a login, its home page, `..`, `%`, two ids | `NOT_THIS_PAGE` | SLT `theRightSite…` | OK-tested |
+| 42.10 | `youtube.com@evil.com`, a port, a look-alike or hidden letter, `javascript:`, two lines | `NOT_A_LINK` | SLT `notALink…` | OK-tested |
+| 42.11 | `youtube.com.evil.com`, a site in the query, another subdomain; bit.ly; `http`; WhatsApp | `NOT_SOCIAL`, `SHORT_LINK`, `NOT_HTTPS`, `WHATSAPP` | SLT `anotherWebsite`, `theOtherReasons…` | OK-tested |
+| 42.12 | A helper, a customer, nobody signed in, another owner | 403, 404, 401; his own salon only | OCI `onlyTheOwner…` | OK-tested |
+| 42.13 | Two phones save at once | One of the two cards, whole | OCI `ofTwoPhones…` | OK-tested |
+| 42.14 | The trial or plan ends; Grow again; Pro | `PLAN`: saved, no reminder; may be stopped, not changed; goes again by itself | OCI `onStart…` | OK-tested |
+| 42.15 | Suspended, no come-back time on any service, not approved yet | `OFF_THE_APP`, `REMINDERS_OFF`, `NOT_LIVE` (he may choose) | OCI `theStateSays…` | OK-tested |
+| 42.16 | A reminder with a card, read by an older app | The whole message as text, without the salon's line; opens the salon | OCI `aReminderCarries…` | OK-tested |
+| 42.17 | He changes or stops the card after it was sent | Hers stays as it was; the next message has the new one, or words with his line | OCI same | OK-tested |
+| 42.18 | He switches his number off | Gone at once: the cards sent before, the salon's page | OCI same | OK-tested |
+| 42.19 | A birthday wish with a card | Without link and number; never on WhatsApp | OCI `aWishCarries…` | OK-tested |
+| 42.20 | A service named on it, or its photo, goes before a message is sent | "Time for a fresh look?", the front photo, without "Made with AI" | OCI `whatWasTrue…` | OK-tested |
+| 42.21 | Its photo is taken down after it was sent | The card without a photo | OCI same | OK-tested |
+| 42.22 | Somebody else's card: opened, counted, reported | 404, ignored, 404 | OCI `nobodyElses…` | OK-tested |
+| 42.23 | Seen, opened, link, Call: twice, out of order, from two phones | Each once; the later ones imply the earlier | OCI `eachStep…` | OK-tested |
+| 42.24 | 4 people, 5, 12; booked, cancelled since, before seeing it, after 14 days; 31 days later | No number, 5, 10; only the bookings that count; no number | OCI same | OK-tested |
+| 42.25 | 51 cards in one call, none, an unknown step, 61 calls a minute | 400, 400, 400, 429 | OCI `aBatch…` | OK-tested |
+| 42.26 | "Tell us" twice at once, then with another reason | One message in her chat; the salon isn't told | OCI `tellUs…` | OK-tested |
+| 42.27 | An 11th card reported in 24 hours | 429 `TOO_MANY_REPORTS`; one already told is fine | OCI `tenReports…` | OK-tested |
+| 42.28 | Our team takes a card off | Gone for everyone at once, in every version with that part, also from a list the app kept; the messages stay; the owner is told once, in Hindi | OCI `ourTeam…` | OK-tested |
+| 42.29 | He chooses the same link again; another; the take-off was a mistake | 409 `CARD_TAKEN_OFF`; fine; seen again | OCI same | OK-tested |
+| 42.30 | Taken off for a link it doesn't have; by the owner, a customer, a field agent | 400; 403 | OCI `aReason…`, `ourTeam…` | OK-tested |
+| 42.31 | The salon is suspended and back | Hidden, then as before | OCI `aSuspended…` | OK-tested |
+| 42.32 | The salon closes | Cards end; words and link in the locked copy only | OCI `aClosed…` | OK-tested |
+| 42.33 | The salon is handed over; also by an older server | The new owner has none, and no card shows either owner's number | OCI `theNextOwner…`, `aCardAnOlderServer…` | OK-tested |
+| 42.34 | A customer deletes their account | Every card they got goes | OCI `aDeletedAccount…` | OK-tested |
+| 42.35 | 89 days, 91 days | There; gone, also before the clean-up runs; unused versions go | OCI `afterNinety…` | OK-tested |
+| 42.36 | His own words are rude, or name another salon | They go out; a report takes them off | by reading | N/A-v1 |
+| 42.37 | A page behind a link turns private or bad later | We don't open links: only "Tell us" catches it | by reading | N/A-v1 |
+| 42.38 | Someone opens the salon's web page while his card is on; only a birthday card; stopped, Start, paused, taken off | The card and its link; none; none within half a minute, and back by itself | WPI `theCardForTheNextVisit…` | OK-tested |
+| 42.39 | The card's photo on the web page: before its copy is up, after, taken away since | No photo; the public copy; the front one | PPI `theCardShows…` | OK-tested |
+| 42.40 | The front photo was ticked "made with AI" | The card says so; WhatsApp's preview takes another photo | PPI same | OK-tested |
