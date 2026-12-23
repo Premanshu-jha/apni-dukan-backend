@@ -38,6 +38,30 @@ public final class TestPictures {
         return jpeg(image);
     }
 
+    /** Covered with the square corner marks of QR codes, but no code: made to keep a reader busy. */
+    public static byte[] marks(int across, int down) throws IOException {
+        BufferedImage image = new BufferedImage(1280, 1280, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        g.setColor(Color.WHITE);
+        g.fillRect(0, 0, 1280, 1280);
+        int step = 1280 / Math.max(across, down);
+        int unit = Math.max(1, (step - 4) / 7);
+        for (int i = 0; i < across; i++) {
+            for (int j = 0; j < down; j++) {
+                int x = i * step + 2;
+                int y = j * step + 2;
+                g.setColor(Color.BLACK);
+                g.fillRect(x, y, 7 * unit, 7 * unit);
+                g.setColor(Color.WHITE);
+                g.fillRect(x + unit, y + unit, 5 * unit, 5 * unit);
+                g.setColor(Color.BLACK);
+                g.fillRect(x + 2 * unit, y + 2 * unit, 3 * unit, 3 * unit);
+            }
+        }
+        g.dispose();
+        return jpeg(image);
+    }
+
     private static BufferedImage picture(int number) {
         BufferedImage image = new BufferedImage(1200, 1000, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();

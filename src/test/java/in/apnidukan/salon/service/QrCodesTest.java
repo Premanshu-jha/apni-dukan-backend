@@ -17,6 +17,13 @@ class QrCodesTest {
     }
 
     @Test
+    void aPictureCoveredWithCornerMarksDoesntKeepTheCheckBusy() throws IOException {
+        byte[] marks = TestPictures.marks(40, 40);
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                () -> QrCodes.readable(marks));
+    }
+
+    @Test
     void whatIsntAPictureHasNone() {
         assertThat(QrCodes.readable(new byte[] {1, 2, 3})).isFalse();
     }
