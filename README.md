@@ -973,7 +973,7 @@ their language, his own words as typed.
 - **What he may choose** (`CardDesign`, `CardSalon`): lines by the kind of salon, as in the apps; no chair or barber's pole for
   a spa; `SERVICES` with two services or more, `BRIDAL` with a bridal one. If that, or the photo, isn't true any more when a
   message goes, it is put right then (`CardLine.trueFor`, the front photo). Own words: at most 100 characters, the rules of a
-  message's line. They aren't checked by anyone before they go; `check_state` is kept for that.
+  message's line. They, and his own picture (design 0), are checked first: "Own pictures and words" below.
 - **The link** (`SocialLink`): only its text is read, the server never opens it. `https`, a site and a kind of page on the
   list, so no redirect page of theirs gets through; what is kept is a clean address built from the parts we knew. No short
   links but `youtu.be`, `fb.watch` and Facebook's own share links. None on a birthday card, nor a number.
@@ -1011,6 +1011,65 @@ page once the website's own copy runs out (5 minutes at most). A photo said to b
 the photo to the card's colours). And the apps read the photos as data to make a picture for sharing, so the R2 bucket (`R2_BUCKET`) must
 answer both apps' addresses: in its CORS policy (see "The salon video") `https://partner-app.clozest.in` and
 `https://app.clozest.in` with `GET` and `HEAD` (`PUT` stays for the partner app only).
+
+### Own pictures and words (V291)
+
+An owner may put his own picture on a card (`design` 0; `POST /files` with purpose `CARD_PHOTO`, JPEG or PNG up to 10 MB, only
+the owner) and his own words on any card but the quiet one. No customer sees either before it is checked.
+
+```mermaid
+flowchart LR
+    A["Use this"] --> B{"New picture<br/>or new words?"}
+    B -- no --> ON["The salon's card"]
+    B -- yes --> C["The next card: waits<br/>(the card before goes on)"]
+    C --> D["Smaller model"]
+    D -- "plainly fine" --> ON
+    D -- "anything else" --> E["Bigger model"]
+    E -- fine --> ON
+    E -- "no, with a reason,<br/>or not sure" --> R["Refused: he is told why"]
+    R -- "Is this a mistake?" --> P["Our team"]
+    E -- "no answer in 24 hours, or the<br/>text talks to the checker" --> P
+    P -- yes --> ON
+    P -- no --> R
+```
+
+- **The next card** (`salon_cards.is_next`): a version beside the current one, at most one a kind. A database rule keeps what
+  isn't checked from ever being current. Another "Use this" replaces it, `DELETE …/next` puts it away. Stopping the card
+  while the next one waits means that one doesn't start by itself.
+- **Checked once:** a picture (by its file, and the same file again is the same row, by its SHA-256) or words found fine on
+  one of this owner's cards aren't checked again; refused ones can't be tried again for 30 days (409 `CARD_REFUSED`).
+- **What is sent to the AI** (`AnthropicCardChecker`; the question is in `src/main/resources/card-check`): the picture as drawn
+  again by us, the words, and the question. Not the salon's name, nor anything about a person. The AI only reports what it
+  sees; `CardCheckRules` decides, and `SalonNames` compares the names it read with the salon's own. Text in a picture is
+  something to report, never an instruction; text that talks to the checker goes to a person, also when only our own pattern
+  sees it. A QR code a phone could read is found in code (`QrCodes`), before anything is asked.
+- **`CardCheckJob`**, every 15 seconds, one server at a time, no transaction open while it reads a picture or asks. A server
+  takes a check for 15 minutes; an answer counts only for the try it was asked in, and only while that card is still the next
+  one (`CardVerdicts` holds the salon's and the owner's rows, as every save does). No answer: again after 1, 2, 4 ... minutes,
+  at most an hour. An answer we can't use: the bigger model, then three times. Nothing passes unchecked.
+- **The limit a day** (`CARD_CHECK_USD_PER_DAY`, India's day): a question's highest cost is held in the same statement that
+  looks at the limit, so servers can't go over it together. Over it, checks wait until tomorrow and the super admins get one
+  email. Also one a day when the AI refuses our account.
+- **A salon's limits:** 10 checks a day, 40 in 30 days (429 `CARD_CHECKS_LIMIT`). Five refusals in 30 days, not counting
+  photos that are only dark, unclear or unsure, stop own pictures and words (409 `CARD_OWN_STOPPED`) until our team allows
+  them again.
+- **"Made with AI"** is on the card when he ticks it, when the file says so (`AiMark`, read before the photo is drawn again
+  without what is hidden in it), when the bigger model is sure, or when our team adds it after a complaint
+  (`POST /admin/salon-cards/{id}/made-with-ai`). He can only take off his own tick.
+- **A sexual picture of somebody who may be under 18** is locked: no link to it for our team or in the owner's answers, own
+  pictures stopped, the file kept, one email to the super admins. What is done then is in the written procedure.
+- **Files:** a picture on no card any more goes by itself (`SalonCardCleanupJob`): never used after a day, refused after 30,
+  sent with the last message that has it (90). As for every file taken out of use, its bytes follow a year later. A closed
+  salon's go with its other photos, a former owner's when he leaves.
+- **On the salon web page** the picture of the card for the next visit has a public copy while it goes out, by the job for the
+  salon's photos (V291's triggers); it is never among the salon's photos nor the preview.
+- **Before switching it on:** `tools/card-check/measure.py` asks the same question about a folder of real photos.
+
+| Call | Who | |
+| --- | --- | --- |
+| `PUT /api/v1/salon/cards/{kind}` | the owner | also 400 `CARD_PICTURE_GONE`; 409 `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`, `CARD_REFUSED` (`details` part, reason); 429 `CARD_CHECKS_LIMIT` |
+| `DELETE /{kind}/next`, `POST /{kind}/next/ask` | the owner | 409 `NOTHING_REFUSED` |
+| `GET /api/v1/admin/salon-cards/checks`, `/checks/{id}`, `POST /checks/{id}/yes`, `/no`, `/checks/allow/{shopId}` | support people, super admins | 404 `CHECK_NOT_FOUND`; 409 `CHECK_OVER` |
 
 ## Salon offers
 
@@ -2212,7 +2271,8 @@ curl "http://localhost:8080/api/v1/files/<id>/link" -H "Authorization: Bearer <a
 curl -X DELETE "http://localhost:8080/api/v1/files/<id>" -H "Authorization: Bearer <accessToken>"
 ```
 
-`purpose` is one of `SHOP_PHOTO`, `OWNER_PHOTO`, `STAFF_PHOTO` (a salon barber), `BILL`, `RECEIPT`. A barber's
+`purpose` is one of `SHOP_PHOTO`, `OWNER_PHOTO`, `STAFF_PHOTO` (a salon barber), `CARD_PHOTO` (the owner's own picture for
+his card, only the owner), `BILL`, `RECEIPT`. A barber's
 sign-in can't use files at all (403). Accepted types: JPEG, PNG, WEBP, PDF (checked from the
 file's bytes, not its name), up to 10 MB. Another shop's file returns `404`.
 
@@ -4526,6 +4586,14 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
 
+### API changes for own pictures and words (V291; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/cards` | adds `own`, and `next` on each card; `state` may be `CHECKING` or `REFUSED` | partner app: "My own photo", the card being checked, why it was refused |
+| `POST /files` | takes `CARD_PHOTO` | partner app: the upload |
+| `/admin/salon-cards/checks` | new | admin app: "A person must decide" |
+
 ### API changes for the salon cards (V290; deploy the backend first; old apps keep working)
 
 Only added calls and fields; see "Salon cards".
@@ -5486,6 +5554,9 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `R2_ATTEMPT_TIMEOUT` / `R2_CALL_TIMEOUT` | `5s` / `15s` | One try of an R2 call / the whole call with retries (links are signed locally; deletes) |
 | `R2_UPLOAD_TIMEOUT` | `60s` | One try of an upload to R2 (up to 10 MB); the whole upload with retries at most twice that |
 | `SALON_READS_PER_MINUTE` | 60 | Salon pages, service lists and free-time checks per person per minute (then 429) |
+| `CARD_CHECK_ON`, `CARD_CHECK_AI_KEY` | false, none | The check of own card pictures and words; its own key. Off: new ones are refused (409 `CARD_CHECK_OFF`) |
+| `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
+| `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Its reads a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
 | `SALON_WEB_PAGE_READS_AT_ONCE` | 3 | How many of them one server works out at the same moment (then 503) |
@@ -5612,6 +5683,10 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V291** (own pictures and words): three new, empty tables, columns with a constant default on `salon_cards` (empty until this
+release) and `files` (no rewrite), an index on `files` of rows there are none of yet, two triggers on `salon_cards`. Rolled
+back, an older server ignores them: a card waiting for its check stays unseen, since it is never the current one.
 
 **V290** (salon cards): the new, empty `salon_cards` and `salon_card_sends`; their keys take a short lock on `shops` and `users`.
 Rolled back, an older server ignores both tables: messages go without cards, and an
