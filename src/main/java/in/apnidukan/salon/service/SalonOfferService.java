@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.notify.MessageText;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.api.SalonOfferRequests.NewOffer;
@@ -62,8 +63,7 @@ public class SalonOfferService {
      */
     static final String TYPE = "BOOKING_OFFER";
 
-    private static final String DAY_PATTERN = "d MMM";
-    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern(DAY_PATTERN, Locale.ENGLISH);
+    private static final DateTimeFormatter DAY = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH);
     private static final DateTimeFormatter PAUSE = DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH)
             .withZone(SalonTime.ZONE);
 
@@ -74,11 +74,12 @@ public class SalonOfferService {
     private final SalonSetups setups;
     private final ShopDirectory shops;
     private final Notifications notifications;
+    private final OfferPrices prices;
     private final Clock clock;
 
     public SalonOfferService(SalonAccess access, SalonOfferStore offers, AppointmentStore appointments,
                              SalonOpenDayRepository openDays, SalonSetups setups, ShopDirectory shops,
-                             Notifications notifications, Clock clock) {
+                             Notifications notifications, OfferPrices prices, Clock clock) {
         this.access = access;
         this.offers = offers;
         this.appointments = appointments;
@@ -86,6 +87,7 @@ public class SalonOfferService {
         this.setups = setups;
         this.shops = shops;
         this.notifications = notifications;
+        this.prices = prices;
         this.clock = clock;
     }
 
@@ -94,8 +96,10 @@ public class SalonOfferService {
     public List<OwnerOffer> list(UUID userId) {
         Caller c = access.ownerOrHelper(userId);
         LocalDate today = today(clock.instant());
+        SalonSetups.Setup setup = setups.of(c.shopId());
+        List<BookedService> bookable = setup.bookable();
         return offers.list(c.shopId(), today, LIST_SIZE).stream()
-                .map(l -> ownerView(l.offer(), l.bookings(), today))
+                .map(l -> ownerView(l.offer(), l.bookings(), today, setup, bookable))
                 .toList();
     }
 
@@ -107,22 +111,31 @@ public class SalonOfferService {
     public List<TeamOffer> current(UUID userId) {
         Caller c = access.caller(userId);
         LocalDate today = today(clock.instant());
+        SalonSetups.Setup setup = setups.of(c.shopId());
+        List<BookedService> bookable = setup.bookable();
         return offers.current(c.shopId(), today).stream()
-                .map(o -> new TeamOffer(OfferView.of(o), o.startsOn().isAfter(today) ? OfferState.UPCOMING
-                        : OfferState.RUNNING))
+                .map(o -> new TeamOffer(OfferView.ofSalon(o, setup.services(), bookable),
+                        o.startsOn().isAfter(today) ? OfferState.UPCOMING : OfferState.RUNNING))
                 .toList();
     }
 
-    /** What publishing this offer would do: both prices of each service, and how many customers it would tell. */
+    /**
+     * What publishing this offer would do: each service's prices, with its lowest in the 30 days before, and how many
+     * customers it would tell (none when nothing in it is really lower).
+     */
     @Transactional(readOnly = true)
     public OfferPreview preview(UUID userId, NewOffer in) {
         Caller c = access.owner(userId);
         Checked checked = check(c, in, clock.instant());
-        return new OfferPreview(checked.priced(), offers.countRecipients(c.shopId()));
+        int lower = checked.lower().size();
+        return new OfferPreview(checked.priced(), lower == 0 ? 0 : offers.countRecipients(c.shopId()),
+                checked.offer().percentShown(checked.setup().bookable()), lower);
     }
 
     /**
-     * Publishes the offer (owner only) and queues its message to the salon's past customers at once. Checks, in
+     * Publishes the offer (owner only), fixes its prices in rupees with each service's lowest price of the 30 days
+     * before (OfferPrices), and queues its message to the salon's past customers at once (none when nothing in it is
+     * really lower: OfferMessage). Checks, in
      * order: the request's fields (400, before anything is read), the salon is live (409 SALON_NOT_LIVE), the times
      * and dates (400), the salon has services (409 NO_SERVICES) and these are among them (400), the first day inside
      * the booking window (409 OFFER_TOO_FAR), bookings not paused over its start (409 SALON_PAUSED), opening hours
@@ -136,28 +149,26 @@ public class SalonOfferService {
         Caller c = access.owner(userId);
         // Who to tell, read before the locks below (a big salon's read doesn't hold up its day): someone switching
         // offers off at this very moment may still get this one
-        List<UUID> to = offers.recipients(c.shopId());
+        List<UUID> past = offers.recipients(c.shopId());
         appointments.lockSalonCalendar(c.shopId());   // two offers published at once are checked one after the other
         // Bookings in progress finish first, and those after read the new offer (see ShopDirectory.holdAgainstBookings)
         shops.holdAgainstBookings(c.shopId());
         Instant now = clock.instant();
         Checked checked = check(c, in, now);
-        SalonOffer offer = new SalonOffer(UUID.randomUUID(), c.shopId(), in.percentOff(), checked.all(),
-                checked.all() ? Set.of() : checked.serviceIds(), in.startsOn(), in.endsOn(), checked.fromMin(),
-                checked.toMin(), null, to.size(), now);
+        List<UUID> to = checked.lower().isEmpty() ? List.of() : past;   // nothing really lower: nothing to tell
+        SalonOffer offer = checked.offer().told(to.size());
         offers.insert(offer, userId);
         if (!to.isEmpty()) {
-            String title = cut(offer.percentOff() + "% off at " + checked.salon().name(), 100);
-            String body = cut(what(checked) + " · " + when(offer) + ". Book in the app.", 500);
+            Notifications.Text text = OfferMessage.of(TYPE, checked.salon().name(), checked.lower(), offer);
+            String title = MessageText.cut(OfferMessage.englishTitle(text), MessageText.MAX_TITLE);
+            String body = MessageText.cut(OfferMessage.englishBody(text), MessageText.MAX_BODY);
             String url = "/salons/" + c.shopId() + "?offer=" + offer.id();
-            Notifications.Text text = Notifications.Text.of(TYPE, Map.of("percent", offer.percentOff(),
-                    "salon", checked.salon().name(), "what", whatValue(checked), "when", whenValue(offer)));
             notifications.queueAll(to.stream()
                     .map(u -> new Notice(u, TYPE, offer.id(), now, title, body, url, Map.of()).in(text.key(),
                             text.values()))
                     .toList());
         }
-        return ownerView(offer, 0, today(now));
+        return ownerView(offer, 0, today(now), checked.setup(), checked.setup().bookable());
     }
 
     /**
@@ -181,16 +192,19 @@ public class SalonOfferService {
         offers.end(offer.id(), now);
         notifications.cancelPending(offer.id(), TYPE);
         int bookings = offers.bookings(offer.id());
-        return ownerView(new SalonOffer(offer.id(), offer.shopId(), offer.percentOff(), offer.allServices(),
-                offer.serviceIds(), offer.startsOn(), offer.endsOn(), offer.fromMin(), offer.toMin(), now,
-                offer.notified(), offer.createdAt()), bookings, today);
+        return new OwnerOffer(OfferView.ended(offer, setups.of(c.shopId()).bookable()), OfferState.ENDED,
+                offer.createdAt(), now, offer.notified(), bookings);
     }
 
     // ---------- the checks ----------
 
-    /** An offer that passed every check, with what the preview and the message need. */
-    record Checked(ShopCard salon, boolean all, Set<UUID> serviceIds, Integer fromMin, Integer toMin,
-                   List<PricedService> priced, List<String> names) {
+    /**
+     * An offer that passed every check, with what the preview and the message need.
+     * @param offer as publishing saves it, its prices fixed (told to nobody yet)
+     * @param lower the services customers can book that are really lower, priced, in the salon's order
+     */
+    record Checked(ShopCard salon, SalonSetups.Setup setup, SalonOffer offer, List<PricedService> priced,
+                   List<BookedService> lower) {
     }
 
     private Checked check(Caller c, NewOffer in, Instant now) {
@@ -243,20 +257,34 @@ public class SalonOfferService {
         requireInsideHours(c.shopId(), in.startsOn(), in.endsOn(), fromMin, toMin, now);
         for (SalonOffer other : offers.current(c.shopId(), in.startsOn())) {
             // An offer whose services are all switched off since covers nothing any more: not in the way
-            Set<UUID> stillOn = other.allServices() ? known
-                    : other.serviceIds().stream().filter(known::contains).collect(Collectors.toSet());
+            // (nor of a service added after it was published: that one isn't in it)
+            Set<UUID> stillOn = known.stream().filter(other::covers).collect(Collectors.toSet());
             if (!stillOn.isEmpty() && other.overlaps(in.startsOn(), in.endsOn(), fromMin, toMin, all, picked)
-                    && (other.allServices() || all || picked.stream().anyMatch(stillOn::contains))) {
+                    && (all || picked.stream().anyMatch(stillOn::contains))) {
                 throw new ApiException(HttpStatus.CONFLICT, "OFFER_OVERLAPS", "It overlaps your " + other.percentOff()
                         + "% offer (" + when(other) + ") on the same services. Pick other days, hours or services, "
                         + "or end that offer first.", Map.of("offerId", other.id()));
             }
         }
-        List<PricedService> priced = covered.stream()
-                .map(s -> new PricedService(s.serviceId(), s.name(), s.pricePaise(),
-                        SalonOffer.priceOf(s.pricePaise(), in.percentOff()), s.priceIsFrom()))
-                .toList();
-        return new Checked(salon, all, picked, fromMin, toMin, priced, covered.stream().map(BookedService::name).toList());
+        List<OfferPrices.Fixed> fixed = prices.fix(c.shopId(), covered.stream().map(s -> new OfferPrices.Item(
+                s.serviceId(), s.name(), s.pricePaise(), s.priceIsFrom())).toList(), in.percentOff(), now);
+        SalonOffer offer = new SalonOffer(UUID.randomUUID(), c.shopId(), in.percentOff(), all, all ? Set.of() : picked,
+                in.startsOn(), in.endsOn(), fromMin, toMin, null, 0, now,
+                OfferPrices.byService(fixed.stream().map(OfferPrices.Fixed::price).toList()), now);
+        // One nobody here does isn't on the salon's page: the message never sends people looking for it
+        Set<UUID> bookable = current.setup().bookable().stream().map(BookedService::serviceId)
+                .collect(Collectors.toSet());
+        List<PricedService> priced = new ArrayList<>();
+        List<BookedService> lower = new ArrayList<>();
+        for (int i = 0; i < covered.size(); i++) {
+            BookedService line = offer.line(covered.get(i));
+            boolean canBook = bookable.contains(line.serviceId());
+            priced.add(PricedService.of(line, fixed.get(i).lastOn(), canBook));
+            if (canBook && line.reallyLower()) {
+                lower.add(line);
+            }
+        }
+        return new Checked(salon, current.setup(), offer, priced, lower);
     }
 
     /**
@@ -309,10 +337,13 @@ public class SalonOfferService {
 
     // ---------- views and texts ----------
 
-    static OwnerOffer ownerView(SalonOffer o, int bookings, LocalDate today) {
+    private static OwnerOffer ownerView(SalonOffer o, int bookings, LocalDate today, SalonSetups.Setup setup,
+                                        List<BookedService> bookable) {
         OfferState state = o.ended() || o.endsOn().isBefore(today) ? OfferState.ENDED
                 : o.startsOn().isAfter(today) ? OfferState.UPCOMING : OfferState.RUNNING;
-        return new OwnerOffer(OfferView.of(o), state, o.createdAt(), o.endedAt(), o.notified(), bookings);
+        OfferView view = state == OfferState.ENDED ? OfferView.ended(o, bookable)
+                : OfferView.ofSalon(o, setup.services(), bookable);
+        return new OwnerOffer(view, state, o.createdAt(), o.endedAt(), o.notified(), bookings);
     }
 
     /** "12 Nov – 16 Nov, 12:00–16:00", "12 Nov" for one day; the hours only when set. */
@@ -321,41 +352,6 @@ public class SalonOfferService {
                 : DAY.format(o.startsOn()) + " – " + DAY.format(o.endsOn());
         return o.fromMin() == null ? days
                 : days + ", " + SalonTime.format(o.fromMin()) + "–" + SalonTime.format(o.toMin());
-    }
-
-    /** when() as a text's value: the days' names in the reader's language, the times as they are. */
-    static Object whenValue(SalonOffer o) {
-        Object days = o.startsOn().equals(o.endsOn()) ? new Notifications.Day(o.startsOn(), DAY_PATTERN)
-                : Notifications.Text.of("offer.days", Map.of("from", new Notifications.Day(o.startsOn(), DAY_PATTERN),
-                        "to", new Notifications.Day(o.endsOn(), DAY_PATTERN)));
-        return o.fromMin() == null ? days
-                : Notifications.Text.of("offer.daysAndTimes", Map.of("days", days,
-                        "from", SalonTime.format(o.fromMin()), "to", SalonTime.format(o.toMin())));
-    }
-
-    /** what() as a text's value. */
-    private static Object whatValue(Checked c) {
-        if (c.all()) {
-            return Notifications.Text.of("offer.allServices");
-        }
-        List<String> names = c.names();
-        return names.size() <= 3 ? String.join(", ", names)
-                : Notifications.Text.of("offer.andMore", Map.of("names", String.join(", ", names.subList(0, 3)),
-                        "count", names.size() - 3));
-    }
-
-    /** "All services", or up to 3 names and how many more. */
-    private static String what(Checked c) {
-        if (c.all()) {
-            return "All services";
-        }
-        List<String> names = c.names();
-        return names.size() <= 3 ? String.join(", ", names)
-                : String.join(", ", names.subList(0, 3)) + " and " + (names.size() - 3) + " more";
-    }
-
-    private static String cut(String s, int max) {
-        return s.length() <= max ? s : s.substring(0, max - 1) + "…";
     }
 
     private static LocalDate today(Instant now) {

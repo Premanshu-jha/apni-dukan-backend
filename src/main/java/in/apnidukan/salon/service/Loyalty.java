@@ -444,12 +444,12 @@ public class Loyalty {
     }
 
     /**
-     * What these offer-priced services cost with the reward, as the booking prices them; null when it lowers none of
-     * them (then the reward is kept).
+     * These offer-priced services with the reward, as the booking prices them; null when it lowers none of them (then
+     * the reward is kept).
      */
-    public static Long totalWith(List<BookedService> offerPriced, Reward reward) {
+    public static List<BookedService> linesWith(List<BookedService> offerPriced, Reward reward) {
         Priced p = better(offerPriced, reward);
-        return p.kept() ? null : p.total();
+        return p.kept() ? null : p.lines();
     }
 
     /** The reward priced into this visit, now saved, is held by it (nothing when none was used). */
@@ -514,7 +514,7 @@ public class Loyalty {
         if (listPaise <= 0) {
             return listPaise;
         }
-        return percent >= 100 ? 0 : SalonOffer.priceOf(listPaise, percent);
+        return percent >= 100 ? 0 : SalonOffer.nearestPriceOf(listPaise, percent);
     }
 
     // ---------- counting (LoyaltyJob) ----------

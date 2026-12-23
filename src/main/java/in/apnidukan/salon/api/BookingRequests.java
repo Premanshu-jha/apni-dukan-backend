@@ -72,8 +72,10 @@ public final class BookingRequests {
      * Move my booking to another start (from the availability call).
      * @param staffId optional: only with this barber, from now on the one asked for. Left out: the barber it is with
      *                when he is free, else any other
+     * @param expectedPricePaise optional: the total the app showed for the new time; when it isn't the price now (an
+     *                offer ended meanwhile), 409 PRICE_CHANGED and nothing moves
      */
-    public record Reschedule(@NotNull Instant startAt, UUID staffId) {
+    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise) {
     }
 
     /**

@@ -548,6 +548,18 @@ class LoyaltyIntegrationTest {
         assertThat(shown).containsEntry("reward", Map.of("percent", 30));
         Map<String, Object> slot = map(list(shown.get("starts")).get(0));
         assertThat(slot).containsEntry("rewardTotalPaise", 10500);
+        // An offer of 20% (₹120) on top: the reward's ₹105 beats it, so the start names the reward, not the offer
+        Reply offer = post("/salon/offers", Map.of("percentOff", 20, "serviceIds", List.of(haircut), "startsOn",
+                "2026-12-18", "endsOn", "2026-12-18"), owner);
+        assertThat(offer.status()).as(offer.text()).isEqualTo(201);
+        shown = map(get(times, venu).body());
+        slot = map(list(shown.get("starts")).get(0));
+        assertThat(slot).containsEntry("pricePaise", 12000).containsEntry("rewardTotalPaise", 10500)
+                .containsEntry("offerIds", List.of()).containsEntry("rewardServiceIds", List.of(haircut.toString()))
+                .containsEntry("lowestTotalPaise", null);
+        assertThat(list(shown.get("offerPrices"))).isEmpty();
+        assertThat(shown).containsEntry("rewardPrices", List.of(Map.of("serviceId", haircut.toString(), "name",
+                "Haircut", "pricePaise", 10500, "listPricePaise", 15000)));
         // What was shown is what the booking charges (and a different total is refused)
         Instant start = Instant.parse((String) slot.get("startAt"));
         Reply wrong = book(venu, start, 15_000L);
