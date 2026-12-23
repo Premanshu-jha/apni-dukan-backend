@@ -2057,3 +2057,36 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.70 | He switches off "Show my number" while a new photo is being checked | Only the number goes, from both; the photo goes on being checked and brings no number back | OCI `onlyTheNumber…` | OK-tested |
 | 43.71 | A star on the wall behind the chair, five times | Refused, no strike | CRT `anHonestBad…` | OK-tested |
 | 43.72 | "Only 100 metres from the station", "12 shades" | Fine | PWT `anAppAnApple…` | OK-tested |
+
+## 44. Ads of salons nearby (V293; `feat/part-d-2026-12` on `feat/part-c-own-photo-2026-12`)
+
+Tests: `SAI` = `SalonAdsIntegrationTest`, `ATT` = `AdTurnTest`, `CST` = `CardSalonTest`, `OPI` = `OwnCardPicturesIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 44.1 | An owner on Pro chooses the salon's photo, a line, his number and page | On; people near him get it; the number is on his page too | SAI `heMakesIt…` | OK-tested |
+| 44.2 | Another card's design or line, a price in his words, services of another salon, one twice, more than three | 400 with the field, or `CARD_WORDS_PRICE` | SAI `whatDoesntFit…`, CST | OK-tested |
+| 44.3 | He shows three prices, then changes one, publishes an offer, switches a service off, switches all three off | The new price at once; both prices with the lowest of 30 days; off the ad; his first services | SAI `thePricesAre…` | OK-tested |
+| 44.4 | The free month ends, he moves to Grow, comes back to Pro | Not shown within a minute, saved, `PLAN`; opened: gone at once; again by itself | SAI `onlyOnPro…` | OK-tested |
+| 44.5 | He stops it | Gone at the next opening of Home | SAI `onlyOnPro…` | OK-tested |
+| 44.6 | He pauses bookings; nobody works there any more; nobody has a free time for a week; suspended | Not shown, `PAUSED`, by itself again after; `NOT_BOOKABLE`; passed over on Home, still in the list; gone | SAI `aSalonNobody…` | OK-tested |
+| 44.7 | His own picture | Checked first, as on the other cards; until then nobody sees it | OPI `hisOwnPictureOnTheAd…` | OK-tested |
+| 44.8 | She booked there, also if cancelled; saved, stopped or hid it; works there | Never that ad; undone, it comes back | SAI `neverOneThat…` | OK-tested |
+| 44.9 | She came as a walk-in only | She may get it: the ad says "haven't booked it on Clozest" | by reading | OK-untested |
+| 44.10 | 1.99 km and 2.02 km away; a kind picked in the filter; the ad's salon is one of the first two in the list | In and out; only that kind; another one first, that one if there is no other | SAI `withinTwo…` | OK-tested |
+| 44.11 | An ad or a plan, and the salon list | The same order | SAI `theSalonList…` | OK-tested |
+| 44.12 | 20,000 people, 10 salons | Each salon first for a tenth of them | ATT `everySalon…` | OK-tested |
+| 44.13 | Eight days, four salons; two servers | A new one each day, all four before any again, in the same order; the same all day | SAI `salonsTakeTurns…`, ATT | OK-tested |
+| 44.14 | He keeps changing his ad to be shown more | His turn stays where it was | SAI `changingAnAd…` | OK-tested |
+| 44.15 | She has the ad open or in the list while he changes or stops it | "This card isn't available now", with the salon's name | SAI `changingAnAd…` | OK-tested |
+| 44.16 | 45 ads, seen while she pages | Three pages, each ad once, those seen before last | SAI `everyAdIs…` | OK-tested |
+| 44.17 | A second page after midnight, or a day later | The first page's order; 400 after a day: read again | SAI `everyAdIs…` | OK-tested |
+| 44.18 | One ad only; none | `more: false`; `ad: null` | SAI `heMakesIt…` | OK-tested |
+| 44.19 | The same showing from two phones at once, and again | One row, one count | SAI `salonsTakeTurns…` | OK-tested |
+| 44.20 | Views sent for a card that is no ad, a stopped one, by his own helper | Not counted | SAI `whatIsntAnAd…`, `theOwnerSees…` | OK-tested |
+| 44.21 | 0, 99, 100 people saw it; 4, then 5 of them booked | "fewer than 5", 90, 100; "try another" at 100 with 4; not with 5 | SAI `theOwnerSees…` | OK-tested |
+| 44.22 | She tells us about it, twice; our team takes it off, puts it back | One message, in our team's list; gone within the kept minute too; back once he turns it on | SAI `aReportedAd…` | OK-tested |
+| 44.23 | She deletes her account; a salon closes; 90 days pass | What she saw and hid goes; that salon's rows go within the hour; the rest after 90 days | SAI `aClosedSalons…` | OK-tested |
+| 44.24 | Everybody opens Home at 7 PM | One read a square and minute for each server, a few short ones a person | measured, README | OK-untested in CI |
+| 44.25 | Redis is down | Ads are shown and counted | by reading | OK-untested |
+| 44.26 | She says the ad isn't right to show; three people say so | Gone for her at once; hidden for everybody, `HIDDEN` | SAI `anAdThatIsnt…` | OK-tested |

@@ -1118,6 +1118,49 @@ flowchart LR
 | `GET /api/v1/admin/salon-cards/checks`, `/checks/{id}`, `POST /checks/{id}/yes`, `/no`, `/show`, `/lock`, `/checks/allow/{shopId}`, `/{cardId}/lock` | support people, super admins | 404 `CHECK_NOT_FOUND`; 409 `CHECK_OVER`, `SALON_LOCKED` |
 | `POST /api/v1/admin/salon-cards/locked/{pictureId}/unlock` | super admins (403 `SUPER_ADMIN_ONLY`) | 409 `NOT_LOCKED` |
 
+### Ads of salons nearby (V293)
+
+A third kind of card, `NEW_PEOPLE`: a salon's ad for people near it who haven't booked it on Clozest. On Pro and in the free
+month. It is made, checked, taken off and reported as the other two (`/salon/cards/NEW_PEOPLE`), with designs of its own: 20, the
+salon's photo, and 21, up to three of its services with their prices, or his own picture (0). It goes with no message: people get
+it from `/featured`. Every answer there is an ad, and the apps say so on each.
+
+- **Who gets which** (`SalonAds`): ads of salons within 2 km of the place the person chose, with the list's filters, that take
+  bookings and have somebody to book; not one they booked before (whatever came of it), saved, stopped, hid, work in, or told us isn't right
+  to show. Nothing
+  else about them is used.
+- **Whose turn it is** (`AdTurn`) is worked out from the person, the salon and India's day, so every server says the same and
+  nothing is counted or locked: the one they saw today stays till midnight; then those they haven't seen, in an order drawn anew
+  each day for each person; then the one seen longest ago. A salon's size, age, plan, distance or a changed ad play no part, and
+  nothing can be paid for. On Home the first two salons of the list below come last, and one without a free time for a week is
+  passed over. "See all" has everybody: not seen first, then the last seen.
+- **The salon list knows nothing of it:** nearest first, whatever the plan.
+- **Prices** are never kept: read from the salon's list each time; one that is really lower in an offer comes with that offer
+  and the lowest price of the 30 days before it. A service off his list is off the ad.
+- **Seen** is told by the phone after three seconds on the screen (`POST /featured/seen`): one row a person and salon
+  (`salon_ad_seen`), written once a day. That the phone was sent the ad isn't checked: it names its own place anyway, and an
+  account counts once a salon. The salon's own people never count.
+- **What the owner sees:** the totals of his other cards, rounded the same way; `fewPeople` until 100 people saw it in 30 days;
+  `tryAnother` when 100 or more saw it as it looks now and fewer than 5 of them then booked. Never who.
+- **Kept a minute, asked again when shown** (`NearbyAds`): the salons around, by squares of about a kilometre, the same for
+  everybody there. Taken off, stopped, paused or changed, an ad is gone at once all the same, as the few that are shown are read
+  again; a changed plan and a new ad take up to a minute.
+- **Reports** are rows of `salon_card_sends`, so our team finds them in the same list and nothing is new for it.
+- `SalonCardCleanupJob`: what was seen goes 90 days after the last time, and at once (within the hour) with what was hidden when
+  the salon closed. Both go with an account; hidden ads stay hidden until undone.
+- **Under load**, measured on a small machine (2 cores) with 300,000 people, 2,000 salons and 12 million rows of ads seen: what
+  is the person's own, one statement, 1.8 ms at 4,500 a second; a showing written, 5.4 ms at 5,900 a second, the same when all
+  are of one salon (no key to `shops`: they would lock its row together); an owner's totals 36 ms, kept 5 minutes; a round of the
+  clean-up with nothing to do 21 ms. The rows take 2.3 GB with their indexes.
+
+| Call | Who | |
+| --- | --- | --- |
+| `GET /api/v1/featured?lat=&lng=` (`category`, `level`) | signed in | `{ad, more}`; one ad or null. 60 a minute, apart from the salon reads |
+| `GET /api/v1/featured/all` (also `after`, `asOf`) | signed in | 20 a page; `asOf` and the last salon for the next |
+| `GET /api/v1/featured/{cardId}`, `POST /featured/{cardId}/report` | signed in | `available: false` once it isn't the salon's ad any more; 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
+| `POST /api/v1/featured/seen`, `PUT`/`DELETE /featured/hidden/{salonId}` | signed in | safe to repeat; 404 `SALON_NOT_FOUND` |
+| `/api/v1/salon/cards/NEW_PEOPLE` | the owner | `services` for design 21; 409 `PLAN_FEATURE` below Pro |
+
 ## Salon offers
 
 A discount the owner publishes whenever he likes (nothing is automatic, and there is no limit on how often): 5 to 50%
@@ -4633,6 +4676,16 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/dashboard` | `due.auto` always 0; `customersOnClozest` without deleted accounts and own people | partner app: the reminder line without a number |
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
+
+### API changes for ads of salons nearby (V293; deploy the backend first)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `/featured`, `/featured/all`, `/featured/{id}`, `/featured/seen`, `/featured/hidden/{salonId}`, `/featured/{id}/report` | new | customer app |
+| `GET /salon/cards` | a third card, `NEW_PEOPLE`; each card adds `canChoose`, `fewPeople`, `tryAnother`; `card` adds `services`; adds `prices`; `state` may be `PAUSED` or `NOT_BOOKABLE` | partner app |
+| `PUT /salon/cards/{kind}` | takes `services` | partner app |
+| `GET /salons/{id}` | `phone` also while the ad shows it | none |
+| `/admin/salon-cards` | `kind` may be `NEW_PEOPLE` | admin app: its name |
 
 ### API changes for own pictures and words (V291; deploy the backend first; old apps keep working)
 
