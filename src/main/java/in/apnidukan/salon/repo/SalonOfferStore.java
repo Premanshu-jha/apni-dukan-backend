@@ -50,8 +50,12 @@ public class SalonOfferStore {
             , (SELECT count(DISTINCT s.appointment_id) FROM appointment_services s
                JOIN appointments a ON a.id = s.appointment_id
                WHERE s.offer_id = o.id AND a.kind = 'BOOKING'
-                 AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON')) AS bookings
-            FROM salon_offers o WHERE o.shop_id = ?
+                 AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON')) AS bookings,
+            m.offer_id IS NOT NULL AS has_message, m.due_at, m.told, m.sent_at
+            FROM salon_offers o LEFT JOIN salon_offer_messages m ON m.offer_id = o.id""";
+
+    private static final String LIST = LISTED + """
+             WHERE o.shop_id = ?
             ORDER BY (o.ended_at IS NULL AND o.ends_on >= ?) DESC, o.created_at DESC, o.id LIMIT ?""";
 
     /**
@@ -59,7 +63,7 @@ public class SalonOfferStore {
      * account isn't deleted, who doesn't work in it (owner, helper or barber), and who hasn't switched offer messages
      * off (from every salon, or from this one). One parameter: the salon, five times.
      */
-    private static final String RECIPIENTS = """
+    static final String RECIPIENTS = """
             SELECT DISTINCT a.customer_id FROM appointments a
             JOIN users u ON u.id = a.customer_id AND u.deleted_at IS NULL
             WHERE a.shop_id = ? AND a.kind = 'BOOKING' AND a.status = 'COMPLETED' AND a.customer_id IS NOT NULL
@@ -74,8 +78,12 @@ public class SalonOfferStore {
         this.jdbc = jdbc;
     }
 
-    /** An offer and how many bookings (not cancelled) were made with it. */
-    public record Listed(SalonOffer offer, int bookings) {
+    /** An offer, how many bookings (not cancelled) were made with it, and its message (null: none was noted, V283). */
+    public record Listed(SalonOffer offer, int bookings, Message message) {
+    }
+
+    /** @param dueAt when it goes, or goes on; null once it is done */
+    public record Message(Instant dueAt, int told, Instant sentAt) {
     }
 
     public void insert(SalonOffer o, UUID by) {
@@ -149,15 +157,17 @@ public class SalonOfferStore {
      * (so each can be ended), then the rest; newest first within each.
      */
     public List<Listed> list(UUID shopId, LocalDate today, int limit) {
-        return jdbc.query(LISTED, (rs, i) -> new Listed(offer(rs, i), rs.getInt("bookings")), shopId, today, limit);
+        return jdbc.query(LIST, SalonOfferStore::listed, shopId, today, limit);
     }
 
-    /** How many online bookings (not cancelled) were made with this offer; walk-ins priced with it don't count. */
-    public int bookings(UUID offerId) {
-        Integer n = jdbc.queryForObject("SELECT count(DISTINCT s.appointment_id) FROM appointment_services s "
-                + "JOIN appointments a ON a.id = s.appointment_id WHERE s.offer_id = ? AND a.kind = 'BOOKING' AND a.status NOT IN "
-                + "('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON')", Integer.class, offerId);
-        return n == null ? 0 : n;
+    /** One offer as list() has it. */
+    public Listed listed(UUID offerId) {
+        return jdbc.queryForObject(LISTED + " WHERE o.id = ?", SalonOfferStore::listed, offerId);
+    }
+
+    private static Listed listed(ResultSet rs, int i) throws SQLException {
+        return new Listed(offer(rs, i), rs.getInt("bookings"), !rs.getBoolean("has_message") ? null
+                : new Message(instant(rs, "due_at"), rs.getInt("told"), instant(rs, "sent_at")));
     }
 
     /** One of the salon's offers, its row locked until the transaction ends. */
@@ -172,16 +182,9 @@ public class SalonOfferStore {
                 AppointmentStore.at(now), offerId);
     }
 
-    /** Who an offer message from this salon goes to (see RECIPIENTS). */
-    public List<UUID> recipients(UUID shopId) {
-        return jdbc.queryForList(RECIPIENTS + " ORDER BY 1", UUID.class, shopId, shopId, shopId);
-    }
-
-    /** How many people an offer message from this salon would go to now. */
-    public int countRecipients(UUID shopId) {
-        Integer n = jdbc.queryForObject("SELECT count(*) FROM (" + RECIPIENTS + ") r", Integer.class,
-                shopId, shopId, shopId);
-        return n == null ? 0 : n;
+    /** How many got its message, once nothing more of it goes (until then: how many were expected). */
+    public void setNotified(UUID offerId, int people) {
+        jdbc.update("UPDATE salon_offers SET notified = ? WHERE id = ? AND notified <> ?", people, offerId, people);
     }
 
     // ---------- the customer's switches ----------
@@ -205,6 +208,11 @@ public class SalonOfferStore {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM appointments WHERE "
                 + "customer_id = ? AND shop_id = ? AND kind = 'BOOKING' AND status = 'COMPLETED')", Boolean.class,
                 customerId, shopId));
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime t = rs.getObject(column, OffsetDateTime.class);
+        return t == null ? null : t.toInstant();
     }
 
     private static SalonOffer offer(ResultSet rs, int i) throws SQLException {
