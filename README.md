@@ -1007,7 +1007,7 @@ their language, his own words as typed.
 | --- | --- | --- |
 | `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
 | `GET /api/v1/me/cards/{id}`, `POST /me/cards/seen`, `POST /me/cards/{id}/report` | the person it went to | 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
-| `GET /api/v1/admin/salon-cards?shopId=`, `/reported`, `POST /{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported |
+| `GET /api/v1/admin/salon-cards?shopId=`, `/reported`, `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
 
 **On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one) and `link`. A card's
 photo is always one of the salon's approved ones, so it has its copy already, and loses it when it is taken off the salon.

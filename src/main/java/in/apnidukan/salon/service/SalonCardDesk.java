@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -42,6 +43,7 @@ public class SalonCardDesk {
     /** The partner app's page of the salon's cards. */
     static final String PAGE = "/salon/cards";
     static final int LISTED = 50;
+    private static final Duration OFF_LISTED = Duration.ofDays(30);
 
     private final UserDirectory users;
     private final ShopMemberships memberships;
@@ -69,6 +71,25 @@ public class SalonCardDesk {
     public List<TeamCard> reported(UUID adminId) {
         requireSupport(adminId);
         return views(store.reported(LISTED));
+    }
+
+    /** What our team took off in the last 30 days and can still put back, the latest first. */
+    @Transactional(readOnly = true)
+    public List<TeamCard> takenOff(UUID adminId) {
+        requireSupport(adminId);
+        return views(store.takenOffByUs(clock.instant().minus(OFF_LISTED), LISTED));
+    }
+
+    /**
+     * Nothing wrong with it: off the reported list and its notifications until somebody tells us again. A report that came
+     * after the one he looked at keeps it there. Neither the salon nor who reported is told.
+     */
+    @Transactional
+    public TeamCard fine(UUID adminId, UUID cardId, Instant lastReport) {
+        requireSupport(adminId);
+        find(cardId);
+        store.fine(cardId, lastReport, adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+        return view(cardId);
     }
 
     /** One salon's cards: those now, taken off, or still in someone's messages. */
@@ -146,6 +167,10 @@ public class SalonCardDesk {
         memberships.lockOwner(card.shopId(), card.ownerId());
         SalonCard now = find(cardId);
         if (now.takenOff() != null) {
+            if (now.content().photoFileId() != null && store.lockedPicture(now.content().photoFileId())) {
+                throw new ApiException(HttpStatus.CONFLICT, "PICTURE_LOCKED",
+                        "Its picture is locked. Only a super admin can end that, by the written procedure.");
+            }
             notifications.listsChanged(sends.peopleWith(store.putBack(now)));
         }
         return view(cardId);
@@ -193,7 +218,7 @@ public class SalonCardDesk {
             CardContent x = c.content();
             return new TeamCard(c.id(), c.shopId(), s.salonName(), s.shopCode(), c.kind(), x.design(), x.line(), x.words(),
                     x.photoFileId() == null ? null : urls.get(x.photoFileId()), x.madeWithAi(), x.link(), c.current(), c.on(),
-                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport());
+                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport(), s.fineAt());
         }).toList();
     }
 }

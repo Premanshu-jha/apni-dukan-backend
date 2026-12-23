@@ -193,10 +193,13 @@ public final class SalonOwnCardViews {
 
     // ---------- our team ----------
 
-    /** @param reports how many people told us about it; never who */
+    /**
+     * @param reports how many people told us about it; never who
+     * @param fineAt  when our team last put its reports away as fine; null: never
+     */
     public record TeamCard(UUID id, UUID shopId, String salonName, long shopCode, CardKind kind, int design,
                            CardLine line, String words, String photoUrl, boolean madeWithAi, SocialLink link, boolean current, boolean on,
-                           Instant createdAt, TakenOff takenOff, int reports, Instant lastReportAt) {
+                           Instant createdAt, TakenOff takenOff, int reports, Instant lastReportAt, Instant fineAt) {
     }
 
     /**
@@ -258,6 +261,10 @@ public final class SalonOwnCardViews {
     }
 
     public record TeamNo(@NotNull CardPart part, @NotNull CardRefusal reason) {
+    }
+
+    /** @param lastReportAt as the list gave it: what came later wasn't looked at */
+    public record Fine(@NotNull Instant lastReportAt) {
     }
 
     public record TakeOff(@NotNull CardOffReason reason) {

@@ -17,6 +17,11 @@ ALTER TABLE salon_cards
     ADD COLUMN ai_found  BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN in_plan   BOOLEAN NOT NULL DEFAULT true,
     ADD COLUMN replaced_at TIMESTAMPTZ,
+    -- Our team looked at what was reported up to fine_to and found nothing wrong: a later report counts again
+    ADD COLUMN fine_to   TIMESTAMPTZ,
+    ADD COLUMN fine_at   TIMESTAMPTZ,
+    ADD COLUMN fine_by   UUID,
+    ADD CONSTRAINT ck_salon_cards_fine CHECK ((fine_to IS NULL) = (fine_by IS NULL) AND (fine_to IS NULL) = (fine_at IS NULL)),
     -- Whatever the code does: what isn't checked is never the salon's card
     ADD CONSTRAINT ck_salon_cards_unchecked CHECK (check_state = 'OK' OR NOT is_current),
     ADD CONSTRAINT ck_salon_cards_next CHECK (NOT is_next OR (check_state <> 'OK' AND ended_at IS NULL)),

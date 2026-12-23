@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.salon.api.SalonOwnCardViews.Fine;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakeOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCheck;
@@ -42,6 +43,18 @@ public class AdminSalonCardController {
     @GetMapping("/reported")
     public List<TeamCard> reported() {
         return desk.reported(currentUser.get().userId());
+    }
+
+    /** What our team took off in the last 30 days, the latest first, at most 50: for undoing a mistake. */
+    @GetMapping("/taken-off")
+    public List<TeamCard> takenOff() {
+        return desk.takenOff(currentUser.get().userId());
+    }
+
+    /** Nothing wrong with it: off the reported list until somebody tells us again. 404 CARD_NOT_FOUND. */
+    @PostMapping("/{cardId}/fine")
+    public TeamCard fine(@PathVariable UUID cardId, @Valid @RequestBody Fine body) {
+        return desk.fine(currentUser.get().userId(), cardId, body.lastReportAt());
     }
 
     /** One salon's, at most 50. */
@@ -116,7 +129,7 @@ public class AdminSalonCardController {
         return checks.allow(currentUser.get().userId(), shopId);
     }
 
-    /** A wrong take-off undone. */
+    /** A wrong take-off undone. 409 PICTURE_LOCKED: only a super admin can end that. */
     @PostMapping("/{cardId}/put-back")
     public TeamCard putBack(@PathVariable UUID cardId) {
         return desk.putBack(currentUser.get().userId(), cardId);

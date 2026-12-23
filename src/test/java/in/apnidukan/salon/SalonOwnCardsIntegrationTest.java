@@ -561,6 +561,72 @@ class SalonOwnCardsIntegrationTest {
     }
 
     @Test
+    void aReportedCardThatIsFineLeavesTheListUntilSomebodyTellsUsAgain() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID ravi = customer();
+        UUID first = remind(asha);
+        UUID second = remind(ravi);
+        ok(report(asha, first, "NOT_RIGHT", null));
+        UUID support = support();
+        Object listed = ((List<?>) ok(get("/admin/salon-cards/reported", support))).get(0);
+        String path = "/admin/salon-cards/" + field(listed, "id") + "/fine";
+        Map<String, Object> looked = Map.of("lastReportAt", field(listed, "lastReportAt"));
+        for (UUID who : List.of(owner, asha, agent())) {
+            assertThat(post(path, looked, who).status()).isIn(403, 404);
+        }
+        assertThat(post(path, Map.of(), support).status()).isEqualTo(400);
+        assertThat(post("/admin/salon-cards/" + UUID.randomUUID() + "/fine", looked, support).status()).isEqualTo(404);
+
+        Object fine = ok(post(path, looked, support));
+        assertThat(field(fine, "fineAt")).isNotNull();
+        assertThat(field(fine, "takenOff")).isNull();
+        assertThat((List<?>) ok(get("/admin/salon-cards/reported", support))).isEmpty();
+        assertThat(count("salon_cards WHERE fine_by = '" + support + "'")).as("who did it").isEqualTo(1);
+        assertThat(field(ok(get("/me/cards/" + first, asha)), "available")).as("she still sees it").isEqualTo(true);
+
+        // Told again: back, with both; "fine" for the first report alone doesn't put the new one away
+        CLOCK.advance(Duration.ofMinutes(10));
+        ok(report(ravi, second, "NOT_RIGHT", null));
+        UUID colleague = support();
+        ok(post(path, looked, colleague));
+        Object again = ((List<?>) ok(get("/admin/salon-cards/reported", support))).get(0);
+        assertThat(field(again, "reports")).isEqualTo(2);
+        assertThat(field(again, "fineAt")).as("looked at before").isEqualTo(field(fine, "fineAt"));
+        assertThat(count("salon_cards WHERE fine_by = '" + colleague + "'")).as("nothing new was looked at").isZero();
+        // A time still to come puts away only what there is
+        ok(post(path, Map.of("lastReportAt", CLOCK.instant().plus(Duration.ofDays(9)).toString()), colleague));
+        assertThat((List<?>) ok(get("/admin/salon-cards/reported", support))).isEmpty();
+        assertThat(count("salon_cards c WHERE fine_by = '" + colleague + "' AND fine_to = (SELECT max(reported_at) FROM "
+                + "salon_card_sends d WHERE d.card_id = c.id)")).isEqualTo(1);
+    }
+
+    @Test
+    void whatWeTookOffIsListedForThirtyDaysToUndo() {
+        ok(save("NEXT_VISIT", with(poster(), "line", null, "words", "Come and see")));
+        remind(asha);
+        ok(save("NEXT_VISIT", poster()));   // the same link: one take-off, two versions
+        UUID now = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current", UUID.class);
+        UUID old = jdbc.queryForObject("SELECT id FROM salon_cards WHERE NOT is_current", UUID.class);
+        UUID support = support();
+        assertThat((List<?>) ok(get("/admin/salon-cards/taken-off", support))).isEmpty();
+        ok(post("/admin/salon-cards/" + old + "/take-off", Map.of("reason", "LINK"), support));
+        for (UUID who : List.of(owner, asha, agent())) {
+            assertThat(get("/admin/salon-cards/taken-off", who).status()).isIn(403, 404);
+        }
+        List<?> off = (List<?>) ok(get("/admin/salon-cards/taken-off", support));
+        assertThat(off).hasSize(1);
+        assertThat(field(off.get(0), "id")).as("the salon's card now").isEqualTo(now.toString());
+        CLOCK.advance(Duration.ofDays(29));
+        assertThat((List<?>) ok(get("/admin/salon-cards/taken-off", support))).hasSize(1);
+        CLOCK.advance(Duration.ofDays(2));
+        assertThat((List<?>) ok(get("/admin/salon-cards/taken-off", support))).isEmpty();
+        CLOCK.set(NOW);
+        ok(post("/admin/salon-cards/" + now + "/put-back", null, support));
+        assertThat(count("salon_cards WHERE taken_off_at IS NOT NULL")).as("both").isZero();
+        assertThat((List<?>) ok(get("/admin/salon-cards/taken-off", support))).isEmpty();
+    }
+
+    @Test
     void tenReportsADay() {
         ok(save("NEXT_VISIT", poster()));
         UUID card = jdbc.queryForObject("SELECT id FROM salon_cards", UUID.class);

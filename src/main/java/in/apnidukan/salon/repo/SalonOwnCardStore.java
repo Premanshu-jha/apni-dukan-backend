@@ -329,8 +329,9 @@ public class SalonOwnCardStore {
     /**
      * A card as our team sees it.
      * @param reports how many people told us about it
+     * @param fineAt  when our team last found nothing wrong with what was reported; null: never
      */
-    public record Seen(SalonCard card, String salonName, long shopCode, int reports, Instant lastReport) {
+    public record Seen(SalonCard card, String salonName, long shopCode, int reports, Instant lastReport, Instant fineAt) {
     }
 
     private static final String SEEN = "SELECT c.*, s.name AS salon_name, s.shop_code, r.reports, r.last_report "
@@ -371,17 +372,50 @@ public class SalonOwnCardStore {
                         + "AND c.ended_at IS NULL", (rs, i) -> seen(rs), cardId).stream().findFirst();
     }
 
-    /** Those customers told us about and still see, the latest report first (ix_salon_card_sends_reported). */
+    /**
+     * Those customers told us about and still see, the latest report first (ix_salon_card_sends_reported). Not one our team
+     * found fine, until somebody tells us again.
+     */
     public List<Seen> reported(int most) {
         return jdbc.query(SEEN + "JOIN (SELECT card_id, count(*)::int AS reports, max(reported_at) AS last_report "
                         + "FROM salon_card_sends WHERE reported_at IS NOT NULL GROUP BY card_id) r ON r.card_id = c.id "
-                        + "WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL ORDER BY r.last_report DESC, c.id LIMIT ?",
+                        + "WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL AND (c.fine_to IS NULL OR r.last_report > c.fine_to) "
+                        + "ORDER BY r.last_report DESC, c.id LIMIT ?",
                 (rs, i) -> seen(rs), most);
+    }
+
+    /** Nothing wrong with what was reported up to then. One tapped twice, or with nothing new, stays as it was. */
+    public void fine(UUID cardId, Instant upTo, UUID by, Instant now) {
+        jdbc.update("UPDATE salon_cards c SET fine_to = LEAST(?, r.last_report), fine_at = ?, fine_by = ? FROM (SELECT "
+                + "max(reported_at) AS last_report FROM salon_card_sends WHERE card_id = ?) r WHERE c.id = ? "
+                + "AND r.last_report IS NOT NULL AND (c.fine_to IS NULL OR c.fine_to < LEAST(?, r.last_report))",
+                at(upTo), at(now), by, cardId, cardId, at(upTo));
+    }
+
+    /**
+     * What our team took off since then and can put back, the latest first (ix_salon_cards_taken_off). One a take-off,
+     * however many versions went with it: the salon's card now, if it is among them, else the newest. Not one whose picture
+     * is locked.
+     */
+    public List<Seen> takenOffByUs(Instant since, int most) {
+        return jdbc.query("SELECT * FROM (SELECT DISTINCT ON (c.taken_off_at, c.shop_id) c.*, s.name AS salon_name, s.shop_code, "
+                        + "r.reports, r.last_report FROM salon_cards c JOIN shops s ON s.id = c.shop_id CROSS JOIN LATERAL "
+                        + "(SELECT count(d.reported_at)::int AS reports, max(d.reported_at) AS last_report "
+                        + "FROM salon_card_sends d WHERE d.card_id = c.id) r WHERE c.taken_off_by IS NOT NULL "
+                        + "AND c.taken_off_at >= ? AND c.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM files f "
+                        + "WHERE f.id = c.photo_file_id AND f.locked) ORDER BY c.taken_off_at DESC, c.shop_id, "
+                        + "c.is_current DESC, c.created_at DESC, c.id) x ORDER BY x.taken_off_at DESC, x.id LIMIT ?",
+                (rs, i) -> seen(rs), at(since), most);
+    }
+
+    /** Whether nobody may see its picture. */
+    public boolean lockedPicture(UUID fileId) {
+        return exists("SELECT EXISTS (SELECT 1 FROM files WHERE id = ? AND locked)", fileId);
     }
 
     private static Seen seen(ResultSet rs) throws SQLException {
         return new Seen(read(rs), rs.getString("salon_name"), rs.getLong("shop_code"), rs.getInt("reports"),
-                instant(rs, "last_report"));
+                instant(rs, "last_report"), instant(rs, "fine_at"));
     }
 
     // ---------- clean-up ----------

@@ -1972,6 +1972,8 @@ Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `SLT` = `SocialLinkTest`, `CST` =
 | 42.38 | Someone opens the salon's web page while his card is on; only a birthday card; stopped, Start, paused, taken off | The card and its link; none; none within half a minute, and back by itself | WPI `theCardForTheNextVisit…` | OK-tested |
 | 42.39 | The card's photo on the web page: before its copy is up, after, taken away since | No photo; the public copy; the front one | PPI `theCardShows…` | OK-tested |
 | 42.40 | The front photo was ticked "made with AI" | The card says so; WhatsApp's preview takes another photo | PPI same | OK-tested |
+| 42.41 | A reported card is fine; somebody tells us again; a report came while our team was looking; two people tap | Off the list; back on it; it stays; the first one's name is kept | OCI `aReportedCardThatIsFine…` | OK-tested |
+| 42.42 | Our team took off the wrong card last week; its picture is locked | In the list for 30 days, once however many versions went, and put back; not listed, 409 `PICTURE_LOCKED` | OCI `whatWeTookOff…`, OPI `ourTeamLocks…` | OK-tested |
 
 ## 43. Own pictures and words on a card (V291; `feat/part-c-own-photo-2026-12` on `feat/part-c-cards-2026-12`)
 

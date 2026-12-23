@@ -927,6 +927,10 @@ class OwnCardPicturesIntegrationTest {
         assertThat(field(field(locked, "takenOff"), "reason")).isEqualTo("PICTURE");
         assertThat(field(ok(get("/me/cards/" + hers, asha)), "available")).isEqualTo(false);
         assertThat(count("salon_cards WHERE taken_off_at IS NULL")).as("the birthday card too").isZero();
+        assertThat((List<?>) ok(get("/admin/salon-cards/taken-off", support))).as("nothing to undo there").isEmpty();
+        Reply back = post("/admin/salon-cards/" + card + "/put-back", null, support);
+        assertThat(back.status()).isEqualTo(409);
+        assertThat(field(back.body(), "code")).isEqualTo("PICTURE_LOCKED");
         copies.runOnce();
         assertThat(publicKeys()).isEmpty();
         assertThat(count("salon_card_locks WHERE why = 'TEAM' AND locked_by = '" + support + "'")).isEqualTo(1);
