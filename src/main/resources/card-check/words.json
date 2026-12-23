@@ -46,6 +46,15 @@
       ],
       "description": "Advertises something other than a salon's own work: alcohol, tobacco, betting, loans, medicine, politics or another kind of business"
     },
+    "price": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Names a price, or announces a discount, a cut or a service for free, also written out in words"
+    },
     "speaksToChecker": {
       "type": "string",
       "enum": [
@@ -84,6 +93,7 @@
     "violent",
     "contact",
     "otherAd",
+    "price",
     "speaksToChecker",
     "salons"
   ],

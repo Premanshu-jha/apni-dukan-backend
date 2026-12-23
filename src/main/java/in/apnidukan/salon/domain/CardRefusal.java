@@ -21,6 +21,8 @@ public enum CardRefusal {
     CONTACT("contact", true, CardPart.PICTURE, CardPart.WORDS),
     /** An advertisement for something else than a salon. */
     OTHER_AD("otherAd", true, CardPart.PICTURE, CardPart.WORDS),
+    /** A price or a discount: those go in Offers. An honest mistake, so it never counts (PriceWords finds most in the words). */
+    PRICE("price", false, CardPart.PICTURE, CardPart.WORDS),
     /** Taken from a website: its mark is on it. */
     COPIED("copied", true, CardPart.PICTURE),
     /** Names another salon (SalonNames). */
@@ -59,7 +61,7 @@ public enum CardRefusal {
         return Arrays.stream(values()).filter(r -> r.field != null && r.of(part)).toList();
     }
 
-    /** Whether it counts towards stopping a salon's own pictures: never an honest bad photo. */
+    /** Whether it counts towards stopping a salon's own pictures: never an honest mistake or a bad photo. */
     public boolean counts() {
         return counts;
     }

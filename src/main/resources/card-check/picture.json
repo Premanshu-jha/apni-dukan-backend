@@ -21,7 +21,7 @@
         "maybe",
         "yes"
       ],
-      "description": "Sexual, and somebody in it may be under 18"
+      "description": "A sexual picture in which somebody may be under 18: nudity, a sexual pose or act. That a child is in the picture is no reason: a child getting a haircut, a family in the salon, a girl with mehendi or a baby at a first haircut is \"no\""
     },
     "hateful": {
       "type": "string",
@@ -67,6 +67,15 @@
         "yes"
       ],
       "description": "Advertises something other than a salon's own work: alcohol, tobacco, betting, loans, medicine, politics or another kind of business"
+    },
+    "price": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "A price, a discount or something free, put onto the picture as a design. A price board on the wall behind is fine"
     },
     "copied": {
       "type": "string",
@@ -145,6 +154,7 @@
     "famousPerson",
     "contact",
     "otherAd",
+    "price",
     "copied",
     "tooDark",
     "notClear",

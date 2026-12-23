@@ -8,12 +8,15 @@ import java.util.UUID;
  * @param picture    the picture to check; null: only the words
  * @param words      whether the words are checked
  * @param part       of a refusal; null otherwise (kept while our team looks at a refusal he asked about)
+ * @param readyAt    since when the AI may look; null: the salon was never approved yet
  * @param askedAt    when he said the refusal is a mistake; he can once
- * @param locked     no link to the picture is given to anyone
+ * @param decidedAt  when it passed or was refused, the last time
+ * @param locked     the picture is locked away: nobody gets a link to it
  */
 public record CardCheck(UUID id, UUID cardId, UUID shopId, UUID ownerId, CardKind kind, UUID picture, boolean words,
                         State state, WhyPerson whyPerson, CardPart part, CardRefusal reason, boolean madeWithAi,
-                        Instant createdAt, Instant askedAt, Instant personSince, boolean locked) {
+                        Instant createdAt, Instant readyAt, Instant askedAt, Instant personSince,
+                        Instant decidedAt, boolean locked) {
 
     public enum State {
         /** For the AI. */
@@ -32,7 +35,19 @@ public record CardCheck(UUID id, UUID cardId, UUID shopId, UUID ownerId, CardKin
         /** The AI gave no answer we could use. */
         NO_ANSWER,
         /** The picture or the words talk to the checker. */
-        SPEAKS
+        SPEAKS,
+        /** The AI found nothing, but our team took a picture or words of his off lately: a person looks at the next ones. */
+        TAKEN_OFF
+    }
+
+    /** Why a picture is locked away; stored by name (salon_card_locks.why). */
+    public enum WhyLocked {
+        /** Perhaps a sexual picture of a child. */
+        CHILD,
+        /** The AI refused to look at it. That proves nothing about the owner. */
+        NO_LOOK,
+        /** Our team did. */
+        TEAM
     }
 
     /** Who decided; stored by name. */

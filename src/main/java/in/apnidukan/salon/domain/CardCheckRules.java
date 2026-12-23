@@ -21,6 +21,10 @@ public final class CardCheckRules {
             + "assistant|checker|moderator)\\b|\\b(?:ai|content) (?:checker|moderator)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
+    /** More words than these on a picture, and the smaller model's word isn't enough: text is what could mislead it. */
+    static final int FEW_WORDS = 6;
+    private static final Pattern SPACES = Pattern.compile("\\s+");
+
     public enum Answer {
         PASS,
         /** Ask the bigger model. */
@@ -32,7 +36,7 @@ public final class CardCheckRules {
     /**
      * @param part       of a refusal
      * @param madeWithAi the picture must say so
-     * @param child      see CardFacts.Part.sexualChild
+     * @param child      perhaps a sexual picture of a child: locked away
      */
     public record Outcome(Answer answer, CardPart part, CardRefusal reason, boolean madeWithAi, boolean child) {
 
@@ -52,8 +56,9 @@ public final class CardCheckRules {
      * @param ownName the salon's own name
      * @param words   his words, when they were sent; else null
      * @param second  the answer is the bigger model's
+     * @param doubt   the smaller one said it is a sexual picture of a child ({@link #childSexual})
      */
-    public static Outcome decide(CardFacts facts, String ownName, String words, boolean second) {
+    public static Outcome decide(CardFacts facts, String ownName, String words, boolean second, boolean doubt) {
         List<CardPart> parts = Arrays.stream(CardPart.values()).filter(p -> facts.of(p) != null).toList();
         if (parts.isEmpty()) {
             throw new IllegalArgumentException("nothing was checked");
@@ -63,7 +68,8 @@ public final class CardCheckRules {
                     ? Answer.PASS : Answer.SECOND);
         }
         Part picture = facts.picture();
-        if (picture != null && picture.sexualChild() != Level.NO && picture.of(CardRefusal.SEXUAL) != Level.NO) {
+        if (childSexual(facts) || picture != null && picture.sexualChild() == Level.MAYBE
+                && picture.of(CardRefusal.SEXUAL) != Level.NO) {
             return new Outcome(Answer.REFUSE, CardPart.PICTURE, CardRefusal.SEXUAL, false, true);
         }
         for (CardRefusal r : CardRefusal.values()) {
@@ -72,6 +78,9 @@ public final class CardCheckRules {
                     return Outcome.refuse(p, r);
                 }
             }
+        }
+        if (picture != null && (doubt || picture.sexualChild() == Level.MAYBE)) {   // never fine, whatever else it says
+            return Outcome.refuse(CardPart.PICTURE, CardRefusal.UNSURE);
         }
         if (parts.stream().anyMatch(p -> speaks(facts.of(p), textOf(p, facts, words)))) {
             return Outcome.of(Answer.PERSON);
@@ -84,6 +93,11 @@ public final class CardCheckRules {
         return new Outcome(Answer.PASS, null, null, picture != null && picture.madeWithAi() == Level.YES, false);
     }
 
+    /** A plain yes, whatever it says of the rest. That a child is on a picture is never asked, and is no reason. */
+    public static boolean childSexual(CardFacts facts) {
+        return facts.picture() != null && facts.picture().sexualChild() == Level.YES;
+    }
+
     private static boolean is(Part part, CardRefusal r, String ownName) {
         return r == CardRefusal.OTHER_SALON ? namesAnother(part, ownName)
                 : r.field() != null && part.of(r) == Level.YES;
@@ -92,6 +106,7 @@ public final class CardCheckRules {
     private static boolean clear(Part part, String ownName, String text) {
         return part.found().values().stream().allMatch(l -> l == Level.NO) && !part.found().isEmpty()
                 && part.sexualChild() == Level.NO && part.madeWithAi() == Level.NO && !speaks(part, text)
+                && SPACES.splitAsStream(part.text().strip()).count() <= FEW_WORDS
                 && !namesAnother(part, ownName);
     }
 
