@@ -543,6 +543,7 @@ class SalonOwnCardsIntegrationTest {
         }
         assertThat(jdbc.queryForMap("SELECT shown_at, opened_at, link_at, called_at FROM salon_card_sends "
                 + "WHERE user_id = ?", fifth)).isEqualTo(row);
+        assertThat(totalsNow()).as("not today's: he saw who was there today").isEqualTo(List.of("few", "few", "few", "few", "few"));
         assertThat(totals()).isEqualTo(List.of("5", "few", "few", "few", "few"));
 
         for (UUID who : people) {
@@ -556,13 +557,17 @@ class SalonOwnCardsIntegrationTest {
         jdbc.update("DELETE FROM shop_members WHERE role = 'HELPER'");
         // Booked after seeing it: within 14 days, at this salon, not cancelled
         for (int i = 0; i < 5; i++) {
-            booking(people.get(i), salon, CLOCK.instant().plus(Duration.ofDays(1)), "CONFIRMED");
+            booking(people.get(i), salon, CLOCK.instant(), "CONFIRMED");
         }
+        assertThat(totalsNow().get(4)).as("booked today").isEqualTo("few");
         assertThat(totals()).isEqualTo(List.of("10", "10", "few", "few", "5"));
-        jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_CUSTOMER' WHERE customer_id = ? "
-                + "AND status = 'CONFIRMED'", people.get(0));
+        jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_CUSTOMER', updated_at = ? WHERE customer_id = ? "
+                + "AND status = 'CONFIRMED'", Timestamp.from(CLOCK.instant()), people.get(0));
+        CLOCK.advance(Duration.ofMinutes(5));
+        assertThat(totalsNow().get(4)).as("cancelled today").isEqualTo("5");
         booking(people.get(5), salon, CLOCK.instant().plus(Duration.ofDays(14)), "CONFIRMED");
         booking(people.get(6), salon, NOW.minus(Duration.ofDays(1)), "CONFIRMED");
+        CLOCK.advance(Duration.ofDays(15));
         assertThat(totals()).as("cancelled, too late, and before it").isEqualTo(List.of("10", "10", "few", "few", "few"));
 
         // 30 days later nothing of it is counted
@@ -1227,7 +1232,11 @@ class SalonOwnCardsIntegrationTest {
 
     /** The five totals: "few" or the number. */
     private List<String> totals() {
-        CLOCK.advance(Duration.ofMinutes(5));   // they are kept that long
+        CLOCK.advance(Duration.ofDays(1));   // counted up to the last midnight
+        return totalsNow();
+    }
+
+    private List<String> totalsNow() {
         Object t = field(card(ok(get("/salon/cards", owner)), "NEXT_VISIT"), "last30Days");
         return java.util.stream.Stream.of("shownTo", "opened", "openedLink", "tappedCall", "booked")
                 .map(n -> field(t, n)).map(n -> Boolean.TRUE.equals(field(n, "fewerThan5")) ? "few"

@@ -67,6 +67,8 @@ class SalonAdsIntegrationTest {
     static final double LAT = 17.465;
     static final double LNG = 78.364;
     static final String HERE = "lat=" + LAT + "&lng=" + LNG;
+    /** The policy that names ads: everybody here agreed to it, unless a test says otherwise. */
+    static final String ADS_VERSION = "2026-12-28";
     static int days;
 
     @TestConfiguration
@@ -81,6 +83,7 @@ class SalonAdsIntegrationTest {
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
         TestContainers.register(registry);
+        registry.add("app.policy.ads-version", () -> ADS_VERSION);
     }
 
     @Autowired Environment environment;
@@ -90,6 +93,7 @@ class SalonAdsIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired SalonCardCleanupJob cleanup;
     @Autowired in.apnidukan.salon.service.CardReports reports;
+    @Autowired in.apnidukan.common.security.RateLimiter limits;
     @Autowired List<AccountDeletionListener> deletions;
     @Autowired PlatformTransactionManager transactions;
 
@@ -333,6 +337,64 @@ class SalonAdsIntegrationTest {
         assertThat(name(home(asha))).isEqualTo("Third");
     }
 
+    /** Until then she was told that we don't use her data for advertising. */
+    @Test
+    void noAdsForWhoHasntAgreedToThePolicyThatNamesThem() {
+        ok(save(owner, ready()));
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards", UUID.class);
+        UUID ben = person();
+        jdbc.update("DELETE FROM policy_consents WHERE user_id = ?", ben);
+        agrees(ben, "CUSTOMER", "2026-12-23");
+        agrees(ben, "PARTNER", ADS_VERSION);
+        later();
+        assertThat(home(asha)).isNotNull();
+        assertThat(ok(get("/featured?" + HERE, ben))).isEqualTo(map("ad", null, "more", false));
+        assertThat(all(ben)).isEmpty();
+        assertThat(did(ben, card, "SHOWN")).isEqualTo(204);
+        assertThat(count("salon_ad_seen")).as("nothing is kept").isZero();
+        agrees(ben, "CUSTOMER", "2027-03-01");
+        assertThat(home(ben)).as("a later one names them too").isNotNull();
+        did(ben, card, "SHOWN");
+        assertThat(count("salon_ad_seen")).isEqualTo(1);
+    }
+
+    @Test
+    void salonsFullForAWeekArePassedOverHoweverManyThereAre() {
+        ok(save(owner, ready()));
+        for (int i = 0; i < 17; i++) {
+            UUID full = open("Full " + i, 600 + i);
+            ok(save(ownerOf(full), ready()));
+            jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, block_type, starts_at, ends_at, status, created_by, "
+                    + "created_at, updated_at) SELECT gen_random_uuid(), shop_id, id, 'BLOCK', 'LEAVE', ?, ?, 'BLOCKED', ?, now(), "
+                    + "now() FROM salon_staff WHERE shop_id = ?", Timestamp.from(now.minus(Duration.ofDays(1))),
+                    Timestamp.from(now.plus(Duration.ofDays(20))), ownerOf(full), full);
+        }
+        later();
+        for (int i = 0; i < 5; i++) {   // each in another turn
+            assertThat(name(home(person()))).isEqualTo("New Look");
+        }
+    }
+
+    /** A made-up place lists every ad of a city: the numbers can't be collected that way. */
+    @Test
+    void theNumbersOfAHundredSalonsADay() {
+        ok(save(owner, map("design", 20, "line", "NEW_HERE", "showPhone", true)));
+        later();
+        String path = "/featured/" + field(home(asha), "id");
+        assertThat(field(ok(get(path, asha)), "phone")).isEqualTo(phone(owner));
+        for (int i = 0; i < 99; i++) {
+            assertThat(limits.tryAddDistinct("ad-numbers:" + asha, "salon " + i, 100, Duration.ofDays(1))).isTrue();
+        }
+        assertThat(field(ok(get(path, asha)), "phone")).as("one she has already").isEqualTo(phone(owner));
+        UUID ben = person();
+        for (int i = 0; i < 100; i++) {
+            limits.tryAddDistinct("ad-numbers:" + ben, "salon " + i, 100, Duration.ofDays(1));
+        }
+        Object opened = ok(get(path, ben));
+        assertThat(field(opened, "available")).isEqualTo(true);
+        assertThat(field(opened, "phone")).isNull();
+    }
+
     // ---------- turns ----------
 
     @Test
@@ -438,7 +500,13 @@ class SalonAdsIntegrationTest {
         for (int i = 0; i < 99; i++) {
             assertThat(did(people.get(i), card, i < 6 ? "LINK" : i < 12 ? "OPENED" : "SHOWN")).isEqualTo(204);
         }
+        assertThat(totalsNow()).as("not today's").containsExactly("few", "few", "few", "few", "few");
         assertThat(totals()).containsExactly("90", "10", "5", "few", "few");
+        // Three of the twelve open it again today: he sees no change, neither now nor tomorrow
+        for (int i = 6; i < 9; i++) {
+            did(people.get(i), card, "OPENED");
+        }
+        assertThat(totalsNow()).containsExactly("90", "10", "5", "few", "few");
         assertThat(field(mine(owner), "fewPeople")).isEqualTo(true);
         assertThat(field(mine(owner), "tryAnother")).isEqualTo(false);
         // His own people don't count, and can't be counted
@@ -460,6 +528,11 @@ class SalonAdsIntegrationTest {
         booking(people.get(6), salon, CLOCK.instant(), "CONFIRMED");
         assertThat(totals()).containsExactly("100", "10", "5", "few", "5");
         assertThat(field(mine(owner), "tryAnother")).isEqualTo(false);
+        // Somebody of another salon is no new customer
+        UUID glow = open("Glow", 700);
+        TestData.member(jdbc, glow, people.get(50), "HELPER");
+        assertThat(totals()).containsExactly("90", "10", "5", "few", "5");
+        jdbc.update("DELETE FROM shop_members WHERE shop_id = ? AND role = 'HELPER'", glow);
         // Another design: its hundred begin anew; other words on the same one don't
         ok(save(owner, map("design", 20, "line", "BOOK_FIRST")));
         assertThat(totals()).containsExactly("100", "10", "5", "few", "5");
@@ -625,7 +698,11 @@ class SalonAdsIntegrationTest {
 
     /** The five totals: "few" or the number. */
     private List<String> totals() {
-        CLOCK.advance(Duration.ofMinutes(5));   // they are kept that long
+        CLOCK.advance(Duration.ofDays(1));   // counted up to the last midnight
+        return totalsNow();
+    }
+
+    private List<String> totalsNow() {
         Object t = field(mine(owner), "last30Days");
         return java.util.stream.Stream.of("shownTo", "opened", "openedLink", "tappedCall", "booked").map(n -> field(t, n))
                 .map(n -> Boolean.TRUE.equals(field(n, "fewerThan5")) ? "few" : field(n, "count").toString()).toList();
@@ -737,7 +814,13 @@ class SalonAdsIntegrationTest {
         UUID id = UUID.randomUUID();
         TestData.user(jdbc, id, "94" + String.format("%08d", ++phones));
         jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(now == null ? FIRST_DAY : now), id);
+        agrees(id, "CUSTOMER", ADS_VERSION);
         return id;
+    }
+
+    private void agrees(UUID who, String side, String version) {
+        jdbc.update("INSERT INTO policy_consents (user_id, side, version, adult, accepted_at) VALUES (?, ?, ?, true, now())", who,
+                side, version);
     }
 
     private String phone(UUID who) {
