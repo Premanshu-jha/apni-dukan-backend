@@ -72,7 +72,7 @@ public final class SalonOwnCardViews {
      * @param services  what the line SERVICES names now
      * @param bridal    whether the line BRIDAL is true of the salon
      * @param own       whether he may add a new picture or new words of his own now
-     * @param prices    the services he may show the prices of, at their prices now, in his own order
+     * @param prices    the services he may show the prices of (those somebody does), at their prices now, in his own order
      * @param pricesOn  India's day they are of
      */
     public record OwnerCards(boolean sends, boolean canChoose, List<OwnerCard> cards, List<Photo> photos,

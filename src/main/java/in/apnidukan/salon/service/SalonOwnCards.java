@@ -86,7 +86,8 @@ public class SalonOwnCards {
     /** Letters in his own words, as in a message's line (SalonWhatsApp). */
     static final int WORDS_MAX = SalonWhatsApp.LINE_MAX;
     static final Duration COUNTED = Duration.ofDays(30);
-    static final Duration TOTALS_KEPT = Duration.ofMinutes(5);
+    /** They change at midnight, and the key has the day. */
+    static final Duration TOTALS_KEPT = Duration.ofDays(1);
 
     /** So many people must have seen the ad before we say anything about how it does. */
     static final int ENOUGH_PEOPLE = 100;
@@ -118,7 +119,7 @@ public class SalonOwnCards {
     private final FileRefs files;
     private final UserDirectory users;
     private final CardChecks checks;
-    /** 0.7 s for the biggest salon, and asked again every 15 s while a check runs. */
+    /** 1 to 3 s for the biggest salon, and the page is asked again every 15 s while a check runs. */
     private final OneLoad<Whose, Counted> totals;
     private final Clock clock;
 
@@ -336,11 +337,11 @@ public class SalonOwnCards {
                 design == CardDesign.PRICES ? priced(shopId, in.services()) : List.of());
     }
 
-    /** One to three of the salon's services, each once. */
+    /** One to three of the services customers can book there, each once: what nobody does isn't on the ad. */
     private List<UUID> priced(UUID shopId, List<UUID> chosen) {
-        Set<UUID> offered = setups.of(shopId).services().stream().map(BookedService::serviceId).collect(Collectors.toSet());
+        Set<UUID> offered = setups.of(shopId).bookable().stream().map(BookedService::serviceId).collect(Collectors.toSet());
         if (chosen.isEmpty() || new HashSet<>(chosen).size() < chosen.size() || !offered.containsAll(chosen)) {
-            throw SalonCalendar.invalid("services", "choose 1 to " + CardContent.MOST_PRICES + " of the salon's services");
+            throw SalonCalendar.invalid("services", "choose 1 to " + CardContent.MOST_PRICES + " services that somebody at the salon does");
         }
         return chosen;
     }
@@ -473,7 +474,7 @@ public class SalonOwnCards {
         Counted counted = cards.isEmpty() ? new Counted(Map.of(), SalonAdStore.Totals.NONE)
                 : totals.get(new Whose(shopId, ownerId, ad == null ? null : ad.id(), until), () -> counted(shopId, ownerId, ad, until));
         SalonSetups.Current current = setups.current(shopId);
-        List<BookedService> offered = current.setup().services();
+        List<BookedService> offered = current.setup().bookable();
         UUID front = shops.find(shopId).map(ShopCard::shopPhotoFileId).filter(photos::contains).orElse(null);
         Set<UUID> ai = madeWithAi(shopId);
         List<OwnerCard> out = Arrays.stream(CardKind.values()).map(kind -> {

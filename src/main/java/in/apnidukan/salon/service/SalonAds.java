@@ -81,8 +81,6 @@ public class SalonAds {
     static final Duration KEPT = Duration.ofDays(90);
     /** Home's ad is looked for among so many first, then among twice as many: salons full for a week are passed over. */
     private static final int LOOK_AT = 5;
-    /** Salons whose owner's number one person gets a day by opening ads: a made-up place lists every ad there. */
-    static final int NUMBERS_A_DAY = 100;
     /** What they did with an ad counts so long after the owner changed it. */
     private static final Duration JUST_CHANGED = Duration.ofHours(1);
     /** A list may be paged through so long. */
@@ -106,12 +104,14 @@ public class SalonAds {
     private final FileRefs files;
     private final RateLimiter limits;
     private final AdsConsent consent;
+    private final OwnerNumbers numbers;
     private final Clock clock;
 
     SalonAds(NearbyAds nearby, SalonAdStore ads, SalonOwnCardStore cards, SalonOwnCards own, CardSendStore sends,
              CustomerCards reports, SalonSetups setups, SalonLoads loads, SalonFeatures features, BookingService bookings,
              AppointmentStore appointments, ShopDirectory shops, ReviewAccounts reviewAccounts, FileRefs files,
-             RateLimiter limits, AdsConsent consent, Clock clock) {
+             RateLimiter limits, AdsConsent consent, OwnerNumbers numbers, Clock clock) {
+        this.numbers = numbers;
         this.consent = consent;
         this.nearby = nearby;
         this.ads = ads;
@@ -150,16 +150,18 @@ public class SalonAds {
         Mine mine = !consent.given(userId) ? Mine.NONE
                 : mine(userId, latitude, longitude, categories, levels, now).orElse(Mine.NONE);
         List<AdTurn> turns = AdTurn.home(turns(mine, now), userId, LocalDate.ofInstant(now, SalonTime.ZONE), mine.nearest());
+        boolean any = false;
         for (int from = 0, most = LOOK_AT; from < turns.size(); from += most, most *= 2) {
             List<UUID> next = turns.subList(from, Math.min(turns.size(), from + most)).stream().map(AdTurn::shopId).toList();
             Ready ready = ready(next, now);
+            any |= !ready.ads().isEmpty();
             UUID chosen = next.stream().filter(id -> ready.ads().containsKey(id) && ready.busy().containsKey(id)
                     && ready.busy().get(id).nextFree() != null).findFirst().orElse(null);
             if (chosen != null) {
                 return new HomeAd(views(List.of(chosen), mine, ready, now, now).get(0), turns.size() > 1);
             }
         }
-        return new HomeAd(null, false);
+        return new HomeAd(null, any);   // all are full for a week: only "See all" has them
     }
 
     /**
@@ -264,7 +266,7 @@ public class SalonAds {
 
     /**
      * Full screen, with the link and the number; whoever they are to the salon by now. Changed, stopped, taken off, hidden (also for
-     * them alone, as they told us), or not in the plan any more: {@code available} false, with the salon's name. A salon that is only paused or full keeps its ad
+     * them alone: they said that a card of this salon isn't right to show), or not in the plan any more: {@code available} false, with the salon's name. A salon that is only paused or full keeps its ad
      * here: its page says so. 404 CARD_NOT_FOUND.
      * @param latitude both null: without a distance
      */
@@ -281,7 +283,7 @@ public class SalonAds {
         boolean reported = told.isPresent();
         Ad ad = cards.ads(List.of(shop.id())).get(shop.id());
         if (ad == null || !ad.card().id().equals(cardId) || !CardKind.NEW_PEOPLE.on(features.plan(shop.id()))
-                || told.filter(CardSendStore.Told::notRight).isPresent()) {
+                || sends.saidNotRight(userId, shop.id())) {
             return new OpenedAd(cardId, false, salon, null, null, null, reported);
         }
         Instant now = now();
@@ -289,9 +291,12 @@ public class SalonAds {
         SalonSummary summary = bookings.summaries(List.of(latitude == null ? shop : MySalons.away(shop, latitude, longitude)),
                 null, null, current, loads.forCards(current.values().stream().filter(c -> !c.closedAt(now)).toList(), now), now)
                 .get(0);
+        AdView drawn = view(ad, summary, current.get(shop.id()).setup(), photos(List.of(ad)), true, now);
         CardContent c = card.content();
-        return new OpenedAd(cardId, true, salon, view(ad, summary, current.get(shop.id()).setup(), photos(List.of(ad)), true,
-                now), c.link(), c.showPhone() && numberLeft(userId, shop.id()) ? own.phoneOf(card.ownerId())
+        if (c.design() == CardDesign.PRICES.number() && drawn.prices().isEmpty()) {   // nobody does any of it now
+            return new OpenedAd(cardId, false, salon, null, null, null, reported);
+        }
+        return new OpenedAd(cardId, true, salon, drawn, c.link(), c.showPhone() && numbers.allowed(userId, shop.id()) ? own.phoneOf(card.ownerId())
                 : null, reported);
     }
 
@@ -372,16 +377,6 @@ public class SalonAds {
 
     private static ApiException notFound() {
         return new ApiException(HttpStatus.NOT_FOUND, "CARD_NOT_FOUND", "This card isn't here any more.");
-    }
-
-    /** The same salon again is free. No answer from Redis: no number, as for a script that waits for that; the ad opens. */
-    private boolean numberLeft(UUID userId, UUID shopId) {
-        try {
-            return limits.tryAddDistinct("ad-numbers:" + userId, shopId.toString(), NUMBERS_A_DAY, Duration.ofDays(1));
-        } catch (DataAccessException redisDown) {
-            log.warn("Redis didn't answer the ads' numbers ({}); opened without", redisDown.getClass().getSimpleName());
-            return false;
-        }
     }
 
     /** Counted apart from the salon reads, so opening Home never uses those up. While Redis doesn't answer: let through. */
