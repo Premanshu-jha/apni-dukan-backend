@@ -1,0 +1,33 @@
+package in.apnidukan.salon.domain;
+
+import java.time.Instant;
+import java.util.UUID;
+
+/**
+ * One version of a salon's card (salon_cards, V290). Its content never changes; a change is another version.
+ * @param ownerId  who chose it
+ * @param check    whether its words and picture may go out; OK for all of them until they are checked first
+ * @param current  the salon's card of this kind now (an earlier one lives on in the messages it went with)
+ * @param onSince  since when it goes with the messages; null: he stopped it
+ * @param takenOff our team took it off; null: it didn't
+ */
+public record SalonCard(UUID id, UUID shopId, CardKind kind, UUID ownerId, CardContent content, Check check,
+                        boolean current, Instant onSince, Instant createdAt, TakenOff takenOff) {
+
+    public enum Check {
+        OK, CHECKING, REFUSED
+    }
+
+    /** @param reason what the owner is told */
+    public record TakenOff(Instant at, CardOffReason reason) {
+    }
+
+    public boolean on() {
+        return onSince != null;
+    }
+
+    /** Whether the owner's side lets it go with a message; the salon's plan and status are the messages' own rules. */
+    public boolean goesOut() {
+        return current && on() && check == Check.OK && takenOff == null;
+    }
+}
