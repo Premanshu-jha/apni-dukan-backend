@@ -824,7 +824,7 @@ class HelpdeskIntegrationTest {
     void anUnprovenReplyIsNeverAdded() throws Exception {
         UUID neha = support("9800000001", "Neha");
         String id = ask(customer, "Question from the app first");
-        int emails = count("ticket_emails");
+        long emails = count("ticket_emails");
         assertThat(inbound(email("9000000003@test.in", "", "Re: [CLZ-1001] x", "Forged words", "<u1@x>", false)).body())
                 .isEqualTo(Map.of("result", "IGNORED"));
         assertThat(count("ticket_emails")).as("no acknowledgement, so no copy of the words").isEqualTo(emails);
