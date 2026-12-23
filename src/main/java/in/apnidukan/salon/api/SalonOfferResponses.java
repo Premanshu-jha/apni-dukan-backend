@@ -118,11 +118,56 @@ public final class SalonOfferResponses {
     /**
      * An offer in the owner's list.
      * @param endedAt   set when the owner ended it early
-     * @param notified  how many customers the message went to when it was published
+     * @param notified  how many customers its message went to; while it waits, how many it is to go to
      * @param bookings  bookings made with it (not cancelled)
+     * @param message   its message to past customers
      */
     public record OwnerOffer(OfferView offer, OfferState state, Instant createdAt, Instant endedAt, int notified,
-                             int bookings) {
+                             int bookings, OfferMessageView message) {
+    }
+
+    /** NONE: no message goes, or went; WAITING: it goes at a time; SENT: it went, or is going. */
+    public enum MessageState { NONE, WAITING, SENT }
+
+    /**
+     * An offer's message.
+     * @param at        when it goes (WAITING; now: within a minute) or went (SENT); null for NONE
+     * @param customers how many it is to go to, or went to (so far); 0 for NONE
+     */
+    public record OfferMessageView(MessageState state, Instant at, int customers) {
+        public static final OfferMessageView NONE = new OfferMessageView(MessageState.NONE, null, 0);
+    }
+
+    /** Why publishing an offer sends no message; the first that holds. */
+    public enum NoMessage {
+        /** Nothing in it is really lower than in the last 30 days. */
+        NOTHING_LOWER,
+        /** No time is left in it at the next hour messages go (the next 9:00). */
+        OVER_BEFORE,
+        /** Another offer of the salon has a message waiting: the same customers get that one. */
+        ANOTHER_WAITING,
+        /** Nobody has come through the app yet, or none of them takes its offers. */
+        NO_CUSTOMERS,
+        /** All of them had one from this salon in the last 7 days. */
+        ALL_HAD_ONE
+    }
+
+    /** A number told only from 5 on: 0 is said (count 0), 1 to 4 are "fewer than 5" (count null). */
+    public record Few(Integer count, boolean fewerThan5) {
+        public static Few of(int n) {
+            return n > 0 && n < 5 ? new Few(null, true) : new Few(n, false);
+        }
+    }
+
+    /**
+     * What happens to the message if the offer is published now.
+     * @param goes       a message goes; then {@code why} is null
+     * @param now        at once (inside 9:00 to 20:35)
+     * @param at         when; null when none goes
+     * @param customers  to how many
+     * @param alreadyHad how many others had one from this salon in the 7 days before; with ALL_HAD_ONE: all of them
+     */
+    public record MessagePlan(boolean goes, boolean now, Instant at, int customers, Few alreadyHad, NoMessage why) {
     }
 
     /** An offer running or to come, as anyone in the salon sees it (a barber can tell a customer). */
@@ -149,13 +194,13 @@ public final class SalonOfferResponses {
     /**
      * What publishing this offer would do.
      * @param services      the services it covers, with both prices
-     * @param customers     how many past customers the message would go to now; 0 when nothing in it is really lower
-     *                      (then no message goes)
+     * @param customers     message.customers, for older apps
      * @param percentShown  as in OfferView
      * @param lowerServices how many of the services customers can book are really lower
+     * @param message       whether its message goes, when, and to how many
      */
     public record OfferPreview(List<PricedService> services, int customers, Integer percentShown,
-                               int lowerServices) {
+                               int lowerServices, MessagePlan message) {
 
         public OfferPreview {
             services = List.copyOf(services);

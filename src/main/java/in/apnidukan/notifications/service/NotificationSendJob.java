@@ -212,7 +212,7 @@ public class NotificationSendJob {
         while (!stopping) {
             Instant now = now();
             List<NotificationJob> due = jobs.claimDue(now, claimSize, LEASE, MAX_ATTEMPTS);
-            int givenBack = sendBatch(due, now.plus(LEASE));
+            int givenBack = sendBatch(offersLast(due), now.plus(LEASE));
             handled += due.size() - givenBack;
             // A full batch means there may be more waiting; one that ran out of time means we're behind: next round
             if (due.size() < claimSize || givenBack > 0) {
@@ -220,6 +220,11 @@ public class NotificationSendJob {
             }
         }
         return handled;
+    }
+
+    /** Messages about bookings, codes and the like first; a salon's offers after them. */
+    static List<NotificationJob> offersLast(List<NotificationJob> due) {
+        return due.stream().sorted(java.util.Comparator.comparing(j -> "BOOKING_OFFER".equals(j.type()))).toList();
     }
 
     /** What sending one message came to: its outcome and devices that are gone. */
