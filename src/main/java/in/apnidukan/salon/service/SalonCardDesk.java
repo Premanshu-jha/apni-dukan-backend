@@ -10,6 +10,7 @@ import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakenOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
+import in.apnidukan.salon.api.SalonOwnCardViews.TeamCards;
 import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardOffReason;
@@ -70,11 +71,17 @@ public class SalonCardDesk {
         this.clock = clock;
     }
 
-    /** What customers told us about and still see, the latest first. */
+    /**
+     * What our team must look at, {@value #LISTED} a page (1, 2, ...): what somebody says isn't right to show first, and every
+     * hidden card.
+     */
     @Transactional(readOnly = true)
-    public List<TeamCard> reported(UUID adminId) {
+    public TeamCards waiting(UUID adminId, int page) {
         requireSupport(adminId);
-        return views(store.reported(LISTED));
+        if (page < 1 || page > 1_000) {
+            throw SalonCalendar.invalid("page", "must be 1 or more");
+        }
+        return new TeamCards(views(store.reported((page - 1) * LISTED, LISTED)), store.reported(), page, LISTED);
     }
 
     /** What our team took off in the last 30 days and can still put back, the latest first. */
@@ -87,13 +94,22 @@ public class SalonCardDesk {
     /**
      * Nothing wrong with it: off the reported list and its notifications until somebody tells us again. A report that came
      * after the one he looked at keeps it there. A hidden card is seen again. Neither the salon nor who reported is told.
+     * Another card that has something of his own that isn't on this one stays as it is.
+     * @param lastReport null: the card is hidden, and has no report any more (who told us deleted the account)
      */
     @Transactional
     public TeamCard fine(UUID adminId, UUID cardId, Instant lastReport) {
         requireSupport(adminId);
         SalonCard card = find(cardId);
         memberships.lockOwner(card.shopId(), card.ownerId());   // one after the other with hiding it
-        hides.fine(cardId, lastReport, adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+        Seen seen = store.seen(cardId).orElseThrow(SalonCardDesk::notFound);
+        if (lastReport == null && seen.lastReport() != null) {
+            throw SalonCalendar.invalid("lastReportAt", "somebody told us about it: read the list again");
+        }
+        Instant upTo = lastReport != null ? lastReport : seen.card().hiddenAt();
+        if (upTo != null) {
+            hides.fine(cardId, upTo, adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+        }
         return view(cardId);
     }
 
@@ -173,7 +189,7 @@ public class SalonCardDesk {
         return view(cardId);
     }
 
-    /** Undoes a wrong take-off, and all that went with it. The owner turns the card on again himself. */
+    /** Undoes a wrong take-off, and all that went with it; what was told us of it was wrong too. The owner turns the card on again himself. */
     @Transactional
     public TeamCard putBack(UUID adminId, UUID cardId) {
         requireSupport(adminId);
@@ -185,7 +201,7 @@ public class SalonCardDesk {
                 throw new ApiException(HttpStatus.CONFLICT, "PICTURE_LOCKED",
                         "Its picture is locked. Only a super admin can end that, by the written procedure.");
             }
-            notifications.listsChanged(sends.peopleWith(store.putBack(now)));
+            hides.putBack(store.putBack(now), adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
         }
         return view(cardId);
     }

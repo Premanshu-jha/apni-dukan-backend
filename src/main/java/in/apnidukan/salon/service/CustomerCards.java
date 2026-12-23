@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -39,6 +40,7 @@ public class CustomerCards {
     static final int COUNTS_PER_MINUTE = 60;
     /** Cards one person can tell us about in 24 hours. */
     static final int REPORTS_A_DAY = 10;
+    private static final Duration SECOND_TAP = Duration.ofMinutes(1);
     /** The app's screen a report is from, for our team. */
     static final String ABOUT = "salon-card";
     private static final Logger log = LoggerFactory.getLogger(CustomerCards.class);
@@ -93,7 +95,7 @@ public class CustomerCards {
     }
 
     /**
-     * "Tell us": their own message in the chat with Clozest support, once a card. Under the person's lock (also taken by an
+     * "Tell us": their own message in the chat with Clozest support; again for the same card too, also with another reason. Under the person's lock (also taken by an
      * account deletion, before the helpdesk's), so two taps at once write one and the day's limit holds. 404
      * CARD_NOT_FOUND, 429 TOO_MANY_REPORTS, and the chat's own limits.
      */
@@ -103,16 +105,22 @@ public class CustomerCards {
         appointments.lockCustomer(userId);
         bookings.requireLiveAccount(userId);
         View v = find(userId, id);
-        if (v.reported()) {
+        Optional<CardSendStore.Told> before = sends.told(userId, id);
+        Instant now = now();
+        if (twice(before, in, now)) {
             return new Reported(true);
         }
-        Instant now = now();
-        tell(userId, id, "About the card from " + v.salonName(), in, now);
+        tell(userId, before.isEmpty() ? id : UUID.randomUUID(), "About the card from " + v.salonName(), in, now);
         sends.report(userId, id, in.reason().name(), now);
         if (in.reason() == ReportReason.NOT_RIGHT) {
             notifications.listsChanged(List.of(userId));   // they don't see it any more, at once
         }
         return new Reported(true);
+    }
+
+    /** A second tap, or the same sent again: one message. */
+    static boolean twice(Optional<CardSendStore.Told> before, Report in, Instant now) {
+        return before.filter(t -> t.reason().equals(in.reason().name()) && t.at().isAfter(now.minus(SECOND_TAP))).isPresent();
     }
 
     /**

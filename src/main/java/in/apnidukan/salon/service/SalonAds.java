@@ -49,6 +49,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -255,10 +256,11 @@ public class SalonAds {
         SalonCard card = find(userId, cardId);
         ShopCard shop = shops.find(card.shopId()).orElseThrow(SalonAds::notFound);
         MessageCards.Salon salon = new MessageCards.Salon(shop.id(), shop.name(), shop.area(), shop.city());
-        boolean reported = sends.reportedAd(userId, cardId);
+        Optional<CardSendStore.Told> told = sends.toldAd(userId, cardId);
+        boolean reported = told.isPresent();
         Ad ad = cards.ads(List.of(shop.id())).get(shop.id());
         if (ad == null || !ad.card().id().equals(cardId) || !CardKind.NEW_PEOPLE.on(features.plan(shop.id()))
-                || reported && sends.saidNotRight(userId, cardId)) {
+                || told.filter(CardSendStore.Told::notRight).isPresent()) {
             return new OpenedAd(cardId, false, salon, null, null, null, reported);
         }
         Instant now = now();
@@ -314,7 +316,7 @@ public class SalonAds {
 
     /**
      * "Tell us": as for a card in a message (CustomerCards.report), with the same limit a day for both; our team finds it in
-     * the same list. Once an ad, also one that isn't shown any more.
+     * the same list. Again too, and for an ad that isn't shown any more.
      */
     @Transactional
     public Reported report(UUID userId, UUID cardId, Report in) {
@@ -322,12 +324,17 @@ public class SalonAds {
         appointments.lockCustomer(userId);
         bookings.requireLiveAccount(userId);
         SalonCard card = find(userId, cardId);
-        if (!sends.reportedAd(userId, cardId)) {
+        Optional<CardSendStore.Told> before = sends.toldAd(userId, cardId);
+        Instant now = now();
+        if (!CustomerCards.twice(before, in, now)) {
             UUID id = UUID.randomUUID();
-            Instant now = now();
             reports.tell(userId, id, "About the ad from " + shops.find(card.shopId()).map(ShopCard::name).orElse("a salon"), in,
                     now);
-            sends.reportAd(id, userId, cardId, card.shopId(), in.reason().name(), now);
+            if (before.isPresent()) {
+                sends.report(userId, before.get().id(), in.reason().name(), now);
+            } else {
+                sends.reportAd(id, userId, cardId, card.shopId(), in.reason().name(), now);
+            }
         }
         return new Reported(true);
     }

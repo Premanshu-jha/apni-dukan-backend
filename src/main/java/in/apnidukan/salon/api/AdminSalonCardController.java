@@ -5,6 +5,7 @@ import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.api.SalonOwnCardViews.Fine;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakeOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
+import in.apnidukan.salon.api.SalonOwnCardViews.TeamCards;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCheck;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamChecks;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamNo;
@@ -42,10 +43,16 @@ public class AdminSalonCardController {
         this.currentUser = currentUser;
     }
 
-    /** What customers told us about, at most 50. */
+    /** What our team must look at: page 1 is the most urgent, 50 a page, with how many there are. 400 VALIDATION_FAILED. */
+    @GetMapping("/waiting")
+    public TeamCards waiting(@RequestParam(defaultValue = "1") int page) {
+        return desk.waiting(currentUser.get().userId(), page);
+    }
+
+    /** Its first page alone, for an admin website from before the pages. */
     @GetMapping("/reported")
     public List<TeamCard> reported() {
-        return desk.reported(currentUser.get().userId());
+        return desk.waiting(currentUser.get().userId(), 1).cards();
     }
 
     /** What our team took off in the last 30 days, the latest first, at most 50: for undoing a mistake. */

@@ -26,7 +26,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Tells our team when a customer says a salon's card isn't right to show, and when a picture or words wait for a person. A
+ * Tells our team when a customer told us about a salon's card, whatever the reason they chose, and when a picture or words wait for a person. A
  * report is also a ticket in the support chat, told to whoever holds it or the super admins ("Asha wrote in ticket..."); but
  * that says nothing of a picture that must go, and nothing to someone without the admin website's notifications. So:
  * <ul>
@@ -42,6 +42,8 @@ public class CardReports implements TeamWork {
     static final String REPORTED = "TEAM_CARD_REPORTED";
     static final String DECIDE = "TEAM_CARD_CHECK";
     private static final int NAME = 40;
+    /** Far more than there ever are: no flood of reports may push one out. */
+    private static final int MOST = 5_000;
     private static final Logger log = LoggerFactory.getLogger(CardReports.class);
 
     private final SalonOwnCardStore cards;
@@ -92,14 +94,18 @@ public class CardReports implements TeamWork {
     /** One email for all that came since the last; taken first, so a server beside this one sends none. */
     public void email() {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        int reports = sends.takeUntold(now);
-        if (reports == 0) {
+        CardSendStore.Untold reports = sends.takeUntold(now);
+        int all = reports.notRight() + reports.others();
+        if (all == 0) {
             return;
         }
         boolean told = false;
         try {
-            told = emails.toSuperAdmins("Clozest: a customer says a salon's card isn't right to show",
-                    (reports == 1 ? "One new report" : reports + " new reports") + ". Look now, on the admin website, Salon "
+            told = emails.toSuperAdmins(reports.notRight() > 0 ? "Clozest: a customer says a salon's card isn't right to show"
+                            : "Clozest: a customer told us about a salon's card",
+                    (all == 1 ? "One new report" : all + " new reports") + ", " + reports.notRight() + " of them that a card "
+                            + "isn't right to show. The others may say so in their own words: read them in Support. Look now, "
+                            + "on the admin website, Salon "
                             + "cards, Reported, and take the card off if it is so. A nude or changed picture of the person "
                             + "who complains must be gone within 2 hours. If it may show a child, lock it: don't open, send "
                             + "or delete it, and follow the written procedure.").done();
@@ -125,9 +131,9 @@ public class CardReports implements TeamWork {
         if (people.isEmpty()) {
             return out;
         }
-        for (SalonOwnCardStore.Seen s : cards.reported(SalonCardDesk.LISTED)) {
+        for (SalonOwnCardStore.Seen s : cards.reported(0, MOST)) {
             String salon = LockScreenName.of(s.salonName(), NAME, "a salon");
-            add(out, people, REPORTED, s.card().id(), s.lastReport(), "A customer told us about a card",
+            add(out, people, REPORTED, s.card().id(), s.since(), "A customer told us about a card",
                     "It is a card of " + salon + ". Look at it now.", "/salon-cards");
         }
         for (CardCheckStore.Waiting w : checks.waitingForTeam(CardCheckDesk.LISTED)) {

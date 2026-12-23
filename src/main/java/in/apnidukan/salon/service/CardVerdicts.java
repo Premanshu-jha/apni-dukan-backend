@@ -126,6 +126,9 @@ class CardVerdicts {
             // It passed the AI last time too: one cut pixel makes it another file
             return checks.toPerson(t, WhyPerson.TAKEN_OFF, now());
         }
+        if (by != By.CODE && hides.anyHidden(c.shopId(), c.ownerId())) {
+            return checks.toPerson(t, WhyPerson.HIDDEN, now());
+        }
         boolean ai = madeWithAi || c.content().own() && cards.foundMadeWithAi(c.shopId(), c.content().photoFileId());
         return pass(n, ai, () -> checks.passed(t, by, ai, now()));
     }

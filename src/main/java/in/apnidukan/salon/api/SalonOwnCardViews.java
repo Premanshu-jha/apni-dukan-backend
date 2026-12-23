@@ -280,8 +280,18 @@ public final class SalonOwnCardViews {
     }
 
     /**
+     * @param total how many cards wait in all, on every page
+     * @param page  from 1
+     */
+    public record TeamCards(List<TeamCard> cards, int total, int page, int perPage) {
+        public TeamCards {
+            cards = List.copyOf(cards);
+        }
+    }
+
+    /**
      * What our team decides about a card's own picture or words.
-     * @param why      ASKED, NO_ANSWER, SPEAKS or TAKEN_OFF (CardCheck.WhyPerson)
+     * @param why      ASKED, NO_ANSWER, SPEAKS, QR_CODE, TAKEN_OFF or HIDDEN (CardCheck.WhyPerson)
      * @param hidden   nobody has looked at the picture, or it was refused as indecent or violent: no link here, only after a
      *                 deliberate tap (POST .../show); then photoUrl is null
      * @param refused  what the check said, when he asked about it
@@ -340,8 +350,8 @@ public final class SalonOwnCardViews {
     public record TeamNo(@NotNull CardPart part, @NotNull CardRefusal reason) {
     }
 
-    /** @param lastReportAt as the list gave it: what came later wasn't looked at */
-    public record Fine(@NotNull Instant lastReportAt) {
+    /** @param lastReportAt as the list gave it, also when it gave null: what came later wasn't looked at */
+    public record Fine(Instant lastReportAt) {
     }
 
     public record TakeOff(@NotNull CardOffReason reason) {
