@@ -12,7 +12,6 @@ import in.apnidukan.salon.api.SalonOwnCardViews.TakenOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
 import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardContent;
-import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardOffReason;
 import in.apnidukan.salon.domain.SalonCard;
 import in.apnidukan.salon.repo.CardSendStore;
@@ -192,7 +191,6 @@ public class SalonCardDesk {
     }
 
     static Notice notice(SalonCard c, CardOffReason reason, Instant now) {
-        boolean visit = c.kind() == CardKind.NEXT_VISIT;
         String why = switch (reason) {
             case PICTURE -> "its picture isn't right to show";
             case WORDS -> "its words aren't right to show";
@@ -200,9 +198,17 @@ public class SalonCardDesk {
             case RULES -> "it goes against Clozest's rules for cards";
         };
         return new Notice(c.ownerId(), OFF_TYPE, c.id(), now, "We took your card off",
-                (visit ? "Your card for the next visit" : "Your birthday card") + " doesn't go out any more: " + why
+                switch (c.kind()) {
+                    case NEXT_VISIT -> "Your card for the next visit";
+                    case BIRTHDAY -> "Your birthday card";
+                    case NEW_PEOPLE -> "Your card for new people nearby";
+                } + " doesn't go out any more: " + why
                         + ". Choose another one, or write to us if this is a mistake.", PAGE, Map.of())
-                .in(OFF_TYPE, Map.of("card", Text.of(visit ? "card.nextVisit" : "card.birthday"),
+                .in(OFF_TYPE, Map.of("card", Text.of(switch (c.kind()) {
+                    case NEXT_VISIT -> "card.nextVisit";
+                    case BIRTHDAY -> "card.birthday";
+                    case NEW_PEOPLE -> "card.newPeople";
+                }),
                         "reason", Text.of("cardOff." + reason.name())));
     }
 

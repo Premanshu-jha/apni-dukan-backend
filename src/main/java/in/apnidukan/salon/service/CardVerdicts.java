@@ -10,7 +10,6 @@ import in.apnidukan.salon.domain.CardCheck.By;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardContent;
-import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardOffReason;
 import in.apnidukan.salon.domain.CardPart;
 import in.apnidukan.salon.domain.CardRefusal;
@@ -331,7 +330,6 @@ class CardVerdicts {
     }
 
     private void tell(SalonCard card, CardPart part, String what, String meanwhile) {
-        boolean visit = card.kind() == CardKind.NEXT_VISIT;
         boolean picture = part == CardPart.PICTURE;
         String type = TYPE + part.name() + what;
         String title = switch (what) {
@@ -346,14 +344,22 @@ class CardVerdicts {
         String body;
         Map<String, Text> values;
         if (meanwhile == null) {
-            body = "_ON".equals(what) ? visit ? "It goes with every come-back reminder." : "It goes with every birthday wish."
+            body = "_ON".equals(what) ? switch (card.kind()) {
+                case NEXT_VISIT -> "It goes with every come-back reminder.";
+                case BIRTHDAY -> "It goes with every birthday wish.";
+                case NEW_PEOPLE -> "New people nearby see it in turn with other salons.";
+            }
                     : "We checked it. Open your card to see when it goes out.";
             values = "_ON".equals(what) ? Map.of("where", Text.of("cardCheck.on." + card.kind().name())) : Map.of();
         } else {
             body = switch (meanwhile) {
                 case "earlier" -> "Your earlier card stays on.";
                 case "same" -> "Your card stays as it was.";
-                default -> visit ? "Your reminder goes with words only for now." : "Your wish goes with words only for now.";
+                default -> switch (card.kind()) {
+                    case NEXT_VISIT -> "Your reminder goes with words only for now.";
+                    case BIRTHDAY -> "Your wish goes with words only for now.";
+                    case NEW_PEOPLE -> "New people nearby don't see a card for now.";
+                };
             } + " See why.";
             values = Map.of("now", Text.of("cardCheck." + meanwhile));
         }
