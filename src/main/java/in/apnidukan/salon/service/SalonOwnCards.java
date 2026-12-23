@@ -21,6 +21,7 @@ import in.apnidukan.salon.api.SalonOwnCardViews.Total;
 import in.apnidukan.salon.api.SalonOwnCardViews.Totals;
 import in.apnidukan.salon.api.SalonWebPageViews.WebService;
 import in.apnidukan.salon.domain.BookedService;
+import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardDesign;
@@ -90,8 +91,11 @@ public class SalonOwnCards {
     /** So many people must have seen the ad before we say anything about how it does. */
     static final int ENOUGH_PEOPLE = 100;
 
-    /** @param ad the card for new people he has now; its totals depend on how it looks. Null: none */
-    private record Whose(UUID shopId, UUID ownerId, UUID ad) {
+    /**
+     * @param ad    the card for new people he has now; its totals depend on how it looks. Null: none
+     * @param until the last midnight: his totals change once a day
+     */
+    private record Whose(UUID shopId, UUID ownerId, UUID ad, Instant until) {
     }
 
     private record Counted(Map<CardKind, CardSendStore.Totals> sent, SalonAdStore.Totals ad) {
@@ -465,8 +469,9 @@ public class SalonOwnCards {
                 .filter(CardContent::own).map(CardContent::photoFileId)).distinct().toList();
         Map<UUID, String> urls = pictures.isEmpty() ? Map.of() : files.links(pictures);
         SalonCard ad = cards.get(CardKind.NEW_PEOPLE);
+        Instant until = Availability.dayStart(LocalDate.ofInstant(now(), SalonTime.ZONE));
         Counted counted = cards.isEmpty() ? new Counted(Map.of(), SalonAdStore.Totals.NONE)
-                : totals.get(new Whose(shopId, ownerId, ad == null ? null : ad.id()), () -> counted(shopId, ownerId, ad));
+                : totals.get(new Whose(shopId, ownerId, ad == null ? null : ad.id(), until), () -> counted(shopId, ownerId, ad, until));
         SalonSetups.Current current = setups.current(shopId);
         List<BookedService> offered = current.setup().services();
         UUID front = shops.find(shopId).map(ShopCard::shopPhotoFileId).filter(photos::contains).orElse(null);
@@ -494,10 +499,10 @@ public class SalonOwnCards {
                 prices(current.setup(), offered, now()));
     }
 
-    private Counted counted(UUID shopId, UUID ownerId, SalonCard ad) {
-        Instant since = now().minus(COUNTED);
-        return new Counted(sends.totals(shopId, ownerId, since),
-                ad == null ? SalonAdStore.Totals.NONE : ads.totals(shopId, ownerId, ad.content(), since));
+    private Counted counted(UUID shopId, UUID ownerId, SalonCard ad, Instant until) {
+        Instant since = until.minus(COUNTED);
+        return new Counted(sends.totals(shopId, ownerId, since, until),
+                ad == null ? SalonAdStore.Totals.NONE : ads.totals(shopId, ownerId, ad.content(), since, until));
     }
 
     private static CardView drawn(CardContent x, List<UUID> photos, Map<UUID, String> urls, UUID front, Set<UUID> ai,

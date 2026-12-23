@@ -7,6 +7,7 @@ import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -17,8 +18,10 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -38,6 +41,14 @@ class NearbyAds {
     private static final int MOST = 2_000;
     /** Salons kept in all squares together, about 100 bytes each and a few hundred for one with an ad. */
     private static final long KEPT_SALONS = 200_000;
+
+    private static final class Busy extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        Busy() {
+            super("too many squares at once", null, false, false);
+        }
+    }
 
     private record Square(int lat, int lng, boolean testSalons) {
     }
@@ -66,8 +77,12 @@ class NearbyAds {
     private final SalonSetups setups;
     private final Clock clock;
     private final OneLoad<Square, Around> squares;
+    /** Package-private for the test, which takes every place. */
+    final Semaphore places;
 
-    NearbyAds(ShopDirectory shops, SalonOwnCardStore cards, SalonFeatures features, SalonSetups setups, Clock clock) {
+    NearbyAds(ShopDirectory shops, SalonOwnCardStore cards, SalonFeatures features, SalonSetups setups, Clock clock,
+              @Value("${app.salon.ads.reads-at-once:5}") int readsAtOnce) {
+        this.places = new Semaphore(Math.max(1, readsAtOnce));
         this.shops = shops;
         this.cards = cards;
         this.features = features;
@@ -78,13 +93,21 @@ class NearbyAds {
                 .ticker(() -> TimeUnit.MILLISECONDS.toNanos(clock.millis())).build());
     }
 
-    /** The ads within the salon list's distance of the point, with the list's filters. */
-    Near at(BigDecimal latitude, BigDecimal longitude, boolean testSalons, Set<SalonCategory> categories,
+    /**
+     * The ads within the salon list's distance of the point, with the list's filters. Empty: too many squares are being read at
+     * this moment, as by somebody making up places; what is kept is answered all the same.
+     */
+    Optional<Near> at(BigDecimal latitude, BigDecimal longitude, boolean testSalons, Set<SalonCategory> categories,
             Set<SalonLevel> levels) {
         double lat = latitude.doubleValue();
         double lng = longitude.doubleValue();
         Square square = new Square((int) Math.floor(lat * SQUARES), (int) Math.floor(lng * SQUARES), testSalons);
-        Around around = squares.get(square, () -> read(square));
+        Around around;
+        try {
+            around = squares.get(square, () -> placed(square));
+        } catch (Busy tooMany) {
+            return Optional.empty();
+        }
         Map<UUID, Double> metres = new HashMap<>();
         for (Spot s : around.salons()) {
             double m = MySalons.metres(lat, lng, s.lat(), s.lng());
@@ -99,9 +122,20 @@ class NearbyAds {
                 ads.put(id, MySalons.away(card, metres.get(id)));
             }
         });
-        return new Near(ads, metres.entrySet().stream().sorted(Map.Entry.<UUID, Double>comparingByValue()
+        return Optional.of(new Near(ads, metres.entrySet().stream().sorted(Map.Entry.<UUID, Double>comparingByValue()
                 .thenComparing(Map.Entry.comparingByKey())).limit(2).map(Map.Entry::getKey)
-                .collect(java.util.stream.Collectors.toSet()));
+                .collect(java.util.stream.Collectors.toSet())));
+    }
+
+    private Around placed(Square q) {
+        if (!places.tryAcquire()) {
+            throw new Busy();
+        }
+        try {
+            return read(q);
+        } finally {
+            places.release();
+        }
     }
 
     private Around read(Square q) {

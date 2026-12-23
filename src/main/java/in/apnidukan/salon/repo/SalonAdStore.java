@@ -102,7 +102,13 @@ public class SalonAdStore {
                     shown_at = CASE WHEN d.shown_at < ? THEN EXCLUDED.shown_at ELSE d.shown_at END,
                     opened_at = COALESCE(EXCLUDED.opened_at, d.opened_at),
                     link_at = COALESCE(EXCLUDED.link_at, d.link_at),
-                    called_at = COALESCE(EXCLUDED.called_at, d.called_at)
+                    called_at = COALESCE(EXCLUDED.called_at, d.called_at),
+                    opened_before_at = CASE WHEN EXCLUDED.opened_at IS NOT NULL AND d.opened_at < ? THEN d.opened_at
+                        ELSE d.opened_before_at END,
+                    link_before_at = CASE WHEN EXCLUDED.link_at IS NOT NULL AND d.link_at < ? THEN d.link_at
+                        ELSE d.link_before_at END,
+                    called_before_at = CASE WHEN EXCLUDED.called_at IS NOT NULL AND d.called_at < ? THEN d.called_at
+                        ELSE d.called_before_at END
                 WHERE d.shown_at < ? OR d.card_id <> EXCLUDED.card_id
                     OR EXCLUDED.opened_at IS NOT NULL AND (d.opened_at IS NULL OR d.opened_at < ?)
                     OR EXCLUDED.link_at IS NOT NULL AND (d.link_at IS NULL OR d.link_at < ?)
@@ -116,7 +122,7 @@ public class SalonAdStore {
                     ps.setArray(6, ps.getConnection().createArrayOf("uuid", cardIds.toArray()));
                     ps.setObject(7, AppointmentStore.at(replacedSince));
                     ps.setObject(8, userId);
-                    for (int i = 9; i <= 14; i++) {
+                    for (int i = 9; i <= 17; i++) {
                         ps.setObject(i, AppointmentStore.at(today));
                     }
                 });
@@ -143,23 +149,33 @@ public class SalonAdStore {
     }
 
     /**
-     * What came of this owner's ad since then (ix_salon_ad_seen_shop). "Booked" as for his other cards (CardSendStore.totals):
-     * made after they last saw it, within 14 days, not cancelled; and without the salon's own people.
+     * What came of this owner's ad in that time (ix_salon_ad_seen_shop), up to the last midnight and "booked" as for his other
+     * cards (CardSendStore.totals): made after they last saw it before that, within 14 days, not cancelled. Without anybody who
+     * owns or works at a salon: a rival's staff aren't new people. Whoever it is can still make up a showing: never a price, an
+     * order or a promise by these numbers.
      */
-    public Totals totals(UUID shopId, UUID ownerId, CardContent design, Instant since) {
+    public Totals totals(UUID shopId, UUID ownerId, CardContent design, Instant since, Instant until) {
         return jdbc.queryForObject("""
-                WITH f AS (SELECT ?::timestamptz AS since), booked AS MATERIALIZED (
+                WITH f AS (SELECT ?::timestamptz AS since, ?::timestamptz AS until), booked AS MATERIALIZED (
                     SELECT a.customer_id, a.created_at FROM appointments a, f WHERE a.shop_id = ? AND a.kind = 'BOOKING'
-                        AND a.starts_at >= f.since AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON')),
+                        AND a.starts_at >= f.since AND a.created_at < f.until AND (a.status NOT IN ('CANCELLED_BY_CUSTOMER',
+                            'CANCELLED_BY_SALON') OR a.updated_at >= f.until)),
                 people AS MATERIALIZED (
-                    SELECT d.opened_at, d.link_at, d.called_at, c.design = ? AND c.photo_file_id IS NOT DISTINCT FROM ?::uuid
-                            AS same, COALESCE(bool_or(b.created_at >= d.shown_at
-                            AND b.created_at < d.shown_at + make_interval(days => ?)), false) AS booked
-                    FROM f JOIN salon_ad_seen d ON d.shop_id = ? AND d.shown_at >= f.since
+                    SELECT CASE WHEN d.opened_at < f.until THEN d.opened_at ELSE d.opened_before_at END AS opened_at,
+                        CASE WHEN d.link_at < f.until THEN d.link_at ELSE d.link_before_at END AS link_at,
+                        CASE WHEN d.called_at < f.until THEN d.called_at ELSE d.called_before_at END AS called_at,
+                        c.design = ? AND c.photo_file_id IS NOT DISTINCT FROM ?::uuid
+                            AS same, COALESCE(bool_or(b.created_at >= d.seen_at
+                            AND b.created_at < d.seen_at + make_interval(days => ?)), false) AS booked
+                    FROM f JOIN LATERAL (SELECT x.*, CASE WHEN x.shown_at < f.until THEN x.shown_at ELSE x.seen_before_at END
+                            AS seen_at FROM salon_ad_seen x WHERE x.shop_id = ? AND x.shown_at >= f.since) d
+                            ON d.seen_at >= f.since
                         JOIN salon_cards c ON c.id = d.card_id AND c.owner_id = ?
                         LEFT JOIN booked b ON b.customer_id = d.user_id
-                    WHERE NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = d.shop_id AND m.user_id = d.user_id)
-                    GROUP BY d.user_id, d.shop_id, c.id)
+                    WHERE NOT EXISTS (SELECT 1 FROM shop_members m JOIN shops w ON w.id = m.shop_id AND w.type = 'SALON'
+                        WHERE m.user_id = d.user_id)
+                    GROUP BY d.user_id, d.opened_at, d.opened_before_at, d.link_at, d.link_before_at, d.called_at,
+                        d.called_before_at, f.until, c.id)
                 SELECT count(*) AS shown, count(*) FILTER (WHERE opened_at >= f.since) AS opened,
                     count(*) FILTER (WHERE link_at >= f.since) AS link, count(*) FILTER (WHERE called_at >= f.since) AS called,
                     count(*) FILTER (WHERE booked) AS booked, count(*) FILTER (WHERE same) AS this_shown,
@@ -167,7 +183,7 @@ public class SalonAdStore {
                 FROM people, f
                 """, (rs, i) -> new Totals(rs.getInt("shown"), rs.getInt("opened"), rs.getInt("link"), rs.getInt("called"),
                         rs.getInt("booked"), rs.getInt("this_shown"), rs.getInt("this_booked")),
-                AppointmentStore.at(since), shopId, design.design(), design.photoFileId(),
+                AppointmentStore.at(since), AppointmentStore.at(until), shopId, design.design(), design.photoFileId(),
                 (int) CardSendStore.THEN_BOOKED.toDays(), shopId, ownerId);
     }
 

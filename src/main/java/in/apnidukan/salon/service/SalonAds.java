@@ -1,6 +1,7 @@
 package in.apnidukan.salon.service;
 
 import in.apnidukan.common.context.MessageCards;
+import in.apnidukan.common.context.AdsConsent;
 import in.apnidukan.common.context.ReviewAccounts;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.SalonLevel;
@@ -64,6 +65,9 @@ import java.util.stream.Collectors;
  * aren't theirs already: booked on Clozest before (whatever came of it: the ad says "you haven't booked it"), saved, stopped,
  * hidden, where they work, or whose ad they told us isn't right to show. Nothing else about the person is used or kept: which ads they saw (90 days) and hid.
  *
+ * <p><b>Only who agreed</b> to the privacy policy that says so gets ads ({@link AdsConsent}); for anybody else there are none,
+ * and nothing is written. The owners make theirs before that.
+ *
  * <p><b>When two servers do this at once:</b> whose turn it is is worked out, not counted, so there is nothing to disagree
  * about; a person has one row a salon, so the same showing told by two phones is one.
  */
@@ -74,9 +78,10 @@ public class SalonAds {
     static final int PAGE = 20;
     /** Kept, and counted as seen, as long. */
     static final Duration KEPT = Duration.ofDays(90);
-    /** Home's ad is looked for among so many at a time, in turn, and so many times: salons full for a week are passed over. */
+    /** Home's ad is looked for among so many first, then among twice as many: salons full for a week are passed over. */
     private static final int LOOK_AT = 5;
-    private static final int LOOKS = 3;
+    /** Salons whose owner's number one person gets a day by opening ads: a made-up place lists every ad there. */
+    static final int NUMBERS_A_DAY = 100;
     /** What they did with an ad counts so long after the owner changed it. */
     private static final Duration JUST_CHANGED = Duration.ofHours(1);
     /** A list may be paged through so long. */
@@ -99,12 +104,14 @@ public class SalonAds {
     private final ReviewAccounts reviewAccounts;
     private final FileRefs files;
     private final RateLimiter limits;
+    private final AdsConsent consent;
     private final Clock clock;
 
     SalonAds(NearbyAds nearby, SalonAdStore ads, SalonOwnCardStore cards, SalonOwnCards own, CardSendStore sends,
              CustomerCards reports, SalonSetups setups, SalonLoads loads, SalonFeatures features, BookingService bookings,
              AppointmentStore appointments, ShopDirectory shops, ReviewAccounts reviewAccounts, FileRefs files,
-             RateLimiter limits, Clock clock) {
+             RateLimiter limits, AdsConsent consent, Clock clock) {
+        this.consent = consent;
         this.nearby = nearby;
         this.ads = ads;
         this.cards = cards;
@@ -125,6 +132,7 @@ public class SalonAds {
 
     /** The ads this person may get here: who hasn't what, and the first two salons of the list there. */
     private record Mine(Map<UUID, ShopCard> ads, Set<UUID> nearest, Map<UUID, SalonAdStore.Seen> seen) {
+        static final Mine NONE = new Mine(Map.of(), Set.of(), Map.of());
     }
 
     // ---------- seeing them ----------
@@ -138,10 +146,11 @@ public class SalonAds {
         BookingService.requireInIndia(latitude, longitude);
         requireHomesLeft(userId);
         Instant now = now();
-        Mine mine = mine(userId, latitude, longitude, categories, levels, now);
+        Mine mine = !consent.given(userId) ? Mine.NONE
+                : mine(userId, latitude, longitude, categories, levels, now).orElse(Mine.NONE);
         List<AdTurn> turns = AdTurn.home(turns(mine, now), userId, LocalDate.ofInstant(now, SalonTime.ZONE), mine.nearest());
-        for (int from = 0; from < turns.size() && from < LOOK_AT * LOOKS; from += LOOK_AT) {
-            List<UUID> next = turns.subList(from, Math.min(turns.size(), from + LOOK_AT)).stream().map(AdTurn::shopId).toList();
+        for (int from = 0, most = LOOK_AT; from < turns.size(); from += most, most *= 2) {
+            List<UUID> next = turns.subList(from, Math.min(turns.size(), from + most)).stream().map(AdTurn::shopId).toList();
             Ready ready = ready(next, now);
             UUID chosen = next.stream().filter(id -> ready.ads().containsKey(id) && ready.busy().containsKey(id)
                     && ready.busy().get(id).nextFree() != null).findFirst().orElse(null);
@@ -169,7 +178,12 @@ public class SalonAds {
             throw SalonCalendar.invalid("asOf", "read the first page again");
         }
         Instant then = asOf == null ? now : asOf;
-        Mine mine = mine(userId, latitude, longitude, categories, levels, now);
+        if (!consent.given(userId)) {
+            return new AdPage(List.of(), then, false);
+        }
+        Mine mine = mine(userId, latitude, longitude, categories, levels, now)
+                .orElseThrow(() -> new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_BUSY",
+                        "We're having a short problem. Try again in a few seconds.").retryAfter(2));
         Comparator<AdTurn> order = AdTurn.list(userId, LocalDate.ofInstant(then, SalonTime.ZONE));
         List<UUID> rest = turns(mine, then).stream().sorted(order)
                 .filter(t -> after == null || order.compare(t, turn(after, mine, then)) > 0).map(AdTurn::shopId).toList();
@@ -177,15 +191,20 @@ public class SalonAds {
         return new AdPage(views(page, mine, ready(page, now), then, now), then, rest.size() > PAGE);
     }
 
-    private Mine mine(UUID userId, BigDecimal latitude, BigDecimal longitude, Set<SalonCategory> categories,
+    /** Empty: too much is being read at this moment. */
+    private Optional<Mine> mine(UUID userId, BigDecimal latitude, BigDecimal longitude, Set<SalonCategory> categories,
                       Set<SalonLevel> levels, Instant now) {
-        NearbyAds.Near near = nearby.at(latitude, longitude, reviewAccounts.seesTestSalons(userId), categories, levels);
+        NearbyAds.Near near = nearby.at(latitude, longitude, reviewAccounts.seesTestSalons(userId), categories, levels)
+                .orElse(null);
+        if (near == null) {
+            return Optional.empty();
+        }
         if (near.ads().isEmpty()) {
-            return new Mine(Map.of(), Set.of(), Map.of());
+            return Optional.of(Mine.NONE);
         }
         SalonAdStore.Hers hers = ads.hers(userId, now.minus(KEPT));
-        return new Mine(near.ads().entrySet().stream().filter(e -> !hers.not().contains(e.getKey()))
-                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)), near.nearest(), hers.seen());
+        return Optional.of(new Mine(near.ads().entrySet().stream().filter(e -> !hers.not().contains(e.getKey()))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)), near.nearest(), hers.seen()));
     }
 
     private static List<AdTurn> turns(Mine mine, Instant then) {
@@ -270,7 +289,8 @@ public class SalonAds {
                 .get(0);
         CardContent c = card.content();
         return new OpenedAd(cardId, true, salon, view(ad, summary, current.get(shop.id()).setup(), photos(List.of(ad)), true,
-                now), c.link(), c.showPhone() ? own.phoneOf(card.ownerId()) : null, reported);
+                now), c.link(), c.showPhone() && numberLeft(userId, shop.id()) ? own.phoneOf(card.ownerId())
+                : null, reported);
     }
 
     /**
@@ -280,6 +300,9 @@ public class SalonAds {
     @Transactional
     public void seen(UUID userId, List<SeenCard> what) {
         reports.requireCountsLeft(userId);
+        if (!consent.given(userId)) {
+            return;
+        }
         appointments.lockCustomer(userId);   // two phones one after the other, and never beside an account deletion
         bookings.requireLiveAccount(userId);
         Instant now = now();
@@ -347,6 +370,16 @@ public class SalonAds {
 
     private static ApiException notFound() {
         return new ApiException(HttpStatus.NOT_FOUND, "CARD_NOT_FOUND", "This card isn't here any more.");
+    }
+
+    /** The same salon again is free. No answer from Redis: no number, as for a script that waits for that; the ad opens. */
+    private boolean numberLeft(UUID userId, UUID shopId) {
+        try {
+            return limits.tryAddDistinct("ad-numbers:" + userId, shopId.toString(), NUMBERS_A_DAY, Duration.ofDays(1));
+        } catch (DataAccessException redisDown) {
+            log.warn("Redis didn't answer the ads' numbers ({}); opened without", redisDown.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /** Counted apart from the salon reads, so opening Home never uses those up. While Redis doesn't answer: let through. */

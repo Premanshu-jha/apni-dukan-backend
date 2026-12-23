@@ -221,26 +221,28 @@ public class CardSendStore {
     }
 
     /**
-     * What came of this owner's cards that were seen since then (ix_salon_card_sends_shown). "Booked": a booking they made
+     * What came of this owner's cards that were seen in that time (ix_salon_card_sends_shown). It ends at the last midnight:
+     * "10 or more" on the evening Asha booked would tell him that she saw it. A booking cancelled since still counts. "Booked": a booking they made
      * at the salon after they saw it, within {@link #THEN_BOOKED}, and that wasn't cancelled. Without the salon's own people:
      * they know what they did themselves, so "5 or more" would tell them of the fifth.
      */
-    public Map<CardKind, Totals> totals(UUID shopId, UUID ownerId, Instant since) {
+    public Map<CardKind, Totals> totals(UUID shopId, UUID ownerId, Instant since, Instant until) {
         Map<CardKind, Totals> out = new EnumMap<>(CardKind.class);
-        jdbc.query("SELECT kind, count(DISTINCT user_id) AS shown, count(DISTINCT user_id) FILTER (WHERE opened_at IS NOT "
-                        + "NULL) AS opened, count(DISTINCT user_id) FILTER (WHERE link_at IS NOT NULL) AS link, "
-                        + "count(DISTINCT user_id) FILTER (WHERE called_at IS NOT NULL) AS called, "
-                        + "count(DISTINCT user_id) FILTER (WHERE booked) AS booked FROM (SELECT d.*, EXISTS (SELECT 1 "
+        jdbc.query("SELECT kind, count(DISTINCT user_id) AS shown, count(DISTINCT user_id) FILTER (WHERE opened_at < "
+                        + "before) AS opened, count(DISTINCT user_id) FILTER (WHERE link_at < before) AS link, "
+                        + "count(DISTINCT user_id) FILTER (WHERE called_at < before) AS called, "
+                        + "count(DISTINCT user_id) FILTER (WHERE booked) AS booked FROM (SELECT d.*, n.before, EXISTS (SELECT 1 "
                         + "FROM appointments a WHERE a.customer_id = d.user_id AND a.shop_id = d.shop_id "
                         + "AND a.kind = 'BOOKING' AND a.created_at >= d.shown_at AND a.created_at < d.shown_at "
-                        + "+ make_interval(days => ?) AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', "
-                        + "'CANCELLED_BY_SALON')) AS booked FROM salon_card_sends d JOIN salon_cards c ON c.id = d.card_id "
-                        + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ? AND NOT EXISTS (SELECT 1 FROM "
+                        + "+ make_interval(days => ?) AND a.created_at < n.before AND (a.status NOT IN ("
+                        + "'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON') OR a.updated_at >= n.before)) AS booked "
+                        + "FROM (SELECT ?::timestamptz AS before) n CROSS JOIN salon_card_sends d JOIN salon_cards c ON c.id = d.card_id "
+                        + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ? AND d.shown_at < n.before AND NOT EXISTS (SELECT 1 FROM "
                         + "shop_members m WHERE m.shop_id = d.shop_id AND m.user_id = d.user_id)) x GROUP BY kind",
                 rs -> {
                     out.put(CardKind.valueOf(rs.getString("kind")), new Totals(rs.getInt("shown"), rs.getInt("opened"),
                             rs.getInt("link"), rs.getInt("called"), rs.getInt("booked")));
-                }, (int) THEN_BOOKED.toDays(), ownerId, shopId, AppointmentStore.at(since));
+                }, (int) THEN_BOOKED.toDays(), AppointmentStore.at(until), ownerId, shopId, AppointmentStore.at(since));
         return out;
     }
 
