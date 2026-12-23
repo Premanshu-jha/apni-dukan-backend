@@ -39,6 +39,7 @@ import in.apnidukan.salon.api.BookingResponses.ServiceLine;
 import in.apnidukan.salon.api.BookingResponses.Slot;
 import in.apnidukan.salon.api.BookingResponses.Slots;
 import in.apnidukan.salon.api.BookingResponses.TagCount;
+import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
@@ -83,8 +84,8 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -260,14 +261,16 @@ public class BookingService {
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
         Map<UUID, SalonCardStore.Facts> facts = cards.facts(page.stream().map(ShopCard::id).toList(),
                 today.getDayOfWeek().getValue(), Availability.dayStart(today), Availability.dayStart(today.plusDays(1)),
-                today, search);
+                search);
         int minuteNow = LocalTime.ofInstant(now, SalonTime.ZONE).toSecondOfDay() / 60;
-        // How busy each salon is, from the main database's counters (never the read copy: it decides nothing about
-        // free times), and from memory while the salons are unchanged
-        Map<UUID, SalonLoads.CardLoad> busy = loads.forCards(page.stream().map(ShopCard::id).toList(), now);
+        // How busy each salon is, and its offer, from the main database's counters (never the read copy: it decides
+        // nothing about free times or prices), and from memory while the salons are unchanged
+        Map<UUID, SalonSetups.Current> currents = setups.currentAll(page.stream().map(ShopCard::id).toList());
+        Map<UUID, SalonLoads.CardLoad> busy = loads.forCards(currents.values(), now);
         return page.stream()
                 .map(card -> SalonSummary.from(card, card.shopPhotoFileId() == null ? null
-                        : photos.get(card.shopPhotoFileId()), cardFacts(facts.get(card.id()), today, minuteNow),
+                        : photos.get(card.shopPhotoFileId()), cardFacts(facts.get(card.id()), today, minuteNow,
+                                offerBadge(currents.get(card.id()), today)),
                         LoadView.of(busy.get(card.id())), city.isPresent() && card.distanceMetres() != null
                         && card.distanceMetres() > RADIUS_METRES ? city.get().name() : null))
                 .toList();
@@ -305,7 +308,7 @@ public class BookingService {
     }
 
     /** A card's facts as customers see them (see SalonSummary). */
-    static CardFacts cardFacts(SalonCardStore.Facts f, LocalDate today, int minuteNow) {
+    static CardFacts cardFacts(SalonCardStore.Facts f, LocalDate today, int minuteNow, OfferBadge offer) {
         if (f == null) {
             return new CardFacts(ratingSummary(RatingStore.Totals.NONE, false), List.of(), 0, null, null, false, false,
                     null);
@@ -319,8 +322,21 @@ public class BookingService {
                 : openToday && minuteNow >= f.openMin() && minuteNow < f.closeMin();
         return new CardFacts(ratingSummary(new RatingStore.Totals(f.ratings(), f.starsSum(), Map.of()), false),
                 f.top().stream().map(t -> new PriceLine(t.name(), t.pricePaise(), t.priceIsFrom())).toList(),
-                f.services(), hours, openNow, closedToday, false, f.offer() == null ? null
-                        : new OfferBadge(f.offer().percentOff(), f.offer().startsOn(), f.offer().endsOn()));
+                f.services(), hours, openNow, closedToday, false, offer);
+    }
+
+    /**
+     * The card's offer: the salon's soonest running or coming one (its setup has them in that order) that is really
+     * lower, so a repeat that is no cut never hides one that is; when none is, the soonest; null if it has none.
+     */
+    static OfferBadge offerBadge(SalonSetups.Current current, LocalDate today) {
+        List<SalonOffer> offers = current == null ? List.of() : current.setup().offersFrom(today);
+        if (offers.isEmpty()) {
+            return null;
+        }
+        List<BookedService> bookable = current.setup().bookable();
+        SalonOffer shown = offers.stream().filter(o -> o.lowers(bookable)).findFirst().orElse(offers.get(0));
+        return OfferBadge.of(shown, bookable);
     }
 
     /**
@@ -373,8 +389,9 @@ public class BookingService {
                 .map(c -> LocalDate.ofInstant(c.startsAt(), SalonTime.ZONE))
                 .distinct()
                 .toList();
+        List<BookedService> bookable = current.setup().bookable();
         List<OfferView> running = current.setup().offersFrom(LocalDate.ofInstant(now, SalonTime.ZONE)).stream()
-                .map(OfferView::of).toList();
+                .map(o -> OfferView.of(o, bookable)).toList();
         ShopDirectory.SalonLooks looks = shops.salonLooks(salonId);
         Map<UUID, String> inside = looks.insidePhotoFileIds().isEmpty() ? Map.of()
                 : files.links(looks.insidePhotoFileIds());
@@ -399,16 +416,13 @@ public class BookingService {
         requireReadsLeft(customerId);
         visible(customerId, salonId);
         SalonSetups.Setup setup = setups.of(salonId);
-        Set<UUID> offered = setup.barbers().stream().flatMap(b -> b.serviceIds().stream())
-                .collect(Collectors.toSet());
         List<SalonOffer> running = setup.offersFrom(LocalDate.ofInstant(now(), SalonTime.ZONE));
-        return setup.services().stream()
-                .filter(s -> offered.contains(s.serviceId()))
-                .map(s -> new SalonService(s.serviceId(), s.name(), s.durationMin(), s.pricePaise(), s.priceIsFrom(),
-                        running.stream().filter(o -> o.covers(s.serviceId()))
-                                .max(Comparator.comparingInt(SalonOffer::percentOff))
-                                .map(o -> o.priceOf(s.pricePaise())).orElse(null), setup.icon(s.serviceId())))
-                .toList();
+        return setup.bookable().stream().map(s -> {
+            BookedService cut = SalonOffer.best(s, running);
+            return new SalonService(s.serviceId(), s.name(), s.durationMin(), s.pricePaise(), s.priceIsFrom(),
+                    cut == null ? null : cut.pricePaise(), setup.icon(s.serviceId()),
+                    cut == null ? null : OfferPriceView.of(cut));
+        }).toList();
     }
 
     /**
@@ -534,14 +548,17 @@ public class BookingService {
         Loyalty.FreeTimes freeTimes = except != null ? null : loyalty.forFreeTimes(salonId, Loyalty.online(customerId), now);
         Optional<in.apnidukan.salon.repo.LoyaltyStore.Reward> reward = starts.isEmpty() ? Optional.empty()
                 : except != null ? loyalty.heldToShow(except) : freeTimes.reward();
-        return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(),
-                starts.stream().map(t -> {
-                    List<BookedService> priced = SalonOffer.price(base, running, t);
-                    return Slot.of(t, t.minus(LATE_CANCEL), priced,
-                            reward.map(r -> Loyalty.totalWith(priced, r)).orElse(null));
-                }).toList(), days,
+        Set<OfferPriceView> offerPrices = new LinkedHashSet<>();
+        List<Slot> slots = new ArrayList<>();
+        for (Instant t : starts) {
+            List<BookedService> priced = SalonOffer.price(base, running, t);
+            priced.stream().map(OfferPriceView::of).filter(Objects::nonNull).forEach(offerPrices::add);
+            slots.add(Slot.of(t, t.minus(LATE_CANCEL), priced,
+                    reward.map(r -> Loyalty.linesWith(priced, r)).orElse(null)));
+        }
+        return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(), slots, days,
                 reward.map(r -> new in.apnidukan.salon.api.BookingResponses.RewardShown(r.percent())).orElse(null),
-                freeTimes == null ? null : freeTimes.rule().orElse(null));
+                freeTimes == null ? null : freeTimes.rule().orElse(null), List.copyOf(offerPrices));
     }
 
     /**
@@ -869,9 +886,12 @@ public class BookingService {
      * @param staffId the barber they choose now, at this or another time: only he is tried (the same 409s as booking).
      *                Null: any barber, the one it is with first; if it lands with someone else, the customer took the
      *                time over the barber they had asked for, so the booking no longer asks for him
+     * @param expectedPricePaise the total the app showed for the new time, or null: another price now (an offer ended
+     *                meanwhile) is 409 PRICE_CHANGED, as when booking, and nothing moves
      */
     @Transactional
-    public BookingView reschedule(UUID customerId, UUID bookingId, Instant newStart, UUID staffId) {
+    public BookingView reschedule(UUID customerId, UUID bookingId, Instant newStart, UUID staffId,
+                                  Long expectedPricePaise) {
         appointments.lockCustomer(customerId);
         requireLiveAccount(customerId);
         // The shop row (FOR SHARE) before the booking's row, the same order as booking and suspending a shop
@@ -952,6 +972,12 @@ public class BookingService {
         // it is given back for the next visit (Loyalty.reprice)
         List<BookedService> repriced = loyalty.reprice(a.id(),
                 SalonOffer.price(listPrices(booked), current.setup().offersFrom(date), newStart));
+        long total = repriced.stream().mapToLong(BookedService::pricePaise).sum();
+        if (expectedPricePaise != null && expectedPricePaise != total) {
+            throw new ApiException(HttpStatus.CONFLICT, "PRICE_CHANGED",   // everything here is undone
+                    "The price changed just now. Check the new price, then move again.",
+                    java.util.Map.of("pricePaise", total));
+        }
         if (!repriced.equals(booked)) {
             appointments.reprice(a.id(), repriced);
         }
@@ -1369,7 +1395,8 @@ public class BookingService {
                     shown(barbers.get(a.staffId()), ahead(a) ? photos : Map.of()),
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
                     ahead(a) && a.barberChanged(),
-                    s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()))
+                    s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
+                    BookedService.lowestTotal(lines))
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

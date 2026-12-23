@@ -37,12 +37,14 @@ import in.apnidukan.salon.domain.SalonServiceItem;
 import in.apnidukan.salon.domain.SalonSettings;
 import in.apnidukan.salon.domain.SalonStaff;
 import in.apnidukan.salon.domain.SalonTime;
+import in.apnidukan.salon.domain.LowestPrice.History;
 import in.apnidukan.salon.domain.ServiceDetails;
 import in.apnidukan.salon.domain.ServiceIcon;
 import in.apnidukan.salon.domain.Shift;
 import in.apnidukan.salon.domain.StaffShift;
 import in.apnidukan.salon.domain.StaffSkill;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.PriceHistoryStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonOpenDayRepository;
 import in.apnidukan.salon.repo.SalonServiceItemRepository;
@@ -118,6 +120,7 @@ public class SalonSetupService {
     private final AppointmentStore appointments;
     private final SalonNotices notices;
     private final SalonOpenDayRepository openDays;
+    private final PriceHistoryStore priceHistory;
     private final Clock clock;
 
     public SalonSetupService(SalonServiceItemRepository services, SalonStaffRepository staff,
@@ -125,7 +128,8 @@ public class SalonSetupService {
                              SalonSettingsRepository settings, ShopMemberships memberships, UserDirectory users,
                              SessionRevocations sessions, SalonAccessStore salonAccess, FileRefs files,
                              AppointmentStore appointments, SalonNotices notices, SalonOpenDayRepository openDays,
-                             Clock clock) {
+                             PriceHistoryStore priceHistory, Clock clock) {
+        this.priceHistory = priceHistory;
         this.openDays = openDays;
         this.services = services;
         this.staff = staff;
@@ -156,9 +160,42 @@ public class SalonSetupService {
     public ServiceResponse addService(UUID userId, CreateService in) {
         Membership salon = owner(userId);
         requireRoomForService(salon, 1);
-        SalonServiceItem item = new SalonServiceItem(salon.shopId(), details(in, nextSortOrder(salon)), now());
+        ServiceDetails details = details(in, nextSortOrder(salon));
+        Instant now = now();
+        boolean underHalf = askedUnderHalf(new History(priceHistory.spans(salon.shopId())), details, in.priceChecked(),
+                null, now);
+        SalonServiceItem item = new SalonServiceItem(salon.shopId(), details, now);
         saveService(item);
-        return ServiceResponse.from(item);
+        return ServiceResponse.from(item, underHalf);
+    }
+
+    /**
+     * Whether an added service costs under half of a price its name had here in the last 30 days (switched off, then
+     * added again: LowestPrice counts it as the same one). 409 PRICE_UNDER_HALF when the app asks first.
+     * @param index its place in a batch; null for one alone
+     */
+    private static boolean askedUnderHalf(History history, ServiceDetails d, Boolean priceChecked, Integer index,
+                                          Instant now) {
+        Long before = history.highest(d.name(), now);
+        if (before == null || d.pricePaise() * 2 >= before) {
+            return false;
+        }
+        if (Boolean.FALSE.equals(priceChecked)) {
+            throw priceUnderHalf(before, d, index);
+        }
+        return true;
+    }
+
+    private static ApiException priceUnderHalf(long oldPaise, ServiceDetails d, Integer index) {
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("oldPricePaise", oldPaise);
+        details.put("newPricePaise", d.pricePaise());
+        details.put("name", d.name());
+        if (index != null) {
+            details.put("index", index);
+        }
+        return new ApiException(HttpStatus.CONFLICT, "PRICE_UNDER_HALF",
+                "The new price is less than half the old one. Check it, then save again.", details);
     }
 
     /**
@@ -188,11 +225,14 @@ public class SalonSetupService {
             }
         }
         Instant now = now();
+        History history = new History(priceHistory.spans(salon.shopId()));
         List<ServiceResponse> out = new ArrayList<>();
-        for (ServiceDetails d : all) {
+        for (int i = 0; i < all.size(); i++) {
+            ServiceDetails d = all.get(i);
+            boolean underHalf = askedUnderHalf(history, d, in.get(i).priceChecked(), i, now);   // refused: none is saved
             SalonServiceItem item = new SalonServiceItem(salon.shopId(), d, now);
             saveService(item);
-            out.add(ServiceResponse.from(item));
+            out.add(ServiceResponse.from(item, underHalf));
         }
         return out;
     }
@@ -262,6 +302,10 @@ public class SalonSetupService {
         if (updated.equals(old)) {
             return ServiceResponse.from(item);
         }
+        boolean underHalf = updated.pricePaise() * 2 < old.pricePaise();
+        if (underHalf && Boolean.FALSE.equals(in.priceChecked())) {
+            throw priceUnderHalf(old.pricePaise(), updated, null);
+        }
         if (updated.active() && !old.active()) {
             requireRoomForService(salon, 1);   // switching one back on counts like adding it
         }
@@ -279,7 +323,7 @@ public class SalonSetupService {
                 skills.notBestAt(barbers, item.getId());
             }
         }
-        return ServiceResponse.from(item);
+        return ServiceResponse.from(item, underHalf);
     }
 
     /**

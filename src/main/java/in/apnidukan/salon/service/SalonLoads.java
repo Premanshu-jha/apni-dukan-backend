@@ -54,11 +54,9 @@ public class SalonLoads {
     public record DayStatus(LocalDate date, DayLoad.Level level) {
     }
 
-    private final SalonSetups setups;
     private final SalonCalendar calendar;
 
-    public SalonLoads(SalonSetups setups, SalonCalendar calendar) {
-        this.setups = setups;
+    public SalonLoads(SalonCalendar calendar) {
         this.calendar = calendar;
     }
 
@@ -68,15 +66,16 @@ public class SalonLoads {
      * statement per table for the whole page, SalonSetups.currentAll); today's and tomorrow's busy time of the salons
      * that changed is one statement, and a later day is read only for the salons not settled yet (full or closed until
      * then). While the salons are unchanged: the counters only.
+     * @param salons the page's setups and counters (SalonSetups.currentAll), which its offers are read from too
      */
-    public Map<UUID, CardLoad> forCards(Collection<UUID> shopIds, Instant now) {
+    public Map<UUID, CardLoad> forCards(Collection<SalonSetups.Current> salons, Instant now) {
         Map<UUID, CardLoad> out = new HashMap<>();
-        if (shopIds.isEmpty()) {
+        if (salons.isEmpty()) {
             return out;
         }
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
         List<Pending> pending = new ArrayList<>();
-        for (SalonSetups.Current c : setups.currentAll(shopIds).values()) {
+        for (SalonSetups.Current c : salons) {
             List<SalonSetups.Barber> barbers = new ArrayList<>();
             Map<UUID, Duration> shortest = shortestByBarber(c.setup(), barbers);
             if (barbers.isEmpty()) {
