@@ -451,6 +451,61 @@ class SalonDashboardIntegrationTest {
     // ---------- New on Clozest ----------
 
     @Test
+    void howManyUseClozestLeavesOutAWalkInWhoseNumberHasAnAccount() {
+        visit(null, "Walk-in", null, daysAgo(9), ravi, haircut);
+        assertThat(field(dashboard("").body(), "customersOnClozest"))
+                .isEqualTo(Map.of("onClozest", Map.of("count", 0, "fewerThan5", false), "customers", 1));
+        for (int i = 0; i < 4; i++) {
+            visit(person("Customer " + i), null, null, daysAgo(10 + i), ravi, haircut);
+        }
+        // The fifth has an account, but came as a walk-in with its number: the salon isn't told that she has one
+        UUID fifth = person("Meena");
+        visit(null, "Meena", jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, fifth), daysAgo(8),
+                ravi, haircut);
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(field(dashboard("").body(), "customersOnClozest"))
+                .isEqualTo(Map.of("onClozest", fewer(), "customers", 6));
+        visit(fifth, null, null, daysAgo(2), ravi, haircut);
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(field(dashboard("").body(), "customersOnClozest"))
+                .isEqualTo(Map.of("onClozest", Map.of("count", 5, "fewerThan5", false), "customers", 7));
+    }
+
+    private static Map<String, Object> fewer() {
+        Map<String, Object> out = new HashMap<>();
+        out.put("count", null);
+        out.put("fewerThan5", true);
+        return out;
+    }
+
+    @Test
+    void whoStoppedTheSalonIsntCountedAsReminded() {
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
+        UUID last = null;
+        for (int i = 0; i < 6; i++) {
+            last = person("Customer " + i);
+            followUp(visit(last, null, null, daysAgo(18).minus(Duration.ofMinutes(31L * i)), ravi, haircut), last, true);
+        }
+        for (int i = 0; i < 5; i++) {
+            visit(null, "Walk-in " + i, "984801230" + i, daysAgo(18).minus(Duration.ofMinutes(31L * i)), imran, haircut);
+        }
+        Object due = field(dashboard("").body(), "due");
+        assertThat(field(due, "count")).isEqualTo(11);
+        assertThat(field(due, "auto")).isEqualTo(6);
+        jdbc.update("INSERT INTO salon_offer_mutes (user_id, shop_id, created_at, stopped_at, offers_stopped) "
+                + "VALUES (?, ?, now(), now(), false)", last, salon);
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(field(field(dashboard("").body(), "due"), "auto")).isEqualTo(5);
+        // Without the walk-ins the one who isn't reminded could be named: no number
+        jdbc.update("UPDATE appointments SET starts_at = starts_at - INTERVAL '90 days', ends_at = ends_at "
+                + "- INTERVAL '90 days' WHERE kind = 'WALK_IN'");
+        CLOCK.advance(Duration.ofMinutes(6));
+        due = field(dashboard("").body(), "due");
+        assertThat(field(due, "count")).isEqualTo(6);
+        assertThat(field(due, "auto")).isEqualTo(0);
+    }
+
+    @Test
     void newOnClozestIsEachPersonsFirstOnlineVisitThatWasDone() {
         UUID kiran = person("Kiran Kumar");
         UUID first = visit(kiran, null, null, ist(LocalDate.of(2026, 12, 9), 11), ravi, haircut, beard);
@@ -476,9 +531,8 @@ class SalonDashboardIntegrationTest {
         Map<String, Object> counts = new HashMap<>(Map.of("thisMonth", 2, "lastMonth", 1));
         counts.put("since", null);
         assertThat(field(body, "newOnClozest")).isEqualTo(counts);
-        // The customers of Customers: 5 online (the helper and the deleted one too) and 2 walk-ins
-        assertThat(field(body, "customersOnClozest"))
-                .isEqualTo(Map.of("onClozest", Map.of("count", 5, "fewerThan5", false), "customers", 7));
+        // The customers of Customers: 5 online (the helper and the deleted one too) and 2 walk-ins; 3 use Clozest
+        assertThat(field(body, "customersOnClozest")).isEqualTo(Map.of("onClozest", fewer(), "customers", 7));
 
         Object list = newCustomers("");
         assertThat(field(list, "month")).isEqualTo("2026-12");
@@ -659,8 +713,8 @@ class SalonDashboardIntegrationTest {
 
         Object due = field(dashboard("").body(), "due");
         assertThat(field(due, "count")).isEqualTo(5);
-        assertThat(field(due, "auto")).isEqualTo(1);
-        // Only the count says how many Clozest reminds; no item says who (Deepa turned reminders off)
+        assertThat(field(due, "auto")).as("fewer than 5: not told").isEqualTo(0);
+        // No item says who is reminded (Deepa turned reminders off)
         List<?> items = (List<?>) field(due, "items");
         assertThat(items.stream().map(i -> {
             Map<Object, Object> m = new HashMap<>((Map<?, ?>) i);

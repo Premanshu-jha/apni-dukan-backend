@@ -31,6 +31,23 @@ class StaffWordsTest {
         }
     }
 
+    /** The sentences written in the code (errors, histories): a text ending with a full stop, not in a comment or log. */
+    @Test
+    void noSentenceInTheCodeSaysBarber() throws IOException {
+        Pattern sentence = Pattern.compile("\"[A-Z][^\"]*\\bbarbers?\\b[^\"]*[.!?]\"");
+        try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.walk(
+                java.nio.file.Path.of("src/main/java"))) {
+            for (java.nio.file.Path file : files.filter(f -> f.toString().endsWith(".java")).toList()) {
+                for (String line : java.nio.file.Files.readAllLines(file)) {
+                    String code = line.strip();
+                    if (!code.startsWith("*") && !code.startsWith("/") && !code.startsWith("log.")) {
+                        assertThat(sentence.matcher(code).find()).as(file + ": " + code).isFalse();
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     void someoneWithoutANameAndTheStaffRoleHaveTheirOwnWords() throws IOException {
         Map<Language, String> roles = Map.of(Language.EN, "staff", Language.HI, "स्टाफ़", Language.TE, "స్టాఫ్",

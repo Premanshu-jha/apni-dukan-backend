@@ -1045,7 +1045,9 @@ class SalonVisitsIntegrationTest {
         Map<String, Object> offer = offer(20, List.of(haircut), "2026-11-12", "2026-11-14", "12:00", "16:00");
         Reply preview = post("/salon/offers/preview", offer, owner);
         assertThat(preview.status()).as(preview.text()).isEqualTo(200);
-        assertThat(field(preview.body(), "customers")).isEqualTo(1);   // Alice only
+        // Alice only; no number below 5, for older apps 0
+        assertThat(field(preview.body(), "customers")).isEqualTo(0);
+        assertThat(field(field(preview.body(), "message"), "goes")).isEqualTo(true);
         Map<?, ?> previewed = byService(field(preview.body(), "services"), haircut);
         assertThat(previewed.get("name")).isEqualTo("Haircut");
         assertThat(previewed.get("pricePaise")).isEqualTo(15000);
@@ -1056,7 +1058,7 @@ class SalonVisitsIntegrationTest {
         Reply published = post("/salon/offers", offer, owner);
         assertThat(published.status()).as(published.text()).isEqualTo(201);
         assertThat(field(published.body(), "state")).isEqualTo("UPCOMING");
-        assertThat(field(published.body(), "notified")).isEqualTo(1);
+        assertThat(field(published.body(), "notified")).isEqualTo(0);
         UUID offerId = UUID.fromString((String) field(field(published.body(), "offer"), "id"));
         assertThat(offerMessages.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT user_id FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = 'PUSH'",

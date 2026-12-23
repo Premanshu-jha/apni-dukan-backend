@@ -392,10 +392,10 @@ class MySalonsIntegrationTest {
         Object page = get("/salons/" + salon, asha).body();
         assertThat(field(page, "messagesStopped")).isEqualTo(true);
         assertThat(field(page, "offerMessages")).as("what an older app shows").isEqualTo(false);
-        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).couldGet()).isZero();
+        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).turn()).isZero();
         assertThat(messages(salon, true, asha).body()).isEqualTo(Map.of("on", true, "offerMessages", true));
         assertThat(messages(salon, true, asha).body()).isEqualTo(Map.of("on", true, "offerMessages", true));
-        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).couldGet()).isEqualTo(1);
+        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).turn()).isEqualTo(1);
         assertThat(count("salon_offer_mutes")).isZero();
 
         // Only offers stopped before (as an older server wrote it too): exactly that afterwards
@@ -406,7 +406,7 @@ class MySalonsIntegrationTest {
         assertThat(field(ok(get("/me/stopped-salons", asha)), "total")).isEqualTo(0);
         messages(salon, false, asha);
         assertThat(messages(salon, true, asha).body()).isEqualTo(Map.of("on", true, "offerMessages", false));
-        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).couldGet()).isZero();
+        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).turn()).isZero();
 
         // An older app's offer switch while everything is stopped: still stopped, and offers come back with the rest
         messages(salon, false, asha);
@@ -533,6 +533,83 @@ class MySalonsIntegrationTest {
         queue.runOnce();
         assertThat(jdbc.queryForObject("SELECT ref_id FROM notification_jobs WHERE type = 'BOOKING_BIRTHDAY'",
                 UUID.class)).isEqualTo(other);
+    }
+
+    @Test
+    void aComeBackDueWhileStoppedDoesntComeLateAfterStartingAgain() {
+        UUID visit = completedVisit(asha, NOW.minus(Duration.ofDays(21)));
+        comeBackDue(visit);
+        messages(salon, false, asha);
+        followUps.runOnce();
+        messages(salon, true, asha);
+        for (int hour = 0; hour < 48; hour++) {
+            followUps.runOnce();
+            queue.runOnce();
+            CLOCK.advance(Duration.ofHours(1));
+        }
+        assertThat(count("whatsapp_messages")).isZero();
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isZero();
+    }
+
+    @Test
+    void theOwnerReadsTheSameOfACustomerWhoStoppedHisMessages() {
+        put("/me/birthday", Map.of("month", 12, "day", 16), asha);
+        UUID visit = completedVisit(asha, NOW.minus(Duration.ofDays(60)));
+        String page = "/salon/customers/" + visit + "/whatsapp";
+        assertThat(birthdays.runOnce()).isEqualTo(1);
+        assertThat(count("birthday_sent")).isEqualTo(1);
+        Object wished = ok(get(page, owner));
+        assertThat(field(wished, "birthday")).isNotNull();
+        assertThat(field(wished, "wishedOn")).as("no date beside anyone, so none is missing").isNull();
+        jdbc.update("DELETE FROM birthday_sent");
+        messages(salon, false, asha);
+        assertThat(birthdays.runOnce()).isZero();
+        assertThat(ok(get(page, owner))).isEqualTo(wished);
+    }
+
+    @Test
+    void anOfferGoesOnlyFromNineToNineAndLivesUntilNine() {
+        UUID ben = person();
+        RecordingPushes.devices(jdbc, ben, "ben");
+        UUID visit = completedVisit(ben, NOW.minus(Duration.ofDays(20)));
+        UUID offer = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_offers (id, shop_id, percent_off, all_services, starts_on, ends_on, notified, "
+                + "created_by, created_at) VALUES (?, ?, 20, true, '2026-12-17', '2026-12-18', 1, ?, ?)", offer, salon,
+                owner, Timestamp.from(NOW));
+        // 20:30 in India: half an hour is left, on the browser and in the app
+        CLOCK.set(Instant.parse("2026-12-16T15:00:00Z"));
+        waiting(ben, "BOOKING_OFFER", offer);
+        sender.runOnce();
+        assertThat(RecordingPushes.PUSHED).anyMatch(p -> p.startsWith("web-ben|ttl=1800 ") && p.contains("BOOKING_OFFER"));
+        assertThat(RecordingPushes.APP_TTL).containsEntry("app-ben", Duration.ofMinutes(30));
+        // It waited until 21:00, or until the middle of the night (the server was down): only the booking's message goes
+        for (String late : List.of("2026-12-16T15:30:00Z", "2026-12-16T20:00:00Z", "2026-12-17T03:29:59Z")) {
+            CLOCK.set(Instant.parse(late));
+            jdbc.update("DELETE FROM notification_jobs");
+            RecordingPushes.PUSHED.clear();
+            waiting(ben, "BOOKING_OFFER", offer);
+            waiting(ben, "BOOKING_REMINDER", visit);
+            sender.runOnce();
+            assertThat(jdbc.queryForList("SELECT type || ' ' || status FROM notification_jobs ORDER BY 1", String.class))
+                    .as(late).isEqualTo(List.of("BOOKING_OFFER CANCELLED", "BOOKING_REMINDER SENT"));
+            assertThat(RecordingPushes.PUSHED).as(late).noneMatch(p -> p.contains("BOOKING_OFFER"));
+        }
+        CLOCK.set(Instant.parse("2026-12-17T03:30:00Z"));   // 9:00
+        waiting(ben, "BOOKING_OFFER", offer);
+        sender.runOnce();
+        assertThat(RecordingPushes.PUSHED).anyMatch(p -> p.startsWith("web-ben|ttl=21600 ") && p.contains("BOOKING_OFFER"));
+    }
+
+    @Test
+    void somebodyWhoLookedAtManySalonsCanStillStopOne() {
+        int last = 200;
+        for (int i = 0; i < 61; i++) {
+            last = get("/salons/" + salon, asha).status();
+        }
+        assertThat(last).isEqualTo(429);
+        assertThat(messages(salon, false, asha).status()).isEqualTo(200);
+        assertThat(put("/salons/" + salon + "/offer-messages", Map.of("on", false), asha).status()).isEqualTo(200);
+        assertThat(count("salon_offer_mutes WHERE stopped_at IS NOT NULL")).isEqualTo(1);
     }
 
     // ---------- the account ----------

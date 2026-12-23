@@ -79,7 +79,7 @@ class SalonDashboardTest {
     }
 
     private SalonDashboard dashboard(int atOnce) {
-        return new SalonDashboard(access, store, plans, () -> true, quiet, registrations, limits, clock, 60, atOnce, 5, 100);
+        return new SalonDashboard(access, store, plans, quiet, registrations, limits, clock, 60, atOnce, 5, 100);
     }
 
     private SalonDashboard on() {
@@ -416,49 +416,44 @@ class SalonDashboardTest {
     }
 
     @Test
-    void dueSaysClozestRemindsTheWalkInsOnWhatsAppTheSendingRuleSaysWouldGetOne() {
-        when(plans.planOf(SHOP)).thenReturn(Optional.of(in.apnidukan.salon.domain.SalonPlan.GROW));
-        List<String> phones = List.of("9848012345", "9848012346", "9848012347");
-        when(store.due(eq(SHOP), any(), any(), any(), anyInt())).thenReturn(new DashboardStore.DueList(5, 1,
-                List.of(), phones));
-        // The sending's own rule says two of the three would get one (the third replied STOP, say)
-        List<java.util.Collection<String>> asked = new java.util.ArrayList<>();
-        SalonDashboard d = new SalonDashboard(access, store, plans, live((shop, p) -> {
-            asked.add(p);
-            return 2;
-        }), quiet, registrations, limits, clock, 60, 3, 5, 100);
-        assertThat(d.dashboard(OWNER, null, null).due().auto()).as("1 online + 2 walk-ins").isEqualTo(3);
-        assertThat(asked).containsExactly(phones);
-        // Deepak 3: before WhatsApp is set up no walk-in is counted as reminded (the default: none)
-        SalonDashboard notLive = new SalonDashboard(access, store, plans, () -> false, quiet, registrations, limits, clock, 60, 3, 5, 100);
-        assertThat(notLive.dashboard(OWNER, null, null).due().auto()).as("the online one only").isEqualTo(1);
+    void howManyAreRemindedIsToldOnlyWhenItNamesNobody() {
+        // {due, reminded, told}: one due and none reminded would say that this customer stopped him
+        int[][] cases = {{0, 0, 0}, {1, 1, 0}, {1, 0, 0}, {4, 4, 0}, {5, 5, 5}, {6, 5, 0}, {9, 5, 0}, {10, 5, 5},
+                {10, 4, 0}, {30, 26, 0}, {30, 25, 25}, {30, 30, 30}};
+        when(plans.planOf(SHOP)).thenReturn(Optional.of(SalonPlan.GROW));
+        for (int[] c : cases) {
+            when(store.due(eq(SHOP), any(), any(), any(), anyInt()))
+                    .thenReturn(new DashboardStore.DueList(c[0], c[1], List.of()));
+            assertThat(on().dashboard(OWNER, null, null).due().auto()).as(c[1] + " of " + c[0]).isEqualTo(c[2]);
+        }
     }
 
     @Test
-    void dueAutoLeavesOutWalkInsWhenTheMonthIsUsedUp() {
-        // Sneha's A5: the count is the sending rule's (WalkInWhatsApp.wouldGo, tested end to end in WWIT
-        // theDashboardsRemindCountLeavesOutWalkInsWhenTheMonthIsUsedUp): this month's messages used up, none would go
-        when(plans.planOf(SHOP)).thenReturn(Optional.of(in.apnidukan.salon.domain.SalonPlan.GROW));
-        when(store.due(eq(SHOP), any(), any(), any(), anyInt())).thenReturn(new DashboardStore.DueList(4, 1,
-                List.of(), List.of("9848012345", "9848012346")));
-        SalonDashboard d = new SalonDashboard(access, store, plans, live((shop, p) -> 0), quiet, registrations, limits, clock, 60, 3, 5,
-                100);
-        assertThat(d.dashboard(OWNER, null, null).due().auto()).as("the online one only").isEqualTo(1);
-    }
-
-    /** WhatsApp set up, and the sending rule's answer for the Dashboard's walk-ins. */
-    private static in.apnidukan.common.context.WalkInWhatsAppLive live(
-            java.util.function.BiFunction<UUID, java.util.Collection<String>, Integer> rule) {
-        return new in.apnidukan.common.context.WalkInWhatsAppLive() {
-            @Override
-            public boolean live() {
-                return true;
-            }
-
-            @Override
-            public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
-                return rule.apply(shopId, phones);
-            }
-        };
+    void whoCameThroughTheAppIsReadWithoutTheHeavyPlace() throws Exception {
+        // The biggest salon is counting its app customers: another owner's first Dashboard goes ahead
+        UUID bigOwner = UUID.randomUUID();
+        UUID bigShop = UUID.randomUUID();
+        when(access.caller(bigOwner)).thenReturn(new SalonAccess.Caller(bigOwner, bigShop, "OWNER", null, true));
+        when(plans.planOf(bigShop)).thenReturn(Optional.empty());
+        when(store.firstApproved(bigShop)).thenReturn(Optional.of(Instant.parse("2026-05-01T04:30:00Z")));
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        when(store.onClozest(bigShop)).thenAnswer(i -> {
+            running.countDown();
+            finish.await(10, TimeUnit.SECONDS);
+            return new int[] {80_000, 20_000};
+        });
+        SalonDashboard d = dashboard(1);
+        ExecutorService one = Executors.newSingleThreadExecutor();
+        try {
+            Future<DashboardView> slow = one.submit(() -> d.dashboard(bigOwner, null, null));
+            assertThat(running.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(d.dashboard(OWNER, null, null).customersOnClozest().customers()).isEqualTo(80);
+            finish.countDown();
+            assertThat(slow.get(10, TimeUnit.SECONDS).customersOnClozest().onClozest().count()).isEqualTo(20_000);
+        } finally {
+            finish.countDown();
+            one.shutdownNow();
+        }
     }
 }

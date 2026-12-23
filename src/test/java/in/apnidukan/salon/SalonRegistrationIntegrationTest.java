@@ -325,6 +325,25 @@ class SalonRegistrationIntegrationTest {
     }
 
     @Test
+    void anAnswerAnOlderServerLeftBehindIsNeverShownUnderTheNextOwner() {
+        // Rolled back, handed over there (an older server doesn't know this table), then forward again
+        ok(answer("GST", GST));
+        UUID next = person();
+        jdbc.update("UPDATE shop_members SET user_id = ? WHERE shop_id = ? AND role = 'OWNER'", next, salon);
+        assertThat(count("salon_registrations")).as("still there").isEqualTo(1);
+        assertThat(customerSees()).isEqualTo(line("NOT_TOLD", null));
+        Object theirs = ok(get("/salon/registration", next));
+        assertThat(field(theirs, "waiting")).isEqualTo(true);
+        assertThat(field(theirs, "number")).isNull();
+        assertThat(field(ok(get("/salon/dashboard", next)), "registrationWaiting")).isEqualTo(true);
+        assertThat(field(field(ok(get("/admin/shops/" + salon, boss())), "salon"), "registration")).isNull();
+        // Their own answer takes its place
+        ok(put("/salon/registration", Map.of("kind", "NONE"), next));
+        assertThat(customerSees()).isEqualTo(line("NONE_GIVEN", null));
+        assertThat(count("salon_registrations WHERE number IS NOT NULL")).isZero();
+    }
+
+    @Test
     void aHelperLeavingChangesNothing() {
         ok(answer("GST", GST));
         UUID helper = person();

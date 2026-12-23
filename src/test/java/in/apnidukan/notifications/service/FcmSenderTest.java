@@ -108,6 +108,9 @@ class FcmSenderTest {
                 .isEqualTo("2419200s");
         assertThat(NotificationSendJob.ttl("ACCOUNT_MOVED")).isEqualTo(java.time.Duration.ofDays(28));
         assertThat(NotificationSendJob.ttl("BOOKING_CONFIRMED")).isEqualTo(java.time.Duration.ofHours(6));
+        // The sender says how long for this one: an offer only until 21:00
+        sender().send(device(), message(), java.time.Duration.ofMinutes(25));
+        assertThat(JSON.readTree(sends.get(2)).path("message").path("android").path("ttl").asString()).isEqualTo("1500s");
     }
 
     @Test

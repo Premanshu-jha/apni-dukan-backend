@@ -219,7 +219,7 @@ class OfferPricesIntegrationTest {
         completedVisit(customer);
         CLOCK.set(at("2026-12-03T10:00"));
         Reply first = publish(offer(20, List.of(haircut), "2026-12-04", "2026-12-08", null, null));
-        assertThat(field(first.body(), "notified")).isEqualTo(1);
+        assertThat(field(first.body(), "notified")).isEqualTo(0);
         assertThat(offerMessages.runOnce()).isEqualTo(1);
         CLOCK.advance(Duration.ofMinutes(5));
         assertThat(post("/salon/offers/" + offerId(first) + "/end", Map.of(), owner).status()).isEqualTo(200);
@@ -310,7 +310,7 @@ class OfferPricesIntegrationTest {
         Object preview = preview(body);
         assertThat(field(preview, "percentShown")).isNull();
         assertThat(field(preview, "lowerServices")).isEqualTo(2);
-        assertThat(field(preview, "customers")).isEqualTo(1);
+        assertThat(field(preview, "customers")).as("no number below 5").isEqualTo(0);
         Reply published = publish(body);
         String offer = offerId(published).toString();
         assertThat((List<?>) field(field(published.body(), "offer"), "prices")).hasSize(2);
@@ -391,7 +391,7 @@ class OfferPricesIntegrationTest {
         edit(beard, Map.of("pricePaise", 10000));
         CLOCK.set(NOW);
         Reply published = publish(offer(20, List.of(), "2026-12-11", "2026-12-12", null, null));
-        assertThat(field(published.body(), "notified")).isEqualTo(1);
+        assertThat(field(published.body(), "notified")).isEqualTo(0);
         assertThat(offerMessages.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = "
                 + "'PUSH'", String.class)).isEqualTo("Haircut ₹160. Lowest in the 30 days before this offer: ₹200. "
