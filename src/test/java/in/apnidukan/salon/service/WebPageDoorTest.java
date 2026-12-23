@@ -75,7 +75,7 @@ class WebPageDoorTest {
         ApiException e = catchThrowableOfType(ApiException.class, door::count);
         assertThat(e.getStatus().value()).isEqualTo(429);
         assertThat(e.getRetryAfterSeconds()).isEqualTo(17);
-        assertThat(door.mayLookUp()).isFalse();
+        assertThat(catchThrowableOfType(ApiException.class, door::countUnknown).getStatus().value()).isEqualTo(429);
     }
 
     @Test
@@ -83,6 +83,6 @@ class WebPageDoorTest {
         WebPageDoor door = door(true, SECRET);
         when(limits.tryHit(anyString(), anyInt(), any())).thenThrow(new QueryTimeoutException("Redis"));
         assertThatCode(door::count).doesNotThrowAnyException();
-        assertThat(door.mayLookUp()).isTrue();
+        assertThatCode(door::countUnknown).doesNotThrowAnyException();
     }
 }
