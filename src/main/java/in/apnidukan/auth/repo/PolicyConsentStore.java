@@ -24,6 +24,12 @@ public class PolicyConsentStore {
                 Integer.class, userId, side, version).isEmpty();
     }
 
+    /** Whether this person agreed to this version of that side's policy, or to a later one (versions are dates). */
+    public boolean hasSince(UUID userId, String side, String version) {
+        return !jdbc.queryForList("SELECT 1 FROM policy_consents WHERE user_id = ? AND side = ? AND version >= ? LIMIT 1",
+                Integer.class, userId, side, version).isEmpty();
+    }
+
     /** Records the consent; agreeing to the same version again changes nothing (the first time stays). */
     public boolean insert(UUID userId, String side, String version, Instant at, String ip) {
         return jdbc.update("INSERT INTO policy_consents (user_id, side, version, adult, accepted_at, ip) "
