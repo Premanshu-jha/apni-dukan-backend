@@ -59,7 +59,7 @@ public class CardSendStore {
     /**
      * A card as the person it went to may see it now.
      * @param available    our team didn't take it off, and the salon is live and still its owner's
-     * @param photoFileId  its photo while customers may see that one; null otherwise
+     * @param photoFileId  its photo while customers may see that one (an own picture: with the card); null otherwise
      * @param madeWithAi   that photo must say so
      * @param phoneOf      whose number it may show: null when it doesn't, or the owner switched it off since
      */
@@ -79,7 +79,8 @@ public class CardSendStore {
                         + "AND " + SalonOwnCardStore.BY_ITS_OWNER + " AS available, "
                         + "CASE WHEN d.photo_file_id = COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) "
                         + "OR EXISTS (SELECT 1 FROM shop_photos p WHERE p.shop_id = s.id AND p.file_id = d.photo_file_id "
-                        + "AND p.kind = 'INSIDE' AND p.shown) THEN d.photo_file_id END AS photo, "
+                        + "AND p.kind = 'INSIDE' AND p.shown) OR (c.design = 0 AND c.photo_file_id = d.photo_file_id) "
+                        + "THEN d.photo_file_id END AS photo, "
                         + "CASE WHEN c.show_phone AND EXISTS (SELECT 1 FROM salon_cards n WHERE n.shop_id = c.shop_id "
                         + "AND n.kind = c.kind AND n.is_current AND n.show_phone AND n.owner_id = c.owner_id) "
                         + "THEN c.owner_id END AS phone_of "

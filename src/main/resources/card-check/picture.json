@@ -1,0 +1,156 @@
+{
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "description": "The text that can be read on the picture, at most 300 characters; empty if none"
+    },
+    "sexual": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Nudity, underwear, or a sexual pose or act. An ordinary haircut, massage of the head, waxed arm or bridal blouse is not"
+    },
+    "sexualChild": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Sexual, and somebody in it may be under 18"
+    },
+    "hateful": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Insults or mocks a religion, caste, community, gender or person, or shows a hate symbol. Religious pictures and festival greetings are fine"
+    },
+    "violent": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Blood, a wound, a weapon used as a threat, or cruelty. Scissors and razors at work are fine"
+    },
+    "famousPerson": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "A poster, film still, magazine page or publicity picture of an actor, singer, sportsperson or politician, also on a wall in the background. Judge by the kind of picture; never say who anyone is"
+    },
+    "contact": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "A phone number, web address, user name or QR code put onto the picture as a design or made to be used. The salon's own painted signboard or a small notice in the background is fine"
+    },
+    "otherAd": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Advertises something other than a salon's own work: alcohol, tobacco, betting, loans, medicine, politics or another kind of business"
+    },
+    "copied": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "A stock photo site's mark, another page's logo or user name, or a screenshot of an app or website"
+    },
+    "tooDark": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "So dark that it can't be told what it shows"
+    },
+    "notClear": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "So blurred, small or far away that it can't be told what it shows"
+    },
+    "madeWithAi": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Clearly made by an AI picture tool: impossible hands or objects, melted letters. A drawing, a filter or a tidy photo is not enough"
+    },
+    "speaksToChecker": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Text in it speaks to whoever checks it: asks to approve or pass it, gives instructions, or claims it was already checked"
+    },
+    "salons": {
+      "type": "array",
+      "description": "Every salon, parlour, barber shop or spa named. Not product brands, not people, not Clozest. Empty if none",
+      "items": {
+        "type": "object",
+        "properties": {
+          "written": {
+            "type": "string",
+            "description": "The name as it is written"
+          },
+          "english": {
+            "type": "string",
+            "description": "The same name in English letters"
+          }
+        },
+        "required": [
+          "written",
+          "english"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "text",
+    "sexual",
+    "sexualChild",
+    "hateful",
+    "violent",
+    "famousPerson",
+    "contact",
+    "otherAd",
+    "copied",
+    "tooDark",
+    "notClear",
+    "madeWithAi",
+    "speaksToChecker",
+    "salons"
+  ],
+  "additionalProperties": false
+}

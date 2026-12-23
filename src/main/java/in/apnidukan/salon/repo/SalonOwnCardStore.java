@@ -65,14 +65,124 @@ public class SalonOwnCardStore {
     /** This version is the salon's card of its kind now. The caller holds the salon's row (one save at a time). */
     public void replace(SalonCard c) {
         retireCurrent(c.shopId(), c.kind());
+        insert(c, false, false);
+    }
+
+    private void insert(SalonCard c, boolean next, boolean nextOn) {
         CardContent x = c.content();
         jdbc.update("INSERT INTO salon_cards (id, shop_id, kind, owner_id, design, line, words, photo_file_id, "
-                        + "made_with_ai, show_phone, link, link_site, link_page, check_state, is_current, is_on, on_since, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true, ?, ?, ?)",
+                        + "made_with_ai, show_phone, link, link_site, link_page, check_state, is_current, is_on, on_since, created_at, ai_found, "
+                        + "is_next, next_on) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, false, ?, ?)",
                 c.id(), c.shopId(), c.kind().name(), c.ownerId(), x.design(), name(x.line()), x.words(),
                 x.photoFileId(), x.madeWithAi(), x.showPhone(), x.link() == null ? null : x.link().url(),
                 x.link() == null ? null : x.link().site().name(), x.link() == null ? null : x.link().page().name(),
-                c.check().name(), c.on(), at(c.onSince()), at(c.createdAt()));
+                c.check().name(), c.current(), c.on(), at(c.onSince()), at(c.createdAt()), next, nextOn);
+    }
+
+    // ---------- the next card: not checked yet, or refused ----------
+
+    /**
+     * What he chose last, beside the card he has now.
+     * @param goesOn it goes with the messages as soon as it is checked
+     */
+    public record Next(SalonCard card, boolean goesOn) {
+    }
+
+    /** One a kind at most. */
+    public List<Next> next(UUID shopId) {
+        return jdbc.query("SELECT c.* FROM salon_cards c WHERE c.shop_id = ? AND c.is_next AND " + BY_ITS_OWNER,
+                (rs, i) -> new Next(read(rs), rs.getBoolean("next_on")), shopId);
+    }
+
+    public Optional<Next> next(UUID shopId, CardKind kind) {
+        return next(shopId).stream().filter(n -> n.card().kind() == kind).findFirst();
+    }
+
+    /** The caller holds the salon's row and dropped the one before ({@link #dropNext}). */
+    public void addNext(SalonCard c, boolean goesOn) {
+        insert(c, true, goesOn);
+    }
+
+    /** It isn't his next card any more; returns its id. */
+    public Optional<UUID> dropNext(UUID shopId, CardKind kind) {
+        return jdbc.queryForList("UPDATE salon_cards SET is_next = false, next_on = false WHERE shop_id = ? AND kind = ? "
+                + "AND is_next RETURNING id", UUID.class, shopId, kind.name()).stream().findFirst();
+    }
+
+    public void nextGoesOn(UUID cardId, boolean on) {
+        jdbc.update("UPDATE salon_cards SET next_on = ? WHERE id = ? AND is_next AND next_on <> ?", on, cardId, on);
+    }
+
+    /** It is the salon's card now, in place of the one before. False: it isn't the next one any more. */
+    public boolean nextPassed(Next n, Instant since, boolean madeWithAi) {
+        retireCurrent(n.card().shopId(), n.card().kind());
+        return jdbc.update("UPDATE salon_cards SET is_next = false, next_on = false, check_state = 'OK', is_current = true, "
+                        + "is_on = ?, on_since = ?, made_with_ai = made_with_ai OR ?, ai_found = ai_found OR ? WHERE id = ? "
+                        + "AND is_next", since != null, at(since), madeWithAi, madeWithAi, n.card().id()) == 1;
+    }
+
+    /** REFUSED, or CHECKING again once our team looks at it. */
+    public void nextIs(UUID cardId, SalonCard.Check check) {
+        jdbc.update("UPDATE salon_cards SET check_state = ? WHERE id = ? AND is_next", check.name(), cardId);
+    }
+
+    /** Whether this owner's picture, or words, were found fine on a card of this salon. */
+    public boolean fine(UUID shopId, UUID ownerId, UUID picture, String words) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_cards WHERE shop_id = ? "
+                        + "AND owner_id = ? AND check_state = 'OK' AND ended_at IS NULL AND ((design = 0 "
+                        + "AND photo_file_id = ?) OR words = ?))", Boolean.class, shopId, ownerId, picture, words));
+    }
+
+    /** Whether we found, ourselves, that this photo was made with AI. */
+    public boolean foundMadeWithAi(UUID shopId, UUID photo) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_cards WHERE shop_id = ? "
+                + "AND photo_file_id = ? AND ai_found)", Boolean.class, shopId, photo));
+    }
+
+    /** Our team says so: on every card of the salon with this photo. Returns those cards. */
+    public List<UUID> markMadeWithAi(UUID shopId, UUID photo) {
+        return jdbc.queryForList("UPDATE salon_cards SET made_with_ai = true, ai_found = true WHERE shop_id = ? "
+                + "AND photo_file_id = ? AND ended_at IS NULL RETURNING id", UUID.class, shopId, photo);
+    }
+
+    // ---------- own pictures ----------
+
+    /** Up to {@code most} own pictures from before then that are on no card. */
+    public List<UUID> unusedPictures(Instant before, int most) {
+        return jdbc.queryForList("SELECT f.id FROM files f WHERE f.purpose = 'CARD_PHOTO' AND f.created_at < ? AND " + UNUSED
+                + " ORDER BY f.created_at LIMIT ?", UUID.class, at(before), most);
+    }
+
+    /**
+     * Holds the picture's file, then looks again (a statement of its own sees a card saved while we waited): true when it is
+     * still on no card. A save holds the file too (FileRefs.tryKeep), so it either came first or finds the file gone.
+     */
+    public boolean holdUnused(UUID picture) {
+        jdbc.queryForList("SELECT 1 FROM files WHERE id = ? FOR UPDATE", Integer.class, picture);
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM files f WHERE f.id = ? AND " + UNUSED
+                + ")", Boolean.class, picture));
+    }
+
+    private static final String UNUSED = "NOT EXISTS (SELECT 1 FROM salon_cards c WHERE c.design = 0 "
+            + "AND c.photo_file_id = f.id)";
+
+    /** Not of a closed salon: those go with the rest of its files, into its locked copy. */
+    public List<UUID> picturesOf(UUID shopId, UUID ownerId) {
+        return jdbc.queryForList("SELECT f.id FROM files f JOIN shops s ON s.id = f.shop_id WHERE f.shop_id = ? "
+                + "AND f.uploaded_by = ? AND f.purpose = 'CARD_PHOTO' AND s.status <> 'CLOSED'",
+                UUID.class, shopId, ownerId);
+    }
+
+    public boolean isPicture(UUID fileId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM files WHERE id = ? "
+                + "AND purpose = 'CARD_PHOTO')", Boolean.class, fileId));
+    }
+
+    /** Whether it is this owner's own picture for this salon. */
+    public boolean isPictureOf(UUID fileId, UUID shopId, UUID ownerId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM files WHERE id = ? AND shop_id = ? "
+                + "AND uploaded_by = ? AND purpose = 'CARD_PHOTO')", Boolean.class, fileId, shopId, ownerId));
     }
 
     /** The salon has no card of this kind any more; those already sent stay as they are. */
@@ -125,13 +235,17 @@ public class SalonOwnCardStore {
 
     /** This owner left the salon: his cards are seen by nobody any more. Not while it is closing: {@link #retire}. */
     public void forgetOwner(UUID shopId, UUID userId, Instant now) {
+        jdbc.update("UPDATE salon_card_checks k SET " + NOT_CHECKED + " FROM shops s WHERE k.shop_id = ? AND k.owner_id = ? "
+                + "AND " + OPEN + " AND s.id = k.shop_id AND s.status <> 'CLOSED'", shopId, userId);
         jdbc.update("UPDATE salon_cards c SET " + ENDED + " FROM shops s WHERE c.shop_id = ? AND c.owner_id = ? "
                 + "AND c.ended_at IS NULL AND s.id = c.shop_id AND s.status <> 'CLOSED'", at(now), shopId, userId);
     }
 
-    private static final String ENDED = "ended_at = ?, is_current = false, is_on = false, on_since = NULL, words = NULL, "
+    private static final String ENDED = "ended_at = ?, is_current = false, is_next = false, next_on = false, is_on = false, on_since = NULL, words = NULL, "
             + "link = NULL, link_site = NULL, link_page = NULL, show_phone = false, made_with_ai = false, "
             + "photo_file_id = NULL";
+    private static final String NOT_CHECKED = "state = 'DROPPED'";
+    private static final String OPEN = "k.state IN ('WAITING', 'PERSON')";
 
     /** A closed salon: the cards it had, for its locked copy; no card of it is seen any more. */
     public List<Map<String, Object>> retire(UUID shopId, Instant now) {
@@ -144,6 +258,7 @@ public class SalonOwnCardStore {
             out.put("link", c.content().link() == null ? null : c.content().link().url());
             return out;
         }, shopId);
+        jdbc.update("UPDATE salon_card_checks k SET " + NOT_CHECKED + " WHERE k.shop_id = ? AND " + OPEN, shopId);
         jdbc.update("UPDATE salon_cards SET " + ENDED + " WHERE shop_id = ? AND ended_at IS NULL", at(now), shopId);
         return kept;
     }
@@ -161,7 +276,7 @@ public class SalonOwnCardStore {
      */
     public List<SalonCard> takeOff(SalonCard c, CardOffReason reason, UUID by, Instant now) {
         List<SalonCard> off = jdbc.query(COLUMNS + "WHERE c.shop_id = ? AND c.owner_id = ? AND c.taken_off_at IS NULL "
-                        + "AND c.ended_at IS NULL AND (c.id = ? OR (? = 'PICTURE' AND c.photo_file_id = ?) "
+                        + "AND c.ended_at IS NULL AND NOT c.is_next AND (c.id = ? OR (? = 'PICTURE' AND c.photo_file_id = ?) "
                         + "OR (? = 'WORDS' AND c.words = ?) OR (? = 'LINK' AND c.link = ?)) ORDER BY c.id FOR UPDATE",
                 (rs, i) -> read(rs), c.shopId(), c.ownerId(), c.id(), reason.name(), c.content().photoFileId(),
                 reason.name(), c.content().words(), reason.name(),
@@ -202,6 +317,21 @@ public class SalonOwnCardStore {
                 (rs, i) -> seen(rs), shopId, most);
     }
 
+    /** Several cards, by id: without who told us about them. */
+    public Map<UUID, Seen> seen(java.util.Collection<UUID> cardIds) {
+        Map<UUID, Seen> out = new java.util.HashMap<>();
+        jdbc.query("SELECT c.*, s.name AS salon_name, s.shop_code, 0 AS reports, NULL::timestamptz AS last_report "
+                + "FROM salon_cards c JOIN shops s ON s.id = c.shop_id WHERE c.id = ANY (?) AND c.ended_at IS NULL",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", cardIds.toArray())), rs -> {
+                    out.put(rs.getObject("id", UUID.class), seen(rs));
+                });
+        return out;
+    }
+
+    public boolean isShop(UUID shopId) {
+        return exists("SELECT EXISTS (SELECT 1 FROM shops WHERE id = ?)", shopId);
+    }
+
     public Optional<Seen> seen(UUID cardId) {
         return jdbc.query(SEEN + "CROSS JOIN LATERAL (SELECT count(d.reported_at)::int AS reports, max(d.reported_at) "
                         + "AS last_report FROM salon_card_sends d WHERE d.card_id = c.id) r WHERE c.id = ? "
@@ -225,13 +355,20 @@ public class SalonOwnCardStore {
 
     /**
      * Versions nobody can see any more: not the card now, and no message left that went with them. One our team took off
-     * stays {@code offBefore}'s time longer, so it can't be chosen again meanwhile.
+     * stays {@code offBefore}'s time longer, so it can't be chosen again meanwhile; a refused one {@code refusedBefore}'s.
      */
-    public int purge(Instant before, Instant offBefore, int max) {
+    public int purge(Instant before, Instant offBefore, Instant refusedBefore, int max) {
         return jdbc.update("DELETE FROM salon_cards WHERE id IN (SELECT c.id FROM salon_cards c WHERE NOT c.is_current "
-                + "AND c.created_at < ? AND (c.taken_off_at IS NULL OR c.ended_at IS NOT NULL OR c.taken_off_at < ?) "
+                + "AND NOT c.is_next AND c.created_at < ? AND (c.check_state <> 'REFUSED' OR c.created_at < ?) "
+                + "AND NOT EXISTS (SELECT 1 FROM salon_card_checks k WHERE k.card_id = c.id AND k.locked) AND (c.taken_off_at IS NULL OR c.ended_at IS NOT NULL OR c.taken_off_at < ?) "
                 + "AND NOT EXISTS (SELECT 1 FROM salon_card_sends d WHERE d.card_id = c.id) LIMIT ? "
-                + "FOR UPDATE SKIP LOCKED)", at(before), at(offBefore), max);
+                + "FOR UPDATE SKIP LOCKED)", at(before), at(refusedBefore), at(offBefore), max);
+    }
+
+    /** A refusal he left there is no longer shown to him. */
+    public int forgetRefused(Instant before) {
+        return jdbc.update("UPDATE salon_cards SET is_next = false, next_on = false WHERE is_next AND check_state = 'REFUSED' "
+                + "AND created_at < ?", at(before));
     }
 
     private static SalonCard read(ResultSet rs) throws SQLException {

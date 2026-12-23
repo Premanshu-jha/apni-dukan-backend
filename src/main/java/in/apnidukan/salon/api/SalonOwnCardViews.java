@@ -1,10 +1,13 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.MessageCards;
+import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardDid;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardLine;
 import in.apnidukan.salon.domain.CardOffReason;
+import in.apnidukan.salon.domain.CardPart;
+import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.CardSalon;
 import in.apnidukan.salon.domain.PrivateTotal;
 import in.apnidukan.salon.domain.SalonCard;
@@ -14,6 +17,7 @@ import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -31,7 +35,7 @@ public final class SalonOwnCardViews {
      * @param design      its number (CardDesign)
      * @param line        a ready line; not together with words
      * @param words       his own words
-     * @param photoFileId one of OwnerCards.photos; null: none
+     * @param photoFileId one of OwnerCards.photos, or for design 0 his own picture (POST /files, CARD_PHOTO); null: none
      * @param madeWithAi  of the photo; null: false
      * @param showPhone   null: false
      * @param link        as he typed it; null or empty: none
@@ -54,14 +58,27 @@ public final class SalonOwnCardViews {
      * @param salonKind what decides the ready lines he may choose
      * @param services  what the line SERVICES names now
      * @param bridal    whether the line BRIDAL is true of the salon
+     * @param own       whether he may add a new picture or new words of his own now
      */
     public record OwnerCards(boolean sends, boolean canChoose, List<OwnerCard> cards, List<Photo> photos,
-                             CardSalon salonKind, List<String> services, boolean bridal) {
+                             CardSalon salonKind, List<String> services, boolean bridal, OwnAllowed own) {
         public OwnerCards {
             cards = List.copyOf(cards);
             photos = List.copyOf(photos);
             services = List.copyOf(services);
         }
+    }
+
+    /** New own pictures and words; those already checked can be used whatever it says. */
+    public enum OwnAllowed {
+        YES,
+        /** Switched off for everyone. */
+        OFF,
+        /** Too many refused: until our team allows it. */
+        STOPPED,
+        /** As many checks as a salon has in a day, or in 30 days. */
+        DAY_LIMIT,
+        MONTH_LIMIT
     }
 
     public record Photo(UUID fileId, String url, boolean front) {
@@ -72,8 +89,9 @@ public final class SalonOwnCardViews {
         /** He hasn't chosen one. */
         NONE,
         TAKEN_OFF,
-        /** Not used yet: for words and pictures that are checked first. */
+        /** He has no card yet, and his first one ({@code next}) is being checked. */
         CHECKING,
+        /** The same, and it was refused. */
         REFUSED,
         /** He stopped it. */
         OFF,
@@ -90,12 +108,27 @@ public final class SalonOwnCardViews {
     }
 
     /**
-     * @param card       null: none chosen
+     * @param card       the one he has now; null: none
+     * @param next       what he chose last while it is being checked, or refused; the card he has now goes on meanwhile
      * @param check      SalonCard.Check of the card; null without one
      * @param last30Days null without a card
      */
     public record OwnerCard(CardKind kind, CardState state, Instant onSince, SalonCard.Check check, TakenOff takenOff,
-                            CardView card, Totals last30Days) {
+                            CardView card, NextCard next, Totals last30Days) {
+    }
+
+    /**
+     * @param state       CHECKING or REFUSED
+     * @param withOurTeam a person decides: by tomorrow, not in minutes
+     * @param goesOn      it goes with the messages as soon as it is checked
+     * @param refused     why; null while it is being checked
+     * @param canAsk      "Is this a mistake?" can be asked, once
+     */
+    public record NextCard(SalonCard.Check state, boolean withOurTeam, boolean goesOn, Refused refused, boolean canAsk,
+                           Instant since, CardView card) {
+    }
+
+    public record Refused(CardPart part, CardRefusal reason) {
     }
 
     public record TakenOff(Instant at, CardOffReason reason) {
@@ -162,6 +195,44 @@ public final class SalonOwnCardViews {
     public record TeamCard(UUID id, UUID shopId, String salonName, long shopCode, CardKind kind, int design,
                            CardLine line, String words, String photoUrl, boolean madeWithAi, SocialLink link, boolean current, boolean on,
                            Instant createdAt, TakenOff takenOff, int reports, Instant lastReportAt) {
+    }
+
+    /**
+     * What our team decides about a card's own picture or words.
+     * @param why      ASKED, NO_ANSWER or SPEAKS (CardCheck.WhyPerson)
+     * @param refused  what the check said, when he asked about it
+     * @param checked  the parts to look at; the others were fine before
+     */
+    public record TeamCheck(UUID id, UUID shopId, String salonName, long shopCode, CardKind kind,
+                            CardCheck.WhyPerson why, Refused refused, List<CardPart> checked, String photoUrl, String words,
+                            boolean madeWithAi, Instant createdAt, Instant since) {
+        public TeamCheck {
+            checked = List.copyOf(checked);
+        }
+    }
+
+    /**
+     * @param stopped salons that can't use own pictures and words until they are allowed again
+     * @param usdSpentToday what the checks cost today, of {@code usdPerDay}; over it they wait until tomorrow
+     * @param problem CREDIT, KEY or MODEL while the AI refuses our account; null: none
+     */
+    public record TeamChecks(boolean on, List<TeamCheck> checks, List<StoppedSalon> stopped, BigDecimal usdSpentToday,
+                             BigDecimal usdPerDay, boolean limitReached, String problem) {
+        public TeamChecks {
+            checks = List.copyOf(checks);
+            stopped = List.copyOf(stopped);
+        }
+    }
+
+    /** @param locked one of its pictures is locked away: see the written procedure before allowing it */
+    public record StoppedSalon(UUID shopId, String salonName, long shopCode, int refusals, boolean locked) {
+    }
+
+    /** @param madeWithAi the picture must say so, though he didn't; null: no */
+    public record TeamYes(Boolean madeWithAi) {
+    }
+
+    public record TeamNo(@NotNull CardPart part, @NotNull CardRefusal reason) {
     }
 
     public record TakeOff(@NotNull CardOffReason reason) {

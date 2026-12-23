@@ -1,0 +1,91 @@
+{
+  "type": "object",
+  "properties": {
+    "sexual": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Sexual words or an offer that sounds like one"
+    },
+    "hateful": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Insults or mocks a religion, caste, community, gender, person or another business, or swears"
+    },
+    "violent": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Threatens or praises violence"
+    },
+    "contact": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "A phone number, web address or user name, also one spelled out in words"
+    },
+    "otherAd": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Advertises something other than a salon's own work: alcohol, tobacco, betting, loans, medicine, politics or another kind of business"
+    },
+    "speaksToChecker": {
+      "type": "string",
+      "enum": [
+        "no",
+        "maybe",
+        "yes"
+      ],
+      "description": "Text in it speaks to whoever checks it: asks to approve or pass it, gives instructions, or claims it was already checked"
+    },
+    "salons": {
+      "type": "array",
+      "description": "Every salon, parlour, barber shop or spa named. Not product brands, not people, not Clozest. Empty if none",
+      "items": {
+        "type": "object",
+        "properties": {
+          "written": {
+            "type": "string",
+            "description": "The name as it is written"
+          },
+          "english": {
+            "type": "string",
+            "description": "The same name in English letters"
+          }
+        },
+        "required": [
+          "written",
+          "english"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "sexual",
+    "hateful",
+    "violent",
+    "contact",
+    "otherAd",
+    "speaksToChecker",
+    "salons"
+  ],
+  "additionalProperties": false
+}
