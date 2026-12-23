@@ -2,6 +2,7 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
+import in.apnidukan.salon.repo.CardCheckStore;
 import in.apnidukan.salon.repo.CardSendStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import org.slf4j.Logger;
@@ -13,10 +14,12 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
 
 /**
  * Every hour: which cards went to whom, and what they did with them, goes 90 days after it was sent (as the messages:
- * app.notifications.keep-days); then the versions of a card that nobody can see any more. In slices, each its own short
+ * app.notifications.keep-days); then the versions of a card that nobody can see any more, and own pictures on no card. In slices, each its own short
  * statement; one server at a time; safe to run twice.
  */
 @Component
@@ -27,22 +30,31 @@ public class SalonCardCleanupJob {
     static final Duration JUST_REPLACED = Duration.ofDays(1);
     /** What our team took off can't be chosen again for this long. */
     static final Duration KEEP_TAKEN_OFF = Duration.ofDays(365);
+    /** A refused picture or words: as long as the same can't be tried again; then the picture goes too. */
+    static final Duration KEEP_REFUSED = Duration.ofDays(30);
+    /** The checks themselves, without pictures or words: a little longer than the limits look back. */
+    static final Duration KEEP_CHECKS = Duration.ofDays(40);
     private static final Duration MAX_ROUND = Duration.ofMinutes(10);
     private static final Logger log = LoggerFactory.getLogger(SalonCardCleanupJob.class);
 
     private final SalonOwnCardStore cards;
     private final CardSendStore sends;
     private final OwnCardReads reads;
+    private final CardCheckStore checks;
+    private final OwnPictures pictures;
     private final JobLeases leases;
     private final LongStatements statements;
     private final Clock clock;
     private final boolean jobs;
 
-    public SalonCardCleanupJob(SalonOwnCardStore cards, CardSendStore sends, OwnCardReads reads, JobLeases leases,
+    public SalonCardCleanupJob(SalonOwnCardStore cards, CardSendStore sends, OwnCardReads reads,
+                               CardCheckStore checks, OwnPictures pictures, JobLeases leases,
                                LongStatements statements, Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.cards = cards;
         this.sends = sends;
         this.reads = reads;
+        this.checks = checks;
+        this.pictures = pictures;
         this.leases = leases;
         this.statements = statements;
         this.clock = clock;
@@ -65,13 +77,33 @@ public class SalonCardCleanupJob {
             n = statements.run(() -> sends.purge(reads.oldest(), BATCH));
             gone += n;
         } while (n == BATCH);
+        statements.run(() -> cards.forgetRefused(now.minus(KEEP_REFUSED)));
         do {
-            n = statements.run(() -> cards.purge(now.minus(JUST_REPLACED), now.minus(KEEP_TAKEN_OFF), BATCH));
+            n = statements.run(() -> cards.purge(now.minus(JUST_REPLACED), now.minus(KEEP_TAKEN_OFF),
+                    now.minus(KEEP_REFUSED), BATCH));
             gone += n;
         } while (n == BATCH);
+        do {
+            n = statements.run(() -> checks.purge(now.minus(KEEP_CHECKS), BATCH));
+            gone += n;
+        } while (n == BATCH);
+        gone += pictures(now.minus(JUST_REPLACED));
         if (gone > 0) {
             log.info("Salon cards past their time deleted: {} rows", gone);
         }
+        return gone;
+    }
+
+    /** Own pictures on no card, each in a transaction of its own. */
+    private int pictures(Instant before) {
+        int gone = 0;
+        List<UUID> unused;
+        int released;
+        do {
+            unused = statements.run(() -> pictures.unused(before));
+            released = (int) unused.stream().filter(pictures::releaseUnused).count();
+            gone += released;
+        } while (unused.size() == OwnPictures.SLICE && released > 0);
         return gone;
     }
 }
