@@ -1785,6 +1785,12 @@ Tests: `MSI` = `MySalonsIntegrationTest` (real Postgres and Redis), `MSR` = `MyS
 | 36.21 | **Can the owner find out who stopped him?** Five are due; Kiran is the sixth, and stops | No reminder number in the new apps; `due.auto` always 0 | SDI `howManyAreReminded…` | OK-tested |
 | 36.22 | He opens the page of a customer whose birthday was today and who stopped | The same as of one who didn't: `wishedOn` null | MSI `theOwnerReadsTheSame…` | OK-tested |
 | 36.23 | She looked at 61 salons in a minute, then stops one | 429 on the salon, 200 on the stop | MSI `somebodyWhoLooked…` | OK-tested |
+| 36.24 | **Who can stop:** she booked and came; booked, never came (or cancelled); walked in with her account's number, never booked; walked in at another salon; a walk-in without a number or without an account; the owner and a helper who came | `ON`; `NONE`; `ON`; `NONE`; `NONE`; `NONE` | MSI `theSalonPageSays…` | OK-tested |
+| 36.25 | Her account was made after her only walk-in there, then she walks in again | `NONE` (the salon can't write by a typed number), then `ON` | MSI `theSalonPageSays…` | OK-tested |
+| 36.26 | The come-back and birthday senders run for all of them | Exactly those with `ON` get one | MSI `theSalonPageSays…` | OK-tested |
+| 36.27 | The walk-in stops, both messages waiting in the day's queue, then two pushes being tried again; Stopped list; starts again | None goes; in the list; `STOPPED`, then `ON` | MSI `aWalkInWithAnAccount…` | OK-tested |
+| 36.28 | The owner opens his customer list, her page and the Dashboard before and after she stops | The same, word for word | MSI `aWalkInWithAnAccount…` | OK-tested |
+| 36.29 | Somebody stopped, then started to work there | `STOPPED` ("Start again" works), then `NONE` | MSI `theSalonPageSays…` | OK-tested |
 | 36.20 | Redis is down | Saving and stopping go on (only the limit of 60 reads a minute is skipped) | by reading | OK-untested |
 
 ## 37. When an offer's message goes, and one a week (V283)

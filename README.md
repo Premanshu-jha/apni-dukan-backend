@@ -830,6 +830,12 @@ was your visit?". The WhatsApp thank-you never goes to a number with an account,
 - Kept in `salon_offer_mutes` (V284), where "only its offers" always was: `stopped_at` says everything is stopped,
   `offers_stopped` that the offers were stopped on their own. "Start again" (`{on: true}`) takes away only the first, so
   offers stopped before stay stopped. The general switches (`/me/salon-preferences`) are never touched.
+- **Who can stop** (`salonMessages` on `GET /salons/{id}`): `ON` when this salon can write to the customer, now or
+  later: they came once, by a booking in the app or as a walk-in with their account's number (the account made before the
+  number's latest walk-in there), and don't work there. `STOPPED`: they stopped it. `NONE`: nothing to stop. The senders
+  and this answer are built from the same conditions (`SalonMessageRules`). The general switches, a birthday not typed
+  in yet and the salon's plan don't change it: each can change without another visit. One read by indexes, on the
+  salon's page only; lists don't have it. A walk-in's number is kept 12 months, then it is `NONE` again.
 - Checked when a message is made (offer recipients, `VisitFollowUpStore`, `BirthdayStore`), when a come-back or wish
   leaves the day's queue (`WalkInWhatsApp`; the row says `NO_APP` or `NO_ACCOUNT`, as for someone without the app, never
   that they stopped it), and once more just before the push (`NotificationSendJob` asks `SalonMessageStops`, one statement
@@ -3877,8 +3883,8 @@ tested).
   as a line of text; an **unsupported** message (a poll, view-once media; Meta's 131051/131060) opens one with a note
   asking for it another way. A message they delete after sending: WhatsApp doesn't tell us, so it stays.
 - **"Got it"** on a new ticket: "Clozest Support: we've got your message and opened ticket CLZ-1043. We'll reply here
-  on WhatsApp, usually within a working day.", the first 200 characters of their message quoted back (their copy of
-  the complaint), how to add more, and **https://clozest.in/privacy**. In the account's language, or for a guest the
+  on WhatsApp, usually within a working day.", their message quoted back (their copy of the
+  complaint: whole, as by email, or as much as fits in WhatsApp's 4,096 characters a message), how to add more, and **https://clozest.in/privacy**. In the account's language, or for a guest the
   script they wrote in (Devanagari: Hindi, also for Marathi; Telugu, Tamil, Kannada; romanised Hindi gets English).
   At most `WHATSAPP_ACKS_PER_HOUR` (300) an hour; skipped, cancelled (over 23 hours late) or not delivered, the ticket
   is marked **not acknowledged**.
@@ -4422,7 +4428,7 @@ Only added calls and fields; see "Saved salons, and salons whose messages a cust
 | --- | --- | --- |
 | `PUT` / `DELETE /me/saved-salons/{id}`, `GET /me/saved-salons` | new | customer app: the heart, the row on Home, the list |
 | `PUT /salons/{id}/messages`, `GET /me/stopped-salons` | new | customer app: "Stop messages from this salon", "Start again", the list in You |
-| `GET /salons/{id}` | adds `saved`, `messagesStopped`; `offerMessages` is false while all is stopped | customer app: while `messagesStopped`, no offer switch |
+| `GET /salons/{id}` | adds `saved`, `messagesStopped`, `salonMessages` (`NONE`, `ON`, `STOPPED`); `offerMessages` is false while all is stopped | customer app: "Stop messages from this salon" when `ON`, "Start again" when `STOPPED`, neither when `NONE`; while `messagesStopped`, no offer switch |
 | `PUT /salons/{id}/offer-messages` | while all is stopped it answers `{on: false}` and changes only what "Start again" brings back | none |
 | `GET /salon/dashboard` | adds `saved {count, fewerThan5}` | partner app: "Fewer than 5 people saved your salon", or the number |
 
