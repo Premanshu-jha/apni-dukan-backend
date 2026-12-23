@@ -147,20 +147,21 @@ public class BirthdayStore {
     public List<UserBirthday> usersToWish(LocalDate today, Instant since, int limit) {
         return jdbc.query("""
                         SELECT DISTINCT b.user_id, v.shop_id, s.name, u.phone, u.language FROM user_birthdays b
-                        JOIN users u ON u.id = b.user_id AND u.deleted_at IS NULL
+                        JOIN users u ON u.id = b.user_id
                         JOIN LATERAL (
-                            SELECT a.shop_id FROM appointments a WHERE a.customer_id = b.user_id
-                              AND a.status = 'COMPLETED' AND a.ends_at >= ?
+                            SELECT a.shop_id FROM appointments a WHERE a.ends_at >= ? AND
+                        """ + SalonMessageRules.BOOKED_AND_CAME + """
+
                             UNION
                             SELECT w.shop_id FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
-                            WHERE w.phone = u.phone AND a.status = 'COMPLETED' AND a.ends_at >= ?
-                              AND w.created_at > u.created_at) v ON true
+                            WHERE a.ends_at >= ? AND w.created_at > u.created_at AND
+                        """ + SalonMessageRules.WALKED_IN + """
+                        ) v ON true
                         JOIN shops s ON s.id = v.shop_id AND s.status = 'APPROVED'
                         WHERE ((b.month = ? AND b.day = ?) OR (? AND b.month = 2 AND b.day = 29))
-                          AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = b.user_id
-                                          AND m.shop_id = v.shop_id)
-                          AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes z WHERE z.user_id = b.user_id
-                                          AND z.shop_id = v.shop_id AND z.stopped_at IS NOT NULL)
+                          AND
+                        """ + SalonMessageRules.OUTSIDER + " AND " + SalonMessageRules.NOT_STOPPED + """
+
                           AND NOT EXISTS (SELECT 1 FROM birthday_sent x WHERE x.shop_id = v.shop_id
                                           AND x.who = 'U' || b.user_id::text AND x.year = ?)
                         ORDER BY b.user_id, v.shop_id LIMIT ?""",

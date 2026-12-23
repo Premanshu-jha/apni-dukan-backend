@@ -65,12 +65,10 @@ public class SalonOfferStore {
      * Everyone who could get an offer message if they take them (RECIPIENTS before the switches). What the owner is told
      * is decided from these, so it never changes when somebody stops his messages. One parameter: the salon, twice.
      */
-    static final String VISITORS = """
-            SELECT DISTINCT a.customer_id FROM appointments a
-            JOIN users u ON u.id = a.customer_id AND u.deleted_at IS NULL
-            WHERE a.shop_id = ? AND a.kind = 'BOOKING' AND a.status = 'COMPLETED' AND a.customer_id IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = a.customer_id AND m.shop_id = ?)
-            """;
+    static final String VISITORS = "SELECT DISTINCT a.customer_id FROM appointments a "
+            + "CROSS JOIN (SELECT ?::uuid AS id) s JOIN users u ON u.id = a.customer_id WHERE a.shop_id = ? "
+            + "AND a.customer_id IS NOT NULL AND "
+            + SalonMessageRules.BOOKED_AND_CAME + " AND " + SalonMessageRules.OUTSIDER;
 
     /** Whether r.customer_id (r: VISITORS) takes this salon's offers. One parameter: the salon. */
     static final String TAKES_OFFERS = """

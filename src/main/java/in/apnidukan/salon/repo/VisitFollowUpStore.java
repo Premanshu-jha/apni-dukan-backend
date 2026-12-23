@@ -250,11 +250,9 @@ public class VisitFollowUpStore {
                         SELECT t.appointment_id, t.customer_id, t.shop_id, t.completed_at, s.name AS salon_name,
                             t.was_due, t.was_own, date(a.ends_at AT TIME ZONE 'Asia/Kolkata') AS visit_day,
                             COALESCE(p.come_back_reminders, true)
-                                AND EXISTS (SELECT 1 FROM users u WHERE u.id = t.customer_id AND u.deleted_at IS NULL)
-                                AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = t.customer_id
-                                                AND m.shop_id = t.shop_id)
-                                AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = t.customer_id
-                                                AND x.shop_id = t.shop_id AND x.stopped_at IS NOT NULL) AS wants,
+                                AND EXISTS (SELECT 1 FROM users u WHERE u.id = t.customer_id AND
+                        """ + SalonMessageRules.OUTSIDER + " AND " + SalonMessageRules.NOT_STOPPED + """
+                        ) AS wants,
                             EXISTS (SELECT 1 FROM appointments b WHERE b.customer_id = t.customer_id
                                     AND b.status IN ('CONFIRMED', 'IN_SERVICE') AND b.ends_at > ?) AS has_upcoming,
                             s.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM salon_pauses sp

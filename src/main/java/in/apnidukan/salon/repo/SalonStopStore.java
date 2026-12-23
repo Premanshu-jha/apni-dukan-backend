@@ -40,6 +40,14 @@ public class SalonStopStore {
                 (rs, i) -> new Stops(true, rs.getBoolean(1)), userId, shopId).stream().findFirst().orElse(Stops.NONE);
     }
 
+    /**
+     * Whether this salon can send the person offers, come-back reminders or birthday wishes, now or later, stopped or
+     * not (SalonMessageRules.CAN_WRITE: the senders' own conditions). One read, by indexes.
+     */
+    public boolean canWrite(UUID userId, UUID shopId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(SalonMessageRules.CAN_WRITE, Boolean.class, shopId, userId));
+    }
+
     /** "Offer messages" off or on for this salon. While everything is stopped, only what "Start again" brings back. */
     public void setOffersStopped(UUID userId, UUID shopId, boolean stopped, Instant now) {
         if (stopped) {
