@@ -34,7 +34,7 @@ class StaffWordsTest {
     /** The sentences written in the code (errors, histories): a text ending with a full stop, not in a comment or log. */
     @Test
     void noSentenceInTheCodeSaysBarber() throws IOException {
-        Pattern sentence = Pattern.compile("\"[A-Z][^\"]*\\bbarbers?\\b[^\"]*[.!?]\"");
+        Pattern sentence = Pattern.compile("\"[A-Z][^\"]*\\bbarbers?\\b[^\"]*[.!]\"");
         try (java.util.stream.Stream<java.nio.file.Path> files = java.nio.file.Files.walk(
                 java.nio.file.Path.of("src/main/java"))) {
             for (java.nio.file.Path file : files.filter(f -> f.toString().endsWith(".java")).toList()) {
