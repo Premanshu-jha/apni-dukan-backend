@@ -1952,7 +1952,8 @@ app and as a push, opening `/terms`.
 - **Go-live check: one day everywhere.** `RELEASE_DATE`, `POLICY_CUSTOMER_VERSION`, `POLICY_PARTNER_VERSION` and both
   apps' `policiesUpdated` (`src/lib/business.ts`) must all be the actual go-live day, India date, the day payments are
   set up (the trials move then): otherwise the notice, the policy pages and the consent prompts disagree. Set the
-  three variables in Railway before deploying if the day isn't 2026-12-17.
+  three variables in Railway before deploying if the day isn't 2026-12-17. That was the three plans' go-live: a later
+  policy date (2026-12-23) moves the two policy versions and both apps' `policiesUpdated`, never `RELEASE_DATE`.
 
 ## Run it on your laptop
 
@@ -4857,16 +4858,15 @@ app has its own policy, with a version (the date it last changed): `app.policy.c
 partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
 with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
 the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
-**`POST /auth/me/consent`** `{"version": "2026-12-17", "adult": true}` records it (who, which app, which version,
+**`POST /auth/me/consent`** `{"version": "2026-12-23", "adult": true}` records it (who, which app, which version,
 when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
 being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
 app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
 Changing a version makes everyone agree again on their next open. **Change the version together with the policy's
 text in the app** (`src/lib/business.ts`, `policiesUpdated`, in both the customer and partner apps).
-**Release notes, Grow/Pro round:** both versions are `2026-12-17` (the walk-in WhatsApp, birthdays, loyalty and the
-customers' numbers shown to salons). If the release day moves, the backend's two versions and both apps' policy dates
+**Release notes, release A (offer prices, V282):** both versions are `2026-12-23` (before it `2026-12-17`, the Grow/Pro round). If the release day moves, the backend's two versions and both apps' policy dates
 move together, in the same release: the backend's are set without a new build by `POLICY_CUSTOMER_VERSION` and
-`POLICY_PARTNER_VERSION` in Railway (default `2026-12-17`; a value that isn't a date stops the server at start). **The
+`POLICY_PARTNER_VERSION` in Railway (default `2026-12-23`; a value that isn't a date stops the server at start). **The
 backend's main and the customer and partner apps' mains go live in one window** (backend first and healthy, then both
 apps at once, the same hour): with the backend on the new version and an app still on the old screens, everyone on that
 app is asked to agree again and is shown the old policy text, and their agreeing to the old date answers 409
