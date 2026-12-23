@@ -312,6 +312,11 @@ class SalonWebPageIntegrationTest {
         shows(null);
         CLOCK.set(at("2026-12-16T18:00"));
         shows(2);
+        // No service has a come-back time: no reminders, so no card
+        jdbc.update("UPDATE salon_services SET return_after_days = 0 WHERE shop_id = ?", salon);
+        shows(null);
+        jdbc.update("UPDATE salon_services SET return_after_days = 21 WHERE shop_id = ?", salon);
+        shows(2);
         // Our team takes it off
         UUID support = person();
         jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", support);
@@ -505,6 +510,15 @@ class SalonWebPageIntegrationTest {
         assertThat(r.text()).doesNotContain("lowestPricePaise");
     }
 
+    @Test
+    void thePageIsKeptNoLongerThanAnOfferThatEndsToday() {
+        offer("2026-12-16", "14:00", "15:00");
+        CLOCK.set(at("2026-12-16T14:57").minusSeconds(31));
+        assertThat(field(ok(page("")), "keepSeconds")).isEqualTo(180);
+        CLOCK.set(at("2026-12-16T15:01"));
+        assertThat(field(ok(page("")), "keepSeconds")).isEqualTo(300);
+    }
+
     // ---------- who may read it, and what it costs ----------
 
     @Test
@@ -529,7 +543,7 @@ class SalonWebPageIntegrationTest {
         assertThat(page("").status()).isEqualTo(200);
         // Made-up links use up only their own small number, whatever else is asked
         for (int i = 0; i < 130; i++) {
-            assertThat(read("/web/salons/" + UUID.randomUUID(), SECRET).status()).isEqualTo(404);
+            assertThat(read("/web/salons/" + UUID.randomUUID(), SECRET).status()).as("link " + i).isEqualTo(i < 120 ? 404 : 429);
         }
         assertThat(redis.opsForValue().get("rl:salon-web-page")).as("the one page worked out").isEqualTo("1");
         redis.opsForValue().set("rl:salon-web-page", "1200", Duration.ofSeconds(40));

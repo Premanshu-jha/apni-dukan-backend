@@ -750,7 +750,8 @@ class OwnCardPicturesIntegrationTest {
         job.runOnce();
         Object now = card(mine());
         assertThat(field(now, "state")).isEqualTo("TAKEN_OFF");
-        assertThat(field(field(now, "next"), "refused")).isEqualTo(Map.of("part", "PICTURE", "reason", "OTHER"));
+        assertThat(field(field(now, "next"), "refused")).isEqualTo(Map.of("part", "CARD", "reason", "PICTURE"));
+        assertThat(count("salon_card_checks WHERE counts")).as("the take-off counts, once").isZero();
         assertThat(remind(asha)).isNull();
         assertThat(field(save(own(picture)).body(), "code")).isEqualTo("CARD_TAKEN_OFF");
     }
@@ -765,6 +766,342 @@ class OwnCardPicturesIntegrationTest {
         assertThat(field(ok(post("/admin/salon-cards/" + card + "/made-with-ai", null, support)), "madeWithAi"))
                 .isEqualTo(true);
         assertThat(field(ok(get("/me/cards/" + hers, asha)), "madeWithAi")).as("also where it was sent").isEqualTo(true);
+    }
+
+    // ---------- the last round of the reviews ----------
+
+    @Test
+    void aBadLinkSaysNothingAboutThePictureBesideIt() throws IOException {
+        UUID picture = picture(1);
+        ok(put("/salon/cards/BIRTHDAY", own(picture), owner));
+        job.runOnce();
+        ok(save(with(drawn(), "link", "@newlook")));
+        UUID bad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEXT_VISIT'", UUID.class);
+        ok(save(with(own(picture), "words", "New chairs", "link", "@newlook")));
+        ok(post("/admin/salon-cards/" + bad + "/take-off", Map.of("reason", "LINK"), support));
+        job.runOnce();
+        Object next = field(card(mine()), "next");
+        assertThat(field(next, "refused")).isEqualTo(Map.of("part", "CARD", "reason", "LINK"));
+        assertThat(field(next, "canAsk")).as("it is about the take-off").isEqualTo(false);
+        assertThat(told()).contains("We couldn't use your card|Your card stays as it was. See why.");
+        assertThat(count("salon_cards WHERE is_current AND kind = 'BIRTHDAY' AND taken_off_at IS NULL"))
+                .as("the birthday card with the same fine picture").isEqualTo(1);
+        assertThat(count("salon_card_checks WHERE counts")).as("no strike").isZero();
+        // The same picture and words without that link: fine
+        ok(save(with(own(picture), "words", "New chairs")));
+        job.runOnce();
+        assertThat(field(card(mine()), "state")).isEqualTo("ON");
+        // The take-off was a mistake: with the link too
+        ok(post("/admin/salon-cards/" + bad + "/put-back", null, support));
+        assertThat(field(card(ok(save(with(own(picture), "words", "New chairs", "link", "@newlook")))), "state")).isEqualTo("ON");
+    }
+
+    @Test
+    void ourTeamsYesDoesntBringBackWhatItTookOffItself() throws IOException {
+        ok(save(with(drawn(), "link", "@newlook")));
+        UUID bad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current", UUID.class);
+        ai = asked -> picture(CardRefusal.COPIED, Level.YES);
+        ok(save(with(own(picture(1)), "link", "@newlook")));
+        job.runOnce();
+        ok(ask());
+        ok(post("/admin/salon-cards/" + bad + "/take-off", Map.of("reason", "LINK"), support));
+        Reply yes = post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/yes", Map.of(), support);
+        assertThat(yes.status()).isEqualTo(409);
+        assertThat(field(yes.body(), "code")).isEqualTo("CARD_TAKEN_OFF");
+        assertThat(field(field(card(mine()), "next"), "refused")).isEqualTo(Map.of("part", "CARD", "reason", "LINK"));
+        assertThat(count("salon_card_checks WHERE counts")).isZero();
+    }
+
+    @Test
+    void ourTeamsYesIsForBothCards() throws IOException {
+        ai = asked -> picture(CardRefusal.COPIED, Level.YES);
+        UUID picture = picture(1);
+        ok(save(own(picture)));
+        ok(put("/salon/cards/BIRTHDAY", own(picture), owner));
+        job.runOnce();
+        assertThat(count("salon_cards WHERE is_next AND check_state = 'REFUSED'")).isEqualTo(2);
+        ok(ask());
+        ok(post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/yes", Map.of("madeWithAi", true), support));
+        for (Object c : (List<?>) field(mine(), "cards")) {
+            assertThat(field(c, "state")).isEqualTo("ON");
+            assertThat(field(c, "next")).isNull();
+            assertThat(field(field(c, "card"), "madeWithAi")).isEqualTo(true);
+        }
+        assertThat(count("salon_card_checks WHERE counts")).as("no strike is left").isZero();
+        // With words nobody has looked at yet, the other one is checked for those
+        UUID second = picture(2);
+        ok(save(own(second)));
+        ok(put("/salon/cards/BIRTHDAY", with(own(second), "words", "Many happy returns"), owner));
+        job.runOnce();
+        ok(ask());
+        ok(post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/yes", Map.of(), support));
+        assertThat(field(birthday(), "next")).isNotNull();
+        assertThat(field(field(birthday(), "next"), "state")).isEqualTo("CHECKING");
+        ASKED.clear();
+        ai = OwnCardPicturesIntegrationTest::fine;
+        job.runOnce();
+        assertThat(ASKED).containsExactly(new Asked(false, false, "Many happy returns"));
+        assertThat(field(field(birthday(), "card"), "words")).isEqualTo("Many happy returns");
+    }
+
+    @Test
+    void aRefusalHeAsksAboutStandsUntilOurTeamSaysYes() throws IOException {
+        ai = asked -> picture(CardRefusal.CONTACT, Level.YES);
+        UUID picture = picture(1);
+        ok(save(own(picture)));
+        job.runOnce();
+        ok(ask());
+        assertThat(field(put("/salon/cards/BIRTHDAY", own(picture), owner).body(), "code")).as("on the other card meanwhile")
+                .isEqualTo("CARD_REFUSED");
+        assertThat(count("salon_card_checks WHERE counts AND state = 'PERSON'")).isEqualTo(1);
+        ok(call(HttpMethod.DELETE, "/salon/cards/NEXT_VISIT/next", null, owner));   // "Don't use this photo"
+        assertThat((List<?>) field(ok(get("/admin/salon-cards/checks", support)), "checks")).isEmpty();
+        assertThat(field(save(own(picture)).body(), "code")).isEqualTo("CARD_REFUSED");
+        for (int i = 2; i <= 5; i++) {
+            ok(save(own(picture(i))));
+            job.runOnce();
+            ok(ask());
+            ok(call(HttpMethod.DELETE, "/salon/cards/NEXT_VISIT/next", null, owner));
+        }
+        assertThat(field(mine(), "own")).as("five all the same").isEqualTo("STOPPED");
+        assertThat((List<?>) field(ok(get("/admin/salon-cards/checks", support)), "stopped")).hasSize(1);
+    }
+
+    @Test
+    void whenTheSmallerModelRefusesToLookTheBiggerOnesYesIsntEnough() throws IOException {
+        ai = asked -> {
+            if (asked.second()) {
+                return fine(asked);
+            }
+            throw new CardChecker.UnusableException("refusal", 100, 1, true);
+        };
+        ok(save(own(picture(1))));
+        job.runOnce();
+        assertThat(field(field(card(mine()), "next"), "refused")).isEqualTo(Map.of("part", "PICTURE", "reason", "UNSURE"));
+        assertThat(count("salon_card_locks")).as("the bigger one looked").isZero();
+    }
+
+    @Test
+    void aPictureFullOfCornerMarksIsForAPersonThoughTheAiSeesNothing() throws IOException {
+        ok(save(own(id(upload(owner, TestPictures.marks(10, 10))))));
+        job.runOnce();
+        assertThat(ASKED).extracting(Asked::second).containsExactly(true);
+        assertThat(field(theCheck(), "why")).isEqualTo("QR_CODE");
+        assertThat(count("salon_cards WHERE is_current")).isZero();
+    }
+
+    @Test
+    void aYesToWordsDoesntBringBackACardThatEndedForItsPicture() throws IOException {
+        ok(save(with(own(picture(1)), "words", "Old words")));
+        job.runOnce();
+        ai = asked -> words("Green Trends");
+        ok(put("/salon/cards/BIRTHDAY", map("design", 6, "words", "Come and see"), owner));
+        job.runOnce();
+        ok(post("/salon/cards/BIRTHDAY/next/ask", null, owner));
+        jdbc.update("UPDATE salon_cards SET words = 'Come and see', taken_off_at = now(), taken_off_reason = 'PICTURE', is_on = "
+                + "false, on_since = NULL WHERE design = 0");
+        ok(post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/yes", Map.of(), support));
+        assertThat(count("salon_cards WHERE design = 0 AND taken_off_at IS NOT NULL")).isEqualTo(1);
+        assertThat(field(birthday(), "state")).isEqualTo("ON");
+    }
+
+    @Test
+    void aSalonClosedWhileTheAiLooksDoesntTakeTheBytesOfALockedPictureWithIt() throws IOException {
+        UUID boss = superAdmin();
+        UUID picture = picture(1);
+        String key = jdbc.queryForObject("SELECT storage_key FROM files WHERE id = ?", String.class, picture);
+        ok(save(own(picture)));
+        TestData.unlockEditing(jdbc, redis);
+        long version = version();
+        ai = asked -> {
+            if (asked.second()) {
+                ok(post("/shops/me/close", Map.of("version", version), owner));
+                assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).isEqualTo(1);
+            }
+            return child();
+        };
+        job.runOnce();
+        assertThat(pictures()).isEmpty();
+        assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).as("never deleted").isZero();
+        Object locked = ((List<?>) field(ok(get("/admin/salon-cards/checks", boss)), "locked")).get(0);
+        assertThat(field(locked, "storageKey")).isEqualTo(key);
+        ok(post("/admin/salon-cards/locked/" + picture + "/unlock", Map.of("why", "The lawyer: a doll"), boss));
+        assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).as("in a year, as the rest").isEqualTo(1);
+    }
+
+    @Test
+    void aPictureHePutsAwayWhileTheAiLooksIsLockedAllTheSame() throws IOException {
+        superAdmin();
+        for (boolean second : new boolean[] {false, true}) {   // while the smaller model looks, and the bigger one
+            CapturingSenders.LAST_EMAIL.clear();
+            UUID picture = picture(second ? 1 : 2);
+            ok(save(own(picture)));
+            ai = asked -> {
+                if (asked.second() == second) {
+                    ok(call(HttpMethod.DELETE, "/salon/cards/NEXT_VISIT/next", null, owner));
+                }
+                return child();
+            };
+            job.runOnce();
+            assertThat(count("salon_card_locks WHERE why = 'CHILD' AND unlocked_at IS NULL AND picture = '" + picture + "'"))
+                    .as("bigger " + second).isEqualTo(1);
+            assertThat(get("/files/" + picture + "/link", owner).status()).isEqualTo(404);
+            assertThat(CapturingSenders.LAST_EMAIL.get("boss@clozest.in")).contains(picture.toString());
+            jdbc.update("UPDATE salon_card_locks SET unlocked_at = now(), unlocked_by = ?, unlocked_why = 'test'", support);
+        }
+    }
+
+    @Test
+    void draftsOfASalonNeverApprovedGoAfterNinetyDays() throws IOException {
+        jdbc.update("UPDATE shops SET status = 'PENDING_VISIT', ever_approved = false WHERE id = ?", salon);
+        ok(save(own(picture(1))));
+        CLOCK.set(NOW.plus(Duration.ofDays(89)));
+        cleanup.runOnce();
+        assertThat(field(card(mine()), "state")).isEqualTo("CHECKING");
+        CLOCK.set(NOW.plus(Duration.ofDays(91)));
+        cleanup.runOnce();
+        assertThat(field(card(mine()), "state")).isEqualTo("NONE");
+        CLOCK.set(NOW.plus(Duration.ofDays(93)));
+        cleanup.runOnce();
+        assertThat(pictures()).isEmpty();
+        assertThat(count("salon_card_checks")).isZero();
+    }
+
+    @Test
+    void anIndecentViolentOrUnsurePictureHeAsksAboutIsHiddenInOurTeamsList() throws IOException {
+        int i = 0;
+        for (Map.Entry<CardRefusal, Level> found : List.of(Map.entry(CardRefusal.SEXUAL, Level.YES),
+                Map.entry(CardRefusal.VIOLENT, Level.YES), Map.entry(CardRefusal.COPIED, Level.MAYBE))) {
+            ai = asked -> picture(found.getKey(), found.getValue());
+            ok(save(own(picture(++i))));
+            job.runOnce();
+            ok(ask());
+            Object check = theCheck();
+            assertThat(field(check, "why")).isEqualTo("ASKED");
+            assertThat(field(check, "hidden")).as(found.toString()).isEqualTo(true);
+            assertThat(field(check, "photoUrl")).isNull();
+            ok(post("/admin/salon-cards/checks/" + field(check, "id") + "/no", Map.of("part", "PICTURE", "reason", "OTHER"),
+                    support));
+        }
+    }
+
+    @Test
+    void onlySupportPeopleAndSuperAdminsReachAnyOfIt() throws IOException {
+        ok(save(own(picture(1))));
+        job.runOnce();
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards", UUID.class);
+        ai = asked -> picture(CardRefusal.COPIED, Level.YES);
+        ok(put("/salon/cards/BIRTHDAY", own(picture(2)), owner));
+        job.runOnce();
+        ok(post("/salon/cards/BIRTHDAY/next/ask", null, owner));
+        Object check = field(theCheck(), "id");
+        String root = "/admin/salon-cards";
+        List<String> before = everything();
+        for (UUID who : List.of(owner, asha, agent())) {
+            for (String read : List.of("/reported", "/taken-off", "?shopId=" + salon, "/checks", "/checks/" + check)) {
+                assertThat(get(root + read, who).status()).as(read).isIn(403, 404);
+            }
+            Map<String, Object> bodies = new HashMap<>();
+            bodies.put("/" + card + "/take-off", Map.of("reason", "PICTURE"));
+            bodies.put("/" + card + "/fine", Map.of("lastReportAt", NOW.toString()));
+            bodies.put("/" + card + "/put-back", null);
+            bodies.put("/" + card + "/made-with-ai", null);
+            bodies.put("/" + card + "/lock", null);
+            bodies.put("/checks/" + check + "/show", null);
+            bodies.put("/checks/" + check + "/lock", null);
+            bodies.put("/checks/" + check + "/yes", Map.of());
+            bodies.put("/checks/" + check + "/no", Map.of("part", "PICTURE", "reason", "OTHER"));
+            bodies.put("/checks/allow/" + salon, null);
+            bodies.put("/locked/" + picture(1) + "/unlock", Map.of("why", "x"));
+            bodies.forEach((path, body) -> assertThat(post(root + path, body, who).status()).as(path).isIn(403, 404));
+        }
+        assertThat(everything()).as("nothing written").isEqualTo(before);
+    }
+
+    private List<String> everything() {
+        return jdbc.queryForList("SELECT x FROM (SELECT c::text AS x FROM salon_cards c UNION ALL SELECT k::text FROM "
+                + "salon_card_checks k UNION ALL SELECT l::text FROM salon_card_locks l UNION ALL SELECT a::text FROM "
+                + "salon_card_allowed a) t ORDER BY x", String.class);
+    }
+
+    @Test
+    void aCardEndedByAVerdictLeavesCustomersListsAtOnce() throws IOException {
+        UUID two = picture(2);
+        ok(put("/salon/cards/BIRTHDAY", own(two), owner));
+        String[] etag = new String[1];
+        ai = asked -> {
+            // Another server found the same picture fine meanwhile, and it went to her
+            ai = OwnCardPicturesIntegrationTest::fine;
+            ok(save(own(two)));
+            job.runOnce();
+            assertThat(remind(asha)).isNotNull();
+            etag[0] = listTag(asha);
+            assertThat(etag[0]).isNotNull();
+            assertThat(listStatus(asha, etag[0])).isEqualTo(304);
+            ai = again -> picture(CardRefusal.CONTACT, Level.YES);
+            return picture(CardRefusal.CONTACT, Level.YES);
+        };
+        job.runOnce();
+        assertThat(count("salon_cards WHERE kind = 'NEXT_VISIT' AND taken_off_at IS NOT NULL")).isEqualTo(1);
+        assertThat(listStatus(asha, etag[0])).as("not 304").isEqualTo(200);
+    }
+
+    private String listTag(UUID who) {
+        return http.get().uri("/me/notifications?app=customer").headers(h -> h.setBearerAuth(token(who)))
+                .exchange((rq, res) -> res.getHeaders().getETag());
+    }
+
+    private int listStatus(UUID who, String etag) {
+        return http.get().uri("/me/notifications?app=customer").headers(h -> {
+            h.setBearerAuth(token(who));
+            h.setIfNoneMatch(etag);
+        }).exchange((rq, res) -> res.getStatusCode().value());
+    }
+
+    @Test
+    void refusalsCountForThirtyDaysAndWordsRefusedMayBeTriedAgainThen() throws IOException {
+        ai = asked -> asked.picture() ? picture(CardRefusal.CONTACT, Level.YES) : words("Green Trends");
+        ok(save(map("design", 2, "words", "Better than Green Trends")));
+        job.runOnce();
+        for (int i = 1; i <= 4; i++) {
+            ok(save(own(picture(i))));
+            job.runOnce();
+        }
+        assertThat(field(mine(), "own")).isEqualTo("STOPPED");
+        CLOCK.set(NOW.plus(Duration.ofDays(29)));
+        assertThat(field(mine(), "own")).isEqualTo("STOPPED");
+        assertThat(field(save(map("design", 2, "words", "Better than Green Trends")).body(), "code")).isEqualTo("CARD_REFUSED");
+        CLOCK.set(NOW.plus(Duration.ofDays(31)));
+        assertThat(field(mine(), "own")).isEqualTo("YES");
+        ok(save(map("design", 2, "words", "Better than Green Trends")));
+    }
+
+    @Test
+    void whenTheAiRefusesOurAccountTheSuperAdminsHearOnceADay() throws IOException {
+        superAdmin();
+        CapturingSenders.LAST_EMAIL.clear();
+        ai = asked -> {
+            throw new CardChecker.NoAnswerException("no credit", CardChecker.Problem.CREDIT, false);
+        };
+        ok(save(own(picture(1))));
+        job.runOnce();
+        assertThat(CapturingSenders.LAST_EMAIL.get("boss@clozest.in")).contains("no credit left");
+        assertThat(field(ok(get("/admin/salon-cards/checks", support)), "problem")).isEqualTo("CREDIT");
+        CapturingSenders.LAST_EMAIL.clear();
+        CLOCK.advance(Duration.ofMinutes(5));
+        job.runOnce();
+        assertThat(CapturingSenders.LAST_EMAIL).isEmpty();
+        CLOCK.advance(Duration.ofHours(13));   // the next day in India
+        job.runOnce();
+        assertThat(CapturingSenders.LAST_EMAIL).containsKey("boss@clozest.in");
+    }
+
+    private Object birthday() {
+        return ((List<?>) field(mine(), "cards")).get(1);
+    }
+
+    private static CardFacts child() {
+        return new CardFacts(new Part(Part.clear(CardPart.PICTURE).found(), Level.YES, Level.NO, Level.NO, List.of(), ""), null);
     }
 
     // ---------- the limits ----------

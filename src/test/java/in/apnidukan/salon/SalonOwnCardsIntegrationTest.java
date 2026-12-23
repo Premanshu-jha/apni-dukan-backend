@@ -14,6 +14,7 @@ import in.apnidukan.salon.service.SalonCardCleanupJob;
 import in.apnidukan.salon.service.VisitFollowUpJob;
 import in.apnidukan.salon.service.WalkInWhatsApp;
 import in.apnidukan.support.CapturingSenders;
+import in.apnidukan.support.RecordingPushes;
 import in.apnidukan.support.LockedCopies;
 import in.apnidukan.support.TestClock;
 import in.apnidukan.support.TestContainers;
@@ -64,7 +65,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import({CapturingSenders.class, SalonOwnCardsIntegrationTest.Fakes.class})
+@Import({CapturingSenders.class, RecordingPushes.class, SalonOwnCardsIntegrationTest.Fakes.class})
 class SalonOwnCardsIntegrationTest {
 
     static final Instant NOW = Instant.parse("2026-12-16T06:30:00Z");
@@ -105,6 +106,7 @@ class SalonOwnCardsIntegrationTest {
     @Autowired BirthdayJob birthdays;
     @Autowired SalonCardCleanupJob cleanup;
     @Autowired CardCheckJob checks;
+    @Autowired in.apnidukan.notifications.service.NotificationSendJob sender;
     @Autowired List<AccountDeletionListener> deletions;
     @Autowired PlatformTransactionManager transactions;
 
@@ -336,6 +338,7 @@ class SalonOwnCardsIntegrationTest {
         jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", salon);
         jdbc.update("UPDATE salon_services SET return_after_days = 0");
         assertThat(states()).containsExactly("REMINDERS_OFF", "ON");
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).as("no card goes out, so no number either").isNull();
         // Never approved, no plan yet: he may choose, without a photo nobody has looked at
         plan(null);
         jdbc.update("UPDATE shops SET status = 'PENDING_VISIT', ever_approved = false WHERE id = ?", salon);
@@ -418,6 +421,49 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(open, "link")).isNull();
         assertThat(field(open, "phone")).isNull();
         assertThat(count("whatsapp_messages WHERE status = 'SENT'")).as("never on WhatsApp").isZero();
+    }
+
+    @Test
+    void aCustomerWhoStopsTheSalonGetsNeitherTheReminderNorItsCard() {
+        ok(save("NEXT_VISIT", poster()));
+        // Before it is made: no card is written
+        ok(put("/salons/" + salon + "/messages", Map.of("on", false), asha));
+        assertThat(remind(asha)).isNull();
+        assertThat(count("salon_card_sends")).isZero();
+        assertThat(count("notification_jobs WHERE user_id = '" + asha + "' AND type = 'BOOKING_COME_BACK'")).isZero();
+        // Made, with its card, and not pushed yet: cancelled
+        UUID ben = customer();
+        RecordingPushes.PUSHED.clear();
+        RecordingPushes.devices(jdbc, ben, "ben");
+        assertThat(remind(ben)).isNotNull();
+        ok(put("/salons/" + salon + "/messages", Map.of("on", false), ben));
+        CLOCK.advance(Duration.ofMinutes(1));
+        sender.runOnce();
+        assertThat(jdbc.queryForObject("SELECT status FROM notification_jobs WHERE user_id = ? AND type = 'BOOKING_COME_BACK'",
+                String.class, ben)).isEqualTo("CANCELLED");
+        assertThat(RecordingPushes.PUSHED).isEmpty();
+    }
+
+    @Test
+    void aPhotoOurTeamSentBackShowsOnNoCard() {
+        ok(save("NEXT_VISIT", with(poster(), "photoFileId", inside.toString())));
+        UUID hers = remind(asha);
+        assertThat(field(ok(get("/me/cards/" + hers, asha)), "photoUrl").toString()).contains(inside.toString());
+        jdbc.update("UPDATE shop_photos SET shown = false, state = 'SENT_BACK' WHERE file_id = ?", inside);
+        assertThat(field(ok(get("/me/cards/" + hers, asha)), "photoUrl")).isNull();
+        UUID ben = customer();
+        assertThat(field(ok(get("/me/cards/" + remind(ben), ben)), "photoUrl").toString()).contains(front.toString());
+    }
+
+    @Test
+    void theFrontPhotoInAnothersPlaceSaysItWasMadeWithAi() {
+        ok(save("BIRTHDAY", map("design", 6, "line", "WARM", "photoFileId", front.toString(), "madeWithAi", true)));
+        ok(save("NEXT_VISIT", with(poster(), "photoFileId", inside.toString())));
+        assertThat(field(ok(get("/me/cards/" + remind(asha), asha)), "madeWithAi")).isEqualTo(false);
+        jdbc.update("DELETE FROM shop_photos WHERE file_id = ?", inside);
+        UUID ben = customer();
+        assertThat(field(ok(get("/me/cards/" + remind(ben), ben)), "madeWithAi")).isEqualTo(true);
+        assertThat(field(field(card(ok(get("/salon/cards", owner)), "NEXT_VISIT"), "card"), "madeWithAi")).isEqualTo(true);
     }
 
     @Test
