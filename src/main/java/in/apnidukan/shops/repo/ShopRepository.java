@@ -34,6 +34,10 @@ public interface ShopRepository extends JpaRepository<Shop, UUID> {
     @Query("SELECT s.id FROM Shop s WHERE s.linkCode = :code")
     Optional<UUID> findIdByLinkCode(String code);
 
+    /** Its number, as in clozest.in/?from=1001. */
+    @Query("SELECT s.shopCode FROM Shop s WHERE s.id = :id")
+    long findNumberById(UUID id);
+
     /** The shop, its row locked (FOR UPDATE) until the transaction ends: closing it, or handing it over. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT s FROM Shop s WHERE s.id = :id")

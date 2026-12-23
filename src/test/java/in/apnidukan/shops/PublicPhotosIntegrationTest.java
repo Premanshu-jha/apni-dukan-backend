@@ -213,6 +213,37 @@ class PublicPhotosIntegrationTest {
     }
 
     @Test
+    void theCardShowsThePublicCopyOfItsPhotoAndOneMadeWithAiIsNeverThePreview() {
+        approvedFirst();
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now()) ON CONFLICT (shop_id) "
+                + "DO UPDATE SET plan = 'GROW'", salon);
+        card(front, true);
+        assertThat(field(web("card"), "photoUrl")).as("no copy yet").isNull();
+        assertThat(field(web("card"), "madeWithAi")).isEqualTo(false);
+        job.runOnce();
+        assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(front));
+        assertThat(field(web("card"), "madeWithAi")).isEqualTo(true);
+        assertThat(web("previewPhotoUrl")).as("a preview can't say it was made with AI").isEqualTo(AT + key(inside.get(0)));
+        card(inside.get(1), false);
+        assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(inside.get(1)));
+        assertThat(web("previewPhotoUrl")).isEqualTo(AT + key(front));
+        // That photo is taken away: the front one in its place at once, and no copy of it is left
+        String gone = key(inside.get(1));
+        UUID third = photo();
+        assertThat(insides(List.of(inside.get(0), third)).status()).isEqualTo(200);
+        assertThat(post("/admin/shops/" + salon + "/approve", Map.of("version", version()), admin).status()).isEqualTo(200);
+        assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(front));
+        job.runOnce();
+        assertThat(publicKeys()).hasSize(3).doesNotContain(gone);
+    }
+
+    private void card(UUID photo, boolean ai) {
+        Reply r = put("/salon/cards/NEXT_VISIT", Map.of("design", 1, "line", "SOON", "photoFileId", photo, "madeWithAi", ai),
+                owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+    }
+
+    @Test
     void aSuspendedSalonsCopiesGoAndComeBackWithIt() {
         approvedFirst();
         job.runOnce();

@@ -15,7 +15,7 @@ public class PublicPhotoStore {
     }
 
     /** A copy the salon's page may show now. */
-    public record Shown(boolean front, String key) {
+    public record Shown(UUID fileId, boolean front, String key) {
     }
 
     /** A salon to look at. @param version as the change that asked for it left it */
@@ -40,7 +40,7 @@ public class PublicPhotoStore {
             + "ORDER BY p.position, p.in_use DESC, p.file_id LIMIT " + INSIDE_MOST + ")) x "
             + "WHERE x.file_id IS NOT NULL";
 
-    private static final String SHOWN = "SELECT v.front, c.object_key FROM (" + SEEN + ") v JOIN public_photos c "
+    private static final String SHOWN = "SELECT v.file_id, v.front, c.object_key FROM (" + SEEN + ") v JOIN public_photos c "
             + "ON c.file_id = v.file_id AND c.put_at IS NOT NULL "
             + "ORDER BY v.front DESC, v.position, v.in_use DESC, v.file_id";
 
@@ -57,7 +57,8 @@ public class PublicPhotoStore {
 
     /** Of those, the ones whose copy is up, the front one first. */
     public List<Shown> shown(UUID shopId) {
-        return jdbc.query(SHOWN, (rs, i) -> new Shown(rs.getBoolean("front"), rs.getString("object_key")), shopId, shopId);
+        return jdbc.query(SHOWN, (rs, i) -> new Shown(rs.getObject("file_id", UUID.class),
+                rs.getBoolean("front"), rs.getString("object_key")), shopId, shopId);
     }
 
     public List<Copy> copies(UUID shopId) {

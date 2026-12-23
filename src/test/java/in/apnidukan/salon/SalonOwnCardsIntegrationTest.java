@@ -1,0 +1,997 @@
+package in.apnidukan.salon;
+
+import in.apnidukan.common.context.AccountDeletionListener;
+import in.apnidukan.common.security.AuthPrincipal;
+import in.apnidukan.common.security.JwtService;
+import in.apnidukan.common.security.SessionRevocations;
+import in.apnidukan.privacy.service.VaultCipher;
+import in.apnidukan.salon.service.BirthdayJob;
+import in.apnidukan.salon.service.SalonCardCleanupJob;
+import in.apnidukan.salon.service.VisitFollowUpJob;
+import in.apnidukan.salon.service.WalkInWhatsApp;
+import in.apnidukan.support.CapturingSenders;
+import in.apnidukan.support.LockedCopies;
+import in.apnidukan.support.TestClock;
+import in.apnidukan.support.TestContainers;
+import in.apnidukan.support.TestData;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIf;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.core.env.Environment;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.RedisCallback;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.client.RestClient;
+
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * A salon's own cards (V290), end to end against real Postgres and Redis: what an owner may choose and on which plan, the
+ * card going with a real come-back reminder and birthday wish, what the customer sees then and later, the owner's totals,
+ * "Tell us", our team taking one off, and what ends them. "Now" is Wednesday 16 Dec 2026, 12:00 in India. New Look is a
+ * men's salon on Grow, open every day, with a haircut every 21 days.
+ */
+@EnabledIf("in.apnidukan.support.TestContainers#dockerAvailable")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import({CapturingSenders.class, SalonOwnCardsIntegrationTest.Fakes.class})
+class SalonOwnCardsIntegrationTest {
+
+    static final Instant NOW = Instant.parse("2026-12-16T06:30:00Z");
+    static final TestClock CLOCK = new TestClock(NOW);
+    static final String VIDEO = "https://www.youtube.com/watch?v=k3XvR8mNq2s";
+    static final String PLAIN = "It's been 3 weeks since your Haircut at New Look. Book your next visit in a few taps.";
+
+    @TestConfiguration
+    static class Fakes {
+        @Bean
+        @Primary
+        TestClock testClock() {
+            return CLOCK;
+        }
+    }
+
+    @DynamicPropertySource
+    static void containers(DynamicPropertyRegistry registry) {
+        TestContainers.register(registry);
+    }
+
+    @Autowired Environment environment;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired StringRedisTemplate redis;
+    @Autowired JwtService jwt;
+    @Autowired SessionRevocations sessions;
+    @Autowired VaultCipher cipher;
+    @Autowired WalkInWhatsApp queue;
+    @Autowired VisitFollowUpJob followUps;
+    @Autowired BirthdayJob birthdays;
+    @Autowired SalonCardCleanupJob cleanup;
+    @Autowired List<AccountDeletionListener> deletions;
+    @Autowired PlatformTransactionManager transactions;
+
+    RestClient http;
+    UUID owner;
+    UUID salon;
+    UUID haircut;
+    UUID ravi;
+    UUID front;
+    UUID inside;
+    UUID asha;
+    int phones;
+    int visits;
+
+    @BeforeEach
+    void setUp() {
+        http = RestClient.builder()
+                .requestFactory(new org.springframework.http.client.JdkClientHttpRequestFactory())
+                .baseUrl("http://localhost:" + environment.getProperty("local.server.port") + "/api/v1")
+                .build();
+        TestData.clean(jdbc);
+        redis.execute((RedisCallback<Object>) (RedisConnection c) -> {
+            c.serverCommands().flushAll();
+            return null;
+        });
+        CLOCK.set(NOW);
+        phones = 0;
+        visits = 0;
+        owner = person();
+        salon = salonOf(owner, "New Look");
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
+        haircut = service("Haircut", 3, 21, "HAIRCUT");
+        for (int day = 1; day <= 7; day++) {
+            jdbc.update("INSERT INTO salon_hours (id, shop_id, weekday, open_min, close_min, updated_at) "
+                    + "VALUES (?, ?, ?, 0, 1440, now())", UUID.randomUUID(), salon, day);
+        }
+        ravi = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_staff (id, shop_id, name, active, version, created_at, updated_at) "
+                + "VALUES (?, ?, 'Ravi', true, 0, now(), now())", ravi, salon);
+        front = photo(salon, "FRONT", true);
+        inside = photo(salon, "INSIDE", true);
+        jdbc.update("UPDATE shops SET shop_photo_file_id = ?, shown_photo_file_id = ? WHERE id = ?", front, front, salon);
+        asha = customer();
+    }
+
+    // ---------- choosing ----------
+
+    @Test
+    void beforeHeChoosesThereIsNoCardAndWhatHeMayChooseIsThere() {
+        UUID waiting = photo(salon, "INSIDE", false);
+        Object mine = ok(get("/salon/cards", owner));
+        assertThat(field(mine, "sends")).isEqualTo(true);
+        assertThat(field(mine, "canChoose")).isEqualTo(true);
+        assertThat(((List<?>) field(mine, "cards")).stream().map(c -> field(c, "kind") + " " + field(c, "state") + " "
+                + field(c, "card") + " " + field(c, "last30Days"))).containsExactly("NEXT_VISIT NONE null null",
+                "BIRTHDAY NONE null null");
+        assertThat(((List<?>) field(mine, "photos")).stream().map(p -> field(p, "fileId") + " " + field(p, "front")))
+                .as("not the one our team hasn't looked at: " + waiting).containsExactly(front + " true", inside + " false");
+        assertThat(field(mine, "salonKind")).isEqualTo("MEN");
+        assertThat(field(mine, "services")).isEqualTo(List.of("Haircut"));
+        assertThat(field(mine, "bridal")).isEqualTo(false);
+    }
+
+    @Test
+    void aCardIsKeptWholeAndTheSameOneAgainChangesNothing() {
+        Object saved = card(ok(save("NEXT_VISIT", poster())), "NEXT_VISIT");
+        assertThat(field(saved, "state")).isEqualTo("ON");
+        assertThat(field(saved, "onSince")).isEqualTo(NOW.toString());
+        assertThat(field(saved, "check")).isEqualTo("OK");
+        Object c = field(saved, "card");
+        assertThat(field(c, "design")).isEqualTo(1);
+        assertThat(field(c, "line")).isEqualTo("CHAIR");
+        assertThat(field(c, "words")).isNull();
+        assertThat(field(c, "photoFileId")).isEqualTo(front.toString());
+        assertThat(field(c, "photoUrl").toString()).startsWith("http");
+        assertThat(field(c, "madeWithAi")).isEqualTo(false);
+        assertThat(field(c, "showPhone")).isEqualTo(true);
+        assertThat(field(c, "link")).isEqualTo(Map.of("site", "YOUTUBE", "page", "VIDEO", "url", VIDEO));
+        assertThat(field(saved, "last30Days").toString()).contains("shownTo={count=null, fewerThan5=true}");
+
+        CLOCK.advance(Duration.ofDays(1));
+        ok(save("NEXT_VISIT", poster()));
+        assertThat(count("salon_cards")).as("a double tap").isEqualTo(1);
+        // Changed while on: "On since" stays, and there is one card
+        Object changed = card(ok(save("NEXT_VISIT", with(poster(), "design", 4, "madeWithAi", true))), "NEXT_VISIT");
+        assertThat(field(changed, "onSince")).isEqualTo(NOW.toString());
+        assertThat(field(field(changed, "card"), "line")).as("this design has no words").isNull();
+        assertThat(field(field(changed, "card"), "madeWithAi")).isEqualTo(true);
+        assertThat(count("salon_cards WHERE is_current")).isEqualTo(1);
+        // Without a photo there is nothing to tick
+        Object bare = card(ok(save("NEXT_VISIT", map("design", 2, "line", "SOON", "madeWithAi", true))), "NEXT_VISIT");
+        assertThat(field(field(bare, "card"), "madeWithAi")).isEqualTo(false);
+        assertThat(field(field(bare, "card"), "photoUrl")).isNull();
+    }
+
+    @Test
+    void whatDoesntFitIsRefusedWithItsReason() {
+        refused("NEXT_VISIT", with(poster(), "words", "Call 98480 12345", "line", null), 400, "CARD_WORDS_PHONE", null);
+        refused("NEXT_VISIT", with(poster(), "words", "See newlook.com", "line", null), 400, "CARD_WORDS_LINK", null);
+        refused("NEXT_VISIT", with(poster(), "words", "x".repeat(101), "line", null), 400, "VALIDATION_FAILED", "words");
+        refused("NEXT_VISIT", with(poster(), "words", "Come and see"), 400, "VALIDATION_FAILED", "words");
+        refused("NEXT_VISIT", with(poster(), "line", null), 400, "VALIDATION_FAILED", "line");
+        refused("NEXT_VISIT", with(poster(), "line", "WARM"), 400, "VALIDATION_FAILED", "line");
+        refused("NEXT_VISIT", with(poster(), "line", "RELAX"), 400, "VALIDATION_FAILED", "line");
+        for (int design : new int[] {-1, 0, 6, 10, 20, 70_000}) {
+            refused("NEXT_VISIT", with(poster(), "design", design), 400, "VALIDATION_FAILED", "design");
+        }
+        refused("BIRTHDAY", map("design", 6, "line", "WARM", "link", VIDEO), 400, "VALIDATION_FAILED", "link");
+        refused("BIRTHDAY", map("design", 6, "line", "WARM", "showPhone", true), 400, "VALIDATION_FAILED", "showPhone");
+        refused("BIRTHDAY", map("design", 1, "line", "WARM"), 400, "VALIDATION_FAILED", "design");
+        refused("NEXT_VISIT", with(poster(), "link", "https://bit.ly/abc"), 400, "CARD_LINK", "reason");
+        // Another salon's photo, one our team hasn't approved, and none at all
+        UUID other = salonOf(person(), "Glow");
+        for (UUID photo : List.of(photo(other, "INSIDE", true), photo(salon, "INSIDE", false), UUID.randomUUID())) {
+            refused("NEXT_VISIT", with(poster(), "photoFileId", photo.toString()), 400, "PHOTO_NOT_APPROVED", null);
+        }
+        assertThat(put("/salon/cards/OTHER", poster(), owner).status()).isEqualTo(400);
+        assertThat(put("/salon/cards/NEXT_VISIT", map("line", "CHAIR"), owner).status()).as("no design").isEqualTo(400);
+        assertThat(count("salon_cards")).isZero();
+    }
+
+    @Test
+    void theLinesFollowTheKindOfSalonAndAreTrue() {
+        kind("BEAUTY_PARLOUR", null);
+        Map<String, Object> arch = map("design", 3, "photoFileId", front.toString());
+        refused("NEXT_VISIT", with(arch, "line", "CHAIR"), 400, "VALIDATION_FAILED", "line");
+        refused("NEXT_VISIT", with(arch, "line", "SERVICES"), 400, "VALIDATION_FAILED", "line");   // one service only
+        refused("NEXT_VISIT", with(arch, "line", "BRIDAL"), 400, "VALIDATION_FAILED", "line");
+        service("Facial", 0, 0, null);
+        service("Bridal make-up", 5, 0, null);
+        ok(save("NEXT_VISIT", with(arch, "line", "SERVICES")));
+        ok(save("NEXT_VISIT", with(arch, "line", "BRIDAL")));
+        assertThat(field(ok(get("/salon/cards", owner)), "services")).isEqualTo(List.of("Facial", "Haircut",
+                "Bridal make-up"));
+        // A spa: never the chair or the pole, whatever its level
+        kind("SPA_WELLNESS", "PREMIUM");
+        for (int design : new int[] {1, 2}) {
+            refused("NEXT_VISIT", map("design", design, "line", "RELAX"), 400, "VALIDATION_FAILED", "design");
+        }
+        refused("BIRTHDAY", map("design", 8, "line", "YEAR"), 400, "VALIDATION_FAILED", "design");
+        ok(save("NEXT_VISIT", map("design", 5, "line", "RELAX")));
+        kind("MENS_SALON", "PREMIUM");
+        assertThat(field(ok(get("/salon/cards", owner)), "salonKind")).isEqualTo("PREMIUM");
+        ok(save("NEXT_VISIT", map("design", 5, "line", "APPOINT")));
+    }
+
+    @Test
+    void theLinkIsReadBeforeSavingAndSaysWhyNot() {
+        assertThat(ok(post("/salon/cards/link", Map.of("link", " @newlook "), owner))).isEqualTo(Map.of("site",
+                "INSTAGRAM", "page", "PAGE", "url", "https://www.instagram.com/newlook/"));
+        Reply r = post("/salon/cards/link", Map.of("link", "https://youtube.com/redirect?q=https://evil.com"), owner);
+        assertThat(r.status()).isEqualTo(400);
+        assertThat(field(r.body(), "code")).isEqualTo("CARD_LINK");
+        assertThat(field(r.body(), "details")).isEqualTo(Map.of("reason", "NOT_THIS_PAGE"));
+        assertThat(count("salon_cards")).isZero();
+        // What was typed is nowhere, only the clean address
+        ok(save("NEXT_VISIT", with(poster(), "link", "youtu.be/k3XvR8mNq2s?si=track&u=https://evil.com")));
+        assertThat(jdbc.queryForObject("SELECT link FROM salon_cards", String.class)).isEqualTo(VIDEO);
+    }
+
+    @Test
+    void onlyTheOwnerOfThisSalon() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID helper = person();
+        TestData.member(jdbc, salon, helper, "HELPER");
+        for (Reply r : List.of(get("/salon/cards", helper), put("/salon/cards/NEXT_VISIT", poster(), helper),
+                put("/salon/cards/NEXT_VISIT/on", Map.of("on", false), helper),
+                call(HttpMethod.DELETE, "/salon/cards/NEXT_VISIT", null, helper),
+                post("/salon/cards/link", Map.of("link", "@a"), helper))) {
+            assertThat(r.status()).isEqualTo(403);
+            assertThat(field(r.body(), "code")).isEqualTo("OWNER_ONLY");
+        }
+        assertThat(get("/salon/cards", asha).status()).isEqualTo(404);
+        assertThat(get("/salon/cards", null).status()).isEqualTo(401);
+        UUID other = person();
+        salonOf(other, "Glow");
+        assertThat(state(ok(get("/salon/cards", other)), "NEXT_VISIT")).isEqualTo("NONE");
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("ON");
+    }
+
+    @Test
+    void ofTwoPhonesAtOnceOneCardStaysWhole() throws Exception {
+        for (int i = 0; i < 8; i++) {
+            List<Integer> two = both(() -> save("NEXT_VISIT", poster()),
+                    () -> save("NEXT_VISIT", map("design", 2, "words", "Come and see", "showPhone", false)));
+            assertThat(two).containsExactly(200, 200);
+            Map<String, Object> row = jdbc.queryForMap("SELECT design, line, words, link FROM salon_cards WHERE "
+                    + "is_current AND is_on");
+            assertThat(row.toString()).isIn("{design=1, line=CHAIR, words=null, link=" + VIDEO + "}",
+                    "{design=2, line=null, words=Come and see, link=null}");
+        }
+    }
+
+    // ---------- the plan ----------
+
+    @Test
+    void onStartACardStaysSavedAndGoesAgainByItselfWithGrow() {
+        ok(save("NEXT_VISIT", poster()));
+        plan(null);
+        Object mine = ok(get("/salon/cards", owner));
+        assertThat(state(mine, "NEXT_VISIT")).isEqualTo("PLAN");
+        assertThat(field(mine, "sends")).isEqualTo(false);
+        assertThat(field(mine, "canChoose")).isEqualTo(false);
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isNull();
+        refused("NEXT_VISIT", with(poster(), "line", "SOON"), 409, "PLAN_FEATURE", null);
+        assertThat(remind(asha)).as("no reminder at all on Start").isNull();
+        assertThat(count("salon_card_sends")).isZero();
+
+        // Stopping works on any plan, turning it on doesn't
+        assertThat(state(ok(turn(false)), "NEXT_VISIT")).isEqualTo("OFF");
+        assertThat(field(turn(true).body(), "code")).isEqualTo("PLAN_FEATURE");
+        plan("GROW");
+        ok(turn(true));
+        CLOCK.advance(Duration.ofDays(1));
+        assertThat(remind(asha)).isNotNull();
+        plan("PRO");
+        CLOCK.advance(Duration.ofDays(1));
+        assertThat(remind(customer())).isNotNull();
+    }
+
+    @Test
+    void theStateSaysWhyACardIsNotGoingOut() {
+        ok(save("NEXT_VISIT", poster()));
+        ok(save("BIRTHDAY", map("design", 6, "line", "WARM")));
+        jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", salon);
+        assertThat(states()).containsExactly("OFF_THE_APP", "OFF_THE_APP");
+        ok(save("BIRTHDAY", map("design", 6, "line", "YEAR")));   // he may still change it
+        jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", salon);
+        jdbc.update("UPDATE salon_services SET return_after_days = 0");
+        assertThat(states()).containsExactly("REMINDERS_OFF", "ON");
+        // Never approved, no plan yet: he may choose, without a photo nobody has looked at
+        plan(null);
+        jdbc.update("UPDATE shops SET status = 'PENDING_VISIT', ever_approved = false WHERE id = ?", salon);
+        assertThat(field(ok(get("/salon/cards", owner)), "canChoose")).isEqualTo(true);
+        refused("NEXT_VISIT", poster(), 400, "PHOTO_NOT_APPROVED", null);
+        ok(save("NEXT_VISIT", map("design", 2, "line", "CHAIR")));
+        assertThat(states()).containsExactly("NOT_LIVE", "NOT_LIVE");
+        // Taken away on any plan; there is nothing to turn on then
+        call(HttpMethod.DELETE, "/salon/cards/NEXT_VISIT", null, owner);
+        assertThat(states()).containsExactly("NONE", "NOT_LIVE");
+        assertThat(turn(true).status()).isEqualTo(404);
+    }
+
+    // ---------- with a message ----------
+
+    @Test
+    void aReminderCarriesTheCardAsItWasAndAnOlderAppReadsTheWholeMessage() {
+        jdbc.update("INSERT INTO salon_message_lines (shop_id, kind, line, updated_at) VALUES (?, 'COME_BACK', "
+                + "'Ask for Ravi', now())", salon);
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        assertThat(id).isNotNull();
+        Map<String, Object> job = jdbc.queryForMap("SELECT title, body, url FROM notification_jobs WHERE user_id = ?", asha);
+        assertThat(job).containsEntry("title", "Time for your next Haircut?").containsEntry("body", PLAIN)
+                .containsEntry("url", "/salons/" + salon + "?services=" + haircut + "&card=" + id);
+        assertThat(job.get("url").toString().length()).isLessThan(300);
+
+        Object item = messages(asha).get(0);
+        assertThat(field(item, "body")).isEqualTo(PLAIN);
+        Object c = field(item, "card");
+        assertThat(field(c, "id")).isEqualTo(id.toString());
+        assertThat(field(c, "available")).isEqualTo(true);
+        assertThat(field(c, "design")).isEqualTo(1);
+        assertThat(field(c, "line")).isEqualTo("CHAIR");
+        assertThat(field(c, "photoUrl").toString()).contains("http");
+        assertThat(field(c, "salon")).isEqualTo(Map.of("id", salon.toString(), "name", "New Look", "area", "Kondapur",
+                "city", "Hyderabad"));
+        Object open = ok(get("/me/cards/" + id, asha));
+        assertThat(field(open, "link")).isEqualTo(Map.of("site", "YOUTUBE", "page", "VIDEO", "url", VIDEO));
+        assertThat(field(open, "phone")).isEqualTo(phone(owner));
+        assertThat(field(open, "reported")).isEqualTo(false);
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isEqualTo(phone(owner));
+
+        // He changes everything: hers stays as it was, but his number goes at once
+        ok(save("NEXT_VISIT", map("design", 2, "words", "New chairs!", "photoFileId", inside.toString())));
+        assertThat(field(messages(asha).get(0), "card")).isEqualTo(c);
+        Object later = ok(get("/me/cards/" + id, asha));
+        assertThat(field(later, "link")).isEqualTo(field(open, "link"));
+        assertThat(field(later, "phone")).isNull();
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isNull();
+        // The next message has the new one
+        UUID ben = customer();
+        assertThat(field(ok(get("/me/cards/" + remind(ben), ben)), "words")).isEqualTo("New chairs!");
+
+        // Stopped: words only, with his line again
+        ok(turn(false));
+        UUID cara = customer();
+        assertThat(remind(cara)).isNull();
+        assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE user_id = ?", String.class, cara))
+                .isEqualTo(PLAIN + " Ask for Ravi");
+        assertThat(((Map<?, ?>) messages(cara).get(0)).containsKey("card")).isTrue();
+        assertThat(field(messages(cara).get(0), "card")).isNull();
+        assertThat(field(messages(asha).get(0), "card")).as("a stopped card stays where it was sent").isEqualTo(c);
+    }
+
+    @Test
+    void aWishCarriesTheBirthdayCardWithoutLinkOrNumber() {
+        ok(save("NEXT_VISIT", poster()));
+        ok(save("BIRTHDAY", map("design", 9, "line", "YEAR")));
+        put("/me/birthday", Map.of("month", 12, "day", 16), asha);
+        completedVisit(asha);
+        assertThat(birthdays.runOnce()).isEqualTo(1);
+        queue.runOnce();
+        UUID id = cardOf(asha);
+        assertThat(jdbc.queryForObject("SELECT url FROM notification_jobs WHERE user_id = ?", String.class, asha))
+                .isEqualTo("/salons/" + salon + "?card=" + id);
+        Object open = ok(get("/me/cards/" + id, asha));
+        assertThat(field(open, "kind")).isEqualTo("BIRTHDAY");
+        assertThat(field(open, "design")).isEqualTo(9);
+        assertThat(field(open, "link")).isNull();
+        assertThat(field(open, "phone")).isNull();
+        assertThat(count("whatsapp_messages WHERE status = 'SENT'")).as("never on WhatsApp").isZero();
+    }
+
+    @Test
+    void whatWasTrueWhenChosenIsPutRightWhenItGoes() {
+        kind("BEAUTY_PARLOUR", null);
+        UUID facial = service("Facial", 0, 0, null);
+        ok(save("NEXT_VISIT", map("design", 3, "line", "SERVICES", "photoFileId", inside.toString(), "madeWithAi", true)));
+        UUID first = remind(asha);
+        Object c = ok(get("/me/cards/" + first, asha));
+        assertThat(field(c, "services")).isEqualTo(List.of("Facial", "Haircut"));
+        assertThat(field(c, "madeWithAi")).isEqualTo(true);
+        String url = field(c, "photoUrl").toString();
+        assertThat(url).contains(inside.toString());
+
+        // The facial and that photo go
+        jdbc.update("UPDATE salon_services SET active = false WHERE id = ?", facial);
+        jdbc.update("DELETE FROM shop_photos WHERE file_id = ?", inside);
+        Object mine = field(card(ok(get("/salon/cards", owner)), "NEXT_VISIT"), "card");
+        assertThat(field(mine, "photoGone")).isEqualTo(true);
+        assertThat(field(mine, "photoUrl").toString()).contains(front.toString());
+        UUID ben = customer();
+        Object next = ok(get("/me/cards/" + remind(ben), ben));
+        assertThat(field(next, "line")).isEqualTo("FRESH");
+        assertThat(field(next, "services")).isEqualTo(List.of());
+        assertThat(field(next, "photoUrl").toString()).as("the front one instead").contains(front.toString());
+        assertThat(field(next, "madeWithAi")).as("his tick was of the other photo").isEqualTo(false);
+        // Already sent: the services as they were, a photo customers may not see any more isn't shown
+        Object old = ok(get("/me/cards/" + first, asha));
+        assertThat(field(old, "services")).isEqualTo(List.of("Facial", "Haircut"));
+        assertThat(field(old, "photoUrl")).isNull();
+        assertThat(field(old, "madeWithAi")).isEqualTo(false);
+        assertThat(field(old, "available")).isEqualTo(true);
+    }
+
+    @Test
+    void nobodyElsesCard() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        UUID ben = customer();
+        for (Reply r : List.of(get("/me/cards/" + id, ben), get("/me/cards/" + id, owner),
+                post("/me/cards/" + id + "/report", Map.of("reason", "NOT_RIGHT"), ben),
+                get("/me/cards/" + UUID.randomUUID(), asha))) {
+            assertThat(r.status()).isEqualTo(404);
+            assertThat(field(r.body(), "code")).isEqualTo("CARD_NOT_FOUND");
+        }
+        assertThat(seen(ben, id, "CALL").status()).isEqualTo(204);
+        assertThat(count("salon_card_sends WHERE shown_at IS NOT NULL")).as("nobody can invent a view").isZero();
+        assertThat(get("/me/cards/" + id, null).status()).isEqualTo(401);
+    }
+
+    // ---------- counting ----------
+
+    @Test
+    void eachStepCountsOnceAndTheOwnerSeesRoundedTotals() throws Exception {
+        ok(save("NEXT_VISIT", poster()));
+        List<UUID> people = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            people.add(customer());
+        }
+        Map<UUID, UUID> cards = remindAll(people);
+        assertThat(totals()).isEqualTo(List.of("few", "few", "few", "few", "few"));
+        for (int i = 0; i < 4; i++) {
+            seen(people.get(i), cards.get(people.get(i)), "SHOWN");
+        }
+        assertThat(totals()).as("4: no number").isEqualTo(List.of("few", "few", "few", "few", "few"));
+        // From two phones at once, and again: once
+        UUID fifth = people.get(4);
+        assertThat(both(() -> seen(fifth, cards.get(fifth), "CALL"), () -> seen(fifth, cards.get(fifth), "LINK")))
+                .containsExactly(204, 204);
+        Map<String, Object> row = jdbc.queryForMap("SELECT shown_at, opened_at, link_at, called_at FROM salon_card_sends "
+                + "WHERE user_id = ?", fifth);
+        assertThat(row.values()).doesNotContainNull();
+        CLOCK.advance(Duration.ofHours(1));
+        for (String again : List.of("SHOWN", "OPENED", "LINK", "CALL")) {
+            seen(fifth, cards.get(fifth), again);
+        }
+        assertThat(jdbc.queryForMap("SELECT shown_at, opened_at, link_at, called_at FROM salon_card_sends "
+                + "WHERE user_id = ?", fifth)).isEqualTo(row);
+        assertThat(totals()).isEqualTo(List.of("5", "few", "few", "few", "few"));
+
+        for (UUID who : people) {
+            seen(who, cards.get(who), "OPENED");
+        }
+        // Booked after seeing it: within 14 days, at this salon, not cancelled
+        for (int i = 0; i < 5; i++) {
+            booking(people.get(i), salon, CLOCK.instant().plus(Duration.ofDays(1)), "CONFIRMED");
+        }
+        assertThat(totals()).isEqualTo(List.of("10", "10", "few", "few", "5"));
+        jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_CUSTOMER' WHERE customer_id = ? "
+                + "AND status = 'CONFIRMED'", people.get(0));
+        booking(people.get(5), salon, CLOCK.instant().plus(Duration.ofDays(14)), "CONFIRMED");
+        booking(people.get(6), salon, NOW.minus(Duration.ofDays(1)), "CONFIRMED");
+        assertThat(totals()).as("cancelled, too late, and before it").isEqualTo(List.of("10", "10", "few", "few", "few"));
+
+        // 30 days later nothing of it is counted
+        CLOCK.advance(Duration.ofDays(31));
+        assertThat(totals()).isEqualTo(List.of("few", "few", "few", "few", "few"));
+    }
+
+    @Test
+    void aBatchOfCountsIsCheckedAndLimited() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        Map<String, Object> one = Map.of("id", id, "what", "SHOWN");
+        assertThat(post("/me/cards/seen", Map.of("cards", List.of()), asha).status()).isEqualTo(400);
+        assertThat(post("/me/cards/seen", Map.of("cards", java.util.Collections.nCopies(51, one)), asha).status())
+                .isEqualTo(400);
+        assertThat(post("/me/cards/seen", Map.of("cards", List.of(Map.of("id", id, "what", "BOOKED"))), asha).status())
+                .isEqualTo(400);
+        for (int i = 0; i < 60; i++) {
+            assertThat(seen(asha, id, "SHOWN").status()).isEqualTo(204);
+        }
+        assertThat(seen(asha, id, "SHOWN").status()).isEqualTo(429);
+    }
+
+    // ---------- tell us, and our team ----------
+
+    @Test
+    void tellUsIsOneMessageInHerChatAndTheSalonIsntTold() throws Exception {
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        int before = count("notification_jobs WHERE user_id = '" + owner + "'");
+        assertThat(both(() -> report(asha, id, "NOT_RIGHT", "The video\nhas a film song"),
+                () -> report(asha, id, "NOT_RIGHT", "The video\nhas a film song"))).containsExactly(200, 200);
+        ok(report(asha, id, "SOMETHING_ELSE", null));
+        assertThat(jdbc.queryForList("SELECT body FROM ticket_messages", String.class)).containsExactly(
+                "About the card from New Look: This picture, video or page isn't right to show.\nThe video has a film song");
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "reported")).isEqualTo(true);
+        assertThat(count("notification_jobs WHERE user_id = '" + owner + "'")).isEqualTo(before);
+
+        Object listed = ((List<?>) ok(get("/admin/salon-cards/reported", support()))).get(0);
+        assertThat(field(listed, "reports")).isEqualTo(1);
+        assertThat(field(listed, "salonName")).isEqualTo("New Look");
+        assertThat(listed.toString()).doesNotContain(asha.toString()).doesNotContain(phone(asha));
+    }
+
+    @Test
+    void tenReportsADay() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards", UUID.class);
+        List<UUID> sends = new ArrayList<>();
+        for (int i = 0; i < 11; i++) {
+            UUID id = UUID.randomUUID();
+            jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at) VALUES (?, ?, ?, ?, "
+                    + "'NEXT_VISIT', ?)", id, card, asha, salon, Timestamp.from(NOW));
+            sends.add(id);
+        }
+        for (int i = 0; i < 10; i++) {
+            ok(report(asha, sends.get(i), "SOMETHING_ELSE", null));
+        }
+        Reply over = report(asha, sends.get(10), "SOMETHING_ELSE", null);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_REPORTS");
+        assertThat(count("ticket_messages")).isEqualTo(10);
+        ok(report(asha, sends.get(0), "SOMETHING_ELSE", null));   // told already: still fine
+        CLOCK.advance(Duration.ofHours(25));
+        ok(report(asha, sends.get(10), "SOMETHING_ELSE", null));
+    }
+
+    @Test
+    void ourTeamTakesACardOffAtOnceEverywhereAndTheOwnerIsToldWhyInHisLanguage() {
+        ok(save("NEXT_VISIT", with(poster(), "line", null, "words", "Come and see")));
+        UUID first = remind(asha);
+        UUID other = customer();
+        ok(save("NEXT_VISIT", poster()));   // the same link, other words
+        UUID second = remind(other);
+        messages(asha);
+        String etag = etag(asha);
+        assertThat(status(asha, etag)).isEqualTo(304);
+        jdbc.update("UPDATE users SET language = 'hi' WHERE id = ?", owner);
+        UUID card = jdbc.queryForObject("SELECT card_id FROM salon_card_sends WHERE id = ?", UUID.class, first);
+
+        for (UUID who : List.of(owner, asha, agent())) {
+            assertThat(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "LINK"), who).status())
+                    .isIn(403, 404);
+            assertThat(get("/admin/salon-cards/reported", who).status()).isIn(403, 404);
+        }
+        UUID support = support();
+        assertThat(((List<?>) ok(get("/admin/salon-cards?shopId=" + salon, support)))).hasSize(2);
+        Object off = ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "LINK"), support));
+        assertThat(field(field(off, "takenOff"), "reason")).isEqualTo("LINK");
+
+        // Gone for both, whichever version they got; the list says so though nothing was written into it
+        assertThat(status(asha, etag)).as("not 304").isEqualTo(200);
+        for (Map.Entry<UUID, UUID> e : Map.of(asha, first, other, second).entrySet()) {
+            Object seen = ok(get("/me/cards/" + e.getValue(), e.getKey()));
+            assertThat(field(seen, "available")).isEqualTo(false);
+            for (String nothing : List.of("design", "line", "words", "photoUrl", "link", "phone")) {
+                assertThat(field(seen, nothing)).as(nothing).isNull();
+            }
+            Object item = messages(e.getKey()).get(0);
+            assertThat(field(item, "body")).as("the message stays").isEqualTo(PLAIN);
+            assertThat(field(field(item, "card"), "available")).isEqualTo(false);
+        }
+        assertThat(remind(customer())).as("goes with nothing").isNull();
+        Object mine = card(ok(get("/salon/cards", owner)), "NEXT_VISIT");
+        assertThat(field(mine, "state")).isEqualTo("TAKEN_OFF");
+        assertThat(field(field(mine, "takenOff"), "reason")).isEqualTo("LINK");
+
+        // He is told once, in Hindi
+        ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "WORDS"), support));
+        List<Map<String, Object>> told = jdbc.queryForList("SELECT title, body, url FROM notification_jobs WHERE type = "
+                + "'SALON_CARD_OFF'");
+        assertThat(told).hasSize(1);
+        assertThat(told.get(0)).containsEntry("title", "हमने आपका कार्ड हटा दिया").containsEntry("url", "/salon/cards");
+        assertThat(told.get(0).get("body").toString()).startsWith("अगली विज़िट वाला आपका कार्ड").contains("लिंक")
+                .doesNotContain("{");
+
+        // The same link can't come back, on this card or by turning it on; another can
+        assertThat(field(turn(true).body(), "code")).isEqualTo("CARD_TAKEN_OFF");
+        refused("NEXT_VISIT", with(poster(), "design", 2), 409, "CARD_TAKEN_OFF", null);
+        assertThat(state(ok(save("NEXT_VISIT", with(poster(), "link", null))), "NEXT_VISIT")).isEqualTo("ON");
+        assertThat(field(ok(get("/me/cards/" + first, asha)), "available")).as("the old one stays gone").isEqualTo(false);
+
+        // A wrong take-off undone: seen again
+        ok(post("/admin/salon-cards/" + card + "/put-back", null, support));
+        assertThat(field(ok(get("/me/cards/" + first, asha)), "words")).isEqualTo("Come and see");
+        assertThat(field(ok(get("/me/cards/" + second, other)), "available")).isEqualTo(true);
+        ok(save("NEXT_VISIT", poster()));
+    }
+
+    @Test
+    void aReasonTheCardDoesntHaveIsRefused() {
+        ok(save("NEXT_VISIT", map("design", 2, "line", "CHAIR")));
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards", UUID.class);
+        UUID support = support();
+        for (String reason : List.of("PICTURE", "WORDS", "LINK")) {
+            assertThat(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", reason), support).status())
+                    .as(reason).isEqualTo(400);
+        }
+        assertThat(post("/admin/salon-cards/" + UUID.randomUUID() + "/take-off", Map.of("reason", "RULES"), support)
+                .status()).isEqualTo(404);
+        ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "RULES"), support));
+        refused("NEXT_VISIT", map("design", 2, "line", "CHAIR"), 409, "CARD_TAKEN_OFF", null);
+        ok(save("NEXT_VISIT", map("design", 2, "line", "SOON")));
+    }
+
+    // ---------- what ends them ----------
+
+    @Test
+    void aSuspendedSalonsCardsAreHiddenUntilItIsBack() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", salon);
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "available")).isEqualTo(false);
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "phone")).isNull();
+        jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", salon);
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "phone")).isEqualTo(phone(owner));
+    }
+
+    @Test
+    void aClosedSalonsCardsEndAndGoIntoTheLockedCopy() {
+        ok(save("NEXT_VISIT", with(poster(), "line", null, "words", "Come and see")));
+        UUID id = remind(asha);
+        TestData.unlockEditing(jdbc, redis);
+        ok(post("/shops/me/close", Map.of("version", shopVersion()), owner));
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "available")).isEqualTo(false);
+        assertThat(count("salon_cards WHERE is_current OR words IS NOT NULL OR link IS NOT NULL OR show_phone")).isZero();
+        assertThat(LockedCopies.one(jdbc, cipher, "SHOP", salon.toString(), "SHOP_CLOSED").data().get("cards").toString())
+                .contains("Come and see").contains(VIDEO);
+    }
+
+    @Test
+    void theNextOwnerStartsFresh() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        seen(asha, id, "CALL");
+        TestData.unlockEditing(jdbc, redis);
+        UUID helper = person();
+        TestData.member(jdbc, salon, helper, "HELPER");
+        assertThat(post("/shops/me/handover", Map.of("phone", phone(helper), "version", shopVersion()), owner).status())
+                .isEqualTo(202);
+        Object request = ((List<?>) ok(get("/me/handover", helper))).get(0);
+        ok(post("/me/handover/" + field(request, "id") + "/accept", null, helper));
+        assertThat(state(ok(get("/salon/cards", helper)), "NEXT_VISIT")).isEqualTo("NONE");
+        Object hers = ok(get("/me/cards/" + id, asha));
+        assertThat(field(hers, "available")).isEqualTo(false);
+        assertThat(field(hers, "phone")).as("neither owner's").isNull();
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isNull();
+        ok(put("/salon/cards/NEXT_VISIT", poster(), helper));
+        assertThat(field(ok(get("/salons/" + salon, asha)), "phone")).isEqualTo(phone(helper));
+    }
+
+    @Test
+    void aCardAnOlderServerLeftBehindIsNeverTheNextOwners() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        UUID next = person();
+        jdbc.update("UPDATE shop_members SET user_id = ? WHERE shop_id = ? AND role = 'OWNER'", next, salon);
+        assertThat(count("salon_cards WHERE is_current")).isEqualTo(1);
+        assertThat(state(ok(get("/salon/cards", next)), "NEXT_VISIT")).isEqualTo("NONE");
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "available")).isEqualTo(false);
+        assertThat(remind(customer())).isNull();
+        ok(put("/salon/cards/NEXT_VISIT", poster(), next));
+        assertThat(count("salon_cards WHERE is_current")).isEqualTo(1);
+    }
+
+    @Test
+    void aDeletedAccountLeavesNothing() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID ben = customer();
+        Map<UUID, UUID> cards = remindAll(List.of(asha, ben));
+        seen(asha, cards.get(asha), "CALL");
+        new TransactionTemplate(transactions).executeWithoutResult(
+                t -> deletions.forEach(l -> l.accountDeleted(asha, CLOCK.instant())));
+        assertThat(jdbc.queryForList("SELECT user_id FROM salon_card_sends", UUID.class)).containsExactly(ben);
+    }
+
+    @Test
+    void afterNinetyDaysTheCardGoesWithTheMessageAndThenTheUnusedVersions() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        ok(save("NEXT_VISIT", with(poster(), "line", "SOON")));
+        CLOCK.set(NOW.plus(Duration.ofDays(89)));
+        assertThat(cleanup.runOnce()).isZero();
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "available")).isEqualTo(true);
+        CLOCK.set(NOW.plus(Duration.ofDays(91)));
+        assertThat(get("/me/cards/" + id, asha).status()).as("gone before the job runs too").isEqualTo(404);
+        assertThat(cleanup.runOnce()).isEqualTo(2);
+        assertThat(count("salon_card_sends")).isZero();
+        assertThat(jdbc.queryForList("SELECT line FROM salon_cards", String.class)).as("his card now stays")
+                .containsExactly("SOON");
+        assertThat(cleanup.runOnce()).isZero();
+    }
+
+    // ---------- helpers ----------
+
+    private Map<String, Object> poster() {
+        return map("design", 1, "line", "CHAIR", "photoFileId", front.toString(), "showPhone", true, "link",
+                "youtu.be/k3XvR8mNq2s");
+    }
+
+    private static Map<String, Object> map(Object... pairs) {
+        return with(Map.of(), pairs);
+    }
+
+    private static Map<String, Object> with(Map<String, Object> base, Object... pairs) {
+        Map<String, Object> out = new HashMap<>(base);
+        for (int i = 0; i < pairs.length; i += 2) {
+            out.put((String) pairs[i], pairs[i + 1]);
+        }
+        return out;
+    }
+
+    private Reply save(String kind, Map<String, Object> body) {
+        return put("/salon/cards/" + kind, body, owner);
+    }
+
+    private Reply turn(boolean on) {
+        return put("/salon/cards/NEXT_VISIT/on", Map.of("on", on), owner);
+    }
+
+    private void refused(String kind, Map<String, Object> body, int status, String code, String detail) {
+        Reply r = save(kind, body);
+        assertThat(r.status()).as(body + " " + r.text()).isEqualTo(status);
+        assertThat(field(r.body(), "code")).as(body.toString()).isEqualTo(code);
+        if (detail != null) {
+            assertThat(((Map<?, ?>) field(r.body(), "details")).containsKey(detail)).as(r.text()).isTrue();
+        }
+    }
+
+    private static Object card(Object cards, String kind) {
+        return ((List<?>) field(cards, "cards")).stream().filter(c -> kind.equals(field(c, "kind"))).findFirst()
+                .orElseThrow();
+    }
+
+    private static Object state(Object cards, String kind) {
+        return field(card(cards, kind), "state");
+    }
+
+    private List<Object> states() {
+        Object mine = ok(get("/salon/cards", owner));
+        return List.of(state(mine, "NEXT_VISIT"), state(mine, "BIRTHDAY"));
+    }
+
+    /** The five totals: "few" or the number. */
+    private List<String> totals() {
+        Object t = field(card(ok(get("/salon/cards", owner)), "NEXT_VISIT"), "last30Days");
+        return java.util.stream.Stream.of("shownTo", "opened", "openedLink", "tappedCall", "booked")
+                .map(n -> field(t, n)).map(n -> Boolean.TRUE.equals(field(n, "fewerThan5")) ? "few"
+                        : field(n, "count").toString()).toList();
+    }
+
+    private void plan(String plan) {
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        if (plan != null) {
+            jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, ?, now())", salon, plan);
+        }
+    }
+
+    private void kind(String category, String level) {
+        jdbc.update("UPDATE shops SET category = ?, level = ? WHERE id = ?", category, level, salon);
+    }
+
+    /** The come-back reminder of a visit 21 days ago goes to them now; returns its card's id, or null. */
+    private UUID remind(UUID who) {
+        return remindAll(List.of(who)).get(who);
+    }
+
+    private Map<UUID, UUID> remindAll(List<UUID> people) {
+        for (UUID who : people) {
+            UUID visit = completedVisit(who);
+            jdbc.update("INSERT INTO visit_follow_ups (appointment_id, customer_id, shop_id, completed_at, remind_at) "
+                    + "SELECT id, customer_id, shop_id, ends_at, ? FROM appointments WHERE id = ?",
+                    Timestamp.from(CLOCK.instant()), visit);
+        }
+        followUps.runOnce();
+        queue.runOnce();
+        Map<UUID, UUID> out = new HashMap<>();
+        people.forEach(who -> out.put(who, cardOf(who)));
+        return out;
+    }
+
+    /** The card of their newest message. */
+    private UUID cardOf(UUID who) {
+        return jdbc.queryForList("SELECT url FROM notification_jobs WHERE user_id = ? ORDER BY created_at DESC LIMIT 1",
+                String.class, who).stream().findFirst().filter(u -> u.contains("card="))
+                .map(u -> UUID.fromString(u.substring(u.indexOf("card=") + 5))).orElse(null);
+    }
+
+    private UUID completedVisit(UUID who) {
+        Instant at = CLOCK.instant().minus(Duration.ofDays(21)).minus(Duration.ofMinutes(40L * ++visits));
+        return appointment(who, salon, at, at, "COMPLETED");
+    }
+
+    private void booking(UUID who, UUID shop, Instant made, String status) {
+        appointment(who, shop, made.plus(Duration.ofDays(1)).plus(Duration.ofMinutes(40L * ++visits)), made, status);
+    }
+
+    private UUID appointment(UUID who, UUID shop, Instant at, Instant made, String status) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, customer_id, booking_no, start_code, starts_at, "
+                        + "ends_at, status, created_by, created_at, updated_at) VALUES (?, ?, ?, 'BOOKING', ?, ?, '1234', ?, "
+                        + "?, ?, ?, ?, ?)", id, shop, ravi, who, String.format("OC%06d", ++visits), Timestamp.from(at),
+                Timestamp.from(at.plus(Duration.ofMinutes(30))), status, who, Timestamp.from(made), Timestamp.from(made));
+        jdbc.update("INSERT INTO appointment_services (appointment_id, position, service_id, name, duration_min, "
+                + "price_paise, price_is_from) VALUES (?, 0, ?, 'Haircut', 30, 20000, false)", id, haircut);
+        return id;
+    }
+
+    private UUID service(String name, int order, int returnAfter, String icon) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_services (id, shop_id, name, duration_min, price_paise, price_is_from, active, "
+                + "sort_order, return_after_days, icon, version, created_at, updated_at) VALUES (?, ?, ?, 30, 20000, false, "
+                + "true, ?, ?, ?, 0, now(), now())", id, salon, name, order, returnAfter, icon);
+        return id;
+    }
+
+    private UUID salonOf(UUID who, String name) {
+        UUID id = UUID.randomUUID();
+        TestData.salon(jdbc, id, who);
+        jdbc.update("UPDATE shops SET status = 'APPROVED', ever_approved = true, name = ?, category = 'MENS_SALON' "
+                + "WHERE id = ?", name, id);
+        return id;
+    }
+
+    private UUID photo(UUID shop, String kind, boolean shown) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO files (id, shop_id, purpose, storage_key, content_type, size_bytes, sha256, uploaded_by, "
+                + "created_at) VALUES (?, ?, 'SHOP_PHOTO', ?, 'image/jpeg', 10, ?, ?, now())", id, shop, "test/" + id
+                + ".jpg", id.toString().replace("-", "") + "0".repeat(32), owner);
+        jdbc.update("INSERT INTO shop_photos (shop_id, kind, file_id, position, state, in_use, shown, added_at) VALUES (?, "
+                + "?, ?, 0, ?, true, ?, now())", shop, kind, id, shown ? "OK" : "CHECKING", shown);
+        return id;
+    }
+
+    private List<?> messages(UUID who) {
+        return (List<?>) field(ok(get("/me/notifications?app=customer", who)), "items");
+    }
+
+    private String etag(UUID who) {
+        return http.get().uri("/me/notifications?app=customer").headers(h -> h.setBearerAuth(token(who)))
+                .exchange((rq, res) -> res.getHeaders().getETag());
+    }
+
+    private int status(UUID who, String etag) {
+        return http.get().uri("/me/notifications?app=customer").headers(h -> {
+            h.setBearerAuth(token(who));
+            h.setIfNoneMatch(etag);
+        }).exchange((rq, res) -> res.getStatusCode().value());
+    }
+
+    private Reply seen(UUID who, UUID card, String what) {
+        return post("/me/cards/seen", Map.of("cards", List.of(Map.of("id", card, "what", what))), who);
+    }
+
+    private Reply report(UUID who, UUID card, String reason, String message) {
+        return post("/me/cards/" + card + "/report", map("reason", reason, "message", message), who);
+    }
+
+    private long shopVersion() {
+        Long v = jdbc.queryForObject("SELECT version FROM shops WHERE id = ?", Long.class, salon);
+        return v == null ? 0 : v;
+    }
+
+    private UUID support() {
+        UUID id = person();
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", id);
+        return id;
+    }
+
+    private UUID agent() {
+        UUID id = person();
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT' WHERE id = ?", id);
+        return id;
+    }
+
+    /** Somebody whose account is older than every visit here. */
+    private UUID customer() {
+        UUID id = person();
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))), id);
+        return id;
+    }
+
+    private UUID person() {
+        UUID id = UUID.randomUUID();
+        TestData.user(jdbc, id, "93" + String.format("%08d", ++phones));
+        return id;
+    }
+
+    private String phone(UUID who) {
+        return jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, who);
+    }
+
+    private static Object ok(Reply r) {
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return r.body();
+    }
+
+    private static List<Integer> both(Callable<Reply> a, Callable<Reply> b) throws Exception {
+        ExecutorService two = Executors.newFixedThreadPool(2);
+        try {
+            Future<Reply> x = two.submit(a);
+            Future<Reply> y = two.submit(b);
+            return List.of(x.get().status(), y.get().status());
+        } finally {
+            two.shutdownNow();
+        }
+    }
+
+    private int count(String tableAndWhere) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM " + tableAndWhere, Integer.class);
+        return n == null ? 0 : n;
+    }
+
+    private String token(UUID who) {
+        boolean admin = !"NONE".equals(jdbc.queryForObject("SELECT admin_role FROM users WHERE id = ?", String.class,
+                who));
+        return jwt.issue(new AuthPrincipal(who, null, null, admin), sessions.currentGeneration(who)).token();
+    }
+
+    private Reply get(String path, UUID who) {
+        return call(HttpMethod.GET, path, null, who);
+    }
+
+    private Reply post(String path, Object body, UUID who) {
+        return call(HttpMethod.POST, path, body, who);
+    }
+
+    private Reply put(String path, Object body, UUID who) {
+        return call(HttpMethod.PUT, path, body, who);
+    }
+
+    private Reply call(HttpMethod method, String path, Object body, UUID who) {
+        RestClient.RequestBodySpec spec = http.method(method).uri(path).headers(h -> {
+            if (who != null) {
+                h.setBearerAuth(token(who));
+            }
+        });
+        if (body != null) {
+            spec = spec.contentType(MediaType.APPLICATION_JSON).body(body);
+        }
+        return spec.exchange((rq, res) -> read(res));
+    }
+
+    private static Reply read(org.springframework.http.client.ClientHttpResponse res) throws java.io.IOException {
+        int status = res.getStatusCode().value();
+        String text = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
+        Object parsed = text.isBlank() ? Map.of() : JSON.readValue(text, Object.class);
+        return new Reply(status, parsed, text);
+    }
+
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+
+    private static Object field(Object json, String name) {
+        return ((Map<?, ?>) json).get(name);
+    }
+
+    private record Reply(int status, Object body, String text) {
+    }
+}

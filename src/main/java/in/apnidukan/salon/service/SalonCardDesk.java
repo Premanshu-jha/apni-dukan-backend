@@ -1,0 +1,163 @@
+package in.apnidukan.salon.service;
+
+import in.apnidukan.common.context.ShopMemberships;
+import in.apnidukan.common.context.UserDirectory;
+import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.files.FileRefs;
+import in.apnidukan.common.notify.Notifications;
+import in.apnidukan.common.notify.Notifications.Notice;
+import in.apnidukan.common.notify.Notifications.Text;
+import in.apnidukan.salon.api.SalonOwnCardViews.TakenOff;
+import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
+import in.apnidukan.salon.domain.CardContent;
+import in.apnidukan.salon.domain.CardKind;
+import in.apnidukan.salon.domain.CardOffReason;
+import in.apnidukan.salon.domain.SalonCard;
+import in.apnidukan.salon.repo.CardSendStore;
+import in.apnidukan.salon.repo.SalonOwnCardStore;
+import in.apnidukan.salon.repo.SalonOwnCardStore.Seen;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+/**
+ * Our team and the salons' own cards: what customers told us about, and taking a card off. Support people and super admins
+ * (403 SUPPORT_ONLY otherwise). A card taken off is seen by nobody from that moment, in no message, whether or not it was
+ * opened before; the owner is told why, in his language. Who did it is on the card's row, and every change is in the security
+ * log (AdminRequestLogFilter).
+ */
+@Service
+public class SalonCardDesk {
+
+    static final String OFF_TYPE = "SALON_CARD_OFF";
+    /** The partner app's page of the salon's cards. */
+    static final String PAGE = "/salon/cards";
+    static final int LISTED = 50;
+
+    private final UserDirectory users;
+    private final ShopMemberships memberships;
+    private final SalonOwnCardStore store;
+    private final CardSendStore sends;
+    private final FileRefs files;
+    private final Notifications notifications;
+    private final Clock clock;
+
+    public SalonCardDesk(UserDirectory users, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
+                         FileRefs files, Notifications notifications, Clock clock) {
+        this.users = users;
+        this.memberships = memberships;
+        this.store = store;
+        this.sends = sends;
+        this.files = files;
+        this.notifications = notifications;
+        this.clock = clock;
+    }
+
+    /** What customers told us about and still see, the latest first. */
+    @Transactional(readOnly = true)
+    public List<TeamCard> reported(UUID adminId) {
+        requireSupport(adminId);
+        return views(store.reported(LISTED));
+    }
+
+    /** One salon's cards: those now, taken off, or still in someone's messages. */
+    @Transactional(readOnly = true)
+    public List<TeamCard> ofSalon(UUID adminId, UUID shopId) {
+        requireSupport(adminId);
+        return views(store.ofSalon(shopId, LISTED));
+    }
+
+    /**
+     * Takes the card off everywhere, with every other of this salon that has the same picture, words or link. Again:
+     * nothing changes and nobody is told twice. 404 CARD_NOT_FOUND, 400 when it has no such part.
+     */
+    @Transactional
+    public TeamCard takeOff(UUID adminId, UUID cardId, CardOffReason reason) {
+        requireSupport(adminId);
+        SalonCard card = find(cardId);
+        CardContent c = card.content();
+        if (reason == CardOffReason.PICTURE && c.photoFileId() == null || reason == CardOffReason.WORDS && c.words() == null
+                || reason == CardOffReason.LINK && c.link() == null) {
+            throw SalonCalendar.invalid("reason", "this card has none");
+        }
+        memberships.lockOwner(card.shopId(), card.ownerId());   // one after the other with a save of his
+        if (find(cardId).takenOff() == null) {
+            Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+            List<SalonCard> off = store.takeOff(card, reason, adminId, now);
+            notifications.listsChanged(sends.peopleWith(off.stream().map(SalonCard::id).toList()));
+            // He is told of a card he has now; one he had already changed himself needs nothing from him
+            List<Notice> told = off.stream().filter(SalonCard::current).map(o -> notice(o, reason, now)).toList();
+            if (!told.isEmpty()) {
+                notifications.queueAll(told);
+            }
+        }
+        return view(cardId);
+    }
+
+    /** Undoes a wrong take-off, and all that went with it. The owner turns the card on again himself. */
+    @Transactional
+    public TeamCard putBack(UUID adminId, UUID cardId) {
+        requireSupport(adminId);
+        SalonCard card = find(cardId);
+        memberships.lockOwner(card.shopId(), card.ownerId());
+        SalonCard now = find(cardId);
+        if (now.takenOff() != null) {
+            notifications.listsChanged(sends.peopleWith(store.putBack(now)));
+        }
+        return view(cardId);
+    }
+
+    private static Notice notice(SalonCard c, CardOffReason reason, Instant now) {
+        boolean visit = c.kind() == CardKind.NEXT_VISIT;
+        String why = switch (reason) {
+            case PICTURE -> "its picture isn't right to show";
+            case WORDS -> "its words aren't right to show";
+            case LINK -> "the video or page it links to isn't right to show";
+            case RULES -> "it goes against Clozest's rules for cards";
+        };
+        return new Notice(c.ownerId(), OFF_TYPE, c.id(), now, "We took your card off",
+                (visit ? "Your card for the next visit" : "Your birthday card") + " doesn't go out any more: " + why
+                        + ". Choose another one, or write to us if this is a mistake.", PAGE, Map.of())
+                .in(OFF_TYPE, Map.of("card", Text.of(visit ? "card.nextVisit" : "card.birthday"),
+                        "reason", Text.of("cardOff." + reason.name())));
+    }
+
+    private void requireSupport(UUID adminId) {
+        if (!users.teamRole(adminId).handlesTickets()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "SUPPORT_ONLY", "Only support can do this.");
+        }
+    }
+
+    private SalonCard find(UUID cardId) {
+        return store.find(cardId).orElseThrow(SalonCardDesk::notFound);
+    }
+
+    private TeamCard view(UUID cardId) {
+        return views(List.of(store.seen(cardId).orElseThrow(SalonCardDesk::notFound))).get(0);
+    }
+
+    private static ApiException notFound() {
+        return new ApiException(HttpStatus.NOT_FOUND, "CARD_NOT_FOUND", "No such card.");
+    }
+
+    private List<TeamCard> views(List<Seen> found) {
+        List<UUID> photos = found.stream().map(s -> s.card().content().photoFileId()).filter(Objects::nonNull).distinct()
+                .toList();
+        Map<UUID, String> urls = photos.isEmpty() ? Map.of() : files.links(photos);
+        return found.stream().map(s -> {
+            SalonCard c = s.card();
+            CardContent x = c.content();
+            return new TeamCard(c.id(), c.shopId(), s.salonName(), s.shopCode(), c.kind(), x.design(), x.line(), x.words(),
+                    x.photoFileId() == null ? null : urls.get(x.photoFileId()), x.madeWithAi(), x.link(), c.current(), c.on(),
+                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport());
+        }).toList();
+    }
+}

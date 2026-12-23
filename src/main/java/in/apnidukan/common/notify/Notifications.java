@@ -51,6 +51,12 @@ public interface Notifications {
     void forgetSalonMessages(java.util.Collection<UUID> userIds);
 
     /**
+     * What these people's lists show changed without a message of theirs being written (a card taken off): the app reads
+     * them again instead of hearing "nothing changed". After the caller's transaction commits.
+     */
+    void listsChanged(java.util.Collection<UUID> userIds);
+
+    /**
      * @param type   what kind of message, e.g. BOOKING_CONFIRMED (for the log and the history)
      * @param refId  what it is about (e.g. the booking id), so pending messages can be cancelled; may be null
      * @param sendAt when to send it; now or in the past means as soon as possible

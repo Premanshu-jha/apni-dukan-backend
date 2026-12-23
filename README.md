@@ -899,14 +899,15 @@ here; a browser never calls it.
 | `services[]` | price, and `offer` **only when really lower**, with the lowest price before it | `SalonOffer`, `OfferPriceView`: the app's own |
 | `registration` | the one line, always | `SalonRegistrations` |
 | `frontPhotoUrl`, `insidePhotoUrls`, `previewPhotoUrl` | links that don't run out | public copies, below |
+| `card`, `link` | the salon's own card for the next visit and its link, only while it goes out (see "Salon cards") and the salon takes bookings; else null | `SalonOwnCards.onWebPage` |
+| `shopNumber` | for the Play Store link only; never taken as an address | `SalonLinks` |
 | `day` | with `?day=`: `state` and up to 3 free times | `SalonCalendar`, `Availability`: the app's own |
 | `keepSeconds` | how long the website may keep the answer | 300; 60 with a day; less before it opens, closes or ends a pause |
 
 The day's `state`: `FREE`; `FULL`; `CLOSED` (weekly off, holiday, nobody works); `OVER` (past, or its last hour is);
 `NOT_YET` (further than the salon takes bookings). Except for `FREE`, `free` is the first day that has a time, today
 included, at most 14 days ahead; null: none. The times are for the service named, else (none, unknown, another salon's) the
-first; they are as far apart as the service takes, and how many there are is never said. No phone number: an owner has no
-switch for that yet.
+first; they are as far apart as the service takes, and how many there are is never said. No phone number.
 
 **Who may read it (`WebPageDoor`), in this order:**
 
@@ -921,7 +922,7 @@ switch for that yet.
 
 **A link in a big WhatsApp group is not felt by anyone booking.** Each server keeps an answer 30 seconds; many asking at
 once read it once; a salon that isn't there is kept too. Made-up links don't make more reads: every past day is one entry,
-every far one too, and an unknown service is the first. One answer is about 8 short reads by key, at most 3 at once per
+every far one too, and an unknown service is the first. One answer is fewer than 20 short reads by key, at most 3 at once per
 server (of 20 connections), and one more is refused at once instead of waiting. The free times use what free-time checks keep
 in memory anyway.
 
@@ -947,11 +948,69 @@ shop's number, never changed. The owner's `linkCode` is in `GET /shops/me` (null
 2. R2 → Manage API tokens: a token with Object Read & Write on **that bucket only**.
 3. Cloudflare → clozest.in → a Cache Rule for `photos.clozest.in`: browser and edge cache time "use the origin's" (else the
    zone's default keeps a deleted photo for hours).
+   The bucket's Settings → CORS Policy: `AllowedOrigins` `https://clozest.in`, `AllowedMethods` `GET`, `HEAD`,
+   `MaxAgeSeconds` 3600; no other origin and no `PUT`.
 4. Railway: `PUBLIC_PHOTOS_BUCKET`, `PUBLIC_PHOTOS_ACCESS_KEY`, `PUBLIC_PHOTOS_SECRET_KEY`,
    `PUBLIC_PHOTOS_BASE_URL=https://photos.clozest.in`, `SALON_WEB_PAGE_SECRET` (random, 32 or more characters).
 5. Cloudflare Pages, the website's project, as encrypted secrets: `SALON_WEB_PAGE_SECRET` (the same), and `EDGE_SECRET` (the
    backend's; a Function's own call may not pass the rule that adds it, as with the support-email Worker).
 6. Changing the secret: `SALON_WEB_PAGE_SECRET=new,old` on Railway, then the new one in Pages, then only the new one.
+
+## Salon cards (V290)
+
+A salon on Grow, Pro or the free trial can send its own card with its come-back reminders (`NEXT_VISIT`) and birthday wishes
+(`BIRTHDAY`), in the app only, never on WhatsApp. **The apps draw it**; the server keeps a design's number (0 to 9, the same
+in both apps' `src/cards`; a number is never given to another drawing), a ready line's code or the owner's own words, one of
+the salon's approved photos, "made with AI", one social media link and "Show my number". A ready line reaches each reader in
+their language, his own words as typed.
+
+- **Versions** (`salon_cards`): a row's content never changes, and a change is another row, so a message keeps the card it
+  went with (`salon_card_sends.card_id`). One current row a salon and kind (a unique index). Saves hold the shop's and the
+  owner's rows: of two phones the last card stays, whole; the same card again writes nothing.
+- **The plan, in one place** (`SalonOwnCards.sends`): with the messages. Nothing runs when a plan changes: on Start the card
+  is saved and goes with nothing, and goes again by itself later. Stopping and removing work on any plan. Before a salon's
+  first approval its owner may choose already. A pause changes nothing.
+- **What he may choose** (`CardDesign`, `CardSalon`): lines by the kind of salon, as in the apps; no chair or barber's pole for
+  a spa; `SERVICES` with two services or more, `BRIDAL` with a bridal one. If that, or the photo, isn't true any more when a
+  message goes, it is put right then (`CardLine.trueFor`, the front photo). Own words: at most 100 characters, the rules of a
+  message's line. They aren't checked by anyone before they go; `check_state` is kept for that.
+- **The link** (`SocialLink`): only its text is read, the server never opens it. `https`, a site and a kind of page on the
+  list, so no redirect page of theirs gets through; what is kept is a clean address built from the parts we knew. No short
+  links but `youtu.be`, `fb.watch` and Facebook's own share links. None on a birthday card, nor a number.
+- **With the message** (`WalkInWhatsApp`): its address ends with `card=<id>` (`MessageCards`), in the push too. The title and
+  text are complete without the card, for older apps; the salon's own line is left out beside a card. The messages list has
+  `card`; `GET /me/cards/{id}` adds the link and the number.
+- **What a customer sees later:** the card as it was sent. Not drawn any more (`available: false`) when our team took it off,
+  the salon isn't live, or it has another owner. The number goes at once from every card when he switches it off. A photo
+  customers may not see any more isn't shown.
+- **Totals for the owner:** people in the last 30 days, rounded (`PrivateTotal`; below 5 no number): shown to, opened, opened
+  the link, tapped Call, then booked (a booking made within 14 days after seeing it, not cancelled). One row a person and
+  message; each step is written once. Kept 90 days, deleted with the account.
+- **"Tell us"** becomes the customer's own message in the support chat, once a card, 10 in 24 hours. Support people and super
+  admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture,
+  words or link; the owner is told why in his language (`SALON_CARD_OFF`), and can't choose that part again. `put-back` undoes
+  a mistake.
+- **Closed or handed over:** the cards end (`ended_at`), words and link are emptied (a closed salon's go into the locked
+  copy), and the new owner starts without any. Only a card its present owner chose is ever read.
+- `SalonCardCleanupJob`, every hour: rows over 90 days old, then versions nobody can see (one taken off stays a year).
+- **Under load:** a page of messages costs one read more, and one for the photos, only when a message has a card; taking a
+  card off moves the inbox versions of the people who have it (`Notifications.listsChanged`).
+
+| Call | Who | |
+| --- | --- | --- |
+| `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
+| `GET /api/v1/me/cards/{id}`, `POST /me/cards/seen`, `POST /me/cards/{id}/report` | the person it went to | 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
+| `GET /api/v1/admin/salon-cards?shopId=`, `/reported`, `POST /{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported |
+
+**On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one) and `link`. A card's
+photo is always one of the salon's approved ones, so it has its copy already, and loses it when it is taken off the salon.
+Stopped, taken off, on Start or while bookings are paused, the card is out of the answer within half a minute, and off the
+page once the website's own copy runs out (5 minutes at most). A photo said to be made with AI is never `previewPhotoUrl`.
+
+**Setup at go-live:** the public photos bucket needs a CORS policy too: `https://clozest.in`, `GET` and `HEAD` (the page tones
+the photo to the card's colours). And the apps read the photos as data to make a picture for sharing, so the R2 bucket (`R2_BUCKET`) must
+answer both apps' addresses: in its CORS policy (see "The salon video") `https://partner-app.clozest.in` and
+`https://app.clozest.in` with `GET` and `HEAD` (`PUT` stays for the partner app only).
 
 ## Salon offers
 
@@ -4467,6 +4526,18 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
 
+### API changes for the salon cards (V290; deploy the backend first; old apps keep working)
+
+Only added calls and fields; see "Salon cards".
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `/salon/cards`, `/me/cards` | new | partner app: "My own card"; customer app: the card full screen, what was seen, "Tell us" |
+| `GET /me/notifications` | each item adds `card`, or null; its `url` may end with `card=<id>` | customer app: the small picture |
+| `GET /salons/{id}` | adds `phone`, or null | customer app: "Call the salon" |
+| `GET /web/salons/{id}` | adds `card`, `link` (or null) and `shopNumber` | the website |
+| `/admin/salon-cards` | new | admin app: reported cards, take off |
+
 ### API changes for the business's registration (V286; deploy the backend first; old apps keep working)
 
 Only added calls and fields; see "The business's registration".
@@ -5541,6 +5612,11 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V290** (salon cards): the new, empty `salon_cards` and `salon_card_sends`; their keys take a short lock on `shops` and `users`.
+Rolled back, an older server ignores both tables: messages go without cards, and an
+account it deletes keeps its rows for at most 90 days (`DELETE FROM salon_card_sends d USING users u WHERE u.id = d.user_id AND
+u.deleted_at IS NOT NULL` right after going forward again).
 
 **V288** (salon web page): the new `public_photos` and `public_photo_checks` (filled with the live salons, one row each),
 `shops.link_code`, and triggers on `shop_photos` and `shops`. The new column writes `shops` once anew, each row with its own
