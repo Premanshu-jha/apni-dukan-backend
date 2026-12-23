@@ -41,6 +41,11 @@ public class Shop {
     @Column(name = "shop_code", nullable = false, unique = true, updatable = false)
     private long shopCode;
 
+    /** Its short public link's code (clozest.in/s/...), the same for ever. */
+    @NotAudited
+    @Column(name = "link_code", nullable = false, unique = true, updatable = false, length = LinkCode.LENGTH)
+    private String linkCode;
+
     @Column(nullable = false, length = 100)
     private String name;
 
@@ -262,6 +267,7 @@ public class Shop {
 
     public Shop(long shopCode, ShopType type, ShopDetails details, Instant now) {
         this.shopCode = shopCode;
+        this.linkCode = LinkCode.random();
         this.type = type;
         this.status = ShopStatus.DRAFT;
         this.createdAt = now;
@@ -687,6 +693,7 @@ public class Shop {
 
     public UUID getId() { return id; }
     public long getShopCode() { return shopCode; }
+    public String getLinkCode() { return linkCode; }
     public ShopStatus getStatus() { return status; }
     public String getStatusReason() { return statusReason; }
 
