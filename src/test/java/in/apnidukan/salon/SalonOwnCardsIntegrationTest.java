@@ -163,7 +163,7 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(mine, "canChoose")).isEqualTo(true);
         assertThat(((List<?>) field(mine, "cards")).stream().map(c -> field(c, "kind") + " " + field(c, "state") + " "
                 + field(c, "card") + " " + field(c, "last30Days"))).containsExactly("NEXT_VISIT NONE null null",
-                "BIRTHDAY NONE null null");
+                "BIRTHDAY NONE null null", "NEW_PEOPLE NONE null null");
         assertThat(((List<?>) field(mine, "photos")).stream().map(p -> field(p, "fileId") + " " + field(p, "front")))
                 .as("not the one our team hasn't looked at: " + waiting).containsExactly(front + " true", inside + " false");
         assertThat(field(mine, "salonKind")).isEqualTo("MEN");

@@ -683,6 +683,26 @@ class OwnCardPicturesIntegrationTest {
                 .contains("TEAM_CARD_REPORTED", "TEAM_CARD_CHECK");
     }
 
+    /** Checked as on his other cards. Nobody works here, so nobody could book: it is ready, not on. */
+    @Test
+    void hisOwnPictureOnTheAdIsCheckedFirst() throws IOException {
+        jdbc.update("UPDATE salon_plans SET plan = 'PRO' WHERE shop_id = ?", salon);
+        ok(put("/salon/cards/NEW_PEOPLE", own(picture(1)), owner));
+        Object ad = ((List<?>) field(mine(), "cards")).get(2);
+        assertThat(field(ad, "state")).isEqualTo("CHECKING");
+        assertThat(field(ad, "card")).isNull();
+        job.runOnce();
+        ad = ((List<?>) field(mine(), "cards")).get(2);
+        assertThat(field(field(ad, "card"), "design")).isEqualTo(0);
+        assertThat(field(ad, "next")).isNull();
+        ai = asked -> picture(CardRefusal.COPIED, Level.YES);
+        ok(put("/salon/cards/NEW_PEOPLE", own(picture(2)), owner));
+        job.runOnce();
+        ad = ((List<?>) field(mine(), "cards")).get(2);
+        assertThat(field(field(ad, "next"), "state")).isEqualTo("REFUSED");
+        assertThat(field(field(ad, "card"), "design")).as("the one before stays").isEqualTo(0);
+    }
+
     @Test
     void hisOwnPictureHidesAfterAnHourNobodyLooked() throws IOException {
         ok(save(own(picture(1))));
@@ -853,7 +873,7 @@ class OwnCardPicturesIntegrationTest {
         assertThat(count("salon_cards WHERE is_next AND check_state = 'REFUSED'")).isEqualTo(2);
         ok(ask());
         ok(post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/yes", Map.of("madeWithAi", true), support));
-        for (Object c : (List<?>) field(mine(), "cards")) {
+        for (Object c : ((List<?>) field(mine(), "cards")).subList(0, 2)) {   // no ad was made
             assertThat(field(c, "state")).isEqualTo("ON");
             assertThat(field(c, "next")).isNull();
             assertThat(field(field(c, "card"), "madeWithAi")).isEqualTo(true);
