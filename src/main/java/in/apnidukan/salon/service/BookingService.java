@@ -33,6 +33,7 @@ import in.apnidukan.salon.api.BookingResponses.RewardPriceView;
 import in.apnidukan.salon.api.BookingResponses.RewardShown;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
 import in.apnidukan.salon.api.BookingResponses.SalonDetails;
+import in.apnidukan.salon.api.BookingResponses.SalonMessages;
 import in.apnidukan.salon.api.BookingResponses.SalonPreferencesView;
 import in.apnidukan.salon.api.BookingResponses.SalonService;
 import in.apnidukan.salon.api.BookingResponses.SalonSummary;
@@ -433,7 +434,16 @@ public class BookingService {
                 looks.brand() == null ? null : new BrandShown(looks.brand().name(),
                         looks.brand().branchName(), looks.brand().branches()),
                 looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList(),
-                saves.saved(customerId, salonId), stopped.all(), registrations.shown(salonId));
+                saves.saved(customerId, salonId), stopped.all(), salonMessages(customerId, salonId, stopped),
+                registrations.shown(salonId));
+    }
+
+    /** Whether this salon can write to the customer; one that they stopped needs no read. */
+    private SalonMessages salonMessages(UUID customerId, UUID salonId, SalonStopStore.Stops stopped) {
+        if (stopped.all()) {
+            return SalonMessages.STOPPED;
+        }
+        return stops.canWrite(customerId, salonId) ? SalonMessages.ON : SalonMessages.NONE;
     }
 
     /** The salon's active services that at least one active barber does, in the salon's order. */

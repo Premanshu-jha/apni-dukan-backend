@@ -217,6 +217,8 @@ public final class BookingResponses {
      *                          the page says so instead of offering times. Bookings already made stay
      * @param saved             this customer saved it
      * @param messagesStopped   this customer stopped its reminders, wishes and offers (offerMessages is then false)
+     * @param salonMessages     whether it can send this customer such messages: "Stop messages from this salon" shows
+     *                          only when ON
      * @param registration      the one line about the business's registration, never null
      */
     public record SalonDetails(UUID id, String name, String addressLine, String area, String city, String pincode,
@@ -226,6 +228,7 @@ public final class BookingResponses {
                                LocalDate licensedUntil, boolean notTakingBookings, RewardShown myReward,
                                SalonCategory category, SalonLevel level, BrandShown brand,
                                List<String> insidePhotoUrls, boolean saved, boolean messagesStopped,
+                               SalonMessages salonMessages,
                                SalonRegistrationViews.RegistrationShown registration) {
 
         public SalonDetails {
@@ -234,6 +237,16 @@ public final class BookingResponses {
             closedDates = List.copyOf(closedDates);
             offers = List.copyOf(offers);
         }
+    }
+
+    /** A salon's offers, come-back reminders and birthday wishes, for the customer who asks. */
+    public enum SalonMessages {
+        /** It can't send them any: they never came, or work there. Nothing to stop. */
+        NONE,
+        /** It can, now or later: they came, by a booking or as a walk-in with their number, and didn't stop it. */
+        ON,
+        /** They stopped all of them (as messagesStopped). */
+        STOPPED
     }
 
     /** @param branches its live salons on Clozest, this one included */
