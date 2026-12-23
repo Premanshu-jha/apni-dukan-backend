@@ -535,6 +535,140 @@ class MySalonsIntegrationTest {
                 UUID.class)).isEqualTo(other);
     }
 
+    // ---------- who can stop ----------
+
+    @Test
+    void theSalonPageSaysOnToExactlyThoseItsMessagesCanReach() {
+        jdbc.update("UPDATE users SET created_at = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))));
+        UUID never = customer();
+        UUID notCame = customer();
+        UUID walkedIn = customer();
+        UUID elsewhere = customer();
+        UUID lateAccount = customer();
+        UUID stoppedBefore = customer();
+        UUID helper = customer();
+        TestData.member(jdbc, salon, helper, "HELPER");
+        List<UUID> all = List.of(asha, never, notCame, walkedIn, elsewhere, lateAccount, stoppedBefore, helper, owner);
+        for (UUID who : all) {
+            assertThat(put("/me/birthday", Map.of("month", 12, "day", 16), who).status()).isEqualTo(200);
+            assertThat(salonMessages(who)).as("before anyone came").isEqualTo("NONE");
+        }
+        Instant longAgo = NOW.minus(Duration.ofDays(30));
+        comeBackDue(completedVisit(asha, longAgo));
+        for (String status : List.of("CONFIRMED", "NO_SHOW", "CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SALON")) {
+            UUID booking = completedVisit(notCame, NOW.plus(Duration.ofDays(2)));
+            jdbc.update("UPDATE appointments SET status = ? WHERE id = ?", status, booking);
+        }
+        walkInDue(walkInAt(salon, ravi, phone(walkedIn), longAgo.plus(Duration.ofHours(1))));
+        UUID other = otherSalon("Glow Studio");
+        UUID barber = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_staff (id, shop_id, name, active, version, created_at, updated_at) "
+                + "VALUES (?, ?, 'Barber', true, 0, now(), now())", barber, other);
+        walkInDue(walkInAt(other, barber, phone(elsewhere), longAgo));
+        // A walk-in without a number, and one whose number has no account: nobody to tell
+        walkInAt(salon, ravi, null, longAgo.plus(Duration.ofHours(2)));
+        walkInDue(walkInAt(salon, ravi, "9848012399", longAgo.plus(Duration.ofHours(3))));
+        // The account was made after its number walked in (a salon can type any number)
+        walkInDue(walkInAt(salon, ravi, phone(lateAccount), longAgo.plus(Duration.ofHours(4))));
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(9))),
+                lateAccount);
+        comeBackDue(completedVisit(stoppedBefore, longAgo.plus(Duration.ofHours(5))));
+        messages(salon, false, stoppedBefore);
+        comeBackDue(completedVisit(helper, longAgo.plus(Duration.ofHours(6))));
+        walkInDue(walkInAt(salon, ravi, phone(helper), longAgo.plus(Duration.ofHours(7))));
+        comeBackDue(completedVisit(owner, longAgo.plus(Duration.ofHours(8))));
+
+        Map<UUID, Object> shown = new HashMap<>();
+        all.forEach(who -> shown.put(who, salonMessages(who)));
+        assertThat(shown).isEqualTo(Map.of(asha, "ON", never, "NONE", notCame, "NONE", walkedIn, "ON", elsewhere,
+                "NONE", lateAccount, "NONE", stoppedBefore, "STOPPED", helper, "NONE", owner, "NONE"));
+        // One more read than for somebody who stopped
+        String page = "/salons/" + salon;
+        int reads = statements(page, walkedIn);
+        assertThat(reads).isEqualTo(statements(page, stoppedBefore) + 1);
+        assertThat(statements(page, never)).isEqualTo(reads);
+
+        // The senders themselves: exactly those two
+        birthdays.runOnce();
+        followUps.runOnce();
+        queue.runOnce();
+        for (String kind : List.of("APP_WISH", "COME_BACK")) {
+            assertThat(jdbc.queryForList("SELECT u.id FROM whatsapp_messages m JOIN users u ON u.phone = m.phone "
+                    + "WHERE m.shop_id = ? AND m.kind = ? AND m.status <> 'SKIPPED'", UUID.class, salon, kind)).as(kind)
+                    .containsExactlyInAnyOrder(asha, walkedIn);
+        }
+        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).turn()).as("offers: bookings only")
+                .isEqualTo(1);
+
+        // The general switches off: a wish can still come, and they can be switched on again
+        assertThat(put("/me/salon-preferences", Map.of("comeBackReminders", false, "salonOffers", false), walkedIn)
+                .status()).isEqualTo(200);
+        assertThat(salonMessages(walkedIn)).isEqualTo("ON");
+        // Only the offers stopped: the rest can be stopped too
+        put(page + "/offer-messages", Map.of("on", false), asha);
+        assertThat(salonMessages(asha)).isEqualTo("ON");
+        // The later account's number walks in again: now it can be written to
+        walkInAt(salon, ravi, phone(lateAccount), NOW.minus(Duration.ofDays(2)));
+        assertThat(salonMessages(lateAccount)).isEqualTo("ON");
+        // Works there since: still able to start again, then nothing to stop
+        TestData.member(jdbc, salon, stoppedBefore, "HELPER");
+        assertThat(salonMessages(stoppedBefore)).isEqualTo("STOPPED");
+        messages(salon, true, stoppedBefore);
+        assertThat(salonMessages(stoppedBefore)).isEqualTo("NONE");
+    }
+
+    @Test
+    void aWalkInWithAnAccountStopsEverythingAlsoWhatWaitsAndTheOwnerSeesNoDifference() {
+        CLOCK.set(Instant.parse("2026-12-16T03:00:00Z"));   // 08:30 in India: the salon opens at 10:00
+        UUID mia = customer();
+        put("/me/birthday", Map.of("month", 12, "day", 16), mia);
+        UUID visit = walkInAt(salon, ravi, phone(mia), NOW.minus(Duration.ofDays(21)));
+        assertThat(salonMessages(mia)).isEqualTo("ON");
+        List<Object> before = ownerSees();
+
+        // Both wait for the salon to open
+        assertThat(birthdays.runOnce()).isEqualTo(1);
+        walkInDue(visit);
+        queue.runOnce();
+        assertThat(count("whatsapp_messages WHERE status IN ('WAITING', 'READY')")).isEqualTo(2);
+        Object stopped = ok(messages(salon, false, mia));
+        assertThat(field(stopped, "on")).isEqualTo(false);
+        assertThat(field(stopped, "offerMessages")).as("she never booked: no offers").isNull();
+        assertThat(salonMessages(mia)).isEqualTo("STOPPED");
+        assertThat(names(ok(get("/me/stopped-salons", mia)))).containsExactly("Sharma Hair");
+        CLOCK.set(Instant.parse("2026-12-16T04:35:00Z"));   // 10:05
+        queue.runOnce();
+        assertThat(jdbc.queryForList("SELECT kind || ' ' || status || ' ' || reason FROM whatsapp_messages ORDER BY 1",
+                String.class)).isEqualTo(List.of("APP_WISH SKIPPED NO_ACCOUNT", "COME_BACK SKIPPED NO_APP"));
+        assertThat(count("notification_jobs")).isZero();
+
+        // Nor the ones already on their way to her phone; what is about her visit still goes
+        RecordingPushes.devices(jdbc, mia, "mia");
+        waiting(mia, "BOOKING_COME_BACK", visit);
+        waiting(mia, "BOOKING_BIRTHDAY", salon);
+        waiting(mia, "BOOKING_RATE_VISIT", visit);
+        sender.runOnce();
+        assertThat(jdbc.queryForList("SELECT type || ' ' || status FROM notification_jobs ORDER BY 1", String.class))
+                .isEqualTo(List.of("BOOKING_BIRTHDAY CANCELLED", "BOOKING_COME_BACK CANCELLED",
+                        "BOOKING_RATE_VISIT SENT"));
+        assertThat(ownerSees()).as("the owner reads the same").isEqualTo(before);
+
+        // Nothing new is made either, until she starts again
+        jdbc.update("DELETE FROM whatsapp_messages");
+        jdbc.update("DELETE FROM birthday_sent");
+        jdbc.update("DELETE FROM walk_in_follow_ups");
+        walkInDue(visit);
+        assertThat(birthdays.runOnce()).isZero();
+        queue.runOnce();
+        assertThat(count("whatsapp_messages")).isZero();
+        Object again = ok(messages(salon, true, mia));
+        assertThat(field(again, "on")).isEqualTo(true);
+        assertThat(field(again, "offerMessages")).isNull();
+        assertThat(salonMessages(mia)).isEqualTo("ON");
+        assertThat(field(ok(get("/me/stopped-salons", mia)), "total")).isEqualTo(0);
+        assertThat(birthdays.runOnce()).isEqualTo(1);
+    }
+
     @Test
     void aComeBackDueWhileStoppedDoesntComeLateAfterStartingAgain() {
         UUID visit = completedVisit(asha, NOW.minus(Duration.ofDays(21)));
@@ -746,6 +880,57 @@ class MySalonsIntegrationTest {
                     + "price_paise, price_is_from) VALUES (?, 0, ?, 'Haircut', 30, 20000, false)", id, haircut);
         }
         return id;
+    }
+
+    private Object salonMessages(UUID who) {
+        return field(ok(get("/salons/" + salon, who)), "salonMessages");
+    }
+
+    /** What the owner reads of the salon's one customer: the list, their page and the Dashboard's lines about them. */
+    private List<Object> ownerSees() {
+        CLOCK.advance(Duration.ofMinutes(6));   // the Dashboard is kept 5 minutes
+        Object list = ok(get("/salon/customers", owner));
+        List<?> items = (List<?>) field(list, "items");
+        assertThat(items).hasSize(1);
+        String page = "/salon/customers/" + field(items.get(0), "id");
+        Object dashboard = ok(get("/salon/dashboard", owner));
+        return java.util.Arrays.asList(list, ok(get(page + "/visits", owner)), ok(get(page + "/whatsapp", owner)),
+                field(dashboard, "due"), field(dashboard, "customersOnClozest"), field(dashboard, "newOnClozest"));
+    }
+
+    /** Somebody whose account is older than every visit here. */
+    private UUID customer() {
+        UUID id = person();
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))),
+                id);
+        return id;
+    }
+
+    private String phone(UUID who) {
+        return jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, who);
+    }
+
+    /** A walk-in who came for a haircut, with this number (null: none was typed). */
+    private UUID walkInAt(UUID shop, UUID barber, String phone, Instant at) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, "
+                        + "created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', ?, ?, 'COMPLETED', ?, ?, ?)", id, shop,
+                barber, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))), owner, Timestamp.from(at),
+                Timestamp.from(at));
+        jdbc.update("INSERT INTO appointment_services (appointment_id, position, service_id, name, duration_min, "
+                + "price_paise, price_is_from) VALUES (?, 0, ?, 'Haircut', 30, 20000, false)", id, haircut);
+        if (phone != null) {
+            jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, created_by, "
+                    + "created_at) VALUES (?, ?, ?, false, ?, ?)", id, shop, phone, owner, Timestamp.from(at));
+        }
+        return id;
+    }
+
+    /** A walk-in's come-back reminder is due now. */
+    private void walkInDue(UUID visit) {
+        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, remind_at) "
+                + "SELECT a.id, a.shop_id, w.phone, a.ends_at, ? FROM appointments a JOIN walk_in_contacts w "
+                + "ON w.appointment_id = a.id WHERE a.id = ?", Timestamp.from(CLOCK.instant()), visit);
     }
 
     /** Its come-back reminder is due now. */
