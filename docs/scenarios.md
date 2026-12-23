@@ -1754,3 +1754,31 @@ Tests: `LPT` = `LowestPriceTest`, `SOT` = `SalonOfferTest`, `OMT` = `OfferMessag
 | 35.33 | A rollback, then forward again | While the old version runs, a fixed offer is charged at the percentage off the moving list price, which the history doesn't know | by reading | GAP (only after a rollback; check running offers then) |
 | 35.34 | An ended offer in the owner's list, with a service nobody there does | `percentShown` and `lower` count the same services as while it ran | OVT `theSalonSees…`, OPI `aServiceNobodyThereDoes…` | OK-tested |
 | 35.35 | The job fixes many offers in one round, waiting for busy salons | Each is stamped with its own moment, so the history knows until when its price moved | OfferPricesJobTest | OK-tested |
+
+
+## 36. Saved salons, and salons whose messages a customer stopped (V284, V285; `feat/part-b-2026-12` on `feat/part-a-2026-12`)
+
+Tests: `MSI` = `MySalonsIntegrationTest` (real Postgres and Redis), `MSR` = `MySalonsRulesTest`. The screens are the apps' own rows.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 36.1 | Save, save again (a double tap), take off twice | 200 each time, one row, its place kept; `total` with every answer | MSI `savingIsSafe…` | OK-tested |
+| 36.2 | **Many at once:** two phones save the same salon; at 99 saved, two phones save two more | One row; one 200, one 409 `TOO_MANY_SAVED` | MSI `twoPhonesAtOnce…` | OK-tested |
+| 36.3 | Someone else's list, or no sign-in | Only ever the caller's own; 401 | MSI `savingIsSafe…` | OK-tested |
+| 36.4 | A saved salon is paused; its subscription lapsed; it was suspended or closed | `PAUSED` until when; `NOT_TAKING_BOOKINGS`; `NOT_ON_CLOZEST` with its name only. No next free time in any | MSI `aSavedSalonShows…`, MSR | OK-tested |
+| 36.5 | A salon that left is taken off, then "Undo" | Saved again (at the top: INCONVENIENCE, the app keeps its row where it was until the next read) | MSI `aSavedSalonShows…` | OK-tested |
+| 36.6 | Save or stop an unknown salon, a draft, one never live, a kirana, a test salon | 404 `SALON_NOT_FOUND`; taking off and starting again answer 200 | MSI `onlyASalonThatIs…` | OK-tested |
+| 36.7 | More than a page: 61, exactly 60, several saved at the same moment | 30, 30, 1; no empty page; none skipped or twice; as many statements for 30 salons as for 2 | MSI `bothListsArePaged…` | OK-tested |
+| 36.8 | Half a cursor, half a point, a point outside India | 400 `VALIDATION_FAILED` | MSI `bothListsArePaged…` | OK-tested |
+| 36.9 | 0, 4, 5, then 4 people saved the salon; its owner and helper saved it too | "Fewer than 5" (`count` null), the same, 5, the same again; they don't count; helpers get 403 | MSI `theOwnerSees…`, MSR | OK-tested |
+| 36.10 | Stop, stop again, start again, start again | Reminders, wishes and offers off, then as before; no row left | MSI `stoppingAndStarting…` | OK-tested |
+| 36.11 | Only the offers were stopped before (also by an older server) | After "Start again" exactly that | MSI `stoppingAndStarting…` | OK-tested |
+| 36.12 | An older app taps its offer switch while everything is stopped | Stays stopped (`{on: false}`); the choice counts after "Start again" | MSI `stoppingAndStarting…` | OK-tested |
+| 36.13 | **A stop while a message waits:** a push being tried again | Offer, come-back and wish `CANCELLED`; messages about the booking, and other people's, go | MSI `aMessageWaiting…` | OK-tested |
+| 36.14 | Stopped before a come-back or a birthday is due; started again the same day; stopped while both are in the day's queue | None is made; the wish still comes; both skipped, without saying why | MSI `aStoppedSalons…` | OK-tested |
+| 36.15 | A come-back that was due while stopped, then "Start again" | It doesn't come late; the next visit's does | by reading | OK-untested |
+| 36.16 | An offer published while someone stops | The recipients are read first; the check before the push stops it, but it can already be in their app list | by reading (36.13 covers the push) | OK-untested |
+| 36.17 | A number whose owner stopped the salon walks in with a WhatsApp yes | No thank-you: a number with an account never gets one | WWI `noThankYouToANumberWithAnAccount…` | OK-tested |
+| 36.18 | The account is deleted; a phone still holds its token | Both lists gone, others' untouched; 401, nothing written | MSI `bothListsGo…` | OK-tested |
+| 36.19 | A stopped salon left Clozest | Still in the list, `live` false; "Start again" works | MSI `theStoppedList…` | OK-tested |
+| 36.20 | Redis is down | Saving and stopping go on (only the limit of 60 reads a minute is skipped) | by reading | OK-untested |

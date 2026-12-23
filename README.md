@@ -400,7 +400,7 @@ way round a block or a late-cancel strike.
 
 One account works across every part of the app (kirana, salon, ...), so deleting it never deletes rows other
 records point at. Instead, in one transaction: each module closes what is still open for the person
-(`AccountDeletionListener`: upcoming salon bookings are cancelled with no strike and the salon is told "a customer
+(`AccountDeletionListener`: the salons they saved and those whose messages they stopped are deleted, upcoming salon bookings are cancelled with no strike and the salon is told "a customer
 deleted their account", a barber's sign-in is unlinked, walk-in access goes,
 waiting messages are cancelled and the text of all their messages emptied, devices forgotten), a helper or
 barber leaves their shop, every device is signed out and its device label cleared, and the `users` row loses its
@@ -808,6 +808,36 @@ Both are push and in-app messages of the customer app (`BOOKING_` types), never 
 type. `GET` / `PUT /api/v1/me/salon-preferences {comeBackReminders?, salonOffers?}` (either or both; neither: 400): each
 on until switched off.
 
+## Saved salons, and salons whose messages a customer stopped (V284, V285)
+
+Both lists are the customer's own (`MySalons`). A salon is never told who saved or stopped it; nothing about them is
+logged or shown on the admin website; both go with the account, with no copy kept (`SalonAccountDeletion`). There is no
+data export in this backend; one added later must carry both.
+
+**Save** (`salon_saves`, V285): `PUT` / `DELETE /me/saved-salons/{id}`, safe to repeat; at most 100 a person (409
+`TOO_MANY_SAVED`), checked under the person's lock, so two phones at once can't pass it. `GET /me/saved-salons` gives 30
+at a time, the last saved first, each with the salon list's own card and next free time, and a `state`: `BOOKABLE`,
+`PAUSED`, `NOT_TAKING_BOOKINGS` (its subscription lapsed) or `NOT_ON_CLOZEST` (closed, suspended or waiting for a check:
+only its name). The number of statements doesn't grow with the page. A salon that left can be saved again ("Undo"), one
+that was never live can't (404).
+
+**The owner's total** is in every plan's Dashboard (`saved`): `{count: 9, fewerThan5: false}`, or `{count: null,
+fewerThan5: true}` below 5, 0 included. The salon's own people don't count. Kept 5 minutes, like the rest.
+
+**Stop messages from this salon** (`PUT /salons/{id}/messages {on: false}`): its come-back reminders, birthday wishes and
+offers, for one person. Everything about a booking still comes: confirmations, reminders, changes, an earlier time, "How
+was your visit?". The WhatsApp thank-you never goes to a number with an account, so there is nothing to stop there.
+- Kept in `salon_offer_mutes` (V284), where "only its offers" always was: `stopped_at` says everything is stopped,
+  `offers_stopped` that the offers were stopped on their own. "Start again" (`{on: true}`) takes away only the first, so
+  offers stopped before stay stopped. The general switches (`/me/salon-preferences`) are never touched.
+- Checked when a message is made (offer recipients, `VisitFollowUpStore`, `BirthdayStore`), when a come-back or wish
+  leaves the day's queue (`WalkInWhatsApp`; the row says `NO_APP` or `NO_ACCOUNT`, as for someone without the app, never
+  that they stopped it), and once more just before the push (`NotificationSendJob` asks `SalonMessageStops`, one statement
+  per group of at most 16 and none without such a message): one waiting to be tried again is then `CANCELLED`. Offers
+  stopped on their own are checked there too. A message already in the app's list stays there.
+- The Dashboard's "Clozest reminds" count leaves these customers out, as those who switched all reminders off: it says
+  how many get one, not who doesn't or why.
+
 ## Salon offers
 
 A discount the owner publishes whenever he likes (nothing is automatic, and there is no limit on how often): 5 to 50%
@@ -851,7 +881,7 @@ publishes, at whatever time, with no limit on how often (the owner's choice; cus
 page), to the
 salon's past customers: anyone who completed an online booking there, whose account isn't deleted, who doesn't work in
 the salon, and who hasn't switched offer messages off (for every salon: `salon_customer_prefs.salon_offers`; for this
-one: `salon_offer_mutes`). "New offer at Sharma Hair", "Haircut ₹160. Lowest in the 30 days before this offer: ₹180. 29
+one, or all its messages: `salon_offer_mutes`). "New offer at Sharma Hair", "Haircut ₹160. Lowest in the 30 days before this offer: ₹180. 29
 Dec, 10 AM to 12 PM. See all prices in the app." (`OfferMessage`: up to two really lower services with both prices, the
 others counted, never a percentage; a service nobody at the salon does isn't named). Nothing really lower: no message (`notified` 0). It opens
 `/salons/{salonId}?offer={offerId}` (the app picks the services it covers). `notified` keeps how many. Who to tell is
@@ -4264,6 +4294,18 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
 
+### API changes for saved salons and stopping a salon's messages (V284, V285; deploy the backend first; old apps keep working)
+
+Only added calls and fields; see "Saved salons, and salons whose messages a customer stopped".
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `PUT` / `DELETE /me/saved-salons/{id}`, `GET /me/saved-salons` | new | customer app: the heart, the row on Home, the list |
+| `PUT /salons/{id}/messages`, `GET /me/stopped-salons` | new | customer app: "Stop messages from this salon", "Start again", the list in You |
+| `GET /salons/{id}` | adds `saved`, `messagesStopped`; `offerMessages` is false while all is stopped | customer app: while `messagesStopped`, no offer switch |
+| `PUT /salons/{id}/offer-messages` | while all is stopped it answers `{on: false}` and changes only what "Start again" brings back | none |
+| `GET /salon/dashboard` | adds `saved {count, fewerThan5}` | partner app: "Fewer than 5 people saved your salon", or the number |
+
 ### API changes for the lowest price before an offer (V282; deploy the backend first; old apps keep working)
 
 Only added fields; what each means is under "The lowest price of the 30 days before an offer".
@@ -4755,7 +4797,7 @@ What goes into it, and when:
 
 | When | What leaves use at once (and is kept locked a year) | Reason |
 | --- | --- | --- |
-| An account is deleted (`AuthService.deleteAccount`, its listeners) | phone, name, email, language, role; saved places (`PlacesAccountDeletion`); rating comments (`SalonAccountDeletion`); the names and addresses on support tickets and the emails to them (`HelpdeskAccountDeletion`) | `ACCOUNT_DELETED`, `…_PLACES`, `…_RATINGS`, `…_HELPDESK` |
+| An account is deleted (`AuthService.deleteAccount`, its listeners) | phone, name, email, language, role; saved places (`PlacesAccountDeletion`); saved and stopped salons (`SalonAccountDeletion`, no copy kept); rating comments (`SalonAccountDeletion`); the names and addresses on support tickets and the emails to them (`HelpdeskAccountDeletion`) | `ACCOUNT_DELETED`, `…_PLACES`, `…_RATINGS`, `…_HELPDESK` |
 | A shop is closed (`ShopOwnershipService` → `ShopRetirement`, same transaction; `ClosedShopRetirementJob` for shops closed before) | owner's name (now "Removed"), address line ("Removed"), exact pin (rounded to 2 decimals, about a kilometre), GSTIN, Udyam, the registration document and what was read from it, the owner's reason, the barbers' names ("Barber") and photos, the photos and video, the addresses and pins asked for in address changes (`address_change_requests`), the phone numbers it was handed over or invited to (`shop_handovers`, `shop_invites`), the owner's closing reason in the timeline (`shop_events`), and for a kirana its FSSAI number and UPI IDs (`KiranaShopChanges`); the same columns in the history (`shops_aud`, `salon_staff_aud`); name, area, city and pincode stay for customers' past bookings, which show the area only (no "Removed") | `SHOP_CLOSED` |
 | A business asks to be forgotten (Leads, `POST /admin/leads/{id}/forget`) or nobody worked on a lead for a year (`LeadInactivityJob`: any lead with something in it, a NEW one with a note, call-back or someone on it too); a forgotten business is never tied to a salon later | name, phone, point, note, call-back, assignment, WhatsApp consent, and the notes and numbers in its history | `LEAD_FORGOTTEN_ASKED`, `LEAD_FORGOTTEN_INACTIVE` |
 
@@ -5286,6 +5328,13 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V284** (stop one salon's messages): two columns with constant defaults and a check on the small `salon_offer_mutes`; no
+row is rewritten. An older server during the deploy (or after a rollback) reads every row as "no offers", so a stop
+still holds for offers there, but not for reminders and wishes; and its "offer messages on" deletes the row, the stop
+with it.
+
+**V285** (saved salons): the new, empty `salon_saves`; its keys take a short lock on `users` and `shops`.
 
 **V282** (the lowest price before an offer): adds the empty `salon_offer_prices` (its keys to `salon_services` and
 `salon_offers` last, checked at once on an empty table), `salon_offers.prices_fixed_at` (nullable, no default: no rewrite)
