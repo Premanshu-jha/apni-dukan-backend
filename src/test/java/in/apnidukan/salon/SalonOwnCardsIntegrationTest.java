@@ -5,7 +5,11 @@ import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
 import in.apnidukan.privacy.service.VaultCipher;
+import in.apnidukan.salon.domain.CardFacts;
+import in.apnidukan.salon.domain.CardPart;
 import in.apnidukan.salon.service.BirthdayJob;
+import in.apnidukan.salon.service.CardCheckJob;
+import in.apnidukan.salon.service.CardChecker;
 import in.apnidukan.salon.service.SalonCardCleanupJob;
 import in.apnidukan.salon.service.VisitFollowUpJob;
 import in.apnidukan.salon.service.WalkInWhatsApp;
@@ -75,11 +79,19 @@ class SalonOwnCardsIntegrationTest {
         TestClock testClock() {
             return CLOCK;
         }
+
+        /** Own words are fine here; what else becomes of them: OwnCardPicturesIntegrationTest. */
+        @Bean
+        CardChecker fineByMe() {
+            return (second, picture, words) -> new CardChecker.Report(new CardFacts(null,
+                    CardFacts.Part.clear(CardPart.WORDS)), 1, 1);
+        }
     }
 
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
         TestContainers.register(registry);
+        registry.add("app.card-check.on", () -> "true");
     }
 
     @Autowired Environment environment;
@@ -92,6 +104,7 @@ class SalonOwnCardsIntegrationTest {
     @Autowired VisitFollowUpJob followUps;
     @Autowired BirthdayJob birthdays;
     @Autowired SalonCardCleanupJob cleanup;
+    @Autowired CardCheckJob checks;
     @Autowired List<AccountDeletionListener> deletions;
     @Autowired PlatformTransactionManager transactions;
 
@@ -196,7 +209,7 @@ class SalonOwnCardsIntegrationTest {
         refused("NEXT_VISIT", with(poster(), "line", null), 400, "VALIDATION_FAILED", "line");
         refused("NEXT_VISIT", with(poster(), "line", "WARM"), 400, "VALIDATION_FAILED", "line");
         refused("NEXT_VISIT", with(poster(), "line", "RELAX"), 400, "VALIDATION_FAILED", "line");
-        for (int design : new int[] {-1, 0, 6, 10, 20, 70_000}) {
+        for (int design : new int[] {-1, 6, 10, 20, 70_000}) {
             refused("NEXT_VISIT", with(poster(), "design", design), 400, "VALIDATION_FAILED", "design");
         }
         refused("BIRTHDAY", map("design", 6, "line", "WARM", "link", VIDEO), 400, "VALIDATION_FAILED", "link");
@@ -276,12 +289,12 @@ class SalonOwnCardsIntegrationTest {
     void ofTwoPhonesAtOnceOneCardStaysWhole() throws Exception {
         for (int i = 0; i < 8; i++) {
             List<Integer> two = both(() -> save("NEXT_VISIT", poster()),
-                    () -> save("NEXT_VISIT", map("design", 2, "words", "Come and see", "showPhone", false)));
+                    () -> save("NEXT_VISIT", map("design", 2, "line", "SOON", "showPhone", false)));
             assertThat(two).containsExactly(200, 200);
             Map<String, Object> row = jdbc.queryForMap("SELECT design, line, words, link FROM salon_cards WHERE "
                     + "is_current AND is_on");
             assertThat(row.toString()).isIn("{design=1, line=CHAIR, words=null, link=" + VIDEO + "}",
-                    "{design=2, line=null, words=Come and see, link=null}");
+                    "{design=2, line=SOON, words=null, link=null}");
         }
     }
 
@@ -749,7 +762,9 @@ class SalonOwnCardsIntegrationTest {
     }
 
     private Reply save(String kind, Map<String, Object> body) {
-        return put("/salon/cards/" + kind, body, owner);
+        Reply r = put("/salon/cards/" + kind, body, owner);
+        // Own words are checked first
+        return r.status() == 200 && checks.runOnce() > 0 ? get("/salon/cards", owner) : r;
     }
 
     private Reply turn(boolean on) {

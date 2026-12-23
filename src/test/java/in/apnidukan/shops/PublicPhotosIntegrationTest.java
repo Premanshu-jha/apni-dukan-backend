@@ -237,6 +237,18 @@ class PublicPhotosIntegrationTest {
         assertThat(publicKeys()).hasSize(3).doesNotContain(gone);
     }
 
+    /** The check of own pictures and words is off here, as on a server without its settings. */
+    @Test
+    void withTheCheckOffOwnWordsAndPicturesWaitForNobodyTheyAreRefused() {
+        approvedFirst();
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now()) ON CONFLICT (shop_id) "
+                + "DO UPDATE SET plan = 'GROW'", salon);
+        Reply r = put("/salon/cards/NEXT_VISIT", Map.of("design", 2, "words", "Come and see"), owner);
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(field(r.body(), "code")).isEqualTo("CARD_CHECK_OFF");
+        card(front, false);   // ready cards work
+    }
+
     private void card(UUID photo, boolean ai) {
         Reply r = put("/salon/cards/NEXT_VISIT", Map.of("design", 1, "line", "SOON", "photoFileId", photo, "madeWithAi", ai),
                 owner);
