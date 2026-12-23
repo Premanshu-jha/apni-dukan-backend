@@ -980,6 +980,37 @@ class OwnCardPicturesIntegrationTest {
         assertThat(field(mine(), "own")).isEqualTo("YES");
     }
 
+    // ---------- probes ----------
+
+    @Test
+    void probeABadLinkSaysNothingAboutThePicture() throws IOException {
+        UUID picture = picture(1);
+        ok(put("/salon/cards/BIRTHDAY", own(picture), owner));
+        job.runOnce();
+        ok(save(with(drawn(), "link", "@newlook")));
+        UUID bad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEXT_VISIT'", UUID.class);
+        ok(save(with(own(picture), "words", "New chairs", "link", "@newlook")));
+        ok(post("/admin/salon-cards/" + bad + "/take-off", Map.of("reason", "LINK"), support));
+        job.runOnce();
+        assertThat(count("salon_cards WHERE is_current AND kind = 'BIRTHDAY' AND taken_off_at IS NULL"))
+                .as("PROBE1 the birthday card with the same fine picture").isEqualTo(1);
+        assertThat(count("salon_card_checks WHERE state = 'REFUSED' AND part = 'PICTURE' AND counts"))
+                .as("PROBE1 strike for the picture").isZero();
+    }
+
+    @Test
+    void probeOurTeamsYesIsForBothCards() throws IOException {
+        ai = asked -> picture(CardRefusal.COPIED, Level.YES);
+        UUID picture = picture(1);
+        ok(save(own(picture)));
+        ok(put("/salon/cards/BIRTHDAY", own(picture), owner));
+        job.runOnce();
+        ok(ask());
+        ok(post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/yes", Map.of(), support));
+        Object birthday = ((List<?>) field(mine(), "cards")).get(1);
+        assertThat(birthday.toString()).as("PROBE2 the other card with the picture we said yes to").doesNotContain("REFUSED");
+    }
+
     // ---------- the web page ----------
 
     @Test

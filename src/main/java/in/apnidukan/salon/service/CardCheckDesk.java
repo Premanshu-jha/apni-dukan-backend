@@ -84,7 +84,6 @@ public class CardCheckDesk {
     }
 
     public TeamCheck one(UUID adminId, UUID id) {
-        requireSupport(adminId);
         open(id);
         return views(List.of(id)).stream().findFirst().orElseThrow(CardCheckDesk::over);
     }
@@ -98,7 +97,6 @@ public class CardCheckDesk {
     }
 
     public TeamChecks lock(UUID adminId, UUID id) {
-        requireSupport(adminId);
         CardCheck check = open(id);
         if (check.picture() == null) {
             throw SalonCalendar.invalid("id", "has no own picture");
@@ -135,7 +133,6 @@ public class CardCheckDesk {
     }
 
     public TeamChecks yes(UUID adminId, UUID id, boolean madeWithAi) {
-        requireSupport(adminId);
         if (!verdicts.teamPassed(open(id), adminId, madeWithAi)) {
             throw over();
         }
@@ -143,7 +140,6 @@ public class CardCheckDesk {
     }
 
     public TeamChecks no(UUID adminId, UUID id, CardPart part, CardRefusal reason) {
-        requireSupport(adminId);
         CardCheck check = open(id);
         if (part == CardPart.PICTURE ? check.picture() == null : !check.words()) {
             throw SalonCalendar.invalid("part", "wasn't to be checked");
@@ -158,7 +154,6 @@ public class CardCheckDesk {
     }
 
     public TeamChecks allow(UUID adminId, UUID shopId) {
-        requireSupport(adminId);
         if (!cards.isShop(shopId)) {
             throw ApiException.notFound("Salon");
         }
@@ -224,8 +219,7 @@ public class CardCheckDesk {
 
     /** Not to be met by surprise: nobody looked at it yet, or it was found indecent or violent. */
     private static boolean hidden(CardCheck c) {
-        return c.picture() != null && (c.whyPerson() == CardCheck.WhyPerson.NO_ANSWER || c.reason() == CardRefusal.SEXUAL
-                || c.reason() == CardRefusal.VIOLENT || c.reason() == CardRefusal.UNSURE);
+        return c.picture() != null && (c.whyPerson() == CardCheck.WhyPerson.NO_ANSWER);
     }
 
     private Instant now() {

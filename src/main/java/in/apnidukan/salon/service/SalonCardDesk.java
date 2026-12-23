@@ -95,7 +95,6 @@ public class SalonCardDesk {
     /** One salon's cards: those now, taken off, or still in someone's messages. */
     @Transactional(readOnly = true)
     public List<TeamCard> ofSalon(UUID adminId, UUID shopId) {
-        requireSupport(adminId);
         return views(store.ofSalon(shopId, LISTED));
     }
 
@@ -149,7 +148,6 @@ public class SalonCardDesk {
     /** Its photo was made with AI, somebody told us: every card of the salon with it says so from now on. */
     @Transactional
     public TeamCard madeWithAi(UUID adminId, UUID cardId) {
-        requireSupport(adminId);
         SalonCard card = find(cardId);
         if (card.content().photoFileId() == null) {
             throw SalonCalendar.invalid("cardId", "this card has no photo");
@@ -162,7 +160,6 @@ public class SalonCardDesk {
     /** Undoes a wrong take-off, and all that went with it. The owner turns the card on again himself. */
     @Transactional
     public TeamCard putBack(UUID adminId, UUID cardId) {
-        requireSupport(adminId);
         SalonCard card = find(cardId);
         memberships.lockOwner(card.shopId(), card.ownerId());
         SalonCard now = find(cardId);

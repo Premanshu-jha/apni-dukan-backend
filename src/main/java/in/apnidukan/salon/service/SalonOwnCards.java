@@ -496,7 +496,7 @@ public class SalonOwnCards {
 
     /** The photos he says were made with AI, on any card he has now: none of them may stand for the salon without saying so. */
     Set<UUID> madeWithAi(UUID shopId) {
-        return store.current(shopId).stream().map(SalonCard::content).filter(CardContent::madeWithAi)
+        return store.current(shopId).stream().filter(c -> c.kind() == CardKind.NEXT_VISIT).map(SalonCard::content).filter(CardContent::madeWithAi)
                 .map(CardContent::photoFileId).collect(Collectors.toSet());
     }
 

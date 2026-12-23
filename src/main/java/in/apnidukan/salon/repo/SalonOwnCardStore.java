@@ -223,7 +223,7 @@ public class SalonOwnCardStore {
             return null;
         }
         return jdbc.query("SELECT CASE WHEN EXISTS (SELECT 1 FROM shop_photos p WHERE p.shop_id = s.id AND p.file_id = ? "
-                        + "AND p.kind = 'INSIDE' AND p.shown) THEN ?::uuid ELSE " + FRONT + " END FROM shops s WHERE s.id = ?",
+                        + "AND p.kind = 'INSIDE') THEN ?::uuid ELSE " + FRONT + " END FROM shops s WHERE s.id = ?",
                 rs -> rs.next() ? rs.getObject(1, UUID.class) : null, chosen, chosen, shopId);
     }
 

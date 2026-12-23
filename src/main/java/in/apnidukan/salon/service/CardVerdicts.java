@@ -138,9 +138,8 @@ class CardVerdicts {
     @Transactional
     public boolean locked(Taken t, By by, CardRefusal reason, WhyLocked why) {
         CardCheck c = t.check();
-        hold(c).ifPresent(n -> refuse(n, CardPart.PICTURE, reason,
-                () -> checks.refused(t, by, CardPart.PICTURE, reason, now())));
-        return lock(c.picture(), c.shopId(), c.ownerId(), why, null);
+        return hold(c).filter(n -> refuse(n, CardPart.PICTURE, reason,
+                () -> checks.refused(t, by, CardPart.PICTURE, reason, now()))).isPresent() && lock(c.picture(), c.shopId(), c.ownerId(), why, null);
     }
 
     /** Our team says yes. False: decided already, or he chose something else. */
@@ -251,7 +250,6 @@ class CardVerdicts {
         List<SalonCard> off = cards.endWith(shopId, ownerId, picture, words, part == CardPart.PICTURE ? CardOffReason.PICTURE
                 : CardOffReason.WORDS, now());
         if (!off.isEmpty()) {
-            notifications.listsChanged(sends.peopleWith(off.stream().map(SalonCard::id).toList()));
             off.stream().filter(SalonCard::current).forEach(c -> notifications.queue(SalonCardDesk.notice(c,
                     part == CardPart.PICTURE ? CardOffReason.PICTURE : CardOffReason.WORDS, now())));
         }

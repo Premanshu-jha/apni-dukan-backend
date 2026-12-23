@@ -79,7 +79,7 @@ public class CardSendStore {
                         + "AND " + SalonOwnCardStore.BY_ITS_OWNER + " AS available, "
                         + "CASE WHEN d.photo_file_id = COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) "
                         + "OR EXISTS (SELECT 1 FROM shop_photos p WHERE p.shop_id = s.id AND p.file_id = d.photo_file_id "
-                        + "AND p.kind = 'INSIDE' AND p.shown) OR (c.design = 0 AND c.photo_file_id = d.photo_file_id) "
+                        + "AND p.kind = 'INSIDE') OR (c.design = 0 AND c.photo_file_id = d.photo_file_id) "
                         + "THEN d.photo_file_id END AS photo, "
                         + "CASE WHEN c.show_phone AND EXISTS (SELECT 1 FROM salon_cards n WHERE n.shop_id = c.shop_id "
                         + "AND n.kind = c.kind AND n.is_current AND n.show_phone AND n.owner_id = c.owner_id) "

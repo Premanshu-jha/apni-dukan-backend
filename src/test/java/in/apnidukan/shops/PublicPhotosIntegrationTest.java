@@ -239,6 +239,21 @@ class PublicPhotosIntegrationTest {
         assertThat(publicKeys()).hasSize(3).doesNotContain(gone);
     }
 
+    @Test
+    void probeAPhotoSaidToBeMadeWithAiSaysSoOnTheOtherCardToo() {
+        approvedFirst();
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now()) ON CONFLICT (shop_id) "
+                + "DO UPDATE SET plan = 'GROW'", salon);
+        job.runOnce();
+        Reply r = put("/salon/cards/BIRTHDAY", Map.of("design", 6, "line", "WARM", "photoFileId", front, "madeWithAi", true),
+                owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        card(inside.get(0), false);
+        jdbc.update("DELETE FROM shop_photos WHERE file_id = ?", inside.get(0));   // the front one goes in its place
+        assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(front));
+        assertThat(field(web("card"), "madeWithAi")).as("PROBE3 the front photo he said was made with AI").isEqualTo(true);
+    }
+
     /** The check of own pictures and words is off here, as on a server without its settings. */
     @Test
     void withTheCheckOffOwnWordsAndPicturesWaitForNobodyTheyAreRefused() {

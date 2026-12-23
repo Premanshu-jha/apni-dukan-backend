@@ -8,7 +8,6 @@ import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.SalonCard;
-import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.CardCheckStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore.Next;
@@ -20,7 +19,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
@@ -96,11 +94,10 @@ class CardChecks {
         if (!settings.on()) {
             return OwnAllowed.OFF;
         }
-        if (checks.anyLocked(shopId, ownerId) || checks.strikesSince(shopId, ownerId, now.minus(MONTH)) >= STOP_AT) {
+        if (checks.anyLocked(shopId, ownerId) || checks.strikesSince(shopId, ownerId, now.minus(Duration.ofDays(365))) >= STOP_AT) {
             return OwnAllowed.STOPPED;
         }
-        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
-        if (checks.startedSince(shopId, ownerId, today.atStartOfDay(SalonTime.ZONE).toInstant()) >= A_DAY) {
+        if (checks.startedSince(shopId, ownerId, now.minus(Duration.ofDays(1))) >= A_DAY) {
             return OwnAllowed.DAY_LIMIT;
         }
         return checks.startedSince(shopId, ownerId, now.minus(MONTH)) >= IN_30_DAYS ? OwnAllowed.MONTH_LIMIT
