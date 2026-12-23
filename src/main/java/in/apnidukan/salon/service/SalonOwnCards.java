@@ -40,6 +40,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -370,19 +371,51 @@ public class SalonOwnCards {
     // ---------- with the messages ----------
 
     /**
-     * The card to go with one message now; empty: the message goes with words only. A line that isn't true of the salon any
-     * more, and a photo that isn't there, are put right here (CardLine.trueFor, SalonOwnCardStore.photoNow).
+     * A card that goes out, as it is at this moment.
+     * @param photoFileId the photo it shows now; null: none
      */
-    Optional<Outgoing> outgoing(UUID shopId, CardKind kind, SalonPlan plan) {
+    record Going(SalonCard card, CardLine line, List<String> services, UUID photoFileId) {
+        Going {
+            services = List.copyOf(services);
+        }
+
+        /** His tick is of the photo he chose, not of the front one in its place. */
+        boolean madeWithAi() {
+            return card.content().madeWithAi() && card.content().photoFileId().equals(photoFileId);
+        }
+    }
+
+    /**
+     * The salon's card of this kind while it goes out; empty: its plan has none, he stopped it, or our team took it off. A
+     * line that isn't true of the salon any more, and a photo that isn't there, are put right here (CardLine.trueFor,
+     * SalonOwnCardStore.photoNow).
+     */
+    Optional<Going> going(UUID shopId, CardKind kind, SalonPlan plan) {
         if (!sends(plan)) {
             return Optional.empty();
         }
         return store.current(shopId, kind).filter(SalonCard::goesOut).map(c -> {
             CardLine line = c.content().line() == null ? null : trueLine(shopId, c.content().line());
-            return new Outgoing(UUID.randomUUID(), c.id(), shopId, kind, line,
-                    line == CardLine.SERVICES ? services(shopId) : List.of(),
+            return new Going(c, line, line == CardLine.SERVICES ? services(shopId) : List.of(),
                     store.photoNow(shopId, c.content().photoFileId()));
         });
+    }
+
+    /** The card to go with one message now; empty: the message goes with words only. */
+    Optional<Outgoing> outgoing(UUID shopId, CardKind kind, SalonPlan plan) {
+        return going(shopId, kind, plan).map(g -> new Outgoing(UUID.randomUUID(), g.card().id(), shopId, kind, g.line(),
+                g.services(), g.photoFileId()));
+    }
+
+    /** The card for the next visit, for the salon's web page. */
+    Optional<Going> onWebPage(UUID shopId) {
+        return going(shopId, CardKind.NEXT_VISIT, features.plan(shopId));
+    }
+
+    /** The photos he says were made with AI, on any card he has now: none of them may stand for the salon without saying so. */
+    Set<UUID> madeWithAi(UUID shopId) {
+        return store.current(shopId).stream().map(SalonCard::content).filter(CardContent::madeWithAi)
+                .map(CardContent::photoFileId).collect(Collectors.toSet());
     }
 
     /** It went: in the transaction that writes the message. */

@@ -3,6 +3,8 @@ package in.apnidukan.salon.api;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonRegistrationViews.RegistrationShown;
+import in.apnidukan.salon.domain.CardLine;
+import in.apnidukan.salon.domain.SocialLink;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -29,13 +31,17 @@ public final class SalonWebPageViews {
      * @param frontPhotoUrl     its front photo, a link that doesn't run out; null: none (yet)
      * @param insidePhotoUrls   as frontPhotoUrl, at most 6, in order
      * @param previewPhotoUrl   the picture for a link's preview; null: none may be used
+     * @param card              the salon's own card for the next visit, while it goes with its reminders; null: none
+     * @param link              the salon's video or page, with that card; null: none
+     * @param shopNumber        for the Play Store link only
      * @param day               only when a day was asked for
      * @param keepSeconds       how long this answer may be kept
      */
     public record WebPage(UUID id, String name, String area, String city, SalonCategory category, WebRating rating,
                           WebHours hours, boolean takingBookings, Instant pausedUntil, String mapLink,
                           List<WebService> services, RegistrationShown registration, String frontPhotoUrl,
-                          List<String> insidePhotoUrls, String previewPhotoUrl, WebDay day, long keepSeconds) {
+                          List<String> insidePhotoUrls, String previewPhotoUrl, WebCard card, SocialLink link,
+                          long shopNumber, WebDay day, long keepSeconds) {
 
         public WebPage {
             services = List.copyOf(services);
@@ -44,7 +50,23 @@ public final class SalonWebPageViews {
 
         public WebPage with(WebDay asked, long seconds) {
             return new WebPage(id, name, area, city, category, rating, hours, takingBookings, pausedUntil, mapLink, services,
-                    registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, asked, seconds);
+                    registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, card, link, shopNumber, asked, seconds);
+        }
+    }
+
+    /**
+     * What the page needs to draw the card, as MessageCards.MessageCard.
+     * @param design     the drawing's number
+     * @param line       a ready line's code; null with words, or for none
+     * @param services   the names in the line SERVICES
+     * @param photoUrl   a link that doesn't run out, as frontPhotoUrl; null: draw it without a photo
+     * @param madeWithAi the photo must say "Made with AI"
+     */
+    public record WebCard(int design, CardLine line, String words, List<String> services, String photoUrl,
+                          boolean madeWithAi) {
+
+        public WebCard {
+            services = List.copyOf(services);
         }
     }
 

@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The public links of a salon's photos (see {@link PublicPhotos}): of the photos customers see at this moment, those whose
@@ -31,6 +32,8 @@ public class ShopPublicPhotos implements PublicPhotos {
         }
         List<Shown> shown = store.shown(shopId);
         return new Links(shown.stream().filter(Shown::front).map(s -> files.url(s.key())).findFirst().orElse(null),
-                shown.stream().filter(s -> !s.front()).map(s -> files.url(s.key())).toList());
+                shown.stream().filter(s -> !s.front()).map(s -> files.url(s.key())).toList(),
+                // A photo that is both the front one and an inside one has one copy
+                shown.stream().collect(Collectors.toMap(Shown::fileId, s -> files.url(s.key()), (one, same) -> one)));
     }
 }

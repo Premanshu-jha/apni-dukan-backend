@@ -2,12 +2,14 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.context.PublicPhotos;
 import in.apnidukan.common.context.ReviewAccounts;
+import in.apnidukan.common.context.SalonLinks;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.salon.api.BookingResponses.CardFacts;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonWebPageViews.DayState;
+import in.apnidukan.salon.api.SalonWebPageViews.WebCard;
 import in.apnidukan.salon.api.SalonWebPageViews.WebDay;
 import in.apnidukan.salon.api.SalonWebPageViews.WebFree;
 import in.apnidukan.salon.api.SalonWebPageViews.WebHours;
@@ -37,7 +39,9 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -65,11 +69,13 @@ public class SalonWebPageReads {
     private final SalonCardStore cards;
     private final SalonRegistrations registrations;
     private final PublicPhotos photos;
+    private final SalonOwnCards ownCards;
+    private final SalonLinks links;
     private final Clock clock;
 
     public SalonWebPageReads(ShopDirectory shops, ReviewAccounts reviewAccounts, SalonSetups setups, SalonCalendar calendar,
                       SalonLoads loads, SalonCardStore cards, SalonRegistrations registrations, PublicPhotos photos,
-                      Clock clock) {
+                      SalonOwnCards ownCards, SalonLinks links, Clock clock) {
         this.shops = shops;
         this.reviewAccounts = reviewAccounts;
         this.setups = setups;
@@ -78,6 +84,8 @@ public class SalonWebPageReads {
         this.cards = cards;
         this.registrations = registrations;
         this.photos = photos;
+        this.ownCards = ownCards;
+        this.links = links;
         this.clock = clock;
     }
 
@@ -105,18 +113,43 @@ public class SalonWebPageReads {
                 .filter(o -> !today.equals(o.endsOn()) || o.toMin() == null || o.toMin() > minute).toList();
         List<WebService> services = current.setup().bookable().stream()
                 .map(s -> service(current.setup(), s, offers)).toList();
-        PublicPhotos.Links links = photos.of(salonId);
+        PublicPhotos.Links pictures = photos.of(salonId);
+        // Nothing to come back for while it takes no bookings
+        SalonOwnCards.Going own = current.closedAt(now) ? null : ownCards.onWebPage(salonId).orElse(null);
         WebPage page = new WebPage(card.id(), card.name(), card.area(), card.city(), card.category(),
                 rating(shown.rating()), hours(shown, stored, minute), !current.closedAt(now),
                 // A salon that takes none for another reason has no end to name
                 paused && !current.lapsedAt(now) ? current.pausedUntil() : null, SalonNotices.mapLink(card), services,
-                registrations.shown(salonId), links.front(), links.inside(), links.front(), null, 0);
+                registrations.shown(salonId), pictures.front(), pictures.inside(), preview(pictures, ownCards.madeWithAi(salonId)),
+                own == null ? null : card(own, pictures), own == null ? null : own.card().content().link(),
+                links.number(salonId), null, 0);
         // shown.today() is there only with stored hours
         Instant changesAt = Stream.of(tomorrow, paused ? current.pausedUntil() : null,
                         shown.today() == null ? null : midnight.plusSeconds(60L * stored.openMin()),
                         shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin()))
                 .filter(Objects::nonNull).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(tomorrow);
         return Optional.of(new Facts(page, changesAt));
+    }
+
+    /** Its photo is one of the salon's own, so it has a public copy already; while that isn't up, the card has none. */
+    private static WebCard card(SalonOwnCards.Going own, PublicPhotos.Links pictures) {
+        String photo = own.photoFileId() == null ? null : pictures.byFile().get(own.photoFileId());
+        return new WebCard(own.card().content().design(), own.line(), own.card().content().words(), own.services(), photo,
+                photo != null && own.madeWithAi());
+    }
+
+    /**
+     * The front photo, unless the owner said on a card that it was made with AI: a link's preview can't say that. Then the
+     * first other photo.
+     */
+    static String preview(PublicPhotos.Links pictures, Set<UUID> madeWithAi) {
+        if (madeWithAi.isEmpty()) {
+            return pictures.front();
+        }
+        Set<String> not = madeWithAi.stream().map(pictures.byFile()::get).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        return Stream.concat(Stream.ofNullable(pictures.front()), pictures.inside().stream()).filter(p -> !not.contains(p))
+                .findFirst().orElse(null);
     }
 
     private static WebRating rating(RatingSummary r) {
