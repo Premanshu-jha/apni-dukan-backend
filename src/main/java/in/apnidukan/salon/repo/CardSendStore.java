@@ -8,13 +8,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Array;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -137,43 +140,71 @@ public class CardSendStore {
         });
     }
 
-    /** How many cards this person told us about since then. */
+    /** How often this person told us about cards since then; one told again counts each time. */
     public int reportsSince(UUID userId, Instant since) {
-        Integer n = jdbc.queryForObject("SELECT count(*) FROM salon_card_sends WHERE user_id = ? AND reported_at > ?",
-                Integer.class, userId, AppointmentStore.at(since));
+        Integer n = jdbc.queryForObject("SELECT COALESCE(sum(told_times), 0)::int FROM salon_card_sends WHERE user_id = ? "
+                + "AND told_at > ?", Integer.class, userId, AppointmentStore.at(since));
         return n == null ? 0 : n;
     }
 
+    /**
+     * What a person told us about a card.
+     * @param id the row it is on
+     * @param at the last time
+     */
+    public record Told(UUID id, String reason, Instant at) {
+        public boolean notRight() {
+            return "NOT_RIGHT".equals(reason);
+        }
+    }
+
+    /** About this card in their messages. */
+    public Optional<Told> told(UUID userId, UUID id) {
+        return jdbc.query("SELECT id, report_reason, told_at FROM salon_card_sends WHERE user_id = ? AND id = ? "
+                + "AND reported_at IS NOT NULL", CardSendStore::told, userId, id).stream().findFirst();
+    }
+
+    /** About this ad. */
+    public Optional<Told> toldAd(UUID userId, UUID cardId) {
+        return jdbc.query("SELECT id, report_reason, told_at FROM salon_card_sends WHERE user_id = ? AND card_id = ? "
+                + "AND reported_at IS NOT NULL ORDER BY report_reason = 'NOT_RIGHT' DESC, told_at DESC LIMIT 1",
+                CardSendStore::told, userId, cardId).stream().findFirst();
+    }
+
+    private static Told told(ResultSet rs, int i) throws SQLException {
+        return new Told(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, OffsetDateTime.class).toInstant());
+    }
+
+    /**
+     * They told us about it, the first time or again; our team is emailed each time. "Isn't right to show" stays so, whatever
+     * they say next, and its hour goes on from the first time until our team has looked: telling us again never makes it later.
+     */
     public void report(UUID userId, UUID id, String reason, Instant now) {
-        jdbc.update("UPDATE salon_card_sends SET reported_at = ?, report_reason = ? WHERE user_id = ? AND id = ? "
-                + "AND reported_at IS NULL", AppointmentStore.at(now), reason, userId, id);
-    }
-
-    /** Whether this person told us about this ad. */
-    public boolean reportedAd(UUID userId, UUID cardId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_card_sends WHERE user_id = ? "
-                + "AND card_id = ? AND reported_at IS NOT NULL)", Boolean.class, userId, cardId));
-    }
-
-    /** Whether they said it isn't right to show: then it is gone for them. */
-    public boolean saidNotRight(UUID userId, UUID cardId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_card_sends WHERE user_id = ? "
-                + "AND card_id = ? AND report_reason = 'NOT_RIGHT')", Boolean.class, userId, cardId));
+        jdbc.update("UPDATE salon_card_sends SET reported_at = CASE WHEN report_reason = 'NOT_RIGHT' AND found_fine_at IS NULL "
+                + "THEN reported_at ELSE ? END, report_reason = CASE WHEN report_reason = 'NOT_RIGHT' THEN report_reason ELSE ? "
+                + "END, report_told_at = NULL, told_at = ?, told_times = told_times + 1 WHERE user_id = ? AND id = ?",
+                AppointmentStore.at(now), reason, AppointmentStore.at(now), userId, id);
     }
 
     /** They told us about an ad: nothing was sent, so the row says only that. */
     public void reportAd(UUID id, UUID userId, UUID cardId, UUID shopId, String reason, Instant now) {
-        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at, reported_at, report_reason) "
-                + "VALUES (?, ?, ?, ?, 'NEW_PEOPLE', ?, ?, ?)", id, cardId, userId, shopId, AppointmentStore.at(now),
-                AppointmentStore.at(now), reason);
+        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at, reported_at, report_reason, "
+                + "told_at, told_times) SELECT ?, ?, ?, ?, 'NEW_PEOPLE', n.at, n.at, ?, n.at, 1 FROM (SELECT ?::timestamptz AS at) n",
+                id, cardId, userId, shopId, reason, AppointmentStore.at(now));
     }
 
     /**
-     * Reports that a card isn't right to show, which our team wasn't emailed about: taken by this server. @return how many
+     * Reports our team wasn't emailed about: taken by this server.
+     * @param notRight those that say a card isn't right to show
      */
-    public int takeUntold(Instant now) {
-        return jdbc.update("UPDATE salon_card_sends SET report_told_at = ? WHERE reported_at IS NOT NULL "
-                + "AND report_reason = 'NOT_RIGHT' AND report_told_at IS NULL", AppointmentStore.at(now));
+    public record Untold(int notRight, int others) {
+    }
+
+    public Untold takeUntold(Instant now) {
+        List<String> reasons = jdbc.queryForList("UPDATE salon_card_sends SET report_told_at = ? WHERE reported_at IS NOT NULL "
+                + "AND report_told_at IS NULL RETURNING report_reason", String.class, AppointmentStore.at(now));
+        int notRight = (int) reasons.stream().filter("NOT_RIGHT"::equals).count();
+        return new Untold(notRight, reasons.size() - notRight);
     }
 
     /** The email reached nobody: told again in the next round. */
@@ -220,6 +251,20 @@ public class CardSendStore {
                 (rs, i) -> rs.getObject(1, UUID.class));
     }
 
+    /** How many people got or saw one of these versions of a salon's cards, without the salon's own. */
+    public int viewers(UUID shopId, Collection<UUID> cardIds) {
+        Integer n = jdbc.query("SELECT count(*)::int FROM (SELECT user_id FROM salon_card_sends WHERE card_id = ANY (?) "
+                + "UNION SELECT user_id FROM salon_ad_seen WHERE shop_id = ? AND card_id = ANY (?)) p WHERE NOT EXISTS "
+                + "(SELECT 1 FROM shop_members m WHERE m.shop_id = ? AND m.user_id = p.user_id)", ps -> {
+                    Array ids = ps.getConnection().createArrayOf("uuid", cardIds.toArray());
+                    ps.setArray(1, ids);
+                    ps.setObject(2, shopId);
+                    ps.setArray(3, ids);
+                    ps.setObject(4, shopId);
+                }, rs -> rs.next() ? rs.getInt(1) : 0);
+        return n == null ? 0 : n;
+    }
+
     // ---------- clean-up ----------
 
     /** A deleted account: every card it got, and what it did with them. */
@@ -227,9 +272,10 @@ public class CardSendStore {
         jdbc.update("DELETE FROM salon_card_sends WHERE user_id = ?", userId);
     }
 
-    /** Up to {@code max} rows sent before then (ix_salon_card_sends_sent). */
+    /** Up to {@code max} rows sent before then (ix_salon_card_sends_sent); a report stays as long from when it came. */
     public int purge(Instant before, int max) {
         return jdbc.update("DELETE FROM salon_card_sends WHERE id IN (SELECT id FROM salon_card_sends WHERE sent_at < ? "
-                + "LIMIT ? FOR UPDATE SKIP LOCKED)", AppointmentStore.at(before), max);
+                + "AND (told_at IS NULL OR told_at < ?) LIMIT ? FOR UPDATE SKIP LOCKED)", AppointmentStore.at(before),
+                AppointmentStore.at(before), max);
     }
 }

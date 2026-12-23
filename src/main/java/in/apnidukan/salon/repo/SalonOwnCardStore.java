@@ -391,6 +391,10 @@ public class SalonOwnCardStore {
      * @param fineAt  when our team last found nothing wrong with what was reported; null: never
      */
     public record Seen(SalonCard card, String salonName, long shopCode, int reports, Instant lastReport, Instant fineAt) {
+        /** Since when our team should look at it. */
+        public Instant since() {
+            return lastReport != null ? lastReport : card.hiddenAt();
+        }
     }
 
     private static final String SEEN = "SELECT c.*, s.name AS salon_name, s.shop_code, r.reports, r.last_report "
@@ -432,15 +436,35 @@ public class SalonOwnCardStore {
     }
 
     /**
-     * Those customers told us about, not taken off: the hidden ones first, then the latest report (ix_salon_card_sends_reported). Not one our team
-     * found fine, until somebody tells us again.
+     * The cards our team must look at ({@code w}): those customers told us about ({@code r}) since they were last found fine,
+     * and every hidden one, also when who told us has deleted their account since. Of the hidden ones without a report of
+     * their own: not one that nobody has or gets, nor one that is seen with a card on this list (CardHideStore.SEEN_WITH).
      */
-    public List<Seen> reported(int most) {
-        return jdbc.query(SEEN + "JOIN (SELECT card_id, count(*)::int AS reports, max(reported_at) AS last_report "
-                        + "FROM salon_card_sends WHERE reported_at IS NOT NULL GROUP BY card_id) r ON r.card_id = c.id "
-                        + "WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL AND (c.fine_to IS NULL OR r.last_report > c.fine_to) "
-                        + "ORDER BY c.hidden_at IS NULL, r.last_report DESC, c.id LIMIT ?",
-                (rs, i) -> seen(rs), most);
+    private static final String TO_LOOK_AT = "FROM (SELECT card_id FROM salon_card_sends WHERE reported_at IS NOT NULL "
+            + "UNION SELECT id FROM salon_cards WHERE hidden_at IS NOT NULL) w JOIN salon_cards c ON c.id = w.card_id "
+            + "JOIN shops s ON s.id = c.shop_id CROSS JOIN LATERAL (SELECT count(d.reported_at)::int AS reports, "
+            + "max(d.reported_at) AS last_report, COALESCE(bool_or(d.report_reason = 'NOT_RIGHT' "
+            + "AND (c.fine_to IS NULL OR d.reported_at > c.fine_to)), false) AS not_right, count(*) AS sent "
+            + "FROM salon_card_sends d WHERE d.card_id = c.id) r WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL "
+            + "AND (r.last_report IS NOT NULL AND (c.fine_to IS NULL OR r.last_report > c.fine_to) "
+            + "OR c.hidden_at IS NOT NULL AND (c.is_current OR r.sent > 0) AND NOT EXISTS (SELECT 1 FROM salon_cards o "
+            + "JOIN salon_card_sends t ON t.card_id = o.id AND (o.fine_to IS NULL OR t.reported_at > o.fine_to) "
+            + "WHERE o.shop_id = c.shop_id AND o.taken_off_at IS NULL AND o.ended_at IS NULL AND " + CardHideStore.SEEN_WITH
+            + "))";
+
+    private static final String FIRST_TO_LOOK_AT = " ORDER BY NOT r.not_right, c.hidden_at IS NULL, "
+            + "COALESCE(r.last_report, c.hidden_at) DESC, c.id ";
+
+    /** Those somebody says aren't right to show first, hidden or not; then the other hidden ones; then the latest report. */
+    public List<Seen> reported(int from, int most) {
+        return jdbc.query("SELECT c.*, s.name AS salon_name, s.shop_code, r.reports, r.last_report " + TO_LOOK_AT
+                + FIRST_TO_LOOK_AT + "LIMIT ? OFFSET ?", (rs, i) -> seen(rs), most, from);
+    }
+
+    /** How many there are in all. */
+    public int reported() {
+        Integer n = jdbc.queryForObject("SELECT count(*)::int " + TO_LOOK_AT, Integer.class);
+        return n == null ? 0 : n;
     }
 
     /**
