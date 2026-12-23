@@ -13,7 +13,8 @@ public interface PublicPhotos {
     /**
      * @param front  its front photo; null: none, or its copy isn't there yet
      * @param inside those from inside, in order
-     * @param byFile all of them, by the photo's file: for something else of the salon's that shows one of them (its card)
+     * @param byFile all of them, by the photo's file: for its card, which shows one of them
+     *               or the owner's own picture (only here, never among the salon's photos)
      */
     record Links(String front, List<String> inside, Map<UUID, String> byFile) {
         public static final Links NONE = new Links(null, List.of(), Map.of());

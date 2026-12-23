@@ -121,7 +121,7 @@ public class SalonWebPageReads {
                 // A salon that takes none for another reason has no end to name
                 paused && !current.lapsedAt(now) ? current.pausedUntil() : null, SalonNotices.mapLink(card), services,
                 registrations.shown(salonId), pictures.front(), pictures.inside(), preview(pictures, ownCards.madeWithAi(salonId)),
-                own == null ? null : card(own, pictures), own == null ? null : own.card().content().link(),
+                card(own, pictures), own == null ? null : own.card().content().link(),
                 links.number(salonId), null, 0);
         // shown.today() is there only with stored hours
         Instant changesAt = Stream.of(tomorrow, paused ? current.pausedUntil() : null,
@@ -131,9 +131,18 @@ public class SalonWebPageReads {
         return Optional.of(new Facts(page, changesAt));
     }
 
-    /** Its photo is one of the salon's own, so it has a public copy already; while that isn't up, the card has none. */
+    /**
+     * Its photo is one of the salon's, so it has a public copy already; while that isn't up, the card has none. A card that
+     * is only his own picture waits for its copy (PublicPhotosJob, a minute): null until then.
+     */
     private static WebCard card(SalonOwnCards.Going own, PublicPhotos.Links pictures) {
+        if (own == null) {
+            return null;
+        }
         String photo = own.photoFileId() == null ? null : pictures.byFile().get(own.photoFileId());
+        if (photo == null && own.card().content().own()) {
+            return null;
+        }
         return new WebCard(own.card().content().design(), own.line(), own.card().content().words(), own.services(), photo,
                 photo != null && own.madeWithAi());
     }

@@ -14,8 +14,15 @@ public class PublicPhotoStore {
     public record Copy(UUID fileId, String key, boolean up) {
     }
 
+    /** Where a photo of the salon is seen. */
+    public enum Place {
+        FRONT, INSIDE,
+        /** The owner's own picture, on his card for the next visit; never among the salon's photos. */
+        CARD
+    }
+
     /** A copy the salon's page may show now. */
-    public record Shown(UUID fileId, boolean front, String key) {
+    public record Shown(UUID fileId, Place place, String key) {
     }
 
     /** A salon to look at. @param version as the change that asked for it left it */
@@ -28,21 +35,25 @@ public class PublicPhotoStore {
     /**
      * What customers see of a live salon now: the front photo a person approved last, then the inside ones they approved. A
      * front photo from before photos were checked one by one counts unless it waits for a person or was sent back.
-     * Parameters: the shop's id, twice.
+     * And his own picture while it is on the card for the next visit: checked, on and not taken off (V291).
+     * Parameters: the shop's id, three times.
      */
-    private static final String SEEN = "SELECT x.file_id, x.front, x.position, x.in_use FROM ("
-            + "SELECT COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) AS file_id, true AS front, 0 AS position, "
+    private static final String SEEN = "SELECT x.file_id, x.place, x.position, x.in_use FROM ("
+            + "SELECT COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) AS file_id, 'FRONT' AS place, 0 AS position, "
             + "true AS in_use FROM shops s WHERE s.id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' "
             + "AND (s.shown_photo_file_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM shop_photos w WHERE w.shop_id = s.id "
             + "AND w.kind = 'FRONT' AND w.file_id = s.shop_photo_file_id AND w.state <> 'OK')) "
-            + "UNION ALL (SELECT p.file_id, false, p.position, p.in_use FROM shop_photos p JOIN shops s ON s.id = p.shop_id "
+            + "UNION ALL (SELECT p.file_id, 'INSIDE', p.position, p.in_use FROM shop_photos p JOIN shops s ON s.id = p.shop_id "
             + "WHERE p.shop_id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' AND p.kind = 'INSIDE' AND p.shown "
-            + "ORDER BY p.position, p.in_use DESC, p.file_id LIMIT " + INSIDE_MOST + ")) x "
+            + "ORDER BY p.position, p.in_use DESC, p.file_id LIMIT " + INSIDE_MOST + ") "
+            + "UNION ALL (SELECT c.photo_file_id, 'CARD', 0, true FROM salon_cards c JOIN shops s ON s.id = c.shop_id "
+            + "WHERE c.shop_id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' AND c.is_current AND c.is_on "
+            + "AND c.kind = 'NEXT_VISIT' AND c.design = 0 AND c.check_state = 'OK' AND c.taken_off_at IS NULL)) x "
             + "WHERE x.file_id IS NOT NULL";
 
-    private static final String SHOWN = "SELECT v.file_id, v.front, c.object_key FROM (" + SEEN + ") v JOIN public_photos c "
+    private static final String SHOWN = "SELECT v.file_id, v.place, c.object_key FROM (" + SEEN + ") v JOIN public_photos c "
             + "ON c.file_id = v.file_id AND c.put_at IS NOT NULL "
-            + "ORDER BY v.front DESC, v.position, v.in_use DESC, v.file_id";
+            + "ORDER BY CASE v.place WHEN 'FRONT' THEN 0 WHEN 'INSIDE' THEN 1 ELSE 2 END, v.position, v.in_use DESC, v.file_id";
 
     private final JdbcTemplate jdbc;
 
@@ -52,13 +63,13 @@ public class PublicPhotoStore {
 
     /** The files customers see of this salon now (none unless it is live); one may be in it twice. */
     public List<UUID> seen(UUID shopId) {
-        return jdbc.query(SEEN, (rs, i) -> rs.getObject("file_id", UUID.class), shopId, shopId);
+        return jdbc.query(SEEN, (rs, i) -> rs.getObject("file_id", UUID.class), shopId, shopId, shopId);
     }
 
     /** Of those, the ones whose copy is up, the front one first. */
     public List<Shown> shown(UUID shopId) {
         return jdbc.query(SHOWN, (rs, i) -> new Shown(rs.getObject("file_id", UUID.class),
-                rs.getBoolean("front"), rs.getString("object_key")), shopId, shopId);
+                Place.valueOf(rs.getString("place")), rs.getString("object_key")), shopId, shopId, shopId);
     }
 
     public List<Copy> copies(UUID shopId) {
