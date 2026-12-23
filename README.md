@@ -739,7 +739,7 @@ are worked out from exactly these. Anyone in the salon can read the setup; only 
 | `POST /api/v1/salon/services/batch` | `{services: [...]}` (1–30, each as for one): all or none, 201 with them in the order sent; without `sortOrder` they go after the salon's services in that order (also for one added alone), so lists and cards show them as added, not alphabetically. The same name twice in the list: 400 `VALIDATION_FAILED` naming `services[i].name`; one an active service already has: 409 `SERVICE_NAME_TAKEN`; the limit counts them all (409 `TOO_MANY_SERVICES`) |
 | `GET /api/v1/salon/service-catalog` | Anyone in the salon: the common services to tick at registration, `[{name, durationMinutes, returnAfterDays}]` (suggestions only; the owner sets the prices) |
 | `GET` / `PUT /api/v1/salon/hours` | The salon's opening hours: `{version, days: [{weekday, open, close}]}`, a weekday left out is closed (its weekly off), `version` null while none are set. `PUT {version, days, trimStaffHours?}` (owner) replaces the week: one block a day on 15-minute steps, close after open (up to `"24:00"`), at least one day; 409 `HOURS_CHANGED` for a stale version. Barbers whose hours fall outside: 409 `STAFF_HOURS_OUTSIDE` with `details.staff [{staffId, name}]`, or with `trimStaffHours: true` their hours are cut to fit (409 `BOOKINGS_IN_THE_WAY`, nothing saved, if that would strand an upcoming booking). Festival holidays are closed days (`/salon/closures`) |
-| `PATCH /api/v1/salon/services/{id}` | Edit, or `"active": false` to switch off (kept for old bookings). Send `version`; 409 `SERVICE_CHANGED` if stale |
+| `PATCH /api/v1/salon/services/{id}` | Edit, or `"active": false` to switch off (kept for old bookings). Send `version`; 409 `SERVICE_CHANGED` if stale. `priceChecked: false` asks about a price under half the old one first: 409 `PRICE_UNDER_HALF` |
 | `GET` / `POST /api/v1/salon/staff` | Barbers with their `serviceIds`, `hours`, `loginPhone`, `photoFileId` / add one: `name`, and optionally `phone` to give him his own sign-in |
 | `PATCH /api/v1/salon/staff/{id}` | Rename, or `"active": false` when a barber leaves (409 `STAFF_HAS_BOOKINGS` while he has upcoming ones; his sign-in is removed). Switching back on: 409
 `BLOCK_CONFLICTS` if a leave of his runs into a closed day (remove it, switch him on, add it again around that day). Switched back on, his hours are cut to the salon's. Send `version`; 409 `STAFF_CHANGED` if stale. Switching off is the way to pause a contract barber who comes and goes |
@@ -813,7 +813,8 @@ on until switched off.
 A discount the owner publishes whenever he likes (nothing is automatic, and there is no limit on how often): 5 to 50%
 off all the salon's services or some, from a first to a last day (India dates, at most 90 days ahead) and, if he
 likes, only from one time to another each day (15-minute steps). Bookings that **start** inside it are priced with it
-(`SalonOffer.price`: each covered service, to the rupee, half up, never below ₹1); the booking keeps that price
+(`SalonOffer.price`: each covered service at the rupee price fixed when the offer was published, see "The lowest price
+of the 30 days before" below; the list price where that is lower); the booking keeps that price
 (`appointment_services.list_price_paise` and `offer_id`), whatever happens to the offer later. A **move** prices the
 booking again for its new time, from the prices it was booked at before any offer: the offer there if one applies,
 the price without one if not (so an offer's days and hours can't be carried to any time by moving). A walk-in is
@@ -823,7 +824,7 @@ against bookings (like a pause): a booking in progress finishes first, and one a
 | Call | Who | What |
 | --- | --- | --- |
 | `GET /api/v1/salon/offers` | owner, helpers (403 `NOT_ALLOWED` for barbers) | every running or coming offer first (so each can be ended), then the newest ended ones, up to 100 in all: `{offer, state RUNNING/UPCOMING/ENDED, createdAt, endedAt, notified, bookings}` |
-| `POST /api/v1/salon/offers/preview` | owner | `{percentOff, serviceIds (empty: all), startsOn, endsOn, from?, until?}` → `{services [{serviceId, name, pricePaise, offerPricePaise, priceIsFrom}], customers}` after every check below |
+| `POST /api/v1/salon/offers/preview` | owner | `{percentOff, serviceIds (empty: all), startsOn, endsOn, from?, until?}` → `{services [{serviceId, name, pricePaise, offerPricePaise, priceIsFrom, offerPrice, lowestOn}], customers, percentShown, lowerServices}` after every check below |
 | `POST /api/v1/salon/offers` | owner | the same body → 201, and the message goes at once (see below) |
 | `POST /api/v1/salon/offers/{id}/end` | owner | ends it now: new bookings at the normal price; messages still waiting aren't sent. 409 `OFFER_OVER` if it already ended; 404 `OFFER_NOT_FOUND` |
 | `PUT /api/v1/salons/{id}/offer-messages {on}` | a customer | stops (or allows again) one salon's offer messages |
@@ -850,13 +851,15 @@ publishes, at whatever time, with no limit on how often (the owner's choice; cus
 page), to the
 salon's past customers: anyone who completed an online booking there, whose account isn't deleted, who doesn't work in
 the salon, and who hasn't switched offer messages off (for every salon: `salon_customer_prefs.salon_offers`; for this
-one: `salon_offer_mutes`). "20% off at Sharma Hair", "Haircut · 12 Nov – 14 Nov, 12:00–16:00. Book in the app.", opening
+one: `salon_offer_mutes`). "New offer at Sharma Hair", "Haircut ₹160. Lowest in the 30 days before this offer: ₹180. 29
+Dec, 10 AM to 12 PM. See all prices in the app." (`OfferMessage`: up to two really lower services with both prices, the
+others counted, never a percentage; a service nobody at the salon does isn't named). Nothing really lower: no message (`notified` 0). It opens
 `/salons/{salonId}?offer={offerId}` (the app picks the services it covers). `notified` keeps how many. Who to tell is
 read before the salon's locks are taken, through `ix_appointments_completed_customers` (V38), so a big salon's
 publish doesn't hold up its day.
 
-**Customers see it** on the salon's card (`offer {percentOff, startsOn, endsOn}`: the soonest running or coming, the
-biggest of those starting the same day; an offer whose services are all switched off is left out everywhere), on its
+**Customers see it** on the salon's card (`offer {percentOff, startsOn, endsOn, …}`: the soonest running or coming one
+that is really lower (when none is, the soonest), the biggest of those starting the same day; an offer whose services are all switched off is left out everywhere), on its
 page (`offers`, and `offerMessages`: null until they completed a visit
 there, then whether they get its messages), on each service (`offerPricePaise`: the price in its best offer), on each
 free time (`pricePaise`, and `listPricePaise` when an offer applies at that start) and on the booking
@@ -864,8 +867,52 @@ free time (`pricePaise`, and `listPricePaise` when an offer applies at that star
 
 **No extra reads on the hot path:** the offers travel with the salon's setup kept in memory (`SalonSetups`), and
 publishing or ending one moves the salon's `setup_version` (triggers in V37, like a change to its services), so every
-server prices free times and bookings with the current offers at its next read. The cards read the badge in their
-one query per page (`SalonCardStore`). A deleted account's mutes go (`SalonAccountDeletion`).
+server prices free times and bookings with the current offers at its next read. The cards take their offer from the same
+setup, read for the page's busy labels anyway. A deleted account's mutes go (`SalonAccountDeletion`).
+
+### The lowest price of the 30 days before an offer (V282)
+
+From 1 January 2027 the Consumer Protection (E-Commerce) Rules want the lowest price of the 30 days before beside any
+price cut. When an offer is published, each service's list price, offer price and that lowest price are written once to
+`salon_offer_prices` and never change:
+
+- **Offer prices are fixed in rupees, rounded down** (₹101 less 20% is ₹80: ₹81 would be 19.8%), never below ₹1. A list
+  price changed later doesn't move them; where it has fallen to the offer price or below, the list price is charged and
+  there is no offer on that service. A service added later isn't in the offer, "all services" or not (the customer's
+  page then lists the services), nor in the way of another offer. Loyalty rewards still round to the nearest rupee.
+- **The lowest price** is worked out in one place, `LowestPrice`, from the services' history (`salon_services_aud`), the
+  salon's first approval (`shops_aud`) and its earlier offers: (1) the price already in force when the 30 days began
+  counts; (2) times it was switched off don't; (3) a service is found by its id and by its name, so one switched off and
+  added again keeps its past; (4) earlier offers count from publishing until they ended, also for a few hours; (5) "from"
+  prices count by their starting price; (6) only since the salon went live. The 30 days are India days: from midnight 30
+  days before. A service never on offer before they began says "Lowest price before this offer" (`BEFORE_OFFER`); one
+  with no time before the offer has none.
+- **What may be said** is decided in one place, on the line as it is priced (`BookedService.reallyLower`): `lower` is true
+  only when what is **paid** is below the stored lowest and the line's list price (for a booking: the one it was booked
+  at) isn't. Else apps show the price alone: a list price lowered under that lowest after publishing makes neither number
+  the honest one to cross out. The lowest itself never changes, so "Lowest in the 30 days before this offer" is always
+  exactly true. `percentShown` is the percentage only while every service in the offer that customers can book (free ones
+  aside) is lower by at least that much, else null: it can go away while an offer runs. So the same offer repeated within
+  30 days is no price cut the second time. The crossed-out total adds the lowest prices of what is really lower and what
+  is paid for the rest, a loyalty reward included.
+- **Offers from before V282** still running or to come are fixed once, as they were when published, by `OfferPricesJob`
+  (15 seconds after a start, then every 10 minutes: also those an older server published during a deploy). Until then
+  they are the percentage off today's list price, with no lowest price told. A round goes on until none is left (at most 4
+  minutes); one that can't be fixed (no price history) is logged and passed. Ended ones never get rows; for rule 4 they
+  count at the percentage off the list price of the time.
+- **Typing mistakes count too** (₹15 for one minute is the lowest for 30 days), so a new price under half the old one is
+  asked about: `PATCH /salon/services/{id}` with `priceChecked: false` answers 409 `PRICE_UNDER_HALF` and saves nothing;
+  with `true` it saves; left out (older apps) it saves and the answer says `priceUnderHalf: true`. `POST
+  /salon/services` and `/batch` ask the same (per service) against the highest price the name had here in the last 30 days,
+  since a service added again keeps its past.
+
+`offerPrice {serviceId, name, offerId, offerPricePaise, priceIsFrom, lowestPricePaise, lowestPriceIsFrom, lowestPeriod
+LAST_30_DAYS/BEFORE_OFFER, lower}` is the same object in every answer: the preview, an offer's `prices`, the customer's
+services, the free times (`offerPrices`, each start naming its `offerIds`, with `lowestTotalPaise`; a service the
+loyalty reward makes cheaper still is in `rewardServiceIds` and `rewardPrices` instead, never on an offer line), a
+booking's services (with `totalLowestPricePaise`) and the card (`offer.service`, `moreServices`). Under load: publishing adds three reads
+(all by index) inside its lock; browsing and booking none, since the prices travel with the setup in memory; a booking
+read joins them by primary key.
 
 ## Kirana switch
 
@@ -4217,6 +4264,21 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
 
+### API changes for the lowest price before an offer (V282; deploy the backend first; old apps keep working)
+
+Only added fields; what each means is under "The lowest price of the 30 days before an offer".
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /salon/offers/preview` | each service adds `offerPrice`, `lowestOn`; the answer adds `percentShown`, `lowerServices`; `customers` is 0 when no message would go | partner app: both prices per service, no "20% off" when `percentShown` is null, "Publish" when nothing is lower |
+| `/salon/offers…`, `GET /salons/{id}` | `offer` adds `percentShown`, `lower`, `prices`; `allServices` false for customers once a later service isn't in it | never use `percentOff` in customers' words |
+| `GET /salons` | `offer` adds `id`, `from`, `until`, `percentShown`, `lower`, `service`, `moreServices` | customer app: the badge names a price, or shows none |
+| `GET /salons/{id}/services`, `/availability`, booking answers | `offerPrice`; `offerPrices`, `offerIds`, `lowestTotalPaise`; `totalLowestPricePaise` | customer app: cross out the lowest price, never `listPricePaise` |
+| `PATCH /salon/services/{id}`, `POST /salon/services`, `/batch` | optional `priceChecked`; answers add `priceUnderHalf` | partner app: ask before saving |
+| `POST /bookings/{id}/reschedule` | optional `expectedPricePaise`: 409 `PRICE_CHANGED` when the new time costs something else, nothing moved | customer app: send the total shown |
+| `/salon/walk-ins/prices` | unchanged; `listPricePaise` with `pricedAs: OFFER` isn't the lowest price before the offer | partner app: don't cross it out |
+| messages | `BOOKING_OFFER` has new words, and isn't sent when nothing is really lower | none |
+
 ### API changes in this version (deploy the backend first, then the apps)
 
 **Salon offers** (V37–V39; partner app 0.10.0 and customer app 0.10.0 use them; old apps keep working, without offers):
@@ -5224,6 +5286,12 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V282** (the lowest price before an offer): adds the empty `salon_offer_prices` (its keys to `salon_services` and
+`salon_offers` last, checked at once on an empty table), `salon_offers.prices_fixed_at` (nullable, no default: no rewrite)
+and a partial index on the small `salon_offers`. No row is changed: `OfferPricesJob` fills the running and coming offers
+after the start. A rolling deploy and a rollback are fine: an old copy ignores the table (it prices offers by percentage,
+as before), and an offer it publishes is fixed by the job.
 
 **V37–V39** (salon offers): V37 adds the empty `salon_offers`, `salon_offer_services` and `salon_offer_mutes` (their
 keys to shops, users and services added NOT VALID at the end, as in V34), the setup_version triggers on

@@ -1711,3 +1711,46 @@ beside them, learned only from a report of our own message naming both.
 | 34.131 | An online customer's come-back at a Start salon; at a Grow salon | None (SKIPPED PLAN, decided when it goes); in the app at 10:00 with the booking's services in its link | SalonVisitsIT `onStartAnAppCustomersComeBackReminderGoesNowhere`, `theComeBackReminderGoesAtTenOnTheDay…` | OK-tested |
 | 34.132 | 51 new yeses after 21:00 (thank-yous go next morning); a held salon the day after; 60 regulars ticked again | Held by the yes's own day; stays held until a super admin releases it; regulars don't count | WWI `aHoldStaysTheNextDay…`, `regularsTickedAgainDontSetOffTheBrake` | OK-tested |
 | 34.133 | The salon's line: 98765/43210, 98765x43210, 98765,43210; "Ask for Dr. Raju", "Open 10am to 8pm, 20% off" | 400; 200 | WWI `theSalonsLineIsOneShortLine…` | OK-tested |
+
+## 35. The lowest price of the 30 days before an offer (V282; `feat/part-a-2026-12` from main `aef4983`)
+
+Tests: `LPT` = `LowestPriceTest`, `SOT` = `SalonOfferTest`, `OMT` = `OfferMessageTest`, `OVT` = `OfferViewTest`, `OPI` = `OfferPricesIntegrationTest`
+(real Postgres), `SVI` = `SalonVisitsIntegrationTest`. The screens are the apps' own rows.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 35.1 | ₹100 since September, raised to ₹150 on 1 December, offer on 10 December | The lowest is ₹100: the price in force when the 30 days began counts | LPT `thePriceInForceWhen…`, OPI `theSevenSampleCases` | OK-tested |
+| 35.2 | Switched off at ₹80 before the 30 days, on again at ₹120 | ₹120: switched-off time doesn't count; still "Lowest in the 30 days before", as it isn't a new service | LPT `timesItWasSwitchedOff…`, OPI same | OK-tested |
+| 35.3 | Switched off at ₹80, added again under the same name (any capitals) at ₹120; renamed | ₹80; a rename keeps its past | LPT `addedAgain…`, `renamed…`, OPI same | OK-tested |
+| 35.4 | ₹15 typed for ₹150, corrected after a minute | ₹15 for 30 days | LPT `aTypingMistake…`, OPI same | OK-tested (INCONVENIENCE: the app asks first, 35.20) |
+| 35.5 | Fixed ₹200 changed to "from ₹150" | "from ₹150" | LPT `fromPrices…`, OPI same | OK-tested |
+| 35.6 | A service 5 days old; one added at the moment of the offer | `BEFORE_OFFER`; no lowest price, `lower` false, no % | LPT `aServiceUnderThirtyDays…`, OPI same | OK-tested |
+| 35.7 | An earlier offer: over, ended early after minutes, still running, for two hours a day; over before the 30 days | Counts at its price then, from publishing until it ended; doesn't count | LPT `anEarlierOffer…`, `anOfferWithFixedPrices…`, OPI `theSevenSampleCases`, `anOfferEndedEarly…` | OK-tested |
+| 35.8 | A salon live since 1 December with draft prices before | Only prices since it went live | LPT `onlyPricesSince…`, OPI same | OK-tested |
+| 35.9 | A price changed at exactly midnight, or a minute later, on the first of the 30 days; offers at 00:01 and 23:59 India time | India days: doesn't count; counts | LPT `theThirtyDaysBegin…`, OPI same | OK-tested |
+| 35.10 | ₹101 less 20% | ₹80 (rounded down); loyalty rewards as before, to the nearest | SOT `offerPricesAreRoundedDown…`, OPI `offerPricesAreRounded…`, LoyaltyTest | OK-tested |
+| 35.11 | The list price is raised, or lowered below the offer price, while the offer runs | The offer price stays. Lowered under the lowest of the 30 days before: `lower` false and `percentShown` null, the price shown alone, also on a booking made then; the card names another service that is lower. Raised back: as before. At or below the offer price: the list price is charged, without an offer on it, and `percentShown` is null on the page, the card and the owner's list | SOT `aFixedPriceStays…`, `aListPriceLoweredUnder…`, OPI `offerPricesAreRounded…`, `aListPriceLowered…` | OK-tested |
+| 35.12 | A service added after an "all services" offer was published | Not in it; the customer's page lists the services; an offer of its own at the same time is fine | SOT same, OPI same | OK-tested |
+| 35.13 | One service drops less than the percentage from its own lowest, or not at all, or has no lowest | `percentShown` null; each service has its own two prices | SOT `aPercentageIsSaid…`, `aServiceNoLongerCut…`, OVT, OPI `everyAnswer…` | OK-tested |
+| 35.14 | The same offer again a week later | Published, still charged; `lower` false everywhere, no message, `customers` and `notified` 0, `lowestOn` says when | OPI `anOfferEndedEarly…` | OK-tested |
+| 35.15 | The message: one, two, three or more services; only some lower; "from" prices; long names; every language | Two named with both prices, the rest counted; only those lower; fits 500 characters | OMT, OPI `aMessageNamesOnly…`, `everyAnswer…`, SVI `anOfferTellsPastCustomers…` | OK-tested |
+| 35.16 | Card, page, services, free times, booking (made, read again, after the offer ended, moved out of it) | `offerPrice` in each, the earlier total adds up the lowest prices; gone once moved out | OPI `everyAnswer…` | OK-tested |
+| 35.17 | An older app reads the same answers | Every field it knows is there as before; `percentOff` still what was typed (an old screen may still say "20% off") | OPI `everyAnswer…`, SVI | OK-tested (raise the apps' minimum version after the new screens) |
+| 35.18 | **Many at once:** two publishes at the same moment | One is published with its prices, the other 409 `OFFER_OVERLAPS` | OPI `twoPublishedAtOnce…` | OK-tested |
+| 35.19 | An offer from before V282, or from an older server during a deploy | The percentage off today's price, no lowest told, until the job fixes it as it was when published; once. A booking made meanwhile, at a price above the lowest fixed later, is never called lower | OPI `anOfferFromBefore…`, `aBookingPaidMore…`, SOT `whatWasPaidDecides…` | OK-tested |
+| 35.20 | A new price under half the old one; exactly half; an older app | 409 `PRICE_UNDER_HALF` when `priceChecked` is false, nothing saved; saved; saved with `priceUnderHalf` | OPI `aPriceUnderHalf…` | OK-tested |
+| 35.21 | Two offers published one after the other for different hours of the same service | The first counts for the second (rule 4), so the second isn't lower | by reading (LPT covers the rule) | INCONVENIENCE: one offer with both days, or say so on the form |
+| 35.22 | **Many at once:** more offers from before than one batch, some without any price history | One round goes on until none is left; those are logged and passed, never in the way | OPI `offersThatCantBeFixed…` (batches of 2) | OK-tested |
+| 35.23 | A service priced under ₹1 in an "all services" offer | Published; its offer price is its list price, so no cut on it | SOT `anOfferPriceIsNever…`, OPI `aServiceUnderOneRupee…` | OK-tested |
+| 35.24 | A service in the offer that nobody at the salon does | Preview says `bookable: false`; not counted, not in the message, not on the page or card | OPI `aServiceNobodyThereDoes…` | OK-tested |
+| 35.25 | The soonest offer is no cut, a later one is | The card shows the later one; the page has both | OPI `theCardTakes…` | OK-tested |
+| 35.26 | She moves a booking to an offer's time; the owner ends the offer before she taps | With `expectedPricePaise`: 409 `PRICE_CHANGED` with the price now, nothing moved | OPI `aMoveIsRefused…` | OK-tested |
+| 35.27 | An offer on one service, a loyalty reward on the other | The crossed-out total has the reward's line at what is paid, on the free time and on the booking. A service the reward makes cheaper than the offer shows the reward (`rewardServiceIds`, `rewardPrices`), never an offer line | SOT `theEarlierTotal…`, OVT `theEarlierTotalOfAStart…`, LoyaltyIntegrationTest `theFreeTimesShowAReward…` | OK-tested |
+| 35.28 | Haircut ₹200 switched off, added again at ₹15 (one, or in a batch); an older app | 409 `PRICE_UNDER_HALF` naming it (and its place), none saved; saved with `priceUnderHalf` | OPI `addingAServiceAgain…`, LPT `theHighestPrice…` | OK-tested |
+| 35.29 | Another salon's owner ends, lists or previews with this offer or its services | 404 `OFFER_NOT_FOUND`; empty; refused | OPI `anotherSalonsOwner…` | OK-tested |
+| 35.30 | The day board's lines; the barbers' list of offers | `offerPrice` with the lowest; prices with names in the salon's order | OPI `theDayBoard…` | OK-tested |
+| 35.31 | Two servers' clocks disagree by seconds while a price is corrected | The price in between still counts | LPT `aPriceIsntLost…` | OK-tested |
+| 35.32 | A message queued before this version ("20% off at …") is still in a customer's list | Stays as it was sent | by reading | INCONVENIENCE (texts are stored when queued) |
+| 35.33 | A rollback, then forward again | While the old version runs, a fixed offer is charged at the percentage off the moving list price, which the history doesn't know | by reading | GAP (only after a rollback; check running offers then) |
+| 35.34 | An ended offer in the owner's list, with a service nobody there does | `percentShown` and `lower` count the same services as while it ran | OVT `theSalonSees…`, OPI `aServiceNobodyThereDoes…` | OK-tested |
+| 35.35 | The job fixes many offers in one round, waiting for busy salons | Each is stamped with its own moment, so the history knows until when its price moved | OfferPricesJobTest | OK-tested |
