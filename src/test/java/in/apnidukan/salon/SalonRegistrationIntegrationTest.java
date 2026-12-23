@@ -345,7 +345,7 @@ class SalonRegistrationIntegrationTest {
                 .isEqualTo(Map.of("kind", "UDYAM", "number", UDYAM, "answeredAt", NOW.toString()));
         // A field agent the salon isn't assigned to, and anyone else
         UUID agent = person();
-        jdbc.update("UPDATE users SET admin_role = 'ADMIN' WHERE id = ?", agent);
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT' WHERE id = ?", agent);
         for (UUID who : List.of(agent, owner, asha)) {
             Reply r = get("/admin/shops/" + salon, who);
             assertThat(r.status()).isIn(403, 404);
