@@ -715,6 +715,12 @@ class SalonOwnCardsIntegrationTest {
         }
         UUID support = support();
         assertThat(((List<?>) ok(get("/admin/salon-cards?shopId=" + salon, support)))).hasSize(2);
+        Long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        assertThat(ok(get("/admin/salon-cards?shopCode=" + code, support))).as("as a caller says it")
+                .isEqualTo(ok(get("/admin/salon-cards?shopId=" + salon, support)));
+        assertThat(get("/admin/salon-cards?shopCode=99999999", support).status()).isEqualTo(404);
+        assertThat(get("/admin/salon-cards", support).status()).isEqualTo(400);
+        assertThat(get("/admin/salon-cards?shopCode=" + code, owner).status()).isIn(403, 404);
         Object off = ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "LINK"), support));
         assertThat(field(field(off, "takenOff"), "reason")).isEqualTo("LINK");
 

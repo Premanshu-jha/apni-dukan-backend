@@ -1007,7 +1007,7 @@ their language, his own words as typed.
 | --- | --- | --- |
 | `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
 | `GET /api/v1/me/cards/{id}`, `POST /me/cards/seen`, `POST /me/cards/{id}/report` | the person it went to | 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
-| `GET /api/v1/admin/salon-cards?shopId=`, `/reported`, `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
+| `GET /api/v1/admin/salon-cards?shopId=` or `?shopCode=`, `/reported`, `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
 
 **On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one) and `link`. A card's
 photo is always one of the salon's approved ones, so it has its copy already, and loses it when it is taken off the salon.
@@ -2690,7 +2690,8 @@ History's "Done"; income is the booked price of its services):
   account isn't counted: that would tell the salon who has one.
 - `saved`, `newOnClozest` and `customersOnClozest` are read together as light reads (`people`): on the biggest salon they
   take half a second, and the one heavy place refuses other owners meanwhile.
-- `GET /salon/dashboard/free-days`: today, tomorrow and `busy.next`, each with whether a start is still free and the link to
+- `GET /salon/dashboard/free-days`: today, tomorrow and `busy.next`, each with whether a start is still free (for the salon's first
+  service that can be booked, as on its web page) and the link to
   share, `/salons/{id}?day=YYYY-MM-DD` (the customer app and the website open the page on that day; the backend only makes
   it). Nothing while bookings are paused or the subscription lapsed.
 - `customers` (Grow): CustomerStore's customers, each counted once: new, then haven't come lately, then regulars, then

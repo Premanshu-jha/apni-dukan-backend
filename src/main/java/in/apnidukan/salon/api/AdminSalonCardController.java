@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.api.SalonOwnCardViews.Fine;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakeOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
@@ -13,6 +14,7 @@ import in.apnidukan.salon.api.SalonOwnCardViews.Unlock;
 import in.apnidukan.salon.service.CardCheckDesk;
 import in.apnidukan.salon.service.SalonCardDesk;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** The admin website: the salons' own cards, for support people and super admins (403 SUPPORT_ONLY). */
@@ -57,10 +60,15 @@ public class AdminSalonCardController {
         return desk.fine(currentUser.get().userId(), cardId, body.lastReportAt());
     }
 
-    /** One salon's, at most 50. */
+    /** One salon's, at most 50: by its id, or by its code (1042) as a caller says it. 404 SALON_NOT_FOUND for no such code. */
     @GetMapping
-    public List<TeamCard> ofSalon(@RequestParam UUID shopId) {
-        return desk.ofSalon(currentUser.get().userId(), shopId);
+    public List<TeamCard> ofSalon(@RequestParam(required = false) UUID shopId, @RequestParam(required = false) Long shopCode) {
+        if ((shopId == null) == (shopCode == null)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("shopCode", "send shopId or shopCode"));
+        }
+        UUID me = currentUser.get().userId();
+        return shopId == null ? desk.ofSalon(me, shopCode) : desk.ofSalon(me, shopId);
     }
 
     /** Off everywhere at once; the owner is told why. 404 CARD_NOT_FOUND, 400 VALIDATION_FAILED. */

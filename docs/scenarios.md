@@ -2045,3 +2045,6 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.58 | A link to an own picture is given just before the take-off | It ends within 30 minutes | FRT `aCardsOwnPicture…` | OK-tested |
 | 43.59 | A salon never approved leaves a picture waiting | It goes after 90 days | OPI `draftsOfASalon…` | OK-tested |
 | 43.60 | Our team says yes to words that are also on a card ended for its picture | That card stays ended | OPI `aYesToWords…` | OK-tested |
+| 43.61 | "20% less", "free haircut", "99 rupees" as shops say it in Hindi, Marathi, Telugu, Tamil, Kannada; free parking, "ammonia free", "app" in Tamil | Refused; fine | PWT `lessFree…`, `anAppAnApple…` | OK-tested |
+| 43.62 | A caller says his salon's code to a support person | Its cards by `?shopCode=`; 404 for no such code | OCI `ourTeamTakes…` | OK-tested |
+| 43.63 | A day to share: a short service would fit, the first one doesn't | Not free, as the salon's web page says | `SalonDashboardIntegrationTest.aDayIsFree…` | OK-tested |

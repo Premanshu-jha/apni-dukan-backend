@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.error.ApiException;
@@ -46,6 +47,7 @@ public class SalonCardDesk {
     private static final Duration OFF_LISTED = Duration.ofDays(30);
 
     private final UserDirectory users;
+    private final ShopDirectory shops;
     private final ShopMemberships memberships;
     private final SalonOwnCardStore store;
     private final CardSendStore sends;
@@ -54,10 +56,11 @@ public class SalonCardDesk {
     private final CardVerdicts verdicts;
     private final Clock clock;
 
-    SalonCardDesk(UserDirectory users, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
+    SalonCardDesk(UserDirectory users, ShopDirectory shops, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
                   FileRefs files, Notifications notifications, CardVerdicts verdicts, Clock clock) {
         this.verdicts = verdicts;
         this.users = users;
+        this.shops = shops;
         this.memberships = memberships;
         this.store = store;
         this.sends = sends;
@@ -96,6 +99,15 @@ public class SalonCardDesk {
     @Transactional(readOnly = true)
     public List<TeamCard> ofSalon(UUID adminId, UUID shopId) {
         requireSupport(adminId);
+        return views(store.ofSalon(shopId, LISTED));
+    }
+
+    /** The same by the salon's code: support people can't look for businesses. 404 SALON_NOT_FOUND. */
+    @Transactional(readOnly = true)
+    public List<TeamCard> ofSalon(UUID adminId, long shopCode) {
+        requireSupport(adminId);
+        UUID shopId = shops.findByCode(shopCode).filter(s -> "SALON".equals(s.type())).map(ShopDirectory.ShopCard::id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No salon has this code."));
         return views(store.ofSalon(shopId, LISTED));
     }
 
