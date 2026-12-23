@@ -1781,7 +1781,7 @@ Tests: `MSI` = `MySalonsIntegrationTest` (real Postgres and Redis), `MSR` = `MyS
 | 36.17 | A number whose owner stopped the salon walks in with a WhatsApp yes | No thank-you: a number with an account never gets one | WWI `noThankYouToANumberWithAnAccount…` | OK-tested |
 | 36.18 | The account is deleted; a phone still holds its token | Both lists gone, others' untouched; 401, nothing written | MSI `bothListsGo…` | OK-tested |
 | 36.19 | A stopped salon left Clozest | Still in the list, `live` false; "Start again" works | MSI `theStoppedList…` | OK-tested |
-| 36.21 | **Can the owner find out who stopped him?** One customer is due and stopped; 6 due online and 5 walk-ins, one stops | "Clozest reminds" has no number in the new apps; `due.auto` 0 unless it names nobody (6, then 5; 0 without the walk-ins) | SDI `whoStoppedTheSalon…`, DT `howManyAreReminded…` | OK-tested |
+| 36.21 | **Can the owner find out who stopped him?** Five are due; Kiran is the sixth, and stops | No reminder number in the new apps; `due.auto` always 0 | SDI `howManyAreReminded…` | OK-tested |
 | 36.22 | He opens the page of a customer whose birthday was today and who stopped | The same as of one who didn't: `wishedOn` null | MSI `theOwnerReadsTheSame…` | OK-tested |
 | 36.23 | She looked at 61 salons in a minute, then stops one | 429 on the salon, 200 on the stop | MSI `somebodyWhoLooked…` | OK-tested |
 | 36.20 | Redis is down | Saving and stopping go on (only the limit of 60 reads a minute is skipped) | by reading | OK-untested |
@@ -1794,7 +1794,7 @@ Tests: `OMI` = `OfferMessagesIntegrationTest` (real Postgres), `OMH` = `OfferMes
 | --- | --- | --- | --- | --- |
 | 37.1 | Published at 10:00 | `message` WAITING now, sent by the next round (within a minute), then SENT with how many | OMI `inTheDay…` | OK-tested |
 | 37.2 | 8:59, 9:00, 20:34:59, 20:35, midnight, New Year's Eve; a round that lasts past 20:35 | Queued from 9:00 until 20:35; else at the next 9:00 | OMH, OMI `lateOnes…`, OMJ `aRoundStops…` | OK-tested |
-| 37.3 | Another offer in the same week; a new customer meanwhile; the same weekday a week later | `ALL_HAD_ONE`; only the new one; everybody again | OMI `inTheDay…` | OK-tested |
+| 37.3 | Another offer in the same week; a new customer meanwhile; the same weekday a week later | "Fewer than 5" (nobody can get it: not told); only the new one gets it; everybody again | OMI `inTheDay…` | OK-tested |
 | 37.4 | Held for 9:00 and ended the same night | Nobody gets it, nobody's week is used, `notified` 0 | OMI `lateOnes…` | OK-tested |
 | 37.5 | A second offer while one is held; the first goes, or is dropped | `afterAnother`, no number; the week's turns keep her from both; dropped: the second goes to everybody | OMI `aSecondOffers…` | OK-tested |
 | 37.6 | At 20:40, an offer for today only | Published; `OVER_BEFORE`, no message | OMI `noMessageWhen…` | OK-tested |
@@ -1809,8 +1809,9 @@ Tests: `OMI` = `OfferMessagesIntegrationTest` (real Postgres), `OMH` = `OfferMes
 | 37.15 | **Night:** offers still waiting at 21:00 or in the night (the server or the push service was down); a phone switched on at 1:30 | `CANCELLED`, messages about bookings go; the push service kept it until 21:00 at most | MSI `anOfferGoesOnly…`, NSJ `anOfferLives…`, FcmSenderTest | OK-tested |
 | 37.16 | He resumes early, by day, after 20:35, when the offer is over by the next 9:00; he shortens or lengthens the pause | Goes now; at 9:00; dropped; at the new end; nothing moves | OMI `resumingEarly…` | OK-tested |
 | 37.17 | Paused for a week; everybody had one today | Counted for the day it goes: it goes | OMI `whoCouldGetIt…` | OK-tested |
-| 37.18 | His only app customer stops; all had one this week, then Kiran's first visit, and Kiran stops | Preview, list and `notified` are the same as before the stop; "fewer than 5", never 0 | OMI `theOwnerReadsTheSame…`, `aNewCustomerWhoStopped…` | OK-tested |
-| 37.19 | Three big salons were served in the last round; one offer fails | The others are next; the round goes on | OMI `salonsTakeTurns…`, OMJ `anOfferThatFails…` | OK-tested |
+| 37.18 | His only app customer stops; Kiran's first visit beside 80 who had one this week, and Kiran stops: preview, waiting, sent, then the next offer in the same week | Byte for byte the same as without the stop | OMI `theOwnersWeek…`, `theOwnerReadsTheSame…` | OK-tested |
+| 37.20 | One of exactly five stops | `customers` (and the old `customers`, `notified`) go from 5 to "fewer than 5" before and when it goes; everything else, and all of the next offer, is the same | OMI `withFiveOnly…` | OK-tested (accepted: a total from 5 on is told) |
+| 37.19 | Three big salons were served in the last round; one offer fails | The others are next; it is tried again 10 minutes later, the salon's next one goes | OMI `salonsTakeTurns…`, `anOfferThatFailed…`, OMJ `anOfferThatFails…` | OK-tested |
 
 ## 38. New on Clozest, the emptiest time, the copy of a complaint (`feat/part-b-2026-12`)
 

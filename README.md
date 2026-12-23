@@ -836,10 +836,10 @@ was your visit?". The WhatsApp thank-you never goes to a number with an account,
   per group of at most 16 and none without such a message): one waiting to be tried again is then `CANCELLED`. Offers
   stopped on their own are checked there too. A message already in the app's list stays there.
 - **Nothing tells the owner who stopped him, nor that somebody did.** On a customer's page `wishedOn` is always null. The
-  Dashboard says in words that Clozest reminds the customers who use the app; `due.auto`, for older apps, is 0 unless 5 or
-  more are reminded and nobody or 5 or more aren't (`SalonDashboard.autoShown`). About an offer's message, no number below
-  5 (0 included) is ever told, and whether one goes, and why not, comes from who visited, never from who takes offers. What
-  stays: a number of 5 or more gets smaller when somebody stops.
+  Dashboard says in words that Clozest reminds the customers who use the app (`due.auto` is always 0). About an offer's
+  message he is told when it goes and to how many, never a number below 5 (0 included). That nobody can get it, because all
+  had one this week or somebody stopped, looks the same as "fewer than 5"; the app always adds that nobody gets more than
+  one a week. What stays: a total of 5 or more gets smaller when somebody stops, or doesn't grow with a new customer.
 - Stopping has its own 60 a minute (`requireStopsLeft`), apart from the salon reads.
 
 ## The business's registration (V286)
@@ -931,8 +931,8 @@ early (or a shorter pause) makes it due at the next allowed hour, or drops it wh
 - **One a week:** each person's turn is taken in the transaction that queues the message (`salon_message_turns`: the last
   India day), so two servers or two offers never reach somebody twice, and an offer that sent nothing uses up nobody's
   week. The next one may go on the same weekday a week later, at any hour. Rows go after those 7 days and with the account.
-- **No message at all** when nothing is lower, when the offer is over before the next 9:00, when nobody came through the
-  app yet, or when everybody who did had one this week. The preview says which (`message.why`).
+- **No message at all** when nothing is lower, when the offer is over before the next 9:00, or when nobody came through
+  the app yet. The preview says which (`message.why`).
 - **Two offers:** the second one's message waits behind the first's (`afterAnother`). The week's turns keep anyone from
   getting both; if the first is ended or dropped, the second goes to everybody.
 - **SENT to "fewer than 5"** also when nobody was left to get it (`sent_at` with `told` 0): "nobody" would show that
@@ -940,7 +940,8 @@ early (or a shorter pause) makes it due at the next allowed hour, or drops it wh
 - **Many at once** (every offer held for 9:00): at most `OFFER_MESSAGES_PER_ROUND` (600) offers wait to be sent at any
   time. A round queues only what is missing to that, so nothing while a slow push service leaves 600 waiting; 200 of one
   salon at a time, salons taking turns within a round and from one to the next (`last_at`). `NotificationSendJob` takes
-  messages about bookings before offers. Ending an offer stops the rest of its messages.
+  messages about bookings before offers. An offer that fails is tried again after 10
+  minutes; the salon's next one goes meanwhile. Ending an offer stops the rest of its messages.
 - **Never at night:** `NotificationSendJob` sends an offer only from 9:00 to 21:00 India time (one that waited longer is
   `CANCELLED`; it stays in the app's list), and the push service keeps it for a phone that is off until 21:00 at most.
 
@@ -2551,7 +2552,7 @@ called. `inCallHours`: asked from 10 AM to 7 PM India time (no hour is promised)
 **Due lists, own gap (Grow).** The Dashboard's "Due this week" and the Customers "Due" chip use the customer's own
 usual gap on Grow and Pro (3+ visit days: the median of the last up to 5 gaps, 7–180 days; `VisitFollowUpStore.ownGapAt`,
 as their come-back reminder), else the services' days (`CustomerStore.DUE_ON`, one rule for both lists). Due's
-`auto` leaves walk-ins out since 23 Dec 2026: it would tell the salon whose number has a Clozest account.
+`auto` is always 0 since 23 Dec 2026: any number would show who stopped the salon, or whose number has an account.
 
 | Call | Who | What it does |
 | --- | --- | --- |
@@ -4371,7 +4372,7 @@ an old admin website shows it in the Re-check list with Suspend only.
 | Call | Now | What the apps should do |
 | --- | --- | --- |
 | `POST /salon/offers/preview`, `/salon/offers…` | `message.customers` is `{count, fewerThan5}` or null, below 5 (0 included) without a number; `afterAnother`; no `ANOTHER_WAITING`. The old `customers` and `notified` are 0 below 5 and while it is held | partner app: "to fewer than 5 customers"; "Your other offer's message goes first" |
-| `GET /salon/dashboard` | `due.auto` only when it names nobody; `customersOnClozest` without deleted accounts and own people | partner app: the reminder line without a number |
+| `GET /salon/dashboard` | `due.auto` always 0; `customersOnClozest` without deleted accounts and own people | partner app: the reminder line without a number |
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
 
@@ -4409,7 +4410,7 @@ app that doesn't have the new sentence yet shows it in English. A closed salon's
 
 | Call | Now | What the apps should do |
 | --- | --- | --- |
-| `POST /salon/offers/preview` | adds `message {goes, now, at, customers, alreadyHad, afterAnother, why}` | partner app: say when it goes and to how many, or why none goes |
+| `POST /salon/offers/preview` | adds `message {goes, now, at, customers, afterAnother, why}` | partner app: say when it goes and to how many, or why none goes |
 | `/salon/offers…` | each offer adds `message {state, at, customers, afterAnother}` | partner app: "Message tomorrow at 9 AM to 34 customers", "Message sent to 34 customers" |
 
 ### API changes for saved salons and stopping a salon's messages (V284, V285; deploy the backend first; old apps keep working)
