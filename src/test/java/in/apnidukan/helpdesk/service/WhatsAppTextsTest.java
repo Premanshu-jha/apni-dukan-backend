@@ -28,15 +28,31 @@ class WhatsAppTextsTest {
         assertThat(en).isEqualTo("Clozest Support: we've got your message and opened ticket CLZ-1043. We'll reply here "
                 + "on WhatsApp, usually within a working day.\n\nYou wrote: \"My booking SB12 was cancelled\"\n\nTo add "
                 + "anything (a photo too), just write in this chat. How we handle your data: https://clozest.in/privacy");
-        // A photo without words: no quote; a long message: its first 200 characters
+        // A photo without words: no quote
         assertThat(WhatsAppTexts.ack("CLZ-1043", "[A photo couldn't be downloaded]", Language.EN))
                 .doesNotContain("You wrote");
-        assertThat(WhatsAppTexts.ack("CLZ-1043", "a".repeat(500), Language.EN)).contains("a".repeat(199) + "…\"");
         for (Language l : Language.values()) {
             assertThat(WhatsAppTexts.usable(l)).as(l.code()).isEqualTo(l);
             assertThat(WhatsAppTexts.ack("CLZ-1043", "Hello", l)).as(l.code()).contains("Clozest").contains("CLZ-1043")
                     .contains("WhatsApp").contains("\"Hello\"").contains("https://clozest.in/privacy");
             assertThat(WhatsAppTexts.fileLink("bill.pdf", "https://x/y", l)).contains("bill.pdf").contains("https://x/y");
+        }
+    }
+
+    @Test
+    void theGotItQuotesAWholeComplaintAndOneTooLongForWhatsAppAsFarAsItFits() {
+        String complaint = "My booking was cancelled twice. ".repeat(110).strip();   // over 3,500 characters
+        for (Language l : Language.values()) {
+            assertThat(WhatsAppTexts.ack("CLZ-1043", complaint, l)).as(l.code()).contains("\"" + complaint + "\"")
+                    .hasSizeLessThanOrEqualTo(WhatsAppTexts.TEXT_MAX);
+            // The longest message WhatsApp takes: exactly full, still with how to add more and the policy
+            assertThat(WhatsAppTexts.ack("CLZ-1043", "a".repeat(4096), l)).as(l.code()).hasSize(WhatsAppTexts.TEXT_MAX)
+                    .contains("a…\"").endsWith(WhatsAppTexts.ack("CLZ-1043", "", l).split("\n\n", -1)[1]);
+            for (String start : List.of("", "a")) {   // an emoji on either side of the cut
+                String text = WhatsAppTexts.ack("CLZ-1043", start + "😀".repeat(2047), l);
+                assertThat(text).as(l.code()).contains("😀…").hasSizeBetween(WhatsAppTexts.TEXT_MAX - 1,
+                        WhatsAppTexts.TEXT_MAX);
+            }
         }
     }
 
