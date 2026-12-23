@@ -19,7 +19,7 @@ import java.util.UUID;
 
 /**
  * The salon_card_sends table (V290): one row a person and message that went with a salon's own card, with what the person
- * did. Every read and write by a person is of their own rows only; the owner gets totals.
+ * did. Also one a person who told us about an ad ({@link #reportAd}), so our team finds all reports in one place. Every read and write by a person is of their own rows only; the owner gets totals.
  */
 @Repository
 public class CardSendStore {
@@ -147,6 +147,25 @@ public class CardSendStore {
     public void report(UUID userId, UUID id, String reason, Instant now) {
         jdbc.update("UPDATE salon_card_sends SET reported_at = ?, report_reason = ? WHERE user_id = ? AND id = ? "
                 + "AND reported_at IS NULL", AppointmentStore.at(now), reason, userId, id);
+    }
+
+    /** Whether this person told us about this ad. */
+    public boolean reportedAd(UUID userId, UUID cardId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_card_sends WHERE user_id = ? "
+                + "AND card_id = ? AND reported_at IS NOT NULL)", Boolean.class, userId, cardId));
+    }
+
+    /** Whether they said it isn't right to show: then it is gone for them. */
+    public boolean saidNotRight(UUID userId, UUID cardId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_card_sends WHERE user_id = ? "
+                + "AND card_id = ? AND report_reason = 'NOT_RIGHT')", Boolean.class, userId, cardId));
+    }
+
+    /** They told us about an ad: nothing was sent, so the row says only that. */
+    public void reportAd(UUID id, UUID userId, UUID cardId, UUID shopId, String reason, Instant now) {
+        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at, reported_at, report_reason) "
+                + "VALUES (?, ?, ?, ?, 'NEW_PEOPLE', ?, ?, ?)", id, cardId, userId, shopId, AppointmentStore.at(now),
+                AppointmentStore.at(now), reason);
     }
 
     /**
