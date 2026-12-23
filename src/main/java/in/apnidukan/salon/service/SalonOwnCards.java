@@ -496,7 +496,7 @@ public class SalonOwnCards {
                 photos.stream().filter(urls::containsKey)
                         .map(id -> new Photo(id, urls.get(id), id.equals(front))).toList(),
                 salon(shopId), services(shopId), store.bridal(shopId), checks.allowed(shopId, ownerId, now()),
-                prices(current.setup(), offered, now()));
+                prices(current.setup(), offered, now()), LocalDate.ofInstant(now(), SalonTime.ZONE));
     }
 
     private Counted counted(UUID shopId, UUID ownerId, SalonCard ad, Instant until) {

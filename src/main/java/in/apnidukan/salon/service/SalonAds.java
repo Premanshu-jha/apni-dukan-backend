@@ -22,6 +22,7 @@ import in.apnidukan.salon.api.SalonOwnCardViews.SeenCard;
 import in.apnidukan.salon.domain.AdTurn;
 import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.CardContent;
+import in.apnidukan.salon.domain.CardDesign;
 import in.apnidukan.salon.domain.CardDid;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardSalon;
@@ -255,6 +256,7 @@ public class SalonAds {
         CardContent c = ad.card().content();
         return new AdView(ad.card().id(), salon, CardSalon.of(salon.category(), salon.level()), c.design(), c.line(), c.words(),
                 SalonOwnCards.prices(setup, SalonOwnCards.priced(c, setup.bookable()), now),
+                c.design() == CardDesign.PRICES.number() ? LocalDate.ofInstant(now, SalonTime.ZONE) : null,
                 ad.photoFileId() == null ? null : photos.get(ad.photoFileId()), ad.madeWithAi(), seen);
     }
 

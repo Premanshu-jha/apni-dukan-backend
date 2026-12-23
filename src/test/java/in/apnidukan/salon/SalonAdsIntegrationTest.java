@@ -194,6 +194,10 @@ class SalonAdsIntegrationTest {
         later();
         assertThat(prices(home(asha))).containsExactly("Hair colour from 80000", "Haircut 20000");
 
+        String day = LocalDate.ofInstant(now, java.time.ZoneId.of("Asia/Kolkata")).toString();
+        assertThat(field(home(asha), "pricesOn")).as("for a shared picture").isEqualTo(day);
+        assertThat(field(ok(get("/salon/cards", owner)), "pricesOn")).isEqualTo(day);
+
         // Changed on his list: at once. In an offer that is really lower: both prices, and the lowest before it
         jdbc.update("UPDATE salon_services SET price_paise = 25000, version = version + 1 WHERE id = ?", haircut);
         UUID offer = UUID.randomUUID();

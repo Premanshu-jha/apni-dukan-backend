@@ -23,6 +23,7 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -72,10 +73,11 @@ public final class SalonOwnCardViews {
      * @param bridal    whether the line BRIDAL is true of the salon
      * @param own       whether he may add a new picture or new words of his own now
      * @param prices    the services he may show the prices of, at their prices now, in his own order
+     * @param pricesOn  India's day they are of
      */
     public record OwnerCards(boolean sends, boolean canChoose, List<OwnerCard> cards, List<Photo> photos,
                              CardSalon salonKind, List<String> services, boolean bridal, OwnAllowed own,
-                             List<WebService> prices) {
+                             List<WebService> prices, LocalDate pricesOn) {
         public OwnerCards {
             prices = List.copyOf(prices);
             cards = List.copyOf(cards);
@@ -230,11 +232,12 @@ public final class SalonOwnCardViews {
      * @param salon     as in the salon list: distance, rating, next free time
      * @param salonKind the look of designs 20 and 21
      * @param prices    of design 21, at this moment; one that is lower in an offer has it with the lowest price before it
+     * @param pricesOn  of design 21: India's day these prices are of, for a picture that is shared ("Prices on ..."); else null
      * @param photoUrl  null: none
      * @param seen      they saw it before
      */
     public record AdView(UUID id, SalonSummary salon, CardSalon salonKind, int design, CardLine line, String words,
-                         List<WebService> prices, String photoUrl, boolean madeWithAi, boolean seen) {
+                         List<WebService> prices, LocalDate pricesOn, String photoUrl, boolean madeWithAi, boolean seen) {
         public AdView {
             prices = List.copyOf(prices);
         }

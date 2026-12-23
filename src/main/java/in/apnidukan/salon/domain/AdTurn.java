@@ -16,6 +16,8 @@ import java.util.UUID;
  *   <li>Then those they haven't seen, in an order drawn anew each day for each person: every salon has the same chance.</li>
  *   <li>Then those they have, the one seen longest ago first. So nobody is second before everybody was first.</li>
  * </ol>
+ * On Home the first two salons of the person's list wait until there is no other ad, seen or not: they are on the screen
+ * already. So these rules hold among the others, and then among those two. In the whole list they hold for all.
  * @param seenAt when they last saw the salon's ad; null: never, or longer ago than that is kept
  */
 public record AdTurn(UUID shopId, Instant seenAt) {
