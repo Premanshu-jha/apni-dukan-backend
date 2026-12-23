@@ -954,7 +954,9 @@ shop's number, never changed. The owner's `linkCode` is in `GET /shops/me` (null
    `PUBLIC_PHOTOS_BASE_URL=https://photos.clozest.in`, `SALON_WEB_PAGE_SECRET` (random, 32 or more characters).
 5. Cloudflare Pages, the website's project, as encrypted secrets: `SALON_WEB_PAGE_SECRET` (the same), and `EDGE_SECRET` (the
    backend's; a Function's own call may not pass the rule that adds it, as with the support-email Worker).
-6. Changing the secret: `SALON_WEB_PAGE_SECRET=new,old` on Railway, then the new one in Pages, then only the new one.
+6. Cloudflare → clozest.in → Security → a rate limiting rule for paths starting with `/s/` and `/salons/`, for each visitor's
+   address: our server can't tell visitors apart here, so this is the only limit for one of them.
+7. Changing the secret: `SALON_WEB_PAGE_SECRET=new,old` on Railway, then the new one in Pages, then only the new one.
 
 ## Salon cards (V290)
 
