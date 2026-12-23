@@ -821,8 +821,8 @@ at a time, the last saved first, each with the salon list's own card and next fr
 only its name). The number of statements doesn't grow with the page. A salon that left can be saved again ("Undo"), one
 that was never live can't (404).
 
-**The owner's total** is in every plan's Dashboard (`saved`): `{count: 9, fewerThan5: false}`, or `{count: null,
-fewerThan5: true}` below 5, 0 included. The salon's own people don't count. Kept 5 minutes, like the rest.
+**The owner's total** is in every plan's Dashboard (`saved`): `{count: 30, fewerThan5: false}` for 30 to 39 (see
+"Totals he could guess from" below), or `{count: null, fewerThan5: true}` below 5, 0 included. The salon's own people don't count. Kept 5 minutes, like the rest.
 
 **Stop messages from this salon** (`PUT /salons/{id}/messages {on: false}`): its come-back reminders, birthday wishes and
 offers, for one person. Everything about a booking still comes: confirmations, reminders, changes, an earlier time, "How
@@ -843,9 +843,14 @@ was your visit?". The WhatsApp thank-you never goes to a number with an account,
   stopped on their own are checked there too. A message already in the app's list stays there.
 - **Nothing tells the owner who stopped him, nor that somebody did.** On a customer's page `wishedOn` is always null. The
   Dashboard says in words that Clozest reminds the customers who use the app (`due.auto` is always 0). About an offer's
-  message he is told when it goes and to how many, never a number below 5 (0 included). That nobody can get it, because all
+  message he is told when it goes and to how many, rounded down, never a number below 5 (0 included). That nobody can get it, because all
   had one this week or somebody stopped, looks the same as "fewer than 5"; the app always adds that nobody gets more than
-  one a week. What stays: a total of 5 or more gets smaller when somebody stops, or doesn't grow with a new customer.
+  one a week.
+- **Totals he could guess from** (`PrivateTotal`): who gets, will get or got an offer message, and who saved the salon, are
+  rounded down to 5, 10, 20, 30 and so on, everywhere he reads them, the old `customers` and `notified` included. The
+  preview, the waiting and the sent message and the list say the same; the real number stays in the database. What he can
+  count himself (bookings, visits, new customers, how many use Clozest) is exact. **Known limit:** at the edge of a step
+  one person can still change it (20 people, one stops: 20 becomes 10; 5 becomes "fewer than 5").
 - Stopping has its own 60 a minute (`requireStopsLeft`), apart from the salon reads.
 
 ## The business's registration (V286)
@@ -924,7 +929,7 @@ one, or all its messages: `salon_offer_mutes`). "New offer at Sharma Hair", "Hai
 Dec, 10 AM to 12 PM. See all prices in the app." (`OfferMessage`: up to two really lower services with both prices, the
 others counted, never a percentage; a service nobody at the salon does isn't named). Nothing really lower: no message (`notified` 0). It opens
 `/salons/{salonId}?offer={offerId}` (the app picks the services it covers). `notified` is for older apps, which print "Sent
-to N": 0 below 5 and while the message is held (`message` says it all). How many there
+to N": rounded down, 0 below 5 and while the message is held (`message` says it all). How many there
 are is read before the salon's locks are taken, through `ix_appointments_completed_customers` (V38), so a big salon's
 publish doesn't hold up its day.
 
@@ -4379,7 +4384,7 @@ an old admin website shows it in the Re-check list with Suspend only.
 
 | Call | Now | What the apps should do |
 | --- | --- | --- |
-| `POST /salon/offers/preview`, `/salon/offers…` | `message.customers` is `{count, fewerThan5}` or null, below 5 (0 included) without a number; `afterAnother`; no `ANOTHER_WAITING`. The old `customers` and `notified` are 0 below 5 and while it is held | partner app: "to fewer than 5 customers"; "Your other offer's message goes first" |
+| `POST /salon/offers/preview`, `/salon/offers…` | `message.customers` is `{count, fewerThan5}` or null, rounded down (5, 10, 20, 30...), below 5 (0 included) without a number; `afterAnother`; no `ANOTHER_WAITING`. The old `customers` and `notified` are rounded the same, 0 below 5 and while it is held | partner app: "to fewer than 5 customers"; "Your other offer's message goes first" |
 | `GET /salon/dashboard` | `due.auto` always 0; `customersOnClozest` without deleted accounts and own people | partner app: the reminder line without a number |
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
@@ -4431,7 +4436,7 @@ Only added calls and fields; see "Saved salons, and salons whose messages a cust
 | `PUT /salons/{id}/messages`, `GET /me/stopped-salons` | new | customer app: "Stop messages from this salon", "Start again", the list in You |
 | `GET /salons/{id}` | adds `saved`, `messagesStopped`, `salonMessages` (`NONE`, `ON`, `STOPPED`); `offerMessages` is false while all is stopped | customer app: "Stop messages from this salon" when `ON`, "Start again" when `STOPPED`, neither when `NONE`; while `messagesStopped`, no offer switch |
 | `PUT /salons/{id}/offer-messages` | while all is stopped it answers `{on: false}` and changes only what "Start again" brings back | none |
-| `GET /salon/dashboard` | adds `saved {count, fewerThan5}` | partner app: "Fewer than 5 people saved your salon", or the number |
+| `GET /salon/dashboard` | adds `saved {count, fewerThan5}`, rounded down | partner app: "Fewer than 5 people saved your salon", or "30+" |
 
 ### API changes for the lowest price before an offer (V282; deploy the backend first; old apps keep working)
 

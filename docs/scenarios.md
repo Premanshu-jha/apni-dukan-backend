@@ -1785,6 +1785,7 @@ Tests: `MSI` = `MySalonsIntegrationTest` (real Postgres and Redis), `MSR` = `MyS
 | 36.21 | **Can the owner find out who stopped him?** Five are due; Kiran is the sixth, and stops | No reminder number in the new apps; `due.auto` always 0 | SDI `howManyAreReminded…` | OK-tested |
 | 36.22 | He opens the page of a customer whose birthday was today and who stopped | The same as of one who didn't: `wishedOn` null | MSI `theOwnerReadsTheSame…` | OK-tested |
 | 36.23 | She looked at 61 salons in a minute, then stops one | 429 on the salon, 200 on the stop | MSI `somebodyWhoLooked…` | OK-tested |
+| 36.30 | 33 people saved the salon, one more does, then takes it off | The owner reads 30 each time | MSI `theOwnerCantTell…` | OK-tested |
 | 36.24 | **Who can stop:** she booked and came; booked, never came (or cancelled); walked in with her account's number, never booked; walked in at another salon; a walk-in without a number or without an account; the owner and a helper who came | `ON`; `NONE`; `ON`; `NONE`; `NONE`; `NONE` | MSI `theSalonPageSays…` | OK-tested |
 | 36.25 | Her account was made after her only walk-in there, then she walks in again | `NONE` (the salon can't write by a typed number), then `ON` | MSI `theSalonPageSays…` | OK-tested |
 | 36.26 | The come-back and birthday senders run for all of them | Exactly those with `ON` get one | MSI `theSalonPageSays…` | OK-tested |
@@ -1817,7 +1818,10 @@ Tests: `OMI` = `OfferMessagesIntegrationTest` (real Postgres), `OMH` = `OfferMes
 | 37.16 | He resumes early, by day, after 20:35, when the offer is over by the next 9:00; he shortens or lengthens the pause | Goes now; at 9:00; dropped; at the new end; nothing moves | OMI `resumingEarly…` | OK-tested |
 | 37.17 | Paused for a week; everybody had one today | Counted for the day it goes: it goes | OMI `whoCouldGetIt…` | OK-tested |
 | 37.18 | His only app customer stops; Kiran's first visit beside 80 who had one this week, and Kiran stops: preview, waiting, sent, then the next offer in the same week | Byte for byte the same as without the stop | OMI `theOwnersWeek…`, `theOwnerReadsTheSame…` | OK-tested |
-| 37.20 | One of exactly five stops | `customers` (and the old `customers`, `notified`) go from 5 to "fewer than 5" before and when it goes; everything else, and all of the next offer, is the same | OMI `withFiveOnly…` | OK-tested (accepted: a total from 5 on is told) |
+| 37.20 | One of exactly five stops | `customers` (and the old `customers`, `notified`) go from 5 to "fewer than 5" before and when it goes; everything else, and all of the next offer, is the same | OMI `withFiveOnly…` | OK-tested (known limit: at the edge of a step one person still shows) |
+| 37.21 | **34 customers, one stops** (this salon, or offers from every salon): preview, published, waiting, sent, then the next offer in the week | Byte for byte the same, 30 everywhere; 34, then 33 really got it | OMI `amongThirtyFour…` | OK-tested |
+| 37.22 | 4, 5, 9, 10, 19, 20 customers: preview, waiting, sent, list, and the old `customers` and `notified` | "Fewer than 5" (old: 0), 5, 5, 10, 10, 20, the same in all of them; from 20 one stops: 10 (known limit), another: 10 | OMI `theTotalsStep…`, MSR | OK-tested |
+| 37.23 | An offer sent before December to 34 (only `notified` kept) | 30 | OMI `anOfferFromBefore…` | OK-tested |
 | 37.19 | Three big salons were served in the last round; one offer fails | The others are next; it is tried again 10 minutes later, the salon's next one goes | OMI `salonsTakeTurns…`, `anOfferThatFailed…`, OMJ `anOfferThatFails…` | OK-tested |
 
 ## 38. New on Clozest, the emptiest time, the copy of a complaint (`feat/part-b-2026-12`)
