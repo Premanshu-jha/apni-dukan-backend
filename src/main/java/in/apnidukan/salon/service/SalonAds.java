@@ -257,7 +257,7 @@ public class SalonAds {
         return new AdView(ad.card().id(), salon, CardSalon.of(salon.category(), salon.level()), c.design(), c.line(), c.words(),
                 SalonOwnCards.prices(setup, SalonOwnCards.priced(c, setup.bookable()), now),
                 c.design() == CardDesign.PRICES.number() ? LocalDate.ofInstant(now, SalonTime.ZONE) : null,
-                ad.photoFileId() == null ? null : photos.get(ad.photoFileId()), ad.madeWithAi(), seen);
+                ad.photoFileId() == null ? null : photos.get(ad.photoFileId()), false, seen);
     }
 
     // ---------- one of them ----------
@@ -291,7 +291,7 @@ public class SalonAds {
                 .get(0);
         CardContent c = card.content();
         return new OpenedAd(cardId, true, salon, view(ad, summary, current.get(shop.id()).setup(), photos(List.of(ad)), true,
-                now), c.link(), c.showPhone() && numberLeft(userId, shop.id()) ? own.phoneOf(card.ownerId())
+                now), c.link(), numberLeft(userId, shop.id()) ? own.phoneOf(card.ownerId())
                 : null, reported);
     }
 

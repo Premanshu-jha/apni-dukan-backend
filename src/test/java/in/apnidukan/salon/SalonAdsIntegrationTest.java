@@ -630,6 +630,20 @@ class SalonAdsIntegrationTest {
         assertThat(count("salon_ad_seen")).isZero();
     }
 
+    @Test
+    void probeWhatSheToldUsOfInAMessageIsNotHerAdEither() {
+        ok(put("/salon/cards/NEXT_VISIT", map("design", 1, "line", "CHAIR", "photoFileId", photo(salon).toString(), "link",
+                "@newlook"), owner));
+        ok(save(owner, map("design", 20, "line", "NEW_HERE", "link", "@newlook")));
+        UUID send = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at) SELECT ?, id, ?, shop_id, kind, ? "
+                + "FROM salon_cards WHERE kind = 'NEXT_VISIT'", send, asha, Timestamp.from(CLOCK.instant()));
+        ok(post("/me/cards/" + send + "/report", map("reason", "NOT_RIGHT"), asha));
+        later();
+        assertThat(home(person())).as("others").isNotNull();
+        assertThat(home(asha)).as("she said its link isn't right to show").isNull();
+    }
+
     // ---------- what ends it ----------
 
     @Test

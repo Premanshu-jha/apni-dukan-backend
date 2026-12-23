@@ -20,7 +20,7 @@ public class CardHideStore {
 
     /** So many different customers within {@link #WITHIN} hide a card. */
     static final int PEOPLE = 3;
-    static final Duration WITHIN = Duration.ofDays(30);
+    static final Duration WITHIN = Duration.ofDays(300);
     /** One is enough for his own picture, when our team didn't look for so long. */
     static final Duration UNSEEN = Duration.ofHours(1);
     /** One person hides one card so often by that. */
@@ -68,7 +68,7 @@ public class CardHideStore {
             + "WHERE a.customer_id = t.user_id AND a.kind = 'BOOKING' AND a.status = 'COMPLETED'))";
 
     /** Different customers since then. Parameter: since when. */
-    private static final String ENOUGH = "(SELECT count(DISTINCT t.user_id) FROM salon_card_sends t JOIN salon_cards o "
+    private static final String ENOUGH = "(SELECT count(t.user_id) FROM salon_card_sends t JOIN salon_cards o "
             + "ON o.id = t.card_id WHERE o.shop_id = c.shop_id AND " + HIDES + " AND t.reported_at > ? AND " + COUNTS
             + " AND " + KNOWN + ") >= " + PEOPLE;
 

@@ -274,9 +274,9 @@ public class SalonOwnCardStore {
                 + "WHERE a.shop_id = c.shop_id AND a.photo_file_id = p.photo_now AND a.made_with_ai AND (a.is_current "
                 + "OR a.ai_found)) AS photo_ai FROM salon_cards c JOIN shops s ON s.id = c.shop_id CROSS JOIN LATERAL (SELECT "
                 + "CASE WHEN c.photo_file_id IS NULL OR c.design = 0 OR EXISTS (SELECT 1 FROM shop_photos i WHERE i.shop_id = s.id "
-                + "AND i.file_id = c.photo_file_id AND i.kind = 'INSIDE' AND i.shown) THEN c.photo_file_id ELSE " + FRONT
-                + " END AS photo_now) p WHERE c.shop_id = ANY (?) AND c.kind = 'NEW_PEOPLE' AND c.is_current AND c.is_on "
-                + "AND c.check_state = 'OK' AND c.taken_off_at IS NULL AND c.hidden_at IS NULL AND s.status = 'APPROVED' AND "
+                + "AND i.file_id = c.photo_file_id AND i.kind = 'INSIDE') THEN c.photo_file_id ELSE " + FRONT
+                + " END AS photo_now) p WHERE c.shop_id = ANY (?) AND c.kind = 'NEW_PEOPLE' AND (c.is_current AND c.is_on "
+                + "AND c.check_state = 'OK' OR c.is_next) AND c.taken_off_at IS NULL AND c.hidden_at IS NULL AND s.status = 'APPROVED' AND "
                 + BY_ITS_OWNER,
                 ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())), rs -> {
                     out.put(rs.getObject("shop_id", UUID.class), new Ad(read(rs), rs.getObject("photo_now", UUID.class),
