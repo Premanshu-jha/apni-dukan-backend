@@ -93,6 +93,18 @@ class AdTurnTest {
         assertThat(list.subList(3, 5)).containsExactly(newer.shopId(), older.shopId());
     }
 
+    /** Midnight in India: 18:30 UTC. */
+    @Test
+    void theDayEndsAtMidnightInIndia() {
+        UUID shown = id();
+        UUID other = id();
+        List<AdTurn> turns = List.of(new AdTurn(shown, Instant.parse("2026-12-24T18:20:00Z")), new AdTurn(other, null));
+        assertThat(home(turns, ASHA, TODAY).get(0)).as("23:55, seen at 23:50").isEqualTo(shown);
+        assertThat(home(turns, ASHA, TODAY.plusDays(1)).get(0)).as("0:10").isEqualTo(other);
+        List<AdTurn> early = List.of(new AdTurn(shown, Instant.parse("2026-12-23T18:40:00Z")), new AdTurn(other, null));
+        assertThat(home(early, ASHA, TODAY).get(0)).as("seen at 0:10 today").isEqualTo(shown);
+    }
+
     private static List<UUID> home(List<AdTurn> all, UUID person, LocalDate day) {
         return AdTurn.home(all, person, day, Set.of()).stream().map(AdTurn::shopId).toList();
     }

@@ -625,6 +625,8 @@ class SalonOwnCardsIntegrationTest {
         jdbc.update("UPDATE salon_card_sends SET report_told_at = ?", Timestamp.from(said));
         CLOCK.advance(Duration.ofMinutes(50));
         ok(report(asha, id, "SOMETHING_ELSE", "Is somebody there?"));
+        CLOCK.advance(Duration.ofSeconds(1));
+        ok(report(asha, id, "SOMETHING_ELSE", "Is somebody there?"));   // a second tap
         assertThat(count("ticket_messages")).isEqualTo(3);
         assertThat(count("salon_card_sends WHERE report_reason = 'NOT_RIGHT' AND reported_at = '" + said
                 + "' AND report_told_at IS NULL")).as("the reason and its hour stay; our team is told").isEqualTo(1);
@@ -638,6 +640,11 @@ class SalonOwnCardsIntegrationTest {
         CLOCK.advance(Duration.ofMinutes(2));
         assertThat(report(asha, id, "NOT_RIGHT", null).status()).isEqualTo(429);
         assertThat(count("ticket_messages")).isEqualTo(10);
+        // Two days later she writes once more: that is one today, not eleven
+        CLOCK.advance(Duration.ofDays(2));
+        ok(report(asha, id, "NOT_RIGHT", null));
+        CLOCK.advance(Duration.ofMinutes(2));
+        ok(report(asha, id, "NOT_RIGHT", null));
     }
 
     @Test
@@ -764,10 +771,52 @@ class SalonOwnCardsIntegrationTest {
         ok(report(last, cards.get(last), "NOT_RIGHT", null));
         reports.hide();
         assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("HIDDEN");
-        // Reports older than 30 days don't count together with new ones: those above are what hid it, and it stays so
+        // It stays so, however old the reports are that hid it
         CLOCK.advance(Duration.ofDays(40));
         reports.hide();
         assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("HIDDEN");
+    }
+
+    @Test
+    void onePersonThreeTimesOrThreeOverTwoMonthsHideNothing() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID ben = customer();
+        for (int i = 0; i < 3; i++) {
+            ok(report(ben, given(ben), "NOT_RIGHT", null));
+            CLOCK.advance(Duration.ofMinutes(1));
+        }
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).as("one person, three reminders").isEqualTo("ON");
+        ok(report(asha, given(asha), "NOT_RIGHT", null));
+        CLOCK.advance(Duration.ofDays(31));
+        UUID third = customer();
+        ok(report(third, given(third), "NOT_RIGHT", null));
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).as("two of them a month ago").isEqualTo("ON");
+        for (int i = 0; i < 2; i++) {
+            UUID more = customer();
+            ok(report(more, given(more), "NOT_RIGHT", null));
+        }
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("HIDDEN");
+    }
+
+    /** She told us of two reminders with one card, and one tap said it was fine: that is one mistake, not two. */
+    @Test
+    void oneFineIsOneMistakeHoweverManyRemindersSheHad() {
+        ok(save("NEXT_VISIT", poster()));
+        ok(report(asha, given(asha), "NOT_RIGHT", null));
+        CLOCK.advance(Duration.ofMinutes(1));
+        ok(report(asha, given(asha), "NOT_RIGHT", null));
+        Object listed = ((List<?>) ok(get("/admin/salon-cards/reported", support()))).get(0);
+        ok(post("/admin/salon-cards/" + field(listed, "id") + "/fine", Map.of("lastReportAt", field(listed, "lastReportAt")),
+                support()));
+        assertThat(count("salon_card_sends WHERE found_fine_at IS NOT NULL")).isEqualTo(2);
+        ok(save("NEXT_VISIT", with(poster(), "link", "@newlook")));
+        List<UUID> people = List.of(asha, customer(), customer());
+        people.forEach(who -> ok(report(who, given(who), "NOT_RIGHT", null)));
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).as("her word counts for another card").isEqualTo("HIDDEN");
     }
 
     /** Three rivals, or three new numbers, can't take a card away from everybody. Our team hears of each. */
@@ -789,7 +838,7 @@ class SalonOwnCardsIntegrationTest {
             jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at, reported_at, report_reason, "
                     + "found_fine_at) VALUES (gen_random_uuid(), ?, ?, ?, 'BIRTHDAY', ?, ?, 'NOT_RIGHT', ?)", other, wrongTwice, salon,
                     Timestamp.from(NOW.minus(Duration.ofDays(1))), Timestamp.from(NOW.minus(Duration.ofDays(1))),
-                    Timestamp.from(NOW));
+                    Timestamp.from(NOW.minus(Duration.ofHours(i))));
         }
         // New here, and never came: the visits are taken away again
         List<UUID> fresh = people.subList(3, 5);
@@ -868,7 +917,9 @@ class SalonOwnCardsIntegrationTest {
         cleanup.runOnce();
         assertThat(count("salon_card_sends WHERE reported_at IS NOT NULL")).as("90 days from the report, not from the message")
                 .isEqualTo(3);
-        jdbc.update("DELETE FROM salon_card_sends");
+        // Whoever told us is gone; somebody else has it, who told us nothing
+        given(customer());
+        jdbc.update("DELETE FROM salon_card_sends WHERE reported_at IS NOT NULL");
         UUID support = support();
         Object listed = ((List<?>) ok(get("/admin/salon-cards/reported", support))).get(0);
         assertThat(field(listed, "reports")).isEqualTo(0);
@@ -1257,6 +1308,15 @@ class SalonOwnCardsIntegrationTest {
     /** The come-back reminder of a visit 21 days ago goes to them now; returns its card's id, or null. */
     private UUID remind(UUID who) {
         return remindAll(List.of(who)).get(who);
+    }
+
+    /** The salon's reminder card in their messages, without the message. */
+    private UUID given(UUID who) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at) SELECT ?, id, ?, shop_id, kind, ? "
+                + "FROM salon_cards WHERE is_current AND kind = 'NEXT_VISIT' AND shop_id = ?", id, who, Timestamp.from(CLOCK.instant()),
+                salon);
+        return id;
     }
 
     private Map<UUID, UUID> remindAll(List<UUID> people) {

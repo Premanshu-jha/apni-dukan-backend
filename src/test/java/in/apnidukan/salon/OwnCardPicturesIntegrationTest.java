@@ -117,6 +117,7 @@ class OwnCardPicturesIntegrationTest {
 
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
+        registry.add("app.policy.ads-version", () -> "2026-12-01");
         TestContainers.register(registry);
         registry.add("app.card-check.on", () -> "true");
         registry.add("app.card-check.usd-per-day", () -> "1");
@@ -698,15 +699,28 @@ class OwnCardPicturesIntegrationTest {
         jdbc.update("UPDATE salon_plans SET plan = 'PRO' WHERE shop_id = ?", salon);
         ok(put("/salon/cards/NEW_PEOPLE", own(picture(1)), owner));
         Object ad = ((List<?>) field(mine(), "cards")).get(2);
+        jdbc.update("INSERT INTO policy_consents (user_id, side, version, adult, accepted_at) VALUES (?, 'CUSTOMER', "
+                + "'2026-12-01', true, now())", asha);
+        for (int day = 1; day <= 7; day++) {
+            jdbc.update("INSERT INTO staff_hours (id, staff_id, weekday, start_min, end_min) VALUES (gen_random_uuid(), ?, ?, 0, "
+                    + "1440)", ravi, day);
+        }
+        jdbc.update("INSERT INTO staff_services (id, shop_id, staff_id, service_id) VALUES (gen_random_uuid(), ?, ?, ?)", salon, ravi,
+                haircut);
+        assertThat(near(asha)).as("nobody looked at it yet").isEmpty();
         assertThat(field(ad, "state")).isEqualTo("CHECKING");
         assertThat(field(ad, "card")).isNull();
         job.runOnce();
         ad = ((List<?>) field(mine(), "cards")).get(2);
         assertThat(field(field(ad, "card"), "design")).isEqualTo(0);
         assertThat(field(ad, "next")).isNull();
+        UUID first = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current", UUID.class);
+        assertThat(near(asha)).containsExactly(first.toString(), first.toString());
         ai = asked -> picture(CardRefusal.COPIED, Level.YES);
         ok(put("/salon/cards/NEW_PEOPLE", own(picture(2)), owner));
+        assertThat(near(asha)).as("the one before, meanwhile").containsExactly(first.toString(), first.toString());
         job.runOnce();
+        assertThat(near(asha)).as("and after a no").containsExactly(first.toString(), first.toString());
         ad = ((List<?>) field(mine(), "cards")).get(2);
         assertThat(field(field(ad, "next"), "state")).isEqualTo("REFUSED");
         assertThat(field(field(ad, "card"), "design")).as("the one before stays").isEqualTo(0);
@@ -756,6 +770,7 @@ class OwnCardPicturesIntegrationTest {
     @Test
     void whatOurTeamDidntSeeStaysHidden() throws IOException {
         jdbc.update("UPDATE salon_plans SET plan = 'PRO' WHERE shop_id = ?", salon);
+        // One person's word hides the picture, wherever it is, and nothing that shares only the words or the link
         for (Map<String, Object> same : List.of(map("words", "Come and see us"), map("link", "@newlook"))) {
             ok(save(with(own(picture(1)), same.entrySet().iterator().next().getKey(), same.values().iterator().next())));
             job.runOnce();
@@ -765,12 +780,21 @@ class OwnCardPicturesIntegrationTest {
             ok(put("/salon/cards/NEW_PEOPLE", drawing, owner));
             job.runOnce();
             UUID ad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEW_PEOPLE'", UUID.class);
-            UUID her = customer();
-            UUID hers = remind(her);
-            ok(post("/me/cards/" + hers + "/report", map("reason", "NOT_RIGHT"), her));
-            CLOCK.advance(Duration.ofHours(1));
+            ok(put("/salon/cards/BIRTHDAY", own(picture(1)), owner));
+            for (int i = 0; i < 3; i++) {
+                UUID her = customer();
+                UUID hers = remind(her);
+                ok(post("/me/cards/" + (hers == null ? gone(bad, her) : hers) + "/report", map("reason", "NOT_RIGHT"), her));
+                if (i == 0) {
+                    CLOCK.advance(Duration.ofHours(1));
+                    reports.hide();
+                    assertThat(count("salon_cards WHERE hidden_at IS NOT NULL AND id = '" + bad + "'")).isEqualTo(1);
+                    assertThat(count("salon_cards WHERE hidden_at IS NOT NULL AND kind = 'BIRTHDAY' AND is_current")).isEqualTo(1);
+                    assertThat(count("salon_cards WHERE hidden_at IS NOT NULL AND id = '" + ad + "'")).as(same + ": one").isZero();
+                }
+            }
             reports.hide();
-            assertThat(count("salon_cards WHERE hidden_at IS NOT NULL AND id IN ('" + bad + "', '" + ad + "')")).isEqualTo(2);
+            assertThat(count("salon_cards WHERE hidden_at IS NOT NULL AND id = '" + ad + "'")).as(same + ": three").isEqualTo(1);
             ok(post("/featured/" + ad + "/report", map("reason", "NOT_RIGHT"), customer()));
 
             Object listed = ok(get("/admin/salon-cards?shopId=" + salon, support));
@@ -781,10 +805,66 @@ class OwnCardPicturesIntegrationTest {
                     + ": the picture").isEqualTo(1);
             assertThat(((List<?>) ok(get("/admin/salon-cards/reported", support))).stream().map(c -> field(c, "id")))
                     .contains(bad.toString()).doesNotContain(ad.toString());
+            reports.hide();
+            assertThat(count("salon_cards WHERE hidden_at IS NULL AND id = '" + ad + "'")).as("and stays seen").isEqualTo(1);
             ok(post("/admin/salon-cards/" + bad + "/take-off", Map.of("reason", "PICTURE"), support));
             jdbc.update("UPDATE salon_cards SET taken_off_at = NULL, taken_off_by = NULL, taken_off_reason = NULL, hidden_at = NULL, "
                     + "ended_at = now(), is_current = false, is_on = false, on_since = NULL");
         }
+    }
+
+    /** A row for a card that isn't sent any more, as if it had gone before. */
+    private UUID gone(UUID card, UUID who) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at) VALUES (?, ?, ?, ?, 'NEXT_VISIT', ?)",
+                id, card, who, salon, Timestamp.from(CLOCK.instant()));
+        return id;
+    }
+
+    /** We found her wrong about his drawing; now it is her own photo beside the same words. */
+    @Test
+    void herWordAboutADrawingDoesntSilenceHerWordAboutHerPhoto() throws IOException {
+        ok(save(with(drawn(), "line", null, "words", "Come and see us")));
+        job.runOnce();
+        ok(post("/me/cards/" + remind(asha) + "/report", map("reason", "NOT_RIGHT"), asha));
+        Object listed = ((List<?>) ok(get("/admin/salon-cards/reported", support))).get(0);
+        ok(post("/admin/salon-cards/" + field(listed, "id") + "/fine", Map.of("lastReportAt", field(listed, "lastReportAt")),
+                support));
+        ok(save(with(own(picture(1)), "words", "Come and see us")));
+        job.runOnce();
+        UUID photo = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current", UUID.class);
+        ok(post("/me/cards/" + gone(photo, asha) + "/report", map("reason", "NOT_RIGHT"), asha));
+        CLOCK.advance(Duration.ofHours(1));
+        reports.hide();
+        assertThat(field(card(mine()), "state")).isEqualTo("HIDDEN");
+    }
+
+    /** He kept a copy with a pixel less, which the AI passed last week. */
+    @Test
+    void aSpareCopyIsNoWayRoundWhileACardIsHidden() throws IOException {
+        ok(save(own(picture(2))));
+        job.runOnce();
+        ok(save(own(picture(1))));
+        job.runOnce();
+        ok(post("/me/cards/" + remind(asha) + "/report", map("reason", "NOT_RIGHT"), asha));
+        CLOCK.advance(Duration.ofHours(1));
+        reports.hide();
+        ok(save(own(picture(2))));
+        assertThat(field(field(card(mine()), "next"), "state")).isEqualTo("CHECKING");
+        job.runOnce();
+        Object check = theCheck();
+        assertThat(field(check, "why")).isEqualTo("HIDDEN");
+        assertThat(field(card(mine()), "state")).isEqualTo("HIDDEN");
+        ok(save(own(picture(1))));
+        assertThat(field(card(mine()), "next")).as("the hidden one itself: nothing to look at twice").isNull();
+        assertThat(field(card(mine()), "state")).isEqualTo("HIDDEN");
+        // Our team's yes to the copy is enough for the next time
+        ok(save(own(picture(2))));
+        job.runOnce();
+        ok(post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/yes", Map.of(), support));
+        assertThat(field(card(mine()), "state")).isEqualTo("ON");
+        ok(put("/salon/cards/BIRTHDAY", own(picture(2)), owner));
+        assertThat(count("salon_cards WHERE kind = 'BIRTHDAY' AND is_current")).isEqualTo(1);
     }
 
     /** One person hides one card a day by an own picture alone, a new account too; somebody of another salon none. */
@@ -1687,6 +1767,18 @@ class OwnCardPicturesIntegrationTest {
 
     private static Object card(Object cards) {
         return ((List<?>) field(cards, "cards")).get(0);
+    }
+
+    /** The salon's ad for this person: on Home, and among all of them. */
+    private List<Object> near(UUID who) {
+        CLOCK.advance(Duration.ofSeconds(61));
+        List<Object> out = new java.util.ArrayList<>();
+        Object home = field(ok(get("/featured?lat=17.465&lng=78.364", who)), "ad");
+        if (home != null) {
+            out.add(field(home, "id"));
+        }
+        ((List<?>) field(ok(get("/featured/all?lat=17.465&lng=78.364", who)), "ads")).forEach(a -> out.add(field(a, "id")));
+        return out;
     }
 
     /** The one check our team has to decide. */

@@ -270,11 +270,78 @@ class SalonAdsIntegrationTest {
         jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, block_type, starts_at, ends_at, status, created_by, "
                 + "created_at, updated_at) VALUES (?, ?, ?, 'BLOCK', 'LEAVE', ?, ?, 'BLOCKED', ?, now(), now())",
                 UUID.randomUUID(), salon, barber, Timestamp.from(from), Timestamp.from(from.plus(Duration.ofDays(12))), owner);
-        assertThat(home(asha)).isNull();
+        assertThat(ok(get("/featured?" + HERE, asha))).isEqualTo(map("ad", null, "more", true));
         assertThat(all(asha)).containsExactly("New Look");
         jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", salon);
         assertThat(all(asha)).isEmpty();
         assertThat(field(ok(get("/featured/" + id, asha)), "available")).isEqualTo(false);
+    }
+
+    @Test
+    void theAdSaysNoMoreThanHeShowsNow() {
+        UUID photo = photo(salon);
+        ok(save(owner, map("design", 20, "line", "NEW_HERE", "photoFileId", photo.toString(), "madeWithAi", true)));
+        later();
+        Object ad = home(asha);
+        String path = "/featured/" + field(ad, "id");
+        assertThat(field(ad, "madeWithAi")).isEqualTo(true);
+        assertThat(field(((List<?>) field(ok(get("/featured/all?" + HERE, asha)), "ads")).get(0), "madeWithAi")).isEqualTo(true);
+        Object opened = ok(get(path, asha));
+        assertThat(field(field(opened, "ad"), "madeWithAi")).isEqualTo(true);
+        assertThat(field(opened, "phone")).as("\"Show my number\" is off").isNull();
+        assertThat(field(ad, "photoUrl")).isNotNull();
+        // Our check took the photo out of view: nor is it in the ad
+        jdbc.update("UPDATE shop_photos SET shown = false, state = 'CHECKING' WHERE file_id = ?", photo);
+        assertThat(field(home(asha), "photoUrl")).isNull();
+        assertThat(field(field(ok(get(path, asha)), "ad"), "photoUrl")).isNull();
+    }
+
+    @Test
+    void whatNobodyDoesHasNoPriceOnTheAd() {
+        UUID bridal = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_services (id, shop_id, name, duration_min, price_paise, price_is_from, active, sort_order, "
+                + "return_after_days, version, created_at, updated_at) VALUES (?, ?, 'Bridal make-up', 30, 900000, false, true, 9, 0, 0, "
+                + "now(), now())", bridal, salon);
+        assertThat(((List<?>) field(ok(get("/salon/cards", owner)), "prices")).stream().map(p -> field(p, "name")))
+                .containsExactly("Haircut");
+        refused(map("design", 21, "services", List.of(bridal)), "services");
+        ok(save(owner, map("design", 21, "services", List.of(service(salon, "Haircut")))));
+        later();
+        String path = "/featured/" + field(home(asha), "id");
+        jdbc.update("UPDATE salon_staff SET active = false WHERE shop_id = ?", salon);
+        Object opened = ok(get(path, asha));
+        assertThat(field(opened, "available")).as("no price to show").isEqualTo(false);
+        assertThat(field(opened, "ad")).isNull();
+    }
+
+    @Test
+    void aTestSalonsAdIsForTestAccountsAndAFormerOwnersForNobody() {
+        ok(save(owner, ready()));
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards", UUID.class);
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", owner);
+        UUID reviewer = person();
+        jdbc.update("UPDATE users SET test_account = true WHERE id = ?", reviewer);
+        later();
+        assertThat(home(asha)).isNull();
+        assertThat(all(asha)).isEmpty();
+        assertThat(home(reviewer)).isNotNull();
+        UUID glow = open("Glow", 700);
+        ok(save(ownerOf(glow), ready()));
+        later();
+        assertThat(name(home(asha))).isEqualTo("Glow");
+        jdbc.update("UPDATE shop_members SET user_id = ? WHERE shop_id = ? AND role = 'OWNER'", person(), glow);
+        later();
+        assertThat(home(asha)).isNull();
+        assertThat(card).isNotNull();
+    }
+
+    @Test
+    void sixtyHomesAMinute() {
+        for (int i = 0; i < 60; i++) {
+            ok(get("/featured?" + HERE, asha));
+        }
+        assertThat(get("/featured?" + HERE, asha).status()).isEqualTo(429);
+        assertThat(get("/featured/all?" + HERE, asha).status()).as("counted apart").isEqualTo(200);
     }
 
     // ---------- who gets which ----------
@@ -387,16 +454,20 @@ class SalonAdsIntegrationTest {
         String path = "/featured/" + field(home(asha), "id");
         assertThat(field(ok(get(path, asha)), "phone")).isEqualTo(phone(owner));
         for (int i = 0; i < 99; i++) {
-            assertThat(limits.tryAddDistinct("ad-numbers:" + asha, "salon " + i, 100, Duration.ofDays(1))).isTrue();
+            assertThat(limits.tryAddDistinct("owner-numbers:" + asha, "salon " + i, 100, Duration.ofDays(1))).isTrue();
         }
         assertThat(field(ok(get(path, asha)), "phone")).as("one she has already").isEqualTo(phone(owner));
         UUID ben = person();
         for (int i = 0; i < 100; i++) {
-            limits.tryAddDistinct("ad-numbers:" + ben, "salon " + i, 100, Duration.ofDays(1));
+            limits.tryAddDistinct("owner-numbers:" + ben, "salon " + i, 100, Duration.ofDays(1));
         }
         Object opened = ok(get(path, ben));
         assertThat(field(opened, "available")).isEqualTo(true);
         assertThat(field(opened, "phone")).isNull();
+        Object page = ok(get("/salons/" + salon, ben));
+        assertThat(field(page, "name")).isEqualTo("New Look");
+        assertThat(field(page, "phone")).as("counted together with the salons' pages").isNull();
+        assertThat(field(ok(get("/salons/" + salon, person())), "phone")).isEqualTo(phone(owner));
     }
 
     // ---------- turns ----------
@@ -466,6 +537,8 @@ class SalonAdsIntegrationTest {
             old.add(0, name(early.get(i)));
             CLOCK.advance(Duration.ofDays(1));
         }
+        // The third page comes after midnight in India (18:30 UTC)
+        CLOCK.set(CLOCK.instant().truncatedTo(java.time.temporal.ChronoUnit.DAYS).plus(Duration.ofSeconds(18 * 3600 + 29 * 60 + 15)));
         List<String> read = new ArrayList<>();
         List<Integer> sizes = new ArrayList<>();
         String next = "";
@@ -529,6 +602,11 @@ class SalonAdsIntegrationTest {
         booking(people.get(5), salon, now.minus(Duration.ofDays(2)), "COMPLETED");
         assertThat(totals()).containsExactly("100", "10", "5", "few", "few");
         assertThat(field(mine(owner), "tryAnother")).as("4 of 100").isEqualTo(true);
+        ok(save(owner, map("design", 21, "services", List.of(service(salon, "Haircut")))));
+        assertThat(field(mine(owner), "tryAnother")).as("nobody saw this one yet").isEqualTo(false);
+        assertThat(field(mine(owner), "fewPeople")).isEqualTo(false);
+        ok(save(owner, ready()));
+        assertThat(field(mine(owner), "tryAnother")).isEqualTo(true);
         booking(people.get(6), salon, CLOCK.instant(), "CONFIRMED");
         assertThat(totals()).containsExactly("100", "10", "5", "few", "5");
         assertThat(field(mine(owner), "tryAnother")).isEqualTo(false);
@@ -628,6 +706,26 @@ class SalonAdsIntegrationTest {
         assertThat(field(mine(owner), "state")).isEqualTo("HIDDEN");
         did(ben, UUID.fromString(id), "SHOWN");
         assertThat(count("salon_ad_seen")).isZero();
+    }
+
+    /** She came as a walk-in: his messages reach her, and his ad would too. */
+    @Test
+    void whatSheToldUsOfInAMessageIsNotHerAdEither() {
+        ok(put("/salon/cards/NEXT_VISIT", map("design", 1, "line", "CHAIR", "photoFileId", photo(salon).toString(), "link",
+                "@newlook"), owner));
+        ok(save(owner, map("design", 20, "line", "NEW_HERE", "link", "@newlook")));
+        later();
+        String path = "/featured/" + field(home(asha), "id");
+        UUID send = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at) SELECT ?, id, ?, shop_id, kind, ? "
+                + "FROM salon_cards WHERE kind = 'NEXT_VISIT'", send, asha, Timestamp.from(CLOCK.instant()));
+        ok(post("/me/cards/" + send + "/report", map("reason", "NOT_RIGHT"), asha));
+        assertThat(home(person())).as("others").isNotNull();
+        assertThat(home(asha)).isNull();
+        assertThat(all(asha)).isEmpty();
+        Object opened = ok(get(path, asha));
+        assertThat(field(opened, "available")).isEqualTo(false);
+        assertThat(field(opened, "reported")).as("not of this one").isEqualTo(false);
     }
 
     // ---------- what ends it ----------
