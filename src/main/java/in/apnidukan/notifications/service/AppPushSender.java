@@ -15,6 +15,11 @@ public interface AppPushSender {
     /** The message's title, text, type and screen go to the app; the answer means what PushSender's does. */
     PushSender.Result send(PushSubscription device, NotificationJob message);
 
+    /** As above, kept up to {@code ttl} for a phone that is off. A sender without a TTL of its own sends as above. */
+    default PushSender.Result send(PushSubscription device, NotificationJob message, java.time.Duration ttl) {
+        return send(device, message);
+    }
+
     /** Used while FIREBASE_SERVICE_ACCOUNT isn't set: no app can register, and nothing is sent. */
     AppPushSender OFF = new AppPushSender() {
         @Override

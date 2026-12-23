@@ -116,6 +116,13 @@ public class NotificationStore {
                 + "WHERE ref_id = ? AND type = ? AND status = 'PENDING'", at(now), refId, type);
     }
 
+    /** Messages of this type due and not claimed, counted up to {@code max} (ix_notification_jobs_due). */
+    public int waiting(String type, Instant now, int max) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM (SELECT 1 FROM notification_jobs WHERE status = 'PENDING' "
+                + "AND next_try_at <= ? AND type = ? LIMIT ?) x", Integer.class, at(now), type, max);
+        return n == null ? 0 : n;
+    }
+
     /**
      * Siddharth's M2: a cancelled message for exactly some devices (account moved, email added) of a deleted account
      * is emptied as it ends, as in record and giveUp (the account's wipe passes over it while it waits).

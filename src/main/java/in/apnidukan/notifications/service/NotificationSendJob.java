@@ -93,6 +93,11 @@ public class NotificationSendJob {
     private static final String DAY_KEY = "sms-booking-day";
     private static final String PERSON_KEY = "sms-booking-person:";
     private static final String STAFF_KEY = "sms-staff-person:";
+    /** A salon's offer: the only messages with sending hours of their own here. */
+    private static final String OFFER = "BOOKING_OFFER";
+    private static final java.time.ZoneId INDIA = java.time.ZoneId.of("Asia/Kolkata");
+    private static final java.time.LocalTime OFFERS_FROM = java.time.LocalTime.of(9, 0);
+    private static final java.time.LocalTime OFFERS_UNTIL = java.time.LocalTime.of(21, 0);
     /** Wait before the 2nd, 3rd and 4th try. */
     static final List<Duration> BACKOFF = List.of(Duration.ofMinutes(1), Duration.ofMinutes(5),
             Duration.ofMinutes(15));
@@ -224,7 +229,7 @@ public class NotificationSendJob {
 
     /** Messages about bookings, codes and the like first; a salon's offers after them. */
     static List<NotificationJob> offersLast(List<NotificationJob> due) {
-        return due.stream().sorted(java.util.Comparator.comparing(j -> "BOOKING_OFFER".equals(j.type()))).toList();
+        return due.stream().sorted(java.util.Comparator.comparing(j -> OFFER.equals(j.type()))).toList();
     }
 
     /** What sending one message came to: its outcome and devices that are gone. */
@@ -480,6 +485,10 @@ public class NotificationSendJob {
             List<PushSubscription> targets = job.toDevices() == null
                     ? devicesByUser.getOrDefault(job.userId(), List.of())
                     : ownDevices(job, devicesById);
+            if (OFFER.equals(job.type()) && !offerHours(now())) {
+                // It waited too long (the server or the push service was down): nobody's phone rings at night for an offer
+                return new Sent(Outcome.finished(job.id(), JobStatus.CANCELLED, now(), lease), List.of());
+            }
             return deliverPush(job, lease, targets);
         } catch (RuntimeException e) {
             // One bad message must not stop the rest; it becomes due again when its lease runs out
@@ -523,15 +532,14 @@ public class NotificationSendJob {
         List<PushSubscription> left = targets.stream().filter(d -> !job.sentDevices().contains(d.id())).toList();
         // A message for exactly these devices (F2) was capped when it was written: all of them
         int cap = job.toDevices() != null ? left.size() : Math.min(left.size(), MAX_DEVICES);
-        Duration ttl = ttl(job.type());
         for (PushSubscription device : left.subList(0, cap)) {
             if (System.nanoTime() - giveUpAt > 0) {
                 failed++;   // out of time for this message: the remaining devices are tried on the next try
                 break;
             }
             PushSender.Result result = device.app()
-                    ? atHost(APP_HOST, () -> appSender.send(device, job))
-                    : atHost(hostOf(device.endpoint()), () -> sender.send(device, payload, ttl));
+                    ? atHost(APP_HOST, () -> appSender.send(device, job, ttl(job.type(), now())))
+                    : atHost(hostOf(device.endpoint()), () -> sender.send(device, payload, ttl(job.type(), now())));
             switch (result) {
                 case SENT -> reached.add(device.id());
                 case GONE -> gone.add(device.id());
@@ -687,6 +695,22 @@ public class NotificationSendJob {
         return in.apnidukan.common.notify.AccountMovedAlerts.TYPE.equals(type)
                 || in.apnidukan.common.notify.AccountMovedAlerts.EMAIL_ADDED.equals(type) ? ACCOUNT_MOVED_TTL
                 : DEFAULT_TTL;
+    }
+
+    /** As above, but a salon's offer lives until 21:00 India time at most. */
+    static Duration ttl(String type, Instant now) {
+        if (!OFFER.equals(type)) {
+            return ttl(type);
+        }
+        java.time.ZonedDateTime t = now.atZone(INDIA);
+        Duration left = Duration.between(t, t.with(OFFERS_UNTIL));
+        return left.isNegative() ? Duration.ZERO : left.compareTo(DEFAULT_TTL) < 0 ? left : DEFAULT_TTL;
+    }
+
+    /** Whether a salon's offer may be sent at this moment: from 9:00 until 21:00 India time. */
+    static boolean offerHours(Instant now) {
+        java.time.LocalTime t = now.atZone(INDIA).toLocalTime();
+        return !t.isBefore(OFFERS_FROM) && t.isBefore(OFFERS_UNTIL);
     }
 
     /** What the app's service worker receives: {"type","title","body","url"}. */
