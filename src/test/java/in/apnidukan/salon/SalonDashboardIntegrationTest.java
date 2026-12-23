@@ -479,30 +479,24 @@ class SalonDashboardIntegrationTest {
     }
 
     @Test
-    void whoStoppedTheSalonIsntCountedAsReminded() {
+    void howManyAreRemindedIsNeverTold() {
+        // Five are due and reminded; the next day Kiran, whom he knows, is the sixth, and then stops the salon
         jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
-        UUID last = null;
-        for (int i = 0; i < 6; i++) {
-            last = person("Customer " + i);
-            followUp(visit(last, null, null, daysAgo(18).minus(Duration.ofMinutes(31L * i)), ravi, haircut), last, true);
-        }
         for (int i = 0; i < 5; i++) {
-            visit(null, "Walk-in " + i, "984801230" + i, daysAgo(18).minus(Duration.ofMinutes(31L * i)), imran, haircut);
+            UUID who = person("Customer " + i);
+            followUp(visit(who, null, null, daysAgo(18).minus(Duration.ofMinutes(31L * i)), ravi, haircut), who, true);
         }
+        assertThat(field(field(dashboard("").body(), "due"), "auto")).isEqualTo(0);
+        UUID kiran = person("Kiran");
+        followUp(visit(kiran, null, null, daysAgo(17), ravi, haircut), kiran, true);
+        CLOCK.advance(Duration.ofMinutes(6));
         Object due = field(dashboard("").body(), "due");
-        assertThat(field(due, "count")).isEqualTo(11);
-        assertThat(field(due, "auto")).isEqualTo(6);
-        jdbc.update("INSERT INTO salon_offer_mutes (user_id, shop_id, created_at, stopped_at, offers_stopped) "
-                + "VALUES (?, ?, now(), now(), false)", last, salon);
-        CLOCK.advance(Duration.ofMinutes(6));
-        assertThat(field(field(dashboard("").body(), "due"), "auto")).isEqualTo(5);
-        // Without the walk-ins the one who isn't reminded could be named: no number
-        jdbc.update("UPDATE appointments SET starts_at = starts_at - INTERVAL '90 days', ends_at = ends_at "
-                + "- INTERVAL '90 days' WHERE kind = 'WALK_IN'");
-        CLOCK.advance(Duration.ofMinutes(6));
-        due = field(dashboard("").body(), "due");
         assertThat(field(due, "count")).isEqualTo(6);
         assertThat(field(due, "auto")).isEqualTo(0);
+        jdbc.update("INSERT INTO salon_offer_mutes (user_id, shop_id, created_at, stopped_at, offers_stopped) "
+                + "VALUES (?, ?, now(), now(), false)", kiran, salon);
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(field(dashboard("").body(), "due")).isEqualTo(due);
     }
 
     @Test
@@ -713,7 +707,7 @@ class SalonDashboardIntegrationTest {
 
         Object due = field(dashboard("").body(), "due");
         assertThat(field(due, "count")).isEqualTo(5);
-        assertThat(field(due, "auto")).as("fewer than 5: not told").isEqualTo(0);
+        assertThat(field(due, "auto")).as("never told").isEqualTo(0);
         // No item says who is reminded (Deepa turned reminders off)
         List<?> items = (List<?>) field(due, "items");
         assertThat(items.stream().map(i -> {

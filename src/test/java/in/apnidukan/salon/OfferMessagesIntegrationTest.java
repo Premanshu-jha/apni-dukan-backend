@@ -142,7 +142,7 @@ class OfferMessagesIntegrationTest {
         assertThat(field(plan, "now")).isEqualTo(true);
         assertThat(field(plan, "at")).isEqualTo(NOW.toString());
         assertThat(field(plan, "customers")).isEqualTo(few());
-        assertThat(field(plan, "alreadyHad")).isEqualTo(few());
+        assertThat(((Map<?, ?>) plan).containsKey("alreadyHad")).isFalse();
         assertThat(field(plan, "afterAnother")).isEqualTo(false);
         assertThat(field(plan, "why")).isNull();
         Reply published = publish(first);
@@ -158,15 +158,14 @@ class OfferMessagesIntegrationTest {
         Map<String, Object> second = offer(20, List.of(beard), "2026-12-17", "2026-12-31", null, null);
         CLOCK.set(at("2026-12-16T20:00"));
         plan = field(preview(second), "message");
-        assertThat(field(plan, "goes")).isEqualTo(false);
-        assertThat(field(plan, "why")).isEqualTo("ALL_HAD_ONE");
-        assertThat(field(plan, "at")).isNull();
-        assertThat(field(plan, "alreadyHad")).isEqualTo(few());
+        assertThat(messages.counts(salon, LocalDate.of(2026, 12, 16)).turn()).isZero();
+        assertThat(field(plan, "goes")).as("not told that nobody can get it").isEqualTo(true);
+        assertThat(field(plan, "why")).isNull();
+        assertThat(field(plan, "customers")).isEqualTo(few());
         visitOf(person(), at("2026-10-06T12:00"));
         plan = field(preview(second), "message");
         assertThat(field(plan, "goes")).isEqualTo(true);
         assertThat(field(plan, "customers")).isEqualTo(few());
-        assertThat(field(plan, "alreadyHad")).isEqualTo(few());
         // Seven days later (counted in India days: earlier in the day too) it is her turn again
         CLOCK.set(at("2026-12-17T09:00"));
         assertThat(messages.counts(salon, LocalDate.of(2026, 12, 17)).turn()).isEqualTo(2);
@@ -328,33 +327,123 @@ class OfferMessagesIntegrationTest {
         assertThat(field(sent, "notified")).isEqualTo(0);
     }
 
-    @Test
-    void aNewCustomerWhoStoppedIsntGivenAwayByAWeekInWhichAllTheOthersHadOne() {
-        for (int i = 0; i < 6; i++) {
-            visitOf(person(), at("2026-10-01T10:00").minus(Duration.ofHours(i)));
+    /** Everything the owner reads of one offer and of the next one in the same week, as it came. */
+    private record Read(String preview, String published, String waiting, String sent, String previewAgain,
+                        String publishedAgain, String sentAgain) {
+
+        /** Without the exact totals: from 5 on they are told. */
+        Read withoutTotals() {
+            return new Read(plain(preview), plain(published), plain(waiting), plain(sent), plain(previewAgain),
+                    plain(publishedAgain), plain(sentAgain));
         }
-        Reply first = publish(offer(20, List.of(haircut), "2026-12-11", "2026-12-12", null, null));
-        assertThat(field(first.body(), "message")).isEqualTo(message("WAITING", NOW, 6));
-        assertThat(job.runOnce()).isEqualTo(6);
-        assertThat(field(listed(offerId(first)), "message")).isEqualTo(message("SENT", NOW, 6));
-        CLOCK.set(at("2026-12-12T10:00"));
-        Map<String, Object> second = offer(20, List.of(beard), "2026-12-13", "2026-12-14", null, null);
-        Object plan = field(preview(second), "message");
-        assertThat(field(plan, "why")).isEqualTo("ALL_HAD_ONE");
-        assertThat(field(plan, "alreadyHad")).isEqualTo(number(6));
-        assertThat(field(plan, "customers")).isNull();
-        // One of the six stops: "all 6" stays
-        UUID one = jdbc.queryForObject("SELECT user_id FROM salon_message_turns LIMIT 1", UUID.class);
-        put("/salons/" + salon + "/messages", Map.of("on", false), one);
-        assertThat(field(preview(second), "message")).isEqualTo(plan);
-        // Kiran's first visit, whom New on Clozest names: the same whether he takes offers or not
+
+        private static String plain(String text) {
+            return text.replaceAll("\"customers\":(\\{[^}]*}|\\d+)", "\"customers\":_")
+                    .replaceAll("\"notified\":\\d+", "\"notified\":_");
+        }
+    }
+
+    /** The owner's week. {@code had}: these had one two days ago already. */
+    private Read week(List<UUID> had) {
+        forgetOffers();
+        for (UUID who : had) {
+            jdbc.update("INSERT INTO salon_message_turns (shop_id, user_id, last_on) VALUES (?, ?, '2026-12-08')", salon, who);
+        }
+        CLOCK.set(at("2026-12-10T21:30"));
+        Map<String, Object> first = offer(20, List.of(haircut), "2026-12-11", "2026-12-12", null, null);
+        Map<String, Object> next = offer(20, List.of(beard), "2026-12-12", "2026-12-13", null, null);
+        String preview = post("/salon/offers/preview", first, owner).text();
+        Reply published = publish(first);
+        String waiting = get("/salon/offers", owner).text();
+        CLOCK.set(at("2026-12-11T09:00"));
+        job.runOnce();
+        String sent = get("/salon/offers", owner).text();
+        allSent();
+        CLOCK.advance(Duration.ofHours(1));
+        String previewAgain = post("/salon/offers/preview", next, owner).text();
+        Reply publishedAgain = publish(next);
+        job.runOnce();
+        String sentAgain = get("/salon/offers", owner).text();
+        String one = offerId(published).toString();
+        String two = offerId(publishedAgain).toString();
+        return new Read(preview, published.text().replace(one, "1"), waiting.replace(one, "1"), sent.replace(one, "1"),
+                previewAgain, publishedAgain.text().replace(two, "2"), sentAgain.replace(one, "1").replace(two, "2"));
+    }
+
+    private void takesOffers(UUID who, boolean messages, boolean offers) {
+        assertThat(messages(who, messages).status()).isEqualTo(200);
+        assertThat(put("/me/salon-preferences", Map.of("salonOffers", offers), who).status()).isEqualTo(200);
+    }
+
+    private Reply messages(UUID who, boolean on) {
+        return put("/salons/" + salon + "/messages", Map.of("on", on), who);
+    }
+
+    @Test
+    void theOwnersWeekReadsTheSameWithAndWithoutTheOnePersonsStop() {
+        // His only app customer
         UUID kiran = person();
-        visitOf(kiran, at("2026-12-11T12:00"));
-        Object takes = field(preview(second), "message");
-        assertThat(field(takes, "goes")).isEqualTo(true);
-        assertThat(field(takes, "customers")).isEqualTo(few());
-        put("/salons/" + salon + "/messages", Map.of("on", false), kiran);
-        assertThat(field(preview(second), "message")).isEqualTo(takes);
+        visitOf(kiran, at("2026-12-09T12:00"));
+        Read takes = week(List.of());
+        assertThat(count("notification_jobs WHERE user_id = '" + kiran + "'")).as("told once").isEqualTo(1);
+        assertThat(takes.preview()).contains("\"goes\":true").contains("\"fewerThan5\":true");
+        assertThat(takes.previewAgain()).contains("\"goes\":true").contains("\"fewerThan5\":true");
+        takesOffers(kiran, false, true);
+        assertThat(week(List.of())).isEqualTo(takes);
+        assertThat(count("notification_jobs")).isZero();
+        takesOffers(kiran, true, false);
+        assertThat(week(List.of())).as("switched off for every salon").isEqualTo(takes);
+        takesOffers(kiran, true, true);
+
+        // Kiran, named in New on Clozest, beside 80 who all had one this week
+        List<UUID> others = new ArrayList<>();
+        for (int i = 0; i < 80; i++) {
+            others.add(person());
+            visitOf(others.get(i), at("2026-10-01T10:00").minus(Duration.ofHours(i)));
+        }
+        takes = week(others);
+        assertThat(count("notification_jobs WHERE user_id = '" + kiran + "'")).isEqualTo(1);
+        assertThat(count("notification_jobs")).isEqualTo(1);
+        takesOffers(kiran, false, true);
+        assertThat(week(others)).isEqualTo(takes);
+        assertThat(count("notification_jobs")).isZero();
+    }
+
+    @Test
+    void withFiveOnlyTheTotalChangesWhenOneStops() {
+        List<UUID> five = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            five.add(person());
+            visitOf(five.get(i), at("2026-10-01T10:00").minus(Duration.ofHours(i)));
+        }
+        Read takes = week(List.of());
+        takesOffers(five.get(0), false, true);
+        Read stopped = week(List.of());
+        // Once it went, and of the next one, he reads the same
+        assertThat(stopped.previewAgain()).isEqualTo(takes.previewAgain());
+        assertThat(stopped.publishedAgain()).isEqualTo(takes.publishedAgain());
+        // Before: 5, then "fewer than 5" (a total of 5 or more is told); nothing else differs
+        assertThat(takes.waiting()).contains("\"count\":5");
+        assertThat(stopped.waiting()).doesNotContain("\"count\":5");
+        assertThat(stopped.withoutTotals()).isEqualTo(takes.withoutTotals());
+    }
+
+    @Test
+    void anOfferThatFailedDoesntHoldTheSalonsNextOne() {
+        completedVisit(person());
+        CLOCK.set(at("2026-12-10T21:30"));
+        UUID first = offerId(publish(offer(20, List.of(haircut), "2026-12-11", "2026-12-12", null, null)));
+        CLOCK.advance(Duration.ofMinutes(1));
+        UUID second = offerId(publish(offer(20, List.of(beard), "2026-12-11", "2026-12-12", null, null)));
+        Instant nine = at("2026-12-11T09:00");
+        assertThat(messages.due(nine, 10).get(0).offerId()).isEqualTo(first);
+        messages.postpone(first, nine.plus(Duration.ofMinutes(10)));   // what the job does after a failure
+        CLOCK.set(nine);
+        assertThat(job.runOnce()).isEqualTo(1);
+        assertThat(field(listed(second), "message")).isEqualTo(message("SENT", nine, 1));
+        // One that is done isn't made due again
+        messages.postpone(second, nine);
+        assertThat(count("salon_offer_messages WHERE offer_id = '" + second + "' AND due_at IS NOT NULL")).isZero();
     }
 
     @Test

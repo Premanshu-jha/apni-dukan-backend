@@ -297,12 +297,12 @@ class DueQueryIntegrationTest {
         return rows(sql, ownGap, NOW, from, to, size);
     }
 
-    /** The statement's rows as "name|service|due on|count|auto|id". Parameters as DashboardStore.due sets them. */
+    /** The statement's rows as "name|service|due on|count|id". Parameters as DashboardStore.due sets them. */
     private List<String> rows(String sql, boolean ownGap, Instant now, LocalDate from, LocalDate to, int size) {
         return jdbc.query(sql, (rs, n) -> rs.getString("name") + "|" + rs.getString("service") + "|"
-                        + rs.getObject("due_on", LocalDate.class) + "|" + rs.getInt("n_all") + "|" + rs.getInt("n_auto")
+                        + rs.getObject("due_on", LocalDate.class) + "|" + rs.getInt("n_all")
                         + "|" + rs.getObject("ref_id", UUID.class),
-                java.time.OffsetDateTime.ofInstant(now, java.time.ZoneOffset.UTC), salon, salon, ownGap, ownGap, from,
+                java.time.OffsetDateTime.ofInstant(now, java.time.ZoneOffset.UTC), salon, salon, ownGap, from,
                 to, size);
     }
 

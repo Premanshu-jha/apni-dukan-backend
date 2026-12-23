@@ -66,7 +66,7 @@ class SalonDashboardTest {
         when(store.firstApproved(SHOP)).thenReturn(Optional.of(Instant.parse("2026-05-01T04:30:00Z")));
         when(store.ring(eq(SHOP), any())).thenReturn(new DashboardStore.Ring(3, 2, 4, 1));
         when(store.due(eq(SHOP), any(), any(), any(), anyInt()))
-                .thenReturn(new DashboardStore.DueList(0, 0, List.of()));
+                .thenReturn(new DashboardStore.DueList(0, List.of()));
         when(store.firstOnline(any(), any(), any())).thenReturn(new int[] {3, 4});
         when(store.onClozest(any())).thenReturn(new int[] {80, 12});
         quiet = mock(QuietTime.class);
@@ -413,19 +413,6 @@ class SalonDashboardTest {
             assertThat(e.getRetryAfterSeconds()).isEqualTo(12L);
         });
         verifyNoInteractions(store);
-    }
-
-    @Test
-    void howManyAreRemindedIsToldOnlyWhenItNamesNobody() {
-        // {due, reminded, told}: one due and none reminded would say that this customer stopped him
-        int[][] cases = {{0, 0, 0}, {1, 1, 0}, {1, 0, 0}, {4, 4, 0}, {5, 5, 5}, {6, 5, 0}, {9, 5, 0}, {10, 5, 5},
-                {10, 4, 0}, {30, 26, 0}, {30, 25, 25}, {30, 30, 30}};
-        when(plans.planOf(SHOP)).thenReturn(Optional.of(SalonPlan.GROW));
-        for (int[] c : cases) {
-            when(store.due(eq(SHOP), any(), any(), any(), anyInt()))
-                    .thenReturn(new DashboardStore.DueList(c[0], c[1], List.of()));
-            assertThat(on().dashboard(OWNER, null, null).due().auto()).as(c[1] + " of " + c[0]).isEqualTo(c[2]);
-        }
     }
 
     @Test

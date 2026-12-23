@@ -51,6 +51,11 @@ class OfferMessageJobTest {
         assertThat(job.runOnce()).isZero();
         verify(offers).lock(first.shopId(), first.offerId());
         verify(offers).lock(second.shopId(), second.offerId());
+        // Each is tried again at the next hour messages go, 10 minutes later at the earliest: here 9:00
+        verify(messages).postpone(first.offerId(), Instant.parse("2026-12-11T03:30:00Z"));
+        clock.set(Instant.parse("2026-12-11T05:00:00Z"));
+        job.runOnce();
+        verify(messages).postpone(first.offerId(), Instant.parse("2026-12-11T05:10:00Z"));
     }
 
     @Test
