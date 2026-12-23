@@ -737,7 +737,7 @@ are worked out from exactly these. Anyone in the salon can read the setup; only 
 | --- | --- |
 | `GET` / `POST /api/v1/salon/services` | List (by `sortOrder`, then name) / add: `name`, `durationMinutes` (5–480, steps of 5), `pricePaise`, `priceIsFrom`, `sortOrder`, `returnAfterDays` (0–180: days after a visit to remind the customer to come back for it, 0 = never; 14 when left out) |
 | `POST /api/v1/salon/services/batch` | `{services: [...]}` (1–30, each as for one): all or none, 201 with them in the order sent; without `sortOrder` they go after the salon's services in that order (also for one added alone), so lists and cards show them as added, not alphabetically. The same name twice in the list: 400 `VALIDATION_FAILED` naming `services[i].name`; one an active service already has: 409 `SERVICE_NAME_TAKEN`; the limit counts them all (409 `TOO_MANY_SERVICES`) |
-| `GET /api/v1/salon/service-catalog` | Anyone in the salon: the common services to tick at registration, `[{name, durationMinutes, returnAfterDays}]` (suggestions only; the owner sets the prices) |
+| `GET /api/v1/salon/service-catalog` | Anyone in the salon: the common services to tick at registration, `[{name, durationMinutes, returnAfterDays, priceIsFrom}]` (suggestions only; the owner sets the prices). The same list for every salon, ordered by its kind; `priceIsFrom` true for make-up, bridal make-up and mehendi |
 | `GET` / `PUT /api/v1/salon/hours` | The salon's opening hours: `{version, days: [{weekday, open, close}]}`, a weekday left out is closed (its weekly off), `version` null while none are set. `PUT {version, days, trimStaffHours?}` (owner) replaces the week: one block a day on 15-minute steps, close after open (up to `"24:00"`), at least one day; 409 `HOURS_CHANGED` for a stale version. Barbers whose hours fall outside: 409 `STAFF_HOURS_OUTSIDE` with `details.staff [{staffId, name}]`, or with `trimStaffHours: true` their hours are cut to fit (409 `BOOKINGS_IN_THE_WAY`, nothing saved, if that would strand an upcoming booking). Festival holidays are closed days (`/salon/closures`) |
 | `PATCH /api/v1/salon/services/{id}` | Edit, or `"active": false` to switch off (kept for old bookings). Send `version`; 409 `SERVICE_CHANGED` if stale. `priceChecked: false` asks about a price under half the old one first: 409 `PRICE_UNDER_HALF` |
 | `GET` / `POST /api/v1/salon/staff` | Barbers with their `serviceIds`, `hours`, `loginPhone`, `photoFileId` / add one: `name`, and optionally `phone` to give him his own sign-in |
@@ -4320,6 +4320,17 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET`/`POST /me/places`, `PUT`/`DELETE /me/places/{id}` | none | new: a customer's saved places | customer app: the place list and the address form |
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
+
+### "Staff" in the server's messages, and four parlour services (no migration; old apps keep working)
+
+The server's own words (error messages, notifications, SMS values, the data export) say "staff", the person's name or
+"someone" instead of "barber", in all six languages, as the apps do. Error codes, field names, enum values, template
+keys, database values and logs are unchanged. The apps translate some error messages by their English sentence, so an
+app that doesn't have the new sentence yet shows it in English. A closed salon's people are named "Staff" from now on
+(rows already named "Barber" keep it). The approved SMS and WhatsApp templates at the providers are not changed.
+
+`GET /salon/service-catalog` adds Make-up (60 min), Bridal make-up (180), Mehendi (60) and Saree draping (30), and
+`priceIsFrom` (true for the first three). Its order follows the salon's kind.
 
 ### API changes for New on Clozest and the emptiest time (no migration; old apps keep working)
 

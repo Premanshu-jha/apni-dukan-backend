@@ -1823,3 +1823,19 @@ Tests: `SDI` = `SalonDashboardIntegrationTest`, `TET` = `TicketEmailsTest`, `HDI
 | 38.11 | A complaint of 6,000 letters by email or in the app, one added to an open ticket, one moved | The whole of it comes back in the acknowledgement; our later replies quote 1,000 | TET `acknowledgementsGiveBack…` | OK-tested |
 | 38.12 | A complaint by phone | The text to read or send has "What we wrote down:" and all of it, in both languages | TET same, HDI `anEmailWithNoPhone…` | OK-tested |
 | 38.13 | An email whose sender can't be proven | No copy: the address may be someone else's | HDI (as before) | OK-tested |
+
+## 39. "Staff" in the server's messages, and the ready service list (`feat/part-b-2026-12`)
+
+Tests: `SWT` = `StaffWordsTest`, `SBI` = `SalonBookingIntegrationTest`, `VRT` = `VisitRulesTest`, `SVI` = `SalonVisitsIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 39.1 | Any message the server writes, in any of the six languages | Never "barber" | SWT `noMessageInAnyLanguage…` | OK-tested |
+| 39.2 | Someone without a name; an invitation to join the staff | "someone"; "... joined {salon} as staff." | SWT `someoneWithoutAName…`, SBI `theServersOwnWords…` | OK-tested |
+| 39.3 | A booking is given to someone she didn't ask for | "Someone else will serve you" | SBI `theServersOwnWords…` | OK-tested |
+| 39.4 | An error about a person who isn't there | 404 `STAFF_NOT_FOUND`, "We couldn't find this person." | SBI `theServersOwnWords…` | OK-tested |
+| 39.5 | An app without the new sentence, not in English | The new sentence in English, or its words for the code | by reading | INCONVENIENCE: until the apps add the new keys |
+| 39.6 | A notification written before the deploy, still in the list or waiting to be sent | Keeps the old words | by reading | N/A-v1 |
+| 39.7 | A salon of each kind, or none said, opens the ready list | The same services, in that kind's order | VRT `everyKindOfSalon…`, SVI `aSalonNeedsServices…` (parlour) | OK-tested |
+| 39.8 | Make-up, bridal make-up, mehendi, saree draping | 60, 180, 60, 30 minutes; "from" on the first three; no body massage | VRT `theFourParlourServices…` | OK-tested |
+
