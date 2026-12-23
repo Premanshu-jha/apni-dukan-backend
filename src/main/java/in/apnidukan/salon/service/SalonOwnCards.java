@@ -19,6 +19,8 @@ import in.apnidukan.salon.api.SalonOwnCardViews.SetCard;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakenOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.Total;
 import in.apnidukan.salon.api.SalonOwnCardViews.Totals;
+import in.apnidukan.salon.api.SalonWebPageViews.WebService;
+import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardDesign;
@@ -26,12 +28,16 @@ import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardLine;
 import in.apnidukan.salon.domain.CardSalon;
 import in.apnidukan.salon.domain.PriceWords;
+import in.apnidukan.salon.domain.PrivateTotal;
 import in.apnidukan.salon.domain.SalonCard;
+import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonPlan;
+import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.domain.SocialLink;
 import in.apnidukan.salon.repo.CardHideStore;
 import in.apnidukan.salon.repo.CardSendStore;
 import in.apnidukan.salon.repo.CardSendStore.Outgoing;
+import in.apnidukan.salon.repo.SalonAdStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -40,9 +46,12 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -56,13 +65,15 @@ import java.util.stream.Stream;
 
 /**
  * A salon's own cards for its come-back reminders and birthday wishes in the app: the owner chooses, and each message
- * takes the card of that moment with it (WalkInWhatsApp). The server keeps a design's number, words, a photo of the salon and a link;
+ * takes the card of that moment with it (WalkInWhatsApp). A third one is its ad for people near it (SalonAds): made here in
+ * the same way. The server keeps a design's number, words, a photo of the salon and a link;
  * the apps draw. Never on WhatsApp.
  *
- * <p><b>The plan, in one place</b> ({@link #sends}): Grow, Pro and the free trial (which is Pro) have the messages and so
- * the cards. Nothing is done when the plan changes: at the end of the trial, on Start, the card stays saved and goes with
+ * <p><b>The plan, in one place</b> ({@link CardKind#on}): Grow, Pro and the free trial (which is Pro) have the messages and so
+ * the cards; only Pro and the trial have the ad. Nothing is done when the plan changes: at the end of the trial, on Start, the card stays saved and goes with
  * nothing, and with Grow or Pro again it goes again by itself. The same while the salon is suspended or checked again.
- * Before its first approval a salon may choose, as its trial is still to come. A pause of online bookings changes nothing.
+ * Before its first approval a salon may choose, as its trial is still to come. A pause of online bookings changes nothing for
+ * the messages; the ad isn't shown meanwhile.
  * Closed or handed over, the cards end (SalonShopChanges).
  *
  * <p><b>His own picture and words</b> are checked before anyone sees them (CardChecks): until then they are the next card,
@@ -76,11 +87,16 @@ public class SalonOwnCards {
     static final Duration COUNTED = Duration.ofDays(30);
     static final Duration TOTALS_KEPT = Duration.ofMinutes(5);
 
-    private record Whose(UUID shopId, UUID ownerId) {
+    /** So many people must have seen the ad before we say anything about how it does. */
+    static final int ENOUGH_PEOPLE = 100;
+
+    /** @param ad the card for new people he has now; its totals depend on how it looks. Null: none */
+    private record Whose(UUID shopId, UUID ownerId, UUID ad) {
     }
 
-    /** The plan from which a salon has these messages. */
-    private static final SalonPlan FROM = SalonPlan.GROW;
+    private record Counted(Map<CardKind, CardSendStore.Totals> sent, SalonAdStore.Totals ad) {
+    }
+
     /** Zero-width (non-)joiners: Telugu and Hindi keyboards put them inside words. */
     private static final Pattern JOINERS = Pattern.compile("[\\u200C\\u200D]");
     private static final Pattern LOOSE_JOINERS = Pattern.compile(
@@ -93,15 +109,18 @@ public class SalonOwnCards {
     private final SalonOwnCardStore store;
     private final CardSendStore sends;
     private final CardHideStore hides;
+    private final SalonAdStore ads;
+    private final SalonSetups setups;
     private final FileRefs files;
     private final UserDirectory users;
     private final CardChecks checks;
     /** 0.7 s for the biggest salon, and asked again every 15 s while a check runs. */
-    private final OneLoad<Whose, Map<CardKind, CardSendStore.Totals>> totals;
+    private final OneLoad<Whose, Counted> totals;
     private final Clock clock;
 
     public SalonOwnCards(SalonAccess access, ShopMemberships memberships, ShopDirectory shops, SalonFeatures features,
-                         SalonOwnCardStore store, CardSendStore sends, CardHideStore hides, FileRefs files, UserDirectory users,
+                         SalonOwnCardStore store, CardSendStore sends, CardHideStore hides, SalonAdStore ads,
+                         SalonSetups setups, FileRefs files, UserDirectory users,
                          CardChecks checks, Clock clock) {
         this.access = access;
         this.memberships = memberships;
@@ -110,6 +129,8 @@ public class SalonOwnCards {
         this.store = store;
         this.sends = sends;
         this.hides = hides;
+        this.ads = ads;
+        this.setups = setups;
         this.files = files;
         this.users = users;
         this.checks = checks;
@@ -120,11 +141,11 @@ public class SalonOwnCards {
 
     /** Whether a salon on this plan sends reminders and wishes, and its cards with them. */
     static boolean sends(SalonPlan plan) {
-        return plan.includes(FROM);
+        return CardKind.NEXT_VISIT.on(plan);
     }
 
-    private boolean canChoose(UUID shopId, SalonPlan plan) {
-        return sends(plan) || !shops.needsEditCode(shopId);   // never approved yet: its trial is to come
+    private boolean canChoose(UUID shopId, CardKind kind, SalonPlan plan) {
+        return kind.on(plan) || !shops.needsEditCode(shopId);   // never approved yet: its trial is to come
     }
 
     // ---------- the owner ----------
@@ -153,7 +174,7 @@ public class SalonOwnCards {
         UUID shopId = access.owner(userId).shopId();
         SocialLink link = in.link() == null || in.link().isBlank() ? null : link(in.link());
         hold(shopId, userId);
-        requirePlan(shopId);
+        requirePlan(shopId, kind);
         CardContent content = content(shopId, userId, kind, in, link);
         boolean on = in.on() == null || in.on();
         SalonCard now = store.current(shopId, kind).orElse(null);
@@ -189,7 +210,7 @@ public class SalonOwnCards {
             throw noCard();
         }
         if (on) {
-            requirePlan(shopId);
+            requirePlan(shopId, kind);
             if (card != null && card.takenOff() != null) {
                 throw takenOff();
             }
@@ -214,7 +235,7 @@ public class SalonOwnCards {
             throw noCard();
         }
         if (show) {
-            requirePlan(shopId);
+            requirePlan(shopId, kind);
         }
         store.showPhone(shopId, kind, show);
     }
@@ -250,8 +271,8 @@ public class SalonOwnCards {
         }
     }
 
-    private void requirePlan(UUID shopId) {
-        if (!canChoose(shopId, features.plan(shopId))) {
+    private void requirePlan(UUID shopId, CardKind kind) {
+        if (!canChoose(shopId, kind, features.plan(shopId))) {
             throw SalonWhatsApp.planFeature();
         }
     }
@@ -307,7 +328,37 @@ public class SalonOwnCards {
             }
         }
         return new CardContent(design.number(), line, words, in.photoFileId(), in.photoFileId() != null
-                && (Boolean.TRUE.equals(in.madeWithAi()) || foundMadeWithAi(shopId, in.photoFileId())), showPhone, link);
+                && (Boolean.TRUE.equals(in.madeWithAi()) || foundMadeWithAi(shopId, in.photoFileId())), showPhone, link,
+                design == CardDesign.PRICES ? priced(shopId, in.services()) : List.of());
+    }
+
+    /** One to three of the salon's services, each once. */
+    private List<UUID> priced(UUID shopId, List<UUID> chosen) {
+        Set<UUID> offered = setups.of(shopId).services().stream().map(BookedService::serviceId).collect(Collectors.toSet());
+        if (chosen.isEmpty() || new HashSet<>(chosen).size() < chosen.size() || !offered.containsAll(chosen)) {
+            throw SalonCalendar.invalid("services", "choose 1 to " + CardContent.MOST_PRICES + " of the salon's services");
+        }
+        return chosen;
+    }
+
+    /**
+     * Whose prices the card shows now: those he chose that are still among {@code offered}, in his order; when none is, the
+     * first ones there. Never one the salon doesn't have.
+     */
+    static List<BookedService> priced(CardContent c, List<BookedService> offered) {
+        if (c.design() != CardDesign.PRICES.number()) {
+            return List.of();
+        }
+        List<BookedService> his = c.services().stream().flatMap(id -> offered.stream().filter(s -> s.serviceId().equals(id)))
+                .toList();
+        return his.isEmpty() ? offered.stream().limit(CardContent.MOST_PRICES).toList() : his;
+    }
+
+    /** These services at their prices of this moment, each with the offer it is really cheaper in, if any. */
+    static List<WebService> prices(SalonSetups.Setup setup, List<BookedService> services, Instant now) {
+        List<SalonOffer> offers = SalonWebPageReads.stillToCome(setup, LocalDate.ofInstant(now, SalonTime.ZONE),
+                LocalTime.ofInstant(now, SalonTime.ZONE).toSecondOfDay() / 60);
+        return services.stream().map(s -> SalonWebPageReads.service(setup, s, offers)).toList();
     }
 
     /** Whatever he ticks: the file said so when it came, or the check or our team found it. */
@@ -413,48 +464,66 @@ public class SalonOwnCards {
                         nexts.values().stream().map(SalonOwnCardStore.Next::card)).map(SalonCard::content)
                 .filter(CardContent::own).map(CardContent::photoFileId)).distinct().toList();
         Map<UUID, String> urls = pictures.isEmpty() ? Map.of() : files.links(pictures);
-        Map<CardKind, CardSendStore.Totals> counted = cards.isEmpty() ? Map.of()
-                : totals.get(new Whose(shopId, ownerId), () -> sends.totals(shopId, ownerId, now().minus(COUNTED)));
+        SalonCard ad = cards.get(CardKind.NEW_PEOPLE);
+        Counted counted = cards.isEmpty() ? new Counted(Map.of(), SalonAdStore.Totals.NONE)
+                : totals.get(new Whose(shopId, ownerId, ad == null ? null : ad.id()), () -> counted(shopId, ownerId, ad));
+        SalonSetups.Current current = setups.current(shopId);
+        List<BookedService> offered = current.setup().services();
         UUID front = shops.find(shopId).map(ShopCard::shopPhotoFileId).filter(photos::contains).orElse(null);
         Set<UUID> ai = madeWithAi(shopId);
         List<OwnerCard> out = Arrays.stream(CardKind.values()).map(kind -> {
             SalonCard c = cards.get(kind);
-            NextCard next = nexts.containsKey(kind) ? next(nexts.get(kind), photos, urls, front, ai) : null;
+            NextCard next = nexts.containsKey(kind) ? next(nexts.get(kind), photos, urls, front, ai, offered) : null;
+            boolean canChoose = canChoose(shopId, kind, plan);
+            boolean fewPeople = kind == CardKind.NEW_PEOPLE && counted.ad().shown() < ENOUGH_PEOPLE;
             if (c == null) {
                 return new OwnerCard(kind, next == null ? CardState.NONE : next.state() == SalonCard.Check.CHECKING
-                        ? CardState.CHECKING : CardState.REFUSED, null, null, null, null, next, null);
+                        ? CardState.CHECKING : CardState.REFUSED, null, null, null, null, next, null, canChoose,
+                        fewPeople, false);
             }
-            return new OwnerCard(kind, state(c, plan), c.onSince(), c.check(), TakenOff.of(c.takenOff()),
-                    drawn(c.content(), photos, urls, front, ai), next,
-                    totals(kind, counted.getOrDefault(kind, CardSendStore.Totals.NONE)));
+            return new OwnerCard(kind, state(c, plan, current), c.onSince(), c.check(), TakenOff.of(c.takenOff()),
+                    drawn(c.content(), photos, urls, front, ai, offered), next, kind == CardKind.NEW_PEOPLE
+                    ? totals(counted.ad()) : totals(kind, counted.sent().getOrDefault(kind, CardSendStore.Totals.NONE)),
+                    canChoose, fewPeople, kind == CardKind.NEW_PEOPLE && counted.ad().thisShown() >= ENOUGH_PEOPLE
+                    && counted.ad().thisBooked() < PrivateTotal.FIRST);
         }).toList();
-        return new OwnerCards(sends(plan), canChoose(shopId, plan), out,
+        return new OwnerCards(sends(plan), canChoose(shopId, CardKind.NEXT_VISIT, plan), out,
                 photos.stream().filter(urls::containsKey)
                         .map(id -> new Photo(id, urls.get(id), id.equals(front))).toList(),
-                salon(shopId), services(shopId), store.bridal(shopId), checks.allowed(shopId, ownerId, now()));
+                salon(shopId), services(shopId), store.bridal(shopId), checks.allowed(shopId, ownerId, now()),
+                prices(current.setup(), offered, now()));
     }
 
-    private static CardView drawn(CardContent x, List<UUID> photos, Map<UUID, String> urls, UUID front, Set<UUID> ai) {
+    private Counted counted(UUID shopId, UUID ownerId, SalonCard ad) {
+        Instant since = now().minus(COUNTED);
+        return new Counted(sends.totals(shopId, ownerId, since),
+                ad == null ? SalonAdStore.Totals.NONE : ads.totals(shopId, ownerId, ad.content(), since));
+    }
+
+    private static CardView drawn(CardContent x, List<UUID> photos, Map<UUID, String> urls, UUID front, Set<UUID> ai,
+                                  List<BookedService> offered) {
         boolean gone = x.photoFileId() != null && !x.own() && !photos.contains(x.photoFileId());
         UUID photo = gone ? front : x.photoFileId();
         return new CardView(x.design(), x.line(), x.words(), x.photoFileId(), photo == null ? null : urls.get(photo), gone,
-                !gone && x.madeWithAi() || photo != null && ai.contains(photo), x.showPhone(), x.link());
+                !gone && x.madeWithAi() || photo != null && ai.contains(photo), x.showPhone(), x.link(),
+                priced(x, offered).stream().map(BookedService::serviceId).toList());
     }
 
-    private NextCard next(SalonOwnCardStore.Next n, List<UUID> photos, Map<UUID, String> urls, UUID front, Set<UUID> ai) {
+    private NextCard next(SalonOwnCardStore.Next n, List<UUID> photos, Map<UUID, String> urls, UUID front, Set<UUID> ai,
+                          List<BookedService> offered) {
         CardCheck check = checks.of(n.card());
         boolean refused = n.card().check() == SalonCard.Check.REFUSED;
         return new NextCard(n.card().check(), check.state() == CardCheck.State.PERSON, check.readyAt() == null, n.goesOn(),
                 refused ? new Refused(check.part(), check.reason()) : null, check.canAsk(), check.createdAt(),
-                drawn(n.card().content(), photos, check.locked() ? Map.of() : urls, front, ai));
+                drawn(n.card().content(), photos, check.locked() ? Map.of() : urls, front, ai, offered));
     }
 
-    /** Whether this card, the salon's now, goes with its messages at this moment. */
+    /** Whether this card, the salon's now, goes with its messages at this moment, or is shown. */
     boolean isOn(SalonCard c) {
-        return state(c, features.plan(c.shopId())) == CardState.ON;
+        return state(c, features.plan(c.shopId()), setups.current(c.shopId())) == CardState.ON;
     }
 
-    private CardState state(SalonCard c, SalonPlan plan) {
+    private CardState state(SalonCard c, SalonPlan plan, SalonSetups.Current current) {
         if (c.takenOff() != null) {
             return CardState.TAKEN_OFF;
         }
@@ -467,8 +536,12 @@ public class SalonOwnCards {
         if (shops.find(c.shopId()).filter(s -> "APPROVED".equals(s.status())).isEmpty()) {
             return shops.needsEditCode(c.shopId()) ? CardState.OFF_THE_APP : CardState.NOT_LIVE;
         }
-        if (!sends(plan)) {
+        if (!c.kind().on(plan)) {
             return CardState.PLAN;
+        }
+        if (c.kind() == CardKind.NEW_PEOPLE) {
+            return current.pausedAt(now()) ? CardState.PAUSED : NearbyAds.bookable(current, now()) ? CardState.ON
+                    : CardState.NOT_BOOKABLE;
         }
         return c.kind() == CardKind.NEXT_VISIT && !store.reminds(c.shopId()) ? CardState.REMINDERS_OFF : CardState.ON;
     }
@@ -477,6 +550,11 @@ public class SalonOwnCards {
         boolean visit = kind == CardKind.NEXT_VISIT;
         return new Totals(Total.of(t.shown()), Total.of(t.opened()), visit ? Total.of(t.link()) : null,
                 visit ? Total.of(t.called()) : null, visit ? Total.of(t.booked()) : null);
+    }
+
+    private static Totals totals(SalonAdStore.Totals t) {
+        return new Totals(Total.of(t.shown()), Total.of(t.opened()), Total.of(t.link()), Total.of(t.called()),
+                Total.of(t.booked()));
     }
 
     // ---------- with the messages ----------
@@ -531,12 +609,17 @@ public class SalonOwnCards {
     }
 
     /**
-     * The number on the live salon's page: its owner's, while his card with "Show my number" goes with the reminders; else
-     * null.
+     * The number on the live salon's page: its owner's, while a card of his with "Show my number" goes with the reminders, or
+     * is his ad; else null.
      */
     String phoneShown(UUID shopId) {
-        return store.current(shopId, CardKind.NEXT_VISIT).filter(c -> c.goesOut() && c.content().showPhone())
-                .filter(c -> sends(features.plan(shopId)) && store.reminds(shopId)).map(c -> phoneOf(c.ownerId())).orElse(null);
+        List<SalonCard> with = store.current(shopId).stream().filter(c -> c.goesOut() && c.content().showPhone()).toList();
+        if (with.isEmpty()) {
+            return null;
+        }
+        SalonPlan plan = features.plan(shopId);
+        return with.stream().filter(c -> c.kind().on(plan) && (c.kind() == CardKind.NEW_PEOPLE || store.reminds(shopId)))
+                .findFirst().map(c -> phoneOf(c.ownerId())).orElse(null);
     }
 
     String phoneOf(UUID ownerId) {
