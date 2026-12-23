@@ -138,6 +138,20 @@ public class SalonOwnCardStore {
                         + "AND photo_file_id = ?) OR words = ?))", Boolean.class, shopId, ownerId, picture, words));
     }
 
+    /**
+     * Whether only the AI passed this picture, while a card of this salon or owner is hidden: it may be the hidden one with a
+     * pixel less, kept for that. Not the hidden picture itself, which stays hidden wherever he puts it, nor one that people
+     * see on a card of his now.
+     */
+    public boolean spareWhileHidden(UUID shopId, UUID ownerId, UUID picture) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_cards WHERE hidden_at IS NOT NULL "
+                        + "AND taken_off_at IS NULL AND ended_at IS NULL AND (shop_id = ? OR owner_id = ?)) AND NOT EXISTS (SELECT 1 "
+                        + "FROM salon_cards WHERE shop_id = ? AND design = 0 AND photo_file_id = ? AND ended_at IS NULL "
+                        + "AND taken_off_at IS NULL AND (hidden_at IS NOT NULL OR fine_at IS NOT NULL OR is_current AND is_on)) "
+                        + "AND NOT EXISTS (SELECT 1 FROM salon_card_checks WHERE shop_id = ? AND picture = ? AND state = 'PASSED' "
+                        + "AND decided_by = 'TEAM')", Boolean.class, shopId, ownerId, shopId, picture, shopId, picture));
+    }
+
     /** Whether we found, ourselves, that this photo was made with AI. */
     public boolean foundMadeWithAi(UUID shopId, UUID photo) {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_cards WHERE shop_id = ? "
@@ -444,11 +458,13 @@ public class SalonOwnCardStore {
             + "UNION SELECT id FROM salon_cards WHERE hidden_at IS NOT NULL) w JOIN salon_cards c ON c.id = w.card_id "
             + "JOIN shops s ON s.id = c.shop_id CROSS JOIN LATERAL (SELECT count(d.reported_at)::int AS reports, "
             + "max(d.reported_at) AS last_report, COALESCE(bool_or(d.report_reason = 'NOT_RIGHT' "
-            + "AND (c.fine_to IS NULL OR d.reported_at > c.fine_to)), false) AS not_right, count(*) AS sent "
-            + "FROM salon_card_sends d WHERE d.card_id = c.id) r WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL "
+            + "AND (c.fine_to IS NULL OR d.reported_at > c.fine_to)), false) AS not_right "
+            + "FROM salon_card_sends d WHERE d.card_id = c.id AND d.reported_at IS NOT NULL) r WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL "
             + "AND (r.last_report IS NOT NULL AND (c.fine_to IS NULL OR r.last_report > c.fine_to) "
-            + "OR c.hidden_at IS NOT NULL AND (c.is_current OR r.sent > 0) AND NOT EXISTS (SELECT 1 FROM salon_cards o "
-            + "JOIN salon_card_sends t ON t.card_id = o.id AND (o.fine_to IS NULL OR t.reported_at > o.fine_to) "
+            + "OR c.hidden_at IS NOT NULL AND (c.is_current OR EXISTS (SELECT 1 FROM salon_card_sends m "
+            + "WHERE m.card_id = c.id)) AND NOT EXISTS (SELECT 1 FROM salon_cards o "
+            + "JOIN salon_card_sends t ON t.card_id = o.id AND t.reported_at IS NOT NULL "
+            + "AND (o.fine_to IS NULL OR t.reported_at > o.fine_to) "
             + "WHERE o.shop_id = c.shop_id AND o.taken_off_at IS NULL AND o.ended_at IS NULL AND " + CardHideStore.SEEN_WITH
             + "))";
 

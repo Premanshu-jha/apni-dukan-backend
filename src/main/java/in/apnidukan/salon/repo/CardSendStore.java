@@ -140,7 +140,7 @@ public class CardSendStore {
         });
     }
 
-    /** How often this person told us about cards since then; one told again counts each time. */
+    /** How often this person told us about cards since then, a day ago; one told again counts each time. */
     public int reportsSince(UUID userId, Instant since) {
         Integer n = jdbc.queryForObject("SELECT COALESCE(sum(told_times), 0)::int FROM salon_card_sends WHERE user_id = ? "
                 + "AND told_at > ?", Integer.class, userId, AppointmentStore.at(since));
@@ -150,29 +150,29 @@ public class CardSendStore {
     /**
      * What a person told us about a card.
      * @param id the row it is on
-     * @param at the last time
+     * @param reason     what counts: "isn't right to show" stays so
+     * @param lastReason what they chose the last time
+     * @param at         the last time
      */
-    public record Told(UUID id, String reason, Instant at) {
-        public boolean notRight() {
-            return "NOT_RIGHT".equals(reason);
-        }
+    public record Told(UUID id, String reason, String lastReason, Instant at) {
     }
 
     /** About this card in their messages. */
     public Optional<Told> told(UUID userId, UUID id) {
-        return jdbc.query("SELECT id, report_reason, told_at FROM salon_card_sends WHERE user_id = ? AND id = ? "
+        return jdbc.query("SELECT id, report_reason, told_reason, told_at FROM salon_card_sends WHERE user_id = ? AND id = ? "
                 + "AND reported_at IS NOT NULL", CardSendStore::told, userId, id).stream().findFirst();
     }
 
     /** About this ad. */
     public Optional<Told> toldAd(UUID userId, UUID cardId) {
-        return jdbc.query("SELECT id, report_reason, told_at FROM salon_card_sends WHERE user_id = ? AND card_id = ? "
+        return jdbc.query("SELECT id, report_reason, told_reason, told_at FROM salon_card_sends WHERE user_id = ? AND card_id = ? "
                 + "AND reported_at IS NOT NULL ORDER BY report_reason = 'NOT_RIGHT' DESC, told_at DESC LIMIT 1",
                 CardSendStore::told, userId, cardId).stream().findFirst();
     }
 
     private static Told told(ResultSet rs, int i) throws SQLException {
-        return new Told(rs.getObject(1, UUID.class), rs.getString(2), rs.getObject(3, OffsetDateTime.class).toInstant());
+        return new Told(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                rs.getObject(4, OffsetDateTime.class).toInstant());
     }
 
     /**
@@ -182,15 +182,22 @@ public class CardSendStore {
     public void report(UUID userId, UUID id, String reason, Instant now) {
         jdbc.update("UPDATE salon_card_sends SET reported_at = CASE WHEN report_reason = 'NOT_RIGHT' AND found_fine_at IS NULL "
                 + "THEN reported_at ELSE ? END, report_reason = CASE WHEN report_reason = 'NOT_RIGHT' THEN report_reason ELSE ? "
-                + "END, report_told_at = NULL, told_at = ?, told_times = told_times + 1 WHERE user_id = ? AND id = ?",
-                AppointmentStore.at(now), reason, AppointmentStore.at(now), userId, id);
+                + "END, report_told_at = NULL, told_times = CASE WHEN told_at > ? THEN told_times + 1 ELSE 1 END, "
+                + "told_reason = ?, told_at = ? WHERE user_id = ? AND id = ?", AppointmentStore.at(now), reason,
+                AppointmentStore.at(now.minus(Duration.ofDays(1))), reason, AppointmentStore.at(now), userId, id);
+    }
+
+    /** Whether they said that a card of this salon isn't right to show, whichever, in a message or as an ad. */
+    public boolean saidNotRight(UUID userId, UUID shopId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_card_sends WHERE user_id = ? "
+                + "AND shop_id = ? AND report_reason = 'NOT_RIGHT')", Boolean.class, userId, shopId));
     }
 
     /** They told us about an ad: nothing was sent, so the row says only that. */
     public void reportAd(UUID id, UUID userId, UUID cardId, UUID shopId, String reason, Instant now) {
         jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at, reported_at, report_reason, "
-                + "told_at, told_times) SELECT ?, ?, ?, ?, 'NEW_PEOPLE', n.at, n.at, ?, n.at, 1 FROM (SELECT ?::timestamptz AS at) n",
-                id, cardId, userId, shopId, reason, AppointmentStore.at(now));
+                + "told_reason, told_at, told_times) SELECT ?, ?, ?, ?, 'NEW_PEOPLE', n.at, n.at, ?, ?, n.at, 1 "
+                + "FROM (SELECT ?::timestamptz AS at) n", id, cardId, userId, shopId, reason, reason, AppointmentStore.at(now));
     }
 
     /**
