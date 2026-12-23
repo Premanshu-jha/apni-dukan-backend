@@ -167,7 +167,7 @@ public class SalonCalendar {
 
     private static ApiException noBarberForServices() {
         return new ApiException(HttpStatus.CONFLICT, "NO_BARBER_FOR_SERVICES",
-                "No barber here does all of these services together. Try booking them separately.");
+                "No one person here does all of these services together. Try booking them separately.");
     }
 
     /** Each barber's day on this date (busy time leaves out {@code except}, the appointment being moved). */

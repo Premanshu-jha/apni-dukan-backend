@@ -34,7 +34,7 @@ public class ShopProfileFacts implements ProfileFacts {
     private static String role(String role) {
         return switch (role) {
             case "OWNER" -> "Owner";
-            case "BARBER" -> "Barber";
+            case "BARBER" -> "Staff";
             default -> "Helper";
         };
     }

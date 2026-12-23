@@ -689,7 +689,7 @@ public class SalonDayService {
         Duration length = SalonCalendar.length(chosen);
         SalonSetups.Barber barber = setup.barber(in.staffId()).orElseThrow(SalonDayService::staffNotFound);
         if (calendar.barbersFor(setup, ids(chosen)).stream().noneMatch(b -> b.id().equals(barber.id()))) {
-            throw SalonCalendar.invalid("staffId", "this barber doesn't do all of the chosen services");
+            throw SalonCalendar.invalid("staffId", "this person doesn't do all of the chosen services");
         }
         String guest = in.name() == null || in.name().isBlank() ? null : clean(GUEST_NAME, in.name());
         Appointment a = new Appointment(UUID.randomUUID(), c.shopId(), barber.id(), AppointmentKind.WALK_IN, null,
@@ -717,7 +717,7 @@ public class SalonDayService {
             details.put("freeAt", next.map(s -> (Object) s.start().toString()).orElse("not today"));
             throw new ApiException(HttpStatus.CONFLICT, "BARBER_BUSY", later
                     ? barber.name() + " isn't free at " + TWELVE_HOUR.format(start) + " any more. Pick another time."
-                    : barber.name() + " isn't free right now. Pick a barber who is free now.", details);
+                    : barber.name() + " isn't free right now. Pick someone who is free now.", details);
         }
         appointments.insertServices(a.id(), chosen);
         loyalty.hold(loyal, a.id(), barber.id());
@@ -1014,7 +1014,7 @@ public class SalonDayService {
         SalonSetups.Barber target = setup.barber(in.staffId()).orElseThrow(SalonDayService::staffNotFound);
         List<UUID> serviceIds = ids(appointments.services(List.of(a.id())).getOrDefault(a.id(), List.of()));
         if (calendar.barbersFor(setup, serviceIds).stream().noneMatch(b -> b.id().equals(target.id()))) {
-            throw SalonCalendar.invalid("staffId", "this barber doesn't do all of its services");
+            throw SalonCalendar.invalid("staffId", "this person doesn't do all of its services");
         }
         Instant now = now();
         Instant start = a.startsAt();
@@ -1328,7 +1328,7 @@ public class SalonDayService {
                 .filter(x -> x.userId().equals(memberId) && !"OWNER".equals(x.role()))
                 .findFirst()
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "MEMBER_NOT_FOUND",
-                        "No helper or barber with this id in your salon."));
+                        "Nobody with this id works in your salon."));
         if (allowed) {
             salonAccess.grantWalkIns(c.shopId(), m.userId(), c.userId(), now());
         } else {
@@ -1404,7 +1404,7 @@ public class SalonDayService {
      */
     private ApiException notMine(Caller c, UUID id) {
         if (c.staffId() != null && appointments.wasReassignedFrom(id, c.staffId())) {
-            return new ApiException(HttpStatus.CONFLICT, "WRONG_STATUS", "It was given to another barber. Reload.",
+            return new ApiException(HttpStatus.CONFLICT, "WRONG_STATUS", "It was given to someone else. Reload.",
                     Map.of("reason", "REASSIGNED"));
         }
         return notFound();
@@ -1428,12 +1428,12 @@ public class SalonDayService {
     }
 
     private String barberName(UUID staffId) {
-        return staff.findById(staffId).map(SalonStaff::getName).orElse("The barber");
+        return staff.findById(staffId).map(SalonStaff::getName).orElse("This person");
     }
 
     private SalonStaff activeBarber(Caller c, UUID staffId) {
         return staff.findByIdAndShopId(staffId, c.shopId()).filter(SalonStaff::isActive)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "No such barber."));
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "We couldn't find this person."));
     }
 
     /**
@@ -1596,7 +1596,7 @@ public class SalonDayService {
     /** The barber's hours or services changed while this was on its way: 409 TRY_AGAIN, the screen reloads. */
     static ApiException setupChanged() {
         return new ApiException(HttpStatus.CONFLICT, "TRY_AGAIN",
-                "This barber's hours or services just changed. Reload and try again.");
+                "This person's hours or services just changed. Reload and try again.");
     }
 
     static ApiException tryAgain() {
@@ -1604,7 +1604,7 @@ public class SalonDayService {
     }
 
     private static ApiException noStaff() {
-        return new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "No such barber.");
+        return new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "We couldn't find this person.");
     }
 
     static ApiException wrongStatus(String message) {
@@ -1626,7 +1626,7 @@ public class SalonDayService {
     }
 
     private static ApiException staffNotFound() {
-        return new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "No such barber.");
+        return new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "We couldn't find this person.");
     }
 
     static ApiException notFound() {

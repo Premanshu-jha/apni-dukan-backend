@@ -417,7 +417,7 @@ public class SalonSetupService {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the salon owner can change this.");
         }
         if (staff.findByUserId(userId).isPresent()) {
-            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_A_BARBER", "You are already one of the barbers.");
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_A_BARBER", "Customers can already book you.");
         }
         requireRoomForStaff(salon);
         Person me = users.find(Set.of(userId)).get(userId);
@@ -445,7 +445,7 @@ public class SalonSetupService {
         Membership salon = owner(userId);
         SalonStaff barber = lockBarber(staffId, salon);
         if (!barber.isActive()) {
-            throw new ApiException(HttpStatus.CONFLICT, "STAFF_INACTIVE", "Switch the barber on first.");
+            throw new ApiException(HttpStatus.CONFLICT, "STAFF_INACTIVE", "Switch this person on first.");
         }
         link(salon, barber, phone, userId);
         return staffResponse(barber);
@@ -552,7 +552,7 @@ public class SalonSetupService {
     private void link(Membership salon, SalonStaff barber, String phone, UUID by) {
         if (barber.getUserId() != null) {
             throw new ApiException(HttpStatus.CONFLICT, "LOGIN_EXISTS",
-                    "This barber already has a sign-in. Remove it first to use another phone.");
+                    "This person already has a sign-in. Remove it first to use another phone.");
         }
         memberships.inviteBarber(salon.shopId(), by, barber.getId(), phone);   // he joins when he accepts
     }
@@ -575,7 +575,7 @@ public class SalonSetupService {
         SalonStaff barber = lockBarber(staffId, salon);
         if (appointments.upcomingForStaff(barber.getId(), now()) > 0) {
             throw new ApiException(HttpStatus.CONFLICT, "STAFF_HAS_BOOKINGS",
-                    "This barber still has upcoming bookings or walk-ins. Reassign or cancel them first.");
+                    "This person still has upcoming bookings or walk-ins. Give them to someone else or cancel them first.");
         }
         barber.remove(now());
         saveStaff(barber);
@@ -597,7 +597,7 @@ public class SalonSetupService {
             // while it's switched off and goes only when it's removed; he stays the owner, signed in, either way.
             switch (why) {
                 case ASKED -> throw new ApiException(HttpStatus.CONFLICT, "OWNER_PROFILE",
-                        "This is your own barber profile. Switch it off or remove it instead.");
+                        "This is you. Switch yourself off or remove yourself instead.");
                 case SWITCHED_OFF -> { }
                 case REMOVED -> {
                     barber.unlinkLogin(now());
@@ -642,7 +642,7 @@ public class SalonSetupService {
             }
             if (!active && barber.isActive() && appointments.upcomingForStaff(barber.getId(), now()) > 0) {
                 throw new ApiException(HttpStatus.CONFLICT, "STAFF_HAS_BOOKINGS",
-                        "This barber still has upcoming bookings or walk-ins. Reassign or cancel them first.");
+                        "This person still has upcoming bookings or walk-ins. Give them to someone else or cancel them first.");
             }
             boolean switchedOn = active && !barber.isActive();
             barber.apply(name, active, now());
@@ -714,7 +714,7 @@ public class SalonSetupService {
                 .collect(Collectors.toSet());
         for (UUID serviceId : wanted) {
             if (!does.contains(serviceId) || !active.contains(serviceId)) {
-                throw invalid("serviceIds", "has a service this barber doesn't do, or one switched off: " + serviceId);
+                throw invalid("serviceIds", "has a service this person doesn't do, or one switched off: " + serviceId);
             }
         }
         List<StaffSkill> changed = his.stream().filter(s -> s.isBestAt() != wanted.contains(s.getServiceId()))
@@ -831,7 +831,7 @@ public class SalonSetupService {
                 .toList();
         if (!outside.isEmpty() && !Boolean.TRUE.equals(in.trimStaffHours())) {
             throw new ApiException(HttpStatus.CONFLICT, "STAFF_HOURS_OUTSIDE",
-                    "Some barbers work outside these hours. Change their hours first, or let the app cut them to fit.",
+                    "Some staff work outside these hours. Change their hours first, or let the app cut them to fit.",
                     Map.of("staff", outside.stream().map(b -> new StaffOutside(b.getId(), b.getName())).toList()));
         }
         for (SalonStaff b : outside) {
@@ -975,7 +975,7 @@ public class SalonSetupService {
         if (!stranded.isEmpty()) {
             ApiException conflicts = SalonDayService.blockConflicts(stranded);
             throw new ApiException(HttpStatus.CONFLICT, "BOOKINGS_IN_THE_WAY",
-                    "Some of his upcoming bookings wouldn't fit any more. Reassign or cancel them first.",
+                    "Some upcoming bookings wouldn't fit any more. Give them to someone else or cancel them first.",
                     conflicts.getDetails());
         }
     }
@@ -1097,7 +1097,7 @@ public class SalonSetupService {
     private void requireRoomForStaff(Membership salon) {
         if (staff.countByShopIdAndActiveTrue(salon.shopId()) >= MAX_STAFF) {
             throw new ApiException(HttpStatus.CONFLICT, "TOO_MANY_STAFF",
-                    "A salon can have up to " + MAX_STAFF + " active barbers. Switch off ones who have left.");
+                    "A salon can have up to " + MAX_STAFF + " active staff. Switch off anyone who has left.");
         }
     }
 
@@ -1147,7 +1147,7 @@ public class SalonSetupService {
     }
 
     private static ApiException noStaff() {
-        return new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "No such barber.");
+        return new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "We couldn't find this person.");
     }
 
     private static ApiException serviceChanged() {
@@ -1157,7 +1157,7 @@ public class SalonSetupService {
 
     private static ApiException staffChanged() {
         return new ApiException(HttpStatus.CONFLICT, "STAFF_CHANGED",
-                "Someone else saved changes to this barber. Reload and try again.");
+                "Someone else saved changes to this person. Reload and try again.");
     }
 
     private static ApiException settingsChanged() {

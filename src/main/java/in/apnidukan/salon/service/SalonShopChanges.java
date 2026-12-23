@@ -197,8 +197,8 @@ class SalonShopChanges implements ShopChangeListener {
         closings.queue(shopId, SUSPENDED_REASON, SUSPENDED_DETAIL, now.minus(SalonDayService.LATE_ALLOWANCE), now);
     }
 
-    /** What a retired salon's barbers are called from then on (past bookings still show a barber). */
-    static final String RETIRED_BARBER = "Barber";
+    /** What a retired salon's staff are called from then on (past bookings still show a person). */
+    static final String RETIRED_BARBER = "Staff";
 
     /**
      * A closed salon's personal data goes (ShopRetirement): every barber, removed ones too, loses his name and photo,

@@ -467,7 +467,7 @@ public class ShopService implements ShopMemberships {
                     .anyMatch(m -> m.getRole() == ShopRole.BARBER);
             if (barbers || !invites.waitingBarbers(shop.getId()).isEmpty()) {
                 throw new ApiException(HttpStatus.CONFLICT, "HAS_BARBERS",
-                        "Your barbers have their own sign-in. Remove it, and cancel their invitations, before changing"
+                        "Your staff have their own sign-in. Remove it, and cancel their invitations, before changing"
                                 + " to a kirana.");
             }
         }

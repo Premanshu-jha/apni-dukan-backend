@@ -193,7 +193,7 @@ public class ShopInvitesService {
         if (!invites.insert(v)) {
             throw invitePending();   // this phone already waits as a helper, or for another barber
         }
-        tellInvited(v, shops.findById(shopId).orElseThrow(), "a barber");
+        tellInvited(v, shops.findById(shopId).orElseThrow(), "staff");
         return view(v);
     }
 
@@ -317,7 +317,7 @@ public class ShopInvitesService {
         Person me = users.find(Set.of(userId)).get(userId);
         String who = me == null || me.name() == null ? asked.toPhone() : me.name();
         notifications.queue(new Notice(asked.invitedBy(), "SHOP_INVITE_ACCEPTED", inviteId, now, "Invitation accepted",
-                who + " joined " + shop.details().name() + " as " + (role == ShopRole.HELPER ? "a helper" : "a barber")
+                who + " joined " + shop.details().name() + " as " + (role == ShopRole.HELPER ? "a helper" : "staff")
                         + ".", "/shops/me", Map.of())
                 .in("SHOP_INVITE_ACCEPTED", Map.of("who", who, "name", shop.details().name(),
                         "role", Notifications.Text.of(role == ShopRole.HELPER ? "role.helper" : "role.barber"))));

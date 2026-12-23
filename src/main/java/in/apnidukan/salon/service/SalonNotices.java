@@ -280,7 +280,7 @@ public class SalonNotices {
             // plainly, with what they can do about it. Given back to the one they asked for: the usual message
             Who asked = barber(moved.requestedStaffId());
             notifications.queue(new Notice(moved.customerId(), "BOOKING_YOUR_BARBER_CHANGED", moved.id(), now,
-                    "Your barber changed",
+                    "Someone else will serve you",
                     "You asked for " + asked.english() + " at " + salon.name() + ". Your booking on "
                             + DAY_TIME.format(moved.startsAt()) + " is now with " + to.english()
                             + ". You can keep it, move it or cancel it.",
@@ -289,7 +289,7 @@ public class SalonNotices {
                             new DayTime(moved.startsAt()), "to", to.value())));
         } else if (moved.isBooking()) {
             notifications.queue(new Notice(moved.customerId(), "BOOKING_BARBER_CHANGED", moved.id(), now,
-                    "Your barber changed",
+                    "Someone else will serve you",
                     salon.name() + ", " + DAY_TIME.format(moved.startsAt()) + ": now with " + to.english()
                             + ". Booking " + moved.bookingNo() + ".",
                     url(moved), Map.of())
@@ -500,7 +500,7 @@ public class SalonNotices {
      */
     private record Who(String english, Object value) {
         static final Who A_CUSTOMER = new Who("A customer", Text.of("who.customer"));
-        static final Who A_BARBER = new Who("a barber", Text.of("who.barber"));
+        static final Who A_BARBER = new Who("someone", Text.of("who.barber"));
         static final Who A_WALK_IN = new Who("A walk-in", Text.of("who.walkIn"));
 
         static Who named(String name) {

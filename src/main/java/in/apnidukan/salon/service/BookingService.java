@@ -501,7 +501,7 @@ public class BookingService {
 
     private static ApiException barberNotAvailable() {
         return new ApiException(HttpStatus.CONFLICT, "BARBER_NOT_AVAILABLE",
-                "This barber can't be booked for these services now. Choose another barber, or any barber.");
+                "This person can't be booked for these services now. Choose someone else, or 'Anyone'.");
     }
 
     /**
@@ -616,7 +616,7 @@ public class BookingService {
         try {
             if (!limits.tryHit(key, BARBER_LISTS_PER_DAY, Duration.ofDays(1))) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
-                        "You've looked at a lot of salons today. Book with any barber, or try again tomorrow.")
+                        "You've looked at a lot of salons today. Book with 'Anyone', or try again tomorrow.")
                         .retryAfter(limits.secondsLeft(key));
             }
         } catch (DataAccessException redisDown) {
@@ -1126,7 +1126,7 @@ public class BookingService {
         requireChangeable(a, now);
         if (!a.staffId().equals(barberId)) {
             throw new ApiException(HttpStatus.CONFLICT, "BARBER_CHANGED",
-                    "The salon changed the barber again. See who it is now.");
+                    "The salon changed who will serve you again. See who it is now.");
         }
         if (!a.barberChanged()) {
             return view(a, now);
@@ -1299,7 +1299,7 @@ public class BookingService {
         boolean anyBarberFree = Availability.barbersFor(days, Interval.of(wanted, length)).stream()
                 .anyMatch(id -> !id.equals(staffId));
         return new ApiException(HttpStatus.CONFLICT, "SLOT_TAKEN",
-                "This barber isn't free at that time any more. Pick one of his nearest free times, or any barber.",
+                "This person isn't free at that time any more. Pick one of their nearest free times, or 'Anyone'.",
                 Map.of("nearest", nearest, "anyBarberFree", anyBarberFree));
     }
 
