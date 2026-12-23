@@ -669,6 +669,15 @@ class OwnCardPicturesIntegrationTest {
         CapturingSenders.LAST_EMAIL.clear();
         reports.email();
         assertThat(CapturingSenders.LAST_EMAIL).as("once").isEmpty();
+        // Whatever the reason she chose, and each time she tells us
+        CLOCK.advance(Duration.ofMinutes(2));
+        ok(post("/me/cards/" + hers + "/report", map("reason", "SOMETHING_ELSE", "message", "Please hurry"), asha));
+        UUID ben = customer();
+        UUID bens = remind(ben);
+        ok(post("/me/cards/" + bens + "/report", map("reason", "SOMETHING_ELSE", "message", "A nude"), ben));
+        reports.email();
+        assertThat(CapturingSenders.LAST_EMAIL.get("boss@clozest.in")).contains("2 new reports").contains("1 of them")
+                .contains("in Support").doesNotContain("nude picture of me").doesNotContain("Please hurry");
 
         UUID agent = agent();
         TeamWork.Team team = new TeamWork.Team(Set.of(boss, support, agent), Set.of(boss));
@@ -727,11 +736,113 @@ class OwnCardPicturesIntegrationTest {
         ok(post("/admin/salon-cards/" + field(listed, "id") + "/fine", Map.of("lastReportAt", field(listed, "lastReportAt")),
                 support));
         assertThat(field(card(mine()), "state")).isEqualTo("ON");
-        // Fine once: one customer isn't enough any more, however long nobody looks
-        ok(post("/me/cards/" + bens + "/report", map("reason", "NOT_RIGHT"), ben));
+        // Fine once: she can't hide it again, but somebody new can. He may be the one in the picture
+        CLOCK.advance(Duration.ofMinutes(5));
+        ok(post("/me/cards/" + hers + "/report", map("reason", "NOT_RIGHT", "message", "It is me!"), asha));
         CLOCK.advance(Duration.ofHours(5));
         reports.hide();
         assertThat(field(card(mine()), "state")).isEqualTo("ON");
+        assertThat((List<?>) ok(get("/admin/salon-cards/reported", support))).as("our team looks again").hasSize(1);
+        ok(post("/me/cards/" + bens + "/report", map("reason", "NOT_RIGHT"), ben));
+        CLOCK.advance(Duration.ofMinutes(59));
+        reports.hide();
+        assertThat(field(card(mine()), "state")).as("a new hour").isEqualTo("ON");
+        CLOCK.advance(Duration.ofMinutes(1));
+        reports.hide();
+        assertThat(field(card(mine()), "state")).isEqualTo("HIDDEN");
+    }
+
+    /** "It's fine" is said of what was on the card our team saw, not of a picture beside the same words or link. */
+    @Test
+    void whatOurTeamDidntSeeStaysHidden() throws IOException {
+        jdbc.update("UPDATE salon_plans SET plan = 'PRO' WHERE shop_id = ?", salon);
+        for (Map<String, Object> same : List.of(map("words", "Come and see us"), map("link", "@newlook"))) {
+            ok(save(with(own(picture(1)), same.entrySet().iterator().next().getKey(), same.values().iterator().next())));
+            job.runOnce();
+            UUID bad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEXT_VISIT'", UUID.class);
+            Map<String, Object> drawing = same.containsKey("words") ? map("design", 20) : map("design", 20, "line", "NEW_HERE");
+            drawing.putAll(same);
+            ok(put("/salon/cards/NEW_PEOPLE", drawing, owner));
+            job.runOnce();
+            UUID ad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEW_PEOPLE'", UUID.class);
+            UUID her = customer();
+            UUID hers = remind(her);
+            ok(post("/me/cards/" + hers + "/report", map("reason", "NOT_RIGHT"), her));
+            CLOCK.advance(Duration.ofHours(1));
+            reports.hide();
+            assertThat(count("salon_cards WHERE hidden_at IS NOT NULL AND id IN ('" + bad + "', '" + ad + "')")).isEqualTo(2);
+            ok(post("/featured/" + ad + "/report", map("reason", "NOT_RIGHT"), customer()));
+
+            Object listed = ok(get("/admin/salon-cards?shopId=" + salon, support));
+            Object drawn = ((List<?>) listed).stream().filter(c -> ad.toString().equals(field(c, "id"))).findFirst().orElseThrow();
+            ok(post("/admin/salon-cards/" + ad + "/fine", Map.of("lastReportAt", field(drawn, "lastReportAt")), support));
+            assertThat(count("salon_cards WHERE hidden_at IS NULL AND id = '" + ad + "'")).as("the drawing").isEqualTo(1);
+            assertThat(count("salon_cards WHERE hidden_at IS NOT NULL AND fine_at IS NULL AND id = '" + bad + "'")).as(same
+                    + ": the picture").isEqualTo(1);
+            assertThat(((List<?>) ok(get("/admin/salon-cards/reported", support))).stream().map(c -> field(c, "id")))
+                    .contains(bad.toString()).doesNotContain(ad.toString());
+            ok(post("/admin/salon-cards/" + bad + "/take-off", Map.of("reason", "PICTURE"), support));
+            jdbc.update("UPDATE salon_cards SET taken_off_at = NULL, taken_off_by = NULL, taken_off_reason = NULL, hidden_at = NULL, "
+                    + "ended_at = now(), is_current = false, is_on = false, on_since = NULL");
+        }
+    }
+
+    /** One person hides one card a day by an own picture alone, a new account too; somebody of another salon none. */
+    @Test
+    void onePersonHidesOneCardADay() throws IOException {
+        ok(save(own(picture(1))));
+        ok(put("/salon/cards/BIRTHDAY", own(picture(2)), owner));
+        job.runOnce();
+        job.runOnce();
+        UUID her = customer();
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW), her);
+        UUID first = remind(her);
+        UUID birthday = jdbc.queryForObject("SELECT id FROM salon_cards WHERE kind = 'BIRTHDAY'", UUID.class);
+        UUID second = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at) VALUES (?, ?, ?, ?, 'BIRTHDAY', ?)",
+                second, birthday, her, salon, Timestamp.from(CLOCK.instant()));
+        UUID rival = customer();
+        UUID his = remind(rival);
+        TestData.salon(jdbc, UUID.randomUUID(), rival);
+        ok(post("/me/cards/" + his + "/report", map("reason", "NOT_RIGHT"), rival));
+        CLOCK.advance(Duration.ofHours(2));
+        reports.hide();
+        assertThat(count("salon_cards WHERE hidden_at IS NOT NULL")).as("a rival").isZero();
+        ok(post("/me/cards/" + first + "/report", map("reason", "NOT_RIGHT"), her));
+        ok(post("/me/cards/" + second + "/report", map("reason", "NOT_RIGHT"), her));
+        CLOCK.advance(Duration.ofHours(1));
+        reports.hide();
+        reports.hide();
+        assertThat(count("salon_cards WHERE hidden_at IS NOT NULL")).isEqualTo(1);
+        CLOCK.advance(Duration.ofHours(24));
+        reports.hide();
+        assertThat(count("salon_cards WHERE hidden_at IS NOT NULL")).as("nobody looked all day").isEqualTo(2);
+    }
+
+    /** One cut pixel, or one changed letter, isn't a way round while our team hasn't decided. */
+    @Test
+    void whileACardIsHiddenHisNextPictureOrWordsGoToAPerson() throws IOException {
+        ok(save(with(own(picture(1)), "words", "Come and see us")));
+        job.runOnce();
+        UUID hers = remind(asha);
+        ok(post("/me/cards/" + hers + "/report", map("reason", "NOT_RIGHT"), asha));
+        CLOCK.advance(Duration.ofHours(1));
+        reports.hide();
+        ok(save(own(picture(2))));   // the same with a pixel less: another file
+        job.runOnce();
+        assertThat(field(field(card(mine()), "next"), "withOurTeam")).isEqualTo(true);
+        assertThat(field(theCheck(), "why")).isEqualTo("HIDDEN");
+        ok(save(with(drawn(), "line", null, "words", "Come and see us!")));
+        job.runOnce();
+        assertThat(field(theCheck(), "why")).isEqualTo("HIDDEN");
+        assertThat(field(card(ok(save(drawn()))), "state")).as("a ready card goes on at once").isEqualTo("ON");
+
+        Object listed = ((List<?>) ok(get("/admin/salon-cards/reported", support))).get(0);
+        ok(post("/admin/salon-cards/" + field(listed, "id") + "/fine", Map.of("lastReportAt", field(listed, "lastReportAt")),
+                support));
+        ok(save(own(picture(3))));
+        job.runOnce();
+        assertThat(field(card(mine()), "next")).as("decided: as always").isNull();
     }
 
     @Test

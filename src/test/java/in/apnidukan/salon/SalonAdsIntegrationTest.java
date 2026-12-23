@@ -497,8 +497,8 @@ class SalonAdsIntegrationTest {
         Object ad = home(asha);
         String path = "/featured/" + field(ad, "id");
         ok(post(path + "/report", map("reason", "NOT_AS_SHOWN", "message", "It has another name"), asha));
-        ok(post(path + "/report", map("reason", "NOT_RIGHT"), asha));
-        assertThat(count("ticket_messages")).as("once an ad").isEqualTo(1);
+        ok(post(path + "/report", map("reason", "NOT_AS_SHOWN", "message", "It has another name"), asha));
+        assertThat(count("ticket_messages")).as("two taps").isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT body FROM ticket_messages", String.class)).isEqualTo("About the ad from New Look: "
                 + "The price or the salon isn't as shown.\nIt has another name");
         assertThat(field(ok(get(path, asha)), "reported")).isEqualTo(true);
@@ -520,6 +520,11 @@ class SalonAdsIntegrationTest {
         ok(post("/admin/salon-cards/" + field(ad, "id") + "/put-back", null, support));
         ok(turn(true));
         assertThat(home(asha)).isNotNull();
+        // She tells us again, with the reason she meant: one row still
+        CLOCK.advance(Duration.ofMinutes(2));
+        ok(post(path + "/report", map("reason", "NOT_RIGHT"), asha));
+        assertThat(count("salon_card_sends WHERE report_reason = 'NOT_RIGHT'")).isEqualTo(1);
+        assertThat(home(asha)).isNull();
     }
 
     /** The rules of his other cards (SalonOwnCardsIntegrationTest), for the ad. */
@@ -537,6 +542,9 @@ class SalonAdsIntegrationTest {
         for (int i = 0; i < 2; i++) {
             ok(post("/featured/" + id + "/report", map("reason", "NOT_RIGHT"), person()));
         }
+        reports.hide();
+        assertThat(field(mine(owner), "state")).as("three new accounts").isEqualTo("ON");
+        jdbc.update("UPDATE users SET created_at = ?", Timestamp.from(now.minus(Duration.ofDays(8))));
         reports.hide();
         assertThat(home(ben)).as("within the kept minute too").isNull();
         assertThat(field(ok(get("/featured/" + id, ben)), "available")).isEqualTo(false);
@@ -724,9 +732,11 @@ class SalonAdsIntegrationTest {
         return jdbc.queryForObject("SELECT user_id FROM shop_members WHERE shop_id = ? AND role = 'OWNER'", UUID.class, shop);
     }
 
+    /** New: signed up today. */
     private UUID person() {
         UUID id = UUID.randomUUID();
         TestData.user(jdbc, id, "94" + String.format("%08d", ++phones));
+        jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(now == null ? FIRST_DAY : now), id);
         return id;
     }
 
