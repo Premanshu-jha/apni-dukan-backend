@@ -389,11 +389,14 @@ class Msg91WhatsAppIntegrationTest {
         // An earlier count of PHONE, outside the window: a refusal puts it back as it was
         Instant earlier = NOW.minus(Duration.ofHours(30));
         jdbc.update("INSERT INTO whatsapp_day_people (phone, counted_at) VALUES (?, ?)", PHONE, Timestamp.from(earlier));
+        // One round each: of two messages due in one round, either may go first
         UUID refused = thankYouFor(PHONE);
-        UUID none = thankYouFor("9848012399");
         CLOCK.set(NOW.plus(Duration.ofMinutes(31)));
         NEXT.add("{\"status\":\"fail\",\"hasError\":true,\"errors\":\"x\"}");
-        NEXT.add("{}");   // the second one: taken without a request id
+        whatsApp.runOnce();
+        UUID none = thankYouFor("9848012399");
+        CLOCK.set(NOW.plus(Duration.ofMinutes(62)));
+        NEXT.add("{}");   // taken without a request id
         whatsApp.runOnce();
         assertThat(jdbc.queryForObject("SELECT status || ' ' || reason FROM whatsapp_messages WHERE ref_id = ?",
                 String.class, refused)).isEqualTo("FAILED MSG91_REFUSED");

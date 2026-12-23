@@ -30,6 +30,10 @@ public interface ShopRepository extends JpaRepository<Shop, UUID> {
     /** A shop by its number (shops.shop_code, unique). */
     Optional<Shop> findByShopCode(long shopCode);
 
+    /** The shop a short link names (uq_shops_link_code). */
+    @Query("SELECT s.id FROM Shop s WHERE s.linkCode = :code")
+    Optional<UUID> findIdByLinkCode(String code);
+
     /** The shop, its row locked (FOR UPDATE) until the transaction ends: closing it, or handing it over. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT s FROM Shop s WHERE s.id = :id")
