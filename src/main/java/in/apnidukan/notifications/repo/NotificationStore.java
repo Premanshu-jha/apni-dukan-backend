@@ -159,7 +159,7 @@ public class NotificationStore {
     private static InboxItem inboxItem(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new InboxItem(rs.getObject("id", UUID.class), rs.getString("type"), rs.getString("title"),
                 rs.getString("body"), rs.getString("url"), rs.getObject("send_at", OffsetDateTime.class).toInstant(),
-                rs.getObject("read_at") != null);
+                rs.getObject("read_at") != null, null);
     }
 
     /**
