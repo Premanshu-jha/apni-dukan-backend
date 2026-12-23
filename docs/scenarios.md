@@ -1782,3 +1782,24 @@ Tests: `MSI` = `MySalonsIntegrationTest` (real Postgres and Redis), `MSR` = `MyS
 | 36.18 | The account is deleted; a phone still holds its token | Both lists gone, others' untouched; 401, nothing written | MSI `bothListsGo…` | OK-tested |
 | 36.19 | A stopped salon left Clozest | Still in the list, `live` false; "Start again" works | MSI `theStoppedList…` | OK-tested |
 | 36.20 | Redis is down | Saving and stopping go on (only the limit of 60 reads a minute is skipped) | by reading | OK-untested |
+
+## 37. When an offer's message goes, and one a week (V283)
+
+Tests: `OMI` = `OfferMessagesIntegrationTest` (real Postgres), `OMH` = `OfferMessageHoursTest`, `NSJ` = `NotificationSendJobTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 37.1 | Published at 10:00 | `message` WAITING now, sent by the next round (within a minute), then SENT with how many | OMI `inTheDay…` | OK-tested |
+| 37.2 | 8:59, 9:00, 20:34:59, 20:35, midnight, New Year's Eve | Goes from 9:00 until 20:35; else at the next 9:00 | OMH, OMI `lateOnes…` | OK-tested |
+| 37.3 | Another offer in the same week; a new customer meanwhile; the same weekday a week later | `ALL_HAD_ONE`; only the new one; everybody again | OMI `inTheDay…` | OK-tested |
+| 37.4 | Held for 9:00 and ended the same night | Nobody gets it, nobody's week is used, `notified` 0 | OMI `lateOnes…` | OK-tested |
+| 37.5 | A second offer while one is held | `ANOTHER_WAITING`, no message (also if the first is then ended: INCONVENIENCE, he can end and publish it again) | OMI `lateOnes…` | OK-tested |
+| 37.6 | At 20:40, an offer for today only | Published; `OVER_BEFORE`, no message | OMI `noMessageWhen…` | OK-tested |
+| 37.7 | Nobody came through the app yet; nothing lower | `NO_CUSTOMERS`; `NOTHING_LOWER` | OMI `noMessageWhen…` | OK-tested |
+| 37.8 | Between publishing and 9:00: suspended, nobody does the service, the list price fell, she stopped the salon | No message, nobody's week used | OMI `everythingIsChecked…` | OK-tested |
+| 37.9 | The offer is full at 9:00; the salon paused | No message; waits for the pause to end | OMI `aFullOffer…` | OK-tested |
+| 37.10 | **Many at once:** 650 customers, two servers at the same moment; one server | Each once; 600 a round, the rest in the next | OMI `aBigSalons…` | OK-tested |
+| 37.11 | Ended after the first round | The rest get none; `message` SENT to 600 | OMI `aBigSalons…` | OK-tested |
+| 37.12 | Booking messages in the 9:00 rush | Taken before offers in every batch; at most about 600 offers are ever ahead | NSJ `messagesAboutBookings…` | OK-tested |
+| 37.13 | An account is deleted; a week goes by | Its turns go; all turns go after 7 days | OMI `turnsGo…` | OK-tested |
+| 37.14 | An offer from before V283 in the list | SENT when it was published, or NONE if it told nobody | by reading | OK-untested |

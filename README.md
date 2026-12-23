@@ -876,17 +876,31 @@ Publishing runs under the salon's calendar lock, so two at once are checked one 
 refused as an overlap (nobody is told twice). Later changes to the opening hours are allowed: the offer simply covers
 the slots that remain.
 
-**The message** (type `BOOKING_OFFER`: push, and in the customer app's message list; no SMS template) goes when he
-publishes, at whatever time, with no limit on how often (the owner's choice; customers stop a salon's offers on its
-page), to the
+**The message** (type `BOOKING_OFFER`: push, and in the customer app's message list; no SMS template) goes between 9:00
+and 20:35 India time (published later: at the next 9:00), at most one a week from a salon to a person (V283; see "When an
+offer's message goes"), to the
 salon's past customers: anyone who completed an online booking there, whose account isn't deleted, who doesn't work in
 the salon, and who hasn't switched offer messages off (for every salon: `salon_customer_prefs.salon_offers`; for this
 one, or all its messages: `salon_offer_mutes`). "New offer at Sharma Hair", "Haircut ₹160. Lowest in the 30 days before this offer: ₹180. 29
 Dec, 10 AM to 12 PM. See all prices in the app." (`OfferMessage`: up to two really lower services with both prices, the
 others counted, never a percentage; a service nobody at the salon does isn't named). Nothing really lower: no message (`notified` 0). It opens
-`/salons/{salonId}?offer={offerId}` (the app picks the services it covers). `notified` keeps how many. Who to tell is
-read before the salon's locks are taken, through `ix_appointments_completed_customers` (V38), so a big salon's
+`/salons/{salonId}?offer={offerId}` (the app picks the services it covers). `notified` keeps how many. How many there
+are is read before the salon's locks are taken, through `ix_appointments_completed_customers` (V38), so a big salon's
 publish doesn't hold up its day.
+
+**When an offer's message goes** (V283). Publishing only notes when it is due (`salon_offer_messages`);
+`OfferMessageJob` sends it (every 20 seconds, one server at a time). As it goes, everything is looked at again: the offer
+isn't ended, the salon is live and takes bookings, a time is free inside the offer, something in it is really lower, and
+who takes this salon's offers now. Otherwise no message goes; a paused salon's waits until the pause is over.
+- **One a week:** each person's turn is taken in the transaction that queues the message (`salon_message_turns`: the last
+  India day), so two servers or two offers never reach somebody twice, and an offer that sent nothing uses up nobody's
+  week. The next one may go on the same weekday a week later, at any hour. Rows go after those 7 days and with the account.
+- **No message at all** when nothing is lower, when the offer is over before the next 9:00, when another offer of the
+  salon has a message waiting (the same people get that one), or when everybody had one this week. The preview and the
+  owner's list say which (`message`).
+- **Many at once** (every offer held for 9:00): at most `OFFER_MESSAGES_PER_ROUND` (600) a round, 200 of one salon at a
+  time, salons taking turns: less than `NotificationSendJob` gets through, and that one takes messages about bookings
+  before offers. Ending an offer stops the rest of its messages.
 
 **Customers see it** on the salon's card (`offer {percentOff, startsOn, endsOn, …}`: the soonest running or coming one
 that is really lower (when none is, the soonest), the biggest of those starting the same day; an offer whose services are all switched off is left out everywhere), on its
@@ -4294,6 +4308,13 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
 
+### API changes for the hours and the weekly limit of offer messages (V283; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /salon/offers/preview` | adds `message {goes, now, at, customers, alreadyHad, why}`; `customers` is `message.customers` | partner app: say when it goes and to how many, or why none goes |
+| `/salon/offers…` | each offer adds `message {state, at, customers}`; `notified` is what is expected until it has gone | partner app: "Message tomorrow at 9 AM to 34 customers", "Message sent to 34 customers" |
+
 ### API changes for saved salons and stopping a salon's messages (V284, V285; deploy the backend first; old apps keep working)
 
 Only added calls and fields; see "Saved salons, and salons whose messages a customer stopped".
@@ -4797,7 +4818,7 @@ What goes into it, and when:
 
 | When | What leaves use at once (and is kept locked a year) | Reason |
 | --- | --- | --- |
-| An account is deleted (`AuthService.deleteAccount`, its listeners) | phone, name, email, language, role; saved places (`PlacesAccountDeletion`); saved and stopped salons (`SalonAccountDeletion`, no copy kept); rating comments (`SalonAccountDeletion`); the names and addresses on support tickets and the emails to them (`HelpdeskAccountDeletion`) | `ACCOUNT_DELETED`, `…_PLACES`, `…_RATINGS`, `…_HELPDESK` |
+| An account is deleted (`AuthService.deleteAccount`, its listeners) | phone, name, email, language, role; saved places (`PlacesAccountDeletion`); saved and stopped salons, and which salons' offers reached them this week (`SalonAccountDeletion`, no copy kept); rating comments (`SalonAccountDeletion`); the names and addresses on support tickets and the emails to them (`HelpdeskAccountDeletion`) | `ACCOUNT_DELETED`, `…_PLACES`, `…_RATINGS`, `…_HELPDESK` |
 | A shop is closed (`ShopOwnershipService` → `ShopRetirement`, same transaction; `ClosedShopRetirementJob` for shops closed before) | owner's name (now "Removed"), address line ("Removed"), exact pin (rounded to 2 decimals, about a kilometre), GSTIN, Udyam, the registration document and what was read from it, the owner's reason, the barbers' names ("Barber") and photos, the photos and video, the addresses and pins asked for in address changes (`address_change_requests`), the phone numbers it was handed over or invited to (`shop_handovers`, `shop_invites`), the owner's closing reason in the timeline (`shop_events`), and for a kirana its FSSAI number and UPI IDs (`KiranaShopChanges`); the same columns in the history (`shops_aud`, `salon_staff_aud`); name, area, city and pincode stay for customers' past bookings, which show the area only (no "Removed") | `SHOP_CLOSED` |
 | A business asks to be forgotten (Leads, `POST /admin/leads/{id}/forget`) or nobody worked on a lead for a year (`LeadInactivityJob`: any lead with something in it, a NEW one with a note, call-back or someone on it too); a forgotten business is never tied to a salon later | name, phone, point, note, call-back, assignment, WhatsApp consent, and the notes and numbers in its history | `LEAD_FORGOTTEN_ASKED`, `LEAD_FORGOTTEN_INACTIVE` |
 
@@ -5328,6 +5349,9 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V283** (offer messages): the new, empty `salon_offer_messages` and `salon_message_turns`. An older server during the deploy
+still sends an offer's message at once and takes nobody's turn.
 
 **V284** (stop one salon's messages): two columns with constant defaults and a check on the small `salon_offer_mutes`; no
 row is rewritten. An older server during the deploy (or after a rollback) reads every row as "no offers", so a stop
