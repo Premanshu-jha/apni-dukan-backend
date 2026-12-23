@@ -2154,19 +2154,20 @@ public class TicketService {
 
     /**
      * The acknowledgement support copies and sends themselves (BY_HAND): in English, and in their language too when it
-     * is known (their account's, or the Indian script their first message is written in).
+     * is known (their account's, or the Indian script their first message is written in). With the whole complaint: what they
+     * wrote, or, for a call, what we wrote down.
      */
     private List<AckText> manualAck(Ticket t, String firstWords) {
         Instant dueBy = t.dueFrom().plus(Duration.ofDays(DUE_DAYS));
         Language theirs = t.requesterId() != null ? Language.orEnglish(users.language(t.requesterId()))
                 : WhatsAppTexts.fromScript(firstWords);
         List<AckText> texts = new ArrayList<>();
-        texts.add(new AckText(Language.EN.code(), TicketEmails.manualAck(t, dueBy, Language.EN),
-                TicketEmails.manualAckCall(t, dueBy, Language.EN)));
+        texts.add(new AckText(Language.EN.code(), TicketEmails.manualAck(t, dueBy, firstWords, Language.EN),
+                TicketEmails.manualAckCall(t, dueBy, firstWords, Language.EN)));
         Language usable = TicketEmails.usable(theirs);
         if (usable != Language.EN) {
-            texts.add(new AckText(usable.code(), TicketEmails.manualAck(t, dueBy, usable),
-                    TicketEmails.manualAckCall(t, dueBy, usable)));
+            texts.add(new AckText(usable.code(), TicketEmails.manualAck(t, dueBy, firstWords, usable),
+                    TicketEmails.manualAckCall(t, dueBy, firstWords, usable)));
         }
         return texts;
     }
@@ -2175,7 +2176,8 @@ public class TicketService {
      * The acknowledgement to send by hand, in one language.
      * @param language "en", "hi", ...
      * @param text     to send by email (asks them to reply keeping the ticket number in the subject)
-     * @param callText for a call or a letter: the ticket number and the day, without "reply to this email"
+     * @param callText for a call or a letter: the ticket number, the day and what we wrote down, without "reply to this
+     *                 email"
      */
     public record AckText(String language, String text, String callText) {
     }
