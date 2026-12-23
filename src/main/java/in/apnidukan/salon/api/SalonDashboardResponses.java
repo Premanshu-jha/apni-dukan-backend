@@ -176,7 +176,11 @@ public final class SalonDashboardResponses {
     public record RingView(boolean ready, int total, int fresh, int away, int regular, int other) {
     }
 
-    /** Customers due today to 6 days ahead, soonest first: how many, how many get Clozest's reminder, the first 4. */
+    /**
+     * Customers due today to 6 days ahead, soonest first: how many, the first 4.
+     * @param auto always 0, for older apps (they then say nothing): how many Clozest reminds would show who stopped the
+     *             salon as soon as one more customer is due
+     */
     public record DueView(int count, int auto, List<DueItem> items) {
 
         public DueView {

@@ -58,6 +58,8 @@ public class OfferMessageJob {
     private static final Duration MAX_ROUND = Duration.ofMinutes(5);
     /** A round starts no new slice after this long, inside its lease. */
     private static final Duration WORK_FOR = Duration.ofMinutes(4);
+    /** An offer whose message failed is tried again after this long. */
+    static final Duration AFTER_FAILURE = Duration.ofMinutes(10);
     /** Turns that are over, deleted a round at most. */
     private static final int FORGET = 1_000;
 
@@ -142,10 +144,23 @@ public class OfferMessageJob {
         try {
             return statements.run(() -> tell(d, now, most));
         } catch (RuntimeException e) {
-            // A busy salon, or something wrong with this offer alone: still due, the next round tries it again, and the
-            // salons after it don't wait for it
+            // A busy salon, or something wrong with this offer alone: tried again in 10 minutes. The salons after it don't
+            // wait for it, nor do this salon's later offers
             log.warn("Offer {}'s message waits: {}", d.offerId(), e.getClass().getSimpleName());
+            later(d.offerId(), now);
             return 0;
+        }
+    }
+
+    /** In a transaction of its own: the failed one is rolled back. */
+    private void later(UUID offerId, Instant now) {
+        try {
+            statements.run(() -> {
+                messages.postpone(offerId, OfferMessageHours.next(now.plus(AFTER_FAILURE)));
+                return 0;
+            });
+        } catch (RuntimeException e) {
+            log.warn("Offer {}'s message couldn't be put off: {}", offerId, e.getClass().getSimpleName());
         }
     }
 

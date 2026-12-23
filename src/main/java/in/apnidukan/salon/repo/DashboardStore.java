@@ -71,11 +71,10 @@ public class DashboardStore {
     }
 
     /**
-     * The customers due in the days asked: how many, how many Clozest reminds by itself in the app (an online customer
-     * with come-back reminders on, who hasn't stopped the salon, and the reminder of that visit not sent yet; never
-     * told as it is: SalonDashboard.autoShown), and the soonest few.
+     * The customers due in the days asked: how many, and the soonest few. Whether Clozest reminds them isn't read: any
+     * number would show who turned the reminders off or stopped the salon.
      */
-    public record DueList(int count, int auto, List<Due> items) {
+    public record DueList(int count, List<Due> items) {
 
         public DueList {
             items = List.copyOf(items);
@@ -273,8 +272,7 @@ public class DashboardStore {
      * Each customer's last visit, its due day by the reminder's own rule (CustomerStore.DUE_ON: on Grow and Pro their
      * own usual gap when they have one, else the visit's India end date plus the shortest non-zero come-back interval
      * of its services), leaving out customers with a booking or a walk-in kept for later still to come (keyed as in
-     * VISITS_WITH_KEYS). "auto": an online customer whose come-back reminder of that visit is still to go (the
-     * services' time, or on Grow and Pro their own gap's). Parameters: now, shop, shop (still to come), own gap twice,
+     * VISITS_WITH_KEYS). Parameters: now, shop, shop (still to come), own gap,
      * first day, last day, how many items.
      */
     static final String DUE = "WITH " + CustomerStore.VISITS_WITH_KEYS + """
@@ -301,21 +299,13 @@ public class DashboardStore {
                        (SELECT ss.name
                         FROM appointment_services aps JOIN salon_services ss ON ss.id = aps.service_id
                         WHERE aps.appointment_id = a.id AND ss.return_after_days > 0
-                        ORDER BY ss.return_after_days, aps.position LIMIT 1) AS service,
-                       a.kind = 'BOOKING'
-                           AND coalesce((SELECT p.come_back_reminders FROM salon_customer_prefs p
-                                         WHERE p.user_id = a.customer_id), true)
-                           AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = a.customer_id
-                                           AND x.shop_id = a.shop_id AND x.stopped_at IS NOT NULL)
-                           AND EXISTS (SELECT 1 FROM visit_follow_ups f WHERE f.appointment_id = a.id
-                                       AND (f.remind_at IS NOT NULL OR (?::boolean AND f.own_gap_at IS NOT NULL)))
-                           AS auto
+                        ORDER BY ss.return_after_days, aps.position LIMIT 1) AS service
                 FROM lastv l JOIN appointments a ON a.id = l.id
                 LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
                 WHERE NOT EXISTS (SELECT 1 FROM up WHERE up.k = l.k)
             )
             SELECT d.ref_id, CASE WHEN d.kind = 'BOOKING' THEN u.name ELSE d.guest_name END AS name, d.service, d.due_on,
-                   count(*) OVER () AS n_all, count(*) FILTER (WHERE d.auto) OVER () AS n_auto
+                   count(*) OVER () AS n_all
             FROM d LEFT JOIN users u ON u.id = d.customer_id
             WHERE d.due_on BETWEEN ?::date AND ?::date
             ORDER BY d.due_on, name NULLS LAST, d.k
@@ -359,14 +349,13 @@ public class DashboardStore {
     public DueList due(UUID shopId, Instant now, LocalDate from, LocalDate to, int size) {
         return reads.read(jdbc -> {
             List<Due> items = new ArrayList<>();
-            int[] counts = new int[2];
+            int[] counts = new int[1];
             jdbc.query(DUE, rs -> {
                 counts[0] = rs.getInt("n_all");
-                counts[1] = rs.getInt("n_auto");
                 items.add(new Due(rs.getObject("ref_id", UUID.class), rs.getString("name"), rs.getString("service"),
                         rs.getObject("due_on", LocalDate.class)));
-            }, at(now), shopId, shopId, true, true, from, to, size);
-            return new DueList(counts[0], counts[1], items);
+            }, at(now), shopId, shopId, true, from, to, size);
+            return new DueList(counts[0], items);
         });
     }
 

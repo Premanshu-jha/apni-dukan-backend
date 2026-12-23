@@ -22,8 +22,7 @@ public class OfferMessageStore {
     private static final String HAD_ONE = "EXISTS (SELECT 1 FROM salon_message_turns t WHERE t.shop_id = ? "
             + "AND t.user_id = r.customer_id AND t.last_on > ?)";
 
-    private static final String COUNT = "SELECT count(*), count(*) FILTER (WHERE " + HAD_ONE + "), "
-            + "count(*) FILTER (WHERE NOT " + HAD_ONE + " AND "
+    private static final String COUNT = "SELECT count(*), count(*) FILTER (WHERE NOT " + HAD_ONE + " AND "
             + SalonOfferStore.TAKES_OFFERS + ") FROM (" + SalonOfferStore.VISITORS + ") r";
 
     /** ON CONFLICT ... WHERE: two servers taking the same person at once, only one gets them. */
@@ -40,17 +39,17 @@ public class OfferMessageStore {
 
     /**
      * @param visited    who visited through the app, whether they take its offers or not
-     * @param alreadyHad of them, those who had one in the 7 days before
      * @param turn       who gets the next: they take its offers and didn't have one. Only this one changes when somebody
-     *                   stops the salon's messages, so nothing but a number of 5 or more may be told from it
+     *                   stops the salon's messages, so nothing but a number of 5 or more may be told from it. Neither may
+     *                   it be told that everybody had one: only those who take offers are ever noted as having had one
      */
-    public record Counts(int visited, int alreadyHad, int turn) {
+    public record Counts(int visited, int turn) {
     }
 
     /** Who an offer message from this salon would go to on this day. */
     public Counts counts(UUID shopId, LocalDate day) {
-        return jdbc.queryForObject(COUNT, (rs, i) -> new Counts(rs.getInt(1), rs.getInt(2), rs.getInt(3)), shopId,
-                day.minusDays(DAYS_APART), shopId, day.minusDays(DAYS_APART), shopId, shopId, shopId);
+        return jdbc.queryForObject(COUNT, (rs, i) -> new Counts(rs.getInt(1), rs.getInt(2)), shopId,
+                day.minusDays(DAYS_APART), shopId, shopId, shopId);
     }
 
     /** Takes the turn of up to {@code limit} of them for today, and returns them; fewer than that: nobody is left. */
@@ -107,8 +106,9 @@ public class OfferMessageStore {
                 + "WHERE offer_id = ? AND due_at <= ?)", Boolean.class, offerId, AppointmentStore.at(now)));
     }
 
+    /** Due at another time; one that is done stays done. */
     public void postpone(UUID offerId, Instant dueAt) {
-        jdbc.update("UPDATE salon_offer_messages SET due_at = ? WHERE offer_id = ?", AppointmentStore.at(dueAt),
+        jdbc.update("UPDATE salon_offer_messages SET due_at = ? WHERE offer_id = ? AND due_at IS NOT NULL", AppointmentStore.at(dueAt),
                 offerId);
     }
 

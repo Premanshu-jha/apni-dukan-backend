@@ -156,7 +156,7 @@ public class SalonOfferService {
 
     /**
      * What happens to this offer's message (OfferMessageJob looks at all of it again when it goes). Whether one goes, and
-     * why not, is decided from who visited, never from who takes the salon's offers: "nobody" beside a customer he knows
+     * why not, never depends on who takes the salon's offers or had one this week: "nobody" beside a customer he knows
      * came would tell the owner that this person stopped them.
      */
     private MessagePlan plan(Checked checked, OfferMessageStore.Counts counts, Instant now) {
@@ -164,15 +164,13 @@ public class SalonOfferService {
         Instant at = goesAt(now, checked.pausedUntil());
         NoMessage why = checked.lower().isEmpty() ? NoMessage.NOTHING_LOWER
                 : !openTimeLeft(shopId, checked.offer(), at) ? NoMessage.OVER_BEFORE
-                : counts.visited() == 0 ? NoMessage.NO_CUSTOMERS
-                : counts.visited() == counts.alreadyHad() ? NoMessage.ALL_HAD_ONE : null;
-        Few had = Few.below5(counts.alreadyHad());
+                : counts.visited() == 0 ? NoMessage.NO_CUSTOMERS : null;
         if (why != null) {
-            return new MessagePlan(false, false, null, null, had, false, why);
+            return new MessagePlan(false, false, null, null, false, why);
         }
         // Noted all the same: the week's turns keep anyone from getting both, and if the other is dropped this one goes
         boolean another = messages.waiting(shopId);
-        return new MessagePlan(true, at.equals(now), at, another ? null : Few.below5(counts.turn()), had, another, null);
+        return new MessagePlan(true, at.equals(now), at, another ? null : Few.below5(counts.turn()), another, null);
     }
 
     /**

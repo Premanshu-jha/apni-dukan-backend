@@ -377,7 +377,7 @@ public class SalonDashboard {
             DashboardStore.Ring r = store.ring(shopId, now);
             ring = new RingView(r.total() >= MIN_CUSTOMERS, r.total(), r.fresh(), r.away(), r.regular(), r.other());
             DashboardStore.DueList d = store.due(shopId, now, today, today.plusDays(DUE_DAYS - 1L), DUE_SHOWN);
-            due = new DueView(d.count(), autoShown(d.count(), d.auto()), d.items().stream()
+            due = new DueView(d.count(), 0, d.items().stream()
                     .map(i -> new DueItem(i.id(), i.name(), i.service(), i.dueOn())).toList());
             List<DashboardStore.Cohort> cohorts = store.back(shopId, now, today);
             int newOnes = cohorts.stream().mapToInt(DashboardStore.Cohort::total).sum();
@@ -386,16 +386,6 @@ public class SalonDashboard {
         }
         IncomeView income = plan.includes(SalonPlan.PRO) ? income(shopId, now, today, approvedOn) : null;
         return new Core(approvedOn, hours, hasAny, default14, busy, ring, due, back, income);
-    }
-
-    /**
-     * How many of those due Clozest reminds, for older apps (the new ones say it without a number): only when 5 or more
-     * are, and nobody or 5 or more aren't; 0 otherwise, which they don't show. One due customer and a 0 would tell the
-     * owner that this customer stopped him.
-     */
-    static int autoShown(int due, int auto) {
-        int others = due - auto;
-        return auto >= 5 && (others == 0 || others >= 5) ? auto : 0;
     }
 
     private NewOnClozest fresh(UUID shopId, LocalDate today, LocalDate approvedOn) {

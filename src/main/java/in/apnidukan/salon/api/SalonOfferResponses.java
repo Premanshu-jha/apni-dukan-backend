@@ -148,9 +148,7 @@ public final class SalonOfferResponses {
         /** No time is left in it at the next hour messages go (the next 9:00). */
         OVER_BEFORE,
         /** Nobody has come through the app yet. Not said when some have and none takes its offers. */
-        NO_CUSTOMERS,
-        /** Everybody who visited had one from this salon in the last 7 days. */
-        ALL_HAD_ONE
+        NO_CUSTOMERS
     }
 
     /** A number told only from 5 on: 1 to 4 are "fewer than 5" (count null); 0 is said by of(), not by below5(). */
@@ -160,7 +158,7 @@ public final class SalonOfferResponses {
         }
 
         /**
-         * 0 is "fewer than 5" too: how many get, got or had an offer message. A 0 beside somebody he knows came would
+         * 0 is "fewer than 5" too: how many get or got an offer message. A 0 beside somebody he knows came would
          * tell the owner that this person stopped his messages.
          */
         public static Few below5(int n) {
@@ -175,15 +173,16 @@ public final class SalonOfferResponses {
 
     /**
      * What happens to the message if the offer is published now.
+     * That nobody can get it now (all had one this week, or stopped) isn't told: it goes to "fewer than 5", as when a few
+     * can. Any difference would show who stopped the salon's messages.
      * @param goes       a message goes; then {@code why} is null
      * @param now        at once (inside 9:00 to 20:35)
      * @param at         when; null when none goes
      * @param customers  to how many, never a number below 5; null when none goes and with {@code afterAnother}
-     * @param alreadyHad how many who visited had one from this salon in the 7 days before; with ALL_HAD_ONE: all of them
      * @param afterAnother as in OfferMessageView
      */
-    public record MessagePlan(boolean goes, boolean now, Instant at, Few customers, Few alreadyHad,
-                              boolean afterAnother, NoMessage why) {
+    public record MessagePlan(boolean goes, boolean now, Instant at, Few customers, boolean afterAnother,
+                              NoMessage why) {
     }
 
     /** An offer running or to come, as anyone in the salon sees it (a barber can tell a customer). */
