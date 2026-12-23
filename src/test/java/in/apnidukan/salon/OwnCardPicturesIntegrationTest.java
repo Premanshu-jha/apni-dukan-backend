@@ -772,7 +772,8 @@ class OwnCardPicturesIntegrationTest {
         jdbc.update("UPDATE salon_plans SET plan = 'PRO' WHERE shop_id = ?", salon);
         // One person's word hides the picture, wherever it is, and nothing that shares only the words or the link
         for (Map<String, Object> same : List.of(map("words", "Come and see us"), map("link", "@newlook"))) {
-            ok(save(with(own(picture(1)), same.entrySet().iterator().next().getKey(), same.values().iterator().next())));
+            UUID picture = picture(same.containsKey("words") ? 1 : 2);
+            ok(save(with(own(picture), same.entrySet().iterator().next().getKey(), same.values().iterator().next())));
             job.runOnce();
             UUID bad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEXT_VISIT'", UUID.class);
             Map<String, Object> drawing = same.containsKey("words") ? map("design", 20) : map("design", 20, "line", "NEW_HERE");
@@ -780,7 +781,7 @@ class OwnCardPicturesIntegrationTest {
             ok(put("/salon/cards/NEW_PEOPLE", drawing, owner));
             job.runOnce();
             UUID ad = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEW_PEOPLE'", UUID.class);
-            ok(put("/salon/cards/BIRTHDAY", own(picture(1)), owner));
+            ok(put("/salon/cards/BIRTHDAY", own(picture), owner));
             for (int i = 0; i < 3; i++) {
                 UUID her = customer();
                 UUID hers = remind(her);
