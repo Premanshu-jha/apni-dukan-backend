@@ -241,7 +241,7 @@ class PrivacyIntegrationTest {
                 .containsEntry("latitude", new java.math.BigDecimal("17.470000")).containsEntry("retired", true)
                 .containsEntry("name", "Test Shop").containsEntry("area", "Kondapur");
         assertThat(jdbc.queryForMap("SELECT name, photo_file_id FROM salon_staff WHERE shop_id = ?", shop))
-                .containsEntry("name", "Barber").containsEntry("photo_file_id", null);
+                .containsEntry("name", "Staff").containsEntry("photo_file_id", null);
         // The photos' rows go and their bytes wait a year; the bill (a business record) stays
         assertThat(jdbc.queryForList("SELECT id FROM files", UUID.class)).containsExactly(bill);
         Instant due = jdbc.queryForObject("SELECT min(next_try_at) FROM file_deletions", java.time.OffsetDateTime.class)

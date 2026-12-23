@@ -1569,20 +1569,18 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
-    void aWalkInsComeBackRespectsTheAccountsSwitchAndTheRatingsGuardsAndTheDashboardCountsTheSame() {
+    void aWalkInsComeBackRespectsTheAccountsSwitchAndTheRatingsGuards() {
         UUID account = UUID.randomUUID();
         TestData.user(jdbc, account, PHONE);
         madeLongAgo(account);
-        // Come-back reminders switched off in the customer app: none, and the Dashboard doesn't count them
+        // Come-back reminders switched off in the customer app: none
         jdbc.update("INSERT INTO salon_customer_prefs (user_id, come_back_reminders, updated_at) VALUES (?, false, now())",
                 account);
         dueComeBackNow(PHONE);
-        assertThat(whatsApp.wouldMessage(salon, List.of(PHONE))).isZero();
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isZero();
-        // Switched on: it goes, and is counted
+        // Switched on: it goes
         jdbc.update("UPDATE salon_customer_prefs SET come_back_reminders = true WHERE user_id = ?", account);
-        assertThat(whatsApp.wouldMessage(salon, List.of(PHONE))).isEqualTo(1);
         CLOCK.advance(Duration.ofDays(1));   // the next visit's come-back (its own row)
         dueComeBackNow(PHONE);
         assertThat(whatsApp.runOnce()).isEqualTo(1);
@@ -1592,11 +1590,9 @@ class WalkInWhatsAppIntegrationTest {
         UUID newer = UUID.randomUUID();
         TestData.user(jdbc, newer, later);
         jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(CLOCK.instant()), newer);
-        assertThat(whatsApp.wouldMessage(salon, List.of(later))).isZero();
         jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))),
                 newer);
         TestData.member(jdbc, salon, newer, "HELPER");
-        assertThat(whatsApp.wouldMessage(salon, List.of(later))).isZero();
         dueComeBackNow(later);
         int before = count("notification_jobs WHERE type = 'BOOKING_COME_BACK'");
         whatsApp.runOnce();

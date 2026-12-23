@@ -291,59 +291,18 @@ class DueQueryIntegrationTest {
                 LocalDate.of(2026, 12, 24), 100))).doesNotContain("Isha").contains("Kiran");
     }
 
-    @Test
-    void walkInsClozestRemindsOnWhatsAppAreNamedForTheAutoCount() {
-        // Isha: her latest row has a yes, and her last visit's come-back reminder is still to go: Clozest reminds her
-        yes("9848012399");
-        followUp("9848012399", true);
-        // Venu: a yes, but that visit's reminder already went (the times cleared): not again
-        yes("9848012345");
-        followUp("9848012345", false);
-        // The walk-in Anil (9848012346): no yes
-        followUp("9848012346", true);
-        DashboardStore.DueList due = dashboard.due(salon, NOW, FROM, TO, 3);
-        assertThat(due.walkInPhones()).containsExactly("9848012399");
-        assertThat(due.items()).hasSize(3);   // the numbers are of the whole range, not only the items shown
-        assertThat(due.auto()).as("online customers only").isZero();
-        // A later row without the yes (said no at the counter): not reminded any more
-        UUID later = UUID.randomUUID();
-        Instant at = NOW.minus(Duration.ofHours(1));
-        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, guest_name, starts_at, ends_at, status, "
-                        + "created_by, created_at, updated_at) VALUES (?, ?, ?, 'WALK_IN', 'Isha', ?, ?, 'CANCELLED_BY_SALON', "
-                        + "?, ?, ?)", later, salon, barber, Timestamp.from(at), Timestamp.from(at.plus(Duration.ofMinutes(30))),
-                owner, Timestamp.from(at), Timestamp.from(at));
-        jdbc.update("INSERT INTO walk_in_contacts (appointment_id, shop_id, phone, whatsapp_ok, created_by, created_at) "
-                + "VALUES (?, ?, '9848012399', false, ?, ?)", later, salon, owner, Timestamp.from(at));
-        assertThat(dashboard.due(salon, NOW, FROM, TO, 3).walkInPhones()).isEmpty();
-    }
-
-    private void yes(String phone) {
-        jdbc.update("UPDATE walk_in_contacts SET whatsapp_ok = true, whatsapp_ok_at = created_at, whatsapp_ok_by = ?, "
-                + "wa_words = 'V1', wa_language = 'en' WHERE phone = ?", owner, phone);
-    }
-
-    /** The come-back row of the number's last visit (as the automatic end writes it), its time still set or not. */
-    private void followUp(String phone, boolean waiting) {
-        UUID last = jdbc.queryForObject("SELECT w.appointment_id FROM walk_in_contacts w JOIN appointments a "
-                + "ON a.id = w.appointment_id WHERE w.phone = ? AND a.status = 'COMPLETED' ORDER BY a.starts_at DESC "
-                + "LIMIT 1", UUID.class, phone);
-        jdbc.update("INSERT INTO walk_in_follow_ups (appointment_id, shop_id, phone, completed_at, remind_at) "
-                + "VALUES (?, ?, ?, ?, ?)", last, salon, phone, Timestamp.from(NOW),
-                waiting ? Timestamp.from(NOW.plus(Duration.ofDays(3))) : null);
-    }
-
     // ---------- helpers ----------
 
     private List<String> rows(String sql, boolean ownGap, LocalDate from, LocalDate to, int size) {
         return rows(sql, ownGap, NOW, from, to, size);
     }
 
-    /** The statement's rows as "name|service|due on|count|auto|id". Parameters as DashboardStore.due sets them. */
+    /** The statement's rows as "name|service|due on|count|id". Parameters as DashboardStore.due sets them. */
     private List<String> rows(String sql, boolean ownGap, Instant now, LocalDate from, LocalDate to, int size) {
         return jdbc.query(sql, (rs, n) -> rs.getString("name") + "|" + rs.getString("service") + "|"
-                        + rs.getObject("due_on", LocalDate.class) + "|" + rs.getInt("n_all") + "|" + rs.getInt("n_auto")
+                        + rs.getObject("due_on", LocalDate.class) + "|" + rs.getInt("n_all")
                         + "|" + rs.getObject("ref_id", UUID.class),
-                java.time.OffsetDateTime.ofInstant(now, java.time.ZoneOffset.UTC), salon, salon, ownGap, ownGap, ownGap, from,
+                java.time.OffsetDateTime.ofInstant(now, java.time.ZoneOffset.UTC), salon, salon, ownGap, from,
                 to, size);
     }
 

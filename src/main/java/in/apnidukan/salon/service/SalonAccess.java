@@ -75,7 +75,7 @@ public class SalonAccess {
         SalonAccessStore.Seat seat = access.seat(m.shopId(), userId);
         if ("BARBER".equals(m.role()) && seat.staffId() == null) {
             throw new ApiException(HttpStatus.FORBIDDEN, "NOT_ALLOWED",
-                    "Your barber profile isn't active in this salon.");
+                    "You are switched off in this salon. Ask the owner.");
         }
         return new Caller(userId, m.shopId(), m.role(), "BARBER".equals(m.role()) ? seat.staffId() : null,
                 seat.walkIns());
@@ -104,7 +104,7 @@ public class SalonAccess {
         Caller c = caller(userId);
         if (!c.walkIns()) {
             throw new ApiException(HttpStatus.FORBIDDEN, "WALK_INS_NOT_ALLOWED",
-                    "Only the owner, or someone he gave walk-in access to, can add walk-ins.");
+                    "Only the owner, or someone the owner gave walk-in access to, can add walk-ins.");
         }
         return c;
     }

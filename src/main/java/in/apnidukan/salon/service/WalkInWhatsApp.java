@@ -218,20 +218,6 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     }
 
     /**
-     * The Dashboard's "Clozest reminds" count among walk-ins: the numbers whose Clozest account gets the come-back
-     * reminder in the app (on Grow and Pro, at a live salon): reminders on, made before the walk-in, not working there.
-     * A walk-in without an account gets none since 21 Dec 2026.
-     */
-    @Override
-    public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
-        if (phones.isEmpty() || !features.grow(shopId)
-                || !store.salon(shopId).map(WalkInWhatsAppStore.Salon::live).orElse(false)) {
-            return 0;
-        }
-        return store.withComeBackAccounts(shopId, phones).size();
-    }
-
-    /**
      * A walk-in with a number whose yes covers it: its thank-you when the services end (start + their total length; the
      * day screen's Finish, earlier, sends it then: {@link #thankAt}). Once per person and salon, ever, and never to a
      * number with a Clozest account: both decided when it is due, with everything else.
@@ -623,7 +609,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 ? store.onlineComeBackAccount(visit.get().customerId(), m.shopId())
                 : store.comeBackAccount(m.shopId(), m.phone());
         if (account.isEmpty()) {
-            return Decision.skip("NO_APP");   // deleted, switched off or joined the salon since: no WhatsApp instead
+            return Decision.skip("NO_APP");   // deleted, switched off, stopped or joined the salon since: no WhatsApp instead
         }
         Decision window = comeBackWindow(m.shopId(), now);
         if (window != null) {
@@ -651,9 +637,11 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (!plans.plan(m.shopId()).includes(SalonPlan.GROW)) {
             return Decision.skip("PLAN");
         }
-        Optional<UUID> account = store.accountOf(m.phone());
+        Optional<UUID> account = store.wishAccount(m.shopId(), m.phone());
         if (account.isEmpty()) {
-            return Decision.skip("NO_ACCOUNT");   // deleted, or its number changed, since it was queued
+            // Deleted, its number changed, or this salon's messages stopped since it was queued: one reason for all, so
+            // the row doesn't tell who stopped a salon
+            return Decision.skip("NO_ACCOUNT");
         }
         Decision timing = wishTiming(m, now);
         return timing != null ? timing : Decision.inApp(wishNotice(account.get(), m, now));

@@ -212,7 +212,7 @@ public class ShopAdminService {
             SalonFacts.Size size = salons.size(shopId);
             SalonFacts.Profile profile = salons.profile(shopId);
             salon = new AdminShopDetail.Salon(size.barbers(), size.services(), profile.services(), profile.hours(),
-                    profile.ratings(), profile.ratingAverage());
+                    profile.ratings(), profile.ratingAverage(), profile.registration());
         }
         AdminShopDetail.RegistrationDoc doc = shop.getRegistrationDocType() == null ? null
                 : new AdminShopDetail.RegistrationDoc(shop.getRegistrationDocType(),

@@ -175,6 +175,45 @@ public class SalonLoads {
     /** Day buttons coloured at most this many days past today. */
     static final int DAYS_COLOURED = 14;
 
+    /**
+     * How busy part of one day is for whoever does one of these services: his chair with the shortest of them. Empty when
+     * nobody of them works in it, or it is over or past the booking window.
+     * @param services null for any
+     * @param fromMin  the part of the day, minutes after midnight; both null: all of it
+     */
+    public Optional<DayLoad.Result> part(SalonSetups.Current current, java.util.Set<UUID> services, LocalDate date,
+                                         Integer fromMin, Integer toMin, Instant now) {
+        List<DayLoad.Chair> chairs = new ArrayList<>();
+        Map<UUID, Duration> shortest = new HashMap<>();
+        List<SalonSetups.Barber> barbers = new ArrayList<>();
+        for (SalonSetups.Barber b : current.setup().barbers()) {
+            current.setup().services().stream()
+                    .filter(s -> b.serviceIds().contains(s.serviceId())
+                            && (services == null || services.contains(s.serviceId())))
+                    .mapToInt(BookedService::durationMin).min().ifPresent(min -> {
+                        shortest.put(b.id(), Duration.ofMinutes(min));
+                        barbers.add(b);
+                    });
+        }
+        if (barbers.isEmpty()) {
+            return Optional.empty();
+        }
+        for (BarberDay d : calendar.setupDays(current, barbers, date)) {
+            chairs.add(new DayLoad.Chair(d, shortest.get(d.staffId())));
+        }
+        Interval window = calendar.window(current.setup(), now);
+        Instant midnight = Availability.dayStart(date);
+        Instant from = from(window, date);
+        Instant until = until(window, date);
+        if (fromMin != null && midnight.plusSeconds(60L * fromMin).isAfter(from)) {
+            from = midnight.plusSeconds(60L * fromMin);
+        }
+        if (toMin != null && midnight.plusSeconds(60L * toMin).isBefore(until)) {
+            until = midnight.plusSeconds(60L * toMin);
+        }
+        return DayLoad.of(chairs, from, until);
+    }
+
     /** The active barbers who do at least one active service, each with the shortest of them. */
     private static Map<UUID, Duration> shortestByBarber(SalonSetups.Setup setup, List<SalonSetups.Barber> doing) {
         Map<UUID, Duration> shortest = new HashMap<>();

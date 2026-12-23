@@ -24,12 +24,28 @@ public interface SalonFacts {
      * @param hours          open days, Monday first; empty until set
      * @param ratings        how many customers rated it
      * @param ratingAverage  average stars to one decimal; null with no ratings
+     * @param registration   what the owner said about the business's registration; null: not answered
      */
-    record Profile(List<Service> services, List<Day> hours, int ratings, Double ratingAverage) {
+    record Profile(List<Service> services, List<Day> hours, int ratings, Double ratingAverage,
+                   Registration registration) {
 
         public Profile {
             services = List.copyOf(services);
             hours = List.copyOf(hours);
+        }
+    }
+
+    /**
+     * The owner's answer about the business's registration: only its form was checked.
+     * @param kind   GST, UDYAM, COMPANY, TRADE_LICENCE, SHOP_REGISTRATION, NONE or NOT_SURE
+     * @param number with the first three; null otherwise
+     */
+    record Registration(String kind, String number, java.time.Instant answeredAt) {
+
+        /** Without the number: it never goes into a log. */
+        @Override
+        public String toString() {
+            return "Registration[" + kind + "]";
         }
     }
 

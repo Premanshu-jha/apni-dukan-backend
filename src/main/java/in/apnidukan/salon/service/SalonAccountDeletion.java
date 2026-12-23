@@ -12,7 +12,9 @@ import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
 import in.apnidukan.salon.repo.SalonVersionStore;
 import in.apnidukan.salon.repo.StrikeStore;
-import in.apnidukan.salon.repo.SalonOfferStore;
+import in.apnidukan.salon.repo.OfferMessageStore;
+import in.apnidukan.salon.repo.SalonSaveStore;
+import in.apnidukan.salon.repo.SalonStopStore;
 import in.apnidukan.salon.repo.SalonSummaryStore;
 import in.apnidukan.salon.repo.VisitFollowUpStore;
 import in.apnidukan.common.error.ApiException;
@@ -39,6 +41,7 @@ import java.util.UUID;
  *   <li>any walk-in access goes;</li>
  *   <li>the comments of their ratings go (the stars and tags stay in the salons' totals), and no rating request or
  *       come-back reminder is sent any more;</li>
+ *   <li>the salons they saved and those whose messages they stopped go;</li>
  *   <li>their day-summary settings go.</li>
  * </ul>
  * Past bookings and strikes stay as they are.
@@ -62,7 +65,9 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final SalonVersionStore versions;
     private final RatingStore ratings;
     private final VisitFollowUpStore followUps;
-    private final SalonOfferStore offers;
+    private final SalonStopStore stops;
+    private final SalonSaveStore saves;
+    private final OfferMessageStore offerMessages;
     private final SalonSummaryStore summaries;
     private final PrivacyVault vault;
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
@@ -77,7 +82,8 @@ class SalonAccountDeletion implements AccountDeletionListener {
     SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff, SalonAccessStore access,
                          ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
-                         SalonOfferStore offers, SalonSummaryStore summaries, PrivacyVault vault,
+                         SalonStopStore stops, SalonSaveStore saves, OfferMessageStore offerMessages,
+                         SalonSummaryStore summaries, PrivacyVault vault,
                          in.apnidukan.salon.repo.BirthdayStore birthdays,
                          in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
                          in.apnidukan.common.context.UserDirectory users) {
@@ -85,7 +91,9 @@ class SalonAccountDeletion implements AccountDeletionListener {
         this.users = users;
         this.vault = vault;
         this.birthdays = birthdays;
-        this.offers = offers;
+        this.stops = stops;
+        this.saves = saves;
+        this.offerMessages = offerMessages;
         this.summaries = summaries;
         this.ratings = ratings;
         this.followUps = followUps;
@@ -154,7 +162,9 @@ class SalonAccountDeletion implements AccountDeletionListener {
                     Map.of("ratingComments", comments), now);
         }
         followUps.forget(userId);
-        offers.forget(userId);   // which salons' offers they stopped
+        stops.forget(userId);   // which salons' messages, or only offers, they stopped
+        saves.forget(userId);
+        offerMessages.forget(userId);   // which salons wrote to it this week
         // The number's WhatsApp day count (read before AuthService wipes the phone)
         in.apnidukan.common.context.UserDirectory.Person person = users.find(java.util.List.of(userId)).get(userId);
         if (person != null && person.phone() != null) {

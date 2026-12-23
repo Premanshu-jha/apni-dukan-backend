@@ -116,6 +116,13 @@ public class NotificationStore {
                 + "WHERE ref_id = ? AND type = ? AND status = 'PENDING'", at(now), refId, type);
     }
 
+    /** Messages of this type due and not claimed, counted up to {@code max} (ix_notification_jobs_due). */
+    public int waiting(String type, Instant now, int max) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM (SELECT 1 FROM notification_jobs WHERE status = 'PENDING' "
+                + "AND next_try_at <= ? AND type = ? LIMIT ?) x", Integer.class, at(now), type, max);
+        return n == null ? 0 : n;
+    }
+
     /**
      * Siddharth's M2: a cancelled message for exactly some devices (account moved, email added) of a deleted account
      * is emptied as it ends, as in record and giveUp (the account's wipe passes over it while it waits).
@@ -461,12 +468,13 @@ public class NotificationStore {
                         UPDATE notification_jobs SET next_try_at = ?, attempts = attempts + 1
                         WHERE id IN (SELECT id FROM due)
                         RETURNING id, user_id, channel, type, title, body, url, sms_variables, attempts,
-                            sent_devices, to_devices""",
+                            sent_devices, to_devices, ref_id""",
                 (rs, i) -> new NotificationJob(rs.getObject("id", UUID.class), rs.getObject("user_id", UUID.class),
                         Channel.valueOf(rs.getString("channel")), rs.getString("type"), rs.getString("title"),
                         rs.getString("body"), rs.getString("url"), decode(rs.getString("sms_variables")),
                         rs.getInt("attempts"), uuids(rs.getArray("sent_devices")),
-                        rs.getArray("to_devices") == null ? null : uuids(rs.getArray("to_devices"))),
+                        rs.getArray("to_devices") == null ? null : uuids(rs.getArray("to_devices")),
+                        rs.getObject("ref_id", UUID.class)),
                 at(now), maxAttempts, max, at(now.plus(lease)));
     }
 

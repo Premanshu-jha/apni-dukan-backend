@@ -140,24 +140,28 @@ public class BirthdayStore {
     /**
      * Up to {@code limit} (customer, salon) pairs to wish today: the customer's birthday is today, they completed a
      * visit at that live salon since {@code since} (a booking of the account, or a walk-in with its number added after
-     * the account was made: Premanshu, 21 Dec 2026), they don't work there, their account isn't deleted, and that
+     * the account was made: Premanshu, 21 Dec 2026), they don't work there, their account isn't deleted, they
+     * haven't stopped that salon's messages (V284; not marked, so starting again the same day still brings it), and that
      * salon hasn't wished them this year. The day's order, spacing and limit are the queue's (APP_WISH).
      */
     public List<UserBirthday> usersToWish(LocalDate today, Instant since, int limit) {
         return jdbc.query("""
                         SELECT DISTINCT b.user_id, v.shop_id, s.name, u.phone, u.language FROM user_birthdays b
-                        JOIN users u ON u.id = b.user_id AND u.deleted_at IS NULL
+                        JOIN users u ON u.id = b.user_id
                         JOIN LATERAL (
-                            SELECT a.shop_id FROM appointments a WHERE a.customer_id = b.user_id
-                              AND a.status = 'COMPLETED' AND a.ends_at >= ?
+                            SELECT a.shop_id FROM appointments a WHERE a.ends_at >= ? AND
+                        """ + SalonMessageRules.BOOKED_AND_CAME + """
+
                             UNION
                             SELECT w.shop_id FROM walk_in_contacts w JOIN appointments a ON a.id = w.appointment_id
-                            WHERE w.phone = u.phone AND a.status = 'COMPLETED' AND a.ends_at >= ?
-                              AND w.created_at > u.created_at) v ON true
+                            WHERE a.ends_at >= ? AND w.created_at > u.created_at AND
+                        """ + SalonMessageRules.WALKED_IN + """
+                        ) v ON true
                         JOIN shops s ON s.id = v.shop_id AND s.status = 'APPROVED'
                         WHERE ((b.month = ? AND b.day = ?) OR (? AND b.month = 2 AND b.day = 29))
-                          AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = b.user_id
-                                          AND m.shop_id = v.shop_id)
+                          AND
+                        """ + SalonMessageRules.OUTSIDER + " AND " + SalonMessageRules.NOT_STOPPED + """
+
                           AND NOT EXISTS (SELECT 1 FROM birthday_sent x WHERE x.shop_id = v.shop_id
                                           AND x.who = 'U' || b.user_id::text AND x.year = ?)
                         ORDER BY b.user_id, v.shop_id LIMIT ?""",
@@ -173,18 +177,6 @@ public class BirthdayStore {
     public boolean markWished(UUID shopId, String who, int year, Instant now) {
         return jdbc.update("INSERT INTO birthday_sent (shop_id, who, year, sent_at) VALUES (?, ?, ?, ?) "
                 + "ON CONFLICT DO NOTHING", shopId, who, year, at(now)) == 1;
-    }
-
-    /** When this salon last wished this person ("P" + phone, "U" + user id), or null. */
-    public Instant lastWished(UUID shopId, String who) {
-        return jdbc.query("SELECT max(sent_at) FROM birthday_sent WHERE shop_id = ? AND who = ?",
-                rs -> {
-                    if (!rs.next()) {
-                        return null;
-                    }
-                    OffsetDateTime t = rs.getObject(1, OffsetDateTime.class);
-                    return t == null ? null : t.toInstant();
-                }, shopId, who);
     }
 
     /** M11: this salon's wish records for the number ('P' + it: who and when a wish went). */

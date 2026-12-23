@@ -311,7 +311,7 @@ class BarbersWeekIntegrationTest {
                     assertThat(n.get("user_id")).isEqualTo(owner);
                     assertThat(n.get("url")).isEqualTo("/salon/week");
                     assertThat(n.get("title")).isEqualTo("Raju asked for leave");
-                    assertThat(n.get("body")).isEqualTo("24 Dec – 26 Dec. Open Barbers' week to answer.");
+                    assertThat(n.get("body")).isEqualTo("24 Dec – 26 Dec. Open Staff week to answer.");
                 });
         assertThat(count("notification_jobs WHERE type = 'SALON_LEAVE_REQUESTED' AND channel = 'SMS'")).isZero();
         assertThat(list(map(get("/salon/week", owner).body()).get("requests"))).singleElement()

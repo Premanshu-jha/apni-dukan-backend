@@ -24,29 +24,52 @@ class TicketEmailsTest {
     void theManualAcknowledgementNamesTheTicketAndTheDueDayInTheirLanguage() {
         Ticket t = ticket("Refund");
         java.time.Instant due = java.time.Instant.parse("2026-11-26T20:00:00Z");   // 27 Nov in India
-        assertThat(TicketEmails.manualAck(t, due, Language.EN)).isEqualTo("Clozest Support: we've got your request "
+        assertThat(TicketEmails.manualAck(t, due, null, Language.EN)).isEqualTo("Clozest Support: we've got your request "
                 + "and opened ticket CLZ-1001. We'll resolve it by 27 November 2026. To add anything, reply to this "
                 + "email and keep CLZ-1001 in the subject.");
         for (Language l : Language.values()) {
-            String text = TicketEmails.manualAck(t, due, l);
+            String text = TicketEmails.manualAck(t, due, null, l);
             assertThat(text).as(l.code()).contains("CLZ-1001").contains("27").contains("2026")
                     .doesNotContain("{");
         }
-        assertThat(TicketEmails.manualAck(t, due, Language.TE)).contains("నవంబర్");
-        assertThat(TicketEmails.manualAck(t, due, Language.HI)).contains("नवंबर");
+        assertThat(TicketEmails.manualAck(t, due, null, Language.TE)).contains("నవంబర్");
+        assertThat(TicketEmails.manualAck(t, due, null, Language.HI)).contains("नवंबर");
+    }
+
+    @Test
+    void acknowledgementsGiveBackTheWholeComplaintOurRepliesOnlyItsStart() {
+        Ticket t = ticket("Refund");
+        java.time.Instant due = java.time.Instant.parse("2026-11-26T20:00:00Z");
+        String complaint = "నా జుట్టు\n" + "a".repeat(5_980) + "END";
+        String quote = "> నా జుట్టు\n> " + "a".repeat(5_980) + "END";
+        for (Language l : Language.values()) {
+            assertThat(TicketEmails.ackBody(t, "Asha", complaint, l)).as(l.code()).contains(quote);
+            assertThat(TicketEmails.addedBody(t, "Asha", complaint, due, null, l)).as(l.code()).contains(quote);
+            assertThat(TicketEmails.movedBody(t, t, "Asha", complaint, due, due, l)).as(l.code()).contains(quote);
+            assertThat(TicketEmails.manualAck(t, due, complaint, l)).as(l.code()).endsWith("\n" + quote);
+            assertThat(TicketEmails.manualAckCall(t, due, complaint, l)).as(l.code()).endsWith("\n" + quote)
+                    .doesNotContain("{");
+        }
+        assertThat(TicketEmails.manualAckCall(t, due, "Too short.\nWants a refund.", Language.EN)).endsWith(
+                "27 November 2026.\n\nWhat we wrote down:\n> Too short.\n> Wants a refund.");
+        assertThat(TicketEmails.manualAck(t, due, "Too short.", Language.EN))
+                .endsWith("in the subject.\n\nYour message:\n> Too short.");
+        assertThat(TicketEmails.replyBody(t, "Asha", "Done.", false, null, complaint, Language.EN))
+                .endsWith("a…").hasSizeLessThan(1_300);
+        assertThat(TicketEmails.shortened("a".repeat(999) + "😀b")).isEqualTo("a".repeat(999) + "…");
     }
 
     @Test
     void theAcknowledgementForACallOrALetterNeverSaysToReplyToAnEmail() {
         Ticket t = ticket("Refund");
         java.time.Instant due = java.time.Instant.parse("2026-11-26T20:00:00Z");
-        assertThat(TicketEmails.manualAckCall(t, due, Language.EN)).isEqualTo("Clozest Support: we've got your "
+        assertThat(TicketEmails.manualAckCall(t, due, null, Language.EN)).isEqualTo("Clozest Support: we've got your "
                 + "request and opened ticket CLZ-1001. We'll resolve it by 27 November 2026.");
         for (Language l : Language.values()) {
-            String call = TicketEmails.manualAckCall(t, due, l);
+            String call = TicketEmails.manualAckCall(t, due, null, l);
             assertThat(call).as(l.code()).contains("CLZ-1001").contains("2026").doesNotContain("{");
             // Shorter than the email's: the "reply to this email" sentence is left out
-            assertThat(TicketEmails.manualAck(t, due, l)).as(l.code()).startsWith(call).isNotEqualTo(call);
+            assertThat(TicketEmails.manualAck(t, due, null, l)).as(l.code()).startsWith(call).isNotEqualTo(call);
         }
     }
 

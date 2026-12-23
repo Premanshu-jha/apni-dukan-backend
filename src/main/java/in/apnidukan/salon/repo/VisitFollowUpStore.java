@@ -197,8 +197,8 @@ public class VisitFollowUpStore {
     /**
      * A come-back reminder due now, taken off the queue, with every reason not to send it.
      * @param salonApproved   the salon is still live and taking online bookings (approved, not paused)
-     * @param wantsReminders  the customer hasn't switched the reminders off, their account isn't deleted, and they
-     *                        don't work in the salon (an owner, helper or barber who booked it as a customer)
+     * @param wantsReminders  the customer hasn't switched the reminders off nor stopped this salon's messages
+     *                        (V284), their account isn't deleted, and they don't work in the salon (an owner, helper or barber who booked it as a customer)
      * @param hasUpcoming     the customer already has a booking coming up (any salon)
      * @param visitedSince    the customer completed another online booking (any salon) after this one
      * @param serviceIds      the visit's services the reminder is about (see dueAmong) that the salon still offers
@@ -250,9 +250,9 @@ public class VisitFollowUpStore {
                         SELECT t.appointment_id, t.customer_id, t.shop_id, t.completed_at, s.name AS salon_name,
                             t.was_due, t.was_own, date(a.ends_at AT TIME ZONE 'Asia/Kolkata') AS visit_day,
                             COALESCE(p.come_back_reminders, true)
-                                AND EXISTS (SELECT 1 FROM users u WHERE u.id = t.customer_id AND u.deleted_at IS NULL)
-                                AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = t.customer_id
-                                                AND m.shop_id = t.shop_id) AS wants,
+                                AND EXISTS (SELECT 1 FROM users u WHERE u.id = t.customer_id AND
+                        """ + SalonMessageRules.OUTSIDER + " AND " + SalonMessageRules.NOT_STOPPED + """
+                        ) AS wants,
                             EXISTS (SELECT 1 FROM appointments b WHERE b.customer_id = t.customer_id
                                     AND b.status IN ('CONFIRMED', 'IN_SERVICE') AND b.ends_at > ?) AS has_upcoming,
                             s.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM salon_pauses sp

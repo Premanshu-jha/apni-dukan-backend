@@ -119,7 +119,8 @@ public class SalonWhatsApp {
      *                       last 12 months: shown with one line, wished in the app); null when none or not shown, and
      *                       for every walk-in since 21 Dec 2026
      * @param online         the birthday is the customer's own, typed in the customer app (read-only here)
-     * @param wishedOn       when this salon last wished them (only shown once a wish went); null when never
+     * @param wishedOn       always null (kept for older apps): beside a birthday that is over, no date would show that
+     *                       this customer stopped the salon's messages
      * @param canAddBirthday always false since 21 Dec 2026
      * @param since          when the yes (or the STOP) was given; null otherwise
      */
@@ -138,7 +139,7 @@ public class SalonWhatsApp {
             // An online customer's own birthday: the owner only, as their number (Nikhil's F5b)
             MonthDay own = recent && c.isOwner() ? birthdays.user(key.customerId()).orElse(null) : null;
             return new CustomerRows(null, null, Birthday.of(own), own != null,
-                    own == null ? null : birthdays.lastWished(c.shopId(), "U" + key.customerId()), false);
+                    null, false);
         }
         if (key.phone() == null) {
             return new CustomerRows(null, null, null, false, null, false);

@@ -4,6 +4,7 @@ import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
 import in.apnidukan.salon.service.AutoEndJob;
+import in.apnidukan.salon.service.OfferMessageJob;
 import in.apnidukan.salon.service.OfferPricesJob;
 import in.apnidukan.support.CapturingSenders;
 import in.apnidukan.support.TestClock;
@@ -85,6 +86,7 @@ class OfferPricesIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired AutoEndJob autoEnd;
     @Autowired OfferPricesJob job;
+    @Autowired OfferMessageJob offerMessages;
 
     RestClient http;
     UUID owner;
@@ -217,7 +219,8 @@ class OfferPricesIntegrationTest {
         completedVisit(customer);
         CLOCK.set(at("2026-12-03T10:00"));
         Reply first = publish(offer(20, List.of(haircut), "2026-12-04", "2026-12-08", null, null));
-        assertThat(field(first.body(), "notified")).isEqualTo(1);
+        assertThat(field(first.body(), "notified")).isEqualTo(0);
+        assertThat(offerMessages.runOnce()).isEqualTo(1);
         CLOCK.advance(Duration.ofMinutes(5));
         assertThat(post("/salon/offers/" + offerId(first) + "/end", Map.of(), owner).status()).isEqualTo(200);
         CLOCK.set(NOW);
@@ -232,6 +235,7 @@ class OfferPricesIntegrationTest {
         assertThat(second.status()).as(second.text()).isEqualTo(201);
         assertThat(field(second.body(), "notified")).isEqualTo(0);
         assertThat(field(field(second.body(), "offer"), "lower")).isEqualTo(false);
+        assertThat(offerMessages.runOnce()).isZero();
         assertThat(count("notification_jobs WHERE ref_id = '" + offerId(second) + "'")).isZero();
 
         // They still pay it, but nothing calls it an offer: no earlier price, no percentage
@@ -306,13 +310,14 @@ class OfferPricesIntegrationTest {
         Object preview = preview(body);
         assertThat(field(preview, "percentShown")).isNull();
         assertThat(field(preview, "lowerServices")).isEqualTo(2);
-        assertThat(field(preview, "customers")).isEqualTo(1);
+        assertThat(field(preview, "customers")).as("no number below 5").isEqualTo(0);
         Reply published = publish(body);
         String offer = offerId(published).toString();
         assertThat((List<?>) field(field(published.body(), "offer"), "prices")).hasSize(2);
         assertThat(field(field(published.body(), "offer"), "lower")).isEqualTo(true);
 
         // The message: both named, each with its own two prices
+        assertThat(offerMessages.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT title || ' / ' || body FROM notification_jobs WHERE type = "
                 + "'BOOKING_OFFER' AND channel = 'PUSH'", String.class)).isEqualTo("New offer at Sharma Hair / "
                 + "Haircut ₹160. Lowest in the 30 days before this offer: ₹200. Beard trim ₹80. Lowest in the 30 days "
@@ -386,7 +391,8 @@ class OfferPricesIntegrationTest {
         edit(beard, Map.of("pricePaise", 10000));
         CLOCK.set(NOW);
         Reply published = publish(offer(20, List.of(), "2026-12-11", "2026-12-12", null, null));
-        assertThat(field(published.body(), "notified")).isEqualTo(1);
+        assertThat(field(published.body(), "notified")).isEqualTo(0);
+        assertThat(offerMessages.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = "
                 + "'PUSH'", String.class)).isEqualTo("Haircut ₹160. Lowest in the 30 days before this offer: ₹200. "
                 + "Offer: 11 Dec – 12 Dec. See all prices in the app.");
@@ -476,6 +482,7 @@ class OfferPricesIntegrationTest {
         assertThat(field(preview, "lowerServices")).isEqualTo(2);
         Reply published = publish(all);
         assertThat(published.status()).as(published.text()).isEqualTo(201);
+        assertThat(offerMessages.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = "
                 + "'PUSH'", String.class)).contains("Haircut").contains("Beard trim").doesNotContain("colour")
                 .doesNotContain("more service");

@@ -19,8 +19,9 @@ import java.util.Map;
  * A closed shop's personal data, taken out of use (DPDP: erased once its purpose is over, kept a year first): the
  * owner's name and photo, the address line and exact pin, GSTIN and Udyam numbers, the owner's reason for closing, the
  * registration document and what was read from it, the photos and video, the addresses asked to move to and the phone
- * numbers it was handed over or invited to, and (salon module) the barbers' names and photos. All of it goes into the
- * locked copy (PrivacyVault, a year, then erased), out of the shop's row and its history, and the files' rows go
+ * numbers it was handed over or invited to, and (salon module) the barbers' names and photos and the owner's
+ * answer about the registration. All of it goes into the locked copy (PrivacyVault, a year, then erased), out of the
+ * shop's row and its history, and the files' rows go
  * (their bytes are kept a year out of reach, then deleted). The shop's name, area, city and pincode stay, so customers'
  * past bookings still say where they were.
  *

@@ -4,7 +4,10 @@ import in.apnidukan.common.context.ReviewAccounts;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -61,5 +64,18 @@ class PlayReviewBookings implements ReviewAccounts {
                 + "(SELECT 1 FROM shop_members o JOIN users ou ON ou.id = o.user_id WHERE o.shop_id = ? "
                 + "AND o.role = 'OWNER' AND ou.test_account)", Boolean.class, id)));
         return Boolean.TRUE.equals(test) && !seesTestSalons(customerId);
+    }
+
+    @Override
+    public Set<UUID> hiddenAmong(UUID customerId, Collection<UUID> salonIds) {
+        if (salonIds.isEmpty()) {
+            return Set.of();
+        }
+        return new HashSet<>(jdbc.query("SELECT o.shop_id FROM shop_members o JOIN users ou ON ou.id = o.user_id "
+                + "WHERE o.shop_id = ANY (?) AND o.role = 'OWNER' AND ou.test_account AND NOT EXISTS (SELECT 1 "
+                + "FROM users c WHERE c.id = ? AND c.test_account)", ps -> {
+                    ps.setArray(1, ps.getConnection().createArrayOf("uuid", salonIds.toArray()));
+                    ps.setObject(2, customerId);
+                }, (rs, i) -> rs.getObject(1, UUID.class)));
     }
 }

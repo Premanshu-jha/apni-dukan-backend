@@ -577,6 +577,52 @@ class MigrationUpgradeIntegrationTest {
         }
     }
 
+    @Test
+    void offersSentInTheWeekBeforeCountForOneAWeek() {
+        String name = "upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        JdbcTemplate admin = new JdbcTemplate(new DriverManagerDataSource(TestContainers.jdbcUrl(),
+                TestContainers.DB_USER, TestContainers.DB_PASSWORD));
+        admin.execute("CREATE DATABASE " + name);
+        String url = TestContainers.jdbcUrl().replaceAll("/[^/]+$", "/" + name);
+        DriverManagerDataSource ds = new DriverManagerDataSource(url, TestContainers.DB_USER,
+                TestContainers.DB_PASSWORD);
+        try {
+            flyway(ds, MigrationVersion.fromVersion("286")).migrate();
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            UUID shop = UUID.randomUUID();
+            jdbc.update("INSERT INTO shops (id, name, owner_name, address_line, area, city, pincode, latitude, "
+                    + "longitude, status, type, version, created_at, updated_at) VALUES (?, 'Sharma Hair', 'Owner', "
+                    + "'Shop 4', 'Kondapur', 'Hyderabad', '500084', 17.465, 78.364, 'APPROVED', 'SALON', 0, now(), "
+                    + "now())", shop);
+            // Told 2 days ago (twice), told 10 days ago, stopped before it went
+            String[] cases = {"2 days SENT", "10 days SENT", "2 days CANCELLED"};
+            UUID[] people = new UUID[cases.length];
+            for (int i = 0; i < cases.length; i++) {
+                people[i] = UUID.randomUUID();
+                jdbc.update("INSERT INTO users (id, phone, name, admin, created_at, updated_at) VALUES (?, ?, 'P', false, "
+                        + "now(), now())", people[i], "900000000" + (i + 1));
+                String[] c = cases[i].split(" ", 3);
+                for (int n = 0; n < 2; n++) {
+                    UUID offer = UUID.randomUUID();
+                    jdbc.update("INSERT INTO salon_offers (id, shop_id, percent_off, all_services, starts_on, ends_on, "
+                            + "notified, created_by, created_at) VALUES (?, ?, 20, true, current_date, current_date, 1, ?, "
+                            + "now())", offer, shop, people[i]);
+                    jdbc.update("INSERT INTO notification_jobs (id, user_id, channel, type, ref_id, title, body, url, "
+                            + "send_at, status, attempts, next_try_at, created_at, finished_at) SELECT ?, ?, 'PUSH', "
+                            + "'BOOKING_OFFER', ?, 'T', 'B', '/x', t, ?, 1, t, t, t FROM (SELECT now() - ?::interval AS t) x",
+                            UUID.randomUUID(), people[i], offer, c[2], c[0] + " " + c[1]);
+                }
+            }
+            flyway(ds, MigrationVersion.LATEST).migrate();
+            assertThat(jdbc.queryForList("SELECT user_id FROM salon_message_turns WHERE shop_id = ? AND last_on = "
+                    + "((now() - INTERVAL '2 days') AT TIME ZONE 'Asia/Kolkata')::date", UUID.class, shop))
+                    .containsExactly(people[0]);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM salon_message_turns", Integer.class)).isEqualTo(1);
+        } finally {
+            admin.execute("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)");
+        }
+    }
+
     /** As the app runs Flyway (application.properties): mixed files, no transactional lock, no statement limit. */
     private static Flyway flyway(DriverManagerDataSource ds, MigrationVersion target) {
         return Flyway.configure().dataSource(ds).locations("classpath:db/migration").target(target).mixed(true)

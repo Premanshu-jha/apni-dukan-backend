@@ -390,6 +390,246 @@ class SalonDashboardIntegrationTest {
         assertThat(field(busy, "visits")).as("days before approval never count").isEqualTo(counted).isEqualTo(78);
     }
 
+    @Test
+    void theNextEmptiestTimeLeavesOutClosedDaysAndNamesAnOfferThen() {
+        assertThat(field(field(dashboard("").body(), "busy"), "next")).as("not ready").isNull();
+        CLOCK.advance(Duration.ofMinutes(6));
+        fourWeeksOfVisits(LocalDate.of(2026, 5, 1));
+        // Mondays 12 to 3 PM. On a Monday: that day until it begins, then a week later
+        CLOCK.set(at(LocalDate.of(2026, 12, 14), 11, 58));
+        assertThat(next()).isEqualTo(quiet("2026-12-14", null, null));
+        CLOCK.set(ist(LocalDate.of(2026, 12, 14), 12));
+        assertThat(next()).isEqualTo(quiet("2026-12-21", null, null));
+        // Today is a Wednesday
+        CLOCK.set(NOW.plus(Duration.ofMinutes(6)));
+        assertThat(next()).isEqualTo(quiet("2026-12-21", null, null));
+        // An offer in part of it, on another day, and one ended
+        offer("2026-12-20", "2026-12-20", null, null, false);
+        offer("2026-12-21", "2026-12-21", 900, 1080, false);
+        offer("2026-12-21", "2026-12-21", 720, 900, true);
+        assertThat(next()).isEqualTo(quiet("2026-12-21", null, null));
+        UUID there = offer("2026-12-19", "2026-12-31", 840, 1080, false);
+        assertThat(next()).isEqualTo(quiet("2026-12-21", null, there));
+        // Closed that Monday: the one after, once customers can book so far ahead
+        LocalDate closed = LocalDate.of(2026, 12, 21);
+        jdbc.update("INSERT INTO salon_closed_days (id, shop_id, day, starts_at, ends_at, created_by, created_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, now())", UUID.randomUUID(), salon, closed,
+                Timestamp.from(ist(closed, 0)), Timestamp.from(ist(closed.plusDays(1), 0)), owner);
+        bookableDays(11);
+        assertThat(next()).isNull();
+        bookableDays(12);
+        assertThat(next()).isEqualTo(quiet("2026-12-28", "2026-12-21", there));
+    }
+
+    @Test
+    void theDaysToShareSayWhetherATimeIsFree() {
+        fourWeeksOfVisits(LocalDate.of(2026, 5, 1));
+        Object days = freeDays();
+        assertThat(field(days, "takingBookings")).isEqualTo(true);
+        assertThat(field(days, "days")).isEqualTo(List.of(freeDay("TODAY", "2026-12-16", null, null, true),
+                freeDay("TOMORROW", "2026-12-17", null, null, true),
+                freeDay("EMPTIEST", "2026-12-21", "12:00", "15:00", true)));
+        // Both barbers taken for all of it
+        for (UUID b : List.of(ravi, imran)) {
+            UUID a = appointment(salon, person("Full"), null, ist(LocalDate.of(2026, 12, 21), 12), b, "CONFIRMED",
+                    haircut);
+            jdbc.update("UPDATE appointments SET ends_at = ? WHERE id = ?",
+                    Timestamp.from(ist(LocalDate.of(2026, 12, 21), 15)), a);
+        }
+        assertThat(((List<?>) field(freeDays(), "days")).get(2))
+                .isEqualTo(freeDay("EMPTIEST", "2026-12-21", "12:00", "15:00", false));
+        // Late in the evening today is over
+        CLOCK.set(at(TODAY, 21, 50));
+        assertThat(((List<?>) field(freeDays(), "days")).stream().map(d -> field(d, "kind")).toList())
+                .isEqualTo(List.of("TOMORROW", "EMPTIEST"));
+        jdbc.update("INSERT INTO salon_pauses (shop_id, paused_until, updated_by, updated_at) VALUES (?, ?, ?, now())",
+                salon, Timestamp.from(ist(LocalDate.of(2026, 12, 20), 9)), owner);
+        assertThat(freeDays()).isEqualTo(Map.of("takingBookings", false, "days", List.of()));
+        assertThat(get("/salon/dashboard/free-days", person("Somebody")).status()).isEqualTo(404);
+    }
+
+    // ---------- New on Clozest ----------
+
+    @Test
+    void howManyUseClozestLeavesOutAWalkInWhoseNumberHasAnAccount() {
+        visit(null, "Walk-in", null, daysAgo(9), ravi, haircut);
+        assertThat(field(dashboard("").body(), "customersOnClozest"))
+                .isEqualTo(Map.of("onClozest", Map.of("count", 0, "fewerThan5", false), "customers", 1));
+        for (int i = 0; i < 4; i++) {
+            visit(person("Customer " + i), null, null, daysAgo(10 + i), ravi, haircut);
+        }
+        // The fifth has an account, but came as a walk-in with its number: the salon isn't told that she has one
+        UUID fifth = person("Meena");
+        visit(null, "Meena", jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, fifth), daysAgo(8),
+                ravi, haircut);
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(field(dashboard("").body(), "customersOnClozest"))
+                .isEqualTo(Map.of("onClozest", fewer(), "customers", 6));
+        visit(fifth, null, null, daysAgo(2), ravi, haircut);
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(field(dashboard("").body(), "customersOnClozest"))
+                .isEqualTo(Map.of("onClozest", Map.of("count", 5, "fewerThan5", false), "customers", 7));
+    }
+
+    private static Map<String, Object> fewer() {
+        Map<String, Object> out = new HashMap<>();
+        out.put("count", null);
+        out.put("fewerThan5", true);
+        return out;
+    }
+
+    @Test
+    void howManyAreRemindedIsNeverTold() {
+        // Five are due and reminded; the next day Kiran, whom he knows, is the sixth, and then stops the salon
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
+        for (int i = 0; i < 5; i++) {
+            UUID who = person("Customer " + i);
+            followUp(visit(who, null, null, daysAgo(18).minus(Duration.ofMinutes(31L * i)), ravi, haircut), who, true);
+        }
+        assertThat(field(field(dashboard("").body(), "due"), "auto")).isEqualTo(0);
+        UUID kiran = person("Kiran");
+        followUp(visit(kiran, null, null, daysAgo(17), ravi, haircut), kiran, true);
+        CLOCK.advance(Duration.ofMinutes(6));
+        Object due = field(dashboard("").body(), "due");
+        assertThat(field(due, "count")).isEqualTo(6);
+        assertThat(field(due, "auto")).isEqualTo(0);
+        jdbc.update("INSERT INTO salon_offer_mutes (user_id, shop_id, created_at, stopped_at, offers_stopped) "
+                + "VALUES (?, ?, now(), now(), false)", kiran, salon);
+        CLOCK.advance(Duration.ofMinutes(6));
+        assertThat(field(dashboard("").body(), "due")).isEqualTo(due);
+    }
+
+    @Test
+    void newOnClozestIsEachPersonsFirstOnlineVisitThatWasDone() {
+        UUID kiran = person("Kiran Kumar");
+        UUID first = visit(kiran, null, null, ist(LocalDate.of(2026, 12, 9), 11), ravi, haircut, beard);
+        visit(kiran, null, null, ist(LocalDate.of(2026, 12, 15), 11), ravi, haircut);
+        // Before as a walk-in, last month online, or booked and never came
+        UUID faisal = person("Faisal Khan");
+        visit(null, "Faisal Khan", "9200000099", ist(LocalDate.of(2026, 10, 1), 11), ravi, haircut);
+        UUID faisals = visit(faisal, null, null, ist(LocalDate.of(2026, 12, 14), 11), ravi, haircut);
+        UUID sandeep = person("Sandeep Rao");
+        UUID sandeeps = visit(sandeep, null, null, at(LocalDate.of(2026, 11, 30), 21, 30), ravi, haircut);
+        visit(sandeep, null, null, ist(LocalDate.of(2026, 12, 3), 11), ravi, haircut);
+        appointment(salon, person("Praveen"), null, ist(LocalDate.of(2026, 12, 4), 11), ravi, "NO_SHOW", haircut);
+        visit(null, "Walk-in", null, ist(LocalDate.of(2026, 12, 5), 11), ravi, haircut);
+        // His own helper, a deleted account, and another salon's
+        UUID helper = person("Helper");
+        TestData.member(jdbc, salon, helper, "HELPER");
+        visit(helper, null, null, ist(LocalDate.of(2026, 12, 6), 11), ravi, haircut);
+        UUID gone = person("Gone");
+        visit(gone, null, null, ist(LocalDate.of(2026, 12, 7), 11), ravi, haircut);
+        jdbc.update("UPDATE users SET deleted_at = now(), phone = NULL, email = NULL, name = NULL WHERE id = ?", gone);
+
+        Object body = dashboard("").body();
+        Map<String, Object> counts = new HashMap<>(Map.of("thisMonth", 2, "lastMonth", 1));
+        counts.put("since", null);
+        assertThat(field(body, "newOnClozest")).isEqualTo(counts);
+        // The customers of Customers: 5 online (the helper and the deleted one too) and 2 walk-ins; 3 use Clozest
+        assertThat(field(body, "customersOnClozest")).isEqualTo(Map.of("onClozest", fewer(), "customers", 7));
+
+        Object list = newCustomers("");
+        assertThat(field(list, "month")).isEqualTo("2026-12");
+        assertThat(field(list, "more")).isEqualTo(false);
+        assertThat(field(list, "customers")).isEqualTo(List.of(
+                Map.of("id", faisals.toString(), "name", "Faisal Khan", "at",
+                        ist(LocalDate.of(2026, 12, 14), 11).toString(), "services", List.of("Haircut")),
+                Map.of("id", first.toString(), "name", "Kiran Kumar", "at",
+                        ist(LocalDate.of(2026, 12, 9), 11).toString(), "services", List.of("Haircut", "Beard trim"))));
+        // The id opens the customer's own page
+        assertThat(field(field(get("/salon/customers/" + first + "/visits", owner).body(), "customer"),
+                "name")).isEqualTo("Kiran Kumar");
+        assertThat(ids(newCustomers("?month=2026-11"))).containsExactly(sandeeps.toString());
+        for (String wrong : List.of("2026-10", "2027-01", "x")) {
+            assertThat(get("/salon/dashboard/new-customers?month=" + wrong, owner).status()).as(wrong).isEqualTo(400);
+        }
+        assertThat(get("/salon/dashboard/new-customers", helper).status()).isEqualTo(403);
+
+        // Approved this month: no last month to compare with
+        jdbc.update("DELETE FROM shop_events WHERE shop_id = ?", salon);
+        approved(LocalDate.of(2026, 12, 8));
+        CLOCK.advance(Duration.ofMinutes(6));
+        counts.put("lastMonth", null);
+        counts.put("since", "2026-12-08");
+        assertThat(field(dashboard("").body(), "newOnClozest")).isEqualTo(counts);
+    }
+
+    @Test
+    void newOnClozestIsPaged() {
+        for (int i = 0; i < 61; i++) {
+            // Pairs at the same moment, with different barbers: the id decides
+            visit(person("C" + i), null, null, at(LocalDate.of(2026, 12, 1 + i / 20), 8 + (i % 20) / 2, 0),
+                    i % 2 == 0 ? ravi : imran, haircut);
+        }
+        List<String> seen = new ArrayList<>();
+        List<Integer> sizes = new ArrayList<>();
+        String query = "";
+        while (query != null) {
+            Object page = newCustomers(query);
+            List<?> rows = (List<?>) field(page, "customers");
+            seen.addAll(ids(page));
+            sizes.add(rows.size());
+            Object last = rows.get(rows.size() - 1);
+            query = Boolean.TRUE.equals(field(page, "more"))
+                    ? "?afterStart=" + field(last, "at") + "&afterId=" + field(last, "id") : null;
+        }
+        assertThat(sizes).isEqualTo(List.of(30, 30, 1));
+        assertThat(seen).hasSize(61).doesNotHaveDuplicates();
+    }
+
+    private Object next() {
+        CLOCK.advance(Duration.ofSeconds(1));
+        Reply r = dashboard("");
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return field(field(r.body(), "busy"), "next");
+    }
+
+    private static Map<String, Object> quiet(String date, String closedOn, UUID offer) {
+        Map<String, Object> m = new HashMap<>(Map.of("date", date, "from", "12:00", "until", "15:00"));
+        m.put("closedOn", closedOn);
+        m.put("offerId", offer == null ? null : offer.toString());
+        return m;
+    }
+
+    private UUID offer(String from, String to, Integer fromMin, Integer toMin, boolean ended) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_offers (id, shop_id, percent_off, all_services, starts_on, ends_on, from_min, "
+                + "to_min, ended_at, notified, created_by, created_at) VALUES (?, ?, 20, true, ?, ?, ?, ?, ?, 0, ?, "
+                + "now())", id, salon, LocalDate.parse(from), LocalDate.parse(to), fromMin, toMin,
+                ended ? Timestamp.from(CLOCK.instant()) : null, owner);
+        return id;
+    }
+
+    private void bookableDays(int days) {
+        jdbc.update("INSERT INTO salon_settings (shop_id, min_lead_min, max_days_ahead, version, updated_at) "
+                + "VALUES (?, 30, ?, 0, now()) ON CONFLICT (shop_id) DO UPDATE SET max_days_ahead = "
+                + "EXCLUDED.max_days_ahead", salon, days);
+    }
+
+    private Object freeDays() {
+        Reply r = get("/salon/dashboard/free-days", owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return r.body();
+    }
+
+    private Map<String, Object> freeDay(String kind, String date, String from, String until, boolean free) {
+        Map<String, Object> m = new HashMap<>(Map.of("kind", kind, "date", date, "free", free, "link",
+                "/salons/" + salon + "?day=" + date));
+        m.put("from", from);
+        m.put("until", until);
+        return m;
+    }
+
+    private Object newCustomers(String query) {
+        Reply r = get("/salon/dashboard/new-customers" + query, owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        return r.body();
+    }
+
+    private static List<String> ids(Object page) {
+        return ((List<?>) field(page, "customers")).stream().map(c -> (String) field(c, "id")).toList();
+    }
+
     // ---------- Grow ----------
 
     @Test
@@ -467,8 +707,8 @@ class SalonDashboardIntegrationTest {
 
         Object due = field(dashboard("").body(), "due");
         assertThat(field(due, "count")).isEqualTo(5);
-        assertThat(field(due, "auto")).isEqualTo(1);
-        // Only the count says how many Clozest reminds; no item says who (Deepa turned reminders off)
+        assertThat(field(due, "auto")).as("never told").isEqualTo(0);
+        // No item says who is reminded (Deepa turned reminders off)
         List<?> items = (List<?>) field(due, "items");
         assertThat(items.stream().map(i -> {
             Map<Object, Object> m = new HashMap<>((Map<?, ?>) i);
