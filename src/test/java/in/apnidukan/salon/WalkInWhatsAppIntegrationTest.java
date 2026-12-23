@@ -1897,15 +1897,16 @@ class WalkInWhatsAppIntegrationTest {
             assertThat(r.status()).as(bad).isEqualTo(400);
             assertThat(map(map(r.body()).get("details"))).as(bad).containsKey("comeBack");
         }
-        for (String price : List.of("Open 10am to 8pm, 20% off", "Haircut only 99", "A free head massage", "₹200 haircut")) {
+        for (String price : List.of("Open 10am to 8pm, 20% off", "Haircut only 99", "A free head massage", "₹200 haircut",
+                "Haircut 99", "सिर्फ 99 में हेयरकट")) {
             Reply r = put("/salon/message-lines", Map.of("birthday", price), owner);
             assertThat(r.status()).as(price).isEqualTo(400);
             assertThat(map(r.body())).as(price).containsEntry("code", "LINE_PRICE")
-                    .containsEntry("details", Map.of("field", "birthday"));
+                    .containsEntry("details", Map.of("field", "birthday", "birthday", "can't have a price or a discount"));
         }
         assertThat(count("salon_message_lines")).isZero();
         // Ordinary lines stay allowed
-        for (String ok : List.of("Ask for Dr. Raju", "Open 10am to 8pm")) {
+        for (String ok : List.of("Ask for Dr. Raju", "Open 10am to 8pm", "100% Ayurvedic products")) {
             Reply r = put("/salon/message-lines", Map.of("comeBack", ok), owner);
             assertThat(r.status()).as(ok + ": " + r.text()).isEqualTo(200);
         }

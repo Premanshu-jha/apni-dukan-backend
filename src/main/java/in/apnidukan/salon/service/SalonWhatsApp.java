@@ -241,7 +241,7 @@ public class SalonWhatsApp {
         }
         if (in.apnidukan.salon.domain.PriceWords.in(clean)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "LINE_PRICE", "Prices and discounts go in Offers, not in this line.",
-                    Map.of("field", field));
+                    Map.of("field", field, field, "can't have a price or a discount"));   // the second: apps from before
         }
         if (WalkInWhatsApp.SIX_DIGITS.matcher(clean).find()) {   // the WhatsApp values' check: 98765/43210 too
             throw SalonCalendar.invalid(field, "can't have a phone number or 6 or more digits");

@@ -1,37 +1,64 @@
 package in.apnidukan.salon.domain;
 
+import java.text.Normalizer;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * Whether a salon's own words name a price or announce a cut ("50% off", "only 99", "₹200"). Those go in Offers, where the
- * lowest price of the 30 days before stands beside them; a card or a line under a reminder has no place for it, and goes on
- * after the offer ended. In the app's six languages and in digits of any script. What it misses ("half the usual"), the
- * check of own words finds.
+ * Whether a salon's own words name a price or announce a cut ("50% off", "only 99", "₹200", "Haircut 99"). Those go in
+ * Offers, where the lowest price of the 30 days before stands beside them; a card or a line under a reminder has no place for
+ * it, and goes on after the offer ended.
+ *
+ * <p>A number or a percentage alone is none ("100% Ayurvedic", "10 years"). One with rupees, only, just, off, discount or
+ * free is, and so is a service's name followed by a bare number: one that isn't a time, a date or a count of something. In
+ * the app's six languages and in digits of any script. What it can't tell, the check of own words does; the line under
+ * reminders has only this.
  */
 public final class PriceWords {
 
     private static final String NUMBER = "\\p{Nd}[\\p{Nd},.]*";
-    private static final String MONEY = "(?:₹|\\brs(?![a-z])\\.?|\\binr\\b|\\brupees?\\b|रु(?:पये|पए|पया|पयों|पयात)?\\.?|रू\\.?|రూ(?:పాయలు|పాయల|పాయి)?\\.?"
-            + "|ரூ(?:பாய்)?\\.?|ರೂ(?:ಪಾಯಿ|ಪಾಯಿಗಳು)?\\.?)";
-    private static final String SERVICE = "(?:(?:head|hair|face|foot|body) )?(?:hair ?cut|beard|shave|shaving|trim|facial|massage|wash|spa|clean ?up|threading|"
-            + "waxing|mehendi|make ?up|styling|hair ?colou?r)";
-    private static final Pattern PRICE = Pattern.compile(String.join("|",
-            "[%٪％]",
-            "\\bper ?cent\\b|प्रतिशत|फ़ीसदी|फीसदी|टक्के|శాతం|சதவீத|சதவிகித|ಶೇಕಡಾ|ಪ್ರತಿಶತ",
+    /** What a number that is no price counts. */
+    private static final String COUNTED = "%|٪|％|per ?cent|min|hour|hr|day|week|month|year|yr|chair|seat|barber|stylist|people|person|"
+            + "customer|slot|table|step|type|style|kind|am\\b|pm\\b|a\\.m|p\\.m|o'?clock|times?\\b|st\\b|nd\\b|rd\\b|th\\b|"
+            + "प्रतिशत|फीसदी|टक्के|मिनट|मिनिट|घंट|तास|दिन|दिवस|साल|वर्ष|हफ्|महीन|आठवड|महिन|कुर्सी|खुर्च|लोग|लोक|जन|बजे|वाज|तरह|"
+            + "శాతం|నిమిష|గంట|రోజు|సంవత్సర|ఏళ్|వారం|నెల|కుర్చీ|మంది|రకాల|"
+            + "சதவீத|சதவிகித|நிமிட|மணி|நாள்|நாட்|ஆண்டு|வருட|வார|மாத|நாற்காலி|பேர்|வகை|"
+            + "ಶೇಕಡಾ|ಪ್ರತಿಶತ|ನಿಮಿಷ|ಗಂಟೆ|ದಿನ|ವರ್ಷ|ವಾರ|ತಿಂಗಳ|ಕುರ್ಚಿ|ಜನ|ಬಗೆ";
+    /** Two to five digits that stand for an amount: not a time (10:30, 10-8, 24x7), a year of these days, or a count. */
+    private static final String BARE = "(?<![\\p{Nd}:./-])(?!20[2-4]\\p{Nd}(?!\\p{Nd}))\\p{Nd}{1,2}(?:,?\\p{Nd}){1,3}(?![\\p{Nd}])"
+            + "(?!\\s*(?:[:x/–-]\\s*\\p{Nd}|to\\s+\\p{Nd}|\\+?\\s*(?:" + COUNTED + ")))";
+    private static final String MONEY = "(?:₹|\\brs(?![a-z])\\.?|\\binr\\b|\\brupees?\\b|\\brupa(?:y|iy)[ae]+\\b|"
+            + "रु(?:पये|पए|पया|पयों|पयात)?(?![\\p{L}\\p{M}])\\.?|रू(?![\\p{L}\\p{M}])\\.?|రూ(?:పాయలు|పాయల|పాయి)?(?![\\p{L}\\p{M}])\\.?|"
+            + "ரூ(?:பாய்)?(?![\\p{L}\\p{M}])\\.?|ರೂ(?:ಪಾಯಿ|ಪಾಯಿಗಳು)?(?![\\p{L}\\p{M}])\\.?)";
+    private static final String ONLY = "(?:\\bonly\\b|\\bjust\\b|\\bsirf\\b|सिर्फ|केवल|मात्र|फक्त|केवळ|మాత్రమే|కేవలం|மட்டும்|மட்டுமே|வெறும்|"
+            + "ಮಾತ್ರ|ಕೇವಲ)";
+    private static final String OFF = "(?:off\\b|ऑफ|ఆఫ్|ஆஃப்|ஆப்|ಆಫ್)";
+    private static final String SERVICE = "(?:(?:head|hair|face|foot|body) )?(?:hair ?cut|beard|shave|shaving|trim|facial|massage|wash|spa|clean ?up|"
+            + "threading|waxing|mehendi|mehndi|make ?up|styling|hair ?colou?r|manicure|pedicure|bleach|keratin|combo|package)s?";
+    private static final String SERVICE_HERE = "(?:हेयर ?कट|कटिंग|दाढी|दाढ़ी|शेव|शेविंग|शेव्हिंग|फेशियल|मसाज|मालिश|मेहंदी|मेहँदी|मेंदी|वैक्सिंग|वॅक्सिंग|"
+            + "थ्रेडिंग|स्पा|मेकअप|कॉम्बो|హెయిర్ ?కట్|కటింగ్|గడ్డం|షేవింగ్|ఫేషియల్|మసాజ్|మెహందీ|మెహెందీ|వాక్సింగ్|థ్రెడింగ్|స్పా|మేకప్|కాంబో|"
+            + "ஹேர் ?கட்|கட்டிங்|முடி ?வெட்டு|தாடி|ஷேவிங்|ஃபேஷியல்|பேஷியல்|மசாஜ்|மெஹந்தி|மருதாணி|வேக்சிங்|வாக்சிங்|த்ரெட்டிங்|ஸ்பா|மேக்கப்|காம்போ|"
+            + "ಹೇರ್ ?ಕಟ್|ಕಟಿಂಗ್|ಗಡ್ಡ|ಶೇವಿಂಗ್|ಫೇಶಿಯಲ್|ಫೇಷಿಯಲ್|ಮಸಾಜ್|ಮೆಹಂದಿ|ವ್ಯಾಕ್ಸಿಂಗ್|ಥ್ರೆಡಿಂಗ್|ಸ್ಪಾ|ಮೇಕಪ್|ಕಾಂಬೊ)[\\p{L}\\p{M}]*";
+    private static final Pattern PRICE = Pattern.compile(plain(String.join("|",
             MONEY + "\\s*" + NUMBER, NUMBER + "\\s*" + MONEY, NUMBER + "\\s*/-",
-            "\\bdiscounts?\\b|\\bcash ?back\\b|\\bhalf[ -]?(?:price|rate|off)\\b|" + NUMBER + "\\s*off\\b|\\bflat\\b.{0,20}\\boff\\b",
-            "\\bonly\\s+" + NUMBER + "(?!\\p{Nd}|\\s*(?:min|hour|day|chair|seat|am\\b|pm\\b))|\\bjust\\s+" + NUMBER + "\\s*$",
+            "\\bdiscounts?\\b|\\bcash ?back\\b|\\bhalf[ -]?(?:price|rate|off)\\b|\\bflat\\b.{0,20}\\boff\\b",
+            NUMBER + "\\s*(?:%|per ?cent)?\\s*(?:flat )?" + OFF, "\\b(?:flat|save|saving)\\s+(?:up ?to )?" + BARE,
+            ONLY + "\\s+(?:at |for )?" + BARE, BARE + "\\s*" + ONLY + "(?!\\s*\\p{Nd})",
+            "(?:\\b" + SERVICE + "|" + SERVICE_HERE + ")\\s*(?:at|for|from|@|=|:|-|–)?\\s*" + BARE,
             "\\bbuy\\s+(?:\\p{Nd}+|one|two)\\b.{0,20}\\bget\\b",
-            "\\bfree\\s+" + SERVICE + "\\b|\\b" + SERVICE + "\\s+free\\b",
+            "\\bfree\\s+" + SERVICE + "\\b|\\b" + SERVICE + "\\s+free\\b|" + NUMBER + "\\s*free\\b|\\bfree\\s+" + BARE,
             "डिस्काउंट|छूट|आधे दाम|आधी क़ीमत|आधी कीमत|मुफ़्त|मुफ्त|सवलत|अर्ध्या किमत|मोफत",
-            "డిస్కౌంట్|తగ్గింపు|సగం ధర|ఉచిత", "டிஸ்கவுண்ட்|தள்ளுபடி|பாதி விலை|இலவச", "ಡಿಸ್ಕೌಂಟ್|ರಿಯಾಯಿತಿ|ಅರ್ಧ ಬೆಲೆ|ಉಚಿತ"));
+            "డిస్కౌంట్|తగ్గింపు|సగం ధర|ఉచిత", "டிஸ்கவுண்ட்|தள்ளுபடி|பாதி விலை|இலவச", "ಡಿಸ್ಕೌಂಟ್|ರಿಯಾಯಿತಿ|ಅರ್ಧ ಬೆಲೆ|ಉಚಿತ")));
 
     private PriceWords() {
     }
 
     public static boolean in(String words) {
-        return words != null && PRICE.matcher(words.toLowerCase(Locale.ROOT).replace("\u200c", "").replace("\u200d", ""))
-                .find();
+        return words != null && PRICE.matcher(plain(words.toLowerCase(Locale.ROOT))).find();
+    }
+
+    /** Letters that can be typed in two ways, one way: signs of their own, no dot below (फ़), no joiners. */
+    private static String plain(String s) {
+        return Normalizer.normalize(s, Normalizer.Form.NFD).replaceAll("[\\u093C\\u200C\\u200D]", "");
     }
 }
