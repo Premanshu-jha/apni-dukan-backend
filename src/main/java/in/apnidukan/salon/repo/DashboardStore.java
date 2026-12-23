@@ -417,4 +417,65 @@ public class DashboardStore {
                 Integer.class, shopId));
         return n == null ? 0 : n;
     }
+
+    /**
+     * Each person's first online booking here that was done (ix_appointments_customer_done), those who work here and
+     * deleted accounts left out; its id is the customer's, as on Customers. One parameter: the salon.
+     */
+    private static final String FIRST_ONLINE = """
+            WITH f AS (
+                SELECT DISTINCT ON (a.customer_id) a.id, a.customer_id, a.starts_at, a.shop_id FROM appointments a
+                WHERE a.shop_id = ? AND a.status = 'COMPLETED' AND a.customer_id IS NOT NULL AND a.kind = 'BOOKING'
+                ORDER BY a.customer_id, a.starts_at, a.id
+            ),
+            p AS (
+                SELECT f.id, f.starts_at, u.name FROM f JOIN users u ON u.id = f.customer_id AND u.deleted_at IS NULL
+                WHERE NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = f.shop_id AND m.user_id = f.customer_id)
+            )
+            """;
+
+    /** How many of them were first here in [from, middle), and from {@code middle} on. */
+    public int[] firstOnline(UUID shopId, Instant from, Instant middle) {
+        return reads.read(jdbc -> jdbc.queryForObject(FIRST_ONLINE + "SELECT count(*) FILTER (WHERE starts_at >= ? "
+                        + "AND starts_at < ?), count(*) FILTER (WHERE starts_at >= ?) FROM p",
+                (rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)}, shopId, at(from), at(middle), at(middle)));
+    }
+
+    /** One of them: the visit, whose id is the customer's on Customers. */
+    public record FirstVisit(UUID id, String name, Instant at, List<String> services) {
+
+        public FirstVisit {
+            services = List.copyOf(services);
+        }
+    }
+
+    /** Those first here in [from, to), the latest first, after {@code after} (null: the first page). */
+    public List<FirstVisit> firstOnlinePage(UUID shopId, Instant from, Instant to,
+                                            in.apnidukan.salon.domain.AppointmentCursor after, int limit) {
+        OffsetDateTime afterStart = after == null ? null : at(after.afterStart());
+        UUID afterId = after == null ? null : after.afterId();
+        return reads.read(jdbc -> jdbc.query(FIRST_ONLINE + """
+                        SELECT p.id, p.name, p.starts_at, ARRAY(SELECT s.name FROM appointment_services s
+                            WHERE s.appointment_id = p.id ORDER BY s.position) AS services
+                        FROM p WHERE starts_at >= ? AND starts_at < ?
+                          AND (?::timestamptz IS NULL OR (starts_at, id) < (?::timestamptz, ?::uuid))
+                        ORDER BY starts_at DESC, id DESC LIMIT ?""",
+                (rs, n) -> new FirstVisit(rs.getObject("id", UUID.class), rs.getString("name"),
+                        instant(rs, "starts_at"), List.of((String[]) rs.getArray("services").getArray())), shopId,
+                at(from), at(to), afterStart, afterStart, afterId, limit));
+    }
+
+    /** The salon's customers (as on Customers), and those of them who booked in the app. */
+    public int[] onClozest(UUID shopId) {
+        return reads.read(jdbc -> jdbc.queryForObject("""
+                SELECT count(*), count(*) FILTER (WHERE k LIKE 'u%') FROM (
+                    SELECT DISTINCT CASE WHEN a.kind = 'BOOKING' THEN 'u' || a.customer_id::text
+                                         WHEN w.phone IS NOT NULL THEN 'p' || w.phone
+                                         WHEN btrim(coalesce(a.guest_name, '')) <> '' THEN 'n' || lower(btrim(a.guest_name))
+                                    END AS k
+                    FROM appointments a
+                    LEFT JOIN walk_in_contacts w ON w.appointment_id = a.id AND w.shop_id = a.shop_id
+                    WHERE a.shop_id = ? AND a.status = 'COMPLETED') x
+                WHERE k IS NOT NULL""", (rs, n) -> new int[] {rs.getInt(1), rs.getInt(2)}, shopId));
+    }
 }
