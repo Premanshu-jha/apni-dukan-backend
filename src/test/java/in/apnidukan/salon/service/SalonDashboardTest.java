@@ -54,6 +54,7 @@ class SalonDashboardTest {
     SalonPlanStore plans;
     RateLimiter limits;
     QuietTime quiet;
+    SalonRegistrations registrations;
     TestClock clock;
 
     @BeforeEach
@@ -69,6 +70,7 @@ class SalonDashboardTest {
         when(store.firstOnline(any(), any(), any())).thenReturn(new int[] {3, 4});
         when(store.onClozest(any())).thenReturn(new int[] {80, 12});
         quiet = mock(QuietTime.class);
+        registrations = mock(SalonRegistrations.class);
         plans = mock(SalonPlanStore.class);
         when(plans.planOf(SHOP)).thenReturn(Optional.empty());
         limits = mock(RateLimiter.class);
@@ -77,7 +79,7 @@ class SalonDashboardTest {
     }
 
     private SalonDashboard dashboard(int atOnce) {
-        return new SalonDashboard(access, store, plans, () -> true, quiet, limits, clock, 60, atOnce, 5, 100);
+        return new SalonDashboard(access, store, plans, () -> true, quiet, registrations, limits, clock, 60, atOnce, 5, 100);
     }
 
     private SalonDashboard on() {
@@ -424,11 +426,11 @@ class SalonDashboardTest {
         SalonDashboard d = new SalonDashboard(access, store, plans, live((shop, p) -> {
             asked.add(p);
             return 2;
-        }), quiet, limits, clock, 60, 3, 5, 100);
+        }), quiet, registrations, limits, clock, 60, 3, 5, 100);
         assertThat(d.dashboard(OWNER, null, null).due().auto()).as("1 online + 2 walk-ins").isEqualTo(3);
         assertThat(asked).containsExactly(phones);
         // Deepak 3: before WhatsApp is set up no walk-in is counted as reminded (the default: none)
-        SalonDashboard notLive = new SalonDashboard(access, store, plans, () -> false, quiet, limits, clock, 60, 3, 5, 100);
+        SalonDashboard notLive = new SalonDashboard(access, store, plans, () -> false, quiet, registrations, limits, clock, 60, 3, 5, 100);
         assertThat(notLive.dashboard(OWNER, null, null).due().auto()).as("the online one only").isEqualTo(1);
     }
 
@@ -439,7 +441,7 @@ class SalonDashboardTest {
         when(plans.planOf(SHOP)).thenReturn(Optional.of(in.apnidukan.salon.domain.SalonPlan.GROW));
         when(store.due(eq(SHOP), any(), any(), any(), anyInt())).thenReturn(new DashboardStore.DueList(4, 1,
                 List.of(), List.of("9848012345", "9848012346")));
-        SalonDashboard d = new SalonDashboard(access, store, plans, live((shop, p) -> 0), quiet, limits, clock, 60, 3, 5,
+        SalonDashboard d = new SalonDashboard(access, store, plans, live((shop, p) -> 0), quiet, registrations, limits, clock, 60, 3, 5,
                 100);
         assertThat(d.dashboard(OWNER, null, null).due().auto()).as("the online one only").isEqualTo(1);
     }
