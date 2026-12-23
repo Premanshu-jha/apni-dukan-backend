@@ -24,12 +24,20 @@ public final class TestPictures {
     }
 
     public static byte[] withQr(int side) throws IOException {
+        return withQr(side, 0x000000, 0xFFFFFF);
+    }
+
+    public static byte[] withLightQr(int side) throws IOException {
+        return withQr(side, 0xFFFFFF, 0x101010);
+    }
+
+    private static byte[] withQr(int side, int code1, int code0) throws IOException {
         BufferedImage image = picture(7);
         try {
             BitMatrix code = new QRCodeWriter().encode("https://example.com/pay", BarcodeFormat.QR_CODE, side, side);
             for (int x = 0; x < side; x++) {
                 for (int y = 0; y < side; y++) {
-                    image.setRGB(300 + x, 200 + y, code.get(x, y) ? 0x000000 : 0xFFFFFF);
+                    image.setRGB(300 + x, 200 + y, code.get(x, y) ? code1 : code0);
                 }
             }
         } catch (WriterException e) {

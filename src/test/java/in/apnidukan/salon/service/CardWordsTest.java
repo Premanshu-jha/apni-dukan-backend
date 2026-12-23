@@ -13,7 +13,7 @@ class CardWordsTest {
     void ordinaryWordsStayAsTyped() {
         assertThat(SalonOwnCards.words("  New chairs,  same Imran bhai. Come and see! ")).isEqualTo(
                 "New chairs, same Imran bhai. Come and see!");
-        assertThat(SalonOwnCards.words("Open 10am to 8pm, 20% off")).isEqualTo("Open 10am to 8pm, 20% off");
+        assertThat(SalonOwnCards.words("Open 10am to 8pm, 7 days")).isEqualTo("Open 10am to 8pm, 7 days");
         assertThat(SalonOwnCards.words("धन्यवाद, फिर आइए")).isEqualTo("धन्यवाद, फिर आइए");
         // Telugu typing puts a joiner inside "haircut"; a loose one goes
         String haircut = "హెయిర్\u200cకట్";
@@ -30,6 +30,13 @@ class CardWordsTest {
         for (String n : new String[] {"See my work: newlookcuts.com", "www.newlook.in", "https://x", "me@new.in",
             "insta @newlook", "new\u200clook.com"}) {
             assertThat(code(n)).as(n).isEqualTo("CARD_WORDS_LINK");
+        }
+    }
+
+    @Test
+    void aPriceHasItsOwnCode() {
+        for (String n : new String[] {"Open 10am to 8pm, 20% off", "Haircut only 99", "आज छूट है"}) {
+            assertThat(code(n)).as(n).isEqualTo("CARD_WORDS_PRICE");
         }
     }
 

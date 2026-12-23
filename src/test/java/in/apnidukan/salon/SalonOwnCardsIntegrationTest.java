@@ -204,6 +204,7 @@ class SalonOwnCardsIntegrationTest {
     void whatDoesntFitIsRefusedWithItsReason() {
         refused("NEXT_VISIT", with(poster(), "words", "Call 98480 12345", "line", null), 400, "CARD_WORDS_PHONE", null);
         refused("NEXT_VISIT", with(poster(), "words", "See newlook.com", "line", null), 400, "CARD_WORDS_LINK", null);
+        refused("NEXT_VISIT", with(poster(), "words", "50% off this week", "line", null), 400, "CARD_WORDS_PRICE", null);
         refused("NEXT_VISIT", with(poster(), "words", "x".repeat(101), "line", null), 400, "VALIDATION_FAILED", "words");
         refused("NEXT_VISIT", with(poster(), "words", "Come and see"), 400, "VALIDATION_FAILED", "words");
         refused("NEXT_VISIT", with(poster(), "line", null), 400, "VALIDATION_FAILED", "line");
@@ -500,6 +501,12 @@ class SalonOwnCardsIntegrationTest {
         for (UUID who : people) {
             seen(who, cards.get(who), "OPENED");
         }
+        // His own people don't count: he would know who the fifth is
+        for (int i = 8; i < 12; i++) {
+            TestData.member(jdbc, salon, people.get(i), "HELPER");
+        }
+        assertThat(totals()).as("12, of them 4 his own").isEqualTo(List.of("5", "5", "few", "few", "few"));
+        jdbc.update("DELETE FROM shop_members WHERE role = 'HELPER'");
         // Booked after seeing it: within 14 days, at this salon, not cancelled
         for (int i = 0; i < 5; i++) {
             booking(people.get(i), salon, CLOCK.instant().plus(Duration.ofDays(1)), "CONFIRMED");
@@ -796,6 +803,7 @@ class SalonOwnCardsIntegrationTest {
 
     /** The five totals: "few" or the number. */
     private List<String> totals() {
+        CLOCK.advance(Duration.ofMinutes(5));   // they are kept that long
         Object t = field(card(ok(get("/salon/cards", owner)), "NEXT_VISIT"), "last30Days");
         return java.util.stream.Stream.of("shownTo", "opened", "openedLink", "tappedCall", "booked")
                 .map(n -> field(t, n)).map(n -> Boolean.TRUE.equals(field(n, "fewerThan5")) ? "few"

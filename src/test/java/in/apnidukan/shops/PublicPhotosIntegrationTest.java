@@ -224,6 +224,8 @@ class PublicPhotosIntegrationTest {
         assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(front));
         assertThat(field(web("card"), "madeWithAi")).isEqualTo(true);
         assertThat(web("previewPhotoUrl")).as("a preview can't say it was made with AI").isEqualTo(AT + key(inside.get(0)));
+        assertThat(web("frontPhotoUrl")).as("nor do the front place and the row").isEqualTo(AT + key(inside.get(0)));
+        assertThat(web("insidePhotoUrls")).isEqualTo(List.of(AT + key(inside.get(1))));
         card(inside.get(1), false);
         assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(inside.get(1)));
         assertThat(web("previewPhotoUrl")).isEqualTo(AT + key(front));

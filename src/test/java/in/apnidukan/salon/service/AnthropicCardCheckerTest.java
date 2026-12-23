@@ -155,8 +155,13 @@ class AnthropicCardCheckerTest {
             assertThat(e).as(bad).isNotNull();
         }
         body = "{\"stop_reason\":\"refusal\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}";
+        CardChecker.UnusableException declined = catchThrowableOfType(CardChecker.UnusableException.class,
+                () -> checker.check(true, PHOTO, null));
+        assertThat(declined.inputTokens()).isEqualTo(5);
+        assertThat(declined.declined()).as("it chose not to answer: not just an odd answer").isTrue();
+        body = "<html>";
         assertThat(catchThrowableOfType(CardChecker.UnusableException.class, () -> checker.check(true, PHOTO, null))
-                .inputTokens()).isEqualTo(5);
+                .declined()).isFalse();
         status = 400;
         body = "{\"error\":{\"message\":\"output_config: not supported\"}}";
         assertThat(catchThrowableOfType(CardChecker.UnusableException.class, () -> checker.check(false, PHOTO, null))
@@ -178,6 +183,33 @@ class AnthropicCardCheckerTest {
         CardChecker.NoAnswerException late = catchThrowableOfType(CardChecker.NoAnswerException.class,
                 () -> checker.check(true, PHOTO, null));
         assertThat(late.maybeBilled()).as("we stopped waiting, it may have gone on").isTrue();
+    }
+
+    /** The request's own timeout ends with the headers: a body that stops in the middle would hold the thread for ever. */
+    @Test
+    void anAnswerThatStopsInTheMiddleIsNoAnswer() throws Exception {
+        try (java.net.ServerSocket half = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            Thread server = new Thread(() -> {
+                try (java.net.Socket s = half.accept()) {
+                    s.getInputStream().read(new byte[1024]);
+                    s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{\"id\":".getBytes(
+                            StandardCharsets.US_ASCII));
+                    s.getOutputStream().flush();
+                    Thread.sleep(20_000);
+                } catch (IOException | InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            server.setDaemon(true);
+            server.start();
+            CardChecker stalled = new AnthropicCardChecker("sk-ant-test-made-up", new AnthropicCardChecker.Model("a", ""),
+                    new AnthropicCardChecker.Model("b", ""), URI.create("http://127.0.0.1:" + half.getLocalPort() + "/"),
+                    Duration.ofSeconds(1));
+            CardChecker.NoAnswerException e = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(
+                    Duration.ofSeconds(12), () -> catchThrowableOfType(CardChecker.NoAnswerException.class,
+                            () -> stalled.check(true, null, "Come")));
+            assertThat(e.maybeBilled()).isTrue();
+        }
     }
 
     private void problem(int http, String text, String retry, CardChecker.Problem expected) {

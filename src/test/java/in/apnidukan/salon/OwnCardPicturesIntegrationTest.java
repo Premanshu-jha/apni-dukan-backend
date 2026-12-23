@@ -1,5 +1,6 @@
 package in.apnidukan.salon;
 
+import in.apnidukan.common.notify.TeamWork;
 import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
@@ -12,6 +13,7 @@ import in.apnidukan.salon.domain.CardPart;
 import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.service.CardCheckJob;
 import in.apnidukan.salon.service.CardChecker;
+import in.apnidukan.salon.service.CardReports;
 import in.apnidukan.salon.service.SalonCardCleanupJob;
 import in.apnidukan.salon.service.TestPictures;
 import in.apnidukan.salon.service.VisitFollowUpJob;
@@ -60,6 +62,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -135,6 +138,7 @@ class OwnCardPicturesIntegrationTest {
     @Autowired CardCheckJob job;
     @Autowired SalonCardCleanupJob cleanup;
     @Autowired PublicPhotosJob copies;
+    @Autowired CardReports reports;
 
     RestClient http;
     S3Client s3;
@@ -433,7 +437,8 @@ class OwnCardPicturesIntegrationTest {
         assertThat(field(team, "on")).isEqualTo(true);
         assertThat(count("salon_card_check_days WHERE limit_told AND held_micros = 0")).isEqualTo(1);
         CLOCK.set(Instant.parse("2026-12-16T18:29:00Z"));
-        assertThat(job.runOnce()).isZero();
+        job.runOnce();   // every hour: the limit might have been raised
+        assertThat(ASKED).isEmpty();
         CLOCK.set(Instant.parse("2026-12-16T18:31:00Z"));   // 12:01 AM in India
         assertThat(job.runOnce()).isEqualTo(2);
         assertThat(field(card(mine()), "state")).isEqualTo("ON");
@@ -515,6 +520,86 @@ class OwnCardPicturesIntegrationTest {
     }
 
     @Test
+    void onePictureHasOneVerdictOnBothCards() throws IOException {
+        // Fine on one, asked once; the other follows without a question
+        UUID one = picture(1);
+        ok(save(own(one)));
+        ok(put("/salon/cards/BIRTHDAY", own(one), owner));
+        job.runOnce();
+        assertThat(ASKED).hasSize(1);
+        assertThat(count("salon_cards WHERE is_current AND photo_file_id = '" + one + "'")).isEqualTo(2);
+        // Refused on one: on the other too, with the same reason
+        UUID two = picture(2);
+        ai = asked -> picture(CardRefusal.CONTACT, Level.YES);
+        ok(save(own(two)));
+        ok(put("/salon/cards/BIRTHDAY", own(two), owner));
+        job.runOnce();
+        assertThat(ASKED).as("one question more to each model").hasSize(3);
+        assertThat(count("salon_cards WHERE is_next AND check_state = 'REFUSED' AND photo_file_id = '" + two + "'"))
+                .isEqualTo(2);
+        assertThat(count("salon_card_checks WHERE state = 'REFUSED' AND counts")).as("one strike").isEqualTo(1);
+        assertThat(field(put("/salon/cards/BIRTHDAY", own(two), owner).body(), "code")).isEqualTo("CARD_REFUSED");
+    }
+
+    @Test
+    void whenTwoServersGetDifferentAnswersTheNoStays() throws IOException {
+        // The first says yes, but another server heard no about the same picture on the other card meanwhile
+        UUID one = picture(1);
+        ok(save(own(one)));
+        ai = asked -> {
+            ai = again -> picture(CardRefusal.CONTACT, Level.YES);
+            ok(put("/salon/cards/BIRTHDAY", own(one), owner));
+            job.runOnce();
+            return fine(asked);
+        };
+        job.runOnce();
+        assertThat(count("salon_cards WHERE is_current")).isZero();
+        assertThat(count("salon_cards WHERE is_next AND check_state = 'REFUSED'")).isEqualTo(2);
+        // The other way round: the yes came first, and customers may have it already
+        UUID two = picture(2);
+        ok(save(own(two)));
+        ai = asked -> {
+            ai = OwnCardPicturesIntegrationTest::fine;
+            ok(put("/salon/cards/BIRTHDAY", own(two), owner));
+            job.runOnce();
+            assertThat(count("salon_cards WHERE is_current AND photo_file_id = '" + two + "'")).isEqualTo(1);
+            ai = again -> picture(CardRefusal.CONTACT, Level.YES);
+            return picture(CardRefusal.CONTACT, Level.YES);
+        };
+        job.runOnce();
+        assertThat(count("salon_cards WHERE taken_off_at IS NOT NULL AND taken_off_by IS NULL AND photo_file_id = '" + two
+                + "'")).as("taken off at once").isEqualTo(1);
+        assertThat(field(put("/salon/cards/BIRTHDAY", own(two), owner).body(), "code")).isEqualTo("CARD_TAKEN_OFF");
+        // Our team says it was fine after all: seen again
+        ok(ask());
+        ok(post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/yes", Map.of(), support));
+        assertThat(count("salon_cards WHERE taken_off_at IS NOT NULL")).isZero();
+        assertThat(field(card(ok(put("/salon/cards/BIRTHDAY", own(two), owner))), "state")).isEqualTo("ON");
+    }
+
+    @Test
+    void beforeItsFirstApprovalASalonsPictureOnlyWaits() throws IOException {
+        jdbc.update("UPDATE shops SET status = 'PENDING_VISIT', ever_approved = false WHERE id = ?", salon);
+        Object next = field(card(ok(save(own(picture(1))))), "next");
+        assertThat(field(next, "afterApproval")).isEqualTo(true);
+        CLOCK.set(NOW.plus(Duration.ofDays(3)));
+        assertThat(job.runOnce()).isZero();
+        assertThat(field(field(card(mine()), "next"), "withOurTeam")).as("nor does it go to our team").isEqualTo(false);
+        jdbc.update("UPDATE shops SET status = 'APPROVED', ever_approved = true WHERE id = ?", salon);
+        assertThat(job.runOnce()).isEqualTo(1);
+        assertThat(field(card(mine()), "state")).isEqualTo("ON");
+    }
+
+    @Test
+    void aCheckThatServersBeginAndNeverEndGoesToAPerson() throws IOException {
+        ok(save(own(picture(1))));
+        jdbc.update("UPDATE salon_card_checks SET begun = 2");   // two servers took it, and stopped
+        job.runOnce();
+        assertThat(ASKED).isEmpty();
+        assertThat(field(theCheck(), "why")).isEqualTo("NO_ANSWER");
+    }
+
+    @Test
     void theDatabaseItselfRefusesAnUncheckedCard() throws IOException {
         ok(save(own(picture(1))));
         assertThatThrownBy(() -> jdbc.update("UPDATE salon_cards SET is_next = false, next_on = false, is_current = true"))
@@ -522,6 +607,81 @@ class OwnCardPicturesIntegrationTest {
     }
 
     // ---------- our team ----------
+
+    @Test
+    void aPictureNobodyLookedAtIsShownOnlyAfterATapOfItsOwn() throws IOException {
+        ok(save(own(picture(1))));
+        ai = asked -> {
+            throw new CardChecker.UnusableException("odd", 100, 100);
+        };
+        for (int i = 0; i < 3; i++) {
+            job.runOnce();
+            CLOCK.advance(Duration.ofMinutes(20));
+        }
+        Object check = theCheck();
+        assertThat(field(check, "hidden")).isEqualTo(true);
+        assertThat(field(check, "photoUrl")).isNull();
+        String path = "/admin/salon-cards/checks/" + field(check, "id") + "/show";
+        assertThat(post(path, null, agent()).status()).isIn(403, 404);
+        assertThat(field(ok(post(path, null, support)), "photoUrl").toString()).startsWith("http");
+    }
+
+    @Test
+    void afterATakeOffAPersonLooksAtTheNextOnesAndItCountsAsARefusal() throws IOException {
+        ok(save(own(picture(1))));
+        job.runOnce();
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current", UUID.class);
+        CLOCK.advance(Duration.ofMinutes(1));
+        ok(post("/admin/salon-cards/" + card + "/take-off", Map.of("reason", "PICTURE"), support));
+        ok(save(own(picture(2))));   // the same with one pixel cut: another file
+        job.runOnce();
+        Object check = theCheck();
+        assertThat(field(check, "why")).isEqualTo("TAKEN_OFF");
+        assertThat(field(check, "hidden")).as("the AI looked and found nothing").isEqualTo(false);
+        assertThat(count("salon_cards WHERE is_current AND taken_off_at IS NULL")).isZero();
+        ok(post("/admin/salon-cards/checks/" + field(check, "id") + "/yes", Map.of(), support));
+        assertThat(field(card(mine()), "state")).isEqualTo("ON");
+        ai = asked -> picture(CardRefusal.CONTACT, Level.YES);
+        for (int i = 3; i <= 6; i++) {
+            assertThat(field(mine(), "own")).as("strike " + (i - 2)).isEqualTo("YES");
+            ok(save(own(picture(i))));
+            job.runOnce();
+        }
+        assertThat(field(mine(), "own")).as("four refusals and the take-off").isEqualTo("STOPPED");
+    }
+
+    @Test
+    void ourTeamHearsOfAReportAndOfAPictureToDecide() throws IOException {
+        UUID boss = superAdmin();
+        CapturingSenders.LAST_EMAIL.clear();
+        ok(save(own(picture(1))));
+        job.runOnce();
+        UUID hers = remind(asha);
+        reports.email();
+        assertThat(CapturingSenders.LAST_EMAIL).isEmpty();
+        ok(post("/me/cards/" + hers + "/report", map("reason", "NOT_RIGHT", "message", "That is me!"), asha));
+        CapturingSenders.emailDown = true;
+        reports.email();
+        CapturingSenders.emailDown = false;
+        reports.email();
+        assertThat(CapturingSenders.LAST_EMAIL.get("boss@clozest.in")).contains("One new report").contains("2 hours")
+                .doesNotContain("That is me").doesNotContain(phone(asha));
+        CapturingSenders.LAST_EMAIL.clear();
+        reports.email();
+        assertThat(CapturingSenders.LAST_EMAIL).as("once").isEmpty();
+
+        UUID agent = agent();
+        TeamWork.Team team = new TeamWork.Team(Set.of(boss, support, agent), Set.of(boss));
+        List<TeamWork.Item> items = reports.waiting(team, CLOCK.instant());
+        assertThat(items).extracting(TeamWork.Item::userId).containsExactlyInAnyOrder(boss, support);
+        assertThat(items.get(0).body()).contains("New Look").doesNotContain("me!");
+        ai = asked -> picture(CardRefusal.COPIED, Level.YES);
+        ok(put("/salon/cards/BIRTHDAY", own(picture(2)), owner));
+        job.runOnce();
+        ok(post("/salon/cards/BIRTHDAY/next/ask", null, owner));
+        assertThat(reports.waiting(team, CLOCK.instant())).extracting(TeamWork.Item::kind)
+                .contains("TEAM_CARD_REPORTED", "TEAM_CARD_CHECK");
+    }
 
     @Test
     void heAsksOnceAndAPersonDecides() throws IOException {
@@ -674,7 +834,173 @@ class OwnCardPicturesIntegrationTest {
         assertThat(count("files WHERE id = '" + picture + "'")).as("not deleted").isEqualTo(1);
     }
 
+    @Test
+    void aPictureTheAiRefusesToLookAtIsLockedAndOnlyASuperAdminEndsThat() throws IOException {
+        UUID boss = superAdmin();
+        CapturingSenders.LAST_EMAIL.clear();
+        ai = asked -> {
+            throw new CardChecker.UnusableException("refusal", 100, 1, true);
+        };
+        UUID picture = picture(1);
+        ok(save(own(picture)));
+        job.runOnce();
+        assertThat(ASKED).extracting(Asked::second).as("both were asked, once").containsExactly(false, true);
+        // The owner: refused like any other, and stopped
+        Object next = field(card(mine()), "next");
+        assertThat(field(next, "refused")).isEqualTo(Map.of("part", "PICTURE", "reason", "UNSURE"));
+        assertThat(field(next, "canAsk")).isEqualTo(false);
+        assertThat(field(field(next, "card"), "photoUrl")).isNull();
+        assertThat(get("/files/" + picture + "/link", owner).status()).as("nor by its id").isEqualTo(404);
+        assertThat(field(mine(), "own")).isEqualTo("STOPPED");
+        // Our team: nothing to look at, and nothing to allow
+        Object team = ok(get("/admin/salon-cards/checks", support));
+        assertThat((List<?>) field(team, "checks")).isEmpty();
+        assertThat((List<?>) field(team, "locked")).as("support people aren't shown it").isEmpty();
+        assertThat(field(((List<?>) field(team, "stopped")).get(0), "locked")).isEqualTo(true);
+        assertThat(field(post("/admin/salon-cards/checks/allow/" + salon, null, support).body(), "code"))
+                .isEqualTo("SALON_LOCKED");
+        String unlock = "/admin/salon-cards/locked/" + picture + "/unlock";
+        assertThat(field(post(unlock, Map.of("why", "x"), support).body(), "code")).isEqualTo("SUPER_ADMIN_ONLY");
+        // The super admins: told, without a link
+        assertThat(CapturingSenders.LAST_EMAIL.get("boss@clozest.in")).contains(picture.toString())
+                .contains("proves nothing about the owner").doesNotContain("New Look").doesNotContain("http");
+        Object locked = ((List<?>) field(ok(get("/admin/salon-cards/checks", boss)), "locked")).get(0);
+        assertThat(field(locked, "pictureId")).isEqualTo(picture.toString());
+        assertThat(field(locked, "why")).isEqualTo("NO_LOOK");
+        assertThat(field(locked, "storageKey").toString()).contains("/cards/");
+        assertThat(locked.toString()).doesNotContain("http");
+        assertThat(post(unlock, Map.of("why", " "), boss).status()).isEqualTo(400);
+        ok(post(unlock, Map.of("why", "The lawyer: a doll in the window"), boss));
+        assertThat(field(post(unlock, Map.of("why", "again"), boss).body(), "code")).isEqualTo("NOT_LOCKED");
+        assertThat(field(mine(), "own")).isEqualTo("YES");
+        assertThat(field(field(card(mine()), "next"), "canAsk")).as("now he may ask a person").isEqualTo(true);
+        assertThat(get("/files/" + picture + "/link", owner).status()).isEqualTo(200);
+    }
+
+    @Test
+    void aLockedPictureOutlivesAHandoverAClosingAndEveryDelete() throws IOException {
+        ai = asked -> new CardFacts(new Part(Part.clear(CardPart.PICTURE).found(), Level.YES, Level.NO, Level.NO, List.of(),
+                ""), null);
+        UUID picture = picture(1);
+        String key = jdbc.queryForObject("SELECT storage_key FROM files WHERE id = ?", String.class, picture);
+        ok(save(own(picture)));
+        job.runOnce();
+        UUID boss = superAdmin();
+        TestData.unlockEditing(jdbc, redis);
+        UUID helper = person();
+        TestData.member(jdbc, salon, helper, "HELPER");
+        assertThat(post("/shops/me/handover", Map.of("phone", phone(helper), "version", version()), owner).status())
+                .isEqualTo(202);
+        Object request = ((List<?>) ok(get("/me/handover", helper))).get(0);
+        ok(post("/me/handover/" + field(request, "id") + "/accept", null, helper));
+        assertThat(pictures()).as("handed over").containsExactly(picture);
+        TestData.unlockEditing(jdbc, redis);
+        ok(post("/shops/me/close", Map.of("version", version()), helper));
+        assertThat(pictures()).as("closed").containsExactly(picture);
+        jdbc.update("DELETE FROM files WHERE id = ?", picture);
+        assertThat(pictures()).as("whoever tries").containsExactly(picture);
+        assertThat(count("file_deletions WHERE storage_key = '" + key + "'")).isZero();
+        Object team = ok(get("/admin/salon-cards/checks", boss));
+        assertThat(field(((List<?>) field(team, "locked")).get(0), "storageKey")).isEqualTo(key);
+        assertThat((List<?>) field(team, "stopped")).as("a closed salon's lock stays on the list").hasSize(1);
+        // He starts another salon: stopped there too
+        UUID again = UUID.randomUUID();
+        TestData.salon(jdbc, again, owner);
+        jdbc.update("UPDATE shops SET status = 'APPROVED', ever_approved = true, category = 'MENS_SALON' WHERE id = ?", again);
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", again);
+        assertThat(field(mine(), "own")).isEqualTo("STOPPED");
+        assertThat(field(save(own(picture(2))).body(), "code")).isEqualTo("CARD_OWN_STOPPED");
+    }
+
+    @Test
+    void ourTeamLocksWhatItFindsItself() throws IOException {
+        UUID picture = picture(1);
+        ok(save(own(picture)));
+        ok(put("/salon/cards/BIRTHDAY", own(picture), owner));
+        job.runOnce();
+        copies.runOnce();
+        UUID hers = remind(asha);
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards WHERE kind = 'NEXT_VISIT'", UUID.class);
+        assertThat(post("/admin/salon-cards/" + card + "/lock", null, agent()).status()).isIn(403, 404);
+        Object locked = ok(post("/admin/salon-cards/" + card + "/lock", null, support));
+        assertThat(field(locked, "photoUrl")).isNull();
+        assertThat(field(field(locked, "takenOff"), "reason")).isEqualTo("PICTURE");
+        assertThat(field(ok(get("/me/cards/" + hers, asha)), "available")).isEqualTo(false);
+        assertThat(count("salon_cards WHERE taken_off_at IS NULL")).as("the birthday card too").isZero();
+        copies.runOnce();
+        assertThat(publicKeys()).isEmpty();
+        assertThat(count("salon_card_locks WHERE why = 'TEAM' AND locked_by = '" + support + "'")).isEqualTo(1);
+        // One that waits for a person
+        superAdminUnlocks(picture);
+        ai = asked -> picture(CardRefusal.COPIED, Level.YES);
+        ok(put("/salon/cards/BIRTHDAY", own(picture(2)), owner));
+        job.runOnce();
+        ok(post("/salon/cards/BIRTHDAY/next/ask", null, owner));
+        ok(post("/admin/salon-cards/checks/" + field(theCheck(), "id") + "/lock", null, support));
+        assertThat(count("salon_card_locks WHERE unlocked_at IS NULL")).isEqualTo(1);
+        // A salon's own photo isn't locked here
+        ok(save(drawn()));
+        UUID drawn = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND design = 2", UUID.class);
+        assertThat(post("/admin/salon-cards/" + drawn + "/lock", null, support).status()).isEqualTo(400);
+    }
+
+    @Test
+    void aCheckBegunBeforeOurTeamAllowedCountsWhenItIsDecided() throws IOException {
+        ai = asked -> picture(CardRefusal.CONTACT, Level.YES);
+        for (int i = 1; i <= 4; i++) {
+            ok(save(own(picture(i))));
+            job.runOnce();
+        }
+        ok(save(own(picture(5))));   // waits
+        CLOCK.advance(Duration.ofMinutes(5));
+        ok(post("/admin/salon-cards/checks/allow/" + salon, null, support));
+        CLOCK.advance(Duration.ofMinutes(1));
+        job.runOnce();
+        for (int i = 6; i <= 9; i++) {
+            assertThat(field(mine(), "own")).isEqualTo("YES");
+            ok(save(own(picture(i))));
+            job.runOnce();
+        }
+        assertThat(field(mine(), "own")).as("five since then, the one that waited too").isEqualTo("STOPPED");
+    }
+
+    @Test
+    void aPriceIsRefusedWithoutCountingAgainstHim() throws IOException {
+        assertThat(field(save(map("design", 2, "words", "Haircut only 99")).body(), "code")).isEqualTo("CARD_WORDS_PRICE");
+        ai = asked -> picture(CardRefusal.PRICE, Level.YES);
+        for (int i = 1; i <= 6; i++) {
+            ok(save(own(picture(i))));
+            job.runOnce();
+        }
+        assertThat(field(field(card(mine()), "next"), "refused")).isEqualTo(Map.of("part", "PICTURE", "reason", "PRICE"));
+        assertThat(field(mine(), "own")).isEqualTo("YES");
+    }
+
     // ---------- the web page ----------
+
+    @Test
+    void whenThePlanEndsThePublicCopyGoesAndComesBackWithIt() throws IOException {
+        ok(save(own(picture(1))));
+        job.runOnce();
+        copies.runOnce();
+        cleanup.plans();
+        copies.runOnce();
+        assertThat(publicKeys()).hasSize(1);
+        jdbc.update("DELETE FROM salon_plans WHERE shop_id = ?", salon);
+        cleanup.plans();
+        copies.runOnce();
+        assertThat(publicKeys()).isEmpty();
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'PRO', now())", salon);
+        cleanup.plans();
+        copies.runOnce();
+        assertThat(publicKeys()).hasSize(1);
+        // Handed over by an older server, which leaves the card: not the new owner's, so no copy
+        jdbc.update("UPDATE shop_members SET user_id = ? WHERE shop_id = ? AND role = 'OWNER'", person(), salon);
+        jdbc.update("INSERT INTO public_photo_checks (shop_id, due_at) VALUES (?, now()) ON CONFLICT (shop_id) DO UPDATE SET "
+                + "due_at = now()", salon);
+        copies.runOnce();
+        assertThat(publicKeys()).isEmpty();
+    }
 
     @Test
     void thePublicCopyFollowsTheCardAndIsNeverAmongTheSalonsPhotos() throws IOException {
@@ -919,6 +1245,17 @@ class OwnCardPicturesIntegrationTest {
     private long version() {
         Long v = jdbc.queryForObject("SELECT version FROM shops WHERE id = ?", Long.class, salon);
         return v == null ? 0 : v;
+    }
+
+    private UUID superAdmin() {
+        UUID id = person();
+        jdbc.update("UPDATE users SET admin = true, admin_role = 'SUPER_ADMIN', email = 'boss@clozest.in', "
+                + "email_verified_at = now() WHERE id = ?", id);
+        return id;
+    }
+
+    private void superAdminUnlocks(UUID picture) {
+        ok(post("/admin/salon-cards/locked/" + picture + "/unlock", Map.of("why", "test"), superAdmin()));
     }
 
     private UUID agent() {
