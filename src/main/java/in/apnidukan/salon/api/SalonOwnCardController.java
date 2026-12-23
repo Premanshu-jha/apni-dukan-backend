@@ -1,0 +1,78 @@
+package in.apnidukan.salon.api;
+
+import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.salon.api.SalonOwnCardViews.OwnerCards;
+import in.apnidukan.salon.api.SalonOwnCardViews.SetCard;
+import in.apnidukan.salon.api.SalonOwnCardViews.SetOn;
+import in.apnidukan.salon.api.SalonOwnCardViews.TypedLink;
+import in.apnidukan.salon.domain.CardKind;
+import in.apnidukan.salon.domain.SocialLink;
+import in.apnidukan.salon.service.BookingService;
+import in.apnidukan.salon.service.SalonOwnCards;
+import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
+
+/**
+ * "My own card": the salon owner's cards for his come-back reminders and birthday wishes (403 OWNER_ONLY for anyone else in
+ * the salon). Each call counts as a salon read (429 TOO_MANY_REQUESTS). See SalonOwnCards.
+ */
+@RestController
+@RequestMapping("/api/v1/salon/cards")
+public class SalonOwnCardController {
+
+    private final SalonOwnCards cards;
+    private final BookingService bookings;
+    private final CurrentUserProvider currentUser;
+
+    public SalonOwnCardController(SalonOwnCards cards, BookingService bookings, CurrentUserProvider currentUser) {
+        this.cards = cards;
+        this.bookings = bookings;
+        this.currentUser = currentUser;
+    }
+
+    @GetMapping
+    public OwnerCards get() {
+        return cards.get(me());
+    }
+
+    /**
+     * The whole card, from the next message on. 400 CARD_WORDS_PHONE, CARD_WORDS_LINK, CARD_LINK (details.reason),
+     * PHOTO_NOT_APPROVED, VALIDATION_FAILED; 409 PLAN_FEATURE, CARD_TAKEN_OFF.
+     */
+    @PutMapping("/{kind}")
+    public OwnerCards save(@PathVariable CardKind kind, @Valid @RequestBody SetCard body) {
+        return cards.save(me(), kind, body);
+    }
+
+    /** Stops it (any plan), or turns it on again. 404 NO_CARD; 409 PLAN_FEATURE, CARD_TAKEN_OFF. */
+    @PutMapping("/{kind}/on")
+    public OwnerCards on(@PathVariable CardKind kind, @Valid @RequestBody SetOn body) {
+        return cards.setOn(me(), kind, body.on());
+    }
+
+    @DeleteMapping("/{kind}")
+    public OwnerCards remove(@PathVariable CardKind kind) {
+        return cards.remove(me(), kind);
+    }
+
+    /** What a typed link is; saves nothing. 400 CARD_LINK (details.reason). */
+    @PostMapping("/link")
+    public SocialLink link(@Valid @RequestBody TypedLink body) {
+        return cards.link(me(), body.link());
+    }
+
+    private UUID me() {
+        UUID me = currentUser.get().userId();
+        bookings.requireReadsLeft(me);
+        return me;
+    }
+}

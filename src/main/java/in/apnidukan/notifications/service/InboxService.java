@@ -1,5 +1,7 @@
 package in.apnidukan.notifications.service;
 
+import in.apnidukan.common.context.MessageCards;
+import in.apnidukan.common.context.MessageCards.MessageCard;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.notifications.domain.Audience;
 import in.apnidukan.notifications.domain.InboxItem;
@@ -18,6 +20,8 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -53,17 +57,19 @@ public class InboxService {
 
     private final NotificationStore store;
     private final InboxVersions versions;
+    private final MessageCards cards;
     private final Clock clock;
     /** Messages marked read per statement by "mark all read" (app.notifications.mark-all-slice, default 5,000). */
     private final int markAllSlice;
 
-    public InboxService(NotificationStore store, InboxVersions versions, Clock clock,
+    public InboxService(NotificationStore store, InboxVersions versions, MessageCards cards, Clock clock,
                         @Value("${app.notifications.mark-all-slice:5000}") int markAllSlice) {
         if (markAllSlice < 1) {   // 0 would loop forever (every slice "full")
             throw new IllegalStateException("app.notifications.mark-all-slice must be at least 1");
         }
         this.store = store;
         this.versions = versions;
+        this.cards = cards;
         this.clock = clock;
         this.markAllSlice = markAllSlice;
     }
@@ -94,9 +100,22 @@ public class InboxService {
         List<InboxItem> items = rows.size() > PAGE ? rows.subList(0, PAGE) : rows;
         String next = rows.size() > PAGE ? items.get(PAGE - 1).sentAt() + "_" + items.get(PAGE - 1).id() : null;
         NotificationStore.Unread unread = store.unread(userId, audience, now);
-        InboxPage page = new InboxPage(items, unread.count(), next);
+        InboxPage page = new InboxPage(withCards(userId, items), unread.count(), next);
         return new Tagged<>(page, version.map(v -> tag(LIST, userId, audience, v, validUntil(now, unread)))
                 .orElse(null));
+    }
+
+    /** The salons' own cards put with the messages they went with: one read a page, none for a page without any. */
+    private List<InboxItem> withCards(UUID userId, List<InboxItem> items) {
+        List<UUID> ids = items.stream().map(i -> MessageCards.ofUrl(i.url())).filter(Objects::nonNull).toList();
+        if (ids.isEmpty()) {
+            return items;
+        }
+        Map<UUID, MessageCard> found = cards.find(userId, ids);
+        return items.stream().map(i -> {
+            UUID id = MessageCards.ofUrl(i.url());
+            return id == null ? i : i.withCard(found.get(id));
+        }).toList();
     }
 
     @Transactional(readOnly = true)

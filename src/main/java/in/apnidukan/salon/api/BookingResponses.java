@@ -220,6 +220,8 @@ public final class BookingResponses {
      * @param salonMessages     whether it can send this customer such messages: "Stop messages from this salon" shows
      *                          only when ON
      * @param registration      the one line about the business's registration, never null
+     * @param phone             the owner's number, while his own card for the next visit goes out with "Show my number";
+     *                          else null
      */
     public record SalonDetails(UUID id, String name, String addressLine, String area, String city, String pincode,
                                BigDecimal latitude, BigDecimal longitude, String mapLink, List<DayHours> hours,
@@ -229,7 +231,7 @@ public final class BookingResponses {
                                SalonCategory category, SalonLevel level, BrandShown brand,
                                List<String> insidePhotoUrls, boolean saved, boolean messagesStopped,
                                SalonMessages salonMessages,
-                               SalonRegistrationViews.RegistrationShown registration) {
+                               SalonRegistrationViews.RegistrationShown registration, String phone) {
 
         public SalonDetails {
             insidePhotoUrls = List.copyOf(insidePhotoUrls);

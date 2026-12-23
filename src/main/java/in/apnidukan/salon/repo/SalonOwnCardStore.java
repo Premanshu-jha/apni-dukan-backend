@@ -1,0 +1,268 @@
+package in.apnidukan.salon.repo;
+
+import in.apnidukan.salon.domain.CardContent;
+import in.apnidukan.salon.domain.CardKind;
+import in.apnidukan.salon.domain.CardLine;
+import in.apnidukan.salon.domain.CardOffReason;
+import in.apnidukan.salon.domain.SalonCard;
+import in.apnidukan.salon.domain.SocialLink;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * The salon_cards table (V290): the versions of a salon's own cards. A version's content never changes. Only versions its
+ * present owner chose are read for him or sent: an older server that hands a salon over (after a rollback) leaves the old
+ * owner's behind.
+ */
+@Repository
+public class SalonOwnCardStore {
+
+    static final String BY_ITS_OWNER = "EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = c.shop_id "
+            + "AND m.user_id = c.owner_id AND m.role = 'OWNER')";
+
+    private static final String COLUMNS = "SELECT c.id, c.shop_id, c.kind, c.owner_id, c.design, c.line, c.words, "
+            + "c.photo_file_id, c.made_with_ai, c.show_phone, c.link, c.link_site, c.link_page, c.check_state, c.is_current, c.on_since, "
+            + "c.created_at, c.taken_off_at, c.taken_off_reason FROM salon_cards c ";
+
+    /** The salon's ({@code s}) front photo as customers see it, as ShopDirectory gives it. */
+    private static final String FRONT = "COALESCE(s.shown_photo_file_id, s.shop_photo_file_id)";
+
+    private final JdbcTemplate jdbc;
+
+    public SalonOwnCardStore(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    // ---------- the owner's cards ----------
+
+    /** The salon's cards now, one a kind at most. */
+    public List<SalonCard> current(UUID shopId) {
+        return jdbc.query(COLUMNS + "WHERE c.shop_id = ? AND c.is_current AND " + BY_ITS_OWNER, (rs, i) -> read(rs),
+                shopId);
+    }
+
+    public Optional<SalonCard> current(UUID shopId, CardKind kind) {
+        return jdbc.query(COLUMNS + "WHERE c.shop_id = ? AND c.kind = ? AND c.is_current AND " + BY_ITS_OWNER,
+                (rs, i) -> read(rs), shopId, kind.name()).stream().findFirst();
+    }
+
+    /** What our team took off this salon while it was this owner's. */
+    public List<SalonCard> takenOff(UUID shopId, UUID ownerId) {
+        return jdbc.query(COLUMNS + "WHERE c.shop_id = ? AND c.owner_id = ? AND c.taken_off_at IS NOT NULL "
+                + "AND c.ended_at IS NULL", (rs, i) -> read(rs), shopId, ownerId);
+    }
+
+    /** This version is the salon's card of its kind now. The caller holds the salon's row (one save at a time). */
+    public void replace(SalonCard c) {
+        retireCurrent(c.shopId(), c.kind());
+        CardContent x = c.content();
+        jdbc.update("INSERT INTO salon_cards (id, shop_id, kind, owner_id, design, line, words, photo_file_id, "
+                        + "made_with_ai, show_phone, link, link_site, link_page, check_state, is_current, is_on, on_since, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true, ?, ?, ?)",
+                c.id(), c.shopId(), c.kind().name(), c.ownerId(), x.design(), name(x.line()), x.words(),
+                x.photoFileId(), x.madeWithAi(), x.showPhone(), x.link() == null ? null : x.link().url(),
+                x.link() == null ? null : x.link().site().name(), x.link() == null ? null : x.link().page().name(),
+                c.check().name(), c.on(), at(c.onSince()), at(c.createdAt()));
+    }
+
+    /** The salon has no card of this kind any more; those already sent stay as they are. */
+    public void retireCurrent(UUID shopId, CardKind kind) {
+        jdbc.update("UPDATE salon_cards SET is_current = false, is_on = false, on_since = NULL WHERE shop_id = ? "
+                + "AND kind = ? AND is_current", shopId, kind.name());
+    }
+
+    /** @param since null: it goes with no message from now */
+    public void turn(UUID cardId, Instant since) {
+        jdbc.update("UPDATE salon_cards SET is_on = ?, on_since = ? WHERE id = ? AND is_current", since != null, at(since),
+                cardId);
+    }
+
+    // ---------- facts of the salon a card needs ----------
+
+    /** The names of its first services, in its own order. */
+    public List<String> firstServices(UUID shopId, int most) {
+        return jdbc.queryForList("SELECT name FROM salon_services WHERE shop_id = ? AND active "
+                + "ORDER BY sort_order, name LIMIT ?", String.class, shopId, most);
+    }
+
+    /** Whether it does bridal work: by the service's picture, or its name for one saved without a picture. */
+    public boolean bridal(UUID shopId) {
+        return exists("SELECT EXISTS (SELECT 1 FROM salon_services WHERE shop_id = ? AND active AND (icon = 'BRIDAL' "
+                + "OR lower(name) ~ 'brid(e|al)|ब्राइड|दुल्हन|वधू|नवरी|బ్రైడ|పెళ్లి|பிரைட|மணப்பெண்|ಬ್ರೈಡ|ವಧು'))", shopId);
+    }
+
+    /** Whether any service brings its customers a come-back reminder. */
+    public boolean reminds(UUID shopId) {
+        return exists("SELECT EXISTS (SELECT 1 FROM salon_services WHERE shop_id = ? AND active "
+                + "AND return_after_days > 0)", shopId);
+    }
+
+    /** The photo that goes out for the chosen one: itself while customers may see it, else the front one, else null. */
+    public UUID photoNow(UUID shopId, UUID chosen) {
+        if (chosen == null) {
+            return null;
+        }
+        return jdbc.query("SELECT CASE WHEN EXISTS (SELECT 1 FROM shop_photos p WHERE p.shop_id = s.id AND p.file_id = ? "
+                        + "AND p.kind = 'INSIDE' AND p.shown) THEN ?::uuid ELSE " + FRONT + " END FROM shops s WHERE s.id = ?",
+                rs -> rs.next() ? rs.getObject(1, UUID.class) : null, chosen, chosen, shopId);
+    }
+
+    private boolean exists(String sql, UUID shopId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(sql, Boolean.class, shopId));
+    }
+
+    // ---------- the salon ends ----------
+
+    /** This owner left the salon: his cards are seen by nobody any more. Not while it is closing: {@link #retire}. */
+    public void forgetOwner(UUID shopId, UUID userId, Instant now) {
+        jdbc.update("UPDATE salon_cards c SET " + ENDED + " FROM shops s WHERE c.shop_id = ? AND c.owner_id = ? "
+                + "AND c.ended_at IS NULL AND s.id = c.shop_id AND s.status <> 'CLOSED'", at(now), shopId, userId);
+    }
+
+    private static final String ENDED = "ended_at = ?, is_current = false, is_on = false, on_since = NULL, words = NULL, "
+            + "link = NULL, link_site = NULL, link_page = NULL, show_phone = false, made_with_ai = false, "
+            + "photo_file_id = NULL";
+
+    /** A closed salon: the cards it had, for its locked copy; no card of it is seen any more. */
+    public List<Map<String, Object>> retire(UUID shopId, Instant now) {
+        List<Map<String, Object>> kept = jdbc.query(COLUMNS + "WHERE c.shop_id = ? AND c.is_current", (rs, i) -> {
+            SalonCard c = read(rs);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("kind", c.kind().name());
+            out.put("design", c.content().design());
+            out.put("words", c.content().words());
+            out.put("link", c.content().link() == null ? null : c.content().link().url());
+            return out;
+        }, shopId);
+        jdbc.update("UPDATE salon_cards SET " + ENDED + " WHERE shop_id = ? AND ended_at IS NULL", at(now), shopId);
+        return kept;
+    }
+
+    // ---------- our team ----------
+
+    public Optional<SalonCard> find(UUID cardId) {
+        return jdbc.query(COLUMNS + "WHERE c.id = ? AND c.ended_at IS NULL", (rs, i) -> read(rs), cardId).stream()
+                .findFirst();
+    }
+
+    /**
+     * Off: this version, and every other of its salon and owner with the same picture, words or link (by the reason).
+     * Returns those that were still seen, as they were.
+     */
+    public List<SalonCard> takeOff(SalonCard c, CardOffReason reason, UUID by, Instant now) {
+        List<SalonCard> off = jdbc.query(COLUMNS + "WHERE c.shop_id = ? AND c.owner_id = ? AND c.taken_off_at IS NULL "
+                        + "AND c.ended_at IS NULL AND (c.id = ? OR (? = 'PICTURE' AND c.photo_file_id = ?) "
+                        + "OR (? = 'WORDS' AND c.words = ?) OR (? = 'LINK' AND c.link = ?)) ORDER BY c.id FOR UPDATE",
+                (rs, i) -> read(rs), c.shopId(), c.ownerId(), c.id(), reason.name(), c.content().photoFileId(),
+                reason.name(), c.content().words(), reason.name(),
+                c.content().link() == null ? null : c.content().link().url());
+        jdbc.update("UPDATE salon_cards SET taken_off_at = ?, taken_off_by = ?, taken_off_reason = ?, is_on = false, "
+                + "on_since = NULL WHERE id = ANY (?)", ps -> {
+                    ps.setObject(1, at(now));
+                    ps.setObject(2, by);
+                    ps.setString(3, reason.name());
+                    ps.setArray(4, ps.getConnection().createArrayOf("uuid", off.stream().map(SalonCard::id).toArray()));
+                });
+        return off;
+    }
+
+    /** Undoes the take-off this version went with, all of it. The card stays stopped: turning it on is the owner's. */
+    public List<UUID> putBack(SalonCard c) {
+        return jdbc.queryForList("UPDATE salon_cards SET taken_off_at = NULL, taken_off_by = NULL, "
+                        + "taken_off_reason = NULL WHERE shop_id = ? AND taken_off_at = ? AND ended_at IS NULL RETURNING id",
+                UUID.class, c.shopId(), at(c.takenOff().at()));
+    }
+
+    /**
+     * A card as our team sees it.
+     * @param reports how many people told us about it
+     */
+    public record Seen(SalonCard card, String salonName, long shopCode, int reports, Instant lastReport) {
+    }
+
+    private static final String SEEN = "SELECT c.*, s.name AS salon_name, s.shop_code, r.reports, r.last_report "
+            + "FROM salon_cards c JOIN shops s ON s.id = c.shop_id ";
+
+    /** One salon's: the ones now and those that went with a message, the newest first. */
+    public List<Seen> ofSalon(UUID shopId, int most) {
+        return jdbc.query(SEEN + "CROSS JOIN LATERAL (SELECT count(d.reported_at)::int AS reports, max(d.reported_at) "
+                        + "AS last_report, count(*) AS sent FROM salon_card_sends d WHERE d.card_id = c.id) r "
+                        + "WHERE c.shop_id = ? AND c.ended_at IS NULL AND (c.is_current OR c.taken_off_at IS NOT NULL "
+                        + "OR r.sent > 0) ORDER BY c.is_current DESC, c.created_at DESC, c.id LIMIT ?",
+                (rs, i) -> seen(rs), shopId, most);
+    }
+
+    public Optional<Seen> seen(UUID cardId) {
+        return jdbc.query(SEEN + "CROSS JOIN LATERAL (SELECT count(d.reported_at)::int AS reports, max(d.reported_at) "
+                        + "AS last_report FROM salon_card_sends d WHERE d.card_id = c.id) r WHERE c.id = ? "
+                        + "AND c.ended_at IS NULL", (rs, i) -> seen(rs), cardId).stream().findFirst();
+    }
+
+    /** Those customers told us about and still see, the latest report first (ix_salon_card_sends_reported). */
+    public List<Seen> reported(int most) {
+        return jdbc.query(SEEN + "JOIN (SELECT card_id, count(*)::int AS reports, max(reported_at) AS last_report "
+                        + "FROM salon_card_sends WHERE reported_at IS NOT NULL GROUP BY card_id) r ON r.card_id = c.id "
+                        + "WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL ORDER BY r.last_report DESC, c.id LIMIT ?",
+                (rs, i) -> seen(rs), most);
+    }
+
+    private static Seen seen(ResultSet rs) throws SQLException {
+        return new Seen(read(rs), rs.getString("salon_name"), rs.getLong("shop_code"), rs.getInt("reports"),
+                instant(rs, "last_report"));
+    }
+
+    // ---------- clean-up ----------
+
+    /**
+     * Versions nobody can see any more: not the card now, and no message left that went with them. One our team took off
+     * stays {@code offBefore}'s time longer, so it can't be chosen again meanwhile.
+     */
+    public int purge(Instant before, Instant offBefore, int max) {
+        return jdbc.update("DELETE FROM salon_cards WHERE id IN (SELECT c.id FROM salon_cards c WHERE NOT c.is_current "
+                + "AND c.created_at < ? AND (c.taken_off_at IS NULL OR c.ended_at IS NOT NULL OR c.taken_off_at < ?) "
+                + "AND NOT EXISTS (SELECT 1 FROM salon_card_sends d WHERE d.card_id = c.id) LIMIT ? "
+                + "FOR UPDATE SKIP LOCKED)", at(before), at(offBefore), max);
+    }
+
+    private static SalonCard read(ResultSet rs) throws SQLException {
+        String line = rs.getString("line");
+        String link = rs.getString("link");
+        Instant off = instant(rs, "taken_off_at");
+        return new SalonCard(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class),
+                CardKind.valueOf(rs.getString("kind")), rs.getObject("owner_id", UUID.class),
+                new CardContent(rs.getInt("design"), line == null ? null : CardLine.valueOf(line),
+                        rs.getString("words"), rs.getObject("photo_file_id", UUID.class), rs.getBoolean("made_with_ai"),
+                        rs.getBoolean("show_phone"),
+                        link(link, rs.getString("link_site"), rs.getString("link_page"))),
+                SalonCard.Check.valueOf(rs.getString("check_state")), rs.getBoolean("is_current"),
+                instant(rs, "on_since"), instant(rs, "created_at"),
+                off == null ? null : new SalonCard.TakenOff(off, CardOffReason.valueOf(rs.getString("taken_off_reason"))));
+    }
+
+    static SocialLink link(String url, String site, String page) {
+        return url == null ? null : new SocialLink(SocialLink.Site.valueOf(site), SocialLink.Page.valueOf(page), url);
+    }
+
+    static Instant instant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime t = rs.getObject(column, OffsetDateTime.class);
+        return t == null ? null : t.toInstant();
+    }
+
+    private static String name(Enum<?> value) {
+        return value == null ? null : value.name();
+    }
+
+    private static OffsetDateTime at(Instant t) {
+        return t == null ? null : AppointmentStore.at(t);
+    }
+}

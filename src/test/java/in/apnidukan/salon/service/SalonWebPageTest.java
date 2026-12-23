@@ -62,7 +62,7 @@ class SalonWebPageTest {
                 "Hyderabad", null, new WebRating(null, 0, false), new WebHours(true, "21:00", null, false), taking, null,
                 "https://maps", List.of(new WebService(HAIRCUT, "Haircut", null, 30, 20000, false, null),
                 new WebService(SHAVE, "Shave", null, 15, 8000, false, null)), RegistrationShown.of(null), null, List.of(),
-                null, null, 0), changesAt)));
+                null, null, null, 1001, null, 0), changesAt)));
     }
 
     private WebPage page(String day, String service) {
@@ -184,7 +184,7 @@ class SalonWebPageTest {
             Thread.sleep(200);
             return Optional.of(new Facts(new WebPage(SALON, "Sharma Hair", "Kondapur", "Hyderabad", null,
                     new WebRating(null, 0, false), new WebHours(null, null, null, false), true, null, "https://maps",
-                    List.of(), RegistrationShown.of(null), null, List.of(), null, null, 0), NOW.plusSeconds(900)));
+                    List.of(), RegistrationShown.of(null), null, List.of(), null, null, null, 1001, null, 0), NOW.plusSeconds(900)));
         });
         ExecutorService many = Executors.newFixedThreadPool(50);
         try {

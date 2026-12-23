@@ -201,6 +201,11 @@ public class NotificationService implements Notifications {
     }
 
     @Override
+    public void listsChanged(Collection<UUID> userIds) {
+        versions.bumpAfterCommit(userIds);
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void forgetSalonMessages(UUID userId) {
         forgetSalonMessages(List.of(userId));

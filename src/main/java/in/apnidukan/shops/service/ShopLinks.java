@@ -23,4 +23,10 @@ public class ShopLinks implements SalonLinks {
     public Optional<UUID> find(String code) {
         return shops.findIdByLinkCode(code);
     }
+
+    @Override
+    @Transactional(readOnly = true)
+    public long number(UUID shopId) {
+        return shops.findNumberById(shopId);
+    }
 }

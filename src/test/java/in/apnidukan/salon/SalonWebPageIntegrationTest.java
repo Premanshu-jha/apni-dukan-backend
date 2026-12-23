@@ -180,7 +180,9 @@ class SalonWebPageIntegrationTest {
         Map<?, ?> page = (Map<?, ?>) ok(r);
         assertThat(keys(page)).containsExactlyInAnyOrder("id", "name", "area", "city", "category", "rating", "hours",
                 "takingBookings", "pausedUntil", "mapLink", "services", "registration", "frontPhotoUrl",
-                "insidePhotoUrls", "previewPhotoUrl", "day", "keepSeconds");
+                "insidePhotoUrls", "previewPhotoUrl", "card", "link", "shopNumber", "day", "keepSeconds");
+        assertThat(field(page, "card")).isNull();
+        assertThat(field(page, "link")).isNull();
         assertThat(field(page, "id")).isEqualTo(salon.toString());
         assertThat(field(page, "name")).isEqualTo("Sharma Hair");
         assertThat(field(page, "area")).isEqualTo("Kondapur");
@@ -200,11 +202,14 @@ class SalonWebPageIntegrationTest {
         assertThat(services).extracting(s -> field(s, "name") + " " + field(s, "pricePaise") + " " + field(s, "offer"))
                 .containsExactly("Hair colour 80000 null", "Haircut 20000 null");
 
-        // Not the people, their phones, the owner, the street, the shop's number, nor anything to sign in with
+        // Not the people, their phones, the owner, the street, nor anything to sign in with; the shop's number only for the
+        // Play Store link
         String phone = jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, owner);
         String code = jdbc.queryForObject("SELECT shop_code::text FROM shops WHERE id = ?", String.class, salon);
         String withDay = page("?day=" + THURSDAY).text();
-        for (String text : List.of(r.text(), withDay)) {
+        assertThat(field(page, "shopNumber").toString()).isEqualTo(code);
+        for (String text : List.of(r.text().replace("\"shopNumber\":" + code, ""),
+                withDay.replace("\"shopNumber\":" + code, ""))) {
             assertThat(text).doesNotContain("Ravi", ravi.toString(), "Test Owner", owner.toString(), "Shop 4", phone,
                     "\"" + code, ":" + code, "phone", "staff");
         }
@@ -271,6 +276,65 @@ class SalonWebPageIntegrationTest {
         assertThat(field(ok(page("")), "registration")).isEqualTo(map("paper", "GST", "number", gst));
         ok(put("/salon/registration", Map.of("kind", "NONE"), owner));
         assertThat(field(ok(page("")), "registration")).isEqualTo(map("paper", "NONE_GIVEN", "number", null));
+    }
+
+    // ---------- the salon's own card ----------
+
+    @Test
+    void theCardForTheNextVisitIsThereOnlyWhileItGoesOut() {
+        plan("GROW");
+        assertThat(field(ok(page("")), "card")).isNull();
+        Map<String, Object> chair = map("design", 2, "line", "CHAIR", "showPhone", true, "link", "@newlook");
+        ok(put("/salon/cards/BIRTHDAY", Map.of("design", 6, "line", "WARM"), owner));
+        assertThat(field(ok(page("")), "card")).as("a wish is hers alone").isNull();
+        ok(put("/salon/cards/NEXT_VISIT", chair, owner));
+        shows(2);
+        Object page = ok(page(""));
+        assertThat(field(page, "card")).isEqualTo(map("design", 2, "line", "CHAIR", "words", null, "services", List.of(),
+                "photoUrl", null, "madeWithAi", false));
+        assertThat(field(page, "link")).isEqualTo(Map.of("site", "INSTAGRAM", "page", "PAGE", "url",
+                "https://www.instagram.com/newlook/"));
+        assertThat(field(page, "keepSeconds")).isEqualTo(300);
+        assertThat(page("").text()).as("his number isn't on the web").doesNotContain(jdbc.queryForObject(
+                "SELECT phone FROM users WHERE id = ?", String.class, owner));
+
+        // Stopped and on again; Start and Grow again
+        ok(put("/salon/cards/NEXT_VISIT/on", Map.of("on", false), owner));
+        shows(null);
+        ok(put("/salon/cards/NEXT_VISIT/on", Map.of("on", true), owner));
+        shows(2);
+        jdbc.update("DELETE FROM salon_plans");
+        shows(null);
+        plan("PRO");
+        shows(2);
+        // Paused: until it takes bookings again
+        ok(post("/salon/pause", Map.of("until", at("2026-12-16T18:00").toString()), owner));
+        shows(null);
+        CLOCK.set(at("2026-12-16T18:00"));
+        shows(2);
+        // Our team takes it off
+        UUID support = person();
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", support);
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current AND kind = 'NEXT_VISIT'", UUID.class);
+        String token = jwt.issue(new AuthPrincipal(support, null, null, true), sessions.currentGeneration(support)).token();
+        int off = http.post().uri("/admin/salon-cards/" + card + "/take-off").headers(h -> h.setBearerAuth(token))
+                .contentType(MediaType.APPLICATION_JSON).body(Map.of("reason", "LINK"))
+                .exchange((rq, res) -> res.getStatusCode().value());
+        assertThat(off).isEqualTo(200);
+        shows(null);
+    }
+
+    /** The design of the card on the page, half a minute after the last look; its link comes and goes with it. */
+    private void shows(Integer design) {
+        Object page = ok(page(""));
+        Object card = field(page, "card");
+        assertThat(card == null ? null : field(card, "design")).isEqualTo(design);
+        assertThat(field(page, "link") == null).isEqualTo(design == null);
+    }
+
+    private void plan(String plan) {
+        jdbc.update("DELETE FROM salon_plans");
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, ?, now())", salon, plan);
     }
 
     // ---------- the day ----------

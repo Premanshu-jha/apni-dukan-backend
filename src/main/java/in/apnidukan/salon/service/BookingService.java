@@ -177,6 +177,7 @@ public class BookingService {
     private final SalonSaveStore saves;
     private final SalonStopStore stops;
     private final SalonRegistrations registrations;
+    private final SalonOwnCards ownCards;
     /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
     private final Loyalty loyalty;
     private final int readsPerMinute;
@@ -196,13 +197,14 @@ public class BookingService {
                           Notifications notifications, ShopMemberships memberships, SalonOfferStore offers,
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
-                          SalonRegistrations registrations,
+                          SalonRegistrations registrations, SalonOwnCards ownCards,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
         this.staff = staff;
         this.saves = saves;
         this.stops = stops;
         this.registrations = registrations;
+        this.ownCards = ownCards;
         this.cities = cities;
         this.memberships = memberships;
         this.reviewAccounts = reviewAccounts;
@@ -435,7 +437,7 @@ public class BookingService {
                         looks.brand().branchName(), looks.brand().branches()),
                 looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList(),
                 saves.saved(customerId, salonId), stopped.all(), salonMessages(customerId, salonId, stopped),
-                registrations.shown(salonId));
+                registrations.shown(salonId), ownCards.phoneShown(salonId));
     }
 
     /** Whether this salon can write to the customer; one that they stopped needs no read. */
