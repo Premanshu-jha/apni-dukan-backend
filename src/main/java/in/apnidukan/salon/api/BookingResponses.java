@@ -217,6 +217,7 @@ public final class BookingResponses {
      *                          the page says so instead of offering times. Bookings already made stay
      * @param saved             this customer saved it
      * @param messagesStopped   this customer stopped its reminders, wishes and offers (offerMessages is then false)
+     * @param registration      the one line about the business's registration, never null
      */
     public record SalonDetails(UUID id, String name, String addressLine, String area, String city, String pincode,
                                BigDecimal latitude, BigDecimal longitude, String mapLink, List<DayHours> hours,
@@ -224,7 +225,8 @@ public final class BookingResponses {
                                RatingSummary rating, List<OfferView> offers, Boolean offerMessages,
                                LocalDate licensedUntil, boolean notTakingBookings, RewardShown myReward,
                                SalonCategory category, SalonLevel level, BrandShown brand,
-                               List<String> insidePhotoUrls, boolean saved, boolean messagesStopped) {
+                               List<String> insidePhotoUrls, boolean saved, boolean messagesStopped,
+                               SalonRegistrationViews.RegistrationShown registration) {
 
         public SalonDetails {
             insidePhotoUrls = List.copyOf(insidePhotoUrls);

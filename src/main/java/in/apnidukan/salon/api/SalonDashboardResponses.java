@@ -29,11 +29,13 @@ public final class SalonDashboardResponses {
      * @param saved       how many people saved the salon (every plan)
      * @param newOnClozest who booked it on Clozest for the first time, and came (every plan)
      * @param customersOnClozest how many of its customers book in the app (every plan)
+     * @param registrationWaiting the owner is asked about the business's registration (GET /salon/registration)
      */
     public record DashboardView(String plan, Instant readAt, LocalDate approvedOn, boolean hasAny, boolean default14,
                                 VisitsView visits, BusyView busy, RingView customers, DueView due, BackView back,
                                 IncomeView income, MonthView month, SavedBy saved,
-                                NewOnClozest newOnClozest, OnClozest customersOnClozest) {
+                                NewOnClozest newOnClozest, OnClozest customersOnClozest,
+                                boolean registrationWaiting) {
     }
 
     /**

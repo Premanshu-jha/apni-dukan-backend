@@ -124,6 +124,7 @@ public class SalonDashboard {
     /** Deepak 3: no walk-in is counted as reminded on WhatsApp before WhatsApp is set up. */
     private final in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive;
     private final QuietTime quiet;
+    private final SalonRegistrations registrations;
     private final RateLimiter limits;
     private final Clock clock;
     private final int readsPerMinute;
@@ -162,8 +163,8 @@ public class SalonDashboard {
     }
 
     public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans,
-                          in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive, QuietTime quiet, RateLimiter limits,
-                          Clock clock,
+                          in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive, QuietTime quiet,
+                          SalonRegistrations registrations, RateLimiter limits, Clock clock,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.dashboard.heavy-reads-at-once:1}") int heavyAtOnce,
                           @Value("${app.dashboard.light-reads-at-once:5}") int lightAtOnce,
@@ -173,6 +174,7 @@ public class SalonDashboard {
         this.plans = plans;
         this.whatsAppLive = whatsAppLive;
         this.quiet = quiet;
+        this.registrations = registrations;
         this.limits = limits;
         this.clock = clock;
         this.readsPerMinute = readsPerMinute;
@@ -260,7 +262,7 @@ public class SalonDashboard {
         return new DashboardView(plan.name(), now, approvedOn, hasAny, core.default14(),
                 new VisitsView(shownWeek, thisMonday, earliestWeek, days), core.busy().withNext(next(shopId, core, now)),
                 core.customers(), core.due(), core.back(), core.income(), monthView, core.saved(), core.fresh(),
-                core.onClozest());
+                core.onClozest(), registrations.waiting(shopId, now));   // read every time: gone once he answered
     }
 
     /** The next time the emptiest window comes, never cached (its day may have been closed a moment ago); or null. */
