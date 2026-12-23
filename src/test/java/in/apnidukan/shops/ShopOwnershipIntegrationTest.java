@@ -160,7 +160,7 @@ class ShopOwnershipIntegrationTest {
                 + "FROM shops WHERE id = ?", salon)).containsEntry("owner_name", "Removed")
                 .containsEntry("address_line", "Removed").containsEntry("retired", true);
         assertThat(jdbc.queryForObject("SELECT name FROM salon_staff WHERE id = ?", String.class, raju))
-                .isEqualTo("Barber");
+                .isEqualTo("Staff");
         assertThat(count("salon_staff_aud WHERE name = 'Raju'")).isZero();
         assertThat(count("salon_staff_aud WHERE shop_id = '" + salon + "'")).isPositive();
         assertThat(count("shops_aud WHERE owner_name = 'Test Owner' OR address_line = 'Shop 4, Main Road'")).isZero();

@@ -53,7 +53,7 @@ class PanelNoticeTextsTest {
                 "to", new Day(LocalDate.of(2026, 12, 26), "d MMM")));
         Text asked = Text.of("SALON_LEAVE_REQUESTED", Map.of("name", "Raju", "when", when));
         assertThat(NoticeTexts.title(Language.EN, asked)).contains("Raju asked for leave");
-        assertThat(NoticeTexts.body(Language.EN, asked)).contains("24 Dec – 26 Dec. Open Barbers' week to answer.");
+        assertThat(NoticeTexts.body(Language.EN, asked)).contains("24 Dec – 26 Dec. Open Staff week to answer.");
         Text one = Text.of("x", Map.of("when", new Day(LocalDate.of(2026, 12, 24), "d MMM")));
         assertThat(NoticeTexts.title(Language.EN, Text.of("SALON_LEAVE_DECLINED", one.values())))
                 .contains("Your leave request wasn't approved");

@@ -157,6 +157,16 @@ class SalonVisitsIntegrationTest {
         List<?> catalog = (List<?>) get("/salon/service-catalog", newOwner).body();
         assertThat(catalog).extracting(c -> field(c, "name")).contains("Haircut", "Beard trim", "Facial");
         assertThat(field(catalog.get(0), "returnAfterDays")).isEqualTo(21);
+        assertThat(field(catalog.get(0), "priceIsFrom")).isEqualTo(false);
+        // A parlour's list is the same services in her order, make-up priced "from"
+        jdbc.update("UPDATE shops SET category = 'BEAUTY_PARLOUR' WHERE id = ?", draft);
+        List<?> parlour = (List<?>) get("/salon/service-catalog", newOwner).body();
+        assertThat(parlour).hasSize(catalog.size());
+        assertThat(field(parlour.get(0), "name")).isEqualTo("Threading");
+        assertThat(field(parlour.get(5), "name")).isEqualTo("Make-up");
+        assertThat(field(parlour.get(5), "priceIsFrom")).isEqualTo(true);
+        // Back to no kind said: a kind also asks for the newer photos at submit, which this test is not about
+        jdbc.update("UPDATE shops SET category = NULL WHERE id = ?", draft);
         Reply twice = post("/salon/services/batch", Map.of("services", List.of(service("Haircut", 30, 15000, null),
                 service("haircut", 30, 15000, null))), newOwner);
         assertThat(twice.status()).isEqualTo(400);
