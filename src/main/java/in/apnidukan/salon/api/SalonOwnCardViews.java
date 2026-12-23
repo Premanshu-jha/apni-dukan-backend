@@ -1,7 +1,10 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.MessageCards;
+import in.apnidukan.salon.api.BookingResponses.SalonSummary;
+import in.apnidukan.salon.api.SalonWebPageViews.WebService;
 import in.apnidukan.salon.domain.CardCheck;
+import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardDid;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardLine;
@@ -20,6 +23,7 @@ import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -41,12 +45,20 @@ public final class SalonOwnCardViews {
      * @param showPhone   null: false
      * @param link        as he typed it; null or empty: none
      * @param on          null: true
+     * @param services    of design 21 (CardDesign.PRICES) only: one to three of the salon's services
      */
     public record SetCard(@NotNull Integer design, CardLine line, @Size(max = 400) String words, UUID photoFileId,
-                          Boolean madeWithAi, Boolean showPhone, @Size(max = 2000) String link, Boolean on) {
+                          Boolean madeWithAi, Boolean showPhone, @Size(max = 2000) String link, Boolean on,
+                          @Size(max = CardContent.MOST_PRICES) List<@NotNull UUID> services) {
+        public SetCard {
+            services = services == null ? List.of() : java.util.Collections.unmodifiableList(new java.util.ArrayList<>(services));
+        }
     }
 
     public record SetOn(@NotNull Boolean on) {
+    }
+
+    public record SetPhone(@NotNull Boolean showPhone) {
     }
 
     public record TypedLink(@NotNull @Size(max = 2000) String link) {
@@ -54,16 +66,20 @@ public final class SalonOwnCardViews {
 
     /**
      * @param sends     the salon's plan has these messages now
-     * @param canChoose he may choose a card or turn one on
+     * @param canChoose he may choose a card for his messages or turn one on; for each card: OwnerCard.canChoose
      * @param photos    the salon's approved photos, the front one first
      * @param salonKind what decides the ready lines he may choose
      * @param services  what the line SERVICES names now
      * @param bridal    whether the line BRIDAL is true of the salon
      * @param own       whether he may add a new picture or new words of his own now
+     * @param prices    the services he may show the prices of (those somebody does), at their prices now, in his own order
+     * @param pricesOn  India's day they are of
      */
     public record OwnerCards(boolean sends, boolean canChoose, List<OwnerCard> cards, List<Photo> photos,
-                             CardSalon salonKind, List<String> services, boolean bridal, OwnAllowed own) {
+                             CardSalon salonKind, List<String> services, boolean bridal, OwnAllowed own,
+                             List<WebService> prices, LocalDate pricesOn) {
         public OwnerCards {
+            prices = List.copyOf(prices);
             cards = List.copyOf(cards);
             photos = List.copyOf(photos);
             services = List.copyOf(services);
@@ -90,6 +106,8 @@ public final class SalonOwnCardViews {
         /** He hasn't chosen one. */
         NONE,
         TAKEN_OFF,
+        /** Customers told us about it: nobody sees it until our team has looked; his messages go with words only. */
+        HIDDEN,
         /** He has no card yet, and his first one ({@code next}) is being checked. */
         CHECKING,
         /** The same, and it was refused. */
@@ -100,11 +118,15 @@ public final class SalonOwnCardViews {
         NOT_LIVE,
         /** Suspended, or being checked again. */
         OFF_THE_APP,
-        /** The salon's plan doesn't have these messages. */
+        /** The salon's plan doesn't have these messages, or the ad. */
         PLAN,
         /** No service of his brings a reminder. */
         REMINDERS_OFF,
-        /** It goes with every message. */
+        /** The ad only: online bookings are paused; it is shown again by itself. */
+        PAUSED,
+        /** The ad only: nobody could book, as nobody works there with hours and a service. */
+        NOT_BOOKABLE,
+        /** It goes with every message; an ad: people near him get it in turn. */
         ON
     }
 
@@ -113,9 +135,13 @@ public final class SalonOwnCardViews {
      * @param next       what he chose last while it is being checked, or refused; the card he has now goes on meanwhile
      * @param check      SalonCard.Check of the card; null without one
      * @param last30Days null without a card
+     * @param canChoose  the plan has this card, or the salon's trial is still to come
+     * @param fewPeople  the ad only: fewer than 100 people have seen it in those 30 days, or he has none
+     * @param tryAnother the ad only: 100 people or more saw it as it looks now, and fewer than 5 of them then booked
      */
     public record OwnerCard(CardKind kind, CardState state, Instant onSince, SalonCard.Check check, TakenOff takenOff,
-                            CardView card, NextCard next, Totals last30Days) {
+                            CardView card, NextCard next, Totals last30Days, boolean canChoose, boolean fewPeople,
+                            boolean tryAnother) {
     }
 
     /**
@@ -142,9 +168,14 @@ public final class SalonOwnCardViews {
     /**
      * @param photoUrl  the photo that goes out: the chosen one, or the front one when that isn't there any more
      * @param photoGone the chosen one isn't there any more
+     * @param services  of design 21: whose prices it shows now, among OwnerCards.prices
      */
     public record CardView(int design, CardLine line, String words, UUID photoFileId, String photoUrl,
-                           boolean photoGone, boolean madeWithAi, boolean showPhone, SocialLink link) {
+                           boolean photoGone, boolean madeWithAi, boolean showPhone, SocialLink link,
+                           List<UUID> services) {
+        public CardView {
+            services = List.copyOf(services);
+        }
     }
 
     /** People in the last 30 days; the last three null on the birthday card. */
@@ -182,6 +213,8 @@ public final class SalonOwnCardViews {
     public enum ReportReason {
         /** "This picture, video or page isn't right to show". */
         NOT_RIGHT,
+        /** Of an ad: "The price or the salon isn't as shown". */
+        NOT_AS_SHOWN,
         SOMETHING_ELSE
     }
 
@@ -191,20 +224,77 @@ public final class SalonOwnCardViews {
     public record Reported(boolean reported) {
     }
 
+    // ---------- ads ----------
+
+    /**
+     * A salon's ad as people near it see it.
+     * @param id        of this version of the card: for opening, counting and telling us
+     * @param salon     as in the salon list: distance, rating, next free time
+     * @param salonKind the look of designs 20 and 21
+     * @param prices    of design 21, at this moment; one that is lower in an offer has it with the lowest price before it
+     * @param pricesOn  of design 21: India's day these prices are of, for a picture that is shared ("Prices on ..."); else null
+     * @param photoUrl  null: none
+     * @param seen      they saw it before
+     */
+    public record AdView(UUID id, SalonSummary salon, CardSalon salonKind, int design, CardLine line, String words,
+                         List<WebService> prices, LocalDate pricesOn, String photoUrl, boolean madeWithAi, boolean seen) {
+        public AdView {
+            prices = List.copyOf(prices);
+        }
+    }
+
+    /**
+     * @param ad   null: none here now
+     * @param more there are others ("See all")
+     */
+    public record HomeAd(AdView ad, boolean more) {
+    }
+
+    /**
+     * @param asOf  for the next page, with the last ad's salon
+     * @param more  there is a next page
+     */
+    public record AdPage(List<AdView> ads, Instant asOf, boolean more) {
+        public AdPage {
+            ads = List.copyOf(ads);
+        }
+    }
+
+    /**
+     * @param available it is still the salon's ad; else {@code ad}, {@code link} and {@code phone} are null
+     */
+    public record OpenedAd(UUID id, boolean available, MessageCards.Salon salon, AdView ad, SocialLink link, String phone,
+                           boolean reported) {
+    }
+
+    public record Hidden(boolean hidden) {
+    }
+
     // ---------- our team ----------
 
     /**
      * @param reports how many people told us about it; never who
      * @param fineAt  when our team last put its reports away as fine; null: never
+     * @param hiddenAt since when nobody sees it, until we take it off or say it is fine; null: it isn't hidden
      */
     public record TeamCard(UUID id, UUID shopId, String salonName, long shopCode, CardKind kind, int design,
                            CardLine line, String words, String photoUrl, boolean madeWithAi, SocialLink link, boolean current, boolean on,
-                           Instant createdAt, TakenOff takenOff, int reports, Instant lastReportAt, Instant fineAt) {
+                           Instant createdAt, TakenOff takenOff, int reports, Instant lastReportAt, Instant fineAt, Instant hiddenAt) {
+    }
+
+    /**
+     * @param total how many cards wait in all, on every page
+     * @param page  from 1
+     */
+    public record TeamCards(List<TeamCard> cards, int total, int page, int perPage) {
+        public TeamCards {
+            cards = List.copyOf(cards);
+        }
     }
 
     /**
      * What our team decides about a card's own picture or words.
-     * @param why      ASKED, NO_ANSWER, SPEAKS or TAKEN_OFF (CardCheck.WhyPerson)
+     * @param why      ASKED, NO_ANSWER, SPEAKS, QR_CODE, TAKEN_OFF or HIDDEN (CardCheck.WhyPerson)
      * @param hidden   nobody has looked at the picture, or it was refused as indecent or violent: no link here, only after a
      *                 deliberate tap (POST .../show); then photoUrl is null
      * @param refused  what the check said, when he asked about it
@@ -263,8 +353,8 @@ public final class SalonOwnCardViews {
     public record TeamNo(@NotNull CardPart part, @NotNull CardRefusal reason) {
     }
 
-    /** @param lastReportAt as the list gave it: what came later wasn't looked at */
-    public record Fine(@NotNull Instant lastReportAt) {
+    /** @param lastReportAt as the list gave it, also when it gave null: what came later wasn't looked at */
+    public record Fine(Instant lastReportAt) {
     }
 
     public record TakeOff(@NotNull CardOffReason reason) {

@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * The salon_cards table (V290): the versions of a salon's own cards. A version's content never changes. Only versions its
@@ -33,8 +34,8 @@ public class SalonOwnCardStore {
             + "AND m.user_id = c.owner_id AND m.role = 'OWNER')";
 
     private static final String COLUMNS = "SELECT c.id, c.shop_id, c.kind, c.owner_id, c.design, c.line, c.words, "
-            + "c.photo_file_id, c.made_with_ai, c.show_phone, c.link, c.link_site, c.link_page, c.check_state, c.is_current, c.on_since, "
-            + "c.created_at, c.taken_off_at, c.taken_off_reason FROM salon_cards c ";
+            + "c.photo_file_id, c.made_with_ai, c.show_phone, c.link, c.link_site, c.link_page, c.services, c.check_state, c.is_current, c.on_since, "
+            + "c.created_at, c.taken_off_at, c.taken_off_reason, c.hidden_at FROM salon_cards c ";
 
     /** The salon's ({@code s}) front photo as customers see it, as ShopDirectory gives it. */
     private static final String FRONT = "COALESCE(s.shown_photo_file_id, s.shop_photo_file_id)";
@@ -74,12 +75,13 @@ public class SalonOwnCardStore {
         CardContent x = c.content();
         jdbc.update("INSERT INTO salon_cards (id, shop_id, kind, owner_id, design, line, words, photo_file_id, "
                         + "made_with_ai, show_phone, link, link_site, link_page, check_state, is_current, is_on, on_since, created_at, ai_found, "
-                        + "is_next, next_on) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, false, ?, ?)",
+                        + "is_next, next_on, services) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, false, ?, ?, string_to_array(?, ',')::uuid[])",
                 c.id(), c.shopId(), c.kind().name(), c.ownerId(), x.design(), name(x.line()), x.words(),
                 x.photoFileId(), x.madeWithAi(), x.showPhone(), x.link() == null ? null : x.link().url(),
                 x.link() == null ? null : x.link().site().name(), x.link() == null ? null : x.link().page().name(),
-                c.check().name(), c.current(), c.on(), at(c.onSince()), at(c.createdAt()), next, nextOn);
+                c.check().name(), c.current(), c.on(), at(c.onSince()), at(c.createdAt()), next, nextOn,
+                x.services().stream().map(UUID::toString).collect(Collectors.joining(",")));
     }
 
     // ---------- the next card: not checked yet, or refused ----------
@@ -134,6 +136,20 @@ public class SalonOwnCardStore {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_cards WHERE shop_id = ? "
                         + "AND owner_id = ? AND check_state = 'OK' AND ended_at IS NULL AND ((design = 0 "
                         + "AND photo_file_id = ?) OR words = ?))", Boolean.class, shopId, ownerId, picture, words));
+    }
+
+    /**
+     * Whether only the AI passed this picture, while a card of this salon or owner is hidden: it may be the hidden one with a
+     * pixel less, kept for that. Not the hidden picture itself, which stays hidden wherever he puts it, nor one that people
+     * see on a card of his now.
+     */
+    public boolean spareWhileHidden(UUID shopId, UUID ownerId, UUID picture) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_cards WHERE hidden_at IS NOT NULL "
+                        + "AND taken_off_at IS NULL AND ended_at IS NULL AND (shop_id = ? OR owner_id = ?)) AND NOT EXISTS (SELECT 1 "
+                        + "FROM salon_cards WHERE shop_id = ? AND design = 0 AND photo_file_id = ? AND ended_at IS NULL "
+                        + "AND taken_off_at IS NULL AND (hidden_at IS NOT NULL OR fine_at IS NOT NULL OR is_current AND is_on)) "
+                        + "AND NOT EXISTS (SELECT 1 FROM salon_card_checks WHERE shop_id = ? AND picture = ? AND state = 'PASSED' "
+                        + "AND decided_by = 'TEAM')", Boolean.class, shopId, ownerId, shopId, picture, shopId, picture));
     }
 
     /** Whether we found, ourselves, that this photo was made with AI. */
@@ -212,6 +228,15 @@ public class SalonOwnCardStore {
                 cardId);
     }
 
+    /**
+     * "Show my number", on the card he has now and on the one that waits, so it doesn't come back with that one. The number is
+     * the card's switch, like on and off, not a part of what was sent.
+     */
+    public void showPhone(UUID shopId, CardKind kind, boolean show) {
+        jdbc.update("UPDATE salon_cards SET show_phone = ? WHERE shop_id = ? AND kind = ? AND (is_current OR is_next) "
+                + "AND show_phone <> ?", show, shopId, kind.name(), show);
+    }
+
     // ---------- facts of the salon a card needs ----------
 
     /** The names of its first services, in its own order. */
@@ -242,6 +267,38 @@ public class SalonOwnCardStore {
                 rs -> rs.next() ? rs.getObject(1, UUID.class) : null, chosen, chosen, shopId);
     }
 
+    /**
+     * An ad that may be shown at this moment.
+     * @param photoFileId as {@link #photoNow}
+     * @param madeWithAi  that photo must say so
+     */
+    public record Ad(SalonCard card, UUID photoFileId, boolean madeWithAi) {
+    }
+
+    /**
+     * The ads of these salons that are on: checked, not taken off or hidden, of a live salon and its present owner. Whether the plan has
+     * it, and whether the salon can be booked, aren't asked here. One statement, by uq_salon_cards_current.
+     */
+    public Map<UUID, Ad> ads(java.util.Collection<UUID> shopIds) {
+        Map<UUID, Ad> out = new java.util.HashMap<>();
+        if (shopIds.isEmpty()) {
+            return out;
+        }
+        jdbc.query("SELECT c.*, p.photo_now, p.photo_now IS NOT NULL AND EXISTS (SELECT 1 FROM salon_cards a "
+                + "WHERE a.shop_id = c.shop_id AND a.photo_file_id = p.photo_now AND a.made_with_ai AND (a.is_current "
+                + "OR a.ai_found)) AS photo_ai FROM salon_cards c JOIN shops s ON s.id = c.shop_id CROSS JOIN LATERAL (SELECT "
+                + "CASE WHEN c.photo_file_id IS NULL OR c.design = 0 OR EXISTS (SELECT 1 FROM shop_photos i WHERE i.shop_id = s.id "
+                + "AND i.file_id = c.photo_file_id AND i.kind = 'INSIDE' AND i.shown) THEN c.photo_file_id ELSE " + FRONT
+                + " END AS photo_now) p WHERE c.shop_id = ANY (?) AND c.kind = 'NEW_PEOPLE' AND c.is_current AND c.is_on "
+                + "AND c.check_state = 'OK' AND c.taken_off_at IS NULL AND c.hidden_at IS NULL AND s.status = 'APPROVED' AND "
+                + BY_ITS_OWNER,
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())), rs -> {
+                    out.put(rs.getObject("shop_id", UUID.class), new Ad(read(rs), rs.getObject("photo_now", UUID.class),
+                            rs.getBoolean("photo_ai")));
+                });
+        return out;
+    }
+
     private boolean exists(String sql, UUID shopId) {
         return Boolean.TRUE.equals(jdbc.queryForObject(sql, Boolean.class, shopId));
     }
@@ -258,7 +315,7 @@ public class SalonOwnCardStore {
 
     private static final String ENDED = "ended_at = ?, is_current = false, is_next = false, next_on = false, is_on = false, on_since = NULL, words = NULL, "
             + "link = NULL, link_site = NULL, link_page = NULL, show_phone = false, made_with_ai = false, "
-            + "photo_file_id = NULL";
+            + "photo_file_id = NULL, services = '{}'";
     private static final String NOT_CHECKED = CardCheckStore.CLOSED;
     private static final String OPEN = "k.state IN ('WAITING', 'PERSON')";
 
@@ -338,7 +395,7 @@ public class SalonOwnCardStore {
     /** Undoes the take-off this version went with, all of it. The card stays stopped: turning it on is the owner's. */
     public List<UUID> putBack(SalonCard c) {
         return jdbc.queryForList("UPDATE salon_cards SET taken_off_at = NULL, taken_off_by = NULL, "
-                        + "taken_off_reason = NULL WHERE shop_id = ? AND taken_off_at = ? AND ended_at IS NULL RETURNING id",
+                        + "taken_off_reason = NULL, hidden_at = NULL WHERE shop_id = ? AND taken_off_at = ? AND ended_at IS NULL RETURNING id",
                 UUID.class, c.shopId(), at(c.takenOff().at()));
     }
 
@@ -348,6 +405,10 @@ public class SalonOwnCardStore {
      * @param fineAt  when our team last found nothing wrong with what was reported; null: never
      */
     public record Seen(SalonCard card, String salonName, long shopCode, int reports, Instant lastReport, Instant fineAt) {
+        /** Since when our team should look at it. */
+        public Instant since() {
+            return lastReport != null ? lastReport : card.hiddenAt();
+        }
     }
 
     private static final String SEEN = "SELECT c.*, s.name AS salon_name, s.shop_code, r.reports, r.last_report "
@@ -389,23 +450,37 @@ public class SalonOwnCardStore {
     }
 
     /**
-     * Those customers told us about and still see, the latest report first (ix_salon_card_sends_reported). Not one our team
-     * found fine, until somebody tells us again.
+     * The cards our team must look at ({@code w}): those customers told us about ({@code r}) since they were last found fine,
+     * and every hidden one, also when who told us has deleted their account since. Of the hidden ones without a report of
+     * their own: not one that nobody has or gets, nor one that is seen with a card on this list (CardHideStore.SEEN_WITH).
      */
-    public List<Seen> reported(int most) {
-        return jdbc.query(SEEN + "JOIN (SELECT card_id, count(*)::int AS reports, max(reported_at) AS last_report "
-                        + "FROM salon_card_sends WHERE reported_at IS NOT NULL GROUP BY card_id) r ON r.card_id = c.id "
-                        + "WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL AND (c.fine_to IS NULL OR r.last_report > c.fine_to) "
-                        + "ORDER BY r.last_report DESC, c.id LIMIT ?",
-                (rs, i) -> seen(rs), most);
+    private static final String TO_LOOK_AT = "FROM (SELECT card_id FROM salon_card_sends WHERE reported_at IS NOT NULL "
+            + "UNION SELECT id FROM salon_cards WHERE hidden_at IS NOT NULL) w JOIN salon_cards c ON c.id = w.card_id "
+            + "JOIN shops s ON s.id = c.shop_id CROSS JOIN LATERAL (SELECT count(d.reported_at)::int AS reports, "
+            + "max(d.reported_at) AS last_report, COALESCE(bool_or(d.report_reason = 'NOT_RIGHT' "
+            + "AND (c.fine_to IS NULL OR d.reported_at > c.fine_to)), false) AS not_right "
+            + "FROM salon_card_sends d WHERE d.card_id = c.id AND d.reported_at IS NOT NULL) r WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL "
+            + "AND (r.last_report IS NOT NULL AND (c.fine_to IS NULL OR r.last_report > c.fine_to) "
+            + "OR c.hidden_at IS NOT NULL AND (c.is_current OR EXISTS (SELECT 1 FROM salon_card_sends m "
+            + "WHERE m.card_id = c.id)) AND NOT EXISTS (SELECT 1 FROM salon_cards o "
+            + "JOIN salon_card_sends t ON t.card_id = o.id AND t.reported_at IS NOT NULL "
+            + "AND (o.fine_to IS NULL OR t.reported_at > o.fine_to) "
+            + "WHERE o.shop_id = c.shop_id AND o.taken_off_at IS NULL AND o.ended_at IS NULL AND " + CardHideStore.SEEN_WITH
+            + "))";
+
+    private static final String FIRST_TO_LOOK_AT = " ORDER BY NOT r.not_right, c.hidden_at IS NULL, "
+            + "COALESCE(r.last_report, c.hidden_at) DESC, c.id ";
+
+    /** Those somebody says aren't right to show first, hidden or not; then the other hidden ones; then the latest report. */
+    public List<Seen> reported(int from, int most) {
+        return jdbc.query("SELECT c.*, s.name AS salon_name, s.shop_code, r.reports, r.last_report " + TO_LOOK_AT
+                + FIRST_TO_LOOK_AT + "LIMIT ? OFFSET ?", (rs, i) -> seen(rs), most, from);
     }
 
-    /** Nothing wrong with what was reported up to then. One tapped twice, or with nothing new, stays as it was. */
-    public void fine(UUID cardId, Instant upTo, UUID by, Instant now) {
-        jdbc.update("UPDATE salon_cards c SET fine_to = LEAST(?, r.last_report), fine_at = ?, fine_by = ? FROM (SELECT "
-                + "max(reported_at) AS last_report FROM salon_card_sends WHERE card_id = ?) r WHERE c.id = ? "
-                + "AND r.last_report IS NOT NULL AND (c.fine_to IS NULL OR c.fine_to < LEAST(?, r.last_report))",
-                at(upTo), at(now), by, cardId, cardId, at(upTo));
+    /** How many there are in all. */
+    public int reported() {
+        Integer n = jdbc.queryForObject("SELECT count(*)::int " + TO_LOOK_AT, Integer.class);
+        return n == null ? 0 : n;
     }
 
     /**
@@ -485,10 +560,12 @@ public class SalonOwnCardStore {
                 new CardContent(rs.getInt("design"), line == null ? null : CardLine.valueOf(line),
                         rs.getString("words"), rs.getObject("photo_file_id", UUID.class), rs.getBoolean("made_with_ai"),
                         rs.getBoolean("show_phone"),
-                        link(link, rs.getString("link_site"), rs.getString("link_page"))),
+                        link(link, rs.getString("link_site"), rs.getString("link_page")),
+                        List.of((UUID[]) rs.getArray("services").getArray())),
                 SalonCard.Check.valueOf(rs.getString("check_state")), rs.getBoolean("is_current"),
                 instant(rs, "on_since"), instant(rs, "created_at"),
-                off == null ? null : new SalonCard.TakenOff(off, CardOffReason.valueOf(rs.getString("taken_off_reason"))));
+                off == null ? null : new SalonCard.TakenOff(off, CardOffReason.valueOf(rs.getString("taken_off_reason"))),
+                instant(rs, "hidden_at"));
     }
 
     static SocialLink link(String url, String site, String page) {

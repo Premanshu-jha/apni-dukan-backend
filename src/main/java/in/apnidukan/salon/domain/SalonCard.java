@@ -8,11 +8,12 @@ import java.util.UUID;
  * @param ownerId  who chose it
  * @param check    whether its own words and picture may go out; the salon's card now is always OK (V291)
  * @param current  the salon's card of this kind now (an earlier one lives on in the messages it went with)
- * @param onSince  since when it goes with the messages; null: he stopped it
+ * @param onSince  since when it goes with the messages, or is shown; null: he stopped it
  * @param takenOff our team took it off; null: it didn't
+ * @param hiddenAt since when nobody sees it, until our team has looked at what customers told us; null: it isn't hidden
  */
 public record SalonCard(UUID id, UUID shopId, CardKind kind, UUID ownerId, CardContent content, Check check,
-                        boolean current, Instant onSince, Instant createdAt, TakenOff takenOff) {
+                        boolean current, Instant onSince, Instant createdAt, TakenOff takenOff, Instant hiddenAt) {
 
     public enum Check {
         OK, CHECKING, REFUSED
@@ -26,8 +27,8 @@ public record SalonCard(UUID id, UUID shopId, CardKind kind, UUID ownerId, CardC
         return onSince != null;
     }
 
-    /** Whether the owner's side lets it go with a message; the salon's plan and status are the messages' own rules. */
+    /** Whether the owner's side lets it go with a message, or be shown; the salon's plan and status are the messages' own rules. */
     public boolean goesOut() {
-        return current && on() && check == Check.OK && takenOff == null;
+        return current && on() && check == Check.OK && takenOff == null && hiddenAt == null;
     }
 }

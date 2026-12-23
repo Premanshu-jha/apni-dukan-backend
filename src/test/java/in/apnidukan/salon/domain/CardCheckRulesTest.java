@@ -133,7 +133,7 @@ class CardCheckRulesTest {
     @Test
     void anHonestBadPhotoNeverCountsTowardsStopping() {
         assertThat(java.util.Arrays.stream(CardRefusal.values()).filter(r -> !r.counts())).containsExactly(
-                CardRefusal.PRICE, CardRefusal.TOO_DARK, CardRefusal.NOT_CLEAR, CardRefusal.UNSURE,
+                CardRefusal.FAMOUS_PERSON, CardRefusal.PRICE, CardRefusal.TOO_DARK, CardRefusal.NOT_CLEAR, CardRefusal.UNSURE,
                 // The take-off itself counts, once
                 CardRefusal.PICTURE, CardRefusal.WORDS, CardRefusal.LINK, CardRefusal.RULES);
     }

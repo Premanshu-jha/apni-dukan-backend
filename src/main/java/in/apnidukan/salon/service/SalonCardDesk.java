@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.error.ApiException;
@@ -9,9 +10,9 @@ import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakenOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
+import in.apnidukan.salon.api.SalonOwnCardViews.TeamCards;
 import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardContent;
-import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardOffReason;
 import in.apnidukan.salon.domain.SalonCard;
 import in.apnidukan.salon.repo.CardSendStore;
@@ -46,18 +47,22 @@ public class SalonCardDesk {
     private static final Duration OFF_LISTED = Duration.ofDays(30);
 
     private final UserDirectory users;
+    private final ShopDirectory shops;
     private final ShopMemberships memberships;
     private final SalonOwnCardStore store;
     private final CardSendStore sends;
     private final FileRefs files;
     private final Notifications notifications;
     private final CardVerdicts verdicts;
+    private final CardHides hides;
     private final Clock clock;
 
-    SalonCardDesk(UserDirectory users, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
-                  FileRefs files, Notifications notifications, CardVerdicts verdicts, Clock clock) {
+    SalonCardDesk(UserDirectory users, ShopDirectory shops, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
+                  FileRefs files, Notifications notifications, CardVerdicts verdicts, CardHides hides, Clock clock) {
+        this.hides = hides;
         this.verdicts = verdicts;
         this.users = users;
+        this.shops = shops;
         this.memberships = memberships;
         this.store = store;
         this.sends = sends;
@@ -66,11 +71,17 @@ public class SalonCardDesk {
         this.clock = clock;
     }
 
-    /** What customers told us about and still see, the latest first. */
+    /**
+     * What our team must look at, {@value #LISTED} a page (1, 2, ...): what somebody says isn't right to show first, and every
+     * hidden card.
+     */
     @Transactional(readOnly = true)
-    public List<TeamCard> reported(UUID adminId) {
+    public TeamCards waiting(UUID adminId, int page) {
         requireSupport(adminId);
-        return views(store.reported(LISTED));
+        if (page < 1 || page > 1_000) {
+            throw SalonCalendar.invalid("page", "must be 1 or more");
+        }
+        return new TeamCards(views(store.reported((page - 1) * LISTED, LISTED)), store.reported(), page, LISTED);
     }
 
     /** What our team took off in the last 30 days and can still put back, the latest first. */
@@ -82,13 +93,23 @@ public class SalonCardDesk {
 
     /**
      * Nothing wrong with it: off the reported list and its notifications until somebody tells us again. A report that came
-     * after the one he looked at keeps it there. Neither the salon nor who reported is told.
+     * after the one he looked at keeps it there. A hidden card is seen again. Neither the salon nor who reported is told.
+     * Another card that has something of his own that isn't on this one stays as it is.
+     * @param lastReport null: the card is hidden, and has no report any more (who told us deleted the account)
      */
     @Transactional
     public TeamCard fine(UUID adminId, UUID cardId, Instant lastReport) {
         requireSupport(adminId);
-        find(cardId);
-        store.fine(cardId, lastReport, adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+        SalonCard card = find(cardId);
+        memberships.lockOwner(card.shopId(), card.ownerId());   // one after the other with hiding it
+        Seen seen = store.seen(cardId).orElseThrow(SalonCardDesk::notFound);
+        if (lastReport == null && seen.lastReport() != null) {
+            throw SalonCalendar.invalid("lastReportAt", "somebody told us about it: read the list again");
+        }
+        Instant upTo = lastReport != null ? lastReport : seen.card().hiddenAt();
+        if (upTo != null) {
+            hides.fine(cardId, upTo, adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+        }
         return view(cardId);
     }
 
@@ -96,6 +117,15 @@ public class SalonCardDesk {
     @Transactional(readOnly = true)
     public List<TeamCard> ofSalon(UUID adminId, UUID shopId) {
         requireSupport(adminId);
+        return views(store.ofSalon(shopId, LISTED));
+    }
+
+    /** The same by the salon's code: support people can't look for businesses. 404 SALON_NOT_FOUND. */
+    @Transactional(readOnly = true)
+    public List<TeamCard> ofSalon(UUID adminId, long shopCode) {
+        requireSupport(adminId);
+        UUID shopId = shops.findByCode(shopCode).filter(s -> "SALON".equals(s.type())).map(ShopDirectory.ShopCard::id)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No salon has this code."));
         return views(store.ofSalon(shopId, LISTED));
     }
 
@@ -159,7 +189,7 @@ public class SalonCardDesk {
         return view(cardId);
     }
 
-    /** Undoes a wrong take-off, and all that went with it. The owner turns the card on again himself. */
+    /** Undoes a wrong take-off, and all that went with it; what was told us of it was wrong too. The owner turns the card on again himself. */
     @Transactional
     public TeamCard putBack(UUID adminId, UUID cardId) {
         requireSupport(adminId);
@@ -171,13 +201,12 @@ public class SalonCardDesk {
                 throw new ApiException(HttpStatus.CONFLICT, "PICTURE_LOCKED",
                         "Its picture is locked. Only a super admin can end that, by the written procedure.");
             }
-            notifications.listsChanged(sends.peopleWith(store.putBack(now)));
+            hides.putBack(store.putBack(now), adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
         }
         return view(cardId);
     }
 
     static Notice notice(SalonCard c, CardOffReason reason, Instant now) {
-        boolean visit = c.kind() == CardKind.NEXT_VISIT;
         String why = switch (reason) {
             case PICTURE -> "its picture isn't right to show";
             case WORDS -> "its words aren't right to show";
@@ -185,9 +214,17 @@ public class SalonCardDesk {
             case RULES -> "it goes against Clozest's rules for cards";
         };
         return new Notice(c.ownerId(), OFF_TYPE, c.id(), now, "We took your card off",
-                (visit ? "Your card for the next visit" : "Your birthday card") + " doesn't go out any more: " + why
+                switch (c.kind()) {
+                    case NEXT_VISIT -> "Your card for the next visit";
+                    case BIRTHDAY -> "Your birthday card";
+                    case NEW_PEOPLE -> "Your card for new people nearby";
+                } + " doesn't go out any more: " + why
                         + ". Choose another one, or write to us if this is a mistake.", PAGE, Map.of())
-                .in(OFF_TYPE, Map.of("card", Text.of(visit ? "card.nextVisit" : "card.birthday"),
+                .in(OFF_TYPE, Map.of("card", Text.of(switch (c.kind()) {
+                    case NEXT_VISIT -> "card.nextVisit";
+                    case BIRTHDAY -> "card.birthday";
+                    case NEW_PEOPLE -> "card.newPeople";
+                }),
                         "reason", Text.of("cardOff." + reason.name())));
     }
 
@@ -218,7 +255,7 @@ public class SalonCardDesk {
             CardContent x = c.content();
             return new TeamCard(c.id(), c.shopId(), s.salonName(), s.shopCode(), c.kind(), x.design(), x.line(), x.words(),
                     x.photoFileId() == null ? null : urls.get(x.photoFileId()), x.madeWithAi(), x.link(), c.current(), c.on(),
-                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport(), s.fineAt());
+                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport(), s.fineAt(), c.hiddenAt());
         }).toList();
     }
 }

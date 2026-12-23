@@ -39,6 +39,8 @@ public record CardCheck(UUID id, UUID cardId, UUID shopId, UUID ownerId, CardKin
         SPEAKS,
         /** The AI found nothing, but our team took a picture or words of his off lately: a person looks at the next ones. */
         TAKEN_OFF,
+        /** The same while a card of his is hidden and nobody decided on it yet: one cut pixel makes the picture another file. */
+        HIDDEN,
         /** Many corner marks of QR codes: more than we read, and the AI saw no code. */
         QR_CODE
     }

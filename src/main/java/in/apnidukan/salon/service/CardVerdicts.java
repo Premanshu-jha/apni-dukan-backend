@@ -10,13 +10,13 @@ import in.apnidukan.salon.domain.CardCheck.By;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardContent;
-import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardOffReason;
 import in.apnidukan.salon.domain.CardPart;
 import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.SalonCard;
 import in.apnidukan.salon.repo.CardCheckStore;
 import in.apnidukan.salon.repo.CardCheckStore.Taken;
+import in.apnidukan.salon.repo.CardHideStore;
 import in.apnidukan.salon.repo.CardSendStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore.Next;
@@ -53,6 +53,7 @@ class CardVerdicts {
     private final CardCheckStore checks;
     private final SalonOwnCardStore cards;
     private final CardSendStore sends;
+    private final CardHideStore hides;
     private final CardChecks open;
     private final SalonOwnCards own;
     private final FileRefs files;
@@ -60,11 +61,13 @@ class CardVerdicts {
     private final Clock clock;
 
     CardVerdicts(ShopMemberships memberships, CardCheckStore checks, SalonOwnCardStore cards, CardSendStore sends,
+                 CardHideStore hides,
                  CardChecks open, SalonOwnCards own, FileRefs files, Notifications notifications, Clock clock) {
         this.memberships = memberships;
         this.checks = checks;
         this.cards = cards;
         this.sends = sends;
+        this.hides = hides;
         this.open = open;
         this.own = own;
         this.files = files;
@@ -122,6 +125,9 @@ class CardVerdicts {
         if (by != By.CODE && checks.takenOffSince(c.shopId(), c.ownerId(), now().minus(CardChecks.MONTH)) > 0) {
             // It passed the AI last time too: one cut pixel makes it another file
             return checks.toPerson(t, WhyPerson.TAKEN_OFF, now());
+        }
+        if (by != By.CODE && hides.anyHidden(c.shopId(), c.ownerId())) {
+            return checks.toPerson(t, WhyPerson.HIDDEN, now());
         }
         boolean ai = madeWithAi || c.content().own() && cards.foundMadeWithAi(c.shopId(), c.content().photoFileId());
         return pass(n, ai, () -> checks.passed(t, by, ai, now()));
@@ -275,6 +281,7 @@ class CardVerdicts {
         if (!cards.nextPassed(next, since, madeWithAi, now())) {
             throw new IllegalStateException("the next card changed while its salon was held");
         }
+        hides.inherit(card.id());
         boolean on = cards.current(card.shopId(), card.kind()).filter(own::isOn).isPresent();
         tell(card, partOf(card.content()), on ? "_ON" : "_READY", null);
         return true;
@@ -326,7 +333,6 @@ class CardVerdicts {
     }
 
     private void tell(SalonCard card, CardPart part, String what, String meanwhile) {
-        boolean visit = card.kind() == CardKind.NEXT_VISIT;
         boolean picture = part == CardPart.PICTURE;
         String type = TYPE + part.name() + what;
         String title = switch (what) {
@@ -341,14 +347,22 @@ class CardVerdicts {
         String body;
         Map<String, Text> values;
         if (meanwhile == null) {
-            body = "_ON".equals(what) ? visit ? "It goes with every come-back reminder." : "It goes with every birthday wish."
+            body = "_ON".equals(what) ? switch (card.kind()) {
+                case NEXT_VISIT -> "It goes with every come-back reminder.";
+                case BIRTHDAY -> "It goes with every birthday wish.";
+                case NEW_PEOPLE -> "New people nearby see it in turn with other salons.";
+            }
                     : "We checked it. Open your card to see when it goes out.";
             values = "_ON".equals(what) ? Map.of("where", Text.of("cardCheck.on." + card.kind().name())) : Map.of();
         } else {
             body = switch (meanwhile) {
                 case "earlier" -> "Your earlier card stays on.";
                 case "same" -> "Your card stays as it was.";
-                default -> visit ? "Your reminder goes with words only for now." : "Your wish goes with words only for now.";
+                default -> switch (card.kind()) {
+                    case NEXT_VISIT -> "Your reminder goes with words only for now.";
+                    case BIRTHDAY -> "Your wish goes with words only for now.";
+                    case NEW_PEOPLE -> "New people nearby don't see a card for now.";
+                };
             } + " See why.";
             values = Map.of("now", Text.of("cardCheck." + meanwhile));
         }

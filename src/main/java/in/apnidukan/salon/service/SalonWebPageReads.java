@@ -110,8 +110,7 @@ public class SalonWebPageReads {
                 null).get(salonId);
         CardFacts shown = BookingService.cardFacts(stored, today, minute, null);
         boolean paused = current.pausedAt(now);
-        List<SalonOffer> offers = current.setup().offersFrom(today).stream()
-                .filter(o -> !today.equals(o.endsOn()) || o.toMin() == null || o.toMin() > minute).toList();
+        List<SalonOffer> offers = stillToCome(current.setup(), today, minute);
         List<WebService> services = current.setup().bookable().stream()
                 .map(s -> service(current.setup(), s, offers)).toList();
         PublicPhotos.Links pictures = photos.of(salonId);
@@ -134,6 +133,12 @@ public class SalonWebPageReads {
                         shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin())))
                 .filter(Objects::nonNull).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(tomorrow);
         return Optional.of(new Facts(page, changesAt));
+    }
+
+    /** Its offers with time left: one whose last minute today is over isn't among them. */
+    static List<SalonOffer> stillToCome(SalonSetups.Setup setup, LocalDate today, int minute) {
+        return setup.offersFrom(today).stream()
+                .filter(o -> !today.equals(o.endsOn()) || o.toMin() == null || o.toMin() > minute).toList();
     }
 
     /**

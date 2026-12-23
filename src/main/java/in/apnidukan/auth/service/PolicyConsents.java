@@ -3,8 +3,11 @@ package in.apnidukan.auth.service;
 import in.apnidukan.auth.domain.User;
 import in.apnidukan.auth.repo.PolicyConsentStore;
 import in.apnidukan.auth.repo.UserRepository;
+import in.apnidukan.common.context.AdsConsent;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.privacy.SecurityLog;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -25,10 +28,12 @@ import java.util.UUID;
  * website, and a call from no Clozest app, need no consent here (the team works under its own terms).
  */
 @Service
-public class PolicyConsents {
+public class PolicyConsents implements AdsConsent {
 
     public static final String CUSTOMER = "CUSTOMER";
     public static final String PARTNER = "PARTNER";
+
+    private static final Logger log = LoggerFactory.getLogger(PolicyConsents.class);
 
     private final PolicyConsentStore store;
     private final UserRepository users;
@@ -36,16 +41,33 @@ public class PolicyConsents {
     private final Clock clock;
     private final String customerVersion;
     private final String partnerVersion;
+    /** The first version of the customer app's policy that names ads; null: none yet. */
+    private final String adsVersion;
 
     public PolicyConsents(PolicyConsentStore store, UserRepository users, SecurityLog securityLog, Clock clock,
                           @Value("${app.policy.customer-version}") String customerVersion,
-                          @Value("${app.policy.partner-version}") String partnerVersion) {
+                          @Value("${app.policy.partner-version}") String partnerVersion,
+                          @Value("${app.policy.ads-version}") String adsVersion) {
         this.store = store;
         this.users = users;
         this.securityLog = securityLog;
         this.clock = clock;
         this.customerVersion = checked("app.policy.customer-version", customerVersion);
         this.partnerVersion = checked("app.policy.partner-version", partnerVersion);
+        this.adsVersion = adsVersion.isBlank() ? null : checked("app.policy.ads-version", adsVersion);
+        if (this.adsVersion == null) {
+            log.info("app.policy.ads-version isn't set: nobody is shown salons' ads");
+        } else if (this.adsVersion.compareTo(this.customerVersion) > 0) {
+            log.warn("app.policy.ads-version is later than app.policy.customer-version: nobody can agree to it yet, so nobody "
+                    + "is shown salons' ads");
+        }
+    }
+
+    /** Agreed to that version or a later one, in the customer app: agreeing in the partner app says nothing of ads. */
+    @Override
+    @Transactional(readOnly = true)
+    public boolean given(UUID userId) {
+        return adsVersion != null && store.hasSince(userId, CUSTOMER, adsVersion);
     }
 
     private static String checked(String name, String version) {

@@ -22,7 +22,11 @@ public enum CardLine {
     /** Birthday: "Warm wishes from all of us." */
     WARM,
     /** Birthday: "Have a wonderful year ahead." */
-    YEAR;
+    YEAR,
+    /** To new people: "New here? Come and see us." */
+    NEW_HERE,
+    /** To new people: "Book your time before you come." */
+    BOOK_FIRST;
 
     /** SERVICES names this many services at most, and needs this many at least. */
     public static final int MOST_SERVICES = 3;

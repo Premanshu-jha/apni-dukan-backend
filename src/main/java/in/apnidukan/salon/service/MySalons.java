@@ -218,9 +218,12 @@ public class MySalons {
     }
 
     /** The card with its distance from this point, rounded as in the salon list. */
-    private static ShopCard away(ShopCard c, BigDecimal latitude, BigDecimal longitude) {
-        double metres = metres(latitude.doubleValue(), longitude.doubleValue(), c.latitude().doubleValue(),
-                c.longitude().doubleValue());
+    static ShopCard away(ShopCard c, BigDecimal latitude, BigDecimal longitude) {
+        return away(c, metres(latitude.doubleValue(), longitude.doubleValue(), c.latitude().doubleValue(),
+                c.longitude().doubleValue()));
+    }
+
+    static ShopCard away(ShopCard c, double metres) {
         return new ShopCard(c.id(), c.name(), c.addressLine(), c.area(), c.city(), c.pincode(), c.latitude(),
                 c.longitude(), c.status(), c.type(), c.shopPhotoFileId(), Math.round(metres / 100.0) / 10.0, metres,
                 c.category(), c.level(), c.brandName());
