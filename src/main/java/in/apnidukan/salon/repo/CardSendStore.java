@@ -59,7 +59,7 @@ public class CardSendStore {
     /**
      * A card as the person it went to may see it now.
      * @param available    our team didn't take it off, and the salon is live and still its owner's
-     * @param photoFileId  its photo while customers may see that one; null otherwise
+     * @param photoFileId  its photo while customers may see that one (an own picture: with the card); null otherwise
      * @param madeWithAi   that photo must say so
      * @param phoneOf      whose number it may show: null when it doesn't, or the owner switched it off since
      */
@@ -74,12 +74,14 @@ public class CardSendStore {
     /** This person's cards among these ids, sent after {@code oldest}. */
     public List<View> views(UUID userId, Collection<UUID> ids, Instant oldest) {
         return jdbc.query("SELECT d.id, d.shop_id, s.name, s.area, s.city, d.kind, d.line, d.services, d.reported_at, "
-                        + "c.design, c.words, c.made_with_ai AND d.photo_file_id = c.photo_file_id AS ai, c.link, c.link_site, c.link_page, "
+                        + "c.design, c.words, (c.made_with_ai AND d.photo_file_id = c.photo_file_id) "
+                        + "OR " + SalonOwnCardStore.KNOWN_AI + " AS ai, c.link, c.link_site, c.link_page, "
                         + "c.taken_off_at IS NULL AND c.ended_at IS NULL AND c.check_state = 'OK' AND s.status = 'APPROVED' "
                         + "AND " + SalonOwnCardStore.BY_ITS_OWNER + " AS available, "
                         + "CASE WHEN d.photo_file_id = COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) "
                         + "OR EXISTS (SELECT 1 FROM shop_photos p WHERE p.shop_id = s.id AND p.file_id = d.photo_file_id "
-                        + "AND p.kind = 'INSIDE' AND p.shown) THEN d.photo_file_id END AS photo, "
+                        + "AND p.kind = 'INSIDE' AND p.shown) OR (c.design = 0 AND c.photo_file_id = d.photo_file_id) "
+                        + "THEN d.photo_file_id END AS photo, "
                         + "CASE WHEN c.show_phone AND EXISTS (SELECT 1 FROM salon_cards n WHERE n.shop_id = c.shop_id "
                         + "AND n.kind = c.kind AND n.is_current AND n.show_phone AND n.owner_id = c.owner_id) "
                         + "THEN c.owner_id END AS phone_of "
@@ -146,6 +148,20 @@ public class CardSendStore {
                 + "AND reported_at IS NULL", AppointmentStore.at(now), reason, userId, id);
     }
 
+    /**
+     * Reports that a card isn't right to show, which our team wasn't emailed about: taken by this server. @return how many
+     */
+    public int takeUntold(Instant now) {
+        return jdbc.update("UPDATE salon_card_sends SET report_told_at = ? WHERE reported_at IS NOT NULL "
+                + "AND report_reason = 'NOT_RIGHT' AND report_told_at IS NULL", AppointmentStore.at(now));
+    }
+
+    /** The email reached nobody: told again in the next round. */
+    public void untold(Instant taken) {
+        jdbc.update("UPDATE salon_card_sends SET report_told_at = NULL WHERE reported_at IS NOT NULL AND report_told_at = ?",
+                AppointmentStore.at(taken));
+    }
+
     // ---------- totals ----------
 
     /** People, each once however many messages they got. Exact: only for rounding (PrivateTotal). */
@@ -155,7 +171,8 @@ public class CardSendStore {
 
     /**
      * What came of this owner's cards that were seen since then (ix_salon_card_sends_shown). "Booked": a booking they made
-     * at the salon after they saw it, within {@link #THEN_BOOKED}, and that wasn't cancelled.
+     * at the salon after they saw it, within {@link #THEN_BOOKED}, and that wasn't cancelled. Without the salon's own people:
+     * they know what they did themselves, so "5 or more" would tell them of the fifth.
      */
     public Map<CardKind, Totals> totals(UUID shopId, UUID ownerId, Instant since) {
         Map<CardKind, Totals> out = new EnumMap<>(CardKind.class);
@@ -167,7 +184,8 @@ public class CardSendStore {
                         + "AND a.kind = 'BOOKING' AND a.created_at >= d.shown_at AND a.created_at < d.shown_at "
                         + "+ make_interval(days => ?) AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', "
                         + "'CANCELLED_BY_SALON')) AS booked FROM salon_card_sends d JOIN salon_cards c ON c.id = d.card_id "
-                        + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ?) x GROUP BY kind",
+                        + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ? AND NOT EXISTS (SELECT 1 FROM "
+                        + "shop_members m WHERE m.shop_id = d.shop_id AND m.user_id = d.user_id)) x GROUP BY kind",
                 rs -> {
                     out.put(CardKind.valueOf(rs.getString("kind")), new Totals(rs.getInt("shown"), rs.getInt("opened"),
                             rs.getInt("link"), rs.getInt("called"), rs.getInt("booked")));

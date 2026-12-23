@@ -2,8 +2,8 @@ package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
-import in.apnidukan.salon.api.SalonRegistrationViews.RegistrationShown;
 import in.apnidukan.salon.domain.CardLine;
+import in.apnidukan.salon.domain.RegistrationKind;
 import in.apnidukan.salon.domain.SocialLink;
 
 import java.time.Instant;
@@ -27,8 +27,9 @@ public final class SalonWebPageViews {
      * @param pausedUntil       when the owner's pause ends; null: not paused, or no end is known
      * @param mapLink           directions to it
      * @param services          those customers can book, in the salon's order
-     * @param registration      the one line about the business's registration, never null
-     * @param frontPhotoUrl     its front photo, a link that doesn't run out; null: none (yet)
+     * @param registration      which paper the business has, never null
+     * @param frontPhotoUrl     its front photo, a link that doesn't run out; null: none (yet). A photo the owner said was made
+     *                          with AI is in none of these three: then the next one is here
      * @param insidePhotoUrls   as frontPhotoUrl, at most 6, in order
      * @param previewPhotoUrl   the picture for a link's preview; null: none may be used
      * @param card              the salon's own card for the next visit, while it goes with its reminders; null: none
@@ -39,7 +40,7 @@ public final class SalonWebPageViews {
      */
     public record WebPage(UUID id, String name, String area, String city, SalonCategory category, WebRating rating,
                           WebHours hours, boolean takingBookings, Instant pausedUntil, String mapLink,
-                          List<WebService> services, RegistrationShown registration, String frontPhotoUrl,
+                          List<WebService> services, WebRegistration registration, String frontPhotoUrl,
                           List<String> insidePhotoUrls, String previewPhotoUrl, WebCard card, SocialLink link,
                           long shopNumber, WebDay day, long keepSeconds) {
 
@@ -52,6 +53,13 @@ public final class SalonWebPageViews {
             return new WebPage(id, name, area, city, category, rating, hours, takingBookings, pausedUntil, mapLink, services,
                     registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, card, link, shopNumber, asked, seconds);
         }
+    }
+
+    /**
+     * Only which paper, never the number: anybody can read this page, and an owner's GST number holds his PAN. The app
+     * shows it, where people book.
+     */
+    public record WebRegistration(RegistrationKind.Shown paper) {
     }
 
     /**

@@ -16,6 +16,7 @@ import in.apnidukan.salon.api.SalonWebPageViews.WebHours;
 import in.apnidukan.salon.api.SalonWebPageViews.WebOffer;
 import in.apnidukan.salon.api.SalonWebPageViews.WebPage;
 import in.apnidukan.salon.api.SalonWebPageViews.WebRating;
+import in.apnidukan.salon.api.SalonWebPageViews.WebRegistration;
 import in.apnidukan.salon.api.SalonWebPageViews.WebService;
 import in.apnidukan.salon.api.SalonWebPageViews.WebTime;
 import in.apnidukan.salon.domain.Availability;
@@ -114,42 +115,60 @@ public class SalonWebPageReads {
         List<WebService> services = current.setup().bookable().stream()
                 .map(s -> service(current.setup(), s, offers)).toList();
         PublicPhotos.Links pictures = photos.of(salonId);
+        Photos shownPhotos = saidNothing(pictures, ownCards.madeWithAi(salonId));
         // Nothing to come back for while it takes no bookings
         SalonOwnCards.Going own = current.closedAt(now) ? null : ownCards.onWebPage(salonId).orElse(null);
         WebPage page = new WebPage(card.id(), card.name(), card.area(), card.city(), card.category(),
                 rating(shown.rating()), hours(shown, stored, minute), !current.closedAt(now),
                 // A salon that takes none for another reason has no end to name
                 paused && !current.lapsedAt(now) ? current.pausedUntil() : null, SalonNotices.mapLink(card), services,
-                registrations.shown(salonId), pictures.front(), pictures.inside(), preview(pictures, ownCards.madeWithAi(salonId)),
-                own == null ? null : card(own, pictures), own == null ? null : own.card().content().link(),
+                new WebRegistration(registrations.shown(salonId).paper()),
+                shownPhotos.front(), shownPhotos.inside(), shownPhotos.front(),
+                card(own, pictures), own == null ? null : own.card().content().link(),
                 links.number(salonId), null, 0);
-        // shown.today() is there only with stored hours
-        Instant changesAt = Stream.of(tomorrow, paused ? current.pausedUntil() : null,
+        // shown.today() is there only with stored hours; an offer's last minute today ends its price on the page
+        Stream<Instant> offersEnd = offers.stream().filter(o -> today.equals(o.endsOn()) && o.toMin() != null)
+                .map(o -> midnight.plusSeconds(60L * o.toMin()));
+        Instant changesAt = Stream.concat(offersEnd, Stream.of(tomorrow, paused ? current.pausedUntil() : null,
                         shown.today() == null ? null : midnight.plusSeconds(60L * stored.openMin()),
-                        shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin()))
+                        shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin())))
                 .filter(Objects::nonNull).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(tomorrow);
         return Optional.of(new Facts(page, changesAt));
     }
 
-    /** Its photo is one of the salon's own, so it has a public copy already; while that isn't up, the card has none. */
+    /**
+     * Its photo is one of the salon's, so it has a public copy already; while that isn't up, the card has none. A card that
+     * is only his own picture waits for its copy (PublicPhotosJob, a minute): null until then.
+     */
     private static WebCard card(SalonOwnCards.Going own, PublicPhotos.Links pictures) {
+        if (own == null) {
+            return null;
+        }
         String photo = own.photoFileId() == null ? null : pictures.byFile().get(own.photoFileId());
+        if (photo == null && own.card().content().own()) {
+            return null;
+        }
         return new WebCard(own.card().content().design(), own.line(), own.card().content().words(), own.services(), photo,
                 photo != null && own.madeWithAi());
     }
 
     /**
-     * The front photo, unless the owner said on a card that it was made with AI: a link's preview can't say that. Then the
-     * first other photo.
+     * The salon's photos, the front one first, without those the owner said on a card were made with AI: neither the row, nor
+     * the front place, nor a link's preview says so. Only his card shows such a photo, with its label. The next photo takes
+     * the place of such a front one; while a front photo's copy isn't up yet, the place stays empty.
      */
-    static String preview(PublicPhotos.Links pictures, Set<UUID> madeWithAi) {
-        if (madeWithAi.isEmpty()) {
-            return pictures.front();
-        }
+    static Photos saidNothing(PublicPhotos.Links pictures, Set<UUID> madeWithAi) {
         Set<String> not = madeWithAi.stream().map(pictures.byFile()::get).filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-        return Stream.concat(Stream.ofNullable(pictures.front()), pictures.inside().stream()).filter(p -> !not.contains(p))
-                .findFirst().orElse(null);
+        List<String> inside = pictures.inside().stream().filter(p -> !not.contains(p)).toList();
+        if (pictures.front() == null || !not.contains(pictures.front())) {
+            return new Photos(pictures.front(), inside);
+        }
+        return new Photos(inside.isEmpty() ? null : inside.get(0), inside.stream().skip(1).toList());
+    }
+
+    /** @param front null: none, or not up yet */
+    record Photos(String front, List<String> inside) {
     }
 
     private static WebRating rating(RatingSummary r) {

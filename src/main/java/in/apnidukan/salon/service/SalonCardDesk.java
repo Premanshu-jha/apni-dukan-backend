@@ -9,6 +9,7 @@ import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakenOff;
 import in.apnidukan.salon.api.SalonOwnCardViews.TeamCard;
+import in.apnidukan.salon.domain.CardCheck;
 import in.apnidukan.salon.domain.CardContent;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.CardOffReason;
@@ -21,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -41,6 +43,7 @@ public class SalonCardDesk {
     /** The partner app's page of the salon's cards. */
     static final String PAGE = "/salon/cards";
     static final int LISTED = 50;
+    private static final Duration OFF_LISTED = Duration.ofDays(30);
 
     private final UserDirectory users;
     private final ShopMemberships memberships;
@@ -48,10 +51,12 @@ public class SalonCardDesk {
     private final CardSendStore sends;
     private final FileRefs files;
     private final Notifications notifications;
+    private final CardVerdicts verdicts;
     private final Clock clock;
 
-    public SalonCardDesk(UserDirectory users, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
-                         FileRefs files, Notifications notifications, Clock clock) {
+    SalonCardDesk(UserDirectory users, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
+                  FileRefs files, Notifications notifications, CardVerdicts verdicts, Clock clock) {
+        this.verdicts = verdicts;
         this.users = users;
         this.memberships = memberships;
         this.store = store;
@@ -66,6 +71,25 @@ public class SalonCardDesk {
     public List<TeamCard> reported(UUID adminId) {
         requireSupport(adminId);
         return views(store.reported(LISTED));
+    }
+
+    /** What our team took off in the last 30 days and can still put back, the latest first. */
+    @Transactional(readOnly = true)
+    public List<TeamCard> takenOff(UUID adminId) {
+        requireSupport(adminId);
+        return views(store.takenOffByUs(clock.instant().minus(OFF_LISTED), LISTED));
+    }
+
+    /**
+     * Nothing wrong with it: off the reported list and its notifications until somebody tells us again. A report that came
+     * after the one he looked at keeps it there. Neither the salon nor who reported is told.
+     */
+    @Transactional
+    public TeamCard fine(UUID adminId, UUID cardId, Instant lastReport) {
+        requireSupport(adminId);
+        find(cardId);
+        store.fine(cardId, lastReport, adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+        return view(cardId);
     }
 
     /** One salon's cards: those now, taken off, or still in someone's messages. */
@@ -102,6 +126,39 @@ public class SalonCardDesk {
         return view(cardId);
     }
 
+    /** Off everywhere, and nobody gets a link to its picture any more. Own pictures only. Returns the picture. */
+    @Transactional
+    public UUID lock(UUID adminId, UUID cardId) {
+        requireSupport(adminId);
+        SalonCard card = find(cardId);
+        if (!card.content().own()) {
+            throw SalonCalendar.invalid("cardId", "isn't an own picture; for one of the salon's photos, take the card off "
+                    + "and suspend the salon");
+        }
+        takeOff(adminId, cardId, CardOffReason.PICTURE);
+        verdicts.lock(card.content().photoFileId(), card.shopId(), card.ownerId(), CardCheck.WhyLocked.TEAM, adminId);
+        return card.content().photoFileId();
+    }
+
+    @Transactional(readOnly = true)
+    public TeamCard card(UUID adminId, UUID cardId) {
+        requireSupport(adminId);
+        return view(cardId);
+    }
+
+    /** Its photo was made with AI, somebody told us: every card of the salon with it says so from now on. */
+    @Transactional
+    public TeamCard madeWithAi(UUID adminId, UUID cardId) {
+        requireSupport(adminId);
+        SalonCard card = find(cardId);
+        if (card.content().photoFileId() == null) {
+            throw SalonCalendar.invalid("cardId", "this card has no photo");
+        }
+        memberships.lockOwner(card.shopId(), card.ownerId());
+        notifications.listsChanged(sends.peopleWith(store.markMadeWithAi(card.shopId(), card.content().photoFileId())));
+        return view(cardId);
+    }
+
     /** Undoes a wrong take-off, and all that went with it. The owner turns the card on again himself. */
     @Transactional
     public TeamCard putBack(UUID adminId, UUID cardId) {
@@ -110,12 +167,16 @@ public class SalonCardDesk {
         memberships.lockOwner(card.shopId(), card.ownerId());
         SalonCard now = find(cardId);
         if (now.takenOff() != null) {
+            if (now.content().photoFileId() != null && store.lockedPicture(now.content().photoFileId())) {
+                throw new ApiException(HttpStatus.CONFLICT, "PICTURE_LOCKED",
+                        "Its picture is locked. Only a super admin can end that, by the written procedure.");
+            }
             notifications.listsChanged(sends.peopleWith(store.putBack(now)));
         }
         return view(cardId);
     }
 
-    private static Notice notice(SalonCard c, CardOffReason reason, Instant now) {
+    static Notice notice(SalonCard c, CardOffReason reason, Instant now) {
         boolean visit = c.kind() == CardKind.NEXT_VISIT;
         String why = switch (reason) {
             case PICTURE -> "its picture isn't right to show";
@@ -157,7 +218,7 @@ public class SalonCardDesk {
             CardContent x = c.content();
             return new TeamCard(c.id(), c.shopId(), s.salonName(), s.shopCode(), c.kind(), x.design(), x.line(), x.words(),
                     x.photoFileId() == null ? null : urls.get(x.photoFileId()), x.madeWithAi(), x.link(), c.current(), c.on(),
-                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport());
+                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport(), s.fineAt());
         }).toList();
     }
 }

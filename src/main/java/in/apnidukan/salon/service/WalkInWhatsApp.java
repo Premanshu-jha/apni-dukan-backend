@@ -775,7 +775,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
      * and the message reads complete without it (an app that doesn't know cards shows only the message).
      */
     private String line(UUID shopId, String kind, in.apnidukan.salon.repo.CardSendStore.Outgoing card) {
-        return card != null ? "" : VisitFollowUpJob.lineValue(lines.of(shopId).get(kind));
+        String own = card != null ? null : lines.of(shopId).get(kind);
+        // One saved before prices were refused doesn't go either
+        return in.apnidukan.salon.domain.PriceWords.in(own) ? "" : VisitFollowUpJob.lineValue(own);
     }
 
     /** The app's page a message opens, with its card's id. */

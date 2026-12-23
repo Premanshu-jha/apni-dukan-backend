@@ -224,6 +224,8 @@ class PublicPhotosIntegrationTest {
         assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(front));
         assertThat(field(web("card"), "madeWithAi")).isEqualTo(true);
         assertThat(web("previewPhotoUrl")).as("a preview can't say it was made with AI").isEqualTo(AT + key(inside.get(0)));
+        assertThat(web("frontPhotoUrl")).as("nor do the front place and the row").isEqualTo(AT + key(inside.get(0)));
+        assertThat(web("insidePhotoUrls")).isEqualTo(List.of(AT + key(inside.get(1))));
         card(inside.get(1), false);
         assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(inside.get(1)));
         assertThat(web("previewPhotoUrl")).isEqualTo(AT + key(front));
@@ -237,7 +239,53 @@ class PublicPhotosIntegrationTest {
         assertThat(publicKeys()).hasSize(3).doesNotContain(gone);
     }
 
+    @Test
+    void aPhotoMadeWithAiSaysSoWhereverItShowsAndNeverStandsForTheSalon() {
+        approvedFirst();
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now()) ON CONFLICT (shop_id) "
+                + "DO UPDATE SET plan = 'GROW'", salon);
+        job.runOnce();
+        // He said so on the birthday card only
+        Reply r = put("/salon/cards/BIRTHDAY", Map.of("design", 6, "line", "WARM", "photoFileId", front, "madeWithAi", true),
+                owner);
+        assertThat(r.status()).as(r.text()).isEqualTo(200);
+        assertThat(web("frontPhotoUrl")).isEqualTo(AT + key(inside.get(0)));
+        assertThat(web("previewPhotoUrl")).isEqualTo(AT + key(inside.get(0)));
+        card(front, false);
+        assertThat(field(web("card"), "madeWithAi")).as("chosen without the tick").isEqualTo(true);
+        card(inside.get(0), false);
+        assertThat(field(web("card"), "madeWithAi")).isEqualTo(false);
+        jdbc.update("DELETE FROM shop_photos WHERE file_id = ?", inside.get(0));   // the front one goes in its place
+        assertThat(field(web("card"), "photoUrl")).isEqualTo(AT + key(front));
+        assertThat(field(web("card"), "madeWithAi")).as("in another's place").isEqualTo(true);
+        // Our team found it: it stays so when he changes the card
+        assertThat(call(HttpMethod.DELETE, "/salon/cards/BIRTHDAY", null, owner).status()).isEqualTo(200);
+        assertThat(web("frontPhotoUrl")).isEqualTo(AT + key(front));
+        card(front, false);
+        UUID card = jdbc.queryForObject("SELECT id FROM salon_cards WHERE is_current", UUID.class);
+        assertThat(post("/admin/salon-cards/" + card + "/made-with-ai", null, admin).status()).isEqualTo(200);
+        card(inside.get(1), false);
+        assertThat(web("frontPhotoUrl")).isEqualTo(AT + key(inside.get(1)));
+        assertThat(web("previewPhotoUrl")).isEqualTo(AT + key(inside.get(1)));
+    }
+
+    /** The check of own pictures and words is off here, as on a server without its settings. */
+    @Test
+    void withTheCheckOffOwnWordsAndPicturesWaitForNobodyTheyAreRefused() {
+        approvedFirst();
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now()) ON CONFLICT (shop_id) "
+                + "DO UPDATE SET plan = 'GROW'", salon);
+        Reply r = put("/salon/cards/NEXT_VISIT", Map.of("design", 2, "words", "Come and see"), owner);
+        assertThat(r.status()).isEqualTo(409);
+        assertThat(field(r.body(), "code")).isEqualTo("CARD_CHECK_OFF");
+        card(front, false);   // ready cards work
+    }
+
     private void card(UUID photo, boolean ai) {
+        jdbc.update("INSERT INTO salon_services (id, shop_id, name, duration_min, price_paise, price_is_from, active, "
+                + "sort_order, return_after_days, icon, version, created_at, updated_at) SELECT gen_random_uuid(), ?, 'Haircut', 30, "
+                + "20000, false, true, 0, 21, 'HAIRCUT', 0, now(), now() WHERE NOT EXISTS (SELECT 1 FROM salon_services WHERE "
+                + "shop_id = ?)", salon, salon);   // without a come-back time no card goes out
         Reply r = put("/salon/cards/NEXT_VISIT", Map.of("design", 1, "line", "SOON", "photoFileId", photo, "madeWithAi", ai),
                 owner);
         assertThat(r.status()).as(r.text()).isEqualTo(200);

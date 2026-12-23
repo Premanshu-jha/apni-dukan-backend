@@ -41,6 +41,11 @@ public class FileRefService implements FileRefs {
     /** The extra minutes may not be fewer than this: a link handed out at the end of the hour must still be usable. */
     static final Duration MIN_LEFT = Duration.ofMinutes(15);
     static final int MAX_CACHED = 20_000;
+    /**
+     * A card's own picture must be gone soon after our team takes it off: its links work 30 minutes from the start of the
+     * quarter of an hour, so at least 15 more, and stay the same meanwhile.
+     */
+    static final Duration OWN_PICTURE = Duration.ofMinutes(30);
 
     /** A link and the hour it was signed for. */
     private record Cached(String url, Instant hour) {
@@ -85,6 +90,37 @@ public class FileRefService implements FileRefs {
     }
 
     @Override
+    @Transactional
+    public void lockAway(UUID fileId, boolean locked) {
+        deletions.lockAway(fileId, locked);
+        cache.invalidate(fileId);
+        downloads.invalidate(fileId);
+    }
+
+    @Override
+    @Transactional
+    public void holdBytes(String storageKey, boolean held) {
+        if (held) {
+            deletions.done(storageKey);
+        } else {
+            Instant now = clock.instant();
+            deletions.queueRetained(storageKey, now, now.plus(Retention.KEEP));
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<String> storageKey(UUID fileId) {
+        return repository.findById(fileId).map(StoredFile::getStorageKey);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean saysMadeWithAi(UUID fileId) {
+        return repository.findById(fileId).filter(StoredFile::isMadeWithAi).isPresent();
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds) {
         java.util.Map<UUID, FileRef> out = new java.util.HashMap<>();
@@ -107,7 +143,7 @@ public class FileRefService implements FileRefs {
         if (cached != null) {
             return cached;
         }
-        StoredFile file = repository.findById(fileId).orElseThrow();
+        StoredFile file = repository.findById(fileId).filter(f -> !f.isLocked()).orElseThrow();
         return sign(file, hour);
     }
 
@@ -128,7 +164,9 @@ public class FileRefService implements FileRefs {
         if (!missing.isEmpty()) {
             // Signing is done in memory (no call to R2), so only the database read needs batching
             for (StoredFile f : repository.findAllById(missing)) {
-                out.put(f.getId(), sign(f, hour));
+                if (!f.isLocked()) {
+                    out.put(f.getId(), sign(f, hour));
+                }
             }
         }
         return out;
@@ -150,6 +188,9 @@ public class FileRefService implements FileRefs {
         }
         if (!missing.isEmpty()) {
             for (StoredFile f : repository.findAllById(missing)) {
+                if (f.isLocked()) {
+                    continue;
+                }
                 String name = safeDownloadName(f.getOriginalName());
                 String url = storage.signedLinkAt(f.getStorageKey(), hour, linkValidity, name);
                 downloads.put(f.getId(), new Cached(url, hour));
@@ -162,7 +203,7 @@ public class FileRefService implements FileRefs {
     @Override
     @Transactional(readOnly = true)
     public Optional<String> downloadLinkFor(UUID fileId, Duration validFor) {
-        return repository.findById(fileId).map(f -> storage.signedLinkAt(f.getStorageKey(), clock.instant(),
+        return repository.findById(fileId).filter(f -> !f.isLocked()).map(f -> storage.signedLinkAt(f.getStorageKey(), clock.instant(),
                 validFor, safeDownloadName(f.getOriginalName())));
     }
 
@@ -214,7 +255,8 @@ public class FileRefService implements FileRefs {
     /** The kinds a closed shop's profile is made of (photos, video, registration documents). */
     static final java.util.Set<in.apnidukan.files.domain.FilePurpose> PROFILE = java.util.EnumSet.of(
             in.apnidukan.files.domain.FilePurpose.SHOP_PHOTO, in.apnidukan.files.domain.FilePurpose.OWNER_PHOTO,
-            in.apnidukan.files.domain.FilePurpose.STAFF_PHOTO, in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
+            in.apnidukan.files.domain.FilePurpose.STAFF_PHOTO, in.apnidukan.files.domain.FilePurpose.CARD_PHOTO,
+            in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
             in.apnidukan.files.domain.FilePurpose.REG_DOC);
 
     @Override
@@ -222,7 +264,9 @@ public class FileRefService implements FileRefs {
     public java.util.List<String> retireProfileFiles(UUID shopId) {
         java.util.List<String> keys = new java.util.ArrayList<>();
         for (StoredFile f : repository.findByShopIdAndPurposeIn(shopId, PROFILE)) {
-            retire(f.getId()).ifPresent(keys::add);
+            if (!f.isLocked()) {   // kept as it is, until a super admin ends the lock
+                retire(f.getId()).ifPresent(keys::add);
+            }
         }
         return keys;
     }
@@ -230,7 +274,7 @@ public class FileRefService implements FileRefs {
     @Override
     @Transactional
     public Optional<String> retire(UUID fileId) {
-        return repository.findById(fileId).map(f -> {
+        return repository.findById(fileId).filter(f -> !f.isLocked()).map(f -> {
             if (f.getShopId() == null) {
                 repository.deleteById(f.getId());   // a ticket file: a person's, no shop
             } else {
@@ -272,6 +316,12 @@ public class FileRefService implements FileRefs {
     }
 
     private String sign(StoredFile file, Instant hour) {
+        if (file.getPurpose() == in.apnidukan.files.domain.FilePurpose.CARD_PHOTO) {
+            // Only this kind can be locked away: always read again, so no server goes on giving its link
+            Instant now = clock.instant();
+            return storage.signedLinkAt(file.getStorageKey(), now.minusSeconds(Math.floorMod(now.getEpochSecond(), 900))
+                    .truncatedTo(ChronoUnit.SECONDS), OWN_PICTURE);
+        }
         String url = storage.signedLinkAt(file.getStorageKey(), hour, linkValidity);
         cache.put(file.getId(), new Cached(url, hour));
         return url;

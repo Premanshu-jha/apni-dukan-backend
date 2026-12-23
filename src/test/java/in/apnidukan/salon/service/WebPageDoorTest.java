@@ -65,21 +65,24 @@ class WebPageDoorTest {
     }
 
     @Test
-    void overTheLimitItIs429AndAWrongSecretNeverCounts() {
+    void onlyWhatIsWorkedOutCountsAndOverTheLimitItIs429() {
         WebPageDoor door = door(true, SECRET);
+        door.check(SECRET);
         assertThat(refused(door, "wrong").getCode()).isEqualTo("BAD_SECRET");
         verifyNoInteractions(limits);
         when(limits.tryHit(anyString(), anyInt(), any())).thenReturn(false);
         when(limits.secondsLeft(anyString())).thenReturn(17L);
-        ApiException e = refused(door, SECRET);
+        ApiException e = catchThrowableOfType(ApiException.class, door::count);
         assertThat(e.getStatus().value()).isEqualTo(429);
         assertThat(e.getRetryAfterSeconds()).isEqualTo(17);
+        assertThat(catchThrowableOfType(ApiException.class, door::countUnknown).getStatus().value()).isEqualTo(429);
     }
 
     @Test
     void withoutRedisTheReadGoesOn() {
         WebPageDoor door = door(true, SECRET);
         when(limits.tryHit(anyString(), anyInt(), any())).thenThrow(new QueryTimeoutException("Redis"));
-        assertThatCode(() -> door.check(SECRET)).doesNotThrowAnyException();
+        assertThatCode(door::count).doesNotThrowAnyException();
+        assertThatCode(door::countUnknown).doesNotThrowAnyException();
     }
 }

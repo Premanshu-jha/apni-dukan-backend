@@ -6,7 +6,7 @@ import java.util.UUID;
 /**
  * One version of a salon's card (salon_cards, V290). Its content never changes; a change is another version.
  * @param ownerId  who chose it
- * @param check    whether its words and picture may go out; OK for all of them until they are checked first
+ * @param check    whether its own words and picture may go out; the salon's card now is always OK (V291)
  * @param current  the salon's card of this kind now (an earlier one lives on in the messages it went with)
  * @param onSince  since when it goes with the messages; null: he stopped it
  * @param takenOff our team took it off; null: it didn't

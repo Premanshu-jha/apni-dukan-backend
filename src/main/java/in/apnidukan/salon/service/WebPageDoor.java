@@ -25,10 +25,14 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>switched off, or no secret set: 503 WEB_PAGE_OFF;</li>
  *   <li>no secret sent, or a wrong one: 403 BAD_SECRET (compared in constant time; logged at most once a minute, never the
  *       value);</li>
- *   <li>more than so many reads in this minute, all of them together: 429 TOO_MANY_REQUESTS. A visitor's own limit is
- *       Cloudflare's: every read here comes from our website.</li>
  * </ol>
- * After any of them the website shows its general page.
+ * After either the website shows its general page.
+ *
+ * <p>Then what costs us something is counted, in a minute and all visitors together (a visitor's own limit is Cloudflare's:
+ * every read here comes from our website): a live salon's page or day worked out ({@link #count}, 429 TOO_MANY_REQUESTS), and,
+ * under a small number of its own, a link looked up that names no live salon ({@link #countUnknown}, 429 too: a salon approved
+ * a moment ago may be behind it, so it isn't called gone). An answer we still have,
+ * and a link known to be made up, count for nothing: one visitor can't use up everybody's.
  */
 @Component
 public class WebPageDoor {
@@ -39,6 +43,9 @@ public class WebPageDoor {
     /** A shorter secret could be guessed: it counts as none. */
     static final int SHORTEST = 32;
     private static final String KEY = "salon-web-page";
+    private static final String UNKNOWN = "salon-web-page-unknown";
+    /** New salons, and ones that are gone: a handful a minute. */
+    static final int UNKNOWN_PER_MINUTE = 120;
     private static final long REPORT_EVERY_MILLIS = 60_000;
 
     private final boolean enabled;
@@ -73,17 +80,30 @@ public class WebPageDoor {
             report();
             throw new ApiException(HttpStatus.FORBIDDEN, "BAD_SECRET", "Not our website's secret.");
         }
+    }
+
+    /** One page or day of a live salon is being worked out. 429 TOO_MANY_REQUESTS. */
+    void count() {
+        count(KEY, perMinute);
+    }
+
+    private void count(String key, int most) {
         try {
-            if (!limits.tryHit(KEY, perMinute, Duration.ofMinutes(1))) {
+            if (!limits.tryHit(key, most, Duration.ofMinutes(1))) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
                         "Too many salon pages at once. Wait a few seconds and try again.")
-                        .retryAfter(limits.secondsLeft(KEY));
+                        .retryAfter(limits.secondsLeft(key));
             }
         } catch (DataAccessException redisDown) {
             // Not counted: how many are worked out at once is still limited (SalonWebPage)
             log.warn("Redis didn't answer the web-page count ({}); letting it through",
                     redisDown.getClass().getSimpleName());
         }
+    }
+
+    /** A link that names no live salon we know of is being looked up. 429 TOO_MANY_REQUESTS. */
+    void countUnknown() {
+        count(UNKNOWN, UNKNOWN_PER_MINUTE);
     }
 
     private boolean matches(String sent) {

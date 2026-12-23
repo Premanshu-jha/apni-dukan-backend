@@ -11,10 +11,25 @@ public interface FileRefs {
 
     Optional<FileRef> find(UUID fileId);
 
+    /** Whether the file, as it was uploaded, said inside that it was made with AI; looked for in a card's own picture only. */
+    boolean saysMadeWithAi(UUID fileId);
+
+    /**
+     * Locks a card's own picture away, or ends that: while it is locked nobody gets a link to it, whoever asks, and no
+     * closing, hand-over or clean-up deletes it. A link given before works until it runs out (30 minutes at most).
+     */
+    void lockAway(UUID fileId, boolean locked);
+
+    /** The same for the bytes of one whose file is gone already: never deleted, or (false) a year from now as others are. */
+    void holdBytes(String storageKey, boolean held);
+
+    /** Where its bytes lie, for the written procedure about a locked picture. */
+    Optional<String> storageKey(UUID fileId);
+
     /** Several files by id, in one read; unknown ones are left out. */
     java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds);
 
-    /** A link that opens the file for at least 15 more minutes, at most an hour (signed R2 URL; FileRefService). */
+    /** A link that opens the file for at least 15 more minutes (signed R2 URL; FileRefService); a card's own picture 30 at most. */
     String link(UUID fileId);
 
     /** Links for many files with one database read (lists of shops); files that no longer exist are left out. */
@@ -67,7 +82,7 @@ public interface FileRefs {
     Optional<String> retire(UUID fileId);
 
     /**
-     * A closed shop's photos (shop, owner, barbers), video and registration documents, every one it ever uploaded,
+     * A closed shop's photos (shop, owner, barbers, its card), video and registration documents, every one it ever uploaded,
      * retired as {@link #retire} does; returns their storage keys. Nothing may still point at them (the shop's and
      * the barbers' columns are cleared first). Other files (a kirana's bills) stay: they are the business's records.
      */
@@ -82,7 +97,7 @@ public interface FileRefs {
 
     /**
      * @param shopId      null for a ticket file (it belongs to a person)
-     * @param purpose     SHOP_PHOTO, OWNER_PHOTO, STAFF_PHOTO, SHOP_VIDEO, REG_DOC, BILL, RECEIPT, TICKET_FILE or
+     * @param purpose     SHOP_PHOTO, OWNER_PHOTO, STAFF_PHOTO, CARD_PHOTO, SHOP_VIDEO, REG_DOC, BILL, RECEIPT, TICKET_FILE or
      *                    PRODUCT_PHOTO
      * @param contentType e.g. image/jpeg
      * @param uploadedBy  who sent it

@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.MonthDay;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -202,7 +203,7 @@ public class SalonWhatsApp {
      * Sets the salon's lines (owner, Grow and Pro: 409 PLAN_FEATURE otherwise; removing them, any plan): a field left out
      * stays, an empty one removes the line. Each is used from the next message that goes, also those already waiting. 400 VALIDATION_FAILED
      * naming the field for more than {@value #LINE_MAX} characters, a line break, a hidden or direction-changing
-     * character, a link, or a run of 6 or more digits (a phone number).
+     * character, a link, or a run of 6 or more digits (a phone number); 400 LINE_PRICE (details.field) for a price or a discount.
      */
     @Transactional
     public MessageLines setMessageLines(UUID userId, String comeBack, String birthday) {
@@ -237,6 +238,10 @@ public class SalonWhatsApp {
                 new in.apnidukan.common.text.TextCleaner.TextField(field, 1, LINE_MAX), typed);
         if (in.apnidukan.common.notify.LockScreenName.hasLink(clean)) {
             throw SalonCalendar.invalid(field, "can't have a link or a web or email address");
+        }
+        if (in.apnidukan.salon.domain.PriceWords.in(clean)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "LINE_PRICE", "Prices and discounts go in Offers, not in this line.",
+                    Map.of("field", field, field, "can't have a price or a discount"));   // the second: apps from before
         }
         if (WalkInWhatsApp.SIX_DIGITS.matcher(clean).find()) {   // the WhatsApp values' check: 98765/43210 too
             throw SalonCalendar.invalid(field, "can't have a phone number or 6 or more digits");
