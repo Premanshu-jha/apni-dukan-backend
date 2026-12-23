@@ -623,7 +623,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 ? store.onlineComeBackAccount(visit.get().customerId(), m.shopId())
                 : store.comeBackAccount(m.shopId(), m.phone());
         if (account.isEmpty()) {
-            return Decision.skip("NO_APP");   // deleted, switched off or joined the salon since: no WhatsApp instead
+            return Decision.skip("NO_APP");   // deleted, switched off, stopped or joined the salon since: no WhatsApp instead
         }
         Decision window = comeBackWindow(m.shopId(), now);
         if (window != null) {
@@ -651,9 +651,11 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (!plans.plan(m.shopId()).includes(SalonPlan.GROW)) {
             return Decision.skip("PLAN");
         }
-        Optional<UUID> account = store.accountOf(m.phone());
+        Optional<UUID> account = store.wishAccount(m.shopId(), m.phone());
         if (account.isEmpty()) {
-            return Decision.skip("NO_ACCOUNT");   // deleted, or its number changed, since it was queued
+            // Deleted, its number changed, or this salon's messages stopped since it was queued: one reason for all, so
+            // the row doesn't tell who stopped a salon
+            return Decision.skip("NO_ACCOUNT");
         }
         Decision timing = wishTiming(m, now);
         return timing != null ? timing : Decision.inApp(wishNotice(account.get(), m, now));

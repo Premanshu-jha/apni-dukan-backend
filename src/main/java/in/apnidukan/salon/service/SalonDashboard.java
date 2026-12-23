@@ -17,6 +17,7 @@ import in.apnidukan.salon.api.SalonDashboardResponses.IncomeView;
 import in.apnidukan.salon.api.SalonDashboardResponses.IncomeYearView;
 import in.apnidukan.salon.api.SalonDashboardResponses.MonthView;
 import in.apnidukan.salon.api.SalonDashboardResponses.RingView;
+import in.apnidukan.salon.api.SalonDashboardResponses.SavedBy;
 import in.apnidukan.salon.api.SalonDashboardResponses.ServiceItem;
 import in.apnidukan.salon.api.SalonDashboardResponses.VisitsDay;
 import in.apnidukan.salon.api.SalonDashboardResponses.VisitsView;
@@ -143,7 +144,8 @@ public class SalonDashboard {
 
     /** What the 5-minute cache keeps for a salon: the facts Visits needs too, and the heavier sections. */
     private record Core(LocalDate approvedOn, Map<Integer, BusyHours.Open> hours, boolean hasAny, boolean default14,
-                        BusyView busy, RingView customers, DueView due, BackView back, IncomeView income) {
+                        BusyView busy, RingView customers, DueView due, BackView back, IncomeView income,
+                        SavedBy saved) {
 
         Core {
             hours = Map.copyOf(hours);
@@ -246,7 +248,7 @@ public class SalonDashboard {
                 : null;
         return new DashboardView(plan.name(), now, approvedOn, hasAny, core.default14(),
                 new VisitsView(shownWeek, thisMonday, earliestWeek, days), core.busy(), core.customers(), core.due(),
-                core.back(), core.income(), monthView);
+                core.back(), core.income(), monthView, core.saved());
     }
 
     /**
@@ -311,7 +313,8 @@ public class SalonDashboard {
                     .map(m -> new BackMonth(YearMonth.from(m.month()).toString(), m.back(), m.total())).toList());
         }
         IncomeView income = plan.includes(SalonPlan.PRO) ? income(shopId, now, today, approvedOn) : null;
-        return new Core(approvedOn, hours, hasAny, default14, busy, ring, due, back, income);
+        return new Core(approvedOn, hours, hasAny, default14, busy, ring, due, back, income,
+                SavedBy.of(store.savedBy(shopId)));
     }
 
     /**
