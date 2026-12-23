@@ -27,10 +27,81 @@ public final class SalonDashboardResponses {
      * @param hasAny      any visit or booking still to come at all (false: the app's empty state)
      * @param default14   every active service still has the default "come back after 14 days" (V34)
      * @param saved       how many people saved the salon (every plan)
+     * @param newOnClozest who booked it on Clozest for the first time, and came (every plan)
+     * @param customersOnClozest how many of its customers book in the app (every plan)
      */
     public record DashboardView(String plan, Instant readAt, LocalDate approvedOn, boolean hasAny, boolean default14,
                                 VisitsView visits, BusyView busy, RingView customers, DueView due, BackView back,
-                                IncomeView income, MonthView month, SavedBy saved) {
+                                IncomeView income, MonthView month, SavedBy saved,
+                                NewOnClozest newOnClozest, OnClozest customersOnClozest) {
+    }
+
+    /**
+     * People whose first online booking here that was done is in the month (India), its own staff and deleted accounts
+     * left out. Some may have come before without the app.
+     * @param lastMonth null while it is the salon's first month
+     * @param since     the day it was approved, only in its first month
+     */
+    public record NewOnClozest(int thisMonth, Integer lastMonth, LocalDate since) {
+    }
+
+    /**
+     * "12 of your 80 customers use Clozest": the customers of the Customers page, and those of them who booked in the
+     * app. A walk-in whose number has an account isn't counted: the salon isn't told that.
+     */
+    public record OnClozest(SalonOfferResponses.Few onClozest, int customers) {
+    }
+
+    /**
+     * A page of the people of NewOnClozest, the latest first.
+     * @param month the month shown; {@code thisMonth} and the one before can be asked for
+     * @param more  another page: ask with the last one's at and id
+     */
+    public record NewCustomers(String month, String thisMonth, boolean more, List<NewCustomer> customers) {
+
+        public NewCustomers {
+            customers = List.copyOf(customers);
+        }
+    }
+
+    /**
+     * @param id       the customer's, as on Customers
+     * @param at       that first visit's start
+     * @param services its services, in the order chosen
+     */
+    public record NewCustomer(UUID id, String name, Instant at, List<String> services) {
+
+        public NewCustomer {
+            services = List.copyOf(services);
+        }
+    }
+
+    /**
+     * The next time the emptiest window comes.
+     * @param from      "HH:mm", inside the opening hours
+     * @param closedOn  the date it would have been, had the salon not closed that day; null: it is the very next one
+     * @param offerId   the salon's offer running then; null for none
+     */
+    public record QuietView(LocalDate date, String from, String until, LocalDate closedOn, UUID offerId) {
+    }
+
+    public enum FreeDayKind { TODAY, TOMORROW, EMPTIEST }
+
+    /**
+     * A day to share.
+     * @param from  EMPTIEST only: the part of the day
+     * @param free  a time is still free in it
+     * @param link  the page to share, after https://clozest.in
+     */
+    public record FreeDay(FreeDayKind kind, LocalDate date, String from, String until, boolean free, String link) {
+    }
+
+    /** @param takingBookings false while bookings are paused or the subscription lapsed: nothing to share */
+    public record FreeDays(boolean takingBookings, List<FreeDay> days) {
+
+        public FreeDays {
+            days = List.copyOf(days);
+        }
     }
 
     /**
@@ -77,12 +148,18 @@ public final class SalonDashboardResponses {
      * @param fromHour the first column (null: no hours set)
      * @param days    7 rows, Monday first; one cell per hour from fromHour to toHour, null where closed
      * @param even    the open hours are about equally busy (no emptiest time to name, no offer button)
+     * @param next    the next time the emptiest window comes; null unless ready and not even, or when none comes while
+     *                customers can book
      */
     public record BusyView(boolean ready, int visits, Integer fromHour, Integer toHour, List<List<Integer>> days,
-                           BusyWindow emptiest, BusyWindow busiest, boolean even) {
+                           BusyWindow emptiest, BusyWindow busiest, boolean even, QuietView next) {
 
         public BusyView {
             days = List.copyOf(days);
+        }
+
+        public BusyView withNext(QuietView at) {
+            return new BusyView(ready, visits, fromHour, toHour, days, emptiest, busiest, even, at);
         }
     }
 

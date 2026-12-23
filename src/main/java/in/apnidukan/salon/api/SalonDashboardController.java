@@ -3,11 +3,17 @@ package in.apnidukan.salon.api;
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.salon.api.SalonDashboardResponses.DashboardStatus;
 import in.apnidukan.salon.api.SalonDashboardResponses.DashboardView;
+import in.apnidukan.salon.api.SalonDashboardResponses.FreeDays;
 import in.apnidukan.salon.api.SalonDashboardResponses.IncomeYearView;
+import in.apnidukan.salon.api.SalonDashboardResponses.NewCustomers;
+import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.service.SalonDashboard;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.time.Instant;
+import java.util.UUID;
 
 /**
  * The salon owner's Dashboard for the partner app (403 NOT_ALLOWED for helpers and barbers; status says enabled
@@ -50,5 +56,23 @@ public class SalonDashboardController {
     @GetMapping("/api/v1/salon/dashboard/income-year")
     public IncomeYearView incomeYear(@RequestParam(required = false) Integer year) {
         return dashboard.incomeYear(currentUser.get().userId(), year);
+    }
+
+    /**
+     * New on Clozest: who booked the salon in the app for the first time, and came. month: this month (the default) or the
+     * one before. 30 a page, the latest first; while {@code more}, the next with the last one's at and id as afterStart
+     * and afterId. 403 NOT_ALLOWED for anyone but the owner; every plan; 400, 429 and 503 as the Dashboard.
+     */
+    @GetMapping("/api/v1/salon/dashboard/new-customers")
+    public NewCustomers newCustomers(@RequestParam(required = false) String month,
+                                     @RequestParam(required = false) Instant afterStart,
+                                     @RequestParam(required = false) UUID afterId) {
+        return dashboard.newCustomers(currentUser.get().userId(), month, AppointmentCursor.of(afterStart, afterId));
+    }
+
+    /** "Share free times": today, tomorrow and the next emptiest time, whether each has one free, and its link. */
+    @GetMapping("/api/v1/salon/dashboard/free-days")
+    public FreeDays freeDays() {
+        return dashboard.freeDays(currentUser.get().userId());
     }
 }

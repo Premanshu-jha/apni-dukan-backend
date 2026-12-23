@@ -7,10 +7,8 @@ import in.apnidukan.common.jobs.LongStatements;
 import in.apnidukan.common.notify.MessageText;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
-import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.DayLoad;
-import in.apnidukan.salon.domain.Interval;
 import in.apnidukan.salon.domain.OfferMessageHours;
 import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonTime;
@@ -30,12 +28,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Sends offers' messages: every 20 seconds between 9:00 and 20:35 India time, those that are due (publishing only notes
@@ -63,7 +61,7 @@ public class OfferMessageJob {
     private final OfferMessageStore messages;
     private final SalonOfferStore offers;
     private final SalonSetups setups;
-    private final SalonCalendar calendar;
+    private final SalonLoads loads;
     private final ShopDirectory shops;
     private final Notifications notifications;
     private final JobLeases leases;
@@ -73,14 +71,14 @@ public class OfferMessageJob {
     private final boolean enabled;
 
     public OfferMessageJob(OfferMessageStore messages, SalonOfferStore offers, SalonSetups setups,
-                           SalonCalendar calendar, ShopDirectory shops, Notifications notifications, JobLeases leases,
+                           SalonLoads loads, ShopDirectory shops, Notifications notifications, JobLeases leases,
                            LongStatements statements, Clock clock,
                            @Value("${app.offers.messages-per-round:600}") int perRound,
                            @Value("${app.jobs.enabled:true}") boolean enabled) {
         this.messages = messages;
         this.offers = offers;
         this.setups = setups;
-        this.calendar = calendar;
+        this.loads = loads;
         this.shops = shops;
         this.notifications = notifications;
         this.leases = leases;
@@ -194,39 +192,19 @@ public class OfferMessageJob {
      * offer that goes on after the last day customers can book now has times nobody can have taken.
      */
     private boolean timeFree(SalonOffer offer, List<BookedService> lower, SalonSetups.Current current, Instant now) {
-        Interval window = calendar.window(current.setup(), now);
-        if (!Availability.dayStart(offer.endsOn()).isBefore(window.end())) {
+        LocalDate today = day(now);
+        if (offer.endsOn().isAfter(today.plusDays(current.setup().maxDaysAhead()))) {
             return true;
         }
-        Set<UUID> ids = new HashSet<>();
-        lower.forEach(s -> ids.add(s.serviceId()));
-        List<SalonSetups.Barber> barbers = current.setup().barbers().stream()
-                .filter(b -> b.serviceIds().stream().anyMatch(ids::contains)).toList();
-        LocalDate today = day(now);
+        Set<UUID> ids = lower.stream().map(BookedService::serviceId).collect(Collectors.toSet());
         for (LocalDate d = offer.startsOn().isAfter(today) ? offer.startsOn() : today; !d.isAfter(offer.endsOn());
              d = d.plusDays(1)) {
-            Instant midnight = Availability.dayStart(d);
-            Instant from = later(window.start(), offer.fromMin() == null ? midnight
-                    : midnight.plusSeconds(60L * offer.fromMin()));
-            Instant until = offer.toMin() == null ? Availability.dayStart(d.plusDays(1))
-                    : midnight.plusSeconds(60L * offer.toMin());
-            List<DayLoad.Chair> chairs = calendar.setupDays(current, barbers, d).stream().map(day -> new DayLoad.Chair(
-                    day, shortest(barbers, day.staffId(), lower))).toList();
-            if (DayLoad.of(chairs, from, until).map(DayLoad.Result::firstFree).isPresent()) {
+            if (loads.part(current, ids, d, offer.fromMin(), offer.toMin(), now).map(DayLoad.Result::firstFree)
+                    .isPresent()) {
                 return true;
             }
         }
         return false;
-    }
-
-    private static Duration shortest(List<SalonSetups.Barber> barbers, UUID staffId, List<BookedService> lower) {
-        Set<UUID> does = barbers.stream().filter(b -> b.id().equals(staffId)).findFirst().orElseThrow().serviceIds();
-        return Duration.ofMinutes(lower.stream().filter(s -> does.contains(s.serviceId()))
-                .mapToInt(BookedService::durationMin).min().orElseThrow());
-    }
-
-    private static Instant later(Instant a, Instant b) {
-        return a.isAfter(b) ? a : b;
     }
 
     private static LocalDate day(Instant now) {
