@@ -1,0 +1,102 @@
+package in.apnidukan.shops.repo;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.UUID;
+
+/** public_photos and public_photo_checks (V288). Every time here is the database's own. */
+@Repository
+public class PublicPhotoStore {
+
+    /** A copy in the public store. @param up it is there */
+    public record Copy(UUID fileId, String key, boolean up) {
+    }
+
+    /** A copy the salon's page may show now. */
+    public record Shown(boolean front, String key) {
+    }
+
+    /** A salon to look at. @param version as the change that asked for it left it */
+    public record Check(UUID shopId, long version, int attempts) {
+    }
+
+    /** As many inside photos as a salon can have (ShopPhotos.INSIDE_MAX), as its page in the app shows them. */
+    private static final int INSIDE_MOST = 6;
+
+    /**
+     * What customers see of a live salon now: the front photo a person approved last, then the inside ones they approved. A
+     * front photo from before photos were checked one by one counts unless it waits for a person or was sent back.
+     * Parameters: the shop's id, twice.
+     */
+    private static final String SEEN = "SELECT x.file_id, x.front, x.position, x.in_use FROM ("
+            + "SELECT COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) AS file_id, true AS front, 0 AS position, "
+            + "true AS in_use FROM shops s WHERE s.id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' "
+            + "AND (s.shown_photo_file_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM shop_photos w WHERE w.shop_id = s.id "
+            + "AND w.kind = 'FRONT' AND w.file_id = s.shop_photo_file_id AND w.state <> 'OK')) "
+            + "UNION ALL (SELECT p.file_id, false, p.position, p.in_use FROM shop_photos p JOIN shops s ON s.id = p.shop_id "
+            + "WHERE p.shop_id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' AND p.kind = 'INSIDE' AND p.shown "
+            + "ORDER BY p.position, p.in_use DESC, p.file_id LIMIT " + INSIDE_MOST + ")) x "
+            + "WHERE x.file_id IS NOT NULL";
+
+    private static final String SHOWN = "SELECT v.front, c.object_key FROM (" + SEEN + ") v JOIN public_photos c "
+            + "ON c.file_id = v.file_id AND c.put_at IS NOT NULL "
+            + "ORDER BY v.front DESC, v.position, v.in_use DESC, v.file_id";
+
+    private final JdbcTemplate jdbc;
+
+    public PublicPhotoStore(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    /** The files customers see of this salon now (none unless it is live); one may be in it twice. */
+    public List<UUID> seen(UUID shopId) {
+        return jdbc.query(SEEN, (rs, i) -> rs.getObject("file_id", UUID.class), shopId, shopId);
+    }
+
+    /** Of those, the ones whose copy is up, the front one first. */
+    public List<Shown> shown(UUID shopId) {
+        return jdbc.query(SHOWN, (rs, i) -> new Shown(rs.getBoolean("front"), rs.getString("object_key")), shopId, shopId);
+    }
+
+    public List<Copy> copies(UUID shopId) {
+        return jdbc.query("SELECT file_id, object_key, put_at IS NOT NULL AS up FROM public_photos WHERE shop_id = ? "
+                + "ORDER BY file_id", (rs, i) -> new Copy(rs.getObject("file_id", UUID.class), rs.getString("object_key"),
+                rs.getBoolean("up")), shopId);
+    }
+
+    /** Writes the copy's name down before it is made; one written down earlier keeps its name. Returns the name. */
+    public String plan(UUID fileId, UUID shopId, String key) {
+        jdbc.update("INSERT INTO public_photos (file_id, shop_id, object_key) VALUES (?, ?, ?) ON CONFLICT (file_id) DO "
+                + "NOTHING", fileId, shopId, key);
+        return jdbc.queryForObject("SELECT object_key FROM public_photos WHERE file_id = ?", String.class, fileId);
+    }
+
+    public void up(UUID fileId) {
+        jdbc.update("UPDATE public_photos SET put_at = now() WHERE file_id = ?", fileId);
+    }
+
+    public void forget(UUID fileId) {
+        jdbc.update("DELETE FROM public_photos WHERE file_id = ?", fileId);
+    }
+
+    /** Up to {@code max} salons due now, longest waiting first, taken for {@code minutes}: no other server takes them. */
+    public List<Check> claim(int max, int minutes) {
+        return jdbc.query("UPDATE public_photo_checks c SET attempts = c.attempts + 1, due_at = now() + make_interval("
+                + "mins => ?) FROM (SELECT shop_id FROM public_photo_checks WHERE due_at <= now() ORDER BY due_at, shop_id "
+                + "LIMIT ? FOR UPDATE SKIP LOCKED) d WHERE c.shop_id = d.shop_id RETURNING c.shop_id, c.version, c.attempts",
+                (rs, i) -> new Check(rs.getObject("shop_id", UUID.class), rs.getLong("version"), rs.getInt("attempts")),
+                minutes, max);
+    }
+
+    /** Looked at; one changed meanwhile stays, due at once. */
+    public void done(Check c) {
+        jdbc.update("DELETE FROM public_photo_checks WHERE shop_id = ? AND version = ?", c.shopId(), c.version());
+    }
+
+    public void again(Check c, long minutes) {
+        jdbc.update("UPDATE public_photo_checks SET due_at = now() + make_interval(mins => ?) WHERE shop_id = ? "
+                + "AND version = ?", (int) minutes, c.shopId(), c.version());
+    }
+}
