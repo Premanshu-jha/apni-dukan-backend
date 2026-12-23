@@ -14,6 +14,7 @@ import in.apnidukan.salon.service.SalonWebPageReads.Facts;
 import in.apnidukan.support.TestClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -31,8 +32,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -58,7 +62,6 @@ class SalonWebPageTest {
         when(reads.day(any(), any(), any())).thenAnswer(i -> Optional.of(new WebDay(i.getArgument(1), DayState.FULL,
                 null)));
         when(links.live()).thenReturn(Map.of("k7m2q9x", SALON));
-        when(door.mayLookUp()).thenReturn(true);
     }
 
     private void live(boolean taking, Instant changesAt) {
@@ -153,18 +156,19 @@ class SalonWebPageTest {
             page(LocalDate.of(1900, 1, 1).plusDays(i).toString(), UUID.randomUUID().toString());
         }
         verify(door, times(2)).count();
-        // Made-up links: never counted with the real ones, and past their own number not even looked up
-        when(door.mayLookUp()).thenReturn(false);
+        // Made-up links: never counted with the real ones, and past their own number not even looked up; "try again", not
+        // "gone", as a salon approved a moment ago may be behind one
+        doThrow(new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "x")).when(door).countUnknown();
         for (int i = 0; i < 50; i++) {
-            assertThat(gone(UUID.randomUUID().toString())).isEqualTo("SALON_NOT_FOUND");
+            assertThat(gone(UUID.randomUUID().toString())).isEqualTo("TOO_MANY_REQUESTS");
         }
-        assertThat(gone("bbbbbbb")).isEqualTo("SALON_NOT_FOUND");
+        assertThat(gone("bbbbbbb")).isEqualTo("TOO_MANY_REQUESTS");
         verify(door, times(2)).count();
         verify(links, never()).find(anyString());
         verify(reads, times(1)).facts(any());
         assertThat(page(null, null).name()).isEqualTo("Sharma Hair");
         // A salon approved this minute isn't known yet: looked up
-        when(door.mayLookUp()).thenReturn(true);
+        doNothing().when(door).countUnknown();
         when(links.find("ccccccc")).thenReturn(Optional.of(SALON));
         assertThat(pages.page("s", "ccccccc", null, null).id()).isEqualTo(SALON);
     }
@@ -176,6 +180,13 @@ class SalonWebPageTest {
         clock.advance(Duration.ofMinutes(2));
         page(null, null);
         verify(door, times(2)).count();
+        // No connection to be had: the same
+        reset(links);
+        when(links.live()).thenThrow(new org.springframework.transaction.CannotCreateTransactionException("none free"));
+        clock.advance(Duration.ofMinutes(2));
+        page(null, null);
+        verify(door, times(3)).count();
+        verify(door, never()).countUnknown();
     }
 
     @Test

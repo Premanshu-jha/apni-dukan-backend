@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionException;
 
 import java.time.Clock;
 import java.time.DateTimeException;
@@ -157,12 +158,11 @@ public class SalonWebPage {
         });
     }
 
-    /** 404 for a made-up link once so many were looked up this minute; it isn't kept, so nothing real is pushed out. */
     private void requireCounted(boolean live) {
         if (live) {
             door.count();
-        } else if (!door.mayLookUp()) {
-            throw gone();
+        } else {
+            door.countUnknown();
         }
     }
 
@@ -170,7 +170,7 @@ public class SalonWebPage {
         try {
             Map<String, UUID> codesNow = links.live();
             lastLive = new Live(Map.copyOf(codesNow), Set.copyOf(codesNow.values()));
-        } catch (DataAccessException e) {
+        } catch (DataAccessException | TransactionException e) {   // the second: no connection to be had
             log.warn("The live salons couldn't be read ({}); going on with the last ones", e.getClass().getSimpleName());
         }
         return lastLive;

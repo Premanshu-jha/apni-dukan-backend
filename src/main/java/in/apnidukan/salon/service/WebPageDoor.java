@@ -30,7 +30,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * <p>Then what costs us something is counted, in a minute and all visitors together (a visitor's own limit is Cloudflare's:
  * every read here comes from our website): a live salon's page or day worked out ({@link #count}, 429 TOO_MANY_REQUESTS), and,
- * under a small number of its own, a link looked up that names no live salon ({@link #mayLookUp}). An answer we still have,
+ * under a small number of its own, a link looked up that names no live salon ({@link #countUnknown}, 429 too: a salon approved
+ * a moment ago may be behind it, so it isn't called gone). An answer we still have,
  * and a link known to be made up, count for nothing: one visitor can't use up everybody's.
  */
 @Component
@@ -83,11 +84,15 @@ public class WebPageDoor {
 
     /** One page or day of a live salon is being worked out. 429 TOO_MANY_REQUESTS. */
     void count() {
+        count(KEY, perMinute);
+    }
+
+    private void count(String key, int most) {
         try {
-            if (!limits.tryHit(KEY, perMinute, Duration.ofMinutes(1))) {
+            if (!limits.tryHit(key, most, Duration.ofMinutes(1))) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
                         "Too many salon pages at once. Wait a few seconds and try again.")
-                        .retryAfter(limits.secondsLeft(KEY));
+                        .retryAfter(limits.secondsLeft(key));
             }
         } catch (DataAccessException redisDown) {
             // Not counted: how many are worked out at once is still limited (SalonWebPage)
@@ -96,15 +101,9 @@ public class WebPageDoor {
         }
     }
 
-    /** Whether a link that names no salon we know of may be looked up. */
-    boolean mayLookUp() {
-        try {
-            return limits.tryHit(UNKNOWN, UNKNOWN_PER_MINUTE, Duration.ofMinutes(1));
-        } catch (DataAccessException redisDown) {
-            log.warn("Redis didn't answer the web-page count ({}); letting it through",
-                    redisDown.getClass().getSimpleName());
-            return true;
-        }
+    /** A link that names no live salon we know of is being looked up. 429 TOO_MANY_REQUESTS. */
+    void countUnknown() {
+        count(UNKNOWN, UNKNOWN_PER_MINUTE);
     }
 
     private boolean matches(String sent) {
