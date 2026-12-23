@@ -321,7 +321,7 @@ class OfferPricesIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT title || ' / ' || body FROM notification_jobs WHERE type = "
                 + "'BOOKING_OFFER' AND channel = 'PUSH'", String.class)).isEqualTo("New offer at Sharma Hair / "
                 + "Haircut ₹160. Lowest in the 30 days before this offer: ₹200. Beard trim ₹80. Lowest in the 30 days "
-                + "before this offer: ₹85. 11 Dec, 10 AM to 12 PM. See all prices in the app.");
+                + "before this offer: ₹85. Offer: 11 Dec, 10 AM to 12 PM. See all prices in the app.");
 
         // The card
         Object badge = field(card(), "offer");
@@ -395,7 +395,7 @@ class OfferPricesIntegrationTest {
         assertThat(offerMessages.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = "
                 + "'PUSH'", String.class)).isEqualTo("Haircut ₹160. Lowest in the 30 days before this offer: ₹200. "
-                + "11 Dec – 12 Dec. See all prices in the app.");
+                + "Offer: 11 Dec – 12 Dec. See all prices in the app.");
     }
 
     @Test

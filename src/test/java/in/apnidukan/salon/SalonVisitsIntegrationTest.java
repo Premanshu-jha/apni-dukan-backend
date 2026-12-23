@@ -1065,7 +1065,7 @@ class SalonVisitsIntegrationTest {
                 String.class)).isEqualTo("New offer at Sharma Hair");
         assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = 'PUSH'",
                 String.class)).isEqualTo("Haircut ₹120. Lowest in the 30 days before this offer: ₹150. "
-                        + "12 Nov – 14 Nov, 12 PM to 4 PM. See all prices in the app.");
+                        + "Offer: 12 Nov – 14 Nov, 12 PM to 4 PM. See all prices in the app.");
         assertThat(jdbc.queryForObject("SELECT url FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = 'PUSH'",
                 String.class)).isEqualTo("/salons/" + salon + "?offer=" + offerId);
         assertThat(count("notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = 'SMS'")).isZero();
