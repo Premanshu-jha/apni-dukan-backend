@@ -535,9 +535,9 @@ public class TicketService {
         } else {
             store.notAcknowledged(t.id());
             store.addEvent(t.id(), null, "ACK_BY_HAND", account != null
-                    ? "No WhatsApp to acknowledge it on: send them the acknowledgement within 24 hours of when it "
+                    ? "No WhatsApp to acknowledge it on: send them the acknowledgement, with a copy of what they told us, within 24 hours of when it "
                     + "came in"
-                    : "Nothing is sent to them from here: send the acknowledgement by email or a call within 24 hours "
+                    : "Nothing is sent to them from here: send the acknowledgement by email, with a copy of what they told us, within 24 hours "
                     + "of when it came in", now);
         }
         return new FromEmail(true, get(adminId, t.id()));

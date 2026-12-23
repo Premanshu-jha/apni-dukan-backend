@@ -3888,6 +3888,7 @@ tested).
   script they wrote in (Devanagari: Hindi, also for Marathi; Telugu, Tamil, Kannada; romanised Hindi gets English).
   At most `WHATSAPP_ACKS_PER_HOUR` (300) an hour; skipped, cancelled (over 23 hours late) or not delivered, the ticket
   is marked **not acknowledged**.
+- **Today (December 2026)** WhatsApp messages open no tickets (scenario 34.45), so the "Got it" above goes only for tickets support makes by hand. It leaves the person's words out on purpose; support sends the copy of the complaint itself.
 - **The 7-day grievance promise** (15 until December 2026) (Contact page), for every ticket: the list and ticket show **Due by** (came in +
   7 days) until resolved; views `DUE_SOON` (5 to 7 days) and `OVERDUE` (past 7) and their counts on
   `/admin/tickets/counts` (a support person's own, a super admin's everyone's).
