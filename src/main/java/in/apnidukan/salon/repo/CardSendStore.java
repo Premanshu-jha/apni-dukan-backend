@@ -74,7 +74,8 @@ public class CardSendStore {
     /** This person's cards among these ids, sent after {@code oldest}. */
     public List<View> views(UUID userId, Collection<UUID> ids, Instant oldest) {
         return jdbc.query("SELECT d.id, d.shop_id, s.name, s.area, s.city, d.kind, d.line, d.services, d.reported_at, "
-                        + "c.design, c.words, c.made_with_ai AND d.photo_file_id = c.photo_file_id AS ai, c.link, c.link_site, c.link_page, "
+                        + "c.design, c.words, (c.made_with_ai AND d.photo_file_id = c.photo_file_id) "
+                        + "OR " + SalonOwnCardStore.knownAi("d.shop_id", "d.photo_file_id") + " AS ai, c.link, c.link_site, c.link_page, "
                         + "c.taken_off_at IS NULL AND c.ended_at IS NULL AND c.check_state = 'OK' AND s.status = 'APPROVED' "
                         + "AND " + SalonOwnCardStore.BY_ITS_OWNER + " AS available, "
                         + "CASE WHEN d.photo_file_id = COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) "

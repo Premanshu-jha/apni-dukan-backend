@@ -54,10 +54,22 @@ public class CardCheckStore {
                 .stream().findFirst();
     }
 
+    /** A check nobody waits for any more; a refusal he asked about stays one. */
+    static final String CLOSED = "state = CASE WHEN k.state = 'PERSON' AND k.reason IS NOT NULL THEN 'REFUSED' ELSE 'DROPPED' END";
+    /** Refused, also while our team looks at it again. */
+    private static final String STANDS = "(k.state = 'REFUSED' OR (k.state = 'PERSON' AND k.reason IS NOT NULL))";
+
     /** He chose something else: nobody looks at these any more. */
     public void drop(UUID cardId) {
-        jdbc.update("UPDATE salon_card_checks SET state = 'DROPPED' WHERE card_id = ? AND state IN ('WAITING', 'PERSON')",
+        jdbc.update("UPDATE salon_card_checks k SET " + CLOSED + " WHERE k.card_id = ? AND k.state IN ('WAITING', 'PERSON')",
                 cardId);
+    }
+
+    /** Those of salons never approved that nobody came back to since then, with their cards. Returns how many cards. */
+    public int giveUp(Instant before, Instant now) {
+        return jdbc.update("WITH old AS (UPDATE salon_card_checks SET state = 'DROPPED' WHERE state = 'WAITING' AND ready_at IS NULL "
+                + "AND created_at < ? RETURNING card_id) UPDATE salon_cards c SET is_next = false, next_on = false, replaced_at = ? "
+                + "FROM old WHERE c.id = old.card_id AND c.is_next", AppointmentStore.at(before), AppointmentStore.at(now));
     }
 
     /** Several, in no order; one that is gone is left out. */
@@ -86,8 +98,8 @@ public class CardCheckStore {
      * time our team took an own picture or words off.
      */
     public int strikesSince(UUID shopId, UUID ownerId, Instant since) {
-        return count("SELECT count(*) FROM salon_card_checks k WHERE (k.shop_id = ? OR k.owner_id = ?) AND k.state = 'REFUSED' "
-                        + "AND k.counts AND k.decided_at >= ? AND k.decided_at > " + SINCE_ALLOWED, shopId, ownerId,
+        return count("SELECT count(*) FROM salon_card_checks k WHERE (k.shop_id = ? OR k.owner_id = ?) AND k.counts "
+                        + "AND k.state IN ('REFUSED', 'PERSON') AND k.decided_at >= ? AND k.decided_at > " + SINCE_ALLOWED, shopId, ownerId,
                 AppointmentStore.at(since), shopId) + takenOffSince(shopId, ownerId, since);
     }
 
@@ -104,7 +116,7 @@ public class CardCheckStore {
     /** The salons the strikes belong to, and those their owners have now. */
     public List<Stopped> stopped(Instant since, int from, int most) {
         return jdbc.query("WITH strikes AS (SELECT k.shop_id, k.owner_id, k.decided_at AS at, k.id::text AS one FROM "
-                        + "salon_card_checks k WHERE k.state = 'REFUSED' AND k.counts AND k.decided_at >= ? UNION ALL "
+                        + "salon_card_checks k WHERE k.counts AND k.state IN ('REFUSED', 'PERSON') AND k.decided_at >= ? UNION ALL "
                         + "SELECT DISTINCT c.shop_id, c.owner_id, c.taken_off_at, c.shop_id::text || c.taken_off_at::text "
                         + "FROM salon_cards c WHERE " + TAKEN + " AND c.taken_off_at >= ?), "
                         + "at_salons AS (SELECT shop_id, at, one FROM strikes UNION SELECT m.shop_id, x.at, x.one FROM strikes x "
@@ -130,19 +142,34 @@ public class CardCheckStore {
                 AppointmentStore.at(now), by);
     }
 
-    /** The verdict of this very picture, or of these very words, in this salon: the last refusal nobody overturned. */
-    public Optional<CardCheck> refusedBefore(UUID shopId, UUID picture, String wordsPrint) {
+    /** The verdict of this very picture, or of these very words, in this salon: the last refusal since then nobody overturned. */
+    public Optional<CardCheck> refusedBefore(UUID shopId, UUID picture, String wordsPrint, Instant since) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_card_checks k WHERE k.shop_id = ? "
-                        + "AND k.state = 'REFUSED' AND ((k.part = 'PICTURE' AND k.picture = ?) "
+                        + "AND " + STANDS + " AND k.decided_at >= ? AND ((k.part = 'PICTURE' AND k.picture = ?) "
                         + "OR (k.part = 'WORDS' AND k.words_print = ?)) ORDER BY k.decided_at DESC LIMIT 1",
-                (rs, i) -> read(rs), shopId, picture, wordsPrint).stream().findFirst();
+                (rs, i) -> read(rs), shopId, AppointmentStore.at(since), picture, wordsPrint).stream().findFirst();
     }
 
     /** Our team says yes to this picture and these words: what was refused of them before isn't any more. */
     public void overturn(CardCheck passed, String wordsPrint) {
         jdbc.update("UPDATE salon_card_checks k SET state = 'DROPPED' WHERE k.shop_id = ? AND k.id <> ? "
-                + "AND k.state = 'REFUSED' AND ((k.part = 'PICTURE' AND k.picture = ?) OR (k.part = 'WORDS' "
+                + "AND " + STANDS + " AND ((k.part = 'PICTURE' AND k.picture = ?) OR (k.part = 'WORDS' "
                 + "AND k.words_print = ?))", passed.shopId(), passed.id(), passed.picture(), wordsPrint);
+    }
+
+    /** The other card, refused only for what our team said yes to. */
+    public boolean teamPassedToo(UUID cardId, UUID by, boolean madeWithAi, Instant now) {
+        return jdbc.update("UPDATE salon_card_checks SET state = 'PASSED', decided_by = 'TEAM', decided_user = ?, "
+                + "made_with_ai = ?, decided_at = ?, part = NULL, reason = NULL, counts = false WHERE card_id = ?", by, madeWithAi,
+                AppointmentStore.at(now), cardId) == 1;
+    }
+
+    /** The other card, with something else on it that nobody has looked at yet: from the start. */
+    public void again(UUID cardId, Instant now) {
+        jdbc.update("UPDATE salon_card_checks SET state = 'WAITING', why_person = NULL, person_since = NULL, asked_at = NULL, part = "
+                + "NULL, reason = NULL, counts = false, decided_at = NULL, decided_by = NULL, decided_user = NULL, second = false, "
+                + "doubt = false, begun = 0, failures = 0, unusable = 0, tries = tries + 1, ready_at = ?, due_at = ? WHERE card_id = ?",
+                AppointmentStore.at(now), AppointmentStore.at(now), cardId);
     }
 
     /** The other card with the same picture or words, still open: the same answer. */
@@ -157,10 +184,11 @@ public class CardCheckStore {
     /**
      * A check taken by a server.
      * @param words what the card says, when the words are checked; else null
+     * @param storageKey where the picture's bytes lie, should its file go while the AI looks; null without a picture
      * @param tries which try this is: an answer counts for it only
      * @param begun how many tries were started since one ended, this one with them
      */
-    public record Taken(CardCheck check, String salonName, String words, boolean second, boolean doubt, int tries,
+    public record Taken(CardCheck check, String salonName, String words, String storageKey, boolean second, boolean doubt, int tries,
                         int begun, int failures, int unusable) {
     }
 
@@ -177,9 +205,10 @@ public class CardCheckStore {
                         + "salon_card_checks WHERE state = 'WAITING' AND ready_at IS NOT NULL AND due_at <= ? ORDER BY due_at, id LIMIT ? FOR UPDATE "
                         + "SKIP LOCKED) d, salon_cards c, shops s WHERE k.id = d.id AND c.id = k.card_id AND s.id = k.shop_id "
                         + "RETURNING " + COLUMNS + ", k.second, k.doubt, k.tries, k.begun, k.failures, k.unusable, s.name AS salon_name, "
-                        + "c.words AS card_words",
+                        + "c.words AS card_words, (SELECT f.storage_key FROM files f WHERE f.id = k.picture) AS storage_key",
                 (rs, i) -> new Taken(read(rs), rs.getString("salon_name"),
-                        rs.getString("words_print") == null ? null : rs.getString("card_words"), rs.getBoolean("second"),
+                        rs.getString("words_print") == null ? null : rs.getString("card_words"),
+                        rs.getString("storage_key"), rs.getBoolean("second"),
                         rs.getBoolean("doubt"), rs.getInt("tries"), rs.getInt("begun"), rs.getInt("failures"), rs.getInt("unusable")),
                 AppointmentStore.at(until), AppointmentStore.at(now), most);
     }
@@ -238,14 +267,14 @@ public class CardCheckStore {
     /** "Is this a mistake?": our team looks. False: there is nothing to ask about. */
     public boolean ask(UUID id, Instant now) {
         return jdbc.update("UPDATE salon_card_checks SET state = 'PERSON', why_person = 'ASKED', person_since = ?, "
-                        + "asked_at = ? WHERE id = ? AND state = 'REFUSED' AND asked_at IS NULL AND NOT EXISTS (SELECT 1 "
+                        + "asked_at = ? WHERE id = ? AND state = 'REFUSED' AND part <> 'CARD' AND asked_at IS NULL AND NOT EXISTS (SELECT 1 "
                         + "FROM salon_card_locks l WHERE l.picture = salon_card_checks.picture AND l.unlocked_at IS NULL)",
                 AppointmentStore.at(now), AppointmentStore.at(now), id) == 1;
     }
 
     public boolean teamPassed(UUID id, UUID by, boolean madeWithAi, Instant now) {
         return jdbc.update("UPDATE salon_card_checks SET state = 'PASSED', decided_by = 'TEAM', decided_user = ?, "
-                        + "made_with_ai = ?, decided_at = ?, part = NULL, reason = NULL WHERE id = ? AND state = 'PERSON'",
+                        + "made_with_ai = ?, decided_at = ?, part = NULL, reason = NULL, counts = false WHERE id = ? AND state = 'PERSON'",
                 by, madeWithAi, AppointmentStore.at(now), id) == 1;
     }
 
@@ -283,11 +312,11 @@ public class CardCheckStore {
     // ---------- locked pictures ----------
 
     /** False: it was locked before, and still is. */
-    public boolean lock(UUID picture, UUID shopId, UUID ownerId, CardCheck.WhyLocked why, UUID by, Instant now) {
-        return jdbc.update("INSERT INTO salon_card_locks AS l (picture, shop_id, owner_id, why, locked_at, locked_by) VALUES "
-                        + "(?, ?, ?, ?, ?, ?) ON CONFLICT (picture) DO UPDATE SET why = EXCLUDED.why, locked_at = "
+    public boolean lock(UUID picture, String storageKey, UUID shopId, UUID ownerId, CardCheck.WhyLocked why, UUID by, Instant now) {
+        return jdbc.update("INSERT INTO salon_card_locks AS l (picture, storage_key, shop_id, owner_id, why, locked_at, locked_by) VALUES "
+                        + "(?, ?, ?, ?, ?, ?, ?) ON CONFLICT (picture) DO UPDATE SET why = EXCLUDED.why, locked_at = "
                         + "EXCLUDED.locked_at, locked_by = EXCLUDED.locked_by, unlocked_at = NULL, unlocked_by = NULL, "
-                        + "unlocked_why = NULL WHERE l.unlocked_at IS NOT NULL", picture, shopId, ownerId, why.name(),
+                        + "unlocked_why = NULL WHERE l.unlocked_at IS NOT NULL", picture, storageKey, shopId, ownerId, why.name(),
                 AppointmentStore.at(now), by) == 1;
     }
 
@@ -297,20 +326,26 @@ public class CardCheckStore {
                 + "AND unlocked_at IS NULL", AppointmentStore.at(now), by, why, picture) == 1;
     }
 
+    /** Where the bytes of a picture that was ever locked lie. */
+    public Optional<String> lockedKey(UUID picture) {
+        return jdbc.queryForList("SELECT storage_key FROM salon_card_locks WHERE picture = ? AND storage_key IS NOT NULL",
+                String.class, picture).stream().findFirst();
+    }
+
     /** Whether a picture of this salon, or of this person in any salon, is locked. */
     public boolean anyLocked(UUID shopId, UUID ownerId) {
         return count("SELECT count(*) FROM salon_card_locks WHERE (shop_id = ? OR owner_id = ?) AND unlocked_at IS NULL",
                 shopId, ownerId) > 0;
     }
 
-    public record Locked(UUID picture, UUID shopId, String salonName, long shopCode, CardCheck.WhyLocked why, Instant at) {
+    public record Locked(UUID picture, String storageKey, UUID shopId, String salonName, long shopCode, CardCheck.WhyLocked why, Instant at) {
     }
 
     /** The longest locked first, those of closed salons too. */
     public List<Locked> locked(int most) {
-        return jdbc.query("SELECT l.picture, l.shop_id, s.name, s.shop_code, l.why, l.locked_at FROM salon_card_locks l "
+        return jdbc.query("SELECT l.picture, l.storage_key, l.shop_id, s.name, s.shop_code, l.why, l.locked_at FROM salon_card_locks l "
                         + "JOIN shops s ON s.id = l.shop_id WHERE l.unlocked_at IS NULL ORDER BY l.locked_at, l.picture LIMIT ?",
-                (rs, i) -> new Locked(rs.getObject("picture", UUID.class), rs.getObject("shop_id", UUID.class),
+                (rs, i) -> new Locked(rs.getObject("picture", UUID.class), rs.getString("storage_key"), rs.getObject("shop_id", UUID.class),
                         rs.getString("name"), rs.getLong("shop_code"), CardCheck.WhyLocked.valueOf(rs.getString("why")),
                         SalonOwnCardStore.instant(rs, "locked_at")), most);
     }

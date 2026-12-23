@@ -126,10 +126,12 @@ public class SalonWebPageReads {
                 shownPhotos.front(), shownPhotos.inside(), shownPhotos.front(),
                 card(own, pictures), own == null ? null : own.card().content().link(),
                 links.number(salonId), null, 0);
-        // shown.today() is there only with stored hours
-        Instant changesAt = Stream.of(tomorrow, paused ? current.pausedUntil() : null,
+        // shown.today() is there only with stored hours; an offer's last minute today ends its price on the page
+        Stream<Instant> offersEnd = offers.stream().filter(o -> today.equals(o.endsOn()) && o.toMin() != null)
+                .map(o -> midnight.plusSeconds(60L * o.toMin()));
+        Instant changesAt = Stream.concat(offersEnd, Stream.of(tomorrow, paused ? current.pausedUntil() : null,
                         shown.today() == null ? null : midnight.plusSeconds(60L * stored.openMin()),
-                        shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin()))
+                        shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin())))
                 .filter(Objects::nonNull).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(tomorrow);
         return Optional.of(new Facts(page, changesAt));
     }

@@ -35,6 +35,8 @@ public class SalonCardCleanupJob {
     static final Duration KEEP_UNUSED = Duration.ofDays(30);
     /** The checks themselves, without pictures or words: a little longer than the limits look back. */
     static final Duration KEEP_CHECKS = Duration.ofDays(40);
+    /** Own pictures and words of a salon never approved. */
+    static final Duration KEEP_DRAFTS = Duration.ofDays(90);
     private static final Duration MAX_ROUND = Duration.ofMinutes(10);
     private static final Logger log = LoggerFactory.getLogger(SalonCardCleanupJob.class);
 
@@ -102,6 +104,7 @@ public class SalonCardCleanupJob {
             gone += n;
         } while (n == BATCH);
         statements.run(() -> cards.forgetRefused(now.minus(KEEP_UNUSED), now));
+        statements.run(() -> checks.giveUp(now.minus(KEEP_DRAFTS), now));
         do {
             n = statements.run(() -> cards.purge(now.minus(JUST_REPLACED), now.minus(KEEP_UNUSED),
                     now.minus(KEEP_TAKEN_OFF), BATCH));

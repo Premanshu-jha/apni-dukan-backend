@@ -157,7 +157,7 @@ public class SalonOwnCards {
         if (store.takenOff(shopId, userId).stream().anyMatch(off -> sharesWhatWasWrong(off, content))) {
             throw takenOff();
         }
-        CardChecks.Unchecked unchecked = checks.unchecked(shopId, userId, content);
+        CardChecks.Unchecked unchecked = checks.unchecked(shopId, userId, content, now());
         if (unchecked.any()) {
             checks.start(shopId, userId, kind, content, unchecked, on, now());
             return;
@@ -391,15 +391,16 @@ public class SalonOwnCards {
         Map<CardKind, CardSendStore.Totals> counted = cards.isEmpty() ? Map.of()
                 : totals.get(new Whose(shopId, ownerId), () -> sends.totals(shopId, ownerId, now().minus(COUNTED)));
         UUID front = shops.find(shopId).map(ShopCard::shopPhotoFileId).filter(photos::contains).orElse(null);
+        Set<UUID> ai = madeWithAi(shopId);
         List<OwnerCard> out = Arrays.stream(CardKind.values()).map(kind -> {
             SalonCard c = cards.get(kind);
-            NextCard next = nexts.containsKey(kind) ? next(nexts.get(kind), photos, urls, front) : null;
+            NextCard next = nexts.containsKey(kind) ? next(nexts.get(kind), photos, urls, front, ai) : null;
             if (c == null) {
                 return new OwnerCard(kind, next == null ? CardState.NONE : next.state() == SalonCard.Check.CHECKING
                         ? CardState.CHECKING : CardState.REFUSED, null, null, null, null, next, null);
             }
             return new OwnerCard(kind, state(c, plan), c.onSince(), c.check(), TakenOff.of(c.takenOff()),
-                    drawn(c.content(), photos, urls, front), next,
+                    drawn(c.content(), photos, urls, front, ai), next,
                     totals(kind, counted.getOrDefault(kind, CardSendStore.Totals.NONE)));
         }).toList();
         return new OwnerCards(sends(plan), canChoose(shopId, plan), out,
@@ -408,19 +409,19 @@ public class SalonOwnCards {
                 salon(shopId), services(shopId), store.bridal(shopId), checks.allowed(shopId, ownerId, now()));
     }
 
-    private static CardView drawn(CardContent x, List<UUID> photos, Map<UUID, String> urls, UUID front) {
+    private static CardView drawn(CardContent x, List<UUID> photos, Map<UUID, String> urls, UUID front, Set<UUID> ai) {
         boolean gone = x.photoFileId() != null && !x.own() && !photos.contains(x.photoFileId());
         UUID photo = gone ? front : x.photoFileId();
         return new CardView(x.design(), x.line(), x.words(), x.photoFileId(), photo == null ? null : urls.get(photo), gone,
-                x.madeWithAi(), x.showPhone(), x.link());
+                !gone && x.madeWithAi() || photo != null && ai.contains(photo), x.showPhone(), x.link());
     }
 
-    private NextCard next(SalonOwnCardStore.Next n, List<UUID> photos, Map<UUID, String> urls, UUID front) {
+    private NextCard next(SalonOwnCardStore.Next n, List<UUID> photos, Map<UUID, String> urls, UUID front, Set<UUID> ai) {
         CardCheck check = checks.of(n.card());
         boolean refused = n.card().check() == SalonCard.Check.REFUSED;
         return new NextCard(n.card().check(), check.state() == CardCheck.State.PERSON, check.readyAt() == null, n.goesOn(),
                 refused ? new Refused(check.part(), check.reason()) : null, check.canAsk(), check.createdAt(),
-                drawn(n.card().content(), photos, check.locked() ? Map.of() : urls, front));
+                drawn(n.card().content(), photos, check.locked() ? Map.of() : urls, front, ai));
     }
 
     /** Whether this card, the salon's now, goes with its messages at this moment. */
@@ -454,16 +455,12 @@ public class SalonOwnCards {
 
     /**
      * A card that goes out, as it is at this moment.
-     * @param photoFileId the photo it shows now; null: none
+     * @param photoFileId the photo it shows now, the front one when the chosen one is gone; null: none
+     * @param madeWithAi  that photo must say so
      */
-    record Going(SalonCard card, CardLine line, List<String> services, UUID photoFileId) {
+    record Going(SalonCard card, CardLine line, List<String> services, UUID photoFileId, boolean madeWithAi) {
         Going {
             services = List.copyOf(services);
-        }
-
-        /** His tick is of the photo he chose, not of the front one in its place. */
-        boolean madeWithAi() {
-            return card.content().madeWithAi() && card.content().photoFileId().equals(photoFileId);
         }
     }
 
@@ -478,8 +475,9 @@ public class SalonOwnCards {
         }
         return store.current(shopId, kind).filter(SalonCard::goesOut).map(c -> {
             CardLine line = c.content().line() == null ? null : trueLine(shopId, c.content().line());
-            return new Going(c, line, line == CardLine.SERVICES ? services(shopId) : List.of(),
-                    c.content().own() ? c.content().photoFileId() : store.photoNow(shopId, c.content().photoFileId()));
+            UUID photo = c.content().own() ? c.content().photoFileId() : store.photoNow(shopId, c.content().photoFileId());
+            return new Going(c, line, line == CardLine.SERVICES ? services(shopId) : List.of(), photo,
+                    photo != null && madeWithAi(shopId).contains(photo));
         });
     }
 
@@ -489,15 +487,14 @@ public class SalonOwnCards {
                 g.services(), g.photoFileId()));
     }
 
-    /** The card for the next visit, for the salon's web page. */
+    /** The card for the next visit, for the salon's web page: while it really goes out, so not without any come-back time. */
     Optional<Going> onWebPage(UUID shopId) {
-        return going(shopId, CardKind.NEXT_VISIT, features.plan(shopId));
+        return going(shopId, CardKind.NEXT_VISIT, features.plan(shopId)).filter(g -> store.reminds(shopId));
     }
 
-    /** The photos he says were made with AI, on any card he has now: none of them may stand for the salon without saying so. */
+    /** The photos known to be made with AI: each says so on every card, and none may stand for the salon, where nothing says it. */
     Set<UUID> madeWithAi(UUID shopId) {
-        return store.current(shopId).stream().map(SalonCard::content).filter(CardContent::madeWithAi)
-                .map(CardContent::photoFileId).collect(Collectors.toSet());
+        return store.madeWithAi(shopId);
     }
 
     /** It went: in the transaction that writes the message. */
@@ -511,7 +508,7 @@ public class SalonOwnCards {
      */
     String phoneShown(UUID shopId) {
         return store.current(shopId, CardKind.NEXT_VISIT).filter(c -> c.goesOut() && c.content().showPhone())
-                .filter(c -> sends(features.plan(shopId))).map(c -> phoneOf(c.ownerId())).orElse(null);
+                .filter(c -> sends(features.plan(shopId)) && store.reminds(shopId)).map(c -> phoneOf(c.ownerId())).orElse(null);
     }
 
     String phoneOf(UUID ownerId) {

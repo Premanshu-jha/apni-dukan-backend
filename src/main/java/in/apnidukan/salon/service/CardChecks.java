@@ -72,18 +72,20 @@ class CardChecks {
      * What of this card nobody has looked at yet. Words he didn't change aren't checked again. 409 CARD_REFUSED for what was
      * refused, asked first: a yes on another card never comes before a no.
      */
-    Unchecked unchecked(UUID shopId, UUID ownerId, CardContent c) {
-        refused(shopId, c).ifPresent(r -> {
+    Unchecked unchecked(UUID shopId, UUID ownerId, CardContent c, Instant now) {
+        refused(shopId, c, now).ifPresent(r -> {
             throw new ApiException(HttpStatus.CONFLICT, "CARD_REFUSED", "This was checked already and can't be used. Choose "
                     + "another picture, or write other words.", Map.of("part", r.part().name(), "reason", r.reason().name()));
         });
         return open(shopId, ownerId, c);
     }
 
-    Optional<CardCheck> refused(UUID shopId, CardContent c) {
+    /** As long as he is shown it (SalonCardCleanupJob); also while our team looks at it again. */
+    Optional<CardCheck> refused(UUID shopId, CardContent c, Instant now) {
         UUID picture = c.own() ? c.photoFileId() : null;
         String print = print(c.words());
-        return picture == null && print == null ? Optional.empty() : checks.refusedBefore(shopId, picture, print);
+        return picture == null && print == null ? Optional.empty() : checks.refusedBefore(shopId, picture, print,
+                now.minus(MONTH));
     }
 
     Unchecked open(UUID shopId, UUID ownerId, CardContent c) {

@@ -149,6 +149,7 @@ public class CardCheckJob {
             }
             byte[] picture = null;
             boolean second = t.second() || settings.onlySecond();
+            boolean marks = false;
             if (what.picture() != null) {
                 picture = files.read(what.picture(), MAX_BYTES).orElse(null);
                 if (picture == null) {   // can't happen while a card has it
@@ -160,14 +161,17 @@ public class CardCheckJob {
                         verdicts.refused(t, By.CODE, CardPart.PICTURE, CardRefusal.QR_CODE);
                         return;
                     }
-                    case MANY_MARKS -> second = true;
+                    case MANY_MARKS -> {
+                        second = true;
+                        marks = true;
+                    }
                     case NONE -> {
                     }
                 }
             }
-            Next next = second ? Next.bigger(t.doubt()) : ask(ai, t, picture, what.words(), false, false);
+            Next next = second ? Next.bigger(t.doubt()) : ask(ai, t, picture, what.words(), false, false, marks);
             if (next != Next.NOTHING) {
-                ask(ai, t, picture, what.words(), true, next == Next.BIGGER_WITH_DOUBT);
+                ask(ai, t, picture, what.words(), true, next == Next.BIGGER_WITH_DOUBT, marks);
             }
         } catch (RuntimeException e) {   // storage or the database: later
             log.warn("Card check {} failed: {}", t.check().id(), e.getClass().getSimpleName());
@@ -175,7 +179,7 @@ public class CardCheckJob {
         }
     }
 
-    /** What to do after an answer; a doubt is one about a child, left by the smaller model. */
+    /** What to do after an answer; a doubt is one about a child, left by the smaller model, also by not answering. */
     private enum Next {
         NOTHING, BIGGER, BIGGER_WITH_DOUBT;
 
@@ -184,7 +188,8 @@ public class CardCheckJob {
         }
     }
 
-    private Next ask(CardChecker ai, Taken t, byte[] picture, String words, boolean second, boolean doubt) {
+    /** @param marks more corner marks of QR codes than we read: not fine on the AI's word alone */
+    private Next ask(CardChecker ai, Taken t, byte[] picture, String words, boolean second, boolean doubt, boolean marks) {
         Optional<CardCheckBudget.Held> held = budget.hold(second);
         if (held.isEmpty()) {
             Instant again = now().plus(LIMIT_AGAIN);
@@ -204,7 +209,8 @@ public class CardCheckJob {
         } catch (CardChecker.UnusableException e) {
             budget.settle(held.get(), e.inputTokens(), e.outputTokens());
             if (!second) {
-                return checks.toSecond(t, false) ? Next.BIGGER : Next.NOTHING;
+                // Put away meanwhile: still looked at when it may be a sexual picture of a child, for the lock
+                return checks.toSecond(t, e.declined()) || e.declined() ? Next.bigger(e.declined()) : Next.NOTHING;
             }
             if (e.declined() && picture != null) {
                 lock(t, By.SECOND, CardRefusal.UNSURE, WhyLocked.NO_LOOK);
@@ -223,7 +229,13 @@ public class CardCheckJob {
         By by = second ? By.SECOND : By.FIRST;
         CardCheckRules.Outcome o = CardCheckRules.decide(said.facts(), t.salonName(), words, second, doubt);
         switch (o.answer()) {
-            case PASS -> verdicts.passed(t, by, o.madeWithAi());
+            case PASS -> {
+                if (marks) {
+                    checks.toPerson(t, WhyPerson.QR_CODE, now());
+                } else {
+                    verdicts.passed(t, by, o.madeWithAi());
+                }
+            }
             case REFUSE -> {
                 if (o.child()) {
                     lock(t, by, o.reason(), WhyLocked.CHILD);
@@ -234,7 +246,7 @@ public class CardCheckJob {
             case PERSON -> checks.toPerson(t, WhyPerson.SPEAKS, now());
             case SECOND -> {
                 boolean child = CardCheckRules.childSexual(said.facts());
-                return checks.toSecond(t, child) ? Next.bigger(child) : Next.NOTHING;
+                return checks.toSecond(t, child) || child ? Next.bigger(child) : Next.NOTHING;
             }
         }
         return Next.NOTHING;

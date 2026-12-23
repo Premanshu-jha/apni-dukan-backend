@@ -13,10 +13,12 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -140,6 +142,21 @@ public class SalonOwnCardStore {
                 + "AND photo_file_id = ? AND ai_found)", Boolean.class, shopId, photo));
     }
 
+    /**
+     * Whether the photo in {@code photo} is known to be made with AI in the salon {@code shop}: he said so on a card he has
+     * now, whichever, or we found it, on any card he ever had. SQL.
+     */
+    static String knownAi(String shop, String photo) {
+        return "EXISTS (SELECT 1 FROM salon_cards a WHERE a.shop_id = " + shop + " AND a.photo_file_id = " + photo
+                + " AND a.made_with_ai AND (a.is_current OR a.ai_found))";
+    }
+
+    /** All of them ({@link #knownAi}): wherever one shows, it says so. */
+    public Set<UUID> madeWithAi(UUID shopId) {
+        return new HashSet<>(jdbc.queryForList("SELECT DISTINCT a.photo_file_id FROM salon_cards a WHERE a.shop_id = ? "
+                + "AND a.photo_file_id IS NOT NULL AND a.made_with_ai AND (a.is_current OR a.ai_found)", UUID.class, shopId));
+    }
+
     /** Our team says so: on every card of the salon with this photo. Returns those cards. */
     public List<UUID> markMadeWithAi(UUID shopId, UUID photo) {
         return jdbc.queryForList("UPDATE salon_cards SET made_with_ai = true, ai_found = true WHERE shop_id = ? "
@@ -244,7 +261,7 @@ public class SalonOwnCardStore {
     private static final String ENDED = "ended_at = ?, is_current = false, is_next = false, next_on = false, is_on = false, on_since = NULL, words = NULL, "
             + "link = NULL, link_site = NULL, link_page = NULL, show_phone = false, made_with_ai = false, "
             + "photo_file_id = NULL";
-    private static final String NOT_CHECKED = "state = 'DROPPED'";
+    private static final String NOT_CHECKED = CardCheckStore.CLOSED;
     private static final String OPEN = "k.state IN ('WAITING', 'PERSON')";
 
     /** A closed salon: the cards it had, for its locked copy; no card of it is seen any more. */
@@ -312,10 +329,11 @@ public class SalonOwnCardStore {
         return off;
     }
 
-    /** Our team says yes to it after all: what {@link #endWith} ended is seen again where it was sent. */
+    /** Our team says yes to it after all: what {@link #endWith} ended for it is seen again where it was sent. */
     public void undoEnd(UUID shopId, UUID picture, String words) {
         jdbc.update("UPDATE salon_cards c SET taken_off_at = NULL, taken_off_reason = NULL WHERE c.shop_id = ? "
-                + "AND c.taken_off_at IS NOT NULL AND c.taken_off_by IS NULL AND c.ended_at IS NULL AND " + SAME, shopId,
+                + "AND c.taken_off_at IS NOT NULL AND c.taken_off_by IS NULL AND c.ended_at IS NULL AND ((c.design = 0 "
+                + "AND c.photo_file_id = ? AND c.taken_off_reason = 'PICTURE') OR (c.words = ? AND c.taken_off_reason = 'WORDS'))", shopId,
                 picture, words);
     }
 

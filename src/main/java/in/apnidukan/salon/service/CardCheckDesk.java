@@ -75,7 +75,7 @@ public class CardCheckDesk {
         CardCheckStore.Day day = checks.day(budget.today());
         List<LockedPicture> locked = superAdmin(adminId) ? checks.locked(LISTED).stream()
                 .map(l -> new LockedPicture(l.picture(), l.shopId(), l.salonName(), l.shopCode(), l.why(), l.at(),
-                        files.storageKey(l.picture()).orElse(null))).toList() : List.of();
+                        l.storageKey())).toList() : List.of();
         return new TeamChecks(settings.on() && checker.getIfAvailable() != null, views(checks.forTeam(LISTED)),
                 checks.stopped(now().minus(CardChecks.MONTH), CardChecks.STOP_AT, LISTED).stream()
                         .map(s -> new StoppedSalon(s.shopId(), s.salonName(), s.shopCode(), s.refusals(), s.locked()))
@@ -127,6 +127,9 @@ public class CardCheckDesk {
             throw new ApiException(HttpStatus.CONFLICT, "NOT_LOCKED", "This picture isn't locked.");
         }
         files.lockAway(pictureId, false);
+        if (files.find(pictureId).isEmpty()) {   // its salon was handed over or closed meanwhile: deleted in a year, as the rest
+            checks.lockedKey(pictureId).ifPresent(key -> files.holdBytes(key, false));
+        }
         return list(adminId);
     }
 
@@ -136,16 +139,18 @@ public class CardCheckDesk {
 
     public TeamChecks yes(UUID adminId, UUID id, boolean madeWithAi) {
         requireSupport(adminId);
-        if (!verdicts.teamPassed(open(id), adminId, madeWithAi)) {
-            throw over();
-        }
-        return list(adminId);
+        return switch (verdicts.teamPassed(open(id), adminId, madeWithAi)) {
+            case DONE -> list(adminId);
+            case OVER -> throw over();
+            case TAKEN_OFF -> throw new ApiException(HttpStatus.CONFLICT, "CARD_TAKEN_OFF",
+                    "Our team took a card with the same off, so this one can't go on. Put that back first.");
+        };
     }
 
     public TeamChecks no(UUID adminId, UUID id, CardPart part, CardRefusal reason) {
         requireSupport(adminId);
         CardCheck check = open(id);
-        if (part == CardPart.PICTURE ? check.picture() == null : !check.words()) {
+        if (part == CardPart.CARD || (part == CardPart.PICTURE ? check.picture() == null : !check.words())) {
             throw SalonCalendar.invalid("part", "wasn't to be checked");
         }
         if (!reason.of(part)) {

@@ -108,8 +108,8 @@ public class CardReports implements TeamWork {
         }
         for (SalonOwnCardStore.Seen s : cards.reported(SalonCardDesk.LISTED)) {
             String salon = LockScreenName.of(s.salonName(), NAME, "a salon");
-            add(out, people, REPORTED, s.card().id(), s.lastReport(), "A card was reported",
-                    "A customer says a card of " + salon + " isn't right. Look now.", "/salon-cards");
+            add(out, people, REPORTED, s.card().id(), s.lastReport(), "A customer told us about a card",
+                    "It is a card of " + salon + ". Look at it now.", "/salon-cards");
         }
         for (CardCheckStore.Waiting w : checks.waitingForTeam(CardCheckDesk.LISTED)) {
             add(out, people, DECIDE, w.checkId(), w.since(), "A card to decide",
@@ -128,7 +128,7 @@ public class CardReports implements TeamWork {
 
     @Override
     public Summary summary(String kind, int many) {
-        return REPORTED.equals(kind) ? new Summary("Cards were reported", many + " cards were reported. Look now.", "/salon-cards")
+        return REPORTED.equals(kind) ? new Summary("Customers told us about cards", many + " cards to look at now.", "/salon-cards")
                 : new Summary("Cards to decide", many + " cards wait for a person.", "/salon-cards/checks");
     }
 }

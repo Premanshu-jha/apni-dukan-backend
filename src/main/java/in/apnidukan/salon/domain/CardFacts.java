@@ -47,6 +47,10 @@ public record CardFacts(Part picture, Part words) {
     }
 
     public Part of(CardPart part) {
-        return part == CardPart.PICTURE ? picture : words;
+        return switch (part) {
+            case PICTURE -> picture;
+            case WORDS -> words;
+            case CARD -> null;   // never asked
+        };
     }
 }

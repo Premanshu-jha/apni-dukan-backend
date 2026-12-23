@@ -26,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -40,7 +41,8 @@ import java.util.function.BooleanSupplier;
  * one stays. The owner is told in the same transaction, in his language.
  *
  * <p>A verdict is the picture's, or the words', not the card's. A no ends every other card of the salon with the same, also
- * one that passed a moment before; a yes of the AI never comes over a no; only our team's yes overturns one.
+ * one that passed a moment before; a yes of the AI never comes over a no; only our team's yes overturns one, on every card. What
+ * our team took off ends only the cards with it: that says nothing of the picture beside a bad link.
  */
 @Service
 class CardVerdicts {
@@ -94,9 +96,9 @@ class CardVerdicts {
 
     /** Refused as the same thing was on another card. */
     private boolean refusedBefore(Next next, Taken t) {
-        Optional<CardCheck> before = open.refused(next.card().shopId(), next.card().content());
-        before.ifPresent(r -> refuse(next, r.part(), r.reason(),
-                () -> checks.refused(t, By.CODE, r.part(), r.reason(), now())));
+        Optional<CardCheck> before = open.refused(next.card().shopId(), next.card().content(), now());
+        // The others with the same ended when it was refused; one our team is asked about stays with them
+        before.ifPresent(r -> refuseOne(next, r.part(), () -> checks.refused(t, By.CODE, r.part(), r.reason(), now())));
         return before.isPresent();
     }
 
@@ -110,8 +112,8 @@ class CardVerdicts {
         Next n = next.get();
         Optional<SalonCard> off = takenOffLike(n);
         if (off.isPresent()) {   // our team took the same thing off meanwhile
-            CardPart part = partOf(off.get(), n);
-            return refuse(n, part, CardRefusal.OTHER, () -> checks.refused(t, By.CODE, part, CardRefusal.OTHER, now()));
+            CardRefusal why = CardRefusal.of(off.get().takenOff().reason());
+            return refuseOne(n, CardPart.CARD, () -> checks.refused(t, By.CODE, CardPart.CARD, why, now()));
         }
         if (refusedBefore(n, t)) {
             return false;
@@ -140,27 +142,65 @@ class CardVerdicts {
         CardCheck c = t.check();
         hold(c).ifPresent(n -> refuse(n, CardPart.PICTURE, reason,
                 () -> checks.refused(t, by, CardPart.PICTURE, reason, now())));
-        return lock(c.picture(), c.shopId(), c.ownerId(), why, null);
+        return lock(c.picture(), t.storageKey(), c.shopId(), c.ownerId(), why, null);
     }
 
-    /** Our team says yes. False: decided already, or he chose something else. */
+    /** What became of our team's yes. */
+    enum TeamYes {
+        DONE,
+        /** Decided already, or he chose something else. */
+        OVER,
+        /** But our team took the same picture, words, link or card off: that ended this one, and put-back comes first. */
+        TAKEN_OFF
+    }
+
+    /** Our team says yes: to this card, and to the other one if it was refused for the same. */
     @Transactional
-    public boolean teamPassed(CardCheck check, UUID by, boolean madeWithAi) {
-        return hold(check).filter(n -> {
-            CardContent c = n.card().content();
-            cards.undoEnd(check.shopId(), check.picture(), check.words() ? c.words() : null);
-            Optional<SalonCard> off = takenOffLike(n);
-            if (off.isPresent()) {   // but the same thing was taken off: that is undone first (put-back)
-                CardPart part = partOf(off.get(), n);
-                return refuse(n, part, CardRefusal.OTHER,
-                        () -> checks.teamRefused(check.id(), by, part, CardRefusal.OTHER, now()));
-            }
-            boolean ai = madeWithAi && c.photoFileId() != null;
-            return pass(n, ai, () -> {
-                checks.overturn(check, check.words() ? CardChecks.print(c.words()) : null);
-                return checks.teamPassed(check.id(), by, ai, now());
-            });
-        }).isPresent();
+    public TeamYes teamPassed(CardCheck check, UUID by, boolean madeWithAi) {
+        Next n = hold(check).orElse(null);
+        if (n == null) {
+            return TeamYes.OVER;
+        }
+        CardContent c = n.card().content();
+        String words = check.words() ? c.words() : null;
+        cards.undoEnd(check.shopId(), check.picture(), words);
+        Optional<SalonCard> off = takenOffLike(n);
+        if (off.isPresent()) {
+            CardRefusal why = CardRefusal.of(off.get().takenOff().reason());
+            return refuseOne(n, CardPart.CARD, () -> checks.teamRefused(check.id(), by, CardPart.CARD, why, now())) ? TeamYes.TAKEN_OFF
+                    : TeamYes.OVER;
+        }
+        List<Next> others = cards.next(check.shopId()).stream().filter(o -> !o.card().id().equals(check.cardId())
+                && refusedFor(o.card(), check.picture(), words)).toList();
+        boolean ai = madeWithAi && c.photoFileId() != null;
+        if (!pass(n, ai, () -> {
+            checks.overturn(check, CardChecks.print(words));
+            return checks.teamPassed(check.id(), by, ai, now());
+        })) {
+            return TeamYes.OVER;
+        }
+        others.forEach(o -> passedToo(o, by));
+        return TeamYes.DONE;
+    }
+
+    private boolean refusedFor(SalonCard card, UUID picture, String words) {
+        CardCheck k = open.of(card);
+        return k.reason() != null && (k.part() == CardPart.PICTURE && has(card, picture, null)
+                || k.part() == CardPart.WORDS && has(card, null, words));
+    }
+
+    /** Nothing else wrong or unknown on it: on. Else what is left is looked at. */
+    private void passedToo(Next other, UUID by) {
+        SalonCard card = other.card();
+        CardContent c = card.content();
+        if (takenOffLike(other).isPresent() || open.refused(card.shopId(), c, now()).isPresent()
+                || open.open(card.shopId(), card.ownerId(), c).any()) {
+            checks.again(card.id(), now());
+            cards.nextIs(card.id(), SalonCard.Check.CHECKING);
+            return;
+        }
+        boolean ai = c.own() && cards.foundMadeWithAi(card.shopId(), c.photoFileId());
+        pass(other, ai, () -> checks.teamPassedToo(card.id(), by, ai, now()));
     }
 
     @Transactional
@@ -182,8 +222,16 @@ class CardVerdicts {
      */
     @Transactional
     public boolean lock(UUID picture, UUID shopId, UUID ownerId, WhyLocked why, UUID by) {
+        return lock(picture, files.storageKey(picture).orElse(null), shopId, ownerId, why, by);
+    }
+
+    /** @param storageKey its file may have gone while the AI looked (a hand-over, a closing): its bytes are kept all the same */
+    private boolean lock(UUID picture, String storageKey, UUID shopId, UUID ownerId, WhyLocked why, UUID by) {
         files.lockAway(picture, true);
-        boolean now = checks.lock(picture, shopId, ownerId, why, by, now());
+        if (storageKey != null) {
+            files.holdBytes(storageKey, true);
+        }
+        boolean now = checks.lock(picture, storageKey, shopId, ownerId, why, by, now());
         end(shopId, ownerId, picture, null, null, CardPart.PICTURE, CardRefusal.UNSURE);
         return now;
     }
@@ -202,12 +250,18 @@ class CardVerdicts {
     private Optional<SalonCard> takenOffLike(Next next) {
         SalonCard c = next.card();
         return cards.takenOff(c.shopId(), c.ownerId()).stream()
-                .filter(off -> SalonOwnCards.sharesWhatWasWrong(off, c.content())).findFirst();
+                .filter(off -> SalonOwnCards.sharesWhatWasWrong(off, c.content()))
+                .min(Comparator.comparing(off -> off.takenOff().reason()));
     }
 
-    private static CardPart partOf(SalonCard off, Next next) {
-        return off.takenOff().reason() == CardOffReason.WORDS || !next.card().content().own() ? CardPart.WORDS
-                : CardPart.PICTURE;
+    /** This card, and no other. */
+    private boolean refuseOne(Next next, CardPart part, BooleanSupplier write) {
+        if (!write.getAsBoolean()) {
+            return false;
+        }
+        cards.nextIs(next.card().id(), SalonCard.Check.REFUSED);
+        tellRefused(next.card(), part);
+        return true;
     }
 
     private boolean pass(Next next, boolean madeWithAi, BooleanSupplier write) {
@@ -227,12 +281,10 @@ class CardVerdicts {
     }
 
     private boolean refuse(Next next, CardPart part, CardRefusal reason, BooleanSupplier write) {
-        if (!write.getAsBoolean()) {
+        if (!refuseOne(next, part, write)) {
             return false;
         }
         SalonCard card = next.card();
-        cards.nextIs(card.id(), SalonCard.Check.REFUSED);
-        tellRefused(card, part);
         CardContent c = card.content();
         end(card.shopId(), card.ownerId(), part == CardPart.PICTURE ? c.photoFileId() : null,
                 part == CardPart.WORDS ? c.words() : null, card.id(), part, reason);
@@ -280,7 +332,11 @@ class CardVerdicts {
         String title = switch (what) {
             case "_ON" -> picture ? "Your photo is on" : "Your card is on";
             case "_READY" -> picture ? "Your photo is ready" : "Your card is ready";
-            default -> picture ? "We couldn't use your photo" : "We couldn't use your words";
+            default -> switch (part) {
+                case PICTURE -> "We couldn't use your photo";
+                case WORDS -> "We couldn't use your words";
+                case CARD -> "We couldn't use your card";
+            };
         };
         String body;
         Map<String, Text> values;

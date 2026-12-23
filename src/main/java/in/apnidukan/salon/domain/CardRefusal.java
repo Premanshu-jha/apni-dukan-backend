@@ -35,7 +35,15 @@ public enum CardRefusal {
     /** The check couldn't be sure. */
     UNSURE(null, false, CardPart.PICTURE, CardPart.WORDS),
     /** Our team: another reason. */
-    OTHER(null, true, CardPart.PICTURE, CardPart.WORDS);
+    OTHER(null, true, CardPart.PICTURE, CardPart.WORDS),
+    /**
+     * Our team took a card of his off for its picture, words, link, or our rules while this one, with the same, was being
+     * checked (CardOffReason, by the same names). The take-off counts itself; this doesn't, and put-back ends it.
+     */
+    PICTURE(null, false, CardPart.CARD),
+    WORDS(null, false, CardPart.CARD),
+    LINK(null, false, CardPart.CARD),
+    RULES(null, false, CardPart.CARD);
 
     private final String field;
     private final boolean counts;
@@ -54,6 +62,15 @@ public enum CardRefusal {
 
     public boolean of(CardPart part) {
         return parts.contains(part);
+    }
+
+    public static CardRefusal of(CardOffReason off) {
+        return switch (off) {
+            case PICTURE -> PICTURE;
+            case WORDS -> WORDS;
+            case LINK -> LINK;
+            case RULES -> RULES;
+        };
     }
 
     /** Those asked of the AI about this part, the worst first. */

@@ -45,6 +45,9 @@ CREATE INDEX ix_salon_cards_picture ON salon_cards (photo_file_id) WHERE design 
 --   second       the bigger model's turn
 --   tries        moves each time a server takes the check: an answer counts only for the try it was asked in
 --   failures     times in a row the AI didn't answer; unusable: answers we couldn't use
+--   part         of a refusal; CARD: nothing was found on the picture or the words, but our team took the same link (picture,
+--                words, card) off meanwhile: no verdict on them. A refusal he asked about keeps its part and reason, and stays
+--                one, until our team says yes
 --   counts       the refusal counts towards stopping the salon's own pictures (never an honest bad photo)
 CREATE TABLE salon_card_checks (
     id            UUID          PRIMARY KEY,
@@ -78,14 +81,14 @@ CREATE TABLE salon_card_checks (
     CONSTRAINT ck_salon_card_checks_what CHECK (picture IS NOT NULL OR words_print IS NOT NULL),
     CONSTRAINT ck_salon_card_checks_person CHECK (state <> 'PERSON' OR (why_person IS NOT NULL AND person_since IS NOT NULL)),
     CONSTRAINT ck_salon_card_checks_refused CHECK (state <> 'REFUSED' OR (part IS NOT NULL AND reason IS NOT NULL)),
-    CONSTRAINT ck_salon_card_checks_part CHECK (part IN ('PICTURE', 'WORDS'))
+    CONSTRAINT ck_salon_card_checks_part CHECK (part IN ('PICTURE', 'WORDS', 'CARD'))
 );
 CREATE INDEX ix_salon_card_checks_due ON salon_card_checks (due_at) WHERE state = 'WAITING';
 CREATE INDEX ix_salon_card_checks_person ON salon_card_checks (person_since) WHERE state = 'PERSON';
 CREATE INDEX ix_salon_card_checks_shop ON salon_card_checks (shop_id, created_at);
 CREATE INDEX ix_salon_card_checks_owner ON salon_card_checks (owner_id, created_at);
 CREATE INDEX ix_salon_card_checks_created ON salon_card_checks (created_at);
-CREATE INDEX ix_salon_card_checks_counting ON salon_card_checks (decided_at) WHERE state = 'REFUSED' AND counts;
+CREATE INDEX ix_salon_card_checks_counting ON salon_card_checks (decided_at) WHERE counts AND state IN ('REFUSED', 'PERSON');
 CREATE INDEX ix_salon_cards_taken_off ON salon_cards (taken_off_at) WHERE taken_off_by IS NOT NULL;
 
 -- Reports our team was emailed about (CardReportAlerts)
@@ -94,12 +97,14 @@ ALTER TABLE salon_card_sends ADD COLUMN report_told_at TIMESTAMPTZ;
 -- Pictures nobody may see: perhaps a sexual picture of a child, one the AI refused to look at, or one our team locked. The
 -- lock is on the file: no link to it is given to anyone, whoever asks, and its row can't be deleted, so neither can its bytes
 -- (file_deletions leaves alone what still has a row), by a closing, a hand-over, a clean-up or an older server. Only a super
--- admin ends it, by the written procedure. This table says who, when and why; a row is never deleted.
+-- admin ends it, by the written procedure. This table says who, when and why; a row is never deleted. storage_key: where the
+-- bytes lie, also when the file's row went (a hand-over, a closing) while the AI was still looking: they are kept all the same.
 CREATE TABLE salon_card_locks (
     picture        UUID          PRIMARY KEY,
     shop_id        UUID          NOT NULL REFERENCES shops (id),
     owner_id       UUID          NOT NULL REFERENCES users (id),
     why            VARCHAR(10)   NOT NULL,
+    storage_key    VARCHAR(500),
     locked_at      TIMESTAMPTZ   NOT NULL,
     locked_by      UUID,
     unlocked_at    TIMESTAMPTZ,
