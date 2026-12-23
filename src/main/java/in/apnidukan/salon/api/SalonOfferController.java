@@ -45,13 +45,13 @@ public class SalonOfferController {
         return offers.current(me());
     }
 
-    /** What publishing would do: each service's price and offer price, and how many customers would be told. */
+    /** What publishing would do: each service's price, offer price and lowest before, and how many would be told. */
     @PostMapping("/api/v1/salon/offers/preview")
     public OfferPreview preview(@Valid @RequestBody NewOffer body) {
         return offers.preview(me(), body);
     }
 
-    /** Publishes the offer: 201, and its message goes to the salon's past customers at once. */
+    /** Publishes the offer: 201; its message goes to past customers at once, if anything in it is really lower. */
     @PostMapping("/api/v1/salon/offers")
     @ResponseStatus(HttpStatus.CREATED)
     public OwnerOffer publish(@Valid @RequestBody NewOffer body) {
