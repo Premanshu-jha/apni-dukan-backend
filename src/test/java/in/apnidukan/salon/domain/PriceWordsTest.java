@@ -45,7 +45,9 @@ class PriceWordsTest {
         for (String s : new String[] {"2 ஆப்", "10 ஆப்பிள்", "5 ऑफिस पास में", "Chemical free facial", "Ammonia-free hair colour",
             "Tension free massage", "केमिकल फ्री फेशियल", "अमोनिया-फ्री मेहंदी", "మా కెమికల్ ఫ్రీ ఫేషియల్", "मुफ्त पार्किंग", "मुफ़्त वाई-फाई",
             "मोफत पार्किंग", "मोफत सल्ला", "ఉచిత పార్కింగ్", "ఉచిత వైఫై", "இலவச பார்க்கிங்", "இலவசப் பார்க்கிங்", "இலவச வை-ஃபை", "ಉಚಿತ ಪಾರ್ಕಿಂಗ್",
-            "ಉಚಿತ ವೈಫೈ", "100% कमाल", "फ्री पार्किंग"}) {
+            "ಉಚಿತ ವೈಫೈ", "Only 100 metres from the station", "Just 200 m from the metro", "Hair colour 12 shades", "Haircut 90 seconds",
+            "Only 2 km away", "Hair colour in 24 colours", "सिर्फ 100 मीटर दूर", "కేవలం 100 మీటర్లు", "வெறும் 100 மீட்டர்", "ಕೇವಲ 100 ಮೀಟರ್",
+            "फक्त 200 मीटर", "100% कमाल", "फ्री पार्किंग"}) {
             assertThat(PriceWords.in(s)).as(s).isFalse();
         }
     }

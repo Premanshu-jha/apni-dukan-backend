@@ -18,9 +18,9 @@ public final class PriceWords {
 
     private static final String NUMBER = "\\p{Nd}[\\p{Nd},.]*";
     /** What a number that is no price counts. */
-    private static final String COUNTED = "%|٪|％|per ?cent|min|hour|hr|day|week|month|year|yr|chair|seat|barber|stylist|people|person|"
+    private static final String COUNTED = "%|٪|％|per ?cent|met(?:er|re)|m\\b|kms?\\b|kilomet|sec|shade|colou?r|min|hour|hr|day|week|month|year|yr|chair|seat|barber|stylist|people|person|"
             + "customer|slot|table|step|type|style|kind|am\\b|pm\\b|a\\.m|p\\.m|o'?clock|times?\\b|st\\b|nd\\b|rd\\b|th\\b|"
-            + "प्रतिशत|फीसदी|टक्के|मिनट|मिनिट|घंट|तास|दिन|दिवस|साल|वर्ष|हफ्|महीन|आठवड|महिन|कुर्सी|खुर्च|लोग|लोक|जन|बजे|वाज|तरह|"
+            + "मीटर|किमी|किलोमीटर|सेकंड|शेड|रंग|మీటర|కిలోమీటర|సెకన|షేడ|రంగు|மீட்டர்|கிலோமீட்டர்|நொடி|ஷேட்|நிற|ಮೀಟರ್|ಕಿಲೋಮೀಟರ್|ಸೆಕೆಂಡ|ಶೇಡ್|ಬಣ್ಣ|प्रतिशत|फीसदी|टक्के|मिनट|मिनिट|घंट|तास|दिन|दिवस|साल|वर्ष|हफ्|महीन|आठवड|महिन|कुर्सी|खुर्च|लोग|लोक|जन|बजे|वाज|तरह|"
             + "శాతం|నిమిష|గంట|రోజు|సంవత్సర|ఏళ్|వారం|నెల|కుర్చీ|మంది|రకాల|"
             + "சதவீத|சதவிகித|நிமிட|மணி|நாள்|நாட்|ஆண்டு|வருட|வார|மாத|நாற்காலி|பேர்|வகை|"
             + "ಶೇಕಡಾ|ಪ್ರತಿಶತ|ನಿಮಿಷ|ಗಂಟೆ|ದಿನ|ವರ್ಷ|ವಾರ|ತಿಂಗಳ|ಕುರ್ಚಿ|ಜನ|ಬಗೆ";
