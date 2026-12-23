@@ -835,8 +835,12 @@ was your visit?". The WhatsApp thank-you never goes to a number with an account,
   that they stopped it), and once more just before the push (`NotificationSendJob` asks `SalonMessageStops`, one statement
   per group of at most 16 and none without such a message): one waiting to be tried again is then `CANCELLED`. Offers
   stopped on their own are checked there too. A message already in the app's list stays there.
-- The Dashboard's "Clozest reminds" count leaves these customers out, as those who switched all reminders off: it says
-  how many get one, not who doesn't or why.
+- **Nothing tells the owner who stopped him, nor that somebody did.** On a customer's page `wishedOn` is always null. The
+  Dashboard says in words that Clozest reminds the customers who use the app; `due.auto`, for older apps, is 0 unless 5 or
+  more are reminded and nobody or 5 or more aren't (`SalonDashboard.autoShown`). About an offer's message, no number below
+  5 (0 included) is ever told, and whether one goes, and why not, comes from who visited, never from who takes offers. What
+  stays: a number of 5 or more gets smaller when somebody stops.
+- Stopping has its own 60 a minute (`requireStopsLeft`), apart from the salon reads.
 
 ## The business's registration (V286)
 
@@ -861,6 +865,8 @@ page always has exactly one line about it (`SalonRegistrations`, `RegistrationKi
 - Two saves at once run one after the other (the shop's and the owner's rows are held); the last one stays, whole.
 - A closed salon's answer goes into the locked copy and is deleted here. When the salon changes hands the old owner's
   answer is deleted and the new owner is asked: a GST number may hold the old owner's own PAN.
+- Only an answer its **present** owner gave is ever read (`SalonRegistrationStore`), so one that an older server left behind
+  in a hand-over is never shown under the next owner.
 - The number is never in a log, a notification or an error. Our team sees it on the shop's page
   (`GET /admin/shops/{id}`, `salon.registration`), by that page's rules: a field agent only for a business of theirs.
 - The old `shops.gstin` and `udyam_number` of a salon are neither asked for nor shown.
@@ -911,23 +917,32 @@ the salon, and who hasn't switched offer messages off (for every salon: `salon_c
 one, or all its messages: `salon_offer_mutes`). "New offer at Sharma Hair", "Haircut ₹160. Lowest in the 30 days before this offer: ₹180. Offer: 29
 Dec, 10 AM to 12 PM. See all prices in the app." (`OfferMessage`: up to two really lower services with both prices, the
 others counted, never a percentage; a service nobody at the salon does isn't named). Nothing really lower: no message (`notified` 0). It opens
-`/salons/{salonId}?offer={offerId}` (the app picks the services it covers). `notified` keeps how many. How many there
+`/salons/{salonId}?offer={offerId}` (the app picks the services it covers). `notified` is for older apps, which print "Sent
+to N": 0 below 5 and while the message is held (`message` says it all). How many there
 are is read before the salon's locks are taken, through `ix_appointments_completed_customers` (V38), so a big salon's
 publish doesn't hold up its day.
 
 **When an offer's message goes** (V283). Publishing only notes when it is due (`salon_offer_messages`);
 `OfferMessageJob` sends it (every 20 seconds, one server at a time). As it goes, everything is looked at again: the offer
 isn't ended, the salon is live and takes bookings, a time is free inside the offer, something in it is really lower, and
-who takes this salon's offers now. Otherwise no message goes; a paused salon's waits until the pause is over.
+who takes this salon's offers now. Otherwise no message goes; a paused salon's waits until the pause is over. Resuming
+early (or a shorter pause) makes it due at the next allowed hour, or drops it when the offer is over by then
+(`SalonOfferService.resumed`, under the offers' locks).
 - **One a week:** each person's turn is taken in the transaction that queues the message (`salon_message_turns`: the last
   India day), so two servers or two offers never reach somebody twice, and an offer that sent nothing uses up nobody's
   week. The next one may go on the same weekday a week later, at any hour. Rows go after those 7 days and with the account.
-- **No message at all** when nothing is lower, when the offer is over before the next 9:00, when another offer of the
-  salon has a message waiting (the same people get that one), or when everybody had one this week. The preview and the
-  owner's list say which (`message`).
-- **Many at once** (every offer held for 9:00): at most `OFFER_MESSAGES_PER_ROUND` (600) a round, 200 of one salon at a
-  time, salons taking turns: less than `NotificationSendJob` gets through, and that one takes messages about bookings
-  before offers. Ending an offer stops the rest of its messages.
+- **No message at all** when nothing is lower, when the offer is over before the next 9:00, when nobody came through the
+  app yet, or when everybody who did had one this week. The preview says which (`message.why`).
+- **Two offers:** the second one's message waits behind the first's (`afterAnother`). The week's turns keep anyone from
+  getting both; if the first is ended or dropped, the second goes to everybody.
+- **SENT to "fewer than 5"** also when nobody was left to get it (`sent_at` with `told` 0): "nobody" would show that
+  somebody stopped. `NONE` after WAITING means it was dropped.
+- **Many at once** (every offer held for 9:00): at most `OFFER_MESSAGES_PER_ROUND` (600) offers wait to be sent at any
+  time. A round queues only what is missing to that, so nothing while a slow push service leaves 600 waiting; 200 of one
+  salon at a time, salons taking turns within a round and from one to the next (`last_at`). `NotificationSendJob` takes
+  messages about bookings before offers. Ending an offer stops the rest of its messages.
+- **Never at night:** `NotificationSendJob` sends an offer only from 9:00 to 21:00 India time (one that waited longer is
+  `CANCELLED`; it stays in the app's list), and the push service keeps it for a phone that is off until 21:00 at most.
 
 **Customers see it** on the salon's card (`offer {percentOff, startsOn, endsOn, …}`: the soonest running or coming one
 that is really lower (when none is, the soonest), the biggest of those starting the same day; an offer whose services are all switched off is left out everywhere), on its
@@ -1826,7 +1841,7 @@ switch. Scenario rows: `docs/scenarios.md` section 21.
   unchanged, the month's cap (Grow and the trial 150, a paid Pro month 300; counted under the month row's lock, a failed send given
   back). The kept-time reminder names the barber the walk-in is with when it goes (given to another
   barber since: his name). Whether a message would go now is one rule (`WalkInWhatsApp.wouldGo`): the kept-time
-  reminder lines and the Dashboard's "Clozest reminds" count both use it (the cap, the salon live, its plan, STOP,
+  reminder lines use it (the cap, the salon live, its plan, STOP,
   the yes and a completed walk-in, 1 a day and 4 a month from the salon); the cap itself is the subscription's own
   (`PlanRules.whatsAppCap`, which the plans view shows). No SMS instead, ever. Until 360dialog's templates are named (`WHATSAPP_WALK_IN_TEMPLATES`) nothing is sent:
   each message ends `SKIPPED`/`NOT_SET_UP` and every screen works. `whatsAppReminderAt` on a kept walk-in is shown
@@ -2428,7 +2443,10 @@ History's "Done"; income is the booked price of its services):
   walk-ins too. The salon's own people and deleted accounts are left out. The names:
   `GET /salon/dashboard/new-customers?month=`, this month or the last, 30 a page.
 - `customersOnClozest` (every plan): the customers of the Customers page, and how many of them booked in the app (a number
-  only from 5). A walk-in whose number has a Clozest account isn't counted: that would tell the salon who has one.
+  only from 5; 0 is said), without deleted accounts and the salon's own people. A walk-in whose number has a Clozest
+  account isn't counted: that would tell the salon who has one.
+- `saved`, `newOnClozest` and `customersOnClozest` are read together as light reads (`people`): on the biggest salon they
+  take half a second, and the one heavy place refuses other owners meanwhile.
 - `GET /salon/dashboard/free-days`: today, tomorrow and `busy.next`, each with whether a start is still free and the link to
   share, `/salons/{id}?day=YYYY-MM-DD` (the customer app and the website open the page on that day; the backend only makes
   it). Nothing while bookings are paused or the subscription lapsed.
@@ -2533,8 +2551,7 @@ called. `inCallHours`: asked from 10 AM to 7 PM India time (no hour is promised)
 **Due lists, own gap (Grow).** The Dashboard's "Due this week" and the Customers "Due" chip use the customer's own
 usual gap on Grow and Pro (3+ visit days: the median of the last up to 5 gaps, 7–180 days; `VisitFollowUpStore.ownGapAt`,
 as their come-back reminder), else the services' days (`CustomerStore.DUE_ON`, one rule for both lists). Due's
-`auto` also counts the walk-ins Clozest reminds on WhatsApp (the number's latest row has a yes, not STOPPED, that
-visit's reminder still to go).
+`auto` leaves walk-ins out since 23 Dec 2026: it would tell the salon whose number has a Clozest account.
 
 | Call | Who | What it does |
 | --- | --- | --- |
@@ -4349,6 +4366,15 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
 
+### API changes after the reviews of 23 Dec 2026 (V287; nothing of it was live before)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /salon/offers/preview`, `/salon/offers…` | `message.customers` is `{count, fewerThan5}` or null, below 5 (0 included) without a number; `afterAnother`; no `ANOTHER_WAITING`. The old `customers` and `notified` are 0 below 5 and while it is held | partner app: "to fewer than 5 customers"; "Your other offer's message goes first" |
+| `GET /salon/dashboard` | `due.auto` only when it names nobody; `customersOnClozest` without deleted accounts and own people | partner app: the reminder line without a number |
+| `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
+| `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
+
 ### API changes for the business's registration (V286; deploy the backend first; old apps keep working)
 
 Only added calls and fields; see "The business's registration".
@@ -4383,8 +4409,8 @@ app that doesn't have the new sentence yet shows it in English. A closed salon's
 
 | Call | Now | What the apps should do |
 | --- | --- | --- |
-| `POST /salon/offers/preview` | adds `message {goes, now, at, customers, alreadyHad, why}`; `customers` is `message.customers` | partner app: say when it goes and to how many, or why none goes |
-| `/salon/offers…` | each offer adds `message {state, at, customers}`; `notified` is what is expected until it has gone | partner app: "Message tomorrow at 9 AM to 34 customers", "Message sent to 34 customers" |
+| `POST /salon/offers/preview` | adds `message {goes, now, at, customers, alreadyHad, afterAnother, why}` | partner app: say when it goes and to how many, or why none goes |
+| `/salon/offers…` | each offer adds `message {state, at, customers, afterAnother}` | partner app: "Message tomorrow at 9 AM to 34 customers", "Message sent to 34 customers" |
 
 ### API changes for saved salons and stopping a salon's messages (V284, V285; deploy the backend first; old apps keep working)
 
@@ -5421,8 +5447,32 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
 
+**V287** (rounds of offer messages): a nullable column and a wider check on the new `salon_offer_messages`; and the offers sent
+in the 8 days before are written into `salon_message_turns`, so they count for "one a week".
+
+**V286** (registration): the new, empty `salon_registrations`; its keys take a short lock on `shops` and `users`.
+
 **V283** (offer messages): the new, empty `salon_offer_messages` and `salon_message_turns`. An older server during the deploy
-still sends an offer's message at once and takes nobody's turn.
+still sends an offer's message at once and takes nobody's turn: right after the deploy, V287's `INSERT INTO
+salon_message_turns` can be run once more (it is safe to repeat).
+
+**Rolling V283–V287 back, and forward again** (the tables stay; an older server ignores them):
+- **Offers held for 9:00 are not sent** while the older server runs, though their owners were told "tomorrow at 9". After
+  going forward again they go in the next allowed hour, if the offer still runs. Who was told:
+  `SELECT offer_id, shop_id, due_at FROM salon_offer_messages WHERE due_at IS NOT NULL;`
+- **What an older server doesn't delete:** it closes a salon, hands one over or deletes an account without touching the new
+  tables. A left-over registration is never shown (only the present owner's answer is read), but it holds a number, and
+  the lists hold a person. So right after going forward, in this order, once:
+
+```sql
+DELETE FROM salon_registrations r WHERE NOT EXISTS (SELECT 1 FROM shop_members m
+    WHERE m.shop_id = r.shop_id AND m.user_id = r.answered_by AND m.role = 'OWNER');
+DELETE FROM salon_saves s USING users u WHERE u.id = s.user_id AND u.deleted_at IS NOT NULL;
+DELETE FROM salon_message_turns t USING users u WHERE u.id = t.user_id AND u.deleted_at IS NOT NULL;
+```
+
+  A salon closed meanwhile then has no copy of its registration in the locked copy (there it was never known).
+- Then V287's `INSERT INTO salon_message_turns` once more: the older server's offers took nobody's turn.
 
 **V284** (stop one salon's messages): two columns with constant defaults and a check on the small `salon_offer_mutes`; no
 row is rewritten. An older server during the deploy (or after a rollback) reads every row as "no offers", so a stop

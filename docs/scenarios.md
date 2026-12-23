@@ -929,7 +929,7 @@ Contract `docs/grow-pro/api.md` §1, §2, §7. Tests: `WWIT` = `WalkInWhatsAppIn
 | 21.2b | Sneha's A4: a kept walk-in started early (in the chair before its reminder); a reminder still waiting at its walk-in's start (the job was down) | `SKIPPED` `CHANGED`; `SKIPPED` `LATE`; nothing sent | — | WWIT `aKeptWalkInStartedEarlyIsChangedAndOneDueAfterItsStartIsLate` | OK-tested |
 | 21.2c | Sneha's A4: a come-back at 20:59 and at 21:00 India time; a birthday wish at 20:59 and at 21:00 | 20:59 both go; at 21:00 the come-back waits for 10:00 the next day (`WAITING`, `send_at` 10:00), the wish is `SKIPPED` `LATE` | — | WWIT `comeBacksGoUntil2059…` | OK-tested |
 | 21.2d | Sneha's A1: a kept walk-in given to another barber before its reminder | The reminder names the barber it is with when it goes (read then, not kept from when it was queued) | — | WWIT `aReassignedKeptWalkInsReminderNamesTheNewBarber` | OK-tested |
-| 21.2e | Sneha's A5: the Dashboard's "Clozest reminds N" | Counts only walk-ins a message would really go to now, by the sending's own rule (`WalkInWhatsApp.wouldGo`, also the kept-time reminder lines): the month's cap, the salon live, its plan, STOP, the yes and a completed walk-in, 1 a day and 4 a month from the salon. The month used up, or the number at its 4: not counted | Due | WWIT `theDashboardsRemindCountLeavesOutWalkInsWhenTheMonthIsUsedUp`; DT `dueAutoLeavesOutWalkInsWhenTheMonthIsUsedUp`, `dueSaysClozestRemindsTheWalkIns…` | OK-tested |
+| 21.2e | The Dashboard's "Clozest reminds N" and walk-ins | Since 23 Dec 2026 walk-ins aren't in it (it told whose number has an account); see 36.21 | Due | — | N/A-v1 |
 | 21.3 | The tick left out at a later walk-in / taken off (`false`) / old words (`V1`) with a birthday / unknown `waWords` | Yes kept / `NO` / 400 `VALIDATION_FAILED` (`birthdayMonth`) / 400 (`waWords`); `V1` shows `YES_OLD_WORDS` | W12, W13, W01 | WWIT `aYesStaysUntilAnUntick…`; CIT `onlyTheLatestWalkInWithANumber…` | OK-tested |
 | 21.4 | The number's state on typing it (`POST /salon/walk-ins/number`) | `whatsApp`, `since` (when the yes was given), `birthday`, `available`, `capUsedUp` | Tick shown or not | WWIT `aKeptTimeWithAYes…` (`since`), `onStartNothingIsQueued…` | OK-tested |
 | 21.5 | The salon on Start | No reminder queued; `available: false`, `capUsedUp: null`; month cap 0 | No tick | WWIT `onStartNothingIsQueued…` | OK-tested |
@@ -1129,7 +1129,7 @@ Checked on `feat/grow-pro-c` (from `feat/grow-pro`). Design: partner `design/pla
 | 22.48 | A customer's page: loyalty | `GET /salon/customers/{id}/loyalty`: `{countsForLoyalty, count, every, percent, reward, given}`; name-only walk-in: `countsForLoyalty: false`; helper reads; unknown id 404; Grow 409 `PLAN_FEATURE` | C08, C09 | LIT `aCustomersPageShowsTheirLoyalty…` | OK-tested |
 | 22.49 | The offers list with many ended offers (no request storm) | One call `GET /salon/offers/results?ids=…` (1–30), in the order asked, running/unknown left out; 31 ids 400; Grow 409 | O01 lines | PIIT `theOffersListAsksForItsEndedOffersInOneCall` | OK-tested |
 | 22.50 | A visit priced with a reward, read later | `loyaltyPercent` stays on its `LOYALTY` lines on every read (the day, history, the customer's booking): read from the reward it holds or used | "loyalty reward" line | LIT `everySixth…` (history), `aRewardVisitCancelled…` (booking, day) | OK-tested |
-| 22.51 | Due's "Clozest reminds N" with walk-ins | Online customers whose reminder is still to go, plus walk-ins whose number's latest row has a WhatsApp yes, not STOPPED, with that visit's reminder still to go; a later "no" at the counter takes them out | Due | DQIT `walkInsClozestRemindsOnWhatsApp…`, DT `dueSaysClozestReminds…` | OK-tested |
+| 22.51 | Due's "Clozest reminds N" | See 36.21 | Due | — | N/A-v1 |
 | 22.52 | `GET /help/callback` with none | JSON `null`, `application/json` | Card without "asked" | PSIT `theOwnerAsksOnce…` | OK-tested |
 | 22.53 | Deploying V140 on a busy database | V140 adds the checks NOT VALID; V142 validates them on its own (SHARE UPDATE EXCLUSIVE: bookings go on) | — | `MigrationLockTimeoutTest`; code | OK-untested (by reading) |
 | 22.54 | Cancel a booking holding a reward and book again at once (N1) | The reward is given back in the cancel's own transaction (a trigger on every move to CANCELLED or NO_SHOW, any path), so the new booking uses it without waiting for LoyaltyJob | Customer app | LIT `cancelAndAddAgainAtOnceUsesTheRewardWithoutWaitingForTheJob` | OK-tested |
@@ -1415,7 +1415,7 @@ Tests: `LIT` = `LoyaltyIntegrationTest`, `LT` = `LoyaltyTest`, `PCIT` = `PlanCha
 | 29.4 | R3: a refund report whose payment's own report never reaches Google | Waits (no try counted) for 24 hours from when it was queued, then FAILED with an ERROR (by hand) | PCIT `aRefundReportWaitingForItsPaymentsReport…` | OK-tested |
 | 29.5 | R4: the week-before notice's first payment day | "Your first payment is on {day}, or on the day you set up AutoPay if that's later." (both SUBSCRIPTION_ENDING and _PICK; English, the five languages to Lakshmi) | PNT `theSubscriptionsMessagesNameThePlanAndItsPrice`, SIT `ownersAreToldAWeekBefore…` | OK-tested (words: English) |
 | 29.6 | H1: rolling back to `1ae0b1b` with an expiry still waiting | No wait (the old jar has no loyalty code); the new jar's LoyaltyJob finishes it after going forward again | — | Decided |
-| 29.7 | Sneha's A5a: a number messaged by the salon earlier the same India day | No kept-time reminder line, not in Due's "Clozest reminds" count; back from 00:00 India time the next day; at its send time the reminder is skipped (LIMIT) | WWIT `aNumberMessagedTodayHasNoReminderLineAndIsNotCountedUntilTheNextIndiaDay` | OK-tested |
+| 29.7 | Sneha's A5a: a number messaged by the salon earlier the same India day | No kept-time reminder line; back from 00:00 India time the next day; at its send time the reminder is skipped (LIMIT) | WWIT `aNumberMessagedTodayHasNoReminderLineAndIsNotCountedUntilTheNextIndiaDay` | OK-tested |
 | 29.8 | Sneha's A5b: the reminder's templates named (WhatsApp live) but not the come-back's | Due counts no walk-in (decide() would refuse the come-back as NOT_SET_UP); one form named only: counted by whether the number was ever messaged, as decide() picks it | WWIT `dueCountsNoWalkInWhileTheComeBackTemplateIsntNamed` | OK-tested |
 
 ## 30. Support review (Deepak; `fix/support-review` from `feat/grow-pro` `009c605`; V246)
@@ -1776,37 +1776,45 @@ Tests: `MSI` = `MySalonsIntegrationTest` (real Postgres and Redis), `MSR` = `MyS
 | 36.12 | An older app taps its offer switch while everything is stopped | Stays stopped (`{on: false}`); the choice counts after "Start again" | MSI `stoppingAndStarting…` | OK-tested |
 | 36.13 | **A stop while a message waits:** a push being tried again | Offer, come-back and wish `CANCELLED`; messages about the booking, and other people's, go | MSI `aMessageWaiting…` | OK-tested |
 | 36.14 | Stopped before a come-back or a birthday is due; started again the same day; stopped while both are in the day's queue | None is made; the wish still comes; both skipped, without saying why | MSI `aStoppedSalons…` | OK-tested |
-| 36.15 | A come-back that was due while stopped, then "Start again" | It doesn't come late; the next visit's does | by reading | OK-untested |
+| 36.15 | A come-back that was due while stopped, then "Start again" | It doesn't come late; the next visit's does | MSI `aComeBackDueWhileStopped…` | OK-tested |
 | 36.16 | An offer published while someone stops | The recipients are read first; the check before the push stops it, but it can already be in their app list | by reading (36.13 covers the push) | OK-untested |
 | 36.17 | A number whose owner stopped the salon walks in with a WhatsApp yes | No thank-you: a number with an account never gets one | WWI `noThankYouToANumberWithAnAccount…` | OK-tested |
 | 36.18 | The account is deleted; a phone still holds its token | Both lists gone, others' untouched; 401, nothing written | MSI `bothListsGo…` | OK-tested |
 | 36.19 | A stopped salon left Clozest | Still in the list, `live` false; "Start again" works | MSI `theStoppedList…` | OK-tested |
+| 36.21 | **Can the owner find out who stopped him?** One customer is due and stopped; 6 due online and 5 walk-ins, one stops | "Clozest reminds" has no number in the new apps; `due.auto` 0 unless it names nobody (6, then 5; 0 without the walk-ins) | SDI `whoStoppedTheSalon…`, DT `howManyAreReminded…` | OK-tested |
+| 36.22 | He opens the page of a customer whose birthday was today and who stopped | The same as of one who didn't: `wishedOn` null | MSI `theOwnerReadsTheSame…` | OK-tested |
+| 36.23 | She looked at 61 salons in a minute, then stops one | 429 on the salon, 200 on the stop | MSI `somebodyWhoLooked…` | OK-tested |
 | 36.20 | Redis is down | Saving and stopping go on (only the limit of 60 reads a minute is skipped) | by reading | OK-untested |
 
 ## 37. When an offer's message goes, and one a week (V283)
 
-Tests: `OMI` = `OfferMessagesIntegrationTest` (real Postgres), `OMH` = `OfferMessageHoursTest`, `NSJ` = `NotificationSendJobTest`.
+Tests: `OMI` = `OfferMessagesIntegrationTest` (real Postgres), `OMH` = `OfferMessageHoursTest`, `NSJ` = `NotificationSendJobTest`, `OMJ` = `OfferMessageJobTest`, `MSI` = `MySalonsIntegrationTest`.
 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
 | 37.1 | Published at 10:00 | `message` WAITING now, sent by the next round (within a minute), then SENT with how many | OMI `inTheDay…` | OK-tested |
-| 37.2 | 8:59, 9:00, 20:34:59, 20:35, midnight, New Year's Eve | Goes from 9:00 until 20:35; else at the next 9:00 | OMH, OMI `lateOnes…` | OK-tested |
+| 37.2 | 8:59, 9:00, 20:34:59, 20:35, midnight, New Year's Eve; a round that lasts past 20:35 | Queued from 9:00 until 20:35; else at the next 9:00 | OMH, OMI `lateOnes…`, OMJ `aRoundStops…` | OK-tested |
 | 37.3 | Another offer in the same week; a new customer meanwhile; the same weekday a week later | `ALL_HAD_ONE`; only the new one; everybody again | OMI `inTheDay…` | OK-tested |
 | 37.4 | Held for 9:00 and ended the same night | Nobody gets it, nobody's week is used, `notified` 0 | OMI `lateOnes…` | OK-tested |
-| 37.5 | A second offer while one is held | `ANOTHER_WAITING`, no message (also if the first is then ended: INCONVENIENCE, he can end and publish it again) | OMI `lateOnes…` | OK-tested |
+| 37.5 | A second offer while one is held; the first goes, or is dropped | `afterAnother`, no number; the week's turns keep her from both; dropped: the second goes to everybody | OMI `aSecondOffers…` | OK-tested |
 | 37.6 | At 20:40, an offer for today only | Published; `OVER_BEFORE`, no message | OMI `noMessageWhen…` | OK-tested |
 | 37.7 | Nobody came through the app yet; nothing lower | `NO_CUSTOMERS`; `NOTHING_LOWER` | OMI `noMessageWhen…` | OK-tested |
 | 37.8 | Between publishing and 9:00: suspended, nobody does the service, the list price fell, she stopped the salon | No message, nobody's week used | OMI `everythingIsChecked…` | OK-tested |
-| 37.9 | The offer is full at 9:00; the salon paused | No message; waits for the pause to end | OMI `aFullOffer…` | OK-tested |
+| 37.9 | The offer is full at 9:00; the salon paused; it takes no bookings; full on every day that can be booked, but going on after them | No message; waits for the pause to end; none; goes | OMI `aFullOffer…`, `aSalonThatTakes…` | OK-tested |
 | 37.10 | **Many at once:** 650 customers, two servers at the same moment; one server | Each once; 600 a round, the rest in the next | OMI `aBigSalons…` | OK-tested |
 | 37.11 | Ended after the first round | The rest get none; `message` SENT to 600 | OMI `aBigSalons…` | OK-tested |
-| 37.12 | Booking messages in the 9:00 rush | Taken before offers in every batch; at most about 600 offers are ever ahead | NSJ `messagesAboutBookings…` | OK-tested |
-| 37.13 | An account is deleted; a week goes by | Its turns go; all turns go after 7 days | OMI `turnsGo…` | OK-tested |
-| 37.14 | An offer from before V283 in the list | SENT when it was published, or NONE if it told nobody | by reading | OK-untested |
+| 37.12 | Booking messages in the 9:00 rush, also while the push service is slow | Taken before offers in every batch; a round queues only up to 600 waiting offers | NSJ `messagesAboutBookings…`, OMI `nothingIsQueued…` | OK-tested |
+| 37.13 | An account is deleted, also at the moment a round takes its turn; a week goes by | Its turns go, no message is written; all turns go after 7 days | OMI `turnsGo…`, `anAccountDeleted…` | OK-tested |
+| 37.14 | An offer from before V283 in the list; one sent in the week before the release | SENT when it was published, or NONE if it told nobody; counts for one a week | OMI `anOfferFromBefore…`, MigrationUpgradeIT `offersSentInTheWeek…` | OK-tested |
+| 37.15 | **Night:** offers still waiting at 21:00 or in the night (the server or the push service was down); a phone switched on at 1:30 | `CANCELLED`, messages about bookings go; the push service kept it until 21:00 at most | MSI `anOfferGoesOnly…`, NSJ `anOfferLives…`, FcmSenderTest | OK-tested |
+| 37.16 | He resumes early, by day, after 20:35, when the offer is over by the next 9:00; he shortens or lengthens the pause | Goes now; at 9:00; dropped; at the new end; nothing moves | OMI `resumingEarly…` | OK-tested |
+| 37.17 | Paused for a week; everybody had one today | Counted for the day it goes: it goes | OMI `whoCouldGetIt…` | OK-tested |
+| 37.18 | His only app customer stops; all had one this week, then Kiran's first visit, and Kiran stops | Preview, list and `notified` are the same as before the stop; "fewer than 5", never 0 | OMI `theOwnerReadsTheSame…`, `aNewCustomerWhoStopped…` | OK-tested |
+| 37.19 | Three big salons were served in the last round; one offer fails | The others are next; the round goes on | OMI `salonsTakeTurns…`, OMJ `anOfferThatFails…` | OK-tested |
 
 ## 38. New on Clozest, the emptiest time, the copy of a complaint (`feat/part-b-2026-12`)
 
-Tests: `SDI` = `SalonDashboardIntegrationTest`, `TET` = `TicketEmailsTest`, `HDI` = `HelpdeskIntegrationTest`.
+Tests: `SDI` = `SalonDashboardIntegrationTest`, `DT` = `SalonDashboardTest`, `TET` = `TicketEmailsTest`, `HDI` = `HelpdeskIntegrationTest`.
 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
@@ -1815,14 +1823,15 @@ Tests: `SDI` = `SalonDashboardIntegrationTest`, `TET` = `TicketEmailsTest`, `HDI
 | 38.3 | The salon's first month | `lastMonth` null, `since` the day it was approved | SDI same | OK-tested |
 | 38.4 | 61 new people, two at the same moment | 30, 30, 1; none twice | SDI `newOnClozestIsPaged` | OK-tested |
 | 38.5 | Another month, a wrong month, a helper | 400, 400, 403 | SDI `newOnClozestIs…` | OK-tested |
-| 38.6 | "12 of your 80 customers use Clozest" with a walk-in whose number has an account | Not counted as using it (the salon isn't told) | by reading | OK-untested |
+| 38.6 | "12 of your 80 customers use Clozest" with a walk-in whose number has an account; 0, 4, 5; a deleted account, his helper | Not counted as using it (the salon isn't told); 0, "fewer than 5", 5 | SDI `howManyUseClozest…`, `newOnClozestIs…` | OK-tested |
 | 38.7 | The emptiest time is today: before it begins, once it began | Today; a week later | SDI `theNextEmptiest…` | OK-tested |
 | 38.8 | The salon is closed that day; the next one is later than customers can book | The week after, `closedOn` set; null | SDI same | OK-tested |
 | 38.9 | An offer in part of it, on another day, ended | `offerId` only for one running then | SDI same | OK-tested |
 | 38.10 | Days to share: all free, that window full, late in the evening, paused | `free` false; today left out; nothing | SDI `theDaysToShare…` | OK-tested |
 | 38.11 | A complaint of 6,000 letters by email or in the app, one added to an open ticket, one moved | The whole of it comes back in the acknowledgement; our later replies quote 1,000 | TET `acknowledgementsGiveBack…` | OK-tested |
 | 38.12 | A complaint by phone | The text to read or send has "What we wrote down:" and all of it, in both languages | TET same, HDI `anEmailWithNoPhone…` | OK-tested |
-| 38.13 | An email whose sender can't be proven | No copy: the address may be someone else's | HDI (as before) | OK-tested |
+| 38.13 | An email whose sender can't be proven, new or added to a ticket | No copy: the address may be someone else's | HDI (as before), `anUnprovenReply…` | OK-tested |
+| 38.14 | The biggest salon's Dashboard is counting its app customers while another owner opens his | The other one opens | DT `whoCameThroughTheApp…` | OK-tested |
 
 ## 39. "Staff" in the server's messages, and the ready service list (`feat/part-b-2026-12`)
 
@@ -1830,7 +1839,7 @@ Tests: `SWT` = `StaffWordsTest`, `SBI` = `SalonBookingIntegrationTest`, `VRT` = 
 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
-| 39.1 | Any message the server writes, in any of the six languages | Never "barber" | SWT `noMessageInAnyLanguage…` | OK-tested |
+| 39.1 | Any message the server writes: the notices in the six languages, the sentences in the code | Never "barber" | SWT `noMessageInAnyLanguage…`, `noSentenceInTheCode…` | OK-tested |
 | 39.2 | Someone without a name; an invitation to join the staff | "someone"; "... joined {salon} as staff." | SWT `someoneWithoutAName…`, SBI `theServersOwnWords…` | OK-tested |
 | 39.3 | A booking is given to someone she didn't ask for | "Someone else will serve you" | SBI `theServersOwnWords…` | OK-tested |
 | 39.4 | An error about a person who isn't there | 404 `STAFF_NOT_FOUND`, "We couldn't find this person." | SBI `theServersOwnWords…` | OK-tested |
@@ -1862,3 +1871,4 @@ Tests: `SRI` = `SalonRegistrationIntegrationTest`, `SRT` = `SalonRegistrationTes
 | 40.15 | The salon is handed over | The old owner's answer goes when it is accepted; the new owner is asked | SRI `theNextOwner…` | OK-tested |
 | 40.16 | A helper leaves | Nothing changes | SRI `aHelperLeaving…` | OK-tested |
 | 40.17 | Our team opens the shop's page; an agent it isn't assigned to | Kind, number, when; refused | SRI `ourTeam…` | OK-tested |
+| 40.18 | Rolled back, handed over by the older server, then forward again | The old owner's answer is never read; the new owner is asked | SRI `anAnswerAnOlderServer…` | OK-tested |
