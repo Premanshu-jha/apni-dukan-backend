@@ -102,6 +102,19 @@ public class SalonCardDesk {
         return view(cardId);
     }
 
+    /** Its photo was made with AI, somebody told us: every card of the salon with it says so from now on. */
+    @Transactional
+    public TeamCard madeWithAi(UUID adminId, UUID cardId) {
+        requireSupport(adminId);
+        SalonCard card = find(cardId);
+        if (card.content().photoFileId() == null) {
+            throw SalonCalendar.invalid("cardId", "this card has no photo");
+        }
+        memberships.lockOwner(card.shopId(), card.ownerId());
+        notifications.listsChanged(sends.peopleWith(store.markMadeWithAi(card.shopId(), card.content().photoFileId())));
+        return view(cardId);
+    }
+
     /** Undoes a wrong take-off, and all that went with it. The owner turns the card on again himself. */
     @Transactional
     public TeamCard putBack(UUID adminId, UUID cardId) {
