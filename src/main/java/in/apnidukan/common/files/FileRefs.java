@@ -11,6 +11,9 @@ public interface FileRefs {
 
     Optional<FileRef> find(UUID fileId);
 
+    /** Whether the file, as it was uploaded, said inside that it was made with AI; looked for in a card's own picture only. */
+    boolean saysMadeWithAi(UUID fileId);
+
     /** Several files by id, in one read; unknown ones are left out. */
     java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds);
 
@@ -67,7 +70,7 @@ public interface FileRefs {
     Optional<String> retire(UUID fileId);
 
     /**
-     * A closed shop's photos (shop, owner, barbers), video and registration documents, every one it ever uploaded,
+     * A closed shop's photos (shop, owner, barbers, its card), video and registration documents, every one it ever uploaded,
      * retired as {@link #retire} does; returns their storage keys. Nothing may still point at them (the shop's and
      * the barbers' columns are cleared first). Other files (a kirana's bills) stay: they are the business's records.
      */
@@ -82,7 +85,7 @@ public interface FileRefs {
 
     /**
      * @param shopId      null for a ticket file (it belongs to a person)
-     * @param purpose     SHOP_PHOTO, OWNER_PHOTO, STAFF_PHOTO, SHOP_VIDEO, REG_DOC, BILL, RECEIPT, TICKET_FILE or
+     * @param purpose     SHOP_PHOTO, OWNER_PHOTO, STAFF_PHOTO, CARD_PHOTO, SHOP_VIDEO, REG_DOC, BILL, RECEIPT, TICKET_FILE or
      *                    PRODUCT_PHOTO
      * @param contentType e.g. image/jpeg
      * @param uploadedBy  who sent it

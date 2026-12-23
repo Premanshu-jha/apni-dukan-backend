@@ -86,6 +86,12 @@ public class FileRefService implements FileRefs {
 
     @Override
     @Transactional(readOnly = true)
+    public boolean saysMadeWithAi(UUID fileId) {
+        return repository.findById(fileId).filter(StoredFile::isMadeWithAi).isPresent();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds) {
         java.util.Map<UUID, FileRef> out = new java.util.HashMap<>();
         if (!fileIds.isEmpty()) {
@@ -214,7 +220,8 @@ public class FileRefService implements FileRefs {
     /** The kinds a closed shop's profile is made of (photos, video, registration documents). */
     static final java.util.Set<in.apnidukan.files.domain.FilePurpose> PROFILE = java.util.EnumSet.of(
             in.apnidukan.files.domain.FilePurpose.SHOP_PHOTO, in.apnidukan.files.domain.FilePurpose.OWNER_PHOTO,
-            in.apnidukan.files.domain.FilePurpose.STAFF_PHOTO, in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
+            in.apnidukan.files.domain.FilePurpose.STAFF_PHOTO, in.apnidukan.files.domain.FilePurpose.CARD_PHOTO,
+            in.apnidukan.files.domain.FilePurpose.SHOP_VIDEO,
             in.apnidukan.files.domain.FilePurpose.REG_DOC);
 
     @Override
