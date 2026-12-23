@@ -1,34 +1,47 @@
 package in.apnidukan.salon.repo;
 
+import in.apnidukan.salon.domain.OfferPrice;
 import in.apnidukan.salon.domain.SalonOffer;
+import in.apnidukan.salon.domain.SalonTime;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Array;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * The salon_offers, salon_offer_services and salon_offer_mutes tables, and the offer switch in
- * salon_customer_prefs (V37), in plain SQL.
+ * The salon_offers, salon_offer_services, salon_offer_prices (V282) and salon_offer_mutes tables, and the offer switch
+ * in salon_customer_prefs (V37), in plain SQL.
  */
 @Repository
 public class SalonOfferStore {
 
-    /** An offer's columns with its services (from salon_offer_services). */
+    /**
+     * An offer's columns with its services (from salon_offer_services) and its fixed prices (salon_offer_prices, by
+     * primary key), one text of "service|list|offer|from|lowest|lowest from|full 30 days" pieces: see prices().
+     */
     private static final String COLUMNS = """
             SELECT o.id, o.shop_id, o.percent_off, o.all_services, o.starts_on, o.ends_on, o.from_min, o.to_min,
-                o.ended_at, o.notified, o.created_at,
-                ARRAY(SELECT x.service_id FROM salon_offer_services x WHERE x.offer_id = o.id) AS service_ids""";
+                o.ended_at, o.notified, o.created_at, o.prices_fixed_at,
+                ARRAY(SELECT x.service_id FROM salon_offer_services x WHERE x.offer_id = o.id) AS service_ids,
+                (SELECT string_agg(p.service_id || '|' || p.list_price_paise || '|' || p.offer_price_paise || '|'
+                        || p.price_is_from || '|' || COALESCE(p.lowest_price_paise::text, '') || '|'
+                        || p.lowest_is_from || '|' || p.full_30_days, ',')
+                    FROM salon_offer_prices p WHERE p.offer_id = o.id) AS prices""";
 
     private static final String OFFER = COLUMNS + " FROM salon_offers o";
 
@@ -67,12 +80,48 @@ public class SalonOfferStore {
 
     public void insert(SalonOffer o, UUID by) {
         jdbc.update("INSERT INTO salon_offers (id, shop_id, percent_off, all_services, starts_on, ends_on, from_min, "
-                        + "to_min, notified, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + "to_min, notified, created_by, created_at, prices_fixed_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 o.id(), o.shopId(), o.percentOff(), o.allServices(), o.startsOn(), o.endsOn(), o.fromMin(), o.toMin(),
-                o.notified(), by, AppointmentStore.at(o.createdAt()));
+                o.notified(), by, AppointmentStore.at(o.createdAt()),
+                o.pricesFixedAt() == null ? null : AppointmentStore.at(o.pricesFixedAt()));
         for (UUID s : o.serviceIds()) {
             jdbc.update("INSERT INTO salon_offer_services (offer_id, service_id) VALUES (?, ?)", o.id(), s);
         }
+        insertPrices(o.id(), o.prices().values());
+    }
+
+    private void insertPrices(UUID offerId, Collection<OfferPrice> prices) {
+        jdbc.batchUpdate("INSERT INTO salon_offer_prices (offer_id, service_id, list_price_paise, offer_price_paise, "
+                        + "price_is_from, lowest_price_paise, lowest_is_from, full_30_days) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                prices.stream().map(p -> new Object[] {offerId, p.serviceId(), p.listPaise(), p.offerPaise(), p.from(),
+                        p.lowestPaise(), p.lowestFrom(), p.full30Days()}).toList(),
+                new int[] {Types.OTHER, Types.OTHER, Types.BIGINT, Types.BIGINT, Types.BOOLEAN, Types.BIGINT,
+                        Types.BOOLEAN, Types.BOOLEAN});
+    }
+
+    /** The prices of an offer from before V282, fixed now (its row is locked: lock()). */
+    public void fixPrices(UUID offerId, Collection<OfferPrice> prices, Instant now) {
+        insertPrices(offerId, prices);
+        jdbc.update("UPDATE salon_offers SET prices_fixed_at = ? WHERE id = ?", AppointmentStore.at(now), offerId);
+    }
+
+    /**
+     * Offers running or to come whose prices aren't fixed (OfferPricesJob), the ones ending first, after this one in
+     * that order (its last day and id).
+     */
+    public List<SalonOffer> unfixed(LocalDate lastDay, UUID after, int limit) {
+        return jdbc.query(OFFER + " WHERE o.prices_fixed_at IS NULL AND o.ended_at IS NULL AND o.ends_on >= ? "
+                + "AND (o.ends_on, o.id) > (?, ?) ORDER BY o.ends_on, o.id LIMIT ?", SalonOfferStore::offer, lastDay,
+                lastDay, after, limit);
+    }
+
+    /** The salon's offers published before {@code until} and not over at {@code from} (LowestPrice's fourth rule). */
+    public List<SalonOffer> offeredBetween(UUID shopId, Instant from, Instant until) {
+        return jdbc.query(OFFER + " WHERE o.shop_id = ? AND o.ends_on >= ? AND o.created_at < ? "
+                        + "AND (o.ended_at IS NULL OR o.ended_at > ?)", SalonOfferStore::offer, shopId,
+                LocalDate.ofInstant(from, SalonTime.ZONE), AppointmentStore.at(until), AppointmentStore.at(from));
     }
 
     /** The salon's offers not ended early that last until {@code from} or later, soonest first. */
@@ -82,7 +131,7 @@ public class SalonOfferStore {
     }
 
     /** current() for several salons in one statement (their setups read together for a page of salon cards). */
-    public List<SalonOffer> currentAll(java.util.Collection<UUID> shopIds, LocalDate from) {
+    public List<SalonOffer> currentAll(Collection<UUID> shopIds, LocalDate from) {
         if (shopIds.isEmpty()) {
             return List.of();
         }
@@ -179,12 +228,30 @@ public class SalonOfferStore {
 
     private static SalonOffer offer(ResultSet rs, int i) throws SQLException {
         OffsetDateTime ended = rs.getObject("ended_at", OffsetDateTime.class);
+        OffsetDateTime fixed = rs.getObject("prices_fixed_at", OffsetDateTime.class);
         return new SalonOffer(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class),
                 rs.getInt("percent_off"), rs.getBoolean("all_services"), ids(rs.getArray("service_ids")),
                 rs.getObject("starts_on", LocalDate.class), rs.getObject("ends_on", LocalDate.class),
                 (Integer) rs.getObject("from_min"), (Integer) rs.getObject("to_min"),
                 ended == null ? null : ended.toInstant(), rs.getInt("notified"),
-                rs.getObject("created_at", OffsetDateTime.class).toInstant());
+                rs.getObject("created_at", OffsetDateTime.class).toInstant(), prices(rs.getString("prices")),
+                fixed == null ? null : fixed.toInstant());
+    }
+
+    /** The prices COLUMNS put in one text; none: null. */
+    static Map<UUID, OfferPrice> prices(String text) {
+        if (text == null) {
+            return Map.of();
+        }
+        Map<UUID, OfferPrice> out = new HashMap<>();
+        for (String piece : text.split(",", -1)) {
+            String[] p = piece.split("\\|", -1);
+            UUID service = UUID.fromString(p[0]);
+            out.put(service, new OfferPrice(service, Long.parseLong(p[1]), Long.parseLong(p[2]),
+                    Boolean.parseBoolean(p[3]), p[4].isEmpty() ? null : Long.valueOf(p[4]), Boolean.parseBoolean(p[5]),
+                    Boolean.parseBoolean(p[6])));
+        }
+        return out;
     }
 
     private static Set<UUID> ids(Array a) throws SQLException {
