@@ -159,7 +159,7 @@ public class MySalons {
      */
     @Transactional
     public MessagesView setMessages(UUID userId, UUID salonId, boolean on) {
-        bookings.requireReadsLeft(userId);
+        bookings.requireStopsLeft(userId);
         if (!on) {
             requireOnceLive(userId, salonId);   // starting again works for any salon, whatever became of it
         }

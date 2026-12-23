@@ -597,7 +597,10 @@ public class BookingService {
      * many. If Redis doesn't answer, the read goes ahead.
      */
     public void requireReadsLeft(UUID customerId) {
-        String key = "salon-reads:" + customerId;
+        requireLeft("salon-reads:" + customerId);
+    }
+
+    private void requireLeft(String key) {
         try {
             if (!limits.tryHit(key, readsPerMinute, Duration.ofMinutes(1))) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
@@ -608,6 +611,14 @@ public class BookingService {
             log.warn("Redis didn't answer the salon-read count ({}); letting it through",
                     redisDown.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * Stopping a salon's messages, or starting them again: as many a minute as reads, counted on their own, so somebody
+     * who looked at many salons can still stop one.
+     */
+    public void requireStopsLeft(UUID customerId) {
+        requireLeft("salon-stops:" + customerId);
     }
 
     /**
@@ -742,6 +753,7 @@ public class BookingService {
      */
     @Transactional
     public OfferMessagesView setOfferMessages(UUID customerId, UUID salonId, boolean on) {
+        requireStopsLeft(customerId);
         appointments.lockCustomer(customerId);
         requireLiveAccount(customerId);
         visible(customerId, salonId);

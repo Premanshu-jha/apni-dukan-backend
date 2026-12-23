@@ -178,18 +178,6 @@ public class BirthdayStore {
                 + "ON CONFLICT DO NOTHING", shopId, who, year, at(now)) == 1;
     }
 
-    /** When this salon last wished this person ("P" + phone, "U" + user id), or null. */
-    public Instant lastWished(UUID shopId, String who) {
-        return jdbc.query("SELECT max(sent_at) FROM birthday_sent WHERE shop_id = ? AND who = ?",
-                rs -> {
-                    if (!rs.next()) {
-                        return null;
-                    }
-                    OffsetDateTime t = rs.getObject(1, OffsetDateTime.class);
-                    return t == null ? null : t.toInstant();
-                }, shopId, who);
-    }
-
     /** M11: this salon's wish records for the number ('P' + it: who and when a wish went). */
     public void forgetWishes(UUID shopId, String phone) {
         jdbc.update("DELETE FROM birthday_sent WHERE shop_id = ? AND who = ?", shopId, "P" + phone);

@@ -532,20 +532,6 @@ public class WalkInWhatsAppStore {
                 + COME_BACK_GUARDS, UUID.class, shopId, phone).stream().findFirst();
     }
 
-    /** Which of these numbers would get this salon's come-backs in the app (as comeBackAccount). */
-    public java.util.Set<String> withComeBackAccounts(UUID shopId, Collection<String> phones) {
-        if (phones.isEmpty()) {
-            return java.util.Set.of();
-        }
-        return new java.util.HashSet<>(jdbc.query("SELECT u.phone FROM users u CROSS JOIN (SELECT ?::uuid AS id) s "
-                        + "WHERE u.phone = ANY (?) AND " + COME_BACK_GUARDS,
-                ps -> {
-                    ps.setObject(1, shopId);
-                    ps.setArray(2, ps.getConnection().createArrayOf("text", phones.toArray()));
-                },
-                (rs, i) -> rs.getString(1)));
-    }
-
     /** A live account's phone (an online customer's come-back is queued under it), if it has one. */
     public java.util.Optional<String> accountPhone(UUID account) {
         return jdbc.queryForList("SELECT phone FROM users WHERE id = ? AND deleted_at IS NULL AND phone ~ '^[6-9][0-9]{9}$'",

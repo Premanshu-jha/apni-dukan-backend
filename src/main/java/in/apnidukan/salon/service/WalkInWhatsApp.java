@@ -218,20 +218,6 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     }
 
     /**
-     * The Dashboard's "Clozest reminds" count among walk-ins: the numbers whose Clozest account gets the come-back
-     * reminder in the app (on Grow and Pro, at a live salon): reminders on, made before the walk-in, not working there.
-     * A walk-in without an account gets none since 21 Dec 2026.
-     */
-    @Override
-    public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
-        if (phones.isEmpty() || !features.grow(shopId)
-                || !store.salon(shopId).map(WalkInWhatsAppStore.Salon::live).orElse(false)) {
-            return 0;
-        }
-        return store.withComeBackAccounts(shopId, phones).size();
-    }
-
-    /**
      * A walk-in with a number whose yes covers it: its thank-you when the services end (start + their total length; the
      * day screen's Finish, earlier, sends it then: {@link #thankAt}). Once per person and salon, ever, and never to a
      * number with a Clozest account: both decided when it is due, with everything else.

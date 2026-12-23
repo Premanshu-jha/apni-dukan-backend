@@ -12,9 +12,16 @@ import java.time.OffsetDateTime;
 import java.util.Optional;
 import java.util.UUID;
 
-/** The salon_registrations table (V286): at most one answer per salon. */
+/**
+ * The salon_registrations table (V286): at most one answer per salon. Only one its present owner gave is ever read: an
+ * older server that hands a salon over (after a rollback) leaves the old owner's answer behind, and a GST number can hold
+ * his PAN.
+ */
 @Repository
 public class SalonRegistrationStore {
+
+    private static final String BY_ITS_OWNER = "EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = r.shop_id "
+            + "AND m.user_id = r.answered_by AND m.role = 'OWNER')";
 
     private final JdbcTemplate jdbc;
 
@@ -23,7 +30,8 @@ public class SalonRegistrationStore {
     }
 
     public Optional<SalonRegistration> find(UUID shopId) {
-        return jdbc.query("SELECT kind, number, answered_at, ask_again_at FROM salon_registrations WHERE shop_id = ?",
+        return jdbc.query("SELECT kind, number, answered_at, ask_again_at FROM salon_registrations r WHERE shop_id = ? "
+                        + "AND " + BY_ITS_OWNER,
                 (rs, i) -> read(rs), shopId).stream().findFirst();
     }
 
@@ -40,7 +48,7 @@ public class SalonRegistrationStore {
     /** Whether the owner of this salon is asked now: it is live, and he hasn't answered or wasn't sure 30 days ago. */
     public boolean waiting(UUID shopId, Instant now) {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM shops s LEFT JOIN "
-                + "salon_registrations r ON r.shop_id = s.id WHERE s.id = ? AND s.status = 'APPROVED' "
+                + "salon_registrations r ON r.shop_id = s.id AND " + BY_ITS_OWNER + " WHERE s.id = ? AND s.status = 'APPROVED' "
                 + "AND (r.shop_id IS NULL OR r.ask_again_at <= ?))", Boolean.class, shopId, AppointmentStore.at(now)));
     }
 

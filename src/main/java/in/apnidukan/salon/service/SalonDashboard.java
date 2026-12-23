@@ -75,7 +75,8 @@ import java.util.function.Supplier;
  *
  * <p><b>Fresh or cached:</b> this week's Visits is read every time (a walk-in added a moment ago shows at once). Every
  * other section is kept 5 minutes per salon on this server: busy hours, customers, due, who comes back and income
- * (with the salon's hours and approval day) together; each month's services and barbers; each past week's visits.
+ * (with the salon's hours and approval day) together; who saved it, New on Clozest and how many use it; each
+ * month's services and barbers; each past week's visits.
  * Changing the week re-reads only Visits, and changing the month only services and barbers.
  *
  * <p><b>Load:</b> the heavy part is the customers' statements (each one pass over the salon's completed visits, as the
@@ -120,9 +121,6 @@ public class SalonDashboard {
     private final SalonAccess access;
     private final DashboardStore store;
     private final SalonPlanStore plans;
-    /** The numbers that replied STOP: not reminded on WhatsApp (Due's "Clozest reminds" count). */
-    /** Deepak 3: no walk-in is counted as reminded on WhatsApp before WhatsApp is set up. */
-    private final in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive;
     private final QuietTime quiet;
     private final SalonRegistrations registrations;
     private final RateLimiter limits;
@@ -135,6 +133,7 @@ public class SalonDashboard {
     private final Semaphore light;
     /** Each read once per key at a time, never holding back another salon's (OneLoad). */
     private final OneLoad<CoreKey, Core> cores;
+    private final OneLoad<PeopleKey, People> people;
     private final OneLoad<MonthKey, MonthView> months;
     private final OneLoad<WeekKey, List<VisitsDay>> pastWeeks;
     private final OneLoad<YearKey, IncomeYearView> years;
@@ -152,10 +151,19 @@ public class SalonDashboard {
     private record YearKey(UUID shopId, int year, LocalDate today) {
     }
 
+    /**
+     * Who saved the salon and who came through the app, kept as long. Light reads of their own: on the biggest salons they
+     * take up to half a second, and must not hold the one heavy place while another owner opens his Dashboard.
+     */
+    private record People(SavedBy saved, NewOnClozest fresh, OnClozest onClozest) {
+    }
+
+    private record PeopleKey(UUID shopId, LocalDate today) {
+    }
+
     /** What the 5-minute cache keeps for a salon: the facts Visits needs too, and the heavier sections. */
     private record Core(LocalDate approvedOn, Map<Integer, BusyHours.Open> hours, boolean hasAny, boolean default14,
-                        BusyView busy, RingView customers, DueView due, BackView back, IncomeView income,
-                        SavedBy saved, NewOnClozest fresh, OnClozest onClozest) {
+                        BusyView busy, RingView customers, DueView due, BackView back, IncomeView income) {
 
         Core {
             hours = Map.copyOf(hours);
@@ -163,7 +171,7 @@ public class SalonDashboard {
     }
 
     public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans,
-                          in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive, QuietTime quiet,
+                          QuietTime quiet,
                           SalonRegistrations registrations, RateLimiter limits, Clock clock,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.dashboard.heavy-reads-at-once:1}") int heavyAtOnce,
@@ -172,7 +180,6 @@ public class SalonDashboard {
         this.access = access;
         this.store = store;
         this.plans = plans;
-        this.whatsAppLive = whatsAppLive;
         this.quiet = quiet;
         this.registrations = registrations;
         this.limits = limits;
@@ -185,6 +192,8 @@ public class SalonDashboard {
         // Kept by the app's clock, so tests can move time on
         this.cores = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
                 .<CoreKey, Core>build());
+        this.people = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
+                .<PeopleKey, People>build());
         this.months = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
                 .<MonthKey, MonthView>build());
         this.pastWeeks = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT)
@@ -243,6 +252,8 @@ public class SalonDashboard {
 
         Core core = coreOf(shopId, plan, now);
         LocalDate approvedOn = core.approvedOn();
+        People who = people.get(new PeopleKey(shopId, today), () -> guarded(light, () -> new People(
+                SavedBy.of(store.savedBy(shopId)), fresh(shopId, today, approvedOn), onClozest(shopId))));
         LocalDate earliestWeek = earliestWeek(thisMonday, approvedOn);
         if (shownWeek.isBefore(earliestWeek)) {
             throw invalid("week", "a Monday from " + earliestWeek + " to " + thisMonday);
@@ -261,8 +272,8 @@ public class SalonDashboard {
                 : null;
         return new DashboardView(plan.name(), now, approvedOn, hasAny, core.default14(),
                 new VisitsView(shownWeek, thisMonday, earliestWeek, days), core.busy().withNext(next(shopId, core, now)),
-                core.customers(), core.due(), core.back(), core.income(), monthView, core.saved(), core.fresh(),
-                core.onClozest(), registrations.waiting(shopId, now));   // read every time: gone once he answered
+                core.customers(), core.due(), core.back(), core.income(), monthView, who.saved(), who.fresh(),
+                who.onClozest(), registrations.waiting(shopId, now));   // read every time: gone once he answered
     }
 
     /** The next time the emptiest window comes, never cached (its day may have been closed a moment ago); or null. */
@@ -366,11 +377,7 @@ public class SalonDashboard {
             DashboardStore.Ring r = store.ring(shopId, now);
             ring = new RingView(r.total() >= MIN_CUSTOMERS, r.total(), r.fresh(), r.away(), r.regular(), r.other());
             DashboardStore.DueList d = store.due(shopId, now, today, today.plusDays(DUE_DAYS - 1L), DUE_SHOWN);
-            // Walk-ins Clozest reminds on WhatsApp too (Grow and Pro): those a message would really go to now, by the
-            // sending's own rule (Sneha's A5: the month's cap, the salon live, STOP, the yes, 1 a day and 4 a month);
-            // none while WhatsApp isn't set up (Deepak 3)
-            int onWhatsApp = whatsAppLive.wouldMessage(shopId, d.walkInPhones());
-            due = new DueView(d.count(), d.auto() + onWhatsApp, d.items().stream()
+            due = new DueView(d.count(), autoShown(d.count(), d.auto()), d.items().stream()
                     .map(i -> new DueItem(i.id(), i.name(), i.service(), i.dueOn())).toList());
             List<DashboardStore.Cohort> cohorts = store.back(shopId, now, today);
             int newOnes = cohorts.stream().mapToInt(DashboardStore.Cohort::total).sum();
@@ -378,8 +385,17 @@ public class SalonDashboard {
                     .map(m -> new BackMonth(YearMonth.from(m.month()).toString(), m.back(), m.total())).toList());
         }
         IncomeView income = plan.includes(SalonPlan.PRO) ? income(shopId, now, today, approvedOn) : null;
-        return new Core(approvedOn, hours, hasAny, default14, busy, ring, due, back, income,
-                SavedBy.of(store.savedBy(shopId)), fresh(shopId, today, approvedOn), onClozest(shopId));
+        return new Core(approvedOn, hours, hasAny, default14, busy, ring, due, back, income);
+    }
+
+    /**
+     * How many of those due Clozest reminds, for older apps (the new ones say it without a number): only when 5 or more
+     * are, and nobody or 5 or more aren't; 0 otherwise, which they don't show. One due customer and a 0 would tell the
+     * owner that this customer stopped him.
+     */
+    static int autoShown(int due, int auto) {
+        int others = due - auto;
+        return auto >= 5 && (others == 0 || others >= 5) ? auto : 0;
     }
 
     private NewOnClozest fresh(UUID shopId, LocalDate today, LocalDate approvedOn) {
