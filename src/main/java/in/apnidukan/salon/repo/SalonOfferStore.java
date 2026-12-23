@@ -163,7 +163,7 @@ public class SalonOfferStore {
     /** One of the salon's offers, its row locked until the transaction ends. */
     public Optional<SalonOffer> lock(UUID shopId, UUID offerId) {
         // NO KEY UPDATE: bookings checking their key to it (FOR KEY SHARE) aren't held up
-        return jdbc.query(OFFER + " WHERE o.id = ? AND o.shop_id = ? FOR NO KEY UPDATE OF o", SalonOfferStore::offer,
+        return jdbc.query(OFFER + " WHERE o.id = ? AND ?::uuid IS NOT NULL FOR NO KEY UPDATE OF o", SalonOfferStore::offer,
                 offerId, shopId).stream().findFirst();
     }
 

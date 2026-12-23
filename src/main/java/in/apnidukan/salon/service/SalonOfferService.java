@@ -280,7 +280,7 @@ public class SalonOfferService {
             BookedService line = offer.line(covered.get(i));
             boolean canBook = bookable.contains(line.serviceId());
             priced.add(PricedService.of(line, fixed.get(i).lastOn(), canBook));
-            if (canBook && line.reallyLower()) {
+            if (line.reallyLower()) {
                 lower.add(line);
             }
         }

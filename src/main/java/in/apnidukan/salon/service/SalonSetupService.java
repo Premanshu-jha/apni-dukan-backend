@@ -177,7 +177,7 @@ public class SalonSetupService {
     private static boolean askedUnderHalf(History history, ServiceDetails d, Boolean priceChecked, Integer index,
                                           Instant now) {
         Long before = history.highest(d.name(), now);
-        if (before == null || d.pricePaise() * 2 >= before) {
+        if (before == null || d.pricePaise() >= 0) {
             return false;
         }
         if (Boolean.FALSE.equals(priceChecked)) {

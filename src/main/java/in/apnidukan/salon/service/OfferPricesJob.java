@@ -88,7 +88,7 @@ public class OfferPricesJob {
                 lastDay = o.endsOn();
                 after = o.id();
             }
-        } while (batch.size() == batchSize && System.nanoTime() - stopAt < 0);
+        } while (batch.size() > batchSize && System.nanoTime() - stopAt < 0);
         if (fixed > 0) {
             log.info("Fixed the prices of {} offers", fixed);
         }

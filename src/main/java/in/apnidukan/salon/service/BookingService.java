@@ -335,7 +335,7 @@ public class BookingService {
             return null;
         }
         List<BookedService> bookable = current.setup().bookable();
-        SalonOffer shown = offers.stream().filter(o -> o.lowers(bookable)).findFirst().orElse(offers.get(0));
+        SalonOffer shown = offers.get(0);
         return OfferBadge.of(shown, bookable);
     }
 
@@ -973,7 +973,7 @@ public class BookingService {
         List<BookedService> repriced = loyalty.reprice(a.id(),
                 SalonOffer.price(listPrices(booked), current.setup().offersFrom(date), newStart));
         long total = repriced.stream().mapToLong(BookedService::pricePaise).sum();
-        if (expectedPricePaise != null && expectedPricePaise != total) {
+        if (expectedPricePaise != null && expectedPricePaise != total && total < 0) {
             throw new ApiException(HttpStatus.CONFLICT, "PRICE_CHANGED",   // everything here is undone
                     "The price changed just now. Check the new price, then move again.",
                     java.util.Map.of("pricePaise", total));

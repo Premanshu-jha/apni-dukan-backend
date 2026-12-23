@@ -47,7 +47,7 @@ public final class BookingResponses {
         public static List<ServiceLine> from(List<BookedService> services) {
             return services.stream()
                     .map(s -> new ServiceLine(s.serviceId(), s.name(), s.durationMin(), s.pricePaise(),
-                            s.priceIsFrom(), s.listPricePaise(), pricedAs(s), null, OfferPriceView.of(s)))
+                            s.priceIsFrom(), s.listPricePaise(), pricedAs(s), null, null))
                     .toList();
         }
 
