@@ -987,11 +987,13 @@ their language, his own words as typed.
   customers may not see any more isn't shown.
 - **Totals for the owner:** people in the last 30 days, rounded (`PrivateTotal`; below 5 no number): shown to, opened, opened
   the link, tapped Call, then booked (a booking made within 14 days after seeing it, not cancelled). Without the salon's own
-  people, and kept 5 minutes (0.7 s for the biggest salon). One row a person and
+  people. Counted up to the last midnight (India), so they change once a day: "10 or more" just after Asha booked would name her; for
+  the same reason a booking cancelled today counts till midnight. Kept 5 minutes (0.7 s for the biggest salon). One row a person and
   message; each step is written once. Kept 90 days, deleted with the account.
-- **"Tell us"** becomes the customer's own message in the support chat, once a card, 10 in 24 hours. The chat only tells whoever
+- **"Tell us"** becomes the customer's own message in the support chat, 10 in 24 hours. Again for the same card is a new message,
+  also with another reason; "isn't right to show" stays so, and its hour goes on from the first time. The same within a minute is one. The chat only tells whoever
   holds the ticket that somebody wrote; so support people and super admins get a notification of their own on the admin website,
-  and the super admins an email within a minute (`CardReports`), at any hour. Never who told us. Support people and super
+  and the super admins an email within a minute (`CardReports`), at any hour, whatever the reason chosen. Never who told us. Support people and super
   admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture,
   words or link; the owner is told why in his language (`SALON_CARD_OFF`), and can't choose that part again. `put-back` undoes
   a mistake.
@@ -1000,7 +1002,22 @@ their language, his own words as typed.
   of the owner's own picture and nobody looked for an hour. Only a card with something of his own on it (picture, words, link); a
   ready one is ours. Every version with the same is hidden, a new one too. Meanwhile its messages go with words only, the web page
   drops it, the public copy goes, he reads `HIDDEN`, and it is no refusal. Hidden ones come first in our team's list. "It's fine"
-  shows it again and starts the count anew: who told us before doesn't count twice, and one customer isn't enough any more.
+  shows it again and starts the count anew: who told us before doesn't count twice, but somebody new does, and one new person's
+  report on his own picture starts a new hour (it may be the one in the picture).
+- **Whose word hides a card** (`CardHideStore`, V294). Our team is told of every report at once, and the card is gone for whoever
+  told us. For hiding it from everybody, owners and staff of any salon never count, nor who was found wrong twice in the time
+  reports are kept. The three must have been on Clozest for seven days when they told us, or have a kept booking. The one who
+  hides a picture alone may be new, but does so once a day. A report on an ad, which anybody near can open, hides his messages'
+  cards only for the same own picture.
+- **"It's fine" is said of what our team saw:** that card, and those whose own picture, words and link are each the same or not
+  there. A picture beside the same words stays hidden, with its report. `put-back` clears the reports on what it puts back.
+- **What our team must look at** (`/admin/salon-cards/waiting`, 50 a page, with the total): "isn't right to show" that nobody looked at
+  first, hidden or not; then every hidden card, also when its reports have gone with an account; then the others. The
+  notifications are for all of them, not for a page. A report is kept 90 days from when it came.
+- **While a card is hidden**, the next own picture or words of that salon or owner go to a person when the AI finds nothing
+  (`HIDDEN`): one cut pixel is another file. Ready cards stay free.
+- **The owner** gets one notice (`SALON_CARD_HIDDEN`, six languages): we are checking it, usually by tomorrow, he can write to us. Never who,
+  nor how many. With fewer than 5 people who got or saw it, no notice: he could work out who. His page says `HIDDEN` either way.
 - **Only the number** (`PUT /salon/cards/{kind}/phone`): on the card he has and the one being checked, which goes on being checked.
 - **Closed or handed over:** the cards end (`ended_at`), words and link are emptied (a closed salon's go into the locked
   copy), and the new owner starts without any. Only a card its present owner chose is ever read.
@@ -1014,7 +1031,7 @@ their language, his own words as typed.
 | --- | --- | --- |
 | `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `PUT /{kind}/phone`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
 | `GET /api/v1/me/cards/{id}`, `POST /me/cards/seen`, `POST /me/cards/{id}/report` | the person it went to | 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
-| `GET /api/v1/admin/salon-cards?shopId=` or `?shopCode=`, `/reported`, `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
+| `GET /api/v1/admin/salon-cards?shopId=` or `?shopCode=`, `/waiting?page=`, `/reported` (its first page), `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back; `lastReportAt` null for a hidden card without any. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
 
 **On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one) and `link`. A card's
 photo is always one of the salon's approved ones, so it has its copy already, and loses it when it is taken off the salon.
@@ -1129,22 +1146,30 @@ it from `/featured`. Every answer there is an ad, and the apps say so on each.
   bookings and have somebody to book; not one they booked before (whatever came of it), saved, stopped, hid, work in, or told us isn't right
   to show. Nothing
   else about them is used.
+- **Only who agreed** (`AdsConsent`) to a version of the customer app's policy that names ads: `POLICY_ADS_VERSION`. Everybody else gets
+  `ad: null` and an empty list, and nothing is written for them. Empty, as it is by default: nobody. Owners make their ads before that day.
 - **Whose turn it is** (`AdTurn`) is worked out from the person, the salon and India's day, so every server says the same and
   nothing is counted or locked: the one they saw today stays till midnight; then those they haven't seen, in an order drawn anew
   each day for each person; then the one seen longest ago. A salon's size, age, plan, distance or a changed ad play no part, and
-  nothing can be paid for. On Home the first two salons of the list below come last, and one without a free time for a week is
-  passed over. "See all" has everybody: not seen first, then the last seen.
+  nothing can be paid for. On Home the first two salons of the list below wait until
+  no other ad is there, seen or not, so all this holds among the others first; one without a free time for a week is passed over,
+  however many there are. "See all" has everybody: not seen first, then the last seen.
 - **The salon list knows nothing of it:** nearest first, whatever the plan.
 - **Prices** are never kept: read from the salon's list each time; one that is really lower in an offer comes with that offer
   and the lowest price of the 30 days before it. A service off his list is off the ad.
 - **Seen** is told by the phone after three seconds on the screen (`POST /featured/seen`): one row a person and salon
   (`salon_ad_seen`), written once a day. That the phone was sent the ad isn't checked: it names its own place anyway, and an
-  account counts once a salon. The salon's own people never count.
-- **What the owner sees:** the totals of his other cards, rounded the same way; `fewPeople` until 100 people saw it in 30 days;
+  account counts once a salon. Nobody who owns or works at a salon
+  counts. The numbers can still be made up with many accounts: never use them for an order, a price or a promise.
+- **His number**, when he shows it, comes with the opened ad: of 100 salons a person a day; then, or while Redis doesn't answer, the
+  ad opens without it.
+- **What the owner sees:** the totals of his other cards, rounded and up to midnight the same way; `fewPeople` until 100 people saw it in 30 days;
   `tryAnother` when 100 or more saw it as it looks now and fewer than 5 of them then booked. Never who.
 - **Kept a minute, asked again when shown** (`NearbyAds`): the salons around, by squares of about a kilometre, the same for
   everybody there. Taken off, stopped, paused or changed, an ad is gone at once all the same, as the few that are shown are read
-  again; a changed plan and a new ad take up to a minute.
+  again; a changed plan and a new ad take up to a minute. At most 5 squares are read at once on a
+  server (`app.salon.ads.reads-at-once`), so made-up places can't keep the database busy: beyond that no ad on Home, 503 `SERVICE_BUSY` on
+  the list.
 - **Reports** are rows of `salon_card_sends`, so our team finds them in the same list and nothing is new for it.
 - `SalonCardCleanupJob`: what was seen goes 90 days after the last time, and at once (within the hour) with what was hidden when
   the salon closed. Both go with an account; hidden ads stay hidden until undone.
@@ -1152,6 +1177,9 @@ it from `/featured`. Every answer there is an ad, and the apps say so on each.
   is the person's own, one statement, 1.8 ms at 4,500 a second; a showing written, 5.4 ms at 5,900 a second, the same when all
   are of one salon (no key to `shops`: they would lock its row together); an owner's totals 36 ms, kept 5 minutes; a round of the
   clean-up with nothing to do 21 ms. The rows take 2.3 GB with their indexes.
+  All of it reads the main database. If Home gets heavy, the person's own (`SalonAdStore.hers`), the ads (`SalonOwnCardStore.ads`) and
+  the salons' versions go to the read copy first. While Redis is down each opening of Home waits up to a second for it, and
+  leaves a line in the log.
 
 | Call | Who | |
 | --- | --- | --- |
@@ -2244,6 +2272,9 @@ app and as a push, opening `/terms`.
   set up (the trials move then): otherwise the notice, the policy pages and the consent prompts disagree. Set the
   three variables in Railway before deploying if the day isn't 2026-12-17. That was the three plans' go-live: a later
   policy date (2026-12-23) moves the two policy versions and both apps' `policiesUpdated`, never `RELEASE_DATE`.
+- **Ads start with the policy that names them.** When that text goes live, `POLICY_ADS_VERSION` gets the same date as
+  `POLICY_CUSTOMER_VERSION`, once: later changes of the policy leave it alone. Not set, or later than the policy in force,
+  nobody sees an ad (a line in the log at start says so).
 
 ## Run it on your laptop
 
@@ -4677,6 +4708,16 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
 
+### API changes for reports on cards (V294; deploy the backend first)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /admin/salon-cards/waiting?page=` | new: `{cards, total, page, perPage}` | admin app, instead of `/reported` |
+| `POST /admin/salon-cards/{id}/fine` | `lastReportAt` may be null | admin app: send what the list gave |
+| `/admin/salon-cards/checks` | `why` may be `HIDDEN` | admin app: its words |
+| `/me/cards/{id}/report`, `/featured/{id}/report` | may be sent again | customer app: "Tell us" stays |
+| `GET /salon/cards`, `/featured...` | `pricesOn`: the day the prices are of | both apps: on a shared "Our prices" |
+
 ### API changes for ads of salons nearby (V293; deploy the backend first)
 
 | Call | Now | What the apps should do |
@@ -5787,6 +5828,18 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V294** (reports on cards): nullable columns and one with a constant default on `salon_card_sends` and `salon_ad_seen` (no rewrite),
+one update of the rows with a report, an index on the few hidden cards. An older server ignores them.
+
+**V293** (ads): two new, empty tables, a wider check on `salon_cards` and a column with a constant default. Rolled back to a server from
+before V290, everything here is ignored, but an account deleted meanwhile leaves its rows. Right after going forward again:
+`DELETE FROM salon_ad_seen d USING users u WHERE u.id = d.user_id AND u.deleted_at IS NOT NULL;` and the same for `salon_ad_hides`,
+and for `salon_card_sends` (V290). **Never let a server that knows V291 but not V293 meet an ad:** it can't read the kind
+`NEW_PEOPLE`, and answers 500 for that salon's cards and our team's list. So V290 to V294 go live, and are rolled back, together.
+
+**V292** (hidden cards): a nullable column and one trigger made anew on `salon_cards`. A server from before V290 shows no cards, so none that is
+hidden; one that knows V291 but not V292 would show it again.
 
 **V291** (own pictures and words): three new, empty tables, columns with a constant default on `salon_cards` (empty until this
 release) and `files` (no rewrite), an index on `files` of rows there are none of yet, two triggers on `salon_cards`. Rolled
