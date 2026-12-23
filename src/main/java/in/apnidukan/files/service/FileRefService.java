@@ -41,6 +41,11 @@ public class FileRefService implements FileRefs {
     /** The extra minutes may not be fewer than this: a link handed out at the end of the hour must still be usable. */
     static final Duration MIN_LEFT = Duration.ofMinutes(15);
     static final int MAX_CACHED = 20_000;
+    /**
+     * A card's own picture must be gone soon after our team takes it off: its links work 30 minutes from the start of the
+     * quarter of an hour, so at least 15 more, and stay the same meanwhile.
+     */
+    static final Duration OWN_PICTURE = Duration.ofMinutes(30);
 
     /** A link and the hour it was signed for. */
     private record Cached(String url, Instant hour) {
@@ -90,6 +95,17 @@ public class FileRefService implements FileRefs {
         deletions.lockAway(fileId, locked);
         cache.invalidate(fileId);
         downloads.invalidate(fileId);
+    }
+
+    @Override
+    @Transactional
+    public void holdBytes(String storageKey, boolean held) {
+        if (held) {
+            deletions.done(storageKey);
+        } else {
+            Instant now = clock.instant();
+            deletions.queueRetained(storageKey, now, now.plus(Retention.KEEP));
+        }
     }
 
     @Override
@@ -300,11 +316,14 @@ public class FileRefService implements FileRefs {
     }
 
     private String sign(StoredFile file, Instant hour) {
-        String url = storage.signedLinkAt(file.getStorageKey(), hour, linkValidity);
-        // Only a card's own picture can be locked away: always read again, so no server goes on giving its link
-        if (file.getPurpose() != in.apnidukan.files.domain.FilePurpose.CARD_PHOTO) {
-            cache.put(file.getId(), new Cached(url, hour));
+        if (file.getPurpose() == in.apnidukan.files.domain.FilePurpose.CARD_PHOTO) {
+            // Only this kind can be locked away: always read again, so no server goes on giving its link
+            Instant now = clock.instant();
+            return storage.signedLinkAt(file.getStorageKey(), now.minusSeconds(Math.floorMod(now.getEpochSecond(), 900))
+                    .truncatedTo(ChronoUnit.SECONDS), OWN_PICTURE);
         }
+        String url = storage.signedLinkAt(file.getStorageKey(), hour, linkValidity);
+        cache.put(file.getId(), new Cached(url, hour));
         return url;
     }
 }
