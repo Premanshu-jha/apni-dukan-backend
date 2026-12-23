@@ -120,7 +120,7 @@ public class CustomerCards {
 
     /** A second tap, or the same sent again: one message. */
     static boolean twice(Optional<CardSendStore.Told> before, Report in, Instant now) {
-        return before.filter(t -> t.reason().equals(in.reason().name()) && t.at().isAfter(now.minus(SECOND_TAP))).isPresent();
+        return before.filter(t -> t.lastReason().equals(in.reason().name()) && t.at().isAfter(now.minus(SECOND_TAP))).isPresent();
     }
 
     /**
