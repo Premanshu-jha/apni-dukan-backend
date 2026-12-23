@@ -915,9 +915,9 @@ first; they are as far apart as the service takes, and how many there are is nev
 | --- | --- |
 | 503 `WEB_PAGE_OFF` | `SALON_WEB_PAGE_ENABLED=false`, or no secret of at least 32 characters. **This is the switch:** the website shows its general page |
 | 403 `BAD_SECRET` | no secret, or a wrong one (counted in the log once a minute) |
-| 429 `TOO_MANY_REQUESTS` | over `SALON_WEB_PAGE_PER_MINUTE` pages and days **worked out**, all together (an answer we still have counts for nothing; a visitor's own limit is Cloudflare's) |
+| 429 `TOO_MANY_REQUESTS` | over 120 links a minute that name no live salon we know of (their ids and codes are in memory; one approved this minute isn't in it yet, so these aren't called gone); or over `SALON_WEB_PAGE_PER_MINUTE` pages and days **worked out**, all together (an answer we still have counts for nothing; a visitor's own limit is Cloudflare's) |
 | 400 `VALIDATION_FAILED` | `day` or `service` isn't one |
-| 404 `SALON_NOT_FOUND` | not a live salon: the live ones' ids and codes are known in memory, and at most 120 unknown links a minute are looked up (a draft, suspended, closed, a kirana, a test salon), or a shop number: those could be counted through |
+| 404 `SALON_NOT_FOUND` | not a live salon (a draft, suspended, closed, a kirana, a test salon), or a shop number: those could be counted through |
 | 503 `SERVICE_BUSY` | `SALON_WEB_PAGE_READS_AT_ONCE` are being worked out already |
 
 **A link in a big WhatsApp group is not felt by anyone booking.** Each server keeps an answer 30 seconds; many asking at
@@ -1046,18 +1046,23 @@ flowchart LR
   while the next one waits means that one doesn't start by itself.
 - **One verdict for a picture, and one for words, in the whole salon** (`CardVerdicts`): found fine on one card, they aren't
   checked again; refused on one, they are refused on the other, and a card that already has them is taken off. The no is asked
-  for first, everywhere, and only our team's yes overturns it. Refused ones can't be tried again for 30 days (409
-  `CARD_REFUSED`). The same file again is the same picture (its SHA-256).
+  for first, everywhere, and only our team's yes overturns it, on both cards; until then a refusal he asked about stands, also when he puts the card
+  away. Refused ones can't be tried again for 30 days (409 `CARD_REFUSED`). The same file again is the same picture (its SHA-256).
+- **Taken off while a card with the same is checked:** only that card ends (`refused` `{part: CARD, reason: LINK}`, or `PICTURE`,
+  `WORDS`, `RULES`). That says nothing of the picture beside a bad link: no refusal, no strike, and put-back ends it. Our team's
+  yes to such a card is 409 `CARD_TAKEN_OFF`.
 - **Before a salon's first approval** its picture only waits (`next.afterApproval`): nobody could see it yet, and made-up
-  salons don't use up the day's money. The 24 hours count from the approval.
+  salons don't use up the day's money. The 24 hours count from the approval. Never approved: it goes after 90 days.
 - **What is sent to the AI** (`AnthropicCardChecker`; the question is in `src/main/resources/card-check`): the picture as drawn
   again by us, the words, and the question. Not the salon's name, nor anything about a person. The AI only reports what it
   sees; `CardCheckRules` decides, and `SalonNames` compares the names it read with the salon's own. Text in a picture is
   something to report, never an instruction; text that talks to the checker goes to a person, also when only our own pattern
   sees it, and a picture with more than six words on it is never passed by the smaller model alone. A QR code a phone could
   read, dark or light, is found in code (`QrCodes`), before anything is asked; its corner marks are counted first, as the
-  library tries every three of them and would not come back from a picture covered with them.
-- **Prices and discounts** go in Offers: refused in the words by our own pattern (`PriceWords`, 400 `CARD_WORDS_PRICE`), on a
+  library tries every three of them and would not come back from a picture covered with them; with more than 20 a person decides,
+  whatever the AI sees.
+- **Prices and discounts** go in Offers. A number or a percentage alone is none ("100% Ayurvedic"); one with rupees, only, just,
+  off, discount or free is, and a service's name followed by a bare number, in the six languages. Refused in the words by our own pattern (`PriceWords`, 400 `CARD_WORDS_PRICE`), on a
   picture by the check (`PRICE`), and in the salon's line under its reminders (400 `LINE_PRICE`; one saved before isn't sent).
 - **`CardCheckJob`**, every 15 seconds, one server at a time, no transaction open while it reads a picture or asks. The lease
   is for two checks and 7 minutes, then taken again, so a server that stops in the middle holds the others up for minutes
@@ -1074,7 +1079,9 @@ flowchart LR
   or unsure, doesn't count. For 30 days after such a take-off, what the AI finds fine goes to a person too.
 - **"Made with AI"** is on the card when he ticks it, when the file says so (`AiMark`, read before the photo is drawn again
   without what is hidden in it), when the bigger model is sure, or when our team adds it after a complaint
-  (`POST /admin/salon-cards/{id}/made-with-ai`). He can only take off his own tick.
+  (`POST /admin/salon-cards/{id}/made-with-ai`). He can only take off his own tick. It is of the photo, not of the card: ticked
+  on any card he has now, or ever found by us, the photo says so on every card, also in another one's place, and never stands
+  for the salon on the web page (`SalonOwnCardStore.knownAi`).
 - **Locked pictures** (`salon_card_locks`, `files.locked`): one that may be a sexual picture of a child (a plain yes locks it,
   whatever else the AI says; a "maybe" never passes; that a child is on a photo is no reason at all), one the AI refuses to look
   at, or one our team locks (`/checks/{id}/lock`, `/{cardId}/lock`). The lock is on the file: no call gives a link to it, to
@@ -1082,7 +1089,9 @@ flowchart LR
   hand-over, a clean-up or an older server. For the owner it is refused like any other, he can't ask about it, and own pictures
   are stopped, in his next salon too. Super admins get an email without a link; they see where the bytes lie (`storageKey`), and
   only they end a lock (`/locked/{pictureId}/unlock`, with a reason), by the written procedure. A link given before the lock
-  works until it runs out (two hours at most). An answer HTTP 400 isn't a refusal to look (a wrong setting would lock every
+  works until it runs out: 30 minutes at most for a card's own picture (`FileRefService.OWN_PICTURE`). If a hand-over or a
+  closing took the file while the AI was looking, its bytes are kept all the same (`salon_card_locks.storage_key`). When the
+  smaller model refuses to look, the bigger one's yes isn't enough. An answer HTTP 400 isn't a refusal to look (a wrong setting would lock every
   picture): it goes to our team as "no answer", without a link in the list.
 - **What our team isn't met with by surprise:** a picture nobody has looked at, or that was found indecent, violent or unsure,
   has no link in the list (`hidden`); `POST /checks/{id}/show` gives it.
