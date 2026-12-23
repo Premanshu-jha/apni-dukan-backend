@@ -1,5 +1,6 @@
 package in.apnidukan.shops.service;
 
+import in.apnidukan.common.http.WholeAnswer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.JacksonException;
@@ -102,7 +103,7 @@ public class AnthropicLicenceReader implements LicenceReader {
                 .build();
         HttpResponse<String> response;
         try {
-            response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            response = WholeAnswer.of(http, request, answerTimeout.plus(WholeAnswer.LONGER));
         } catch (IOException e) {
             log.warn("Licence reading failed: {}", e.getClass().getSimpleName());
             throw new ReaderUnavailableException("The AI service didn't answer");
