@@ -90,6 +90,7 @@ class SalonVisitsIntegrationTest {
     @Autowired List<AccountDeletionListener> deletionListeners;
     @Autowired TransactionTemplate tx;
     @Autowired in.apnidukan.salon.service.SalonOfferService offers;
+    @Autowired in.apnidukan.salon.service.OfferMessageJob offerMessages;
 
     RestClient http;
     UUID owner;
@@ -1047,6 +1048,7 @@ class SalonVisitsIntegrationTest {
         assertThat(field(published.body(), "state")).isEqualTo("UPCOMING");
         assertThat(field(published.body(), "notified")).isEqualTo(1);
         UUID offerId = UUID.fromString((String) field(field(published.body(), "offer"), "id"));
+        assertThat(offerMessages.runOnce()).isEqualTo(1);
         assertThat(jdbc.queryForList("SELECT user_id FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = 'PUSH'",
                 UUID.class)).containsExactly(alice);
         assertThat(jdbc.queryForObject("SELECT title FROM notification_jobs WHERE type = 'BOOKING_OFFER' AND channel = 'PUSH'",

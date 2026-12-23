@@ -4,6 +4,7 @@ import in.apnidukan.notifications.domain.Channel;
 import in.apnidukan.notifications.domain.NotificationJob;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -30,6 +31,16 @@ class NotificationSendJobTest {
         assertThat(NotificationSendJob.isStaffMessage(job("SALON_NEW_BOOKING"))).isTrue();
         assertThat(NotificationSendJob.isStaffMessage(job("SHOP_APPROVED"))).isTrue();
         assertThat(NotificationSendJob.isStaffMessage(job("BOOKING_CANCELLED_BY_SALON"))).isFalse();
+    }
+
+    @Test
+    void messagesAboutBookingsGoBeforeSalonsOffers() {
+        NotificationJob offer = job("BOOKING_OFFER");
+        NotificationJob second = job("BOOKING_OFFER");
+        NotificationJob confirmed = job("BOOKING_CONFIRMED");
+        NotificationJob salons = job("SALON_NEW_BOOKING");
+        assertThat(NotificationSendJob.offersLast(List.of(offer, confirmed, second, salons)))
+                .containsExactly(confirmed, salons, offer, second);
     }
 
     private static NotificationJob job(String type) {

@@ -5,7 +5,7 @@ import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
 import in.apnidukan.common.security.SessionRevocations;
 import in.apnidukan.notifications.service.NotificationSendJob;
-import in.apnidukan.salon.repo.SalonOfferStore;
+import in.apnidukan.salon.repo.OfferMessageStore;
 import in.apnidukan.salon.service.BirthdayJob;
 import in.apnidukan.salon.service.VisitFollowUpJob;
 import in.apnidukan.salon.service.WalkInWhatsApp;
@@ -45,6 +45,7 @@ import java.sql.Connection;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -144,7 +145,7 @@ class MySalonsIntegrationTest {
     @Autowired WalkInWhatsApp queue;
     @Autowired VisitFollowUpJob followUps;
     @Autowired BirthdayJob birthdays;
-    @Autowired SalonOfferStore offers;
+    @Autowired OfferMessageStore offerMessages;
 
     RestClient http;
     UUID owner;
@@ -391,10 +392,10 @@ class MySalonsIntegrationTest {
         Object page = get("/salons/" + salon, asha).body();
         assertThat(field(page, "messagesStopped")).isEqualTo(true);
         assertThat(field(page, "offerMessages")).as("what an older app shows").isEqualTo(false);
-        assertThat(offers.countRecipients(salon)).isZero();
+        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).couldGet()).isZero();
         assertThat(messages(salon, true, asha).body()).isEqualTo(Map.of("on", true, "offerMessages", true));
         assertThat(messages(salon, true, asha).body()).isEqualTo(Map.of("on", true, "offerMessages", true));
-        assertThat(offers.countRecipients(salon)).isEqualTo(1);
+        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).couldGet()).isEqualTo(1);
         assertThat(count("salon_offer_mutes")).isZero();
 
         // Only offers stopped before (as an older server wrote it too): exactly that afterwards
@@ -405,7 +406,7 @@ class MySalonsIntegrationTest {
         assertThat(field(ok(get("/me/stopped-salons", asha)), "total")).isEqualTo(0);
         messages(salon, false, asha);
         assertThat(messages(salon, true, asha).body()).isEqualTo(Map.of("on", true, "offerMessages", false));
-        assertThat(offers.countRecipients(salon)).isZero();
+        assertThat(offerMessages.counts(salon, LocalDate.of(2026, 12, 16)).couldGet()).isZero();
 
         // An older app's offer switch while everything is stopped: still stopped, and offers come back with the rest
         messages(salon, false, asha);
