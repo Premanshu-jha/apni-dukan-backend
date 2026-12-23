@@ -1,5 +1,7 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.SalonCategory;
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.ShopMemberships.Membership;
 import in.apnidukan.common.context.UserDirectory;
@@ -121,6 +123,7 @@ public class SalonSetupService {
     private final SalonNotices notices;
     private final SalonOpenDayRepository openDays;
     private final PriceHistoryStore priceHistory;
+    private final ShopDirectory shops;
     private final Clock clock;
 
     public SalonSetupService(SalonServiceItemRepository services, SalonStaffRepository staff,
@@ -128,7 +131,8 @@ public class SalonSetupService {
                              SalonSettingsRepository settings, ShopMemberships memberships, UserDirectory users,
                              SessionRevocations sessions, SalonAccessStore salonAccess, FileRefs files,
                              AppointmentStore appointments, SalonNotices notices, SalonOpenDayRepository openDays,
-                             PriceHistoryStore priceHistory, Clock clock) {
+                             PriceHistoryStore priceHistory, ShopDirectory shops, Clock clock) {
+        this.shops = shops;
         this.priceHistory = priceHistory;
         this.openDays = openDays;
         this.services = services;
@@ -237,10 +241,13 @@ public class SalonSetupService {
         return out;
     }
 
-    /** The common services to tick at registration, with suggested times and come-back intervals. */
+    /**
+     * The common services to tick at registration, with suggested times and come-back intervals, in the order that
+     * suits the salon's kind.
+     */
     public List<CatalogService> catalog(UUID userId) {
-        salon(userId);
-        return ServiceCatalog.SERVICES;
+        SalonCategory kind = shops.find(salon(userId).shopId()).map(ShopDirectory.ShopCard::category).orElse(null);
+        return ServiceCatalog.forKind(kind);
     }
 
     /** After the salon's services (the order customers and the setup list see them in). */

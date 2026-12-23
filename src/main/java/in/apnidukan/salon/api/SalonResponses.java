@@ -96,8 +96,9 @@ public final class SalonResponses {
     /**
      * A common service the owner can tick at registration, with a suggested time and come-back interval; the owner
      * sets the price (and may change the rest).
+     * @param priceIsFrom suggested: the price can go up at the salon ("from ₹..."), as CreateService.priceIsFrom
      */
-    public record CatalogService(String name, int durationMinutes, int returnAfterDays) {
+    public record CatalogService(String name, int durationMinutes, int returnAfterDays, boolean priceIsFrom) {
     }
 
     /**
