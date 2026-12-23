@@ -1803,3 +1803,23 @@ Tests: `OMI` = `OfferMessagesIntegrationTest` (real Postgres), `OMH` = `OfferMes
 | 37.12 | Booking messages in the 9:00 rush | Taken before offers in every batch; at most about 600 offers are ever ahead | NSJ `messagesAboutBookings…` | OK-tested |
 | 37.13 | An account is deleted; a week goes by | Its turns go; all turns go after 7 days | OMI `turnsGo…` | OK-tested |
 | 37.14 | An offer from before V283 in the list | SENT when it was published, or NONE if it told nobody | by reading | OK-untested |
+
+## 38. New on Clozest, the emptiest time, the copy of a complaint (`feat/part-b-2026-12`)
+
+Tests: `SDI` = `SalonDashboardIntegrationTest`, `TET` = `TicketEmailsTest`, `HDI` = `HelpdeskIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 38.1 | First online visit this month, last month at 21:30 on its last day, a second visit, a no-show, a walk-in before or only a walk-in | Counted once, in the India month of the first one done online | SDI `newOnClozestIs…` | OK-tested |
+| 38.2 | The salon's helper books as a customer; an account is deleted | Not counted, not named | SDI same | OK-tested |
+| 38.3 | The salon's first month | `lastMonth` null, `since` the day it was approved | SDI same | OK-tested |
+| 38.4 | 61 new people, two at the same moment | 30, 30, 1; none twice | SDI `newOnClozestIsPaged` | OK-tested |
+| 38.5 | Another month, a wrong month, a helper | 400, 400, 403 | SDI `newOnClozestIs…` | OK-tested |
+| 38.6 | "12 of your 80 customers use Clozest" with a walk-in whose number has an account | Not counted as using it (the salon isn't told) | by reading | OK-untested |
+| 38.7 | The emptiest time is today: before it begins, once it began | Today; a week later | SDI `theNextEmptiest…` | OK-tested |
+| 38.8 | The salon is closed that day; the next one is later than customers can book | The week after, `closedOn` set; null | SDI same | OK-tested |
+| 38.9 | An offer in part of it, on another day, ended | `offerId` only for one running then | SDI same | OK-tested |
+| 38.10 | Days to share: all free, that window full, late in the evening, paused | `free` false; today left out; nothing | SDI `theDaysToShare…` | OK-tested |
+| 38.11 | A complaint of 6,000 letters by email or in the app, one added to an open ticket, one moved | The whole of it comes back in the acknowledgement; our later replies quote 1,000 | TET `acknowledgementsGiveBack…` | OK-tested |
+| 38.12 | A complaint by phone | The text to read or send has "What we wrote down:" and all of it, in both languages | TET same, HDI `anEmailWithNoPhone…` | OK-tested |
+| 38.13 | An email whose sender can't be proven | No copy: the address may be someone else's | HDI (as before) | OK-tested |

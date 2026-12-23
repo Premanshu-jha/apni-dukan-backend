@@ -2391,6 +2391,19 @@ History's "Done"; income is the booked price of its services):
   before this week and 100 visits on those days (`dash.waitBusy` until then). Emptiest: the open 2- to 4-hour window
   on one day with the fewest visits per hour (ties: longer, then earlier); busiest: the 2-hour window with the most;
   `even` when the emptiest isn't under half the average open hour (`BusyHours`).
+- `busy.next`: the next time the emptiest window comes (`QuietTime`: `date`, `from` and `until` inside the opening hours).
+  Today only until it begins; a closed day is passed over (`closedOn` names it); null while the window isn't ready or
+  even, or when none comes while customers can book. `offerId`: the offer running then. Read on every call.
+- `saved` (every plan): see "Saved salons".
+- `newOnClozest` (every plan): people whose first **online** booking here that was done is in this month, and in the last
+  (null in the salon's first month; then `since` is the day it was approved). Not Your customers' "new", which counts
+  walk-ins too. The salon's own people and deleted accounts are left out. The names:
+  `GET /salon/dashboard/new-customers?month=`, this month or the last, 30 a page.
+- `customersOnClozest` (every plan): the customers of the Customers page, and how many of them booked in the app (a number
+  only from 5). A walk-in whose number has a Clozest account isn't counted: that would tell the salon who has one.
+- `GET /salon/dashboard/free-days`: today, tomorrow and `busy.next`, each with whether a start is still free and the link to
+  share, `/salons/{id}?day=YYYY-MM-DD` (the customer app and the website open the page on that day; the backend only makes
+  it). Nothing while bookings are paused or the subscription lapsed.
 - `customers` (Grow): CustomerStore's customers, each counted once: new, then haven't come lately, then regulars, then
   the rest. `ready` from 10.
 - `due` (Grow): each customer's last visit, due on its India end date plus the shortest non-zero come-back interval of
@@ -4307,6 +4320,14 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET`/`POST /me/places`, `PUT`/`DELETE /me/places/{id}` | none | new: a customer's saved places | customer app: the place list and the address form |
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
+
+### API changes for New on Clozest and the emptiest time (no migration; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/dashboard` | adds `newOnClozest`, `customersOnClozest`, `busy.next` | partner app: the first card, "Next time with few customers" |
+| `GET /salon/dashboard/new-customers`, `/free-days` | new | partner app: the names; "Share free times" |
+| `GET /admin/tickets/{id}` | `manualAck` texts end with the whole complaint | admin app: none (they are copied as they are) |
 
 ### API changes for the hours and the weekly limit of offer messages (V283; deploy the backend first; old apps keep working)
 
