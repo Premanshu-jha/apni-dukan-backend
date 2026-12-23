@@ -28,6 +28,8 @@ import java.util.List;
  * - sign-in endpoints (OTP, refresh, logout, recovery) are open, and so is the support inbox (POST
  *   /api/v1/helpdesk/inbound), which checks the Email Worker's signature itself, and the support number's WhatsApp
  *   webhook (GET and POST /api/v1/helpdesk/whatsapp/webhook), which checks Meta's verify token and signature;
+ * - the salon web page's data (GET /api/v1/web/salons/{id}) is for our website's server, which sends its secret
+ *   (WebPageDoor);
  * - everything else needs a valid access token;
  * - /api/v1/admin/** additionally needs an admin (field team) account;
  * - while kirana is switched off, the kirana API answers 404 KIRANA_OFF to everyone, before the token is looked at
@@ -80,6 +82,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
                         // The Play Store apps ask on every start, before anyone signs in (AppUpdatesController)
                         .requestMatchers(HttpMethod.GET, "/api/v1/app-updates/*").permitAll()
+                        // The salon web page, read by our website's server only: its secret, checked by WebPageDoor
+                        .requestMatchers(HttpMethod.GET, "/api/v1/web/salons/*").permitAll()
                         .requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .exceptionHandling(e -> e
