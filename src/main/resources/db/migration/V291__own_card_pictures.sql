@@ -7,11 +7,16 @@ SET LOCAL lock_timeout = '3s';
 --
 --   is_next   the card he chose last, not checked yet or refused; one a kind
 --   next_on   it goes with the messages as soon as it is checked
+--   in_plan   the salon's plan sends its cards (set for an own picture only, by SalonCardCleanupJob): its public copy goes
+--             with it
+--   replaced_at  when it stopped being the salon's card, or its next one
 --   ai_found  "Made with AI" was found by us (the file says so, the check, our team), not only ticked by him
 ALTER TABLE salon_cards
     ADD COLUMN is_next   BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN next_on   BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN ai_found  BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN in_plan   BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN replaced_at TIMESTAMPTZ,
     -- Whatever the code does: what isn't checked is never the salon's card
     ADD CONSTRAINT ck_salon_cards_unchecked CHECK (check_state = 'OK' OR NOT is_current),
     ADD CONSTRAINT ck_salon_cards_next CHECK (NOT is_next OR (check_state <> 'OK' AND ended_at IS NULL)),
@@ -28,12 +33,14 @@ CREATE INDEX ix_salon_cards_picture ON salon_cards (photo_file_id) WHERE design 
 --   words_print  the words' fingerprint (SHA-256), when they have to be; NULL: only the picture
 --   state        WAITING for the AI, PERSON (our team decides), PASSED, REFUSED, DROPPED (he changed his mind)
 --   why_person   ASKED (he says the refusal is a mistake), NO_ANSWER (no answer we could use), SPEAKS (the picture or the
---                words talk to the checker)
+--                words talk to the checker), TAKEN_OFF (fine for the AI, but we took one of his off lately)
+--   ready_at     when the AI may look: at once, or for a salon never approved once it is; the 24 hours count from here
+--   begun        tries a server started and never ended (it stopped, or hangs)
+--   doubt        the smaller model said "a sexual picture of a child"; the bigger one alone can't say it is fine then
 --   second       the bigger model's turn
 --   tries        moves each time a server takes the check: an answer counts only for the try it was asked in
 --   failures     times in a row the AI didn't answer; unusable: answers we couldn't use
 --   counts       the refusal counts towards stopping the salon's own pictures (never an honest bad photo)
---   locked       perhaps a sexual picture of a child: no link to it is given to anyone, and it isn't deleted
 CREATE TABLE salon_card_checks (
     id            UUID          PRIMARY KEY,
     card_id       UUID          NOT NULL UNIQUE,
@@ -46,8 +53,11 @@ CREATE TABLE salon_card_checks (
     why_person    VARCHAR(10),
     second        BOOLEAN       NOT NULL DEFAULT false,
     tries         INTEGER       NOT NULL DEFAULT 0,
+    begun         INTEGER       NOT NULL DEFAULT 0,
     failures      INTEGER       NOT NULL DEFAULT 0,
     unusable      INTEGER       NOT NULL DEFAULT 0,
+    doubt         BOOLEAN       NOT NULL DEFAULT false,
+    ready_at      TIMESTAMPTZ,
     due_at        TIMESTAMPTZ   NOT NULL,
     created_at    TIMESTAMPTZ   NOT NULL,
     asked_at      TIMESTAMPTZ,
@@ -56,7 +66,6 @@ CREATE TABLE salon_card_checks (
     reason        VARCHAR(20),
     counts        BOOLEAN       NOT NULL DEFAULT false,
     made_with_ai  BOOLEAN       NOT NULL DEFAULT false,
-    locked        BOOLEAN       NOT NULL DEFAULT false,
     decided_at    TIMESTAMPTZ,
     decided_by    VARCHAR(10),
     decided_user  UUID,
@@ -69,7 +78,34 @@ CREATE TABLE salon_card_checks (
 CREATE INDEX ix_salon_card_checks_due ON salon_card_checks (due_at) WHERE state = 'WAITING';
 CREATE INDEX ix_salon_card_checks_person ON salon_card_checks (person_since) WHERE state = 'PERSON';
 CREATE INDEX ix_salon_card_checks_shop ON salon_card_checks (shop_id, created_at);
+CREATE INDEX ix_salon_card_checks_owner ON salon_card_checks (owner_id, created_at);
 CREATE INDEX ix_salon_card_checks_created ON salon_card_checks (created_at);
+CREATE INDEX ix_salon_card_checks_counting ON salon_card_checks (decided_at) WHERE state = 'REFUSED' AND counts;
+CREATE INDEX ix_salon_cards_taken_off ON salon_cards (taken_off_at) WHERE taken_off_by IS NOT NULL;
+
+-- Reports our team was emailed about (CardReportAlerts)
+ALTER TABLE salon_card_sends ADD COLUMN report_told_at TIMESTAMPTZ;
+
+-- Pictures nobody may see: perhaps a sexual picture of a child, one the AI refused to look at, or one our team locked. The
+-- lock is on the file: no link to it is given to anyone, whoever asks, and its row can't be deleted, so neither can its bytes
+-- (file_deletions leaves alone what still has a row), by a closing, a hand-over, a clean-up or an older server. Only a super
+-- admin ends it, by the written procedure. This table says who, when and why; a row is never deleted.
+CREATE TABLE salon_card_locks (
+    picture        UUID          PRIMARY KEY,
+    shop_id        UUID          NOT NULL REFERENCES shops (id),
+    owner_id       UUID          NOT NULL REFERENCES users (id),
+    why            VARCHAR(10)   NOT NULL,
+    locked_at      TIMESTAMPTZ   NOT NULL,
+    locked_by      UUID,
+    unlocked_at    TIMESTAMPTZ,
+    unlocked_by    UUID,
+    unlocked_why   VARCHAR(500),
+    CONSTRAINT ck_salon_card_locks_why CHECK (why IN ('CHILD', 'NO_LOOK', 'TEAM')),
+    CONSTRAINT ck_salon_card_locks_open CHECK ((unlocked_at IS NULL) = (unlocked_by IS NULL)
+        AND (unlocked_at IS NULL) = (unlocked_why IS NULL))
+);
+CREATE INDEX ix_salon_card_locks_shop ON salon_card_locks (shop_id) WHERE unlocked_at IS NULL;
+CREATE INDEX ix_salon_card_locks_owner ON salon_card_locks (owner_id) WHERE unlocked_at IS NULL;
 
 -- What the checks cost, a day (India's date), in millionths of a dollar. Before a question is asked its highest cost is
 -- held, in the statement that looks at the limit, so servers asking at once can't go over it together.
@@ -93,7 +129,14 @@ CREATE TABLE salon_card_allowed (
 );
 
 -- The file itself says it was made with AI (read before the photo is drawn again without what is hidden in it)
-ALTER TABLE files ADD COLUMN made_with_ai BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE files ADD COLUMN made_with_ai BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN locked BOOLEAN NOT NULL DEFAULT false;
+CREATE FUNCTION files_keep_locked() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RETURN NULL;   -- not deleted, and the rest of that transaction goes on
+END $$;
+CREATE TRIGGER tr_files_keep_locked BEFORE DELETE ON files
+    FOR EACH ROW WHEN (OLD.locked) EXECUTE FUNCTION files_keep_locked();
 -- Own card pictures on no card (SalonCardCleanupJob): none yet, so built at once
 CREATE INDEX ix_files_card_picture ON files (created_at) WHERE purpose = 'CARD_PHOTO';
 
@@ -106,6 +149,6 @@ END $$;
 CREATE TRIGGER tr_salon_cards_public_new AFTER INSERT ON salon_cards
     FOR EACH ROW WHEN (NEW.design = 0 AND NEW.is_current) EXECUTE FUNCTION public_photo_check_card();
 CREATE TRIGGER tr_salon_cards_public_put AFTER UPDATE ON salon_cards
-    FOR EACH ROW WHEN (NEW.design = 0 AND (OLD.is_current, OLD.is_on, OLD.taken_off_at)
-        IS DISTINCT FROM (NEW.is_current, NEW.is_on, NEW.taken_off_at))
+    FOR EACH ROW WHEN (NEW.design = 0 AND (OLD.is_current, OLD.is_on, OLD.taken_off_at, OLD.in_plan)
+        IS DISTINCT FROM (NEW.is_current, NEW.is_on, NEW.taken_off_at, NEW.in_plan))
     EXECUTE FUNCTION public_photo_check_card();

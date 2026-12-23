@@ -209,7 +209,7 @@ public class FileService {
     /** A link that opens the file straight from R2 for a few minutes. Only the file's own shop can get one. */
     public FileLink link(UUID fileId, boolean download) {
         CurrentUser user = shopStaff();
-        StoredFile file = repository.findByIdAndShopId(fileId, user.shopId())
+        StoredFile file = repository.findByIdAndShopId(fileId, user.shopId()).filter(f -> !f.isLocked())
                 .orElseThrow(() -> ApiException.notFound("File"));
         requireOwnerFor(user, file.getPurpose());
         String downloadName = download ? downloadName(file) : null;

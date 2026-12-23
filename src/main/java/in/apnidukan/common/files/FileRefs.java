@@ -14,6 +14,15 @@ public interface FileRefs {
     /** Whether the file, as it was uploaded, said inside that it was made with AI; looked for in a card's own picture only. */
     boolean saysMadeWithAi(UUID fileId);
 
+    /**
+     * Locks a card's own picture away, or ends that: while it is locked nobody gets a link to it, whoever asks, and no
+     * closing, hand-over or clean-up deletes it. A link given before works until it runs out (two hours at most).
+     */
+    void lockAway(UUID fileId, boolean locked);
+
+    /** Where its bytes lie, for the written procedure about a locked picture. */
+    Optional<String> storageKey(UUID fileId);
+
     /** Several files by id, in one read; unknown ones are left out. */
     java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds);
 

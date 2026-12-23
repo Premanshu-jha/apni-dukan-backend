@@ -85,6 +85,20 @@ public class FileRefService implements FileRefs {
     }
 
     @Override
+    @Transactional
+    public void lockAway(UUID fileId, boolean locked) {
+        deletions.lockAway(fileId, locked);
+        cache.invalidate(fileId);
+        downloads.invalidate(fileId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<String> storageKey(UUID fileId) {
+        return repository.findById(fileId).map(StoredFile::getStorageKey);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public boolean saysMadeWithAi(UUID fileId) {
         return repository.findById(fileId).filter(StoredFile::isMadeWithAi).isPresent();
@@ -113,7 +127,7 @@ public class FileRefService implements FileRefs {
         if (cached != null) {
             return cached;
         }
-        StoredFile file = repository.findById(fileId).orElseThrow();
+        StoredFile file = repository.findById(fileId).filter(f -> !f.isLocked()).orElseThrow();
         return sign(file, hour);
     }
 
@@ -134,7 +148,9 @@ public class FileRefService implements FileRefs {
         if (!missing.isEmpty()) {
             // Signing is done in memory (no call to R2), so only the database read needs batching
             for (StoredFile f : repository.findAllById(missing)) {
-                out.put(f.getId(), sign(f, hour));
+                if (!f.isLocked()) {
+                    out.put(f.getId(), sign(f, hour));
+                }
             }
         }
         return out;
@@ -156,6 +172,9 @@ public class FileRefService implements FileRefs {
         }
         if (!missing.isEmpty()) {
             for (StoredFile f : repository.findAllById(missing)) {
+                if (f.isLocked()) {
+                    continue;
+                }
                 String name = safeDownloadName(f.getOriginalName());
                 String url = storage.signedLinkAt(f.getStorageKey(), hour, linkValidity, name);
                 downloads.put(f.getId(), new Cached(url, hour));
@@ -168,7 +187,7 @@ public class FileRefService implements FileRefs {
     @Override
     @Transactional(readOnly = true)
     public Optional<String> downloadLinkFor(UUID fileId, Duration validFor) {
-        return repository.findById(fileId).map(f -> storage.signedLinkAt(f.getStorageKey(), clock.instant(),
+        return repository.findById(fileId).filter(f -> !f.isLocked()).map(f -> storage.signedLinkAt(f.getStorageKey(), clock.instant(),
                 validFor, safeDownloadName(f.getOriginalName())));
     }
 
@@ -229,7 +248,9 @@ public class FileRefService implements FileRefs {
     public java.util.List<String> retireProfileFiles(UUID shopId) {
         java.util.List<String> keys = new java.util.ArrayList<>();
         for (StoredFile f : repository.findByShopIdAndPurposeIn(shopId, PROFILE)) {
-            retire(f.getId()).ifPresent(keys::add);
+            if (!f.isLocked()) {   // kept as it is, until a super admin ends the lock
+                retire(f.getId()).ifPresent(keys::add);
+            }
         }
         return keys;
     }
@@ -237,7 +258,7 @@ public class FileRefService implements FileRefs {
     @Override
     @Transactional
     public Optional<String> retire(UUID fileId) {
-        return repository.findById(fileId).map(f -> {
+        return repository.findById(fileId).filter(f -> !f.isLocked()).map(f -> {
             if (f.getShopId() == null) {
                 repository.deleteById(f.getId());   // a ticket file: a person's, no shop
             } else {
@@ -280,7 +301,10 @@ public class FileRefService implements FileRefs {
 
     private String sign(StoredFile file, Instant hour) {
         String url = storage.signedLinkAt(file.getStorageKey(), hour, linkValidity);
-        cache.put(file.getId(), new Cached(url, hour));
+        // Only a card's own picture can be locked away: always read again, so no server goes on giving its link
+        if (file.getPurpose() != in.apnidukan.files.domain.FilePurpose.CARD_PHOTO) {
+            cache.put(file.getId(), new Cached(url, hour));
+        }
         return url;
     }
 }

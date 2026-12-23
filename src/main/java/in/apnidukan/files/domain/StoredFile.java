@@ -52,6 +52,10 @@ public class StoredFile {
     @Column(name = "made_with_ai", nullable = false)   // the file said so (V291, AiMark); only looked for in CARD_PHOTO
     private boolean madeWithAi;
 
+    /** Nobody gets a link, and the row can't be deleted (V291); written in SQL only (FileDeletionStore.lockAway). */
+    @Column(nullable = false, insertable = false, updatable = false)
+    private boolean locked = false;
+
     protected StoredFile() {
         // for JPA
     }
@@ -94,4 +98,5 @@ public class StoredFile {
     public Instant getCreatedAt() { return createdAt; }
     public Integer getDurationSeconds() { return durationSeconds; }
     public boolean isMadeWithAi() { return madeWithAi; }
+    public boolean isLocked() { return locked; }
 }
