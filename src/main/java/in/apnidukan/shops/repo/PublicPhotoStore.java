@@ -35,7 +35,8 @@ public class PublicPhotoStore {
     /**
      * What customers see of a live salon now: the front photo a person approved last, then the inside ones they approved. A
      * front photo from before photos were checked one by one counts unless it waits for a person or was sent back.
-     * And his own picture while it is on the card for the next visit: checked, on and not taken off (V291).
+     * And his own picture while it is on the card for the next visit: checked, on, in the plan, not taken off, and
+     * its present owner's (an older server may have handed the salon over) (V291).
      * Parameters: the shop's id, three times.
      */
     private static final String SEEN = "SELECT x.file_id, x.place, x.position, x.in_use FROM ("
@@ -48,7 +49,9 @@ public class PublicPhotoStore {
             + "ORDER BY p.position, p.in_use DESC, p.file_id LIMIT " + INSIDE_MOST + ") "
             + "UNION ALL (SELECT c.photo_file_id, 'CARD', 0, true FROM salon_cards c JOIN shops s ON s.id = c.shop_id "
             + "WHERE c.shop_id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' AND c.is_current AND c.is_on "
-            + "AND c.kind = 'NEXT_VISIT' AND c.design = 0 AND c.check_state = 'OK' AND c.taken_off_at IS NULL)) x "
+            + "AND c.kind = 'NEXT_VISIT' AND c.design = 0 AND c.check_state = 'OK' AND c.taken_off_at IS NULL "
+            + "AND c.in_plan AND EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = c.shop_id AND m.user_id = c.owner_id "
+            + "AND m.role = 'OWNER'))) x "
             + "WHERE x.file_id IS NOT NULL";
 
     private static final String SHOWN = "SELECT v.file_id, v.place, c.object_key FROM (" + SEEN + ") v JOIN public_photos c "
@@ -93,10 +96,11 @@ public class PublicPhotoStore {
         jdbc.update("DELETE FROM public_photos WHERE file_id = ?", fileId);
     }
 
-    /** Up to {@code max} salons due now, longest waiting first, taken for {@code minutes}: no other server takes them. */
+    /** Up to {@code max} salons due now, those with copies first (one may have to go), then the newest, taken for {@code minutes}: no other server takes them. */
     public List<Check> claim(int max, int minutes) {
         return jdbc.query("UPDATE public_photo_checks c SET attempts = c.attempts + 1, due_at = now() + make_interval("
-                + "mins => ?) FROM (SELECT shop_id FROM public_photo_checks WHERE due_at <= now() ORDER BY due_at, shop_id "
+                + "mins => ?) FROM (SELECT shop_id FROM public_photo_checks q WHERE due_at <= now() ORDER BY EXISTS (SELECT 1 FROM "
+                + "public_photos p WHERE p.shop_id = q.shop_id) DESC, due_at DESC, shop_id "
                 + "LIMIT ? FOR UPDATE SKIP LOCKED) d WHERE c.shop_id = d.shop_id RETURNING c.shop_id, c.version, c.attempts",
                 (rs, i) -> new Check(rs.getObject("shop_id", UUID.class), rs.getLong("version"), rs.getInt("attempts")),
                 minutes, max);

@@ -34,6 +34,11 @@ public interface ShopRepository extends JpaRepository<Shop, UUID> {
     @Query("SELECT s.id FROM Shop s WHERE s.linkCode = :code")
     Optional<UUID> findIdByLinkCode(String code);
 
+    /** Short code and id of every live salon, for the salon web page (ShopLinks). */
+    @Query("SELECT s.linkCode, s.id FROM Shop s WHERE s.type = in.apnidukan.shops.domain.ShopType.SALON "
+            + "AND s.status = in.apnidukan.shops.domain.ShopStatus.APPROVED")
+    List<Object[]> liveSalonLinks();
+
     /** Its number, as in clozest.in/?from=1001. */
     @Query("SELECT s.shopCode FROM Shop s WHERE s.id = :id")
     long findNumberById(UUID id);
