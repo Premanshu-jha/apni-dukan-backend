@@ -988,10 +988,11 @@ their language, his own words as typed.
 - **Totals for the owner:** people in the last 30 days, rounded (`PrivateTotal`; below 5 no number): shown to, opened, opened
   the link, tapped Call, then booked (a booking made within 14 days after seeing it, not cancelled). Without the salon's own
   people. Counted up to the last midnight (India), so they change once a day: "10 or more" just after Asha booked would name her; for
-  the same reason a booking cancelled today counts till midnight. Kept 5 minutes (0.7 s for the biggest salon). One row a person and
+  the same reason a booking cancelled today counts till midnight. Kept till then (1 to 3 s for the biggest salon). One row a person and
   message; each step is written once. Kept 90 days, deleted with the account.
 - **"Tell us"** becomes the customer's own message in the support chat, 10 in 24 hours. Again for the same card is a new message,
-  also with another reason; "isn't right to show" stays so, and its hour goes on from the first time. The same within a minute is one. The chat only tells whoever
+  also with another reason; "isn't right to show" stays so, and its hour goes on from the first time. The same within a minute is one.
+  One card's count starts anew after a day without. The chat only tells whoever
   holds the ticket that somebody wrote; so support people and super admins get a notification of their own on the admin website,
   and the super admins an email within a minute (`CardReports`), at any hour, whatever the reason chosen. Never who told us. Support people and super
   admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture,
@@ -1005,17 +1006,19 @@ their language, his own words as typed.
   shows it again and starts the count anew: who told us before doesn't count twice, but somebody new does, and one new person's
   report on his own picture starts a new hour (it may be the one in the picture).
 - **Whose word hides a card** (`CardHideStore`, V294). Our team is told of every report at once, and the card is gone for whoever
-  told us. For hiding it from everybody, owners and staff of any salon never count, nor who was found wrong twice in the time
+  told us. For hiding it from everybody, owners and staff of any salon never count, nor who was found wrong at two moments in the time
   reports are kept. The three must have been on Clozest for seven days when they told us, or have a kept booking. The one who
-  hides a picture alone may be new, but does so once a day. A report on an ad, which anybody near can open, hides his messages'
+  hides a picture alone may be new, but does so once a day, and it reaches only cards with that same picture, not those that share its
+  words or link (`hidden_alone`); once there are three, those too. A report on an ad, which anybody near can open, hides his messages'
   cards only for the same own picture.
 - **"It's fine" is said of what our team saw:** that card, and those whose own picture, words and link are each the same or not
-  there. A picture beside the same words stays hidden, with its report. `put-back` clears the reports on what it puts back.
+  there; what was said before of the others doesn't hide it again. A picture beside the same words stays hidden, with its report. `put-back` clears the reports on what it puts back.
 - **What our team must look at** (`/admin/salon-cards/waiting`, 50 a page, with the total): "isn't right to show" that nobody looked at
   first, hidden or not; then every hidden card, also when its reports have gone with an account; then the others. The
   notifications are for all of them, not for a page. A report is kept 90 days from when it came.
 - **While a card is hidden**, the next own picture or words of that salon or owner go to a person when the AI finds nothing
-  (`HIDDEN`): one cut pixel is another file. Ready cards stay free.
+  (`HIDDEN`): one cut pixel is another file. So does a spare picture that only
+  the AI passed earlier, unless people see it on a card of his now. Ready cards stay free.
 - **The owner** gets one notice (`SALON_CARD_HIDDEN`, six languages): we are checking it, usually by tomorrow, he can write to us. Never who,
   nor how many. With fewer than 5 people who got or saw it, no notice: he could work out who. His page says `HIDDEN` either way.
 - **Only the number** (`PUT /salon/cards/{kind}/phone`): on the card he has and the one being checked, which goes on being checked.
@@ -1143,8 +1146,8 @@ salon's photo, and 21, up to three of its services with their prices, or his own
 it from `/featured`. Every answer there is an ad, and the apps say so on each.
 
 - **Who gets which** (`SalonAds`): ads of salons within 2 km of the place the person chose, with the list's filters, that take
-  bookings and have somebody to book; not one they booked before (whatever came of it), saved, stopped, hid, work in, or told us isn't right
-  to show. Nothing
+  bookings and have somebody to book; not one they booked before (whatever came of it), saved, stopped, hid, work in, or of which
+  they said that a card isn't right to show, also one in their messages. Nothing
   else about them is used.
 - **Only who agreed** (`AdsConsent`) to a version of the customer app's policy that names ads: `POLICY_ADS_VERSION`. Everybody else gets
   `ad: null` and an empty list, and nothing is written for them. Empty, as it is by default: nobody. Owners make their ads before that day.
@@ -1156,13 +1159,14 @@ it from `/featured`. Every answer there is an ad, and the apps say so on each.
   however many there are. "See all" has everybody: not seen first, then the last seen.
 - **The salon list knows nothing of it:** nearest first, whatever the plan.
 - **Prices** are never kept: read from the salon's list each time; one that is really lower in an offer comes with that offer
-  and the lowest price of the 30 days before it. A service off his list is off the ad.
+  and the lowest price of the 30 days before it. A service off his list, or that nobody there does, is off the ad, and he can't
+  choose it; without any price left the opened ad isn't available.
 - **Seen** is told by the phone after three seconds on the screen (`POST /featured/seen`): one row a person and salon
   (`salon_ad_seen`), written once a day. That the phone was sent the ad isn't checked: it names its own place anyway, and an
   account counts once a salon. Nobody who owns or works at a salon
   counts. The numbers can still be made up with many accounts: never use them for an order, a price or a promise.
-- **His number**, when he shows it, comes with the opened ad: of 100 salons a person a day; then, or while Redis doesn't answer, the
-  ad opens without it.
+- **His number**, when he shows it, comes with the opened ad and the salon's page: of 100 salons a person a day, both together
+  (`OwnerNumbers`); then, or while Redis doesn't answer, they open without it.
 - **What the owner sees:** the totals of his other cards, rounded and up to midnight the same way; `fewPeople` until 100 people saw it in 30 days;
   `tryAnother` when 100 or more saw it as it looks now and fewer than 5 of them then booked. Never who.
 - **Kept a minute, asked again when shown** (`NearbyAds`): the salons around, by squares of about a kilometre, the same for
@@ -1175,7 +1179,8 @@ it from `/featured`. Every answer there is an ad, and the apps say so on each.
   the salon closed. Both go with an account; hidden ads stay hidden until undone.
 - **Under load**, measured on a small machine (2 cores) with 300,000 people, 2,000 salons and 12 million rows of ads seen: what
   is the person's own, one statement, 1.8 ms at 4,500 a second; a showing written, 5.4 ms at 5,900 a second, the same when all
-  are of one salon (no key to `shops`: they would lock its row together); an owner's totals 36 ms, kept 5 minutes; a round of the
+  are of one salon (no key to `shops`: they would lock its row together); an owner's totals 36 ms, for the biggest salon 0.4 to 0.6 s,
+  kept till midnight; a round of the
   clean-up with nothing to do 21 ms. The rows take 2.3 GB with their indexes.
   All of it reads the main database. If Home gets heavy, the person's own (`SalonAdStore.hers`), the ads (`SalonOwnCardStore.ads`) and
   the salons' versions go to the read copy first. While Redis is down each opening of Home waits up to a second for it, and
@@ -5830,7 +5835,7 @@ only until the commit right after. V35 builds the `shops` indexes for the docume
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
 
 **V294** (reports on cards): nullable columns and one with a constant default on `salon_card_sends` and `salon_ad_seen` (no rewrite),
-one update of the rows with a report, an index on the few hidden cards. An older server ignores them.
+one update of the rows with a report, a column with a constant default on `salon_cards`, indexes on the few hidden cards and the few reports. An older server ignores them.
 
 **V293** (ads): two new, empty tables, a wider check on `salon_cards` and a column with a constant default. Rolled back to a server from
 before V290, everything here is ignored, but an account deleted meanwhile leaves its rows. Right after going forward again:
