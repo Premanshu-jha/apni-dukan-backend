@@ -376,7 +376,7 @@ public class DashboardStore {
         return AppointmentStore.at(instant);
     }
 
-    /** How many people saved this salon (salon_saves, V285), those who work in it left out. Never shown under 5. */
+    /** How many people saved this salon (salon_saves, V285), its own people left out. Never shown as it is: SavedBy.of. */
     public int savedBy(UUID shopId) {
         Integer n = reads.read(jdbc -> jdbc.queryForObject("SELECT count(*) FROM salon_saves s WHERE s.shop_id = ? "
                 + "AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = s.shop_id AND m.user_id = s.user_id)",

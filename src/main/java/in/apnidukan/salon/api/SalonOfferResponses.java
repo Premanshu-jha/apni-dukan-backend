@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.salon.domain.BookedService;
+import in.apnidukan.salon.domain.PrivateTotal;
 import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonTime;
 
@@ -118,8 +119,8 @@ public final class SalonOfferResponses {
     /**
      * An offer in the owner's list.
      * @param endedAt   set when the owner ended it early
-     * @param notified  for older apps, which print it: how many its message went to, or is going to now; 0 below 5 and
-     *                  while it is held for later
+     * @param notified  for older apps, which print it: how many its message went to, or is going to now, rounded down
+     *                  (PrivateTotal); 0 below 5 and while it is held for later
      * @param bookings  bookings made with it (not cancelled)
      * @param message   its message to past customers
      */
@@ -133,8 +134,8 @@ public final class SalonOfferResponses {
     /**
      * An offer's message.
      * @param at        when it goes (WAITING; now: within a minute) or went (SENT); null for NONE
-     * @param customers how many it is to go to, or went to (so far), never a number below 5; null for NONE and with
-     *                  {@code afterAnother}
+     * @param customers how many it is to go to, or went to (so far), rounded down, never a number below 5; null for
+     *                  NONE and with {@code afterAnother}
      * @param afterAnother another offer of the salon has its message first: the same customers get that one
      */
     public record OfferMessageView(MessageState state, Instant at, Few customers, boolean afterAnother) {
@@ -151,23 +152,25 @@ public final class SalonOfferResponses {
         NO_CUSTOMERS
     }
 
-    /** A number told only from 5 on: 1 to 4 are "fewer than 5" (count null); 0 is said by of(), not by below5(). */
+    /** A number told only from 5 on: 1 to 4 are "fewer than 5" (count null); 0 is said by of(), not by rounded(). */
     public record Few(Integer count, boolean fewerThan5) {
         public static Few of(int n) {
             return n > 0 && n < 5 ? new Few(null, true) : new Few(n, false);
         }
 
         /**
-         * 0 is "fewer than 5" too: how many get or got an offer message. A 0 beside somebody he knows came would
-         * tell the owner that this person stopped his messages.
+         * How many get or got an offer message: rounded down (PrivateTotal), and 0 is "fewer than 5" too. A 0 beside
+         * somebody he knows came, or one less than yesterday, would tell the owner that this person stopped his
+         * messages.
          */
-        public static Few below5(int n) {
-            return n < 5 ? new Few(null, true) : new Few(n, false);
+        public static Few rounded(int n) {
+            int step = PrivateTotal.step(n);
+            return step == 0 ? new Few(null, true) : new Few(step, false);
         }
 
-        /** For the plain number older apps print: 0 below 5. */
+        /** The same for the plain number older apps print: 0 below 5. */
         public static int plain(int n) {
-            return n < 5 ? 0 : n;
+            return PrivateTotal.step(n);
         }
     }
 
@@ -178,7 +181,7 @@ public final class SalonOfferResponses {
      * @param goes       a message goes; then {@code why} is null
      * @param now        at once (inside 9:00 to 20:35)
      * @param at         when; null when none goes
-     * @param customers  to how many, never a number below 5; null when none goes and with {@code afterAnother}
+     * @param customers  to how many, as in OfferMessageView; null when none goes and with {@code afterAnother}
      * @param afterAnother as in OfferMessageView
      */
     public record MessagePlan(boolean goes, boolean now, Instant at, Few customers, boolean afterAnother,
@@ -209,7 +212,7 @@ public final class SalonOfferResponses {
     /**
      * What publishing this offer would do.
      * @param services      the services it covers, with both prices
-     * @param customers     for older apps, which print "goes now to N": 0 below 5, and unless it goes now
+     * @param customers     for older apps, which print "goes now to N": rounded down, 0 below 5, and unless it goes now
      * @param percentShown  as in OfferView
      * @param lowerServices how many of the services customers can book are really lower
      * @param message       whether its message goes, when, and to how many

@@ -170,7 +170,7 @@ public class SalonOfferService {
         }
         // Noted all the same: the week's turns keep anyone from getting both, and if the other is dropped this one goes
         boolean another = messages.waiting(shopId);
-        return new MessagePlan(true, at.equals(now), at, another ? null : Few.below5(counts.turn()), another, null);
+        return new MessagePlan(true, at.equals(now), at, another ? null : Few.rounded(counts.turn()), another, null);
     }
 
     /**
@@ -462,14 +462,14 @@ public class SalonOfferService {
     static OfferMessageView messageView(SalonOffer o, SalonOfferStore.Message m) {
         if (m == null) {
             return o.notified() == 0 ? OfferMessageView.NONE
-                    : new OfferMessageView(MessageState.SENT, o.createdAt(), Few.below5(o.notified()), false);
+                    : new OfferMessageView(MessageState.SENT, o.createdAt(), Few.rounded(o.notified()), false);
         }
         if (m.sentAt() != null) {
-            return new OfferMessageView(MessageState.SENT, m.sentAt(), Few.below5(m.told()), false);
+            return new OfferMessageView(MessageState.SENT, m.sentAt(), Few.rounded(m.told()), false);
         }
         return m.dueAt() == null || o.endsOn().isBefore(today(m.dueAt())) ? OfferMessageView.NONE
                 : new OfferMessageView(MessageState.WAITING, m.dueAt(),
-                        m.afterAnother() ? null : Few.below5(o.notified()), m.afterAnother());
+                        m.afterAnother() ? null : Few.rounded(o.notified()), m.afterAnother());
     }
 
     /** "12 Nov – 16 Nov, 12:00–16:00", "12 Nov" for one day; the hours only when set. */

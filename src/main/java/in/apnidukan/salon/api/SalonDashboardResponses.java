@@ -1,5 +1,7 @@
 package in.apnidukan.salon.api;
 
+import in.apnidukan.salon.domain.PrivateTotal;
+
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -107,17 +109,16 @@ public final class SalonDashboardResponses {
     }
 
     /**
-     * How many people saved the salon, its own staff left out; never who.
-     * @param count       null while there are fewer than 5: the number is never told then, not even 0
+     * How many people saved the salon, its own staff left out; never who, nor the exact number.
+     * @param count       rounded down to a step (PrivateTotal: 5, 10, 20, 30...); null while there are fewer than 5, 0
+     *                    included
      * @param fewerThan5  "Fewer than 5 people saved your salon"
      */
     public record SavedBy(Integer count, boolean fewerThan5) {
 
-        /** Fewer people than this and the owner isn't told how many. */
-        public static final int SHOWN_FROM = 5;
-
         public static SavedBy of(int people) {
-            return people < SHOWN_FROM ? new SavedBy(null, true) : new SavedBy(people, false);
+            int step = PrivateTotal.step(people);
+            return step == 0 ? new SavedBy(null, true) : new SavedBy(step, false);
         }
     }
 
