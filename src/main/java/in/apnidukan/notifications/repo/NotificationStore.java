@@ -461,12 +461,13 @@ public class NotificationStore {
                         UPDATE notification_jobs SET next_try_at = ?, attempts = attempts + 1
                         WHERE id IN (SELECT id FROM due)
                         RETURNING id, user_id, channel, type, title, body, url, sms_variables, attempts,
-                            sent_devices, to_devices""",
+                            sent_devices, to_devices, ref_id""",
                 (rs, i) -> new NotificationJob(rs.getObject("id", UUID.class), rs.getObject("user_id", UUID.class),
                         Channel.valueOf(rs.getString("channel")), rs.getString("type"), rs.getString("title"),
                         rs.getString("body"), rs.getString("url"), decode(rs.getString("sms_variables")),
                         rs.getInt("attempts"), uuids(rs.getArray("sent_devices")),
-                        rs.getArray("to_devices") == null ? null : uuids(rs.getArray("to_devices"))),
+                        rs.getArray("to_devices") == null ? null : uuids(rs.getArray("to_devices")),
+                        rs.getObject("ref_id", UUID.class)),
                 at(now), maxAttempts, max, at(now.plus(lease)));
     }
 

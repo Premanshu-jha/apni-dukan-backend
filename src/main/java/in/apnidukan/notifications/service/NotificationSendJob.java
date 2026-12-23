@@ -1,5 +1,6 @@
 package in.apnidukan.notifications.service;
 
+import in.apnidukan.common.context.SalonMessageStops;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.notify.TextMessages;
 import in.apnidukan.common.security.RateLimiter;
@@ -107,6 +108,7 @@ public class NotificationSendJob {
     private final SmsTemplates smsTemplates;
     private final UserDirectory users;
     private final RateLimiter limits;
+    private final SalonMessageStops stops;
     private final int smsBookingDailyLimit;
     private final int staffSmsPerPerson;
     private final int batchSize;
@@ -130,6 +132,7 @@ public class NotificationSendJob {
     public NotificationSendJob(NotificationStore jobs, PushSubscriptionStore devices, TeamDeviceStore teamDevices,
                                PushSender sender,
                                AppPushSender appSender, TextMessages sms, SmsTemplates smsTemplates, UserDirectory users, RateLimiter limits,
+                               SalonMessageStops stops,
                                @Value("${app.sms.booking-daily-limit:100000}") int smsBookingDailyLimit,
                                @Value("${app.sms.staff-per-person-daily-limit:1000}") int staffSmsPerPerson,
                                @Value("${app.notifications.batch-size:500}") int batchSize,
@@ -153,6 +156,7 @@ public class NotificationSendJob {
         this.smsTemplates = smsTemplates;
         this.users = users;
         this.limits = limits;
+        this.stops = stops;
         this.smsBookingDailyLimit = smsBookingDailyLimit;
         this.staffSmsPerPerson = staffSmsPerPerson;
         this.batchSize = batchSize;
@@ -359,9 +363,17 @@ public class NotificationSendJob {
                 // Still ours (not cancelled, not taken after our lease ran out): one statement for the group
                 Instant mine = now().plus(LEASE);
                 Set<UUID> ours = jobs.renewAll(group.stream().map(NotificationJob::id).toList(), lease, mine);
+                // Asked now, not when it was written: they may have stopped that salon's messages since
+                Set<UUID> unwanted = stops.stopped(group.stream().filter(j -> ours.contains(j.id()))
+                        .map(j -> new SalonMessageStops.Waiting(j.id(), j.userId(), j.type(), j.refId())).toList());
                 for (NotificationJob job : group) {
                     if (!ours.contains(job.id())) {
                         slots.release();
+                        continue;
+                    }
+                    if (unwanted.contains(job.id())) {
+                        slots.release();
+                        outcomes.add(new Sent(Outcome.finished(job.id(), JobStatus.CANCELLED, now(), mine), List.of()));
                         continue;
                     }
                     try {

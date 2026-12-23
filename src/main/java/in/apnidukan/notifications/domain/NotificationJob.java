@@ -11,10 +11,17 @@ import java.util.UUID;
  * @param sentDevices  push only: the devices an earlier try reached (not sent to again)
  * @param toDevices    push only: exactly these devices (Nikhil's F2: the account-moved message, to the devices from
  *                     before the move, retired ones included); null: the person's devices when it is sent
+ * @param refId        what it is about (Notice.refId); may be null
  */
 public record NotificationJob(UUID id, UUID userId, Channel channel, String type, String title, String body,
                               String url, Map<String, String> smsVariables, int attempts, List<UUID> sentDevices,
-                              List<UUID> toDevices) {
+                              List<UUID> toDevices, UUID refId) {
+
+    public NotificationJob(UUID id, UUID userId, Channel channel, String type, String title, String body, String url,
+                           Map<String, String> smsVariables, int attempts, List<UUID> sentDevices,
+                           List<UUID> toDevices) {
+        this(id, userId, channel, type, title, body, url, smsVariables, attempts, sentDevices, toDevices, null);
+    }
 
     public NotificationJob(UUID id, UUID userId, Channel channel, String type, String title, String body, String url,
                            Map<String, String> smsVariables, int attempts, List<UUID> sentDevices) {
