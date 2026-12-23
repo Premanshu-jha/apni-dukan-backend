@@ -515,14 +515,16 @@ public class WalkInWhatsAppStore {
     /**
      * The guards an account {@code u} must pass to get salon {@code s.id}'s walk-in come-backs in the app (Sneha's H1, as
      * a rating's): live, made before the number's latest walk-in there (ix_walk_in_contacts_shop_phone), not working in
-     * that salon, with come-back reminders on.
+     * that salon, with come-back reminders on, that hasn't stopped that salon's messages (V284).
      */
     private static final String COME_BACK_GUARDS = "u.deleted_at IS NULL "
             + "AND NOT EXISTS (SELECT 1 FROM walk_in_contacts w WHERE w.shop_id = s.id AND w.phone = u.phone "
             + "AND w.created_at <= u.created_at AND NOT EXISTS (SELECT 1 FROM walk_in_contacts v WHERE v.shop_id = s.id "
             + "AND v.phone = u.phone AND v.created_at > w.created_at)) "
             + "AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = u.id AND m.shop_id = s.id) "
-            + "AND COALESCE((SELECT p.come_back_reminders FROM salon_customer_prefs p WHERE p.user_id = u.id), true)";
+            + "AND COALESCE((SELECT p.come_back_reminders FROM salon_customer_prefs p WHERE p.user_id = u.id), true) "
+            + "AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = u.id AND x.shop_id = s.id "
+            + "AND x.stopped_at IS NOT NULL)";
 
     /** The account this salon's walk-in come-back to this number goes to in the app (see COME_BACK_GUARDS). */
     public java.util.Optional<UUID> comeBackAccount(UUID shopId, String phone) {
@@ -552,13 +554,21 @@ public class WalkInWhatsAppStore {
 
     /**
      * An online customer's come-back: the booking's account, if it is still live, doesn't work in that salon and has
-     * come-back reminders on (checked again when it goes).
+     * come-back reminders on, and hasn't stopped this salon's messages (checked again when it goes).
      */
     public java.util.Optional<UUID> onlineComeBackAccount(UUID account, UUID shopId) {
         return jdbc.queryForList("SELECT u.id FROM users u WHERE u.id = ? AND u.deleted_at IS NULL AND NOT EXISTS (SELECT 1 "
                 + "FROM shop_members m WHERE m.user_id = u.id AND m.shop_id = ?) AND COALESCE((SELECT p.come_back_reminders "
-                + "FROM salon_customer_prefs p WHERE p.user_id = u.id), true)", UUID.class, account, shopId).stream()
-                .findFirst();
+                + "FROM salon_customer_prefs p WHERE p.user_id = u.id), true) AND NOT EXISTS (SELECT 1 FROM "
+                + "salon_offer_mutes x WHERE x.user_id = u.id AND x.shop_id = ? AND x.stopped_at IS NOT NULL)",
+                UUID.class, account, shopId, shopId).stream().findFirst();
+    }
+
+    /** Whom this salon's birthday wish to this number goes to: its live account, unless it stopped the salon's messages. */
+    public java.util.Optional<UUID> wishAccount(UUID shopId, String phone) {
+        return jdbc.queryForList("SELECT u.id FROM users u WHERE u.phone = ? AND u.deleted_at IS NULL AND NOT EXISTS "
+                + "(SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = u.id AND x.shop_id = ? "
+                + "AND x.stopped_at IS NOT NULL)", UUID.class, phone, shopId).stream().findFirst();
     }
 
     /** The live Clozest account with this number (its owner signed in with it), if any. */

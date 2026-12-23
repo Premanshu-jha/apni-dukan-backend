@@ -314,6 +314,8 @@ public class DashboardStore {
                        a.kind = 'BOOKING'
                            AND coalesce((SELECT p.come_back_reminders FROM salon_customer_prefs p
                                          WHERE p.user_id = a.customer_id), true)
+                           AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = a.customer_id
+                                           AND x.shop_id = a.shop_id AND x.stopped_at IS NOT NULL)
                            AND EXISTS (SELECT 1 FROM visit_follow_ups f WHERE f.appointment_id = a.id
                                        AND (f.remind_at IS NOT NULL OR (?::boolean AND f.own_gap_at IS NOT NULL)))
                            AS auto,
@@ -406,5 +408,13 @@ public class DashboardStore {
 
     private static OffsetDateTime at(Instant instant) {
         return AppointmentStore.at(instant);
+    }
+
+    /** How many people saved this salon (salon_saves, V285), those who work in it left out. Never shown under 5. */
+    public int savedBy(UUID shopId) {
+        Integer n = reads.read(jdbc -> jdbc.queryForObject("SELECT count(*) FROM salon_saves s WHERE s.shop_id = ? "
+                + "AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = s.shop_id AND m.user_id = s.user_id)",
+                Integer.class, shopId));
+        return n == null ? 0 : n;
     }
 }

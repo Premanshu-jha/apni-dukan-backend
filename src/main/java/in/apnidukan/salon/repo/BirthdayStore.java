@@ -140,7 +140,8 @@ public class BirthdayStore {
     /**
      * Up to {@code limit} (customer, salon) pairs to wish today: the customer's birthday is today, they completed a
      * visit at that live salon since {@code since} (a booking of the account, or a walk-in with its number added after
-     * the account was made: Premanshu, 21 Dec 2026), they don't work there, their account isn't deleted, and that
+     * the account was made: Premanshu, 21 Dec 2026), they don't work there, their account isn't deleted, they
+     * haven't stopped that salon's messages (V284; not marked, so starting again the same day still brings it), and that
      * salon hasn't wished them this year. The day's order, spacing and limit are the queue's (APP_WISH).
      */
     public List<UserBirthday> usersToWish(LocalDate today, Instant since, int limit) {
@@ -158,6 +159,8 @@ public class BirthdayStore {
                         WHERE ((b.month = ? AND b.day = ?) OR (? AND b.month = 2 AND b.day = 29))
                           AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = b.user_id
                                           AND m.shop_id = v.shop_id)
+                          AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes z WHERE z.user_id = b.user_id
+                                          AND z.shop_id = v.shop_id AND z.stopped_at IS NOT NULL)
                           AND NOT EXISTS (SELECT 1 FROM birthday_sent x WHERE x.shop_id = v.shop_id
                                           AND x.who = 'U' || b.user_id::text AND x.year = ?)
                         ORDER BY b.user_id, v.shop_id LIMIT ?""",

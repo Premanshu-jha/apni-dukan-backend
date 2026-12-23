@@ -26,10 +26,26 @@ public final class SalonDashboardResponses {
      * @param approvedOn  the day the salon was first approved (null if never)
      * @param hasAny      any visit or booking still to come at all (false: the app's empty state)
      * @param default14   every active service still has the default "come back after 14 days" (V34)
+     * @param saved       how many people saved the salon (every plan)
      */
     public record DashboardView(String plan, Instant readAt, LocalDate approvedOn, boolean hasAny, boolean default14,
                                 VisitsView visits, BusyView busy, RingView customers, DueView due, BackView back,
-                                IncomeView income, MonthView month) {
+                                IncomeView income, MonthView month, SavedBy saved) {
+    }
+
+    /**
+     * How many people saved the salon, its own staff left out; never who.
+     * @param count       null while there are fewer than 5: the number is never told then, not even 0
+     * @param fewerThan5  "Fewer than 5 people saved your salon"
+     */
+    public record SavedBy(Integer count, boolean fewerThan5) {
+
+        /** Fewer people than this and the owner isn't told how many. */
+        public static final int SHOWN_FROM = 5;
+
+        public static SavedBy of(int people) {
+            return people < SHOWN_FROM ? new SavedBy(null, true) : new SavedBy(people, false);
+        }
     }
 
     /**

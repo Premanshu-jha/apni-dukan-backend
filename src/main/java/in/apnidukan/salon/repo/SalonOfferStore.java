@@ -24,8 +24,8 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * The salon_offers, salon_offer_services, salon_offer_prices (V282) and salon_offer_mutes tables, and the offer switch
- * in salon_customer_prefs (V37), in plain SQL.
+ * The salon_offers, salon_offer_services, salon_offer_prices (V282) tables, and the offer switch in
+ * salon_customer_prefs (V37), in plain SQL. Who stopped one salon's offers: SalonStopStore.
  */
 @Repository
 public class SalonOfferStore {
@@ -205,25 +205,6 @@ public class SalonOfferStore {
         return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM appointments WHERE "
                 + "customer_id = ? AND shop_id = ? AND kind = 'BOOKING' AND status = 'COMPLETED')", Boolean.class,
                 customerId, shopId));
-    }
-
-    public boolean muted(UUID customerId, UUID shopId) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_offer_mutes WHERE "
-                + "user_id = ? AND shop_id = ?)", Boolean.class, customerId, shopId));
-    }
-
-    public void setMuted(UUID customerId, UUID shopId, boolean muted, Instant now) {
-        if (muted) {
-            jdbc.update("INSERT INTO salon_offer_mutes (user_id, shop_id, created_at) VALUES (?, ?, ?) "
-                    + "ON CONFLICT DO NOTHING", customerId, shopId, AppointmentStore.at(now));
-        } else {
-            jdbc.update("DELETE FROM salon_offer_mutes WHERE user_id = ? AND shop_id = ?", customerId, shopId);
-        }
-    }
-
-    /** A deleted account: its choices about salons' offers go (the general switch goes with the prefs row). */
-    public void forget(UUID customerId) {
-        jdbc.update("DELETE FROM salon_offer_mutes WHERE user_id = ?", customerId);
     }
 
     private static SalonOffer offer(ResultSet rs, int i) throws SQLException {
