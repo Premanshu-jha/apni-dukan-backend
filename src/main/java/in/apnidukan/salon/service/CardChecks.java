@@ -124,7 +124,7 @@ class CardChecks {
         requireAllowed(allowed(shopId, ownerId, now));
         drop(shopId, kind, now);
         SalonCard card = new SalonCard(UUID.randomUUID(), shopId, kind, ownerId, content, SalonCard.Check.CHECKING, false,
-                null, now, null);
+                null, now, null, null);
         cards.addNext(card, on);
         checks.add(new CardCheck(UUID.randomUUID(), card.id(), shopId, ownerId, kind, what.picture(), what.words() != null,
                 CardCheck.State.WAITING, null, null, null, false, now, approvedOnce(shopId) ? now : null, null, null, null,

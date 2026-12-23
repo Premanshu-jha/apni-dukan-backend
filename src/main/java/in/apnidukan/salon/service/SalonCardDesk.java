@@ -54,10 +54,12 @@ public class SalonCardDesk {
     private final FileRefs files;
     private final Notifications notifications;
     private final CardVerdicts verdicts;
+    private final CardHides hides;
     private final Clock clock;
 
     SalonCardDesk(UserDirectory users, ShopDirectory shops, ShopMemberships memberships, SalonOwnCardStore store, CardSendStore sends,
-                  FileRefs files, Notifications notifications, CardVerdicts verdicts, Clock clock) {
+                  FileRefs files, Notifications notifications, CardVerdicts verdicts, CardHides hides, Clock clock) {
+        this.hides = hides;
         this.verdicts = verdicts;
         this.users = users;
         this.shops = shops;
@@ -85,13 +87,14 @@ public class SalonCardDesk {
 
     /**
      * Nothing wrong with it: off the reported list and its notifications until somebody tells us again. A report that came
-     * after the one he looked at keeps it there. Neither the salon nor who reported is told.
+     * after the one he looked at keeps it there. A hidden card is seen again. Neither the salon nor who reported is told.
      */
     @Transactional
     public TeamCard fine(UUID adminId, UUID cardId, Instant lastReport) {
         requireSupport(adminId);
-        find(cardId);
-        store.fine(cardId, lastReport, adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
+        SalonCard card = find(cardId);
+        memberships.lockOwner(card.shopId(), card.ownerId());   // one after the other with hiding it
+        hides.fine(cardId, lastReport, adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
         return view(cardId);
     }
 
@@ -230,7 +233,7 @@ public class SalonCardDesk {
             CardContent x = c.content();
             return new TeamCard(c.id(), c.shopId(), s.salonName(), s.shopCode(), c.kind(), x.design(), x.line(), x.words(),
                     x.photoFileId() == null ? null : urls.get(x.photoFileId()), x.madeWithAi(), x.link(), c.current(), c.on(),
-                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport(), s.fineAt());
+                    c.createdAt(), TakenOff.of(c.takenOff()), s.reports(), s.lastReport(), s.fineAt(), c.hiddenAt());
         }).toList();
     }
 }

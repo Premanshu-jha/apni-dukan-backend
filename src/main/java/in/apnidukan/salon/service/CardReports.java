@@ -6,6 +6,7 @@ import in.apnidukan.common.notify.LockScreenName;
 import in.apnidukan.common.notify.TeamEmails;
 import in.apnidukan.common.notify.TeamWork;
 import in.apnidukan.salon.repo.CardCheckStore;
+import in.apnidukan.salon.repo.CardHideStore;
 import in.apnidukan.salon.repo.CardSendStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import org.slf4j.Logger;
@@ -30,7 +31,8 @@ import java.util.UUID;
  * that says nothing of a picture that must go, and nothing to someone without the admin website's notifications. So:
  * <ul>
  *   <li>each support person and super admin gets a notification of its own on the admin website ({@link TeamWork});</li>
- *   <li>the super admins get an email within a minute, at any hour.</li>
+ *   <li>the super admins get an email within a minute, at any hour;</li>
+ *   <li>and a card may hide by itself until they have looked (CardHides).</li>
  * </ul>
  * Never who told us, nor what they wrote.
  */
@@ -45,17 +47,19 @@ public class CardReports implements TeamWork {
     private final SalonOwnCardStore cards;
     private final CardSendStore sends;
     private final CardCheckStore checks;
+    private final CardHides hides;
     private final UserDirectory users;
     private final TeamEmails emails;
     private final JobLeases leases;
     private final Clock clock;
     private final boolean jobs;
 
-    CardReports(SalonOwnCardStore cards, CardSendStore sends, CardCheckStore checks, UserDirectory users, TeamEmails emails,
+    CardReports(SalonOwnCardStore cards, CardSendStore sends, CardCheckStore checks, CardHides hides, UserDirectory users, TeamEmails emails,
                 JobLeases leases, Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.cards = cards;
         this.sends = sends;
         this.checks = checks;
+        this.hides = hides;
         this.users = users;
         this.emails = emails;
         this.leases = leases;
@@ -66,7 +70,22 @@ public class CardReports implements TeamWork {
     @Scheduled(fixedDelay = 60_000, initialDelay = 55_000)
     public void scheduled() {
         if (jobs) {
-            leases.runExclusively("card-reports", Duration.ofMinutes(5), this::email);
+            leases.runExclusively("card-reports", Duration.ofMinutes(5), () -> {
+                hide();
+                email();
+            });
+        }
+    }
+
+    /** Cards nobody should see until our team has looked. One that can't be hidden now doesn't hold up the others. */
+    public void hide() {
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        for (CardHideStore.Due card : hides.due(now)) {
+            try {
+                hides.hide(card, now);
+            } catch (RuntimeException e) {
+                log.warn("Card {} not hidden, tried again in a minute: {}", card.cardId(), e.getClass().getSimpleName());
+            }
         }
     }
 

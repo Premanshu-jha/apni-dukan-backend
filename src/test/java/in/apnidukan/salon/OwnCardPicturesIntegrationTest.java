@@ -684,6 +684,37 @@ class OwnCardPicturesIntegrationTest {
     }
 
     @Test
+    void hisOwnPictureHidesAfterAnHourNobodyLooked() throws IOException {
+        ok(save(own(picture(1))));
+        job.runOnce();
+        UUID hers = remind(asha);
+        UUID bens = remind(customer());
+        UUID ben = lastCustomer();
+        ok(post("/me/cards/" + hers + "/report", map("reason", "NOT_RIGHT", "message", "That is me!"), asha));
+        CLOCK.advance(Duration.ofMinutes(59));
+        reports.hide();
+        assertThat(field(ok(get("/me/cards/" + bens, ben)), "available")).isEqualTo(true);
+        long copies = count("public_photo_checks WHERE version > 0");
+        CLOCK.advance(Duration.ofMinutes(1));
+        jdbc.update("DELETE FROM public_photo_checks");
+        reports.hide();
+        assertThat(field(card(mine()), "state")).isEqualTo("HIDDEN");
+        assertThat(field(ok(get("/me/cards/" + bens, ben)), "available")).isEqualTo(false);
+        assertThat(count("public_photo_checks")).as("its public copy is looked at again; before: " + copies).isEqualTo(1);
+        assertThat(count("salon_card_checks WHERE counts")).as("no refusal").isZero();
+
+        Object listed = ((List<?>) ok(get("/admin/salon-cards/reported", support))).get(0);
+        ok(post("/admin/salon-cards/" + field(listed, "id") + "/fine", Map.of("lastReportAt", field(listed, "lastReportAt")),
+                support));
+        assertThat(field(card(mine()), "state")).isEqualTo("ON");
+        // Fine once: one customer isn't enough any more, however long nobody looks
+        ok(post("/me/cards/" + bens + "/report", map("reason", "NOT_RIGHT"), ben));
+        CLOCK.advance(Duration.ofHours(5));
+        reports.hide();
+        assertThat(field(card(mine()), "state")).isEqualTo("ON");
+    }
+
+    @Test
     void heAsksOnceAndAPersonDecides() throws IOException {
         ai = asked -> picture(CardRefusal.COPIED, Level.YES);
         ok(save(own(picture(1))));

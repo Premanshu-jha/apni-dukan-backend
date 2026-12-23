@@ -49,6 +49,9 @@ public final class SalonOwnCardViews {
     public record SetOn(@NotNull Boolean on) {
     }
 
+    public record SetPhone(@NotNull Boolean showPhone) {
+    }
+
     public record TypedLink(@NotNull @Size(max = 2000) String link) {
     }
 
@@ -90,6 +93,8 @@ public final class SalonOwnCardViews {
         /** He hasn't chosen one. */
         NONE,
         TAKEN_OFF,
+        /** Customers told us about it: nobody sees it until our team has looked; his messages go with words only. */
+        HIDDEN,
         /** He has no card yet, and his first one ({@code next}) is being checked. */
         CHECKING,
         /** The same, and it was refused. */
@@ -196,10 +201,11 @@ public final class SalonOwnCardViews {
     /**
      * @param reports how many people told us about it; never who
      * @param fineAt  when our team last put its reports away as fine; null: never
+     * @param hiddenAt since when nobody sees it, until we take it off or say it is fine; null: it isn't hidden
      */
     public record TeamCard(UUID id, UUID shopId, String salonName, long shopCode, CardKind kind, int design,
                            CardLine line, String words, String photoUrl, boolean madeWithAi, SocialLink link, boolean current, boolean on,
-                           Instant createdAt, TakenOff takenOff, int reports, Instant lastReportAt, Instant fineAt) {
+                           Instant createdAt, TakenOff takenOff, int reports, Instant lastReportAt, Instant fineAt, Instant hiddenAt) {
     }
 
     /**

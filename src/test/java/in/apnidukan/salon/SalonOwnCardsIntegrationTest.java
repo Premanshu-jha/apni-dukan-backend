@@ -106,6 +106,7 @@ class SalonOwnCardsIntegrationTest {
     @Autowired BirthdayJob birthdays;
     @Autowired SalonCardCleanupJob cleanup;
     @Autowired CardCheckJob checks;
+    @Autowired in.apnidukan.salon.service.CardReports reports;
     @Autowired in.apnidukan.notifications.service.NotificationSendJob sender;
     @Autowired List<AccountDeletionListener> deletions;
     @Autowired PlatformTransactionManager transactions;
@@ -628,7 +629,8 @@ class SalonOwnCardsIntegrationTest {
         assertThat(field(fine, "takenOff")).isNull();
         assertThat((List<?>) ok(get("/admin/salon-cards/reported", support))).isEmpty();
         assertThat(count("salon_cards WHERE fine_by = '" + support + "'")).as("who did it").isEqualTo(1);
-        assertThat(field(ok(get("/me/cards/" + first, asha)), "available")).as("she still sees it").isEqualTo(true);
+        assertThat(field(ok(get("/me/cards/" + first, asha)), "available")).as("she told us: not for her").isEqualTo(false);
+        assertThat(field(ok(get("/me/cards/" + second, ravi)), "available")).isEqualTo(true);
 
         // Told again: back, with both; "fine" for the first report alone doesn't put the new one away
         CLOCK.advance(Duration.ofMinutes(10));
@@ -644,6 +646,122 @@ class SalonOwnCardsIntegrationTest {
         assertThat((List<?>) ok(get("/admin/salon-cards/reported", support))).isEmpty();
         assertThat(count("salon_cards c WHERE fine_by = '" + colleague + "' AND fine_to = (SELECT max(reported_at) FROM "
                 + "salon_card_sends d WHERE d.card_id = c.id)")).isEqualTo(1);
+    }
+
+    @Test
+    void whoeverToldUsDoesntSeeItAnyMoreAtOnce() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID ravi = customer();
+        Map<UUID, UUID> cards = remindAll(List.of(asha, ravi));
+        String etag = etag(asha);
+        ok(report(ravi, cards.get(ravi), "SOMETHING_ELSE", null));
+        assertThat(field(ok(get("/me/cards/" + cards.get(ravi), ravi)), "available")).as("something else").isEqualTo(true);
+        ok(report(asha, cards.get(asha), "NOT_RIGHT", null));
+        assertThat(status(asha, etag)).as("her list says so").isEqualTo(200);
+        Object hers = ok(get("/me/cards/" + cards.get(asha), asha));
+        assertThat(field(hers, "available")).isEqualTo(false);
+        assertThat(field(hers, "reported")).isEqualTo(true);
+        assertThat(field(hers, "link")).isNull();
+        // Nor when it comes again, with another line on it
+        ok(save("NEXT_VISIT", with(poster(), "line", "SOON")));
+        CLOCK.advance(Duration.ofDays(1));
+        assertThat(field(ok(get("/me/cards/" + remind(asha), asha)), "available")).isEqualTo(false);
+        assertThat(field(ok(get("/me/cards/" + remind(ravi), ravi)), "available")).isEqualTo(true);
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).as("one of them").isEqualTo("ON");
+    }
+
+    @Test
+    void threeDifferentCustomersHideACardUntilOurTeamHasLooked() {
+        ok(save("NEXT_VISIT", poster()));
+        List<UUID> people = java.util.stream.IntStream.range(0, 7).mapToObj(i -> customer()).toList();
+        Map<UUID, UUID> cards = remindAll(people);
+        ok(report(people.get(0), cards.get(people.get(0)), "NOT_RIGHT", null));
+        ok(report(people.get(1), cards.get(people.get(1)), "NOT_RIGHT", null));
+        ok(report(people.get(2), cards.get(people.get(2)), "SOMETHING_ELSE", null));
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).as("two of them").isEqualTo("ON");
+        CLOCK.advance(Duration.ofMinutes(1));
+        ok(report(people.get(3), cards.get(people.get(3)), "NOT_RIGHT", null));
+        UUID last = people.get(6);
+        String etag = etag(last);
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("HIDDEN");
+        assertThat(status(last, etag)).isEqualTo(200);
+        assertThat(field(ok(get("/me/cards/" + cards.get(last), last)), "available")).isEqualTo(false);
+        assertThat(field(ok(get("/salons/" + salon, last)), "phone")).isNull();
+        assertThat(remind(asha)).as("the reminder goes with words only").isNull();
+        // Another line on it, the same link: still hidden. Without what may be wrong: seen
+        assertThat(state(ok(save("NEXT_VISIT", with(poster(), "line", "SOON"))), "NEXT_VISIT")).isEqualTo("HIDDEN");
+        assertThat(state(ok(save("NEXT_VISIT", with(poster(), "link", null))), "NEXT_VISIT")).isEqualTo("ON");
+        ok(save("NEXT_VISIT", poster()));
+
+        // The hidden one first in our team's list, though another was told of later. "It's fine": seen again
+        CLOCK.advance(Duration.ofMinutes(1));
+        UUID glow = salonOf(person(), "Glow");
+        UUID other = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_cards (id, shop_id, kind, owner_id, design, made_with_ai, show_phone, is_current, is_on, "
+                + "on_since, created_at) SELECT ?, shop_id, 'BIRTHDAY', user_id, 6, false, false, true, true, now(), now() "
+                + "FROM shop_members WHERE shop_id = ?", other, glow);
+        for (UUID who : people.subList(0, 3)) {
+            jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at, reported_at, report_reason) "
+                    + "VALUES (gen_random_uuid(), ?, ?, ?, 'BIRTHDAY', ?, ?, 'NOT_RIGHT')", other, who, glow,
+                    Timestamp.from(CLOCK.instant()), Timestamp.from(CLOCK.instant()));
+        }
+        reports.hide();
+        assertThat(count("salon_cards WHERE hidden_at IS NOT NULL AND shop_id = '" + glow + "'")).as("a ready card is ours")
+                .isZero();
+        UUID support = support();
+        List<?> listed = (List<?>) ok(get("/admin/salon-cards/reported", support));
+        assertThat(listed.stream().map(c -> field(c, "salonName"))).containsExactly("New Look", "Glow");
+        assertThat(field(listed.get(0), "hiddenAt")).isNotNull();
+        ok(post("/admin/salon-cards/" + field(listed.get(0), "id") + "/fine", Map.of("lastReportAt",
+                field(listed.get(0), "lastReportAt")), support));
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("ON");
+        assertThat(field(ok(get("/me/cards/" + cards.get(last), last)), "available")).isEqualTo(true);
+
+        // The count starts anew, and those three can't do it twice
+        CLOCK.advance(Duration.ofDays(1));
+        ok(report(people.get(4), cards.get(people.get(4)), "NOT_RIGHT", null));
+        ok(report(people.get(5), cards.get(people.get(5)), "NOT_RIGHT", null));
+        UUID again = remind(people.get(0));
+        ok(report(people.get(0), again, "NOT_RIGHT", null));
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("ON");
+        ok(report(last, cards.get(last), "NOT_RIGHT", null));
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("HIDDEN");
+        // Reports older than 30 days don't count together with new ones: those above are what hid it, and it stays so
+        CLOCK.advance(Duration.ofDays(40));
+        reports.hide();
+        assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).isEqualTo("HIDDEN");
+    }
+
+    @Test
+    void onlyTheNumberChanges() {
+        assertThat(put("/salon/cards/NEXT_VISIT/phone", Map.of("showPhone", false), owner).status()).as("no card").isEqualTo(404);
+        ok(save("NEXT_VISIT", poster()));
+        UUID id = remind(asha);
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "phone")).isEqualTo(phone(owner));
+        ok(put("/salon/cards/NEXT_VISIT", with(poster(), "line", null, "words", "Come and see"), owner));   // is being checked
+        Object off = card(ok(put("/salon/cards/NEXT_VISIT/phone", Map.of("showPhone", false), owner)), "NEXT_VISIT");
+        assertThat(field(field(off, "card"), "showPhone")).isEqualTo(false);
+        assertThat(field(field(off, "card"), "line")).isEqualTo("CHAIR");
+        assertThat(field(field(off, "next"), "state")).as("goes on being checked").isEqualTo("CHECKING");
+        assertThat(field(ok(get("/me/cards/" + id, asha)), "phone")).as("gone from the one she has").isNull();
+        checks.runOnce();
+        Object passed = card(ok(get("/salon/cards", owner)), "NEXT_VISIT");
+        assertThat(field(field(passed, "card"), "words")).isEqualTo("Come and see");
+        assertThat(field(field(passed, "card"), "showPhone")).as("it doesn't come back with it").isEqualTo(false);
+        plan("START");
+        assertThat(field(put("/salon/cards/NEXT_VISIT/phone", Map.of("showPhone", true), owner).body(), "code"))
+                .isEqualTo("PLAN_FEATURE");
+        ok(put("/salon/cards/NEXT_VISIT/phone", Map.of("showPhone", false), owner));
+        plan("GROW");
+        Object on = card(ok(put("/salon/cards/NEXT_VISIT/phone", Map.of("showPhone", true), owner)), "NEXT_VISIT");
+        assertThat(field(field(on, "card"), "showPhone")).isEqualTo(true);
+        assertThat(put("/salon/cards/BIRTHDAY/phone", Map.of("showPhone", true), owner).status()).isEqualTo(400);
+        assertThat(put("/salon/cards/NEXT_VISIT/phone", Map.of("showPhone", true), asha).status()).isIn(403, 404);
     }
 
     @Test

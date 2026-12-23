@@ -966,7 +966,7 @@ in both apps' `src/cards`; a number is never given to another drawing), a ready 
 the salon's approved photos, "made with AI", one social media link and "Show my number". A ready line reaches each reader in
 their language, his own words as typed.
 
-- **Versions** (`salon_cards`): a row's content never changes, and a change is another row, so a message keeps the card it
+- **Versions** (`salon_cards`): a row's content never changes (but for the number, a switch), and a change is another row, so a message keeps the card it
   went with (`salon_card_sends.card_id`). One current row a salon and kind (a unique index). Saves hold the shop's and the
   owner's rows: of two phones the last card stays, whole; the same card again writes nothing.
 - **The plan, in one place** (`SalonOwnCards.sends`): with the messages. Nothing runs when a plan changes: on Start the card
@@ -995,6 +995,13 @@ their language, his own words as typed.
   admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture,
   words or link; the owner is told why in his language (`SALON_CARD_OFF`), and can't choose that part again. `put-back` undoes
   a mistake.
+- **Hidden until our team has looked** (`CardHides`, V292). Whoever says a card "isn't right to show" doesn't see it any more, at
+  once. For everybody it hides (`hidden_at`) within a minute when three different customers said so in 30 days, or when one said so
+  of the owner's own picture and nobody looked for an hour. Only a card with something of his own on it (picture, words, link); a
+  ready one is ours. Every version with the same is hidden, a new one too. Meanwhile its messages go with words only, the web page
+  drops it, the public copy goes, he reads `HIDDEN`, and it is no refusal. Hidden ones come first in our team's list. "It's fine"
+  shows it again and starts the count anew: who told us before doesn't count twice, and one customer isn't enough any more.
+- **Only the number** (`PUT /salon/cards/{kind}/phone`): on the card he has and the one being checked, which goes on being checked.
 - **Closed or handed over:** the cards end (`ended_at`), words and link are emptied (a closed salon's go into the locked
   copy), and the new owner starts without any. Only a card its present owner chose is ever read.
 - `SalonCardCleanupJob`, every hour: rows over 90 days old, then versions nobody can see (one taken off stays a year).
@@ -1005,7 +1012,7 @@ their language, his own words as typed.
 
 | Call | Who | |
 | --- | --- | --- |
-| `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
+| `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `PUT /{kind}/phone`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
 | `GET /api/v1/me/cards/{id}`, `POST /me/cards/seen`, `POST /me/cards/{id}/report` | the person it went to | 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
 | `GET /api/v1/admin/salon-cards?shopId=` or `?shopCode=`, `/reported`, `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
 
@@ -1075,8 +1082,8 @@ flowchart LR
   raised) and the super admins get one email. Also one a day when the AI refuses our account.
 - **Limits**, of the salon and of the person, who may have closed another: 10 checks a day, 40 in 30 days (429
   `CARD_CHECKS_LIMIT`). Five refusals in 30 days, with the times our team took a picture or words of his off, stop own
-  pictures and words (409 `CARD_OWN_STOPPED`) until our team allows them again. A price, or a photo that is only dark, unclear
-  or unsure, doesn't count. For 30 days after such a take-off, what the AI finds fine goes to a person too.
+  pictures and words (409 `CARD_OWN_STOPPED`) until our team allows them again. A price, a star on
+  the picture, or a photo that is only dark, unclear or unsure, doesn't count. For 30 days after such a take-off, what the AI finds fine goes to a person too.
 - **"Made with AI"** is on the card when he ticks it, when the file says so (`AiMark`, read before the photo is drawn again
   without what is hidden in it), when the bigger model is sure, or when our team adds it after a complaint
   (`POST /admin/salon-cards/{id}/made-with-ai`). He can only take off his own tick. It is of the photo, not of the card: ticked
@@ -4634,6 +4641,9 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/cards` | adds `own`, and `next` on each card; `state` may be `CHECKING` or `REFUSED` | partner app: "My own photo", the card being checked, why it was refused |
 | `POST /files` | takes `CARD_PHOTO` | partner app: the upload |
 | `/admin/salon-cards/checks` | new | admin app: "A person must decide" |
+| `GET /salon/cards` | `state` may be `HIDDEN` (V292) | partner app: "We are checking this card" |
+| `PUT /salon/cards/{kind}/phone` | new | partner app: "Show my number" alone |
+| `GET /admin/salon-cards/reported` | hidden ones first; each card adds `hiddenAt`; `?shopCode=` on `/admin/salon-cards` | admin app |
 
 ### API changes for the salon cards (V290; deploy the backend first; old apps keep working)
 

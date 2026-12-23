@@ -58,7 +58,7 @@ public class CardSendStore {
 
     /**
      * A card as the person it went to may see it now.
-     * @param available    our team didn't take it off, and the salon is live and still its owner's
+     * @param available    our team didn't take it off, it isn't hidden (also from them alone, as they told us), and the salon is live and still its owner's
      * @param photoFileId  its photo while customers may see that one (an own picture: with the card); null otherwise
      * @param madeWithAi   that photo must say so
      * @param phoneOf      whose number it may show: null when it doesn't, or the owner switched it off since
@@ -76,7 +76,8 @@ public class CardSendStore {
         return jdbc.query("SELECT d.id, d.shop_id, s.name, s.area, s.city, d.kind, d.line, d.services, d.reported_at, "
                         + "c.design, c.words, (c.made_with_ai AND d.photo_file_id = c.photo_file_id) "
                         + "OR " + SalonOwnCardStore.KNOWN_AI + " AS ai, c.link, c.link_site, c.link_page, "
-                        + "c.taken_off_at IS NULL AND c.ended_at IS NULL AND c.check_state = 'OK' AND s.status = 'APPROVED' "
+                        + "c.taken_off_at IS NULL AND c.hidden_at IS NULL AND c.ended_at IS NULL AND c.check_state = 'OK' "
+                        + "AND s.status = 'APPROVED' AND NOT " + CardHideStore.TOLD_US + " "
                         + "AND " + SalonOwnCardStore.BY_ITS_OWNER + " AS available, "
                         + "CASE WHEN d.photo_file_id = COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) "
                         + "OR EXISTS (SELECT 1 FROM shop_photos p WHERE p.shop_id = s.id AND p.file_id = d.photo_file_id "

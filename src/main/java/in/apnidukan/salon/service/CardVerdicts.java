@@ -17,6 +17,7 @@ import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.SalonCard;
 import in.apnidukan.salon.repo.CardCheckStore;
 import in.apnidukan.salon.repo.CardCheckStore.Taken;
+import in.apnidukan.salon.repo.CardHideStore;
 import in.apnidukan.salon.repo.CardSendStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore.Next;
@@ -53,6 +54,7 @@ class CardVerdicts {
     private final CardCheckStore checks;
     private final SalonOwnCardStore cards;
     private final CardSendStore sends;
+    private final CardHideStore hides;
     private final CardChecks open;
     private final SalonOwnCards own;
     private final FileRefs files;
@@ -60,11 +62,13 @@ class CardVerdicts {
     private final Clock clock;
 
     CardVerdicts(ShopMemberships memberships, CardCheckStore checks, SalonOwnCardStore cards, CardSendStore sends,
+                 CardHideStore hides,
                  CardChecks open, SalonOwnCards own, FileRefs files, Notifications notifications, Clock clock) {
         this.memberships = memberships;
         this.checks = checks;
         this.cards = cards;
         this.sends = sends;
+        this.hides = hides;
         this.open = open;
         this.own = own;
         this.files = files;
@@ -275,6 +279,7 @@ class CardVerdicts {
         if (!cards.nextPassed(next, since, madeWithAi, now())) {
             throw new IllegalStateException("the next card changed while its salon was held");
         }
+        hides.inherit(card.id());
         boolean on = cards.current(card.shopId(), card.kind()).filter(own::isOn).isPresent();
         tell(card, partOf(card.content()), on ? "_ON" : "_READY", null);
         return true;

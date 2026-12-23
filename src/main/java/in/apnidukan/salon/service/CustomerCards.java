@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.context.MessageCards.MessageCard;
 import in.apnidukan.common.context.SupportReports;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.common.text.TextCleaner;
 import in.apnidukan.salon.api.SalonOwnCardViews.OpenedCard;
@@ -46,17 +47,20 @@ public class CustomerCards {
     private final CardSendStore sends;
     private final SalonOwnCards cards;
     private final SupportReports support;
+    private final Notifications notifications;
     private final AppointmentStore appointments;
     private final BookingService bookings;
     private final RateLimiter limits;
     private final Clock clock;
 
     public CustomerCards(OwnCardReads reads, CardSendStore sends, SalonOwnCards cards, SupportReports support,
+                         Notifications notifications,
                          AppointmentStore appointments, BookingService bookings, RateLimiter limits, Clock clock) {
         this.reads = reads;
         this.sends = sends;
         this.cards = cards;
         this.support = support;
+        this.notifications = notifications;
         this.appointments = appointments;
         this.bookings = bookings;
         this.limits = limits;
@@ -109,6 +113,9 @@ public class CustomerCards {
         }
         support.fromCustomer(userId, id, text(v, in), ABOUT);
         sends.report(userId, id, in.reason().name(), now);
+        if (in.reason() == ReportReason.NOT_RIGHT) {
+            notifications.listsChanged(List.of(userId));   // they don't see it any more, at once
+        }
         return new Reported(true);
     }
 

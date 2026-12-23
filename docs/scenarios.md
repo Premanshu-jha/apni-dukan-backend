@@ -2048,3 +2048,12 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.61 | "20% less", "free haircut", "99 rupees" as shops say it in Hindi, Marathi, Telugu, Tamil, Kannada; free parking, "ammonia free", "app" in Tamil | Refused; fine | PWT `lessFree…`, `anAppAnApple…` | OK-tested |
 | 43.62 | A caller says his salon's code to a support person | Its cards by `?shopCode=`; 404 for no such code | OCI `ourTeamTakes…` | OK-tested |
 | 43.63 | A day to share: a short service would fit, the first one doesn't | Not free, as the salon's web page says | `SalonDashboardIntegrationTest.aDayIsFree…` | OK-tested |
+| 43.64 | A customer says a card isn't right to show; "something else" | Gone for that person at once, also when it comes again; nothing changes | OCI `whoeverToldUs…` | OK-tested |
+| 43.65 | Two, then three different customers say so; the same on a ready card | Seen; hidden for everybody within a minute, the reminder goes with words only, `HIDDEN`; never | OCI `threeDifferent…` | OK-tested |
+| 43.66 | He changes the line on a hidden card; takes the link off | Still hidden; seen | OCI `threeDifferent…` | OK-tested |
+| 43.67 | Our team says "It's fine"; the same three tell us again; three others | Seen again; seen; hidden | OCI `threeDifferent…` | OK-tested |
+| 43.68 | One customer says so of his own picture at night, and nobody looks for an hour; again after "It's fine" | Hidden, its public copy too, no strike; seen | OPI `hisOwnPictureHides…` | OK-tested |
+| 43.69 | "It's fine" and hiding at the same moment | One after the other: the salon's rows are held | by reading | OK-untested |
+| 43.70 | He switches off "Show my number" while a new photo is being checked | Only the number goes, from both; the photo goes on being checked and brings no number back | OCI `onlyTheNumber…` | OK-tested |
+| 43.71 | A star on the wall behind the chair, five times | Refused, no strike | CRT `anHonestBad…` | OK-tested |
+| 43.72 | "Only 100 metres from the station", "12 shades" | Fine | PWT `anAppAnApple…` | OK-tested |

@@ -29,6 +29,7 @@ import in.apnidukan.salon.domain.PriceWords;
 import in.apnidukan.salon.domain.SalonCard;
 import in.apnidukan.salon.domain.SalonPlan;
 import in.apnidukan.salon.domain.SocialLink;
+import in.apnidukan.salon.repo.CardHideStore;
 import in.apnidukan.salon.repo.CardSendStore;
 import in.apnidukan.salon.repo.CardSendStore.Outgoing;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
@@ -91,6 +92,7 @@ public class SalonOwnCards {
     private final SalonFeatures features;
     private final SalonOwnCardStore store;
     private final CardSendStore sends;
+    private final CardHideStore hides;
     private final FileRefs files;
     private final UserDirectory users;
     private final CardChecks checks;
@@ -99,7 +101,7 @@ public class SalonOwnCards {
     private final Clock clock;
 
     public SalonOwnCards(SalonAccess access, ShopMemberships memberships, ShopDirectory shops, SalonFeatures features,
-                         SalonOwnCardStore store, CardSendStore sends, FileRefs files, UserDirectory users,
+                         SalonOwnCardStore store, CardSendStore sends, CardHideStore hides, FileRefs files, UserDirectory users,
                          CardChecks checks, Clock clock) {
         this.access = access;
         this.memberships = memberships;
@@ -107,6 +109,7 @@ public class SalonOwnCards {
         this.features = features;
         this.store = store;
         this.sends = sends;
+        this.hides = hides;
         this.files = files;
         this.users = users;
         this.checks = checks;
@@ -169,8 +172,9 @@ public class SalonOwnCards {
             Instant at = now();
             // Changed while it is on: "On since" stays
             Instant since = !on ? null : now != null && now.on() ? now.onSince() : at;
-            store.replace(new SalonCard(UUID.randomUUID(), shopId, kind, userId, content, SalonCard.Check.OK, true, since,
-                    at, null));
+            UUID id = UUID.randomUUID();
+            store.replace(new SalonCard(id, shopId, kind, userId, content, SalonCard.Check.OK, true, since, at, null, null));
+            hides.inherit(id);
         }
     }
 
@@ -182,7 +186,7 @@ public class SalonOwnCards {
         SalonCard card = store.current(shopId, kind).orElse(null);
         SalonOwnCardStore.Next next = store.next(shopId, kind).orElse(null);
         if (card == null && next == null) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "NO_CARD", "You haven't chosen a card yet.");
+            throw noCard();
         }
         if (on) {
             requirePlan(shopId);
@@ -196,6 +200,23 @@ public class SalonOwnCards {
         if (next != null) {   // stopped while the new one is being checked: it doesn't start by itself
             store.nextGoesOn(next.card().id(), on);
         }
+    }
+
+    /** The number on his card, or off it; nothing else changes, and what is being checked goes on. 404 NO_CARD. */
+    @Transactional
+    public void showPhone(UUID userId, CardKind kind, boolean show) {
+        UUID shopId = access.owner(userId).shopId();
+        if (kind == CardKind.BIRTHDAY) {
+            throw SalonCalendar.invalid("showPhone", "a birthday card has no phone number");
+        }
+        hold(shopId, userId);
+        if (store.current(shopId, kind).isEmpty() && store.next(shopId, kind).isEmpty()) {
+            throw noCard();
+        }
+        if (show) {
+            requirePlan(shopId);
+        }
+        store.showPhone(shopId, kind, show);
     }
 
     /** What is being checked, or was refused, is put away; the card he has now stays as it is. */
@@ -359,6 +380,10 @@ public class SalonOwnCards {
         return read.link();
     }
 
+    private static ApiException noCard() {
+        return new ApiException(HttpStatus.NOT_FOUND, "NO_CARD", "You haven't chosen a card yet.");
+    }
+
     private static ApiException takenOff() {
         return new ApiException(HttpStatus.CONFLICT, "CARD_TAKEN_OFF",
                 "Our team took this card off. Choose another one, or write to us.");
@@ -435,6 +460,9 @@ public class SalonOwnCards {
         }
         if (!c.on()) {
             return CardState.OFF;
+        }
+        if (c.hiddenAt() != null) {
+            return CardState.HIDDEN;
         }
         if (shops.find(c.shopId()).filter(s -> "APPROVED".equals(s.status())).isEmpty()) {
             return shops.needsEditCode(c.shopId()) ? CardState.OFF_THE_APP : CardState.NOT_LIVE;

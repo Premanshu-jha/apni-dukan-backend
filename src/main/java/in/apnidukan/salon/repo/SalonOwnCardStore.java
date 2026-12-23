@@ -34,7 +34,7 @@ public class SalonOwnCardStore {
 
     private static final String COLUMNS = "SELECT c.id, c.shop_id, c.kind, c.owner_id, c.design, c.line, c.words, "
             + "c.photo_file_id, c.made_with_ai, c.show_phone, c.link, c.link_site, c.link_page, c.check_state, c.is_current, c.on_since, "
-            + "c.created_at, c.taken_off_at, c.taken_off_reason FROM salon_cards c ";
+            + "c.created_at, c.taken_off_at, c.taken_off_reason, c.hidden_at FROM salon_cards c ";
 
     /** The salon's ({@code s}) front photo as customers see it, as ShopDirectory gives it. */
     private static final String FRONT = "COALESCE(s.shown_photo_file_id, s.shop_photo_file_id)";
@@ -212,6 +212,15 @@ public class SalonOwnCardStore {
                 cardId);
     }
 
+    /**
+     * "Show my number", on the card he has now and on the one that waits, so it doesn't come back with that one. The number is
+     * the card's switch, like on and off, not a part of what was sent.
+     */
+    public void showPhone(UUID shopId, CardKind kind, boolean show) {
+        jdbc.update("UPDATE salon_cards SET show_phone = ? WHERE shop_id = ? AND kind = ? AND (is_current OR is_next) "
+                + "AND show_phone <> ?", show, shopId, kind.name(), show);
+    }
+
     // ---------- facts of the salon a card needs ----------
 
     /** The names of its first services, in its own order. */
@@ -338,7 +347,7 @@ public class SalonOwnCardStore {
     /** Undoes the take-off this version went with, all of it. The card stays stopped: turning it on is the owner's. */
     public List<UUID> putBack(SalonCard c) {
         return jdbc.queryForList("UPDATE salon_cards SET taken_off_at = NULL, taken_off_by = NULL, "
-                        + "taken_off_reason = NULL WHERE shop_id = ? AND taken_off_at = ? AND ended_at IS NULL RETURNING id",
+                        + "taken_off_reason = NULL, hidden_at = NULL WHERE shop_id = ? AND taken_off_at = ? AND ended_at IS NULL RETURNING id",
                 UUID.class, c.shopId(), at(c.takenOff().at()));
     }
 
@@ -389,23 +398,15 @@ public class SalonOwnCardStore {
     }
 
     /**
-     * Those customers told us about and still see, the latest report first (ix_salon_card_sends_reported). Not one our team
+     * Those customers told us about, not taken off: the hidden ones first, then the latest report (ix_salon_card_sends_reported). Not one our team
      * found fine, until somebody tells us again.
      */
     public List<Seen> reported(int most) {
         return jdbc.query(SEEN + "JOIN (SELECT card_id, count(*)::int AS reports, max(reported_at) AS last_report "
                         + "FROM salon_card_sends WHERE reported_at IS NOT NULL GROUP BY card_id) r ON r.card_id = c.id "
                         + "WHERE c.taken_off_at IS NULL AND c.ended_at IS NULL AND (c.fine_to IS NULL OR r.last_report > c.fine_to) "
-                        + "ORDER BY r.last_report DESC, c.id LIMIT ?",
+                        + "ORDER BY c.hidden_at IS NULL, r.last_report DESC, c.id LIMIT ?",
                 (rs, i) -> seen(rs), most);
-    }
-
-    /** Nothing wrong with what was reported up to then. One tapped twice, or with nothing new, stays as it was. */
-    public void fine(UUID cardId, Instant upTo, UUID by, Instant now) {
-        jdbc.update("UPDATE salon_cards c SET fine_to = LEAST(?, r.last_report), fine_at = ?, fine_by = ? FROM (SELECT "
-                + "max(reported_at) AS last_report FROM salon_card_sends WHERE card_id = ?) r WHERE c.id = ? "
-                + "AND r.last_report IS NOT NULL AND (c.fine_to IS NULL OR c.fine_to < LEAST(?, r.last_report))",
-                at(upTo), at(now), by, cardId, cardId, at(upTo));
     }
 
     /**
@@ -488,7 +489,8 @@ public class SalonOwnCardStore {
                         link(link, rs.getString("link_site"), rs.getString("link_page"))),
                 SalonCard.Check.valueOf(rs.getString("check_state")), rs.getBoolean("is_current"),
                 instant(rs, "on_since"), instant(rs, "created_at"),
-                off == null ? null : new SalonCard.TakenOff(off, CardOffReason.valueOf(rs.getString("taken_off_reason"))));
+                off == null ? null : new SalonCard.TakenOff(off, CardOffReason.valueOf(rs.getString("taken_off_reason"))),
+                instant(rs, "hidden_at"));
     }
 
     static SocialLink link(String url, String site, String page) {
