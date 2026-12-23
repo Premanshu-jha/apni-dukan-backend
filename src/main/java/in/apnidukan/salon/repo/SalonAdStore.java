@@ -64,7 +64,7 @@ public class SalonAdStore {
                 UNION SELECT shop_id, NULL, NULL FROM salon_offer_mutes WHERE user_id = ? AND stopped_at IS NOT NULL
                 UNION SELECT shop_id, NULL, NULL FROM salon_ad_hides WHERE user_id = ?
                 UNION SELECT shop_id, NULL, NULL FROM shop_members WHERE user_id = ?
-                UNION SELECT shop_id, NULL, NULL FROM salon_card_sends WHERE user_id = ?
+                UNION SELECT shop_id, NULL, NULL FROM salon_card_sends WHERE user_id = ? AND kind = 'NEW_PEOPLE'
                     AND report_reason = 'NOT_RIGHT'
                 UNION ALL SELECT shop_id, shown_at, seen_before_at FROM salon_ad_seen WHERE user_id = ? AND shown_at >= ?
                 """, rs -> {

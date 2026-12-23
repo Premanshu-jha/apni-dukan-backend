@@ -24,7 +24,7 @@ public record AdTurn(UUID shopId, Instant seenAt) {
 
     /** The order for the one ad on Home. Salons in {@code later} come after all others, in the same order. */
     public static List<AdTurn> home(Collection<AdTurn> all, UUID person, LocalDate today, Set<UUID> later) {
-        Instant midnight = Availability.dayStart(today);
+        Instant midnight = today.atStartOfDay(java.time.ZoneOffset.UTC).toInstant();
         return all.stream().sorted(Comparator.comparing((AdTurn t) -> later.contains(t.shopId()))
                 .thenComparing(t -> t.seenAt() == null ? 1 : t.seenAt().isBefore(midnight) ? 2 : 0)
                 .thenComparing(AdTurn::seenAt, Comparator.nullsFirst(Comparator.naturalOrder()))
