@@ -24,7 +24,7 @@ public class OfferMessageStore {
 
     private static final String COUNT = "SELECT count(*), count(*) FILTER (WHERE " + HAD_ONE + "), "
             + "count(*) FILTER (WHERE NOT " + HAD_ONE + " AND "
-            + SalonOfferStore.TAKES_OFFERS.replace("{who}", "r.customer_id") + ") FROM (" + SalonOfferStore.VISITORS + ") r";
+            + SalonOfferStore.TAKES_OFFERS + ") FROM (" + SalonOfferStore.VISITORS + ") r";
 
     /** ON CONFLICT ... WHERE: two servers taking the same person at once, only one gets them. */
     private static final String CLAIM = "INSERT INTO salon_message_turns (shop_id, user_id, last_on) "

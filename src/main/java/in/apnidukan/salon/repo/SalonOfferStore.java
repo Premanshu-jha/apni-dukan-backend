@@ -72,17 +72,17 @@ public class SalonOfferStore {
               AND NOT EXISTS (SELECT 1 FROM shop_members m WHERE m.user_id = a.customer_id AND m.shop_id = ?)
             """;
 
-    /** Whether they take this salon's offers: {who} is the person's column. One parameter: the salon. */
+    /** Whether r.customer_id (r: VISITORS) takes this salon's offers. One parameter: the salon. */
     static final String TAKES_OFFERS = """
-            NOT EXISTS (SELECT 1 FROM salon_customer_prefs p WHERE p.user_id = {who} AND NOT p.salon_offers)
-              AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = {who} AND x.shop_id = ?)""";
+            NOT EXISTS (SELECT 1 FROM salon_customer_prefs p WHERE p.user_id = r.customer_id AND NOT p.salon_offers)
+              AND NOT EXISTS (SELECT 1 FROM salon_offer_mutes x WHERE x.user_id = r.customer_id AND x.shop_id = ?)""";
 
     /**
      * The salon's past customers an offer message goes to: anyone who completed an online booking there, whose
      * account isn't deleted, who doesn't work in it (owner, helper or barber), and who hasn't switched offer messages
      * off (from every salon, or from this one). One parameter: the salon, three times.
      */
-    static final String RECIPIENTS = VISITORS + " AND " + TAKES_OFFERS.replace("{who}", "a.customer_id");
+    static final String RECIPIENTS = "SELECT r.customer_id FROM (" + VISITORS + ") r WHERE " + TAKES_OFFERS;
 
     private final JdbcTemplate jdbc;
 
