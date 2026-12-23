@@ -1081,7 +1081,7 @@ flowchart LR
   without what is hidden in it), when the bigger model is sure, or when our team adds it after a complaint
   (`POST /admin/salon-cards/{id}/made-with-ai`). He can only take off his own tick. It is of the photo, not of the card: ticked
   on any card he has now, or ever found by us, the photo says so on every card, also in another one's place, and never stands
-  for the salon on the web page (`SalonOwnCardStore.knownAi`).
+  for the salon on the web page (`SalonOwnCardStore.KNOWN_AI`).
 - **Locked pictures** (`salon_card_locks`, `files.locked`): one that may be a sexual picture of a child (a plain yes locks it,
   whatever else the AI says; a "maybe" never passes; that a child is on a photo is no reason at all), one the AI refuses to look
   at, or one our team locks (`/checks/{id}/lock`, `/{cardId}/lock`). The lock is on the file: no call gives a link to it, to

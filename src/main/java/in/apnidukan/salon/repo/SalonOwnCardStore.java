@@ -143,15 +143,13 @@ public class SalonOwnCardStore {
     }
 
     /**
-     * Whether the photo in {@code photo} is known to be made with AI in the salon {@code shop}: he said so on a card he has
-     * now, whichever, or we found it, on any card he ever had. SQL.
+     * Whether the photo of a card that was sent ({@code d}) is known to be made with AI: he said so on a card he has now,
+     * whichever, or we found it, on any card he ever had.
      */
-    static String knownAi(String shop, String photo) {
-        return "EXISTS (SELECT 1 FROM salon_cards a WHERE a.shop_id = " + shop + " AND a.photo_file_id = " + photo
-                + " AND a.made_with_ai AND (a.is_current OR a.ai_found))";
-    }
+    static final String KNOWN_AI = "EXISTS (SELECT 1 FROM salon_cards a WHERE a.shop_id = d.shop_id AND a.photo_file_id = "
+            + "d.photo_file_id AND a.made_with_ai AND (a.is_current OR a.ai_found))";
 
-    /** All of them ({@link #knownAi}): wherever one shows, it says so. */
+    /** All of a salon's photos known so (as {@link #KNOWN_AI}): wherever one shows, it says so. */
     public Set<UUID> madeWithAi(UUID shopId) {
         return new HashSet<>(jdbc.queryForList("SELECT DISTINCT a.photo_file_id FROM salon_cards a WHERE a.shop_id = ? "
                 + "AND a.photo_file_id IS NOT NULL AND a.made_with_ai AND (a.is_current OR a.ai_found)", UUID.class, shopId));
