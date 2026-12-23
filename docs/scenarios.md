@@ -1839,3 +1839,26 @@ Tests: `SWT` = `StaffWordsTest`, `SBI` = `SalonBookingIntegrationTest`, `VRT` = 
 | 39.7 | A salon of each kind, or none said, opens the ready list | The same services, in that kind's order | VRT `everyKindOfSalon…`, SVI `aSalonNeedsServices…` (parlour) | OK-tested |
 | 39.8 | Make-up, bridal make-up, mehendi, saree draping | 60, 180, 60, 30 minutes; "from" on the first three; no body massage | VRT `theFourParlourServices…` | OK-tested |
 
+## 40. The business's registration (V286; `feat/part-b-2026-12`)
+
+Tests: `SRI` = `SalonRegistrationIntegrationTest`, `SRT` = `SalonRegistrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 40.1 | A live salon whose owner hasn't answered | `waiting` true, nothing chosen; the Dashboard asks; customers: `NOT_TOLD` | SRI `beforeAnAnswer…` | OK-tested |
+| 40.2 | Each answer, then another in its place | One line: the paper (and number), `NONE_GIVEN` or `NOT_TOLD`; the Dashboard stops asking at once | SRI `eachAnswer…` | OK-tested |
+| 40.3 | Small letters, spaces, long dashes in a number | Kept as it is written on the paper | SRT `aNumberIsKept…` | OK-tested |
+| 40.4 | A typo, another paper's number, no number | 400 `VALIDATION_FAILED` on `number`, without repeating it; the old answer stays | SRI `aWrongNumber…`, SRT `anythingElse…` | OK-tested |
+| 40.5 | A number typed, then "Trade licence" or "None" chosen | The number is dropped | SRI `eachAnswer…` | OK-tested |
+| 40.6 | A real number that is someone else's | Accepted: only the form is checked | by reading | N/A-v1 |
+| 40.7 | "Not sure": 29 days 23:59:59 later, 30 days later, again not sure | Not asked; asked; 30 days more. Customers never see that he wasn't sure | SRI `notSure…` | OK-tested |
+| 40.8 | A helper, someone on the staff, a customer, nobody signed in, another owner | 403, 403, 404, 401; the other owner's own salon only | SRI `onlyThisSalonsOwner…` | OK-tested |
+| 40.9 | A draft, waiting for a visit, suspended | 409 `SALON_NOT_LIVE`; not asked | SRI `askedOnlyOnce…` | OK-tested |
+| 40.10 | Any answer, or none | Its card and place in the list, its bookings and its status stay; no message | SRI same | OK-tested |
+| 40.11 | The customer app of release A | `licensedUntil` still there and null: it writes "hasn't told us yet" | SRI same | OK-tested (an INCONVENIENCE until it is updated: it says so after an answer too) |
+| 40.12 | Two phones save at once | One of the two answers, whole | SRI `ofTwoSaves…` | OK-tested |
+| 40.13 | He saves while closing the salon | No answer is left behind | SRI `aClosing…` | OK-tested |
+| 40.14 | The salon is closed | The answer is in the locked copy only; not in a log, a message or the security log | SRI `aClosedSalons…` | OK-tested |
+| 40.15 | The salon is handed over | The old owner's answer goes when it is accepted; the new owner is asked | SRI `theNextOwner…` | OK-tested |
+| 40.16 | A helper leaves | Nothing changes | SRI `aHelperLeaving…` | OK-tested |
+| 40.17 | Our team opens the shop's page; an agent it isn't assigned to | Kind, number, when; refused | SRI `ourTeam…` | OK-tested |

@@ -838,6 +838,33 @@ was your visit?". The WhatsApp thank-you never goes to a number with an account,
 - The Dashboard's "Clozest reminds" count leaves these customers out, as those who switched all reminders off: it says
   how many get one, not who doesn't or why.
 
+## The business's registration (V286)
+
+The e-commerce rules ask a marketplace to say, before a purchase, whether a seller is registered. The owner of a live
+salon is asked "Do you have any of these?" and gives **one** answer (`salon_registrations`, one row a salon); the salon's
+page always has exactly one line about it (`SalonRegistrations`, `RegistrationKind`).
+
+| His answer (`kind`) | Number | Customers' line (`registration.paper`) |
+| --- | --- | --- |
+| `GST`, `UDYAM`, `COMPANY` (a company or an LLP) | needed, shown to customers | the same, with `number` |
+| `TRADE_LICENCE`, `SHOP_REGISTRATION` | not asked for; one sent is dropped | the same, "yes" |
+| `NONE` | | `NONE_GIVEN`: "none given by the salon" |
+| `NOT_SURE`, or no answer yet | | `NOT_TOLD`: "the salon hasn't told us yet" |
+
+- Never "registered" or "not registered": which papers count isn't settled. The number's **form** is checked (GST with its
+  check character, `common/text/Gstin`; Udyam; a company's CIN or an LLP's LLPIN), not whose it is.
+- `GET` / `PUT /salon/registration`: the owner only (403 `OWNER_ONLY`), once the salon is live (409 `SALON_NOT_LIVE`; also
+  while suspended). Without the edit code, like services and hours. The choices say which number customers will see
+  (`numberShown`) and which has a PAN inside (`holdsPan`), so he is told before he types it.
+- The Dashboard's `registrationWaiting` (every plan) is true until he answers; "not sure" is asked again after 30 days. No
+  message is sent about it. No answer, or any answer, changes nothing else: bookings, the salon list, the re-check.
+- Two saves at once run one after the other (the shop's and the owner's rows are held); the last one stays, whole.
+- A closed salon's answer goes into the locked copy and is deleted here. When the salon changes hands the old owner's
+  answer is deleted and the new owner is asked: a GST number may hold the old owner's own PAN.
+- The number is never in a log, a notification or an error. Our team sees it on the shop's page
+  (`GET /admin/shops/{id}`, `salon.registration`), by that page's rules: a field agent only for a business of theirs.
+- The old `shops.gstin` and `udyam_number` of a salon are neither asked for nor shown.
+
 ## Salon offers
 
 A discount the owner publishes whenever he likes (nothing is automatic, and there is no limit on how often): 5 to 50%
@@ -2395,6 +2422,7 @@ History's "Done"; income is the booked price of its services):
   Today only until it begins; a closed day is passed over (`closedOn` names it); null while the window isn't ready or
   even, or when none comes while customers can book. `offerId`: the offer running then. Read on every call.
 - `saved` (every plan): see "Saved salons".
+- `registrationWaiting` (every plan): see "The business's registration". Read on every call.
 - `newOnClozest` (every plan): people whose first **online** booking here that was done is in this month, and in the last
   (null in the salon's first month; then `since` is the day it was approved). Not Your customers' "new", which counts
   walk-ins too. The salon's own people and deleted accounts are left out. The names:
@@ -4321,9 +4349,20 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
 
+### API changes for the business's registration (V286; deploy the backend first; old apps keep working)
+
+Only added calls and fields; see "The business's registration".
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET` / `PUT /salon/registration` | new | partner app: the question, and its row in Salon |
+| `GET /salon/dashboard` | adds `registrationWaiting` | partner app: the card that asks, while true |
+| `GET /salons/{id}` | adds `registration {paper, number}`, never null; `licensedUntil` stays null | customer app: the one line, instead of always "the salon hasn't told us yet" |
+| `GET /admin/shops/{id}` | `salon.registration {kind, number, answeredAt}`, null: not answered | admin app: a line on the shop's page |
+
 ### "Staff" in the server's messages, and four parlour services (no migration; old apps keep working)
 
-The server's own words (error messages, notifications, SMS values, the data export) say "staff", the person's name or
+The server's own words (error messages, notifications, SMS values, a ticket's facts for support) say "staff", the person's name or
 "someone" instead of "barber", in all six languages, as the apps do. Error codes, field names, enum values, template
 keys, database values and logs are unchanged. The apps translate some error messages by their English sentence, so an
 app that doesn't have the new sentence yet shows it in English. A closed salon's people are named "Staff" from now on
@@ -4851,7 +4890,7 @@ What goes into it, and when:
 | When | What leaves use at once (and is kept locked a year) | Reason |
 | --- | --- | --- |
 | An account is deleted (`AuthService.deleteAccount`, its listeners) | phone, name, email, language, role; saved places (`PlacesAccountDeletion`); saved and stopped salons, and which salons' offers reached them this week (`SalonAccountDeletion`, no copy kept); rating comments (`SalonAccountDeletion`); the names and addresses on support tickets and the emails to them (`HelpdeskAccountDeletion`) | `ACCOUNT_DELETED`, `…_PLACES`, `…_RATINGS`, `…_HELPDESK` |
-| A shop is closed (`ShopOwnershipService` → `ShopRetirement`, same transaction; `ClosedShopRetirementJob` for shops closed before) | owner's name (now "Removed"), address line ("Removed"), exact pin (rounded to 2 decimals, about a kilometre), GSTIN, Udyam, the registration document and what was read from it, the owner's reason, the barbers' names ("Barber") and photos, the photos and video, the addresses and pins asked for in address changes (`address_change_requests`), the phone numbers it was handed over or invited to (`shop_handovers`, `shop_invites`), the owner's closing reason in the timeline (`shop_events`), and for a kirana its FSSAI number and UPI IDs (`KiranaShopChanges`); the same columns in the history (`shops_aud`, `salon_staff_aud`); name, area, city and pincode stay for customers' past bookings, which show the area only (no "Removed") | `SHOP_CLOSED` |
+| A shop is closed (`ShopOwnershipService` → `ShopRetirement`, same transaction; `ClosedShopRetirementJob` for shops closed before) | owner's name (now "Removed"), address line ("Removed"), exact pin (rounded to 2 decimals, about a kilometre), GSTIN, Udyam, the registration document and what was read from it, the owner's reason, the barbers' names (now "Staff"; "Barber" on salons closed before) and photos, the owner's answer about the registration with its number (`salon_registrations`), the photos and video, the addresses and pins asked for in address changes (`address_change_requests`), the phone numbers it was handed over or invited to (`shop_handovers`, `shop_invites`), the owner's closing reason in the timeline (`shop_events`), and for a kirana its FSSAI number and UPI IDs (`KiranaShopChanges`); the same columns in the history (`shops_aud`, `salon_staff_aud`); name, area, city and pincode stay for customers' past bookings, which show the area only (no "Removed") | `SHOP_CLOSED` |
 | A business asks to be forgotten (Leads, `POST /admin/leads/{id}/forget`) or nobody worked on a lead for a year (`LeadInactivityJob`: any lead with something in it, a NEW one with a note, call-back or someone on it too); a forgotten business is never tied to a salon later | name, phone, point, note, call-back, assignment, WhatsApp consent, and the notes and numbers in its history | `LEAD_FORGOTTEN_ASKED`, `LEAD_FORGOTTEN_INACTIVE` |
 
 **Files** taken out of use (a photo replaced, a video replaced, an upload deleted, a support file removed, a closed
