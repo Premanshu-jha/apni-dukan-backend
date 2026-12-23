@@ -38,6 +38,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.TextStyle;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -105,13 +106,11 @@ public class SalonOfferService {
     @Transactional(readOnly = true)
     public List<OwnerOffer> list(UUID userId) {
         Caller c = access.ownerOrHelper(userId);
-        LocalDate today = today(clock.instant());
+        Instant now = clock.instant();
         SalonSetups.Setup setup = setups.of(c.shopId());
         List<BookedService> bookable = setup.bookable();
-        return offers.list(c.shopId(), today, LIST_SIZE).stream()
-                .map(l -> ownerView(l.offer(), l.bookings(), today, setup, bookable,
-                        messageView(l.offer(), l.message())))
-                .toList();
+        return offers.list(c.shopId(), today(now), LIST_SIZE).stream()
+                .map(l -> ownerView(l.offer(), l.bookings(), now, setup, bookable, l.message())).toList();
     }
 
     /**
@@ -137,32 +136,43 @@ public class SalonOfferService {
     @Transactional(readOnly = true)
     public OfferPreview preview(UUID userId, NewOffer in) {
         Caller c = access.owner(userId);
-        Instant now = clock.instant();
-        OfferMessageStore.Counts counts = countsAt(c.shopId(), now);
+        Instant now = now();
         Checked checked = check(c, in, now);
+        OfferMessageStore.Counts counts = countsAt(c.shopId(), now, checked.pausedUntil());
         MessagePlan plan = plan(checked, counts, now);
-        return new OfferPreview(checked.priced(), plan.customers(),
+        return new OfferPreview(checked.priced(), plan.now() && !plan.afterAnother() ? Few.plain(counts.turn()) : 0,
                 checked.offer().percentShown(checked.setup().bookable()), checked.lower().size(), plan);
     }
 
-    /** Who a message would go to on the day it would go if the offer were published now. */
-    private OfferMessageStore.Counts countsAt(UUID shopId, Instant now) {
-        return messages.counts(shopId, today(OfferMessageHours.next(now)));
+    /** When a message goes: a pause is over before the offer starts (check), so it waits for that. */
+    private static Instant goesAt(Instant now, Instant pausedUntil) {
+        return OfferMessageHours.next(pausedUntil == null ? now : pausedUntil);
     }
 
-    /** What happens to this offer's message (OfferMessageJob looks at all of it again when it goes). */
+    /** Who a message would go to on the day it would go if the offer were published now. */
+    private OfferMessageStore.Counts countsAt(UUID shopId, Instant now, Instant pausedUntil) {
+        return messages.counts(shopId, today(goesAt(now, pausedUntil)));
+    }
+
+    /**
+     * What happens to this offer's message (OfferMessageJob looks at all of it again when it goes). Whether one goes, and
+     * why not, is decided from who visited, never from who takes the salon's offers: "nobody" beside a customer he knows
+     * came would tell the owner that this person stopped them.
+     */
     private MessagePlan plan(Checked checked, OfferMessageStore.Counts counts, Instant now) {
         UUID shopId = checked.salon().id();
-        // A pause is over before the offer starts (check): the message waits for that
-        Instant at = OfferMessageHours.next(checked.pausedUntil() == null ? now : checked.pausedUntil());
+        Instant at = goesAt(now, checked.pausedUntil());
         NoMessage why = checked.lower().isEmpty() ? NoMessage.NOTHING_LOWER
                 : !openTimeLeft(shopId, checked.offer(), at) ? NoMessage.OVER_BEFORE
-                : messages.waiting(shopId) ? NoMessage.ANOTHER_WAITING
-                : counts.couldGet() == 0 ? NoMessage.NO_CUSTOMERS
-                : counts.turn() == 0 ? NoMessage.ALL_HAD_ONE : null;
-        Few had = Few.of(counts.alreadyHad());
-        return why == null ? new MessagePlan(true, at.equals(now), at, counts.turn(), had, null)
-                : new MessagePlan(false, false, null, 0, had, why);
+                : counts.visited() == 0 ? NoMessage.NO_CUSTOMERS
+                : counts.visited() == counts.alreadyHad() ? NoMessage.ALL_HAD_ONE : null;
+        Few had = Few.below5(counts.alreadyHad());
+        if (why != null) {
+            return new MessagePlan(false, false, null, null, had, false, why);
+        }
+        // Noted all the same: the week's turns keep anyone from getting both, and if the other is dropped this one goes
+        boolean another = messages.waiting(shopId);
+        return new MessagePlan(true, at.equals(now), at, another ? null : Few.below5(counts.turn()), had, another, null);
     }
 
     /**
@@ -180,20 +190,62 @@ public class SalonOfferService {
     public OwnerOffer publish(UUID userId, NewOffer in) {
         Caller c = access.owner(userId);
         // Read before the locks below: a big salon's read doesn't hold up its day
-        OfferMessageStore.Counts counts = countsAt(c.shopId(), clock.instant());
+        OfferMessageStore.Counts counts = countsAt(c.shopId(), clock.instant(), pauseNow(c.shopId()));
         appointments.lockSalonCalendar(c.shopId());   // two offers published at once are checked one after the other
         // Bookings in progress finish first, and those after read the new offer (see ShopDirectory.holdAgainstBookings)
         shops.holdAgainstBookings(c.shopId());
-        Instant now = clock.instant();
+        Instant now = now();
         Checked checked = check(c, in, now);
         MessagePlan plan = plan(checked, counts, now);
-        SalonOffer offer = checked.offer().told(plan.customers());
+        SalonOffer offer = checked.offer().told(plan.goes() ? counts.turn() : 0);
         offers.insert(offer, userId);
         if (plan.goes()) {
             messages.add(offer.id(), c.shopId(), plan.at());   // OfferMessageJob sends it then
         }
-        return ownerView(offer, 0, today(now), checked.setup(), checked.setup().bookable(), plan.goes()
-                ? new OfferMessageView(MessageState.WAITING, plan.at(), plan.customers()) : OfferMessageView.NONE);
+        return ownerView(offer, 0, now, checked.setup(), checked.setup().bookable(), plan.goes()
+                ? new SalonOfferStore.Message(plan.at(), 0, null, plan.afterAnother()) : null);
+    }
+
+    /** When the pause running now ends; null: none. */
+    private Instant pauseNow(UUID shopId) {
+        SalonSetups.Current current = setups.current(shopId);
+        return current.pausedAt(clock.instant()) ? current.pausedUntil() : null;
+    }
+
+    /**
+     * Online bookings are paused until {@code until} (in SalonDayService's transaction, the pause written already): a
+     * message that waited for a longer pause goes when this one ends.
+     */
+    void pausedUntil(UUID shopId, Instant until) {
+        dueBy(shopId, OfferMessageHours.next(until), false);
+    }
+
+    /**
+     * Online bookings are on again (as above): a message that waited for the end of the pause goes at the next hour
+     * messages go; none when the offer is over by then.
+     */
+    void resumed(UUID shopId) {
+        dueBy(shopId, OfferMessageHours.next(now()), true);
+    }
+
+    /**
+     * The salon's waiting messages go at {@code at} at the latest. Each under its offer's lock, as OfferMessageJob: one
+     * that read the old pause has put its message off before we look, one that comes later reads the new one.
+     */
+    private void dueBy(UUID shopId, Instant at, boolean dropOver) {
+        for (UUID offerId : messages.waitingOffers(shopId)) {
+            SalonOffer offer = offers.lock(shopId, offerId).orElseThrow();
+            Instant due = messages.dueAt(offerId).orElse(null);
+            if (due == null) {
+                continue;   // it went, or was ended, a moment ago
+            }
+            Instant next = due.isAfter(at) ? at : due;
+            if (dropOver && offer.endsOn().isBefore(today(next))) {
+                messages.finish(offerId).ifPresent(told -> offers.setNotified(offerId, told));
+            } else if (!next.equals(due)) {
+                messages.postpone(offerId, next);
+            }
+        }
     }
 
     /**
@@ -219,9 +271,7 @@ public class SalonOfferService {
         messages.finish(offer.id()).ifPresent(told -> offers.setNotified(offer.id(), told));
         notifications.cancelPending(offer.id(), TYPE);
         SalonOfferStore.Listed ended = offers.listed(offer.id());
-        return new OwnerOffer(OfferView.ended(offer, setups.of(c.shopId()).bookable()), OfferState.ENDED,
-                offer.createdAt(), now, ended.offer().notified(), ended.bookings(),
-                messageView(ended.offer(), ended.message()));
+        return ownerView(ended.offer(), ended.bookings(), now, null, setups.of(c.shopId()).bookable(), ended.message());
     }
 
     // ---------- the checks ----------
@@ -386,26 +436,42 @@ public class SalonOfferService {
 
     // ---------- views and texts ----------
 
-    private static OwnerOffer ownerView(SalonOffer o, int bookings, LocalDate today, SalonSetups.Setup setup,
-                                        List<BookedService> bookable, OfferMessageView message) {
+    /** @param setup not needed for an ended offer */
+    private static OwnerOffer ownerView(SalonOffer o, int bookings, Instant now, SalonSetups.Setup setup,
+                                        List<BookedService> bookable, SalonOfferStore.Message message) {
+        LocalDate today = today(now);
         OfferState state = o.ended() || o.endsOn().isBefore(today) ? OfferState.ENDED
                 : o.startsOn().isAfter(today) ? OfferState.UPCOMING : OfferState.RUNNING;
         OfferView view = state == OfferState.ENDED ? OfferView.ended(o, bookable)
                 : OfferView.ofSalon(o, setup.services(), bookable);
-        return new OwnerOffer(view, state, o.createdAt(), o.endedAt(), o.notified(), bookings, message);
+        OfferMessageView shown = messageView(o, message);
+        // What an older app prints as "Sent to N": not before it goes
+        boolean going = shown.state() == MessageState.SENT || shown.state() == MessageState.WAITING
+                && !shown.afterAnother() && !shown.at().isAfter(now);
+        return new OwnerOffer(view, state, o.createdAt(), o.endedAt(), going ? Few.plain(people(o, message)) : 0,
+                bookings, shown);
     }
 
-    /** An offer's message as noted; one from before V283 went when it was published. */
+    /** How many got it so far; before the first: how many are expected. */
+    private static int people(SalonOffer o, SalonOfferStore.Message m) {
+        return m == null || m.sentAt() == null ? o.notified() : m.told();
+    }
+
+    /**
+     * An offer's message as noted; one from before V283 went when it was published. One waiting for a pause that ends
+     * after the offer does: none, unless he resumes before.
+     */
     static OfferMessageView messageView(SalonOffer o, SalonOfferStore.Message m) {
         if (m == null) {
             return o.notified() == 0 ? OfferMessageView.NONE
-                    : new OfferMessageView(MessageState.SENT, o.createdAt(), o.notified());
+                    : new OfferMessageView(MessageState.SENT, o.createdAt(), Few.below5(o.notified()), false);
         }
-        if (m.told() > 0) {
-            return new OfferMessageView(MessageState.SENT, m.sentAt(), m.told());
+        if (m.sentAt() != null) {
+            return new OfferMessageView(MessageState.SENT, m.sentAt(), Few.below5(m.told()), false);
         }
-        return m.dueAt() == null ? OfferMessageView.NONE
-                : new OfferMessageView(MessageState.WAITING, m.dueAt(), o.notified());
+        return m.dueAt() == null || o.endsOn().isBefore(today(m.dueAt())) ? OfferMessageView.NONE
+                : new OfferMessageView(MessageState.WAITING, m.dueAt(),
+                        m.afterAnother() ? null : Few.below5(o.notified()), m.afterAnother());
     }
 
     /** "12 Nov – 16 Nov, 12:00–16:00", "12 Nov" for one day; the hours only when set. */
@@ -414,6 +480,11 @@ public class SalonOfferService {
                 : DAY.format(o.startsOn()) + " – " + DAY.format(o.endsOn());
         return o.fromMin() == null ? days
                 : days + ", " + SalonTime.format(o.fromMin()) + "–" + SalonTime.format(o.toMin());
+    }
+
+    /** Cut to microseconds, what the database stores: the list gives the same moment as publishing did. */
+    private Instant now() {
+        return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
     private static LocalDate today(Instant now) {

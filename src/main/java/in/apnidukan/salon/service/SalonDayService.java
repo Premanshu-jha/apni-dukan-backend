@@ -189,6 +189,8 @@ public class SalonDayService {
     private final SalonFeatures features;
     /** Pro loyalty: a walk-in's earned reward in its price (Loyalty.price). */
     private final Loyalty loyalty;
+    /** A pause that ends early or is shortened: a waiting offer message goes sooner. */
+    private final SalonOfferService offers;
 
     public SalonDayService(SalonAccess access, SalonCalendar calendar, AppointmentStore appointments,
                            StrikeStore strikes, SalonStaffRepository staff, StaffShiftRepository shifts,
@@ -196,7 +198,8 @@ public class SalonDayService {
                            ShopMemberships memberships, UserDirectory users, SalonEtags etags, SalonSetups setups,
                            SalonVersionStore versions, VisitFollowUpStore followUps, CustomerStore customers,
                            WalkInWhatsApp whatsApp, in.apnidukan.salon.repo.BirthdayStore birthdays,
-                           SalonFeatures features, Loyalty loyalty, Clock clock) {
+                           SalonFeatures features, Loyalty loyalty, SalonOfferService offers, Clock clock) {
+        this.offers = offers;
         this.loyalty = loyalty;
         this.customers = customers;
         this.whatsApp = whatsApp;
@@ -1288,6 +1291,7 @@ public class SalonDayService {
         // finishes before the pause, and one after it reads the pause
         shops.holdAgainstBookings(c.shopId());
         salonAccess.pause(c.shopId(), end, c.userId(), now);
+        offers.pausedUntil(c.shopId(), end);   // a shorter pause than before: a waiting offer message goes sooner
         return new PauseView(end);
     }
 
@@ -1295,6 +1299,7 @@ public class SalonDayService {
     public PauseView resume(UUID userId) {
         Caller c = access.ownerOrHelper(userId);
         salonAccess.resume(c.shopId());
+        offers.resumed(c.shopId());   // a message waiting for the end of the pause goes now, or at 9:00
         return new PauseView(null);
     }
 

@@ -22,8 +22,9 @@ public class OfferMessageStore {
     private static final String HAD_ONE = "EXISTS (SELECT 1 FROM salon_message_turns t WHERE t.shop_id = ? "
             + "AND t.user_id = r.customer_id AND t.last_on > ?)";
 
-    private static final String COUNT = "SELECT count(*), count(*) FILTER (WHERE " + HAD_ONE + ") FROM ("
-            + SalonOfferStore.RECIPIENTS + ") r";
+    private static final String COUNT = "SELECT count(*), count(*) FILTER (WHERE " + HAD_ONE + "), "
+            + "count(*) FILTER (WHERE NOT " + HAD_ONE + " AND "
+            + SalonOfferStore.TAKES_OFFERS.replace("{who}", "r.customer_id") + ") FROM (" + SalonOfferStore.VISITORS + ") r";
 
     /** ON CONFLICT ... WHERE: two servers taking the same person at once, only one gets them. */
     private static final String CLAIM = "INSERT INTO salon_message_turns (shop_id, user_id, last_on) "
@@ -38,19 +39,18 @@ public class OfferMessageStore {
     }
 
     /**
-     * @param couldGet  the salon's past customers who take its offers
+     * @param visited    who visited through the app, whether they take its offers or not
      * @param alreadyHad of them, those who had one in the 7 days before
+     * @param turn       who gets the next: they take its offers and didn't have one. Only this one changes when somebody
+     *                   stops the salon's messages, so nothing but a number of 5 or more may be told from it
      */
-    public record Counts(int couldGet, int alreadyHad) {
-        public int turn() {
-            return couldGet - alreadyHad;
-        }
+    public record Counts(int visited, int alreadyHad, int turn) {
     }
 
     /** Who an offer message from this salon would go to on this day. */
     public Counts counts(UUID shopId, LocalDate day) {
-        return jdbc.queryForObject(COUNT, (rs, i) -> new Counts(rs.getInt(1), rs.getInt(2)), shopId,
-                day.minusDays(DAYS_APART), shopId, shopId, shopId);
+        return jdbc.queryForObject(COUNT, (rs, i) -> new Counts(rs.getInt(1), rs.getInt(2), rs.getInt(3)), shopId,
+                day.minusDays(DAYS_APART), shopId, day.minusDays(DAYS_APART), shopId, shopId, shopId);
     }
 
     /** Takes the turn of up to {@code limit} of them for today, and returns them; fewer than that: nobody is left. */
@@ -75,11 +75,30 @@ public class OfferMessageStore {
     public record Due(UUID offerId, UUID shopId) {
     }
 
-    /** Messages due by now, the longest waiting first. */
+    /**
+     * Messages due by now, one a salon (its first published), those none of which went yet first, then the ones whose
+     * last went longest ago: salons take turns also from round to round.
+     */
     public List<Due> due(Instant now, int limit) {
-        return jdbc.query("SELECT offer_id, shop_id FROM salon_offer_messages WHERE due_at <= ? "
-                        + "ORDER BY due_at, offer_id LIMIT ?", (rs, i) -> new Due(rs.getObject(1, UUID.class),
-                        rs.getObject(2, UUID.class)), AppointmentStore.at(now), limit);
+        return jdbc.query("SELECT m.offer_id, m.shop_id FROM salon_offer_messages m "
+                        + "JOIN salon_offers o ON o.id = m.offer_id WHERE m.due_at <= ? AND NOT EXISTS (SELECT 1 "
+                        + "FROM salon_offer_messages b JOIN salon_offers p ON p.id = b.offer_id WHERE b.shop_id = m.shop_id "
+                        + "AND b.due_at <= ? AND (p.created_at, p.id) < (o.created_at, o.id)) "
+                        + "ORDER BY m.last_at NULLS FIRST, m.due_at, o.created_at, m.offer_id LIMIT ?",
+                (rs, i) -> new Due(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class)), AppointmentStore.at(now),
+                AppointmentStore.at(now), limit);
+    }
+
+    /** The salon's offers whose message hasn't gone (to everybody) yet, always in the same order (each is then locked). */
+    public List<UUID> waitingOffers(UUID shopId) {
+        return jdbc.queryForList("SELECT offer_id FROM salon_offer_messages WHERE shop_id = ? AND due_at IS NOT NULL "
+                + "ORDER BY offer_id", UUID.class, shopId);
+    }
+
+    /** When this offer's message is due (read under the offer's lock); empty once it is done. */
+    public java.util.Optional<Instant> dueAt(UUID offerId) {
+        return jdbc.query("SELECT due_at FROM salon_offer_messages WHERE offer_id = ? AND due_at IS NOT NULL",
+                (rs, i) -> rs.getObject(1, java.time.OffsetDateTime.class).toInstant(), offerId).stream().findFirst();
     }
 
     /** Whether it is still due (read under the offer's lock). */
@@ -93,10 +112,24 @@ public class OfferMessageStore {
                 offerId);
     }
 
-    /** Went to this many more. */
+    /** Went to this many more (0: nobody was left; it went all the same). */
     public void told(UUID offerId, int people, Instant now) {
-        jdbc.update("UPDATE salon_offer_messages SET told = told + ?, sent_at = COALESCE(sent_at, ?) WHERE offer_id = ?",
-                people, AppointmentStore.at(now), offerId);
+        jdbc.update("UPDATE salon_offer_messages SET told = told + ?, sent_at = COALESCE(sent_at, ?), last_at = ? "
+                + "WHERE offer_id = ?", people, AppointmentStore.at(now), AppointmentStore.at(now), offerId);
+    }
+
+    /**
+     * Those of the people just claimed whose account was deleted at that moment: their turn is taken out again. The
+     * claim waited for the deletion (the turn's key to users), so this statement sees it; and one that starts now waits
+     * for us, and deletes the turn itself.
+     */
+    public java.util.Set<UUID> forgetDeleted(UUID shopId, List<UUID> claimed) {
+        return new java.util.HashSet<>(jdbc.query("DELETE FROM salon_message_turns t USING users u WHERE t.shop_id = ? "
+                        + "AND t.user_id = ANY (?) AND u.id = t.user_id AND u.deleted_at IS NOT NULL RETURNING t.user_id",
+                ps -> {
+                    ps.setObject(1, shopId);
+                    ps.setArray(2, ps.getConnection().createArrayOf("uuid", claimed.toArray()));
+                }, (rs, i) -> rs.getObject(1, UUID.class)));
     }
 
     /** Nothing more goes; returns how many got it (none was waiting: empty, nothing changes). Under the offer's lock. */

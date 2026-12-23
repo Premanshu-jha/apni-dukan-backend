@@ -118,7 +118,8 @@ public final class SalonOfferResponses {
     /**
      * An offer in the owner's list.
      * @param endedAt   set when the owner ended it early
-     * @param notified  how many customers its message went to; while it waits, how many it is to go to
+     * @param notified  for older apps, which print it: how many its message went to, or is going to now; 0 below 5 and
+     *                  while it is held for later
      * @param bookings  bookings made with it (not cancelled)
      * @param message   its message to past customers
      */
@@ -132,10 +133,12 @@ public final class SalonOfferResponses {
     /**
      * An offer's message.
      * @param at        when it goes (WAITING; now: within a minute) or went (SENT); null for NONE
-     * @param customers how many it is to go to, or went to (so far); 0 for NONE
+     * @param customers how many it is to go to, or went to (so far), never a number below 5; null for NONE and with
+     *                  {@code afterAnother}
+     * @param afterAnother another offer of the salon has its message first: the same customers get that one
      */
-    public record OfferMessageView(MessageState state, Instant at, int customers) {
-        public static final OfferMessageView NONE = new OfferMessageView(MessageState.NONE, null, 0);
+    public record OfferMessageView(MessageState state, Instant at, Few customers, boolean afterAnother) {
+        public static final OfferMessageView NONE = new OfferMessageView(MessageState.NONE, null, null, false);
     }
 
     /** Why publishing an offer sends no message; the first that holds. */
@@ -144,18 +147,29 @@ public final class SalonOfferResponses {
         NOTHING_LOWER,
         /** No time is left in it at the next hour messages go (the next 9:00). */
         OVER_BEFORE,
-        /** Another offer of the salon has a message waiting: the same customers get that one. */
-        ANOTHER_WAITING,
-        /** Nobody has come through the app yet, or none of them takes its offers. */
+        /** Nobody has come through the app yet. Not said when some have and none takes its offers. */
         NO_CUSTOMERS,
-        /** All of them had one from this salon in the last 7 days. */
+        /** Everybody who visited had one from this salon in the last 7 days. */
         ALL_HAD_ONE
     }
 
-    /** A number told only from 5 on: 0 is said (count 0), 1 to 4 are "fewer than 5" (count null). */
+    /** A number told only from 5 on: 1 to 4 are "fewer than 5" (count null); 0 is said by of(), not by below5(). */
     public record Few(Integer count, boolean fewerThan5) {
         public static Few of(int n) {
             return n > 0 && n < 5 ? new Few(null, true) : new Few(n, false);
+        }
+
+        /**
+         * 0 is "fewer than 5" too: how many get, got or had an offer message. A 0 beside somebody he knows came would
+         * tell the owner that this person stopped his messages.
+         */
+        public static Few below5(int n) {
+            return n < 5 ? new Few(null, true) : new Few(n, false);
+        }
+
+        /** For the plain number older apps print: 0 below 5. */
+        public static int plain(int n) {
+            return n < 5 ? 0 : n;
         }
     }
 
@@ -164,10 +178,12 @@ public final class SalonOfferResponses {
      * @param goes       a message goes; then {@code why} is null
      * @param now        at once (inside 9:00 to 20:35)
      * @param at         when; null when none goes
-     * @param customers  to how many
-     * @param alreadyHad how many others had one from this salon in the 7 days before; with ALL_HAD_ONE: all of them
+     * @param customers  to how many, never a number below 5; null when none goes and with {@code afterAnother}
+     * @param alreadyHad how many who visited had one from this salon in the 7 days before; with ALL_HAD_ONE: all of them
+     * @param afterAnother as in OfferMessageView
      */
-    public record MessagePlan(boolean goes, boolean now, Instant at, int customers, Few alreadyHad, NoMessage why) {
+    public record MessagePlan(boolean goes, boolean now, Instant at, Few customers, Few alreadyHad,
+                              boolean afterAnother, NoMessage why) {
     }
 
     /** An offer running or to come, as anyone in the salon sees it (a barber can tell a customer). */
@@ -194,7 +210,7 @@ public final class SalonOfferResponses {
     /**
      * What publishing this offer would do.
      * @param services      the services it covers, with both prices
-     * @param customers     message.customers, for older apps
+     * @param customers     for older apps, which print "goes now to N": 0 below 5, and unless it goes now
      * @param percentShown  as in OfferView
      * @param lowerServices how many of the services customers can book are really lower
      * @param message       whether its message goes, when, and to how many

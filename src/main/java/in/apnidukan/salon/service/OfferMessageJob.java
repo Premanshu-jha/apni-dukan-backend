@@ -18,7 +18,6 @@ import in.apnidukan.salon.repo.SalonOfferStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -42,9 +41,13 @@ import java.util.stream.Collectors;
  * end). Then the salon's past customers whose turn it is get it, their turn for the week taken in the same transaction
  * (OfferMessageStore.claim), so nobody gets two, and an offer that didn't go used up nobody's.
  *
- * <p>Many at once (every offer held for 9:00): at most app.offers.messages-per-round (600) a round, up to
- * {@value #SLICE} of one offer at a time, salons taking turns. That is below what NotificationSendJob gets through, so
- * messages about bookings, which it also takes first, never wait behind a morning's offers.
+ * <p>A salon's offers go one after the other, the first published first. The next then goes to those who didn't get that
+ * one, or to everybody if it was dropped.
+ *
+ * <p>Many at once (every offer held for 9:00): at most app.offers.messages-per-round (600) offers wait to be sent at any
+ * time (a round queues only what is missing to that, so nothing while a slow push service leaves them waiting), up to
+ * {@value #SLICE} of one offer at a time, salons taking turns within a round and from one to the next. So messages about
+ * bookings, which NotificationSendJob also takes first within a batch, never wait behind more than those.
  */
 @Component
 public class OfferMessageJob {
@@ -103,24 +106,29 @@ public class OfferMessageJob {
             return 0;
         }
         long stopAt = System.nanoTime() + WORK_FOR.toNanos();
-        int left = perRound;
+        int most = perRound - notifications.waiting(SalonOfferService.TYPE, now, perRound);
+        if (most <= 0) {
+            return 0;   // the push services are slow: the ones queued go first
+        }
+        int left = most;
         List<Due> due = messages.due(now, perRound);
         while (!due.isEmpty()) {
             List<Due> more = new ArrayList<>();
             for (Due d : due) {
-                if (left <= 0 || System.nanoTime() - stopAt >= 0) {
-                    return sent(perRound - left);
+                Instant at = clock.instant().truncatedTo(ChronoUnit.MICROS);
+                if (left <= 0 || System.nanoTime() - stopAt >= 0 || !OfferMessageHours.open(at)) {
+                    return sent(most - left);
                 }
-                int most = Math.min(SLICE, left);
-                int told = slice(d, now, most);
+                int slice = Math.min(SLICE, left);
+                int told = slice(d, at, slice);
                 left -= told;
-                if (told == most) {
+                if (told == slice) {
                     more.add(d);
                 }
             }
             due = more;
         }
-        return sent(perRound - left);
+        return sent(most - left);
     }
 
     private static int sent(int n) {
@@ -133,8 +141,9 @@ public class OfferMessageJob {
     private int slice(Due d, Instant now, int most) {
         try {
             return statements.run(() -> tell(d, now, most));
-        } catch (DataAccessException e) {
-            // A busy salon: still due, the next round tries it again
+        } catch (RuntimeException e) {
+            // A busy salon, or something wrong with this offer alone: still due, the next round tries it again, and the
+            // salons after it don't wait for it
             log.warn("Offer {}'s message waits: {}", d.offerId(), e.getClass().getSimpleName());
             return 0;
         }
@@ -159,7 +168,9 @@ public class OfferMessageJob {
         if (current.lapsedAt(now) || lower.isEmpty() || !timeFree(offer, lower, current, now)) {
             return finish(offer.id());
         }
-        List<UUID> to = messages.claim(d.shopId(), day(now), most);
+        List<UUID> claimed = messages.claim(d.shopId(), day(now), most);
+        Set<UUID> gone = claimed.isEmpty() ? Set.of() : messages.forgetDeleted(d.shopId(), claimed);
+        List<UUID> to = claimed.stream().filter(u -> !gone.contains(u)).toList();
         if (!to.isEmpty()) {
             Notifications.Text text = OfferMessage.of(SalonOfferService.TYPE, salon.get().name(), lower, offer);
             String title = MessageText.cut(OfferMessage.englishTitle(text), MessageText.MAX_TITLE);
@@ -167,12 +178,13 @@ public class OfferMessageJob {
             String url = "/salons/" + d.shopId() + "?offer=" + offer.id();
             notifications.queueAll(to.stream().map(u -> new Notice(u, SalonOfferService.TYPE, offer.id(), now, title,
                     body, url, Map.of()).in(text.key(), text.values())).toList());
-            messages.told(offer.id(), to.size(), now);
         }
-        if (to.size() < most) {
+        // Also when nobody was left: it went, and the owner isn't told that somebody stopped his messages
+        messages.told(offer.id(), to.size(), now);
+        if (claimed.size() < most) {
             finish(offer.id());
         }
-        return to.size();
+        return claimed.size();
     }
 
     /** Nothing more of it goes. Returns 0. */
