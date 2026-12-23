@@ -55,16 +55,21 @@ public class CardHideStore {
     private static final String HIS_OWN = "(c.design = 0 OR c.words IS NOT NULL OR c.link IS NOT NULL)";
 
     /**
-     * A report ({@code t}) that may hide a card ({@code c}): not found fine, and by somebody who doesn't own or work at a
-     * salon, whose word our team didn't find wrong at two moments (one "fine" may be of two reminders with the same card), nor of all
+     * A report ({@code t}) that may hide a card ({@code c}): not found fine, and by somebody whose word our team didn't find wrong at two moments (one "fine" may be of two reminders with the same card), nor of all
      * that is on this one.
      */
     private static final String COUNTS = "t.report_reason = 'NOT_RIGHT' AND t.found_fine_at IS NULL "
-            + "AND NOT EXISTS (SELECT 1 FROM shop_members m JOIN shops w ON w.id = m.shop_id AND w.type = 'SALON' "
-            + "WHERE m.user_id = t.user_id) "
             + "AND (SELECT count(DISTINCT b.found_fine_at) FROM salon_card_sends b WHERE b.user_id = t.user_id) < 2 "
             + "AND NOT EXISTS (SELECT 1 FROM salon_card_sends b JOIN salon_cards o ON o.id = b.card_id "
             + "WHERE b.user_id = t.user_id AND b.found_fine_at IS NOT NULL AND " + SEEN_WITH + ")";
+
+    /** Owns or works at a salon: three of a rival's people aren't three customers. */
+    private static final String SALON_PEOPLE = "EXISTS (SELECT 1 FROM shop_members m JOIN shops w ON w.id = m.shop_id "
+            + "AND w.type = 'SALON' WHERE m.user_id = t.user_id)";
+
+    /** Alone, about his picture, only an owner's word doesn't count: whoever works at a salon may be the one in the photo. */
+    private static final String SALON_OWNER = "EXISTS (SELECT 1 FROM shop_members m JOIN shops w ON w.id = m.shop_id "
+            + "AND w.type = 'SALON' WHERE m.user_id = t.user_id AND m.role = 'OWNER')";
 
     /** Seven days on Clozest when they told us, or kept a booking: three new accounts take a minute to make. */
     private static final String KNOWN = "(EXISTS (SELECT 1 FROM users u WHERE u.id = t.user_id "
@@ -78,13 +83,14 @@ public class CardHideStore {
     private static final String ENOUGH = "(SELECT count(DISTINCT t.user_id) FROM salon_card_sends t JOIN salon_cards o "
             + "ON o.id = t.card_id WHERE o.shop_id = c.shop_id AND " + HIDES + " AND t.reported_at > ? "
             + "AND (o.id = c.id OR c.fine_at IS NULL OR t.reported_at > c.fine_at) AND " + COUNTS
-            + " AND " + KNOWN + ") >= " + PEOPLE;
+            + " AND NOT " + SALON_PEOPLE + " AND " + KNOWN + ") >= " + PEOPLE;
 
     /**
      * A report on this very card, his own picture, that hides it alone. New accounts too: whose photo was misused may have just
      * signed up. Parameters: told us before then; and hid no other card since then.
      */
     private static final String ALONE = "c.design = 0 AND t.card_id = c.id AND t.reported_at <= ? AND " + COUNTS
+            + " AND NOT " + SALON_OWNER
             + " AND NOT EXISTS (SELECT 1 FROM salon_card_sends b WHERE b.user_id = t.user_id AND b.id <> t.id AND b.hid_at > ?)";
 
     /** Not hidden yet; or only by one person's word, and now there are enough, which reaches further. */

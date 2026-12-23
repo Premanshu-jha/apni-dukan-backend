@@ -2060,7 +2060,7 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.73 | Our team says "It's fine" to a harmless drawing with the same words, or link, as his own picture that is hidden | The drawing is seen again; the picture stays hidden, on the list, with its report | OPI `whatOurTeamDidnt…` | OK-tested |
 | 43.74 | A rival, a rival's helper, somebody found wrong twice, two accounts of this week, and two customers say so; then one of the new ones was served somewhere | Our team hears of all; seen; hidden | OCI `whoseWord…` | OK-tested |
 | 43.75 | Strangers report the ad; his reminder has the same link | Only the ad hides | OCI `reportsOnAnAd…` | OK-tested |
-| 43.76 | A new account reports two own pictures and nobody looks; a rival does | One hides, the other a day later; none | OPI `onePersonHides…` | OK-tested |
+| 43.76 | A new account reports two own pictures and nobody looks; the owner of another salon does; a helper of another salon does | One hides, the other a day later; none; it hides | OPI `onePersonHides…`, `aHelpersWord…` | OK-tested |
 | 43.77 | Whoever told us deletes the account, or 90 days pass, while the card is hidden | It stays on our team's list; "It's fine" works | OCI `aHiddenCardStays…` | OK-tested |
 | 43.78 | Our team puts a card back that three people had told us of | It isn't hidden again a minute later | OCI `whatWePutBack…` | OK-tested |
 | 43.79 | Sixty cards reported, and one more that somebody says isn't right to show | That one first; two pages with the total; a notification for each | OCI `ourTeamsList…` | OK-tested |
@@ -2069,7 +2069,7 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.82 | A card hides that four, or five, people got | `HIDDEN` and no notice; one notice in his language, without a number | OCI `theOwnerIsTold…` | OK-tested |
 | 43.83 | Asha is the tenth who booked, today; the fifth cancels today | He sees it tomorrow | OCI `eachStepCounts…` | OK-tested |
 | 43.84 | One person reports his picture; the ad has the same words, or link; his birthday card the same picture; then two more people | An hour later both cards with the picture hide, the ad not; with three, the ad too | OPI `whatOurTeamDidnt…` | OK-tested |
-| 43.85 | One person reports three reminders with one card; two in one month and one in the next | Seen; seen | OCI `onePersonThree…` | OK-tested |
+| 43.85 | One person reports three reminders with one card; two in one month and one in the next | Seen; seen | OCI `onePersonThree…`, `threeOver…` | OK-tested |
 | 43.86 | She reported two reminders with one card, and it was fine | One mistake: her word counts for other cards | OCI `oneFineIsOne…` | OK-tested |
 | 43.87 | We found his drawing fine that she reported; then her own photo comes with the same words | Her report hides it after an hour | OPI `herWordAbout…` | OK-tested |
 | 43.88 | While his picture is hidden he takes out a copy with a pixel less that passed last week | A person looks; the hidden one itself stays hidden | OPI `aSpareCopy…` | OK-tested |
@@ -2114,7 +2114,7 @@ Tests: `SAI` = `SalonAdsIntegrationTest`, `ATT` = `AdTurnTest`, `CST` = `CardSal
 | 44.31 | Three people open it again today; a helper of another salon saw it | His totals don't fall; the helper isn't counted | SAI `theOwnerSees…` | OK-tested |
 | 44.32 | She shares "Our prices" | The answer has the day the prices are of | SAI `thePricesAre…` | OK-tested |
 | 44.33 | She came as a walk-in and said that the card in his message isn't right to show | No ad of that salon; an open one isn't available | SAI `whatSheToldUs…` | OK-tested |
-| 44.34 | "Show my number" is off; "Made with AI"; our check takes the photo out of view | No number; said on Home, in the list and opened; the front photo, or none | SAI `theAdSays…` | OK-tested |
+| 44.34 | "Show my number" is off; "Made with AI"; our check takes the photo out of view | No number; said on Home, in the list and opened; the front photo, or none | SAI `hisNumber…`, `madeWithAi…`, `aPhotoTaken…` | OK-tested |
 | 44.35 | He picks a service that nobody there does; his only barber stops while she has "Our prices" open | 400, and it isn't offered to him; not available | SAI `whatNobodyDoes…` | OK-tested |
 | 44.36 | A test salon's ad; an ad of an owner who left | Only for test accounts; for nobody | SAI `aTestSalons…` | OK-tested |
 | 44.37 | Sixty-one times Home in a minute | 429, the list still opens | SAI `sixtyHomes…` | OK-tested |

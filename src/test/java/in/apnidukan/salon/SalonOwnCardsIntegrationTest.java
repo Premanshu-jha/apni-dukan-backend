@@ -778,7 +778,7 @@ class SalonOwnCardsIntegrationTest {
     }
 
     @Test
-    void onePersonThreeTimesOrThreeOverTwoMonthsHideNothing() {
+    void onePersonThreeTimesHidesNothing() {
         ok(save("NEXT_VISIT", poster()));
         UUID ben = customer();
         for (int i = 0; i < 3; i++) {
@@ -787,6 +787,13 @@ class SalonOwnCardsIntegrationTest {
         }
         reports.hide();
         assertThat(state(ok(get("/salon/cards", owner)), "NEXT_VISIT")).as("one person, three reminders").isEqualTo("ON");
+    }
+
+    @Test
+    void threeOverTwoMonthsHideNothing() {
+        ok(save("NEXT_VISIT", poster()));
+        UUID ben = customer();
+        ok(report(ben, given(ben), "NOT_RIGHT", null));
         ok(report(asha, given(asha), "NOT_RIGHT", null));
         CLOCK.advance(Duration.ofDays(31));
         UUID third = customer();

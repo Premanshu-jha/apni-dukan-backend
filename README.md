@@ -1006,7 +1006,8 @@ their language, his own words as typed.
   shows it again and starts the count anew: who told us before doesn't count twice, but somebody new does, and one new person's
   report on his own picture starts a new hour (it may be the one in the picture).
 - **Whose word hides a card** (`CardHideStore`, V294). Our team is told of every report at once, and the card is gone for whoever
-  told us. For hiding it from everybody, owners and staff of any salon never count, nor who was found wrong at two moments in the time
+  told us. For hiding it from everybody, owners of any salon never count, its staff only when one word about his own picture
+  is enough (they may be in the photo), not among the three; nor who was found wrong at two moments in the time
   reports are kept. The three must have been on Clozest for seven days when they told us, or have a kept booking. The one who
   hides a picture alone may be new, but does so once a day, and it reaches only cards with that same picture, not those that share its
   words or link (`hidden_alone`); once there are three, those too. A report on an ad, which anybody near can open, hides his messages'

@@ -278,7 +278,7 @@ class SalonAdsIntegrationTest {
     }
 
     @Test
-    void theAdSaysNoMoreThanHeShowsNow() {
+    void madeWithAiIsSaidWhereverTheAdIs() {
         UUID photo = photo(salon);
         ok(save(owner, map("design", 20, "line", "NEW_HERE", "photoFileId", photo.toString(), "madeWithAi", true)));
         later();
@@ -288,7 +288,24 @@ class SalonAdsIntegrationTest {
         assertThat(field(((List<?>) field(ok(get("/featured/all?" + HERE, asha)), "ads")).get(0), "madeWithAi")).isEqualTo(true);
         Object opened = ok(get(path, asha));
         assertThat(field(field(opened, "ad"), "madeWithAi")).isEqualTo(true);
-        assertThat(field(opened, "phone")).as("\"Show my number\" is off").isNull();
+    }
+
+    @Test
+    void hisNumberIsntInTheAdWhileHeDoesntShowIt() {
+        ok(save(owner, ready()));
+        later();
+        Object opened = ok(get("/featured/" + field(home(asha), "id"), asha));
+        assertThat(field(opened, "available")).isEqualTo(true);
+        assertThat(field(opened, "phone")).isNull();
+    }
+
+    @Test
+    void aPhotoTakenOutOfViewIsntInTheAdEither() {
+        UUID photo = photo(salon);
+        ok(save(owner, map("design", 20, "line", "NEW_HERE", "photoFileId", photo.toString())));
+        later();
+        Object ad = home(asha);
+        String path = "/featured/" + field(ad, "id");
         assertThat(field(ad, "photoUrl")).isNotNull();
         // Our check took the photo out of view: nor is it in the ad
         jdbc.update("UPDATE shop_photos SET shown = false, state = 'CHECKING' WHERE file_id = ?", photo);

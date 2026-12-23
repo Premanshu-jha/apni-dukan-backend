@@ -868,7 +868,7 @@ class OwnCardPicturesIntegrationTest {
         assertThat(count("salon_cards WHERE kind = 'BIRTHDAY' AND is_current")).isEqualTo(1);
     }
 
-    /** One person hides one card a day by an own picture alone, a new account too; somebody of another salon none. */
+    /** One person hides one card a day by an own picture alone, a new account too; the owner of another salon none. */
     @Test
     void onePersonHidesOneCardADay() throws IOException {
         ok(save(own(picture(1))));
@@ -898,6 +898,23 @@ class OwnCardPicturesIntegrationTest {
         CLOCK.advance(Duration.ofHours(24));
         reports.hide();
         assertThat(count("salon_cards WHERE hidden_at IS NOT NULL")).as("nobody looked all day").isEqualTo(2);
+    }
+
+    /** Whoever works at a salon may be the one in the photo; three of them are still no three customers (whoseWordHidesACard). */
+    @Test
+    void aHelpersWordAloneHidesAPicture() throws IOException {
+        ok(save(own(picture(1))));
+        job.runOnce();
+        UUID glow = UUID.randomUUID();
+        TestData.salon(jdbc, glow, person());
+        UUID helper = customer();
+        TestData.member(jdbc, glow, helper, "HELPER");
+        ok(post("/me/cards/" + remind(helper) + "/report", map("reason", "NOT_RIGHT"), helper));
+        reports.hide();
+        assertThat(field(card(mine()), "state")).isEqualTo("ON");
+        CLOCK.advance(Duration.ofHours(1));
+        reports.hide();
+        assertThat(field(card(mine()), "state")).isEqualTo("HIDDEN");
     }
 
     /** One cut pixel, or one changed letter, isn't a way round while our team hasn't decided. */
