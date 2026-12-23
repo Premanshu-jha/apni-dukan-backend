@@ -313,7 +313,8 @@ class SalonRegistrationIntegrationTest {
         TestData.unlockEditing(jdbc, redis);
         UUID helper = person();
         TestData.member(jdbc, salon, helper, "HELPER");
-        ok(post("/shops/me/handover", Map.of("phone", phone(helper), "version", shopVersion()), owner));
+        Reply asked = post("/shops/me/handover", Map.of("phone", phone(helper), "version", shopVersion()), owner);
+        assertThat(asked.status()).as(asked.text()).isEqualTo(202);
         Object request = ((List<?>) ok(get("/me/handover", helper))).get(0);
         assertThat(customerSees()).as("asked, not accepted yet").isEqualTo(line("GST", GST));
         ok(post("/me/handover/" + field(request, "id") + "/accept", null, helper));
@@ -344,7 +345,7 @@ class SalonRegistrationIntegrationTest {
                 .isEqualTo(Map.of("kind", "UDYAM", "number", UDYAM, "answeredAt", NOW.toString()));
         // A field agent the salon isn't assigned to, and anyone else
         UUID agent = person();
-        jdbc.update("UPDATE users SET admin_role = 'FIELD_AGENT' WHERE id = ?", agent);
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN' WHERE id = ?", agent);
         for (UUID who : List.of(agent, owner, asha)) {
             Reply r = get("/admin/shops/" + salon, who);
             assertThat(r.status()).isIn(403, 404);
