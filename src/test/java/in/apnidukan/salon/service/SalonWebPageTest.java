@@ -249,7 +249,9 @@ class SalonWebPageTest {
             Thread.sleep(200);
             return Optional.of(new Facts(new WebPage(SALON, "Sharma Hair", "Kondapur", "Hyderabad", null,
                     new WebRating(null, 0, false), new WebHours(null, null, null, false), true, null, "https://maps",
-                    List.of(), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(), null, null, null, 1001, null, 0), NOW.plusSeconds(900)));
+                    List.of(), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(), null, null, null, 1001,
+                    null, 0, null, null, null, List.of(), List.of(), List.of(), LocalDate.of(2026, 12, 16),
+                    LocalDate.of(2027, 1, 15)), NOW.plusSeconds(900)));
         });
         ExecutorService many = Executors.newFixedThreadPool(50);
         try {
