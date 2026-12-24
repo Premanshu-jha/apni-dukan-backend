@@ -15,7 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { mode: new, suite: 'late.py;second.py' }
+          - { mode: new, suite: 'late3.py' }
+          - { mode: new, suite: 'admin3.py;second.py' }
+          - { mode: new, suite: 'first.py;cust.py' }
+          - { mode: new, suite: 'own.py' }
     services:
       db:
         image: postgis/postgis:16-3.4
@@ -36,9 +39,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && '44de05b22c6cac41bc265f6ce7a3038cd3fa63d2' || 'ec563866af016d1ea481977a1e57a585494406a0' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && '65d1896f96e1d46309ea692135049746044c502a' || 'ee4efbc4361f6e17c7c50bad51617826dc2fa8af' }}", persist-credentials: false }
+        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && '65d1896f96e1d46309ea692135049746044c502a' || 'a63debf386bd282d1092846a1626c5d207fa0b82' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && 'fd286c5dac54f35e1339a35b1b53e2292290a444' || '9b3a71f8680ac9da57d9f82e129d6f4315cb6abb' }}", persist-credentials: false }
+        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && 'fd286c5dac54f35e1339a35b1b53e2292290a444' || '5f5a2fa7617d9d30f372500d1aad73c704da8430' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: matrix.mode == 'swap'
         with: { path: backend2, repository: Premanshu-jha/apni-dukan-backend, ref: b91bbd5517888ffa34a4a49a32d78b6082d15cd6, persist-credentials: false, fetch-depth: 0 }
@@ -47,7 +50,7 @@ jobs:
         with: { path: customer2, repository: Premanshu-jha/apni-dukan-customer, ref: ec563866af016d1ea481977a1e57a585494406a0, persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: matrix.mode == 'swap'
-        with: { path: partner2, repository: Premanshu-jha/apni-dukan-partner, ref: ee4efbc4361f6e17c7c50bad51617826dc2fa8af, persist-credentials: false, fetch-depth: 0 }
+        with: { path: partner2, repository: Premanshu-jha/apni-dukan-partner, ref: a63debf386bd282d1092846a1626c5d207fa0b82, persist-credentials: false, fetch-depth: 0 }
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
         with: { distribution: temurin, java-version: '21', cache: maven, cache-dependency-path: backend/pom.xml }
       - name: Build the backend
