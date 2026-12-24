@@ -145,7 +145,7 @@ public class SalonController {
     /** Give the barber his own sign-in with his phone (he then sees his own day). */
     @PutMapping("/staff/{id}/login")
     public StaffResponse linkLogin(@PathVariable UUID id, @Valid @RequestBody LinkLogin body) {
-        return setup.linkLogin(me(), id, body.phone());
+        return setup.linkLogin(me(), id, body.phone(), body.walkIns());
     }
 
     /** Set the barber's photo (optional): {"fileId": id of a STAFF_PHOTO upload}, or {"fileId": null} to remove. */

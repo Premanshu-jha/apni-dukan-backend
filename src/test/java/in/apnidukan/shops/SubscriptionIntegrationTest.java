@@ -342,6 +342,7 @@ class SubscriptionIntegrationTest {
                 + "Before then, pick your plan in Subscription: Clozest Start ₹499, Clozest Grow ₹999 or Clozest Pro ₹1,999 a month. Nothing to pay "
                 + "now.%'"))
                 .isEqualTo(1);
+        assertThat(count("notification_jobs WHERE type = 'SHOP_APPROVED' AND title = 'Your salon is live'")).isEqualTo(1);
 
         // Suspended and approved again ten days on: the trial isn't given again
         CLOCK.advance(Duration.ofDays(10));
