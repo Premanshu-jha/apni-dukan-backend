@@ -2720,20 +2720,28 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
-    void whoeverMayAddWalkInsMayDoItAndNobodyElse() {
+    void staffWithWalkInAccessMayDoItForTheirOwnBookingsOnly() {
         UUID b = missedAtNoon();
         UUID sunilUser = linkBarber(sunil, "9000000202");
         assertThat(field(lateWalkIn(sunilUser, b, sunil, null, UUID.randomUUID()).body(), "code")).isEqualTo("WALK_INS_NOT_ALLOWED");
         unchangedMissed(b);
         put("/salon/members/" + sunilUser + "/walk-in-access", Map.of("allowed", true), owner);
         assertThat(post("/salon/appointments/" + b + "/undo-no-show", Map.of(), sunilUser).status()).isEqualTo(403);
-        Reply w = lateWalkIn(sunilUser, b, sunil, null, UUID.randomUUID());   // Raju's booking: he sees everyone's day
+        // Raju's booking: Sunil sees it, but doesn't act for Raju. She is there, so the walk-in is added, and nothing else
+        Reply notHis = lateWalkIn(sunilUser, b, sunil, null, UUID.randomUUID());
+        id(notHis);
+        assertThat(field(notHis.body(), "lateBookingId")).isNull();
+        unchangedMissed(b);
+        // Raju's own
+        UUID rajuUser = linkBarber(raju, "9000000201");
+        put("/salon/members/" + rajuUser + "/walk-in-access", Map.of("allowed", true), owner);
+        Reply w = lateWalkIn(rajuUser, b, raju, null, UUID.randomUUID());
         id(w);
         assertThat(field(w.body(), "lateBookingId")).isEqualTo(b.toString());
         assertThat(count("customer_strikes")).isZero();
         // He takes it back within its first 15 minutes: the owner hears of it
         CLOCK.set(at("12:25"));
-        assertThat(post("/salon/appointments/" + id(w) + "/cancel", Map.of("reason", "By mistake"), sunilUser).status()).isEqualTo(200);
+        assertThat(post("/salon/appointments/" + id(w) + "/cancel", Map.of("reason", "By mistake"), rajuUser).status()).isEqualTo(200);
         assertThat(count("notification_jobs WHERE user_id = '" + owner + "' AND type = 'SALON_WALK_IN_CANCELLED'")).isPositive();
     }
 
