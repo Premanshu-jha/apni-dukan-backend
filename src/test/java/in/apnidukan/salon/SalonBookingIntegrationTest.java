@@ -165,6 +165,8 @@ class SalonBookingIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired SessionRevocations sessions;
     @Autowired AutoEndJob autoEnd;
+    @Autowired in.apnidukan.salon.service.SalonProfileFacts supportFacts;
+    @Autowired in.apnidukan.common.context.SupportVisits supportVisits;
     @Autowired in.apnidukan.notifications.service.AccountWipeJob wipes;
     @Autowired in.apnidukan.salon.repo.AppointmentStore store_;
     @Autowired NotificationSendJob sender;
@@ -2564,6 +2566,309 @@ class SalonBookingIntegrationTest {
         assertThat(messageCleanup.runOnce()).isEqualTo(1);
         assertThat(count("notification_jobs")).isEqualTo(before - 1);
         assertThat(count("notification_jobs WHERE status = 'PENDING'")).isEqualTo(before - 1);
+    }
+
+    // ---------- came late, still served: a walk-in added from a missed booking ----------
+
+    /** Her booking at 12:00 (Raju), missed: the job marked it at 12:12. The clock is at 12:20. */
+    private UUID missedAtNoon() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        CLOCK.set(at("12:12"));
+        autoEnd.runOnce();
+        assertThat(status(b)).isEqualTo("NO_SHOW");
+        assertThat(count("customer_strikes")).isEqualTo(1);
+        CLOCK.set(at("12:20"));
+        return b;
+    }
+
+    private Reply lateWalkIn(UUID who, UUID booking, UUID staffId, Instant startAt, UUID key) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("serviceIds", List.of(haircut));
+        body.put("staffId", staffId.toString());
+        body.put("lateBookingId", booking.toString());
+        if (startAt != null) {
+            body.put("startAt", startAt.toString());
+        }
+        return call(HttpMethod.POST, "/salon/walk-ins", body, who, key);
+    }
+
+    private Object onTheDay(UUID appointment) {
+        return ((List<?>) field(get("/salon/day", owner).body(), "barbers")).stream()
+                .flatMap(c -> ((List<?>) field(c, "appointments")).stream())
+                .filter(a -> appointment.toString().equals(field(a, "id"))).findFirst().orElseThrow();
+    }
+
+    private int told(UUID booking) {
+        return count("notification_jobs WHERE ref_id = '" + booking + "' AND type = 'BOOKING_NO_SHOW_UNDONE' AND channel = 'PUSH'");
+    }
+
+    private void unchangedMissed(UUID b) {
+        assertThat(status(b)).isEqualTo("NO_SHOW");
+        assertThat(count("customer_strikes WHERE appointment_id = '" + b + "'")).isEqualTo(1);
+        assertThat(told(b)).isZero();
+    }
+
+    @Test
+    void aWalkInAddedFromAMissedBookingTakesTheMissedMarkAwayForGood() {
+        UUID b = missedAtNoon();
+        // The owner only opens New walk-in and goes back: nothing changes
+        assertThat(get("/salon/walk-ins/options?services=" + haircut, owner).status()).isEqualTo(200);
+        unchangedMissed(b);
+
+        Reply added = lateWalkIn(owner, b, raju, null, UUID.randomUUID());
+        UUID w = id(added);
+        assertThat(field(added.body(), "lateBookingId")).isEqualTo(b.toString());
+        assertThat(field(added.body(), "status")).isEqualTo("IN_SERVICE");
+        assertThat(count("customer_strikes")).isZero();
+        assertThat(count("appointment_events WHERE appointment_id = '" + b + "' AND event = 'CAME_LATE' "
+                + "AND detail = 'strike removed'")).isEqualTo(1);
+        // Both apps: the stored status and words as installed apps know them, and the new code
+        for (Object seen : List.of(get("/bookings/" + b, customer).body(), onTheDay(b))) {
+            assertThat(field(seen, "status")).isEqualTo("CANCELLED_BY_SALON");
+            assertThat(field(seen, "cancelReason")).isEqualTo("No-show undone");
+            assertThat(field(seen, "cancelReasonCode")).isEqualTo("CAME_LATE");
+        }
+        assertThat(field(onTheDay(w), "lateBookingId")).isEqualTo(b.toString());
+        assertThat(field(onTheDay(w), "cancelReasonCode")).isNull();
+        // The "Missed booking" message was still waiting: it doesn't go; the new one does, never by SMS
+        assertThat(jobs(b)).contains("BOOKING_NO_SHOW:CANCELLED").doesNotContain("BOOKING_NO_SHOW:PENDING");
+        assertThat(jdbc.queryForObject("SELECT DISTINCT title || ' / ' || body FROM notification_jobs WHERE ref_id = ? "
+                + "AND type = 'BOOKING_NO_SHOW_UNDONE'", String.class, b)).startsWith("Not counted as missed / You came late to ")
+                .contains("12:00 PM").endsWith(", and they added you as a walk-in. This booking doesn't count as missed.");
+        assertThat(count("notification_jobs WHERE type = 'BOOKING_NO_SHOW_UNDONE' AND channel = 'SMS'")).isZero();
+        assertThat(post("/salon/appointments/" + b + "/undo-no-show", Map.of(), owner).text()).contains("WRONG_STATUS");
+
+        // The owner's numbers: one visit, at the walk-in's price; no cancellation. Support reads what happened
+        CLOCK.set(at("12:55"));
+        autoEnd.runOnce();
+        Object history = get("/salon/history?from=2026-11-10&to=2026-11-10", owner).body();
+        assertThat(field(history, "counts")).isEqualTo(Map.of("COMPLETED", 1));
+        assertThat(((Number) field(history, "completedPaise")).longValue()).isEqualTo(15000);
+        assertThat((List<?>) field(history, "appointments")).hasSize(2);
+        assertThat(supportFacts.about(customer).toString()).contains("came late, added as a walk-in")
+                .doesNotContain("cancelled by the salon");
+        assertThat(supportVisits.ofCustomer(customer, b).orElseThrow().cancelReasonCode()).isEqualTo("CAME_LATE");
+        assertThat(supportVisits.findForTeam(List.of(b)).get(b).cancelReasonCode()).isEqualTo("CAME_LATE");
+    }
+
+    @Test
+    void theMissedMessageThatWentStaysAndHerPausedBookingEndsAtOnce() {
+        UUID first = id(bookWith(customer, raju, at("11:00"), List.of(haircut), UUID.randomUUID()));
+        CLOCK.set(at("11:12"));
+        autoEnd.runOnce();
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        CLOCK.set(at("12:12"));
+        autoEnd.runOnce();
+        // A third strike from before, and the message went already
+        UUID old = id(bookWith(customer2, sunil, at("13:00"), List.of(haircut), UUID.randomUUID()));
+        jdbc.update("INSERT INTO customer_strikes (id, customer_id, appointment_id, kind, struck_at) VALUES (?, ?, ?, 'NO_SHOW', ?)",
+                UUID.randomUUID(), customer, old, java.sql.Timestamp.from(at("10:30")));
+        jdbc.update("UPDATE notification_jobs SET status = 'SENT' WHERE ref_id = ? AND type = 'BOOKING_NO_SHOW'", b);
+        assertThat(field(book(customer, at("15:00"), List.of(haircut), UUID.randomUUID()).body(), "code")).isEqualTo("BOOKING_BLOCKED");
+        CLOCK.set(at("12:20"));
+        id(lateWalkIn(owner, b, raju, null, UUID.randomUUID()));
+        assertThat(jobs(b)).contains("BOOKING_NO_SHOW:SENT", "BOOKING_NO_SHOW_UNDONE:PENDING");
+        assertThat(status(first)).isEqualTo("NO_SHOW");
+        id(book(customer, at("15:00"), List.of(haircut), UUID.randomUUID()));   // two strikes left: she may book
+    }
+
+    @Test
+    void aWalkInKeptForLaterTakesTheMarkAwayNowAndMissingThatOneIsNoStrike() {
+        UUID b = missedAtNoon();
+        UUID w = id(lateWalkIn(owner, b, raju, at("16:00"), UUID.randomUUID()));
+        assertThat(status(w)).isEqualTo("CONFIRMED");
+        assertThat(count("customer_strikes")).isZero();
+        CLOCK.set(at("16:12"));
+        autoEnd.runOnce();
+        assertThat(status(w)).isEqualTo("NO_SHOW");
+        assertThat(count("customer_strikes")).isZero();
+        assertThat(field(get("/bookings/" + b, customer).body(), "cancelReasonCode")).isEqualTo("CAME_LATE");
+        assertThat(told(b)).isEqualTo(1);
+    }
+
+    /** She leaves before her turn, or it was the wrong booking: she did come, as far as the mark goes. */
+    @Test
+    void cancellingTheWalkInDoesNotBringTheMissedMarkBack() {
+        UUID b = missedAtNoon();
+        UUID inChair = id(lateWalkIn(owner, b, raju, null, UUID.randomUUID()));
+        CLOCK.set(at("12:25"));
+        assertThat(post("/salon/appointments/" + inChair + "/cancel", Map.of("reason", "Wrong booking"), owner).status()).isEqualTo(200);
+        autoEnd.runOnce();
+        assertThat(status(b)).isEqualTo("CANCELLED_BY_SALON");
+        assertThat(field(get("/bookings/" + b, customer).body(), "cancelReasonCode")).isEqualTo("CAME_LATE");
+        assertThat(count("customer_strikes")).isZero();
+        assertThat(told(b)).isEqualTo(1);
+        // She does come after all: linked once already, so an ordinary walk-in, without a second message
+        Reply again = lateWalkIn(owner, b, raju, null, UUID.randomUUID());
+        id(again);
+        assertThat(field(again.body(), "lateBookingId")).isNull();
+        assertThat(told(b)).isEqualTo(1);
+    }
+
+    @Test
+    void anOrdinaryWalkInLeavesTheMissedMark() {
+        UUID b = missedAtNoon();
+        Reply w = walkIn(owner, List.of(haircut), raju, UUID.randomUUID());   // an older partner app, or the owner wants it to stay
+        id(w);
+        assertThat(field(w.body(), "lateBookingId")).isNull();
+        unchangedMissed(b);
+        // Before this was live: "Undo no-show" as ever, with its own code
+        Reply undone = post("/salon/appointments/" + b + "/undo-no-show", Map.of(), owner);
+        assertThat(field(undone.body(), "cancelReasonCode")).isEqualTo("NO_SHOW_UNDONE");
+        assertThat(field(get("/salon/history?from=2026-11-10&to=2026-11-10", owner).body(), "counts"))
+                .isEqualTo(Map.of("CANCELLED_BY_SALON", 1, "IN_SERVICE", 1));
+    }
+
+    @Test
+    void whoeverMayAddWalkInsMayDoItAndNobodyElse() {
+        UUID b = missedAtNoon();
+        UUID sunilUser = linkBarber(sunil, "9000000202");
+        assertThat(field(lateWalkIn(sunilUser, b, sunil, null, UUID.randomUUID()).body(), "code")).isEqualTo("WALK_INS_NOT_ALLOWED");
+        unchangedMissed(b);
+        put("/salon/members/" + sunilUser + "/walk-in-access", Map.of("allowed", true), owner);
+        assertThat(post("/salon/appointments/" + b + "/undo-no-show", Map.of(), sunilUser).status()).isEqualTo(403);
+        Reply w = lateWalkIn(sunilUser, b, sunil, null, UUID.randomUUID());   // Raju's booking: he sees everyone's day
+        id(w);
+        assertThat(field(w.body(), "lateBookingId")).isEqualTo(b.toString());
+        assertThat(count("customer_strikes")).isZero();
+        // He takes it back within its first 15 minutes: the owner hears of it
+        CLOCK.set(at("12:25"));
+        assertThat(post("/salon/appointments/" + id(w) + "/cancel", Map.of("reason", "By mistake"), sunilUser).status()).isEqualTo(200);
+        assertThat(count("notification_jobs WHERE user_id = '" + owner + "' AND type = 'SALON_WALK_IN_CANCELLED'")).isPositive();
+    }
+
+    @Test
+    void aBookingThatCantBeTakenBackLeavesOnlyTheWalkIn() {
+        UUID b = missedAtNoon();
+        // Another salon's missed booking, a number of nobody's, a walk-in, a booking still to come
+        UUID otherOwner = person("9000000002");
+        UUID otherSalon = UUID.randomUUID();
+        TestData.salon(jdbc, otherSalon, otherOwner);
+        UUID theirs = id(bookWith(customer2, sunil, at("18:00"), List.of(haircut), UUID.randomUUID()));
+        UUID ahead = id(bookWith(customer2, sunil, at("19:00"), List.of(haircut), UUID.randomUUID()));
+        UUID theirBarber = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_staff (id, shop_id, name, active, version, created_at, updated_at) "
+                + "VALUES (?, ?, 'Imran', true, 0, now(), now())", theirBarber, otherSalon);
+        jdbc.update("UPDATE appointments SET shop_id = ?, staff_id = ?, status = 'NO_SHOW', starts_at = ?, ends_at = ? WHERE id = ?",
+                otherSalon, theirBarber,
+                java.sql.Timestamp.from(at("11:00")), java.sql.Timestamp.from(at("11:30")), theirs);
+        UUID guest = id(walkIn(owner, List.of(haircut), sunil, UUID.randomUUID()));
+        int i = 0;
+        for (UUID not : List.of(theirs, UUID.randomUUID(), guest, ahead)) {
+            Reply w = lateWalkIn(owner, not, raju, at("13:00").plus(Duration.ofMinutes(30L * i++)), UUID.randomUUID());
+            id(w);
+            assertThat(field(w.body(), "lateBookingId")).isNull();
+        }
+        assertThat(status(theirs)).isEqualTo("NO_SHOW");
+        assertThat(status(ahead)).isEqualTo("CONFIRMED");
+        assertThat(status(guest)).isEqualTo("IN_SERVICE");
+        unchangedMissed(b);
+        // Undone already; and older than 24 hours
+        post("/salon/appointments/" + b + "/undo-no-show", Map.of(), owner);
+        Reply w = lateWalkIn(owner, b, raju, at("16:00"), UUID.randomUUID());
+        id(w);
+        assertThat(field(w.body(), "lateBookingId")).isNull();
+        assertThat(field(get("/bookings/" + b, customer).body(), "cancelReasonCode")).isEqualTo("NO_SHOW_UNDONE");
+        assertThat(told(b)).isEqualTo(1);
+        CLOCK.set(at("19:12"));
+        autoEnd.runOnce();
+        CLOCK.set(at("19:01").plus(Duration.ofDays(1)));
+        Reply tooOld = lateWalkIn(owner, ahead, raju, null, UUID.randomUUID());
+        id(tooOld);
+        assertThat(field(tooOld.body(), "lateBookingId")).isNull();
+        unchangedMissed(ahead);
+    }
+
+    @Test
+    void aWalkInThatFailsTakesNothingAway() {
+        UUID b = missedAtNoon();
+        id(walkIn(owner, List.of(haircut), raju, UUID.randomUUID()));
+        Reply busy = lateWalkIn(owner, b, raju, null, UUID.randomUUID());
+        assertThat(field(busy.body(), "code")).isEqualTo("BARBER_BUSY");
+        unchangedMissed(b);
+        assertThat(jobs(b)).contains("BOOKING_NO_SHOW:PENDING");
+        assertThat(count("appointment_events WHERE event = 'CAME_LATE'")).isZero();
+        assertThat(field(lateWalkIn(owner, b, sunil, null, UUID.randomUUID()).body(), "lateBookingId")).isEqualTo(b.toString());
+    }
+
+    @Test
+    void theSameTapTwiceAddsOneWalkInAndTellsHerOnce() throws Exception {
+        UUID b = missedAtNoon();
+        UUID key = UUID.randomUUID();
+        Future<Reply> one = background(() -> lateWalkIn(owner, b, raju, null, key));
+        Reply two = lateWalkIn(owner, b, raju, null, key);
+        assertThat(id(one.get(20, TimeUnit.SECONDS))).isEqualTo(id(two));
+        assertThat(field(one.get().body(), "lateBookingId")).isEqualTo(b.toString());
+        assertThat(field(two.body(), "lateBookingId")).isEqualTo(b.toString());
+        assertThat(count("appointments WHERE kind = 'WALK_IN'")).isEqualTo(1);
+        assertThat(told(b)).isEqualTo(1);
+    }
+
+    @Test
+    void twoPeopleAtOnceLinkItOnceAndUndoingItMeanwhileIsOneOfTheTwo() throws Exception {
+        UUID b = missedAtNoon();
+        UUID helper = addHelper("9000000301");
+        put("/salon/members/" + helper + "/walk-in-access", Map.of("allowed", true), owner);
+        Future<Reply> hers = background(() -> lateWalkIn(helper, b, sunil, null, UUID.randomUUID()));
+        Reply his = lateWalkIn(owner, b, raju, null, UUID.randomUUID());
+        id(his);
+        id(hers.get(20, TimeUnit.SECONDS));
+        assertThat(count("appointments WHERE late_booking_id = '" + b + "'")).isEqualTo(1);
+        assertThat(count("appointment_events WHERE appointment_id = '" + b + "' AND event = 'CAME_LATE'")).isEqualTo(1);
+        assertThat(told(b)).isEqualTo(1);
+
+        // "Undo no-show" first, the walk-in waiting for the booking's row: added, the undo stands
+        UUID b2 = id(bookWith(customer2, raju, at("14:00"), List.of(haircut), UUID.randomUUID()));
+        CLOCK.set(at("14:12"));
+        autoEnd.runOnce();
+        try (Held undo = new Held(() -> jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_SALON', "
+                + "cancel_reason = 'No-show undone' WHERE id = ?", b2))) {
+            Future<Reply> late = background(() -> lateWalkIn(owner, b2, raju, null, UUID.randomUUID()));
+            waitUntilBlocked("SELECT");
+            undo.commit();
+            Reply w = late.get(20, TimeUnit.SECONDS);
+            id(w);
+            assertThat(field(w.body(), "lateBookingId")).isNull();
+        }
+        assertThat(field(get("/bookings/" + b2, customer2).body(), "cancelReasonCode")).isEqualTo("NO_SHOW_UNDONE");
+        assertThat(told(b2)).isZero();
+    }
+
+    /** The 10 minutes are over, the job hasn't marked it yet (it runs each minute): no mark, no strike, and Raju is free. */
+    @Test
+    void aBookingAboutToBeMarkedMissedCountsAsCameLateToo() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        CLOCK.set(at("12:10"));
+        Reply w = lateWalkIn(owner, b, raju, null, UUID.randomUUID());
+        id(w);
+        assertThat(field(w.body(), "lateBookingId")).isEqualTo(b.toString());
+        autoEnd.runOnce();
+        assertThat(status(b)).isEqualTo("CANCELLED_BY_SALON");
+        assertThat(field(get("/bookings/" + b, customer).body(), "cancelReasonCode")).isEqualTo("CAME_LATE");
+        assertThat(count("customer_strikes")).isZero();
+        assertThat(jobs(b)).noneMatch(j -> j.startsWith("BOOKING_NO_SHOW:"));
+        assertThat(told(b)).isEqualTo(1);
+    }
+
+    /** While the job marks it, the walk-in waits for the booking's row, then takes the fresh mark and strike away. */
+    @Test
+    void aWalkInWaitsForTheJobMarkingTheBookingMissed() throws Exception {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        CLOCK.set(at("12:12"));
+        try (Held job = new Held(() -> {
+            jdbc.update("UPDATE appointments SET status = 'NO_SHOW' WHERE id = ?", b);
+            jdbc.update("INSERT INTO customer_strikes (id, customer_id, appointment_id, kind, struck_at) VALUES (?, ?, ?, 'NO_SHOW', ?)",
+                    UUID.randomUUID(), customer, b, java.sql.Timestamp.from(at("12:00")));
+        })) {
+            Future<Reply> late = background(() -> lateWalkIn(owner, b, raju, null, UUID.randomUUID()));
+            waitUntilBlocked("SELECT");
+            job.commit();
+            Reply w = late.get(20, TimeUnit.SECONDS);
+            id(w);
+            assertThat(field(w.body(), "lateBookingId")).isEqualTo(b.toString());
+        }
+        assertThat(status(b)).isEqualTo("CANCELLED_BY_SALON");
+        assertThat(count("customer_strikes")).isZero();
     }
 
     @Test

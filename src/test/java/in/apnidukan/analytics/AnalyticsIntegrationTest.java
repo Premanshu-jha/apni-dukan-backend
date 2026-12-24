@@ -197,6 +197,22 @@ class AnalyticsIntegrationTest {
     // ---- The hourly job and the page -----------------------------------------------------------------------------
 
     @Test
+    void aBookingSheCameLateToIsNoCancellationByTheSalon() {
+        LocalDate day = todayIndia().minusDays(1);
+        UUID barber = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_staff (id, shop_id, name, active, version, created_at, updated_at) "
+                + "VALUES (?, ?, 'Raju', true, 0, now(), now())", barber, SALON);
+        visit(barber, "BOOKING", "CANCELLED_BY_SALON", at(day, 12), at(day, 7));
+        visit(barber, "BOOKING", "CANCELLED_BY_SALON", at(day, 15), at(day, 7));
+        visit(barber, "WALK_IN", "COMPLETED", at(day, 13), at(day, 13));
+        jdbc.update("UPDATE appointments SET late_booking_id = (SELECT id FROM appointments WHERE starts_at = ?) WHERE starts_at = ?",
+                Timestamp.from(at(day, 12)), Timestamp.from(at(day, 13)));
+        job.runOnce();
+        assertThat(value("visits", day, "BOOKING:CANCELLED_BY_SALON")).isEqualTo(1);
+        assertThat(value("visits", day, "WALK_IN:COMPLETED")).isEqualTo(1);
+    }
+
+    @Test
     void theJobWorksOutBookingsSignupsAndSalonsAndRunningItAgainChangesNothing() {
         LocalDate today = todayIndia();
         LocalDate d1 = today.minusDays(1);

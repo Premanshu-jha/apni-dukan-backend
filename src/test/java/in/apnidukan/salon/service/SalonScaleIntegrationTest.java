@@ -321,7 +321,7 @@ class SalonScaleIntegrationTest {
         // A tag from the server before the field ("day"): the whole new answer, though the salon hasn't changed since
         String now = etag(get("/salon/day", owner));
         String until = now.split("-")[1];
-        assertThat(tagOf("day2", until)).as("made as the server makes it").isEqualTo(now);
+        assertThat(tagOf(SalonEtags.DAY, until)).as("made as the server makes it").isEqualTo(now);
         assertThat(getWithTag("/salon/day", token(owner), tagOf("day", until)).status()).isEqualTo(200);
     }
 
