@@ -149,3 +149,14 @@ def api_book(who, world, key, names, day=0, pick=0, staff=None):
     if not slots: raise RuntimeError('no slots ' + str(a)[:300])
     at = slots[min(pick, len(slots) - 1)]['startAt']
     return who('POST', '/bookings', {'salonId': s['id'], 'serviceIds': ids, 'startAt': at, **({'staffId': staff} if staff else {})}, headers={'Idempotency-Key': str(uuid.uuid4())})
+
+def tick(w, box, where):
+    """One tick box: our own look (24 px), by tap and by keyboard; left as it was found."""
+    box.scroll_into_view_if_needed(); a = box.is_checked(); look = box.evaluate("e => { const s = getComputedStyle(e), r = e.getBoundingClientRect(); return [e.className, s.appearance, r.width | 0, r.height | 0] }")
+    box.click(); w.settle(150); b = box.is_checked(); box.click(); w.settle(150); box.focus(); w.page.keyboard.press('Shift+Tab'); w.page.keyboard.press('Tab'); on = box.evaluate("e => { const s = getComputedStyle(e); return [document.activeElement === e, s.outlineStyle, s.outlineWidth, s.boxShadow.slice(0, 60)] }")
+    w.page.keyboard.press('Space'); w.settle(150); c = box.is_checked(); w.shot('tick-' + where); w.page.keyboard.press('Space'); w.settle(150); d = box.is_checked()
+    emit('TICK', at=where, look=look, tap=[a, b], focus=on, keyboard=[c, d]); assert look[2:] == [24, 24] and look[1] == 'none' and b != a and c != a and d == a and on[0], where
+OVER = r"""() => { const rects = e => { const r = document.createRange(); r.selectNodeContents(e); return [...r.getClientRects()].filter(x => x.width > 1 && x.height > 1) }, out = []
+  for (const li of document.querySelectorAll('main li, main label')) { const leaves = [...li.querySelectorAll('*')].filter(e => !e.closest('svg') && [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim()) && !e.closest('.sr-only') && e.getBoundingClientRect().width > 2)
+    for (let i = 0; i < leaves.length; i++) for (let j = i + 1; j < leaves.length; j++) { if (leaves[i].contains(leaves[j]) || leaves[j].contains(leaves[i])) continue; for (const a of rects(leaves[i])) for (const b of rects(leaves[j])) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 5) out.push(leaves[i].textContent.slice(0, 30) + ' / ' + leaves[j].textContent.slice(0, 30)) } }
+  return [...new Set(out)] }"""
