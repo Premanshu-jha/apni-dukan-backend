@@ -49,8 +49,8 @@ public class SalonOfferStore {
     private static final String LISTED = COLUMNS + """
             , (SELECT count(DISTINCT s.appointment_id) FROM appointment_services s
                JOIN appointments a ON a.id = s.appointment_id
-               WHERE s.offer_id = o.id AND a.kind = 'BOOKING'
-                 AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON')) AS bookings,
+               WHERE s.offer_id = o.id AND a.kind = 'BOOKING' AND """ + AppointmentStore.NOT_CANCELLED + """
+            ) AS bookings,
             m.offer_id IS NOT NULL AS has_message, m.due_at, m.told, m.sent_at,
             m.due_at IS NOT NULL AND EXISTS (SELECT 1 FROM salon_offer_messages b JOIN salon_offers p ON p.id = b.offer_id
                 WHERE b.shop_id = o.shop_id AND b.due_at IS NOT NULL

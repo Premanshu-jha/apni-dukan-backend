@@ -241,8 +241,8 @@ public class CardSendStore {
                         + "count(DISTINCT user_id) FILTER (WHERE booked) AS booked FROM (SELECT d.*, n.before, EXISTS (SELECT 1 "
                         + "FROM appointments a WHERE a.customer_id = d.user_id AND a.shop_id = d.shop_id "
                         + "AND a.kind = 'BOOKING' AND a.created_at >= d.shown_at AND a.created_at < d.shown_at "
-                        + "+ make_interval(days => ?) AND a.created_at < n.before AND (a.status NOT IN ("
-                        + "'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON') OR a.updated_at >= n.before)) AS booked "
+                        + "+ make_interval(days => ?) AND a.created_at < n.before AND (" + AppointmentStore.NOT_CANCELLED
+                        + " OR a.updated_at >= n.before)) AS booked "
                         + "FROM (SELECT ?::timestamptz AS before) n CROSS JOIN salon_card_sends d JOIN salon_cards c ON c.id = d.card_id "
                         + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ? AND d.shown_at < n.before AND NOT EXISTS (SELECT 1 FROM "
                         + "shop_members m WHERE m.shop_id = d.shop_id AND m.user_id = d.user_id)) x GROUP BY kind",

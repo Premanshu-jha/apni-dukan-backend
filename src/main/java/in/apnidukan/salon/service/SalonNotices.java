@@ -267,11 +267,12 @@ public class SalonNotices {
     }
 
     /**
-     * She came late to a booking marked missed, and was added as a walk-in: it no longer counts as missed. The "Missed booking"
-     * message doesn't go if it is still waiting. The type is the undone no-show's, which installed apps know. No SMS.
+     * She came late to a booking marked missed, and was added as a walk-in: it no longer counts as missed. Whatever
+     * is still waiting about the booking doesn't go, the "Missed booking" message among it. The type is the undone no-show's,
+     * which installed apps know. No SMS.
      */
     public void cameLate(Appointment a, ShopCard salon, Instant now) {
-        notifications.cancelPending(a.id(), "BOOKING_NO_SHOW");
+        notifications.cancelPending(a.id());   // one not marked yet may have others waiting, as closed()
         notifications.queue(new Notice(a.customerId(), "BOOKING_NO_SHOW_UNDONE", a.id(), now, "Not counted as missed",
                 "You came late to " + salon.name() + " on " + DAY_TIME.format(a.startsAt())
                         + ", and they added you as a walk-in. This booking doesn't count as missed.",

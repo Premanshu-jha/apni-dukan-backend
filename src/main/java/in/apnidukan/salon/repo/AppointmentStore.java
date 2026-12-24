@@ -125,6 +125,14 @@ public class AppointmentStore {
     public static final String NOT_CAME_LATE = "(a.status <> 'CANCELLED_BY_SALON' OR a.kind <> 'BOOKING' OR NOT EXISTS "
             + "(SELECT 1 FROM appointments late WHERE late.late_booking_id = a.id))";
 
+    /**
+     * Of bookings a: neither side cancelled it. One its customer came late to counts as one she made and came for (it reads
+     * CANCELLED_BY_SALON, see {@link #NOT_CAME_LATE}): what an offer, a card or an ad brought.
+     */
+    public static final String NOT_CANCELLED = "(a.status NOT IN ('CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON') "
+            + "OR a.status = 'CANCELLED_BY_SALON' AND EXISTS (SELECT 1 FROM appointments late "
+            + "WHERE late.late_booking_id = a.id))";
+
     private final JdbcTemplate jdbc;
 
     public AppointmentStore(JdbcTemplate jdbc) {
