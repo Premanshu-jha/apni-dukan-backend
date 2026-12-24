@@ -17,13 +17,26 @@ import java.util.UUID;
  * @param createdBy     who made it (the customer, or the salon person who added the walk-in or block)
  * @param requestedStaffId bookings only: the barber the customer asked for; null = any barber. It stays when the salon
  *                      gives the booking to someone else (staffId is who it is with now)
+ * @param lateBookingId walk-ins only: the missed booking its customer came late to; null for any other
  */
 public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind kind, BlockType blockType,
                           UUID closureId, UUID customerId, String bookingNo, String guestName,
                           String startCode, Instant startsAt, Instant endsAt, AppointmentStatus status,
                           Instant startedAt, Boolean startedWithCode, String cancelReason, UUID createdBy,
                           UUID clientRequestId, Instant createdAt, Instant updatedAt, UUID requestedStaffId,
-                          UUID barberKeptId) {
+                          UUID barberKeptId, UUID lateBookingId) {
+
+    /** Not from a missed booking. */
+    public Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind kind, BlockType blockType,
+                       UUID closureId, UUID customerId, String bookingNo, String guestName,
+                       String startCode, Instant startsAt, Instant endsAt, AppointmentStatus status,
+                       Instant startedAt, Boolean startedWithCode, String cancelReason, UUID createdBy,
+                       UUID clientRequestId, Instant createdAt, Instant updatedAt, UUID requestedStaffId,
+                       UUID barberKeptId) {
+        this(id, shopId, staffId, kind, blockType, closureId, customerId, bookingNo, guestName, startCode, startsAt,
+                endsAt, status, startedAt, startedWithCode, cancelReason, createdBy, clientRequestId, createdAt,
+                updatedAt, requestedStaffId, barberKeptId, null);
+    }
 
     /** Nobody in particular asked for: a walk-in, a block, or a booking with any barber. */
     public Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind kind, BlockType blockType,
@@ -56,6 +69,13 @@ public record Appointment(UUID id, UUID shopId, UUID staffId, AppointmentKind ki
     public Appointment withBookingNo(String number) {
         return new Appointment(id, shopId, staffId, kind, blockType, closureId, customerId, number, guestName,
                 startCode, startsAt, endsAt, status, startedAt, startedWithCode, cancelReason, createdBy,
-                clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId);
+                clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId, lateBookingId);
+    }
+
+    /** This walk-in, for the customer who came late to that booking. */
+    public Appointment forLate(UUID bookingId) {
+        return new Appointment(id, shopId, staffId, kind, blockType, closureId, customerId, bookingNo, guestName,
+                startCode, startsAt, endsAt, status, startedAt, startedWithCode, cancelReason, createdBy,
+                clientRequestId, createdAt, updatedAt, requestedStaffId, barberKeptId, bookingId);
     }
 }

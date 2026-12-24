@@ -38,6 +38,9 @@ public class DailyTotals {
     /** A salon of a test account (an OTP test number, Google's reviewer): never in the counts. Alias s = shops. */
     public static final String NOT_TEST_SALON = "NOT EXISTS (SELECT 1 FROM shop_members tm JOIN users tu "
             + "ON tu.id = tm.user_id WHERE tm.shop_id = s.id AND tm.role = 'OWNER' AND tu.test_account)";
+    /** Not a missed booking whose customer came late and was added as a walk-in: the salon cancelled nothing. Alias a. */
+    static final String NOT_CAME_LATE = "(a.status <> 'CANCELLED_BY_SALON' OR NOT EXISTS (SELECT 1 FROM appointments late "
+            + "WHERE late.late_booking_id = a.id))";
     /** Metrics that are a count of "now", kept per day as they stood at that day's last hour (never redone). */
     private static final String SNAPSHOTS = "('users_now', 'salons_now', 'salons_ever_approved')";
     /** Active people are kept this long (daily_activity); a month's count needs 30 of these days. */
@@ -88,7 +91,7 @@ public class DailyTotals {
                 }, from, to);
         jdbc.query("SELECT a.kind || ':' || a.status, count(*) FROM appointments a JOIN shops s "
                 + "ON s.id = a.shop_id WHERE a.kind <> 'BLOCK' AND a.starts_at >= ? AND a.starts_at < ? AND "
-                + NOT_TEST_SALON + " GROUP BY 1", rs -> {
+                + NOT_CAME_LATE + " AND " + NOT_TEST_SALON + " GROUP BY 1", rs -> {
                     rows.add(row("visits", d, rs.getString(1), rs.getLong(2)));
                 }, from, to);
         jdbc.query("SELECT s.pincode, count(*) FROM appointments a JOIN shops s ON s.id = a.shop_id "

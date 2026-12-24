@@ -267,6 +267,19 @@ public class SalonNotices {
     }
 
     /**
+     * She came late to a booking marked missed, and was added as a walk-in: it no longer counts as missed. The "Missed booking"
+     * message doesn't go if it is still waiting. The type is the undone no-show's, which installed apps know. No SMS.
+     */
+    public void cameLate(Appointment a, ShopCard salon, Instant now) {
+        notifications.cancelPending(a.id(), "BOOKING_NO_SHOW");
+        notifications.queue(new Notice(a.customerId(), "BOOKING_NO_SHOW_UNDONE", a.id(), now, "Not counted as missed",
+                "You came late to " + salon.name() + " on " + DAY_TIME.format(a.startsAt())
+                        + ", and they added you as a walk-in. This booking doesn't count as missed.",
+                url(a), Map.of())
+                .in("BOOKING_CAME_LATE", Map.of("salon", salon.name(), "when", new DayTime(a.startsAt()))));
+    }
+
+    /**
      * Given to another barber by the owner or a helper: both barbers are told (not the person who did it), and the
      * customer of an online booking. No SMS: it is the same visit at the same salon.
      */

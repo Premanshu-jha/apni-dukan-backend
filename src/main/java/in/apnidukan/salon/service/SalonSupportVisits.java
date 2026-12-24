@@ -5,6 +5,7 @@ import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.common.context.SupportVisits;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentStatus;
+import in.apnidukan.salon.domain.CancelReasonCode;
 import in.apnidukan.salon.domain.SalonStaff;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
@@ -45,7 +46,8 @@ public class SalonSupportVisits implements SupportVisits {
         return appointments.find(bookingId).filter(a -> a.isBooking() ? customerId.equals(a.customerId())
                         : followUps.walkInRater(a.id()).filter(customerId::equals).isPresent())
                 .map(a -> visit(a, shops.find(a.shopId()).orElse(null),
-                        staff.findById(a.staffId()).map(SalonStaff::getName).orElse(null)));
+                        staff.findById(a.staffId()).map(SalonStaff::getName).orElse(null),
+                        cancelCodes(List.of(a)).get(a.id())));
     }
 
     @Override
@@ -57,8 +59,10 @@ public class SalonSupportVisits implements SupportVisits {
         Map<UUID, String> barbers = new HashMap<>();
         staff.findAllById(found.stream().map(Appointment::staffId).collect(Collectors.toSet()))
                 .forEach(b -> barbers.put(b.getId(), b.getName()));
+        Map<UUID, CancelReasonCode> codes = cancelCodes(found);
         Map<UUID, Visit> out = new HashMap<>();
-        found.forEach(a -> out.put(a.id(), visit(a, salons.get(a.shopId()), barbers.get(a.staffId()))));
+        found.forEach(a -> out.put(a.id(), visit(a, salons.get(a.shopId()), barbers.get(a.staffId()),
+                codes.get(a.id()))));
         return out;
     }
 
@@ -71,13 +75,18 @@ public class SalonSupportVisits implements SupportVisits {
         Map<UUID, Visit> out = new HashMap<>();
         found.forEach((id, v) -> out.put(id, new Visit(v.bookingId(), v.bookingNo(), v.salonId(), v.salonName(),
                 v.startsAt(), v.status(), v.barberName(), v.bookedAt(), v.startedAt(), v.finishedAt(),
-                phones.get(v.salonId()))));
+                phones.get(v.salonId()), v.cancelReasonCode())));
         return out;
     }
 
-    private static Visit visit(Appointment a, ShopCard salon, String barber) {
+    private Map<UUID, CancelReasonCode> cancelCodes(List<Appointment> list) {
+        return appointments.cancelCodes(list, SalonDayService.NO_SHOW_UNDONE);
+    }
+
+    private static Visit visit(Appointment a, ShopCard salon, String barber, CancelReasonCode code) {
         return new Visit(a.id(), a.bookingNo(), a.shopId(), salon == null ? null : salon.name(), a.startsAt(),
                 a.status().name(), barber, a.createdAt(), a.startedAt(),
-                a.status() == AppointmentStatus.COMPLETED ? a.endsAt() : null, null);
+                a.status() == AppointmentStatus.COMPLETED ? a.endsAt() : null, null,
+                code == null ? null : code.name());
     }
 }

@@ -32,8 +32,11 @@ public interface SupportVisits {
      * @param startedAt  when the salon started it; null until then
      * @param finishedAt when it was finished; null unless it was completed
      * @param salonPhone the salon owner's phone: only in {@link #findForTeam}, else null
+     * @param cancelReasonCode a missed booking the salon took back: NO_SHOW_UNDONE, or CAME_LATE (she came late and was added
+     *                   as a walk-in); null for anything else
      */
     record Visit(UUID bookingId, String bookingNo, UUID salonId, String salonName, Instant startsAt, String status,
-                 String barberName, Instant bookedAt, Instant startedAt, Instant finishedAt, String salonPhone) {
+                 String barberName, Instant bookedAt, Instant startedAt, Instant finishedAt, String salonPhone,
+                 String cancelReasonCode) {
     }
 }

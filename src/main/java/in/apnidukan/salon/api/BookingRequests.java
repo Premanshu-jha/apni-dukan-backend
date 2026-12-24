@@ -98,6 +98,9 @@ public final class BookingRequests {
      *                words ("V1"). Another value: 400 VALIDATION_FAILED
      * @param birthdayMonth ignored since 21 Dec 2026 (walk-ins' birthdays aren't kept: no wish goes on WhatsApp);
      *                accepted so older apps aren't refused. {@code birthdayDay} too
+     * @param lateBookingId optional: her missed online booking here, when she came late and is added from it. In the same
+     *                step it stops counting as missed (as "Undo no-show"), for good. One that can't be (undone or linked
+     *                already, more than 24 hours old, not a missed booking of this salon): the walk-in is added all the same
      */
     public record WalkIn(@NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
                          @NotNull UUID staffId,
@@ -108,11 +111,12 @@ public final class BookingRequests {
                          Boolean whatsappOk,
                          @Size(max = 20) String waWords,
                          Integer birthdayMonth,
-                         Integer birthdayDay) {
+                         Integer birthdayDay,
+                         UUID lateBookingId) {
 
         /** A walk-in starting now, as before (tests and older callers). */
         public WalkIn(List<UUID> serviceIds, UUID staffId, String name, Long expectedPricePaise) {
-            this(serviceIds, staffId, name, expectedPricePaise, null, null, null, null, null, null);
+            this(serviceIds, staffId, name, expectedPricePaise, null, null, null, null, null, null, null);
         }
     }
 

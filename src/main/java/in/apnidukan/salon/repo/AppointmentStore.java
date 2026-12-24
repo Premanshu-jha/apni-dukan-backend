@@ -4,6 +4,7 @@ import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.AppointmentKind;
 import in.apnidukan.salon.domain.AppointmentStatus;
+import in.apnidukan.salon.domain.CancelReasonCode;
 import in.apnidukan.salon.domain.BlockType;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.OfferPrice;
@@ -38,12 +39,12 @@ public class AppointmentStore {
     private static final String COLUMNS = "id, shop_id, staff_id, kind, block_type, closure_id, customer_id, "
             + "booking_no, guest_name, start_code, starts_at, ends_at, status, started_at, "
             + "started_with_code, cancel_reason, created_by, client_request_id, created_at, updated_at, "
-            + "requested_staff_id, barber_kept_id";
+            + "requested_staff_id, barber_kept_id, late_booking_id";
     /** COLUMNS, as read from appointments a (a constant: the SQL is never built at run time). */
     private static final String A_COLUMNS = "a.id, a.shop_id, a.staff_id, a.kind, a.block_type, a.closure_id, "
             + "a.customer_id, a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, a.started_at, a.started_with_code, "
             + "a.cancel_reason, a.created_by, a.client_request_id, a.created_at, a.updated_at, "
-            + "a.requested_staff_id, a.barber_kept_id";
+            + "a.requested_staff_id, a.barber_kept_id, a.late_booking_id";
     private static final String HOLDING = "status IN ('CONFIRMED', 'IN_SERVICE', 'BLOCKED')";
     // Whole statements as constants: no SQL is ever built from values (they always go in as ? parameters)
     /**
@@ -54,7 +55,7 @@ public class AppointmentStore {
     private static final String HOLDING_SQL = "SELECT a.id, a.shop_id, a.staff_id, a.kind, a.block_type, "
             + "a.closure_id, a.customer_id, a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, "
             + "a.started_at, a.started_with_code, a.cancel_reason, a.created_by, a.client_request_id, a.created_at, "
-            + "a.updated_at, a.requested_staff_id, a.barber_kept_id FROM unnest(?::uuid[]) AS b(id) "
+            + "a.updated_at, a.requested_staff_id, a.barber_kept_id, a.late_booking_id FROM unnest(?::uuid[]) AS b(id) "
             + "JOIN appointments a ON a.staff_id = b.id AND a.time_range && tstzrange(?, ?, '[)') "
             + "WHERE a." + HOLDING + " AND a.id <> ? ORDER BY a.starts_at";
     /** What free-time checks read of the same rows: the barber, the times and whether it is a block (4 columns). */
@@ -117,6 +118,13 @@ public class AppointmentStore {
     private static final String DAY_SQL = DAY + " ORDER BY starts_at, id";
     private static final String BARBER_DAY_SQL = DAY + " AND staff_id = ? ORDER BY starts_at, id";
 
+    /**
+     * Of appointments a: not a booking its customer came late to (a walk-in names it: uq_appointments_late_booking). It
+     * reads CANCELLED_BY_SALON, but no salon cancelled it: left out where a salon's cancellations are counted.
+     */
+    public static final String NOT_CAME_LATE = "(a.status <> 'CANCELLED_BY_SALON' OR a.kind <> 'BOOKING' OR NOT EXISTS "
+            + "(SELECT 1 FROM appointments late WHERE late.late_booking_id = a.id))";
+
     private final JdbcTemplate jdbc;
 
     public AppointmentStore(JdbcTemplate jdbc) {
@@ -135,14 +143,14 @@ public class AppointmentStore {
      */
     public boolean insertIfFree(Appointment a) {
         List<UUID> saved = jdbc.query("INSERT INTO appointments (" + COLUMNS + ") VALUES "
-                        + "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT ON CONSTRAINT ex_appointments_no_overlap DO NOTHING RETURNING id",
                 (rs, i) -> rs.getObject(1, UUID.class),
                 a.id(), a.shopId(), a.staffId(), a.kind().name(), a.blockType() == null ? null : a.blockType().name(),
                 a.closureId(), a.customerId(), a.bookingNo(), a.guestName(), a.startCode(),
                 at(a.startsAt()), at(a.endsAt()), a.status().name(), at(a.startedAt()), a.startedWithCode(),
                 a.cancelReason(), a.createdBy(), a.clientRequestId(), at(a.createdAt()), at(a.updatedAt()),
-                a.requestedStaffId(), a.barberKeptId());
+                a.requestedStaffId(), a.barberKeptId(), a.lateBookingId());
         return !saved.isEmpty();
     }
 
@@ -425,6 +433,28 @@ public class AppointmentStore {
 
     // ---------- reads ----------
 
+    /**
+     * Why these were cancelled, by id, where the apps have words for it: a missed booking taken back (cancelled by the salon
+     * with {@code undone} as its reason), and whether that was because its customer came late (a walk-in names it). One read,
+     * only when there are any.
+     */
+    public Map<UUID, CancelReasonCode> cancelCodes(Collection<Appointment> list, String undone) {
+        Map<UUID, CancelReasonCode> codes = new java.util.HashMap<>();
+        for (Appointment a : list) {
+            if (a.isBooking() && a.status() == AppointmentStatus.CANCELLED_BY_SALON && undone.equals(a.cancelReason())) {
+                codes.put(a.id(), CancelReasonCode.NO_SHOW_UNDONE);
+            }
+        }
+        if (!codes.isEmpty()) {
+            Object[] ids = codes.keySet().toArray();
+            jdbc.query("SELECT late_booking_id FROM appointments WHERE late_booking_id = ANY (?)",
+                    ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", ids)),
+                    (org.springframework.jdbc.core.RowCallbackHandler) rs ->
+                            codes.put(rs.getObject(1, UUID.class), CancelReasonCode.CAME_LATE));
+        }
+        return codes;
+    }
+
     public Optional<Appointment> find(UUID id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM appointments WHERE id = ?", ROW, id).stream().findFirst();
     }
@@ -540,11 +570,14 @@ public class AppointmentStore {
                         at(after.afterStart()), after.afterId(), limit);
     }
 
-    /** How many bookings and walk-ins starting in [from, to) are in each status. */
+    /**
+     * How many bookings and walk-ins starting in [from, to) are in each status. Without the bookings whose customer came
+     * late and was added as a walk-in ({@link #NOT_CAME_LATE}): the walk-in counts, and the salon cancelled nothing.
+     */
     public Map<String, Long> historyCounts(UUID shopId, Instant from, Instant to) {
         Map<String, Long> counts = new java.util.TreeMap<>();
-        jdbc.query("SELECT status, count(*) FROM appointments WHERE shop_id = ? AND kind <> 'BLOCK' AND starts_at >= ? "
-                        + "AND starts_at < ? GROUP BY status", rs -> {
+        jdbc.query("SELECT a.status, count(*) FROM appointments a WHERE a.shop_id = ? AND a.kind <> 'BLOCK' "
+                        + "AND a.starts_at >= ? AND a.starts_at < ? AND " + NOT_CAME_LATE + " GROUP BY a.status", rs -> {
                     counts.put(rs.getString(1), rs.getLong(2));
                 }, shopId, at(from), at(to));
         return counts;
@@ -904,7 +937,7 @@ public class AppointmentStore {
         return jdbc.query("SELECT r.i, a.id, a.shop_id, a.staff_id, a.kind, a.block_type, a.closure_id, a.customer_id, "
                         + "a.booking_no, a.guest_name, a.start_code, a.starts_at, a.ends_at, a.status, a.started_at, "
                         + "a.started_with_code, a.cancel_reason, a.created_by, a.client_request_id, a.created_at, "
-                        + "a.updated_at, a.requested_staff_id, a.barber_kept_id "
+                        + "a.updated_at, a.requested_staff_id, a.barber_kept_id, a.late_booking_id "
                         + "FROM unnest(?::text[], ?::text[]) WITH ORDINALITY AS r(s, e, i) "
                         + "JOIN appointments a ON a.staff_id = ? "
                         + "AND a.time_range && tstzrange(r.s::timestamptz, r.e::timestamptz, '[)') "
@@ -975,7 +1008,8 @@ public class AppointmentStore {
                 instant(rs, "started_at"), withCode == null ? null : (Boolean) withCode,
                 rs.getString("cancel_reason"), rs.getObject("created_by", UUID.class),
                 rs.getObject("client_request_id", UUID.class), instant(rs, "created_at"), instant(rs, "updated_at"),
-                rs.getObject("requested_staff_id", UUID.class), rs.getObject("barber_kept_id", UUID.class));
+                rs.getObject("requested_staff_id", UUID.class), rs.getObject("barber_kept_id", UUID.class),
+                rs.getObject("late_booking_id", UUID.class));
     }
 
     private static Instant instant(ResultSet rs, String column) throws SQLException {

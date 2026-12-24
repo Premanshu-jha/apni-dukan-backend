@@ -50,6 +50,7 @@ import in.apnidukan.salon.domain.AppointmentStatus;
 import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.Availability.BarberDay;
 import in.apnidukan.salon.domain.BookedService;
+import in.apnidukan.salon.domain.CancelReasonCode;
 import in.apnidukan.salon.domain.Interval;
 import in.apnidukan.salon.domain.RatingTag;
 import in.apnidukan.salon.domain.SalonOffer;
@@ -1420,6 +1421,7 @@ public class BookingService {
                 .filter(Objects::nonNull).collect(Collectors.toSet());
         Map<UUID, String> photos = photoIds.isEmpty() ? Map.of() : files.links(photoIds);
         Map<UUID, Instant> pauses = salonAccess.pausedUntil(shopIds);
+        Map<UUID, CancelReasonCode> cancelled = appointments.cancelCodes(list, SalonDayService.NO_SHOW_UNDONE);
         Set<UUID> alertOn = alerts.switchedOn(list.stream().map(Appointment::id).toList());
         Map<UUID, RatingStore.Rating> rated = ratings.forAppointments(list.stream()
                 .filter(a -> a.status() == AppointmentStatus.COMPLETED).map(Appointment::id).toList());
@@ -1475,9 +1477,7 @@ public class BookingService {
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
                     ahead(a) && a.barberChanged(),
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
-                    BookedService.lowestTotal(lines), a.status() == AppointmentStatus.CANCELLED_BY_SALON
-                            && SalonDayService.NO_SHOW_UNDONE.equals(a.cancelReason())
-                            ? BookingView.CancelReasonCode.NO_SHOW_UNDONE : null)
+                    BookedService.lowestTotal(lines), cancelled.get(a.id()))
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }
