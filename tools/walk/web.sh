@@ -11,9 +11,9 @@ server() { # jar, salon page version
     IP_SENDS_PER_HOUR=100000 IP_VERIFIES_PER_HOUR=100000 SALON_READS_PER_MINUTE=100000 SALON_SEARCHES_PER_MINUTE=100000 SALON_CUSTOMER_READS_PER_MINUTE=100000 java -jar "$1" >> "$OUT/backend.log" 2>&1 & echo $! > /tmp/be.pid
   for n in $(seq 60); do curl -fsS localhost:58090/actuator/health >/dev/null 2>&1 && echo "server up: $(basename $(dirname $(dirname $1))) [$2]" && return; sleep 2; done; echo NOT UP; tail -5 "$OUT/backend.log" | cut -c1-600; exit 1; }
 sites() { # one after the other, a fresh cache each time; stops if one isn't up
-  pkill -f "pages dev" ; pkill workerd; sleep 2; n=$((n+1)); insp=9330
+  pkill -f "pages dev" ; pkill workerd; sleep 2; round=$((round+1)); insp=9330
   for s in site:8788: oldsite:8789: site:8790:true; do IFS=: read d port listed <<< $s; insp=$((insp+1))
-    (cd $R/$d/customer; WRANGLER_SEND_METRICS=false CI=1 npx --prefix $R/wr wrangler pages dev . --port $port --inspector-port $insp --ip 127.0.0.1 --persist-to /tmp/w$port-$n --compatibility-date 2026-12-01 --binding SALON_WEB_PAGE_SECRET=local-sample-local-sample-local-sample EDGE_SECRET=local-edge SALON_WEB_PAGE_API=http://localhost:58090 ${listed:+SALON_WEB_PAGE_PLAY_LISTED=true} > $OUT/wrangler-$port.log 2>&1 &)
+    (cd $R/$d/customer; WRANGLER_SEND_METRICS=false CI=1 npx --prefix $R/wr wrangler pages dev . --port $port --inspector-port $insp --ip 127.0.0.1 --persist-to /tmp/w$port-$round --compatibility-date 2026-12-01 --binding SALON_WEB_PAGE_SECRET=local-sample-local-sample-local-sample EDGE_SECRET=local-edge SALON_WEB_PAGE_API=http://localhost:58090 ${listed:+SALON_WEB_PAGE_PLAY_LISTED=true} > $OUT/wrangler-$port.log 2>&1 &)
     for k in $(seq 40); do [ "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' 127.0.0.1:$port/)" = 200 ] && break; sleep 1; done
     [ $k = 40 ] && { echo "SITE NOT UP $port"; tail -5 $OUT/wrangler-$port.log; exit 1; }; done; echo sites up; }
 JOLD=$(ls $R/backendold/target/*-SNAPSHOT.jar); JNEW=$(ls $R/backend/target/*-SNAPSHOT.jar)

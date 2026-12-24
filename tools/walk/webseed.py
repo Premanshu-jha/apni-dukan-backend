@@ -14,6 +14,7 @@ def tryit(name, f):
     except Exception as e: emit('SEEDNOTE', **{name: 'FAILED ' + str(e)[:300]})
 ver = lambda k: int(db(f"SELECT version FROM shops WHERE id='{W[k]['id']}'")[0][0])
 b = boss('POST', '/admin/brands', {'name': 'Corner Cuts Group'}, ok=False); tryit('brand', lambda: boss('PUT', f"/admin/shops/{W['corner']['id']}/brand", {'version': ver('corner'), 'brandId': b['id']}))
+tryit('level', lambda: boss('PUT', f"/admin/shops/{W['corner']['id']}/level", {'version': ver('corner'), 'level': 'CITY_BRAND'}))
 tryit('holiday', lambda: own['glow']('POST', '/salon/closures', {'date': day(3).isoformat()}))
 tryit('offer', lambda: own['glow']('POST', '/salon/offers', {'percentOff': 20, 'serviceIds': [W['glow']['services']['Haircut']], 'startsOn': day(1).isoformat(), 'endsOn': day(2).isoformat(), 'from': '10:00', 'until': '12:00'}))
 mon = next(n for n in range(1, 8) if day(n).isoweekday() == 1)

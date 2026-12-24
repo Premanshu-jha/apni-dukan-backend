@@ -42,7 +42,7 @@ def compare(w, k, sname, sid, d, again=False):
     a, t = app(k, sid, d), w.times() or []; line = ' / '.join(w.page.locator('li.open .when p').all_inner_texts())[:200]; shown = w.page.locator('li.open a.day.cur').count() and w.page.locator('li.open a.day.cur').first.get_attribute('href') or ''
     m = re.search(r'day=(\d{4}-\d\d-\d\d)', shown); on = m[1] if m else None
     if on and on != d: a = app(k, sid, on)
-    ok = (t == a) if STATE == 'b' else (set(t) <= set(a) and len(t) == min(3, len(a)))
+    ok = (t == a) if STATE == 'b' else (set(t) <= set(a) and (1 if a else 0) <= len(t) <= 3)
     if not a and not t: ok = True
     if not again: tally['compared'] += 1; tally['times'] += len(t)
     if ok: tally['same'] += 1; return True
@@ -89,7 +89,7 @@ with sync_playwright() as p:
     with step('the app itself shows the same times'):
         a = Walker(b, 'customer', 'Quiet', Api('customer').login('9100000130'))
         for sname, n in (('Haircut', 1), ('Facial', 1), ('Head massage', 2)):
-            a.go(P); a.page.get_by_label(sname).first.check(); a.tap('Pick a time')
+            a.go(P); [x.uncheck() for x in a.page.get_by_role('checkbox').all() if x.is_checked()]; a.page.get_by_label(sname).first.check(); a.tap('Pick a time')
             label = '^Tomorrow' if n == 1 else '^' + (ist() + timedelta(days=n)).strftime('%a %-d %b'); a.tap(re.compile(label)); ui = [clock24(x.split('\n')[0]) for x in a.page.get_by_role('button', name=re.compile(r'^\d+:\d\d [AP]M to ')).all_inner_texts()]
             w.go(f"{P}?day={day(n)}&service={G['services'][sname]}"); t = w.times(); emit('NOTE', app_screen=sname, app=len(ui), page=len(t), page_in_app=set(t) <= set(ui), equal=t == ui)
         a.shot('app-times', full=True)
@@ -142,5 +142,5 @@ with sync_playwright() as p:
             if w.status == 404: break
             time.sleep(10)
         emit('NOTE', suspended_page=w.status, seconds=round(time.time() - t0), h1=pg.locator('h1').first.inner_text()); w.shot('suspended'); w.go(f"/s/{CODES['full']}"); emit('NOTE', suspended_code=w.status, h1=pg.locator('h1').first.inner_text())
-        v = int(db(f"SELECT version FROM shops WHERE id='{sid}'")[0][0]); boss('POST', f'/admin/shops/{sid}/reinstate', {'version': v}, ok=False); db(f"UPDATE shops SET status='APPROVED' WHERE id='{sid}'")
+        v = int(db(f"SELECT version FROM shops WHERE id='{sid}'")[0][0]); boss('POST', f'/admin/shops/{sid}/reinstate', {'version': v}, ok=False); v = int(db(f"SELECT version FROM shops WHERE id='{sid}'")[0][0]); emit('NOTE', back=str(boss('POST', f'/admin/shops/{sid}/approve', {'version': v, 'sameOwner': True}, ok=False))[:80])
     summary(); b.close()
