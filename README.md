@@ -893,7 +893,7 @@ here; a browser never calls it.
 | Part | What | From |
 | --- | --- | --- |
 | `name`, `area`, `city`, `category`, `mapLink` | as in the app; never the owner or anyone who works there | `ShopDirectory` |
-| `address` | the street line and PIN code too; **null until the salon's owner agreed to a partner policy that says so** (`POLICY_SALON_ADDRESS_VERSION`; not set: null for all) | `SalonAddressConsent` |
+| `address` | the street line and PIN code too. **This one, `level`, `brand`, `praise` and `holidays` are null until the salon's owner agreed to a partner policy that names them** (`POLICY_SALON_PAGE_VERSION`; not set: null for all) | `SalonPageConsent` |
 | `level`, `brand` | as in the app | `ShopDirectory` |
 | `praise` | what customers ticked, with how many; none below 5 ratings | `RatingStore` |
 | `week`, `holidays` | the seven days (none: no hours given) and the closed days as far as it takes bookings: the salon's, not one service's staff | the app's own (`BookingService`) |
@@ -5713,7 +5713,7 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `CARD_CHECK_ON`, `CARD_CHECK_AI_KEY` | false, none | The check of own card pictures and words; its own key. Off: new ones are refused (409 `CARD_CHECK_OFF`) |
 | `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
 | `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
-| `POLICY_SALON_ADDRESS_VERSION` | none | The partner policy's date from which a salon's address is on its web page, once its owner agreed; none: on no page |
+| `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages and days worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
 | `SALON_WEB_PAGE_READS_AT_ONCE` | 3 | How many of them one server works out at the same moment (then 503) |

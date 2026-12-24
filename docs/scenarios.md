@@ -1926,7 +1926,7 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 | 41.33 | WhatsApp keeps a preview's picture after it was changed | WhatsApp's own copy, out of our reach | by reading | N/A-v1 |
 | 41.34 | The owner wants his phone on the page | Not there, also with "Show my number" on his card | WPI `theLinkSays…` | GAP (planned) |
 | 41.35 | An offer ends while the page is open | Kept no longer than its last minute | WPI `thePageIsKept…` | OK-tested |
-| 41.36 | A lady runs a parlour at home | Her street is on the page only after she agreed, in the partner app, to a policy that says so; a customer's or an older yes doesn't count | WPI `theStreetIs…` | OK-tested |
+| 41.36 | A lady runs a parlour at home | Her street, level, brand, closed days and praise are on the page only after she agreed, in the partner app, to a policy that names them; a customer's or an older yes doesn't count. Hours and free times are there before | WPI `whatThePolicy…` | OK-tested |
 | 41.37 | She taps another service, then looks along the days | That service's own times; each day free, full, closed or over, two weeks at most; a day can be free for a haircut and full for colour | WPI `theNextDays…` | OK-tested |
 | 41.38 | A plain link in the evening, at 0:05, on a holiday, with a service open | Over, closed, or today; with all times of the first free day | WPI `closedToday…`, WPT `aServiceWithoutADay…` | OK-tested |
 | 41.39 | The one who does colour is off on Tuesday; the salon isn't | The week and the holidays are the salon's | WPI `theWeekIs…` | OK-tested |
