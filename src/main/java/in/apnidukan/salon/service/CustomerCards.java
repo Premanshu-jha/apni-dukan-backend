@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.context.MessageCards.MessageCard;
 import in.apnidukan.common.context.SupportReports;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.common.text.TextCleaner;
 import in.apnidukan.salon.api.SalonOwnCardViews.OpenedCard;
@@ -26,6 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -38,6 +40,7 @@ public class CustomerCards {
     static final int COUNTS_PER_MINUTE = 60;
     /** Cards one person can tell us about in 24 hours. */
     static final int REPORTS_A_DAY = 10;
+    private static final Duration SECOND_TAP = Duration.ofMinutes(1);
     /** The app's screen a report is from, for our team. */
     static final String ABOUT = "salon-card";
     private static final Logger log = LoggerFactory.getLogger(CustomerCards.class);
@@ -46,17 +49,20 @@ public class CustomerCards {
     private final CardSendStore sends;
     private final SalonOwnCards cards;
     private final SupportReports support;
+    private final Notifications notifications;
     private final AppointmentStore appointments;
     private final BookingService bookings;
     private final RateLimiter limits;
     private final Clock clock;
 
     public CustomerCards(OwnCardReads reads, CardSendStore sends, SalonOwnCards cards, SupportReports support,
+                         Notifications notifications,
                          AppointmentStore appointments, BookingService bookings, RateLimiter limits, Clock clock) {
         this.reads = reads;
         this.sends = sends;
         this.cards = cards;
         this.support = support;
+        this.notifications = notifications;
         this.appointments = appointments;
         this.bookings = bookings;
         this.limits = limits;
@@ -89,7 +95,7 @@ public class CustomerCards {
     }
 
     /**
-     * "Tell us": their own message in the chat with Clozest support, once a card. Under the person's lock (also taken by an
+     * "Tell us": their own message in the chat with Clozest support; again for the same card too, also with another reason. Under the person's lock (also taken by an
      * account deletion, before the helpdesk's), so two taps at once write one and the day's limit holds. 404
      * CARD_NOT_FOUND, 429 TOO_MANY_REPORTS, and the chat's own limits.
      */
@@ -99,24 +105,45 @@ public class CustomerCards {
         appointments.lockCustomer(userId);
         bookings.requireLiveAccount(userId);
         View v = find(userId, id);
-        if (v.reported()) {
+        Optional<CardSendStore.Told> before = sends.told(userId, id);
+        Instant now = now();
+        if (twice(before, in, now)) {
             return new Reported(true);
         }
-        Instant now = now();
+        tell(userId, before.isEmpty() ? id : UUID.randomUUID(), "About the card from " + v.salonName(), in, now);
+        sends.report(userId, id, in.reason().name(), now);
+        if (in.reason() == ReportReason.NOT_RIGHT) {
+            notifications.listsChanged(List.of(userId));   // they don't see it any more, at once
+        }
+        return new Reported(true);
+    }
+
+    /** A second tap, or the same sent again: one message. */
+    static boolean twice(Optional<CardSendStore.Told> before, Report in, Instant now) {
+        return before.filter(t -> t.lastReason().equals(in.reason().name()) && t.at().isAfter(now.minus(SECOND_TAP))).isPresent();
+    }
+
+    /**
+     * Writes it into their chat with support; the caller holds the person's lock and keeps the report. An ad's report comes
+     * here too (SalonAds). 429 TOO_MANY_REPORTS past {@link #REPORTS_A_DAY} of both.
+     * @param id the report's own: the same twice is one message
+     */
+    void tell(UUID userId, UUID id, String about, Report in, Instant now) {
         if (sends.reportsSince(userId, now.minus(Duration.ofDays(1))) >= REPORTS_A_DAY) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REPORTS",
                     "You've told us about many cards today. We'll look at those first.").retryAfter(3600);
         }
-        support.fromCustomer(userId, id, text(v, in), ABOUT);
-        sends.report(userId, id, in.reason().name(), now);
-        return new Reported(true);
+        support.fromCustomer(userId, id, text(about, in), ABOUT);
     }
 
     /** In English, as our team reads it, and then the customer's own words. */
-    private static String text(View v, Report in) {
-        String what = in.reason() == ReportReason.NOT_RIGHT ? "This picture, video or page isn't right to show."
-                : "Something else.";
-        String first = "About the card from " + v.salonName() + ": " + what;
+    private static String text(String about, Report in) {
+        String what = switch (in.reason()) {
+            case NOT_RIGHT -> "This picture, video or page isn't right to show.";
+            case NOT_AS_SHOWN -> "The price or the salon isn't as shown.";
+            case SOMETHING_ELSE -> "Something else.";
+        };
+        String first = about + ": " + what;
         String own = in.message() == null ? "" : TextCleaner.tidy(in.message());
         return own.isEmpty() ? first : first + "\n" + own;
     }
@@ -127,7 +154,7 @@ public class CustomerCards {
     }
 
     /** While Redis doesn't answer they are let through: a count sent again changes nothing. */
-    private void requireCountsLeft(UUID userId) {
+    void requireCountsLeft(UUID userId) {
         String key = "card-seen:" + userId;
         try {
             if (!limits.tryHit(key, COUNTS_PER_MINUTE, Duration.ofMinutes(1))) {

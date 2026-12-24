@@ -4,6 +4,7 @@ import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.common.jobs.LongStatements;
 import in.apnidukan.salon.repo.CardCheckStore;
 import in.apnidukan.salon.repo.CardSendStore;
+import in.apnidukan.salon.repo.SalonAdStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,7 +21,7 @@ import java.util.UUID;
 
 /**
  * Every hour: which cards went to whom, and what they did with them, goes 90 days after it was sent (as the messages:
- * app.notifications.keep-days); then the versions of a card that nobody can see any more, and own pictures on no card. In slices, each its own short
+ * app.notifications.keep-days), as who saw a salon's ad, or at once when the salon closed; then the versions of a card that nobody can see any more, and own pictures on no card. In slices, each its own short
  * statement; one server at a time; safe to run twice.
  */
 @Component
@@ -42,6 +43,7 @@ public class SalonCardCleanupJob {
 
     private final SalonOwnCardStore cards;
     private final CardSendStore sends;
+    private final SalonAdStore ads;
     private final OwnCardReads reads;
     private final CardCheckStore checks;
     private final OwnPictures pictures;
@@ -51,12 +53,13 @@ public class SalonCardCleanupJob {
     private final Clock clock;
     private final boolean jobs;
 
-    public SalonCardCleanupJob(SalonOwnCardStore cards, CardSendStore sends, OwnCardReads reads,
+    public SalonCardCleanupJob(SalonOwnCardStore cards, CardSendStore sends, SalonAdStore ads, OwnCardReads reads,
                                CardCheckStore checks, OwnPictures pictures, SalonFeatures features,
                                JobLeases leases,
                                LongStatements statements, Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.cards = cards;
         this.sends = sends;
+        this.ads = ads;
         this.reads = reads;
         this.checks = checks;
         this.pictures = pictures;
@@ -101,6 +104,14 @@ public class SalonCardCleanupJob {
         int n;
         do {
             n = statements.run(() -> sends.purge(reads.oldest(), BATCH));
+            gone += n;
+        } while (n == BATCH);
+        do {
+            n = statements.run(() -> ads.purge(now.minus(SalonAds.KEPT), BATCH));
+            gone += n;
+        } while (n == BATCH);
+        do {
+            n = statements.run(() -> ads.purgeHides(BATCH));
             gone += n;
         } while (n == BATCH);
         statements.run(() -> cards.forgetRefused(now.minus(KEEP_UNUSED), now));

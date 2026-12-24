@@ -8,18 +8,21 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.sql.Array;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
  * The salon_card_sends table (V290): one row a person and message that went with a salon's own card, with what the person
- * did. Every read and write by a person is of their own rows only; the owner gets totals.
+ * did. Also one a person who told us about an ad ({@link #reportAd}), so our team finds all reports in one place. Every read and write by a person is of their own rows only; the owner gets totals.
  */
 @Repository
 public class CardSendStore {
@@ -58,7 +61,7 @@ public class CardSendStore {
 
     /**
      * A card as the person it went to may see it now.
-     * @param available    our team didn't take it off, and the salon is live and still its owner's
+     * @param available    our team didn't take it off, it isn't hidden (also from them alone, as they told us), and the salon is live and still its owner's
      * @param photoFileId  its photo while customers may see that one (an own picture: with the card); null otherwise
      * @param madeWithAi   that photo must say so
      * @param phoneOf      whose number it may show: null when it doesn't, or the owner switched it off since
@@ -76,7 +79,8 @@ public class CardSendStore {
         return jdbc.query("SELECT d.id, d.shop_id, s.name, s.area, s.city, d.kind, d.line, d.services, d.reported_at, "
                         + "c.design, c.words, (c.made_with_ai AND d.photo_file_id = c.photo_file_id) "
                         + "OR " + SalonOwnCardStore.KNOWN_AI + " AS ai, c.link, c.link_site, c.link_page, "
-                        + "c.taken_off_at IS NULL AND c.ended_at IS NULL AND c.check_state = 'OK' AND s.status = 'APPROVED' "
+                        + "c.taken_off_at IS NULL AND c.hidden_at IS NULL AND c.ended_at IS NULL AND c.check_state = 'OK' "
+                        + "AND s.status = 'APPROVED' AND NOT " + CardHideStore.TOLD_US + " "
                         + "AND " + SalonOwnCardStore.BY_ITS_OWNER + " AS available, "
                         + "CASE WHEN d.photo_file_id = COALESCE(s.shown_photo_file_id, s.shop_photo_file_id) "
                         + "OR EXISTS (SELECT 1 FROM shop_photos p WHERE p.shop_id = s.id AND p.file_id = d.photo_file_id "
@@ -136,24 +140,78 @@ public class CardSendStore {
         });
     }
 
-    /** How many cards this person told us about since then. */
+    /** How often this person told us about cards since then, a day ago; one told again counts each time. */
     public int reportsSince(UUID userId, Instant since) {
-        Integer n = jdbc.queryForObject("SELECT count(*) FROM salon_card_sends WHERE user_id = ? AND reported_at > ?",
-                Integer.class, userId, AppointmentStore.at(since));
+        Integer n = jdbc.queryForObject("SELECT COALESCE(sum(told_times), 0)::int FROM salon_card_sends WHERE user_id = ? "
+                + "AND told_at > ?", Integer.class, userId, AppointmentStore.at(since));
         return n == null ? 0 : n;
     }
 
-    public void report(UUID userId, UUID id, String reason, Instant now) {
-        jdbc.update("UPDATE salon_card_sends SET reported_at = ?, report_reason = ? WHERE user_id = ? AND id = ? "
-                + "AND reported_at IS NULL", AppointmentStore.at(now), reason, userId, id);
+    /**
+     * What a person told us about a card.
+     * @param id the row it is on
+     * @param reason     what counts: "isn't right to show" stays so
+     * @param lastReason what they chose the last time
+     * @param at         the last time
+     */
+    public record Told(UUID id, String reason, String lastReason, Instant at) {
+    }
+
+    /** About this card in their messages. */
+    public Optional<Told> told(UUID userId, UUID id) {
+        return jdbc.query("SELECT id, report_reason, told_reason, told_at FROM salon_card_sends WHERE user_id = ? AND id = ? "
+                + "AND reported_at IS NOT NULL", CardSendStore::told, userId, id).stream().findFirst();
+    }
+
+    /** About this ad. */
+    public Optional<Told> toldAd(UUID userId, UUID cardId) {
+        return jdbc.query("SELECT id, report_reason, told_reason, told_at FROM salon_card_sends WHERE user_id = ? AND card_id = ? "
+                + "AND reported_at IS NOT NULL ORDER BY report_reason = 'NOT_RIGHT' DESC, told_at DESC LIMIT 1",
+                CardSendStore::told, userId, cardId).stream().findFirst();
+    }
+
+    private static Told told(ResultSet rs, int i) throws SQLException {
+        return new Told(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3),
+                rs.getObject(4, OffsetDateTime.class).toInstant());
     }
 
     /**
-     * Reports that a card isn't right to show, which our team wasn't emailed about: taken by this server. @return how many
+     * They told us about it, the first time or again; our team is emailed each time. "Isn't right to show" stays so, whatever
+     * they say next, and its hour goes on from the first time until our team has looked: telling us again never makes it later.
      */
-    public int takeUntold(Instant now) {
-        return jdbc.update("UPDATE salon_card_sends SET report_told_at = ? WHERE reported_at IS NOT NULL "
-                + "AND report_reason = 'NOT_RIGHT' AND report_told_at IS NULL", AppointmentStore.at(now));
+    public void report(UUID userId, UUID id, String reason, Instant now) {
+        jdbc.update("UPDATE salon_card_sends SET reported_at = CASE WHEN report_reason = 'NOT_RIGHT' AND found_fine_at IS NULL "
+                + "THEN reported_at ELSE ? END, report_reason = CASE WHEN report_reason = 'NOT_RIGHT' THEN report_reason ELSE ? "
+                + "END, report_told_at = NULL, told_times = CASE WHEN told_at > ? THEN told_times + 1 ELSE 1 END, "
+                + "told_reason = ?, told_at = ? WHERE user_id = ? AND id = ?", AppointmentStore.at(now), reason,
+                AppointmentStore.at(now.minus(Duration.ofDays(1))), reason, AppointmentStore.at(now), userId, id);
+    }
+
+    /** Whether they said that a card of this salon isn't right to show, whichever, in a message or as an ad. */
+    public boolean saidNotRight(UUID userId, UUID shopId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM salon_card_sends WHERE user_id = ? "
+                + "AND shop_id = ? AND report_reason = 'NOT_RIGHT')", Boolean.class, userId, shopId));
+    }
+
+    /** They told us about an ad: nothing was sent, so the row says only that. */
+    public void reportAd(UUID id, UUID userId, UUID cardId, UUID shopId, String reason, Instant now) {
+        jdbc.update("INSERT INTO salon_card_sends (id, card_id, user_id, shop_id, kind, sent_at, reported_at, report_reason, "
+                + "told_reason, told_at, told_times) SELECT ?, ?, ?, ?, 'NEW_PEOPLE', n.at, n.at, ?, ?, n.at, 1 "
+                + "FROM (SELECT ?::timestamptz AS at) n", id, cardId, userId, shopId, reason, reason, AppointmentStore.at(now));
+    }
+
+    /**
+     * Reports our team wasn't emailed about: taken by this server.
+     * @param notRight those that say a card isn't right to show
+     */
+    public record Untold(int notRight, int others) {
+    }
+
+    public Untold takeUntold(Instant now) {
+        List<String> reasons = jdbc.queryForList("UPDATE salon_card_sends SET report_told_at = ? WHERE reported_at IS NOT NULL "
+                + "AND report_told_at IS NULL RETURNING report_reason", String.class, AppointmentStore.at(now));
+        int notRight = (int) reasons.stream().filter("NOT_RIGHT"::equals).count();
+        return new Untold(notRight, reasons.size() - notRight);
     }
 
     /** The email reached nobody: told again in the next round. */
@@ -170,26 +228,28 @@ public class CardSendStore {
     }
 
     /**
-     * What came of this owner's cards that were seen since then (ix_salon_card_sends_shown). "Booked": a booking they made
+     * What came of this owner's cards that were seen in that time (ix_salon_card_sends_shown). It ends at the last midnight:
+     * "10 or more" on the evening Asha booked would tell him that she saw it. A booking cancelled since still counts. "Booked": a booking they made
      * at the salon after they saw it, within {@link #THEN_BOOKED}, and that wasn't cancelled. Without the salon's own people:
      * they know what they did themselves, so "5 or more" would tell them of the fifth.
      */
-    public Map<CardKind, Totals> totals(UUID shopId, UUID ownerId, Instant since) {
+    public Map<CardKind, Totals> totals(UUID shopId, UUID ownerId, Instant since, Instant until) {
         Map<CardKind, Totals> out = new EnumMap<>(CardKind.class);
-        jdbc.query("SELECT kind, count(DISTINCT user_id) AS shown, count(DISTINCT user_id) FILTER (WHERE opened_at IS NOT "
-                        + "NULL) AS opened, count(DISTINCT user_id) FILTER (WHERE link_at IS NOT NULL) AS link, "
-                        + "count(DISTINCT user_id) FILTER (WHERE called_at IS NOT NULL) AS called, "
-                        + "count(DISTINCT user_id) FILTER (WHERE booked) AS booked FROM (SELECT d.*, EXISTS (SELECT 1 "
+        jdbc.query("SELECT kind, count(DISTINCT user_id) AS shown, count(DISTINCT user_id) FILTER (WHERE opened_at < "
+                        + "before) AS opened, count(DISTINCT user_id) FILTER (WHERE link_at < before) AS link, "
+                        + "count(DISTINCT user_id) FILTER (WHERE called_at < before) AS called, "
+                        + "count(DISTINCT user_id) FILTER (WHERE booked) AS booked FROM (SELECT d.*, n.before, EXISTS (SELECT 1 "
                         + "FROM appointments a WHERE a.customer_id = d.user_id AND a.shop_id = d.shop_id "
                         + "AND a.kind = 'BOOKING' AND a.created_at >= d.shown_at AND a.created_at < d.shown_at "
-                        + "+ make_interval(days => ?) AND a.status NOT IN ('CANCELLED_BY_CUSTOMER', "
-                        + "'CANCELLED_BY_SALON')) AS booked FROM salon_card_sends d JOIN salon_cards c ON c.id = d.card_id "
-                        + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ? AND NOT EXISTS (SELECT 1 FROM "
+                        + "+ make_interval(days => ?) AND a.created_at < n.before AND (a.status NOT IN ("
+                        + "'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_SALON') OR a.updated_at >= n.before)) AS booked "
+                        + "FROM (SELECT ?::timestamptz AS before) n CROSS JOIN salon_card_sends d JOIN salon_cards c ON c.id = d.card_id "
+                        + "AND c.owner_id = ? WHERE d.shop_id = ? AND d.shown_at >= ? AND d.shown_at < n.before AND NOT EXISTS (SELECT 1 FROM "
                         + "shop_members m WHERE m.shop_id = d.shop_id AND m.user_id = d.user_id)) x GROUP BY kind",
                 rs -> {
                     out.put(CardKind.valueOf(rs.getString("kind")), new Totals(rs.getInt("shown"), rs.getInt("opened"),
                             rs.getInt("link"), rs.getInt("called"), rs.getInt("booked")));
-                }, (int) THEN_BOOKED.toDays(), ownerId, shopId, AppointmentStore.at(since));
+                }, (int) THEN_BOOKED.toDays(), AppointmentStore.at(until), ownerId, shopId, AppointmentStore.at(since));
         return out;
     }
 
@@ -200,6 +260,20 @@ public class CardSendStore {
                 (rs, i) -> rs.getObject(1, UUID.class));
     }
 
+    /** How many people got or saw one of these versions of a salon's cards, without the salon's own. */
+    public int viewers(UUID shopId, Collection<UUID> cardIds) {
+        Integer n = jdbc.query("SELECT count(*)::int FROM (SELECT user_id FROM salon_card_sends WHERE card_id = ANY (?) "
+                + "UNION SELECT user_id FROM salon_ad_seen WHERE shop_id = ? AND card_id = ANY (?)) p WHERE NOT EXISTS "
+                + "(SELECT 1 FROM shop_members m WHERE m.shop_id = ? AND m.user_id = p.user_id)", ps -> {
+                    Array ids = ps.getConnection().createArrayOf("uuid", cardIds.toArray());
+                    ps.setArray(1, ids);
+                    ps.setObject(2, shopId);
+                    ps.setArray(3, ids);
+                    ps.setObject(4, shopId);
+                }, rs -> rs.next() ? rs.getInt(1) : 0);
+        return n == null ? 0 : n;
+    }
+
     // ---------- clean-up ----------
 
     /** A deleted account: every card it got, and what it did with them. */
@@ -207,9 +281,10 @@ public class CardSendStore {
         jdbc.update("DELETE FROM salon_card_sends WHERE user_id = ?", userId);
     }
 
-    /** Up to {@code max} rows sent before then (ix_salon_card_sends_sent). */
+    /** Up to {@code max} rows sent before then (ix_salon_card_sends_sent); a report stays as long from when it came. */
     public int purge(Instant before, int max) {
         return jdbc.update("DELETE FROM salon_card_sends WHERE id IN (SELECT id FROM salon_card_sends WHERE sent_at < ? "
-                + "LIMIT ? FOR UPDATE SKIP LOCKED)", AppointmentStore.at(before), max);
+                + "AND (told_at IS NULL OR told_at < ?) LIMIT ? FOR UPDATE SKIP LOCKED)", AppointmentStore.at(before),
+                AppointmentStore.at(before), max);
     }
 }

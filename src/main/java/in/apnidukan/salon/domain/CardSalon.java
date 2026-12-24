@@ -17,6 +17,7 @@ public enum CardSalon {
     SPA(CardLine.RELAX, CardLine.SOON, CardLine.APPOINT);
 
     private static final List<CardLine> BIRTHDAY = List.of(CardLine.WARM, CardLine.YEAR);
+    private static final List<CardLine> NEW_PEOPLE = List.of(CardLine.NEW_HERE, CardLine.BOOK_FIRST);
 
     private final List<CardLine> visit;
 
@@ -36,6 +37,11 @@ public enum CardSalon {
     }
 
     public boolean has(CardLine line, CardKind kind) {
-        return (kind == CardKind.BIRTHDAY ? BIRTHDAY : visit).contains(line);
+        List<CardLine> lines = switch (kind) {
+            case NEXT_VISIT -> visit;
+            case BIRTHDAY -> BIRTHDAY;
+            case NEW_PEOPLE -> NEW_PEOPLE;
+        };
+        return lines.contains(line);
     }
 }

@@ -15,8 +15,8 @@ public enum CardRefusal {
     /** Hate, or an insult to somebody. */
     HATEFUL("hateful", true, CardPart.PICTURE, CardPart.WORDS),
     VIOLENT("violent", true, CardPart.PICTURE, CardPart.WORDS),
-    /** A film poster or a star's publicity picture, also in the background. */
-    FAMOUS_PERSON("famousPerson", true, CardPart.PICTURE),
+    /** A film poster or a star's publicity picture, also in the background: on many a salon's wall, so it never counts. */
+    FAMOUS_PERSON("famousPerson", false, CardPart.PICTURE),
     /** A phone number or an address put on the picture, or spelled out in the words. */
     CONTACT("contact", true, CardPart.PICTURE, CardPart.WORDS),
     /** An advertisement for something else than a salon. */

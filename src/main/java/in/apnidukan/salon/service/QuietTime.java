@@ -5,6 +5,7 @@ import in.apnidukan.salon.api.SalonDashboardResponses.FreeDay;
 import in.apnidukan.salon.api.SalonDashboardResponses.FreeDayKind;
 import in.apnidukan.salon.api.SalonDashboardResponses.FreeDays;
 import in.apnidukan.salon.api.SalonDashboardResponses.QuietView;
+import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.DayLoad;
 import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonTime;
@@ -88,8 +89,9 @@ public class QuietTime {
     }
 
     /**
-     * Today, tomorrow and that next time, each with whether a start is still free for some service; a day with no opening
-     * time left is left out. Empty while the salon takes no online bookings.
+     * Today, tomorrow and that next time, each with whether a start is still free for the first service that can be booked:
+     * the one whose times the salon's web page shows for a shared day (SalonWebPageReads.day). A day with no opening time left
+     * is left out. Empty while the salon takes no online bookings.
      */
     public FreeDays days(UUID shopId, QuietView next, Instant now) {
         SalonSetups.Current current = setups.current(shopId);
@@ -97,13 +99,14 @@ public class QuietTime {
         if (current.closedAt(now)) {
             return new FreeDays(false, out);
         }
+        Set<UUID> first = current.setup().bookable().stream().limit(1).map(BookedService::serviceId).collect(Collectors.toSet());
         LocalDate today = day(now);
         for (LocalDate d : List.of(today, today.plusDays(1))) {
-            loads.part(current, null, d, null, null, now).ifPresent(r -> out.add(new FreeDay(d.equals(today)
+            loads.part(current, first, d, null, null, now).ifPresent(r -> out.add(new FreeDay(d.equals(today)
                     ? FreeDayKind.TODAY : FreeDayKind.TOMORROW, d, null, null, free(r), link(shopId, d))));
         }
         if (next != null) {
-            boolean free = loads.part(current, null, next.date(), SalonTime.minutes("from", next.from()),
+            boolean free = loads.part(current, first, next.date(), SalonTime.minutes("from", next.from()),
                     SalonTime.minutes("until", next.until()), now).map(QuietTime::free).orElse(false);
             out.add(new FreeDay(FreeDayKind.EMPTIEST, next.date(), next.from(), next.until(), free,
                     link(shopId, next.date())));

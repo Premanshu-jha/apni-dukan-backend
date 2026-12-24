@@ -89,7 +89,8 @@ class CardChecks {
     }
 
     Unchecked open(UUID shopId, UUID ownerId, CardContent c) {
-        UUID picture = c.own() && !cards.fine(shopId, ownerId, c.photoFileId(), null) ? c.photoFileId() : null;
+        UUID picture = c.own() && (!cards.fine(shopId, ownerId, c.photoFileId(), null)
+                || cards.spareWhileHidden(shopId, ownerId, c.photoFileId())) ? c.photoFileId() : null;
         String words = c.words() != null && !cards.fine(shopId, ownerId, null, c.words()) ? c.words() : null;
         return new Unchecked(picture, words);
     }
@@ -124,7 +125,7 @@ class CardChecks {
         requireAllowed(allowed(shopId, ownerId, now));
         drop(shopId, kind, now);
         SalonCard card = new SalonCard(UUID.randomUUID(), shopId, kind, ownerId, content, SalonCard.Check.CHECKING, false,
-                null, now, null);
+                null, now, null, null);
         cards.addNext(card, on);
         checks.add(new CardCheck(UUID.randomUUID(), card.id(), shopId, ownerId, kind, what.picture(), what.words() != null,
                 CardCheck.State.WAITING, null, null, null, false, now, approvedOnce(shopId) ? now : null, null, null, null,

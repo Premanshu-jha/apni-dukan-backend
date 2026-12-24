@@ -4,6 +4,7 @@ import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.salon.api.SalonOwnCardViews.OwnerCards;
 import in.apnidukan.salon.api.SalonOwnCardViews.SetCard;
 import in.apnidukan.salon.api.SalonOwnCardViews.SetOn;
+import in.apnidukan.salon.api.SalonOwnCardViews.SetPhone;
 import in.apnidukan.salon.api.SalonOwnCardViews.TypedLink;
 import in.apnidukan.salon.domain.CardKind;
 import in.apnidukan.salon.domain.SocialLink;
@@ -62,6 +63,17 @@ public class SalonOwnCardController {
     public OwnerCards on(@PathVariable CardKind kind, @Valid @RequestBody SetOn body) {
         UUID me = me();
         cards.setOn(me, kind, body.on());
+        return cards.get(me);
+    }
+
+    /**
+     * Only "Show my number", on the card he has and on the one being checked, which goes on being checked. Off on any plan. 404
+     * NO_CARD; 409 PLAN_FEATURE; 400 for the birthday card.
+     */
+    @PutMapping("/{kind}/phone")
+    public OwnerCards phone(@PathVariable CardKind kind, @Valid @RequestBody SetPhone body) {
+        UUID me = me();
+        cards.showPhone(me, kind, body.showPhone());
         return cards.get(me);
     }
 

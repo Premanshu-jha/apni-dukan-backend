@@ -178,6 +178,7 @@ public class BookingService {
     private final SalonStopStore stops;
     private final SalonRegistrations registrations;
     private final SalonOwnCards ownCards;
+    private final OwnerNumbers ownerNumbers;
     /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
     private final Loyalty loyalty;
     private final int readsPerMinute;
@@ -197,7 +198,7 @@ public class BookingService {
                           Notifications notifications, ShopMemberships memberships, SalonOfferStore offers,
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
-                          SalonRegistrations registrations, SalonOwnCards ownCards,
+                          SalonRegistrations registrations, SalonOwnCards ownCards, OwnerNumbers ownerNumbers,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
         this.staff = staff;
@@ -205,6 +206,7 @@ public class BookingService {
         this.stops = stops;
         this.registrations = registrations;
         this.ownCards = ownCards;
+        this.ownerNumbers = ownerNumbers;
         this.cities = cities;
         this.memberships = memberships;
         this.reviewAccounts = reviewAccounts;
@@ -437,7 +439,13 @@ public class BookingService {
                         looks.brand().branchName(), looks.brand().branches()),
                 looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList(),
                 saves.saved(customerId, salonId), stopped.all(), salonMessages(customerId, salonId, stopped),
-                registrations.shown(salonId), ownCards.phoneShown(salonId));
+                registrations.shown(salonId), ownersNumber(customerId, salonId));
+    }
+
+    /** Null too past a hundred salons' numbers a day (OwnerNumbers). */
+    private String ownersNumber(UUID customerId, UUID salonId) {
+        String phone = ownCards.phoneShown(salonId);
+        return phone != null && ownerNumbers.allowed(customerId, salonId) ? phone : null;
     }
 
     /** Whether this salon can write to the customer; one that they stopped needs no read. */

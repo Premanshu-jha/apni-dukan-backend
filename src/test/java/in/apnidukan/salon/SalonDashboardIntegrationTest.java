@@ -421,6 +421,27 @@ class SalonDashboardIntegrationTest {
         assertThat(next()).isEqualTo(quiet("2026-12-28", "2026-12-21", there));
     }
 
+    /** The salon's web page shows the times of its first service: a day to share says the same. */
+    @Test
+    void aDayIsFreeWhenTheFirstServiceFits() {
+        fourWeeksOfVisits(LocalDate.of(2026, 5, 1));
+        LocalDate monday = LocalDate.of(2026, 12, 21);
+        for (UUID b : List.of(ravi, imran)) {   // half an hour left, at 14:30
+            for (int[] taken : new int[][] {{12, 0, 14, 30}, {15, 0, 23, 0}}) {
+                UUID a = appointment(salon, person("Full"), null, at(monday, taken[0], taken[1]), b, "CONFIRMED", haircut);
+                jdbc.update("UPDATE appointments SET ends_at = ? WHERE id = ?",
+                        Timestamp.from(at(monday, taken[2], taken[3])), a);
+            }
+        }
+        jdbc.update("UPDATE salon_services SET sort_order = CASE WHEN id = ? THEN 0 ELSE 5 END, duration_min = CASE WHEN id = ? "
+                + "THEN 60 ELSE 30 END WHERE shop_id = ?", haircut, haircut, salon);
+        assertThat(((List<?>) field(freeDays(), "days")).get(2)).as("a beard trim would fit, a haircut doesn't")
+                .isEqualTo(freeDay("EMPTIEST", "2026-12-21", "12:00", "15:00", false));
+        jdbc.update("UPDATE salon_services SET sort_order = CASE WHEN id = ? THEN 0 ELSE 5 END WHERE shop_id = ?", beard, salon);
+        assertThat(((List<?>) field(freeDays(), "days")).get(2))
+                .isEqualTo(freeDay("EMPTIEST", "2026-12-21", "12:00", "15:00", true));
+    }
+
     @Test
     void theDaysToShareSayWhetherATimeIsFree() {
         fourWeeksOfVisits(LocalDate.of(2026, 5, 1));

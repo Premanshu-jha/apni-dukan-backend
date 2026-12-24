@@ -29,6 +29,29 @@ class PriceWordsTest {
         }
     }
 
+    /** Lakshmi's: how shops say it. */
+    @Test
+    void lessFreeAndRupeesAsTheyAreSaidAreFound() {
+        for (String s : new String[] {"20% कम", "20% कमी", "20% सूट", "२०% कम दाम", "20% తక్కువ", "20% ఆఫర్", "20% குறைவு", "20% ஆப்",
+            "20% ஆஃபர்", "20% ಕಡಿಮೆ", "20 % ऑफर", "20 per cent कम", "फ्री हेयरकट", "फ़्री फेशियल", "ఫ్రీ హెయిర్‌కట్", "ஃப்ரீ ஹேர்கட்",
+            "ಫ್ರೀ ಹೇರ್‌ಕಟ್", "हेयरकट फ्री", "मसाज फ्री", "ఫేషియల్ ఫ్రీ", "99 రూపాయలకే", "99 రూపాయలకు", "बाल कटाई 99", "केस कापणे 99",
+            "आधा दाम", "अर्धी किंमत", "डिस्काऊंट", "मुफ्त हेयरकट", "ఉచిత హెయిర్‌కట్", "இலவச ஹேர்கட்", "ಉಚಿತ ಹೇರ್‌ಕಟ್", "50 ऑफ"}) {
+            assertThat(PriceWords.in(s)).as(s).isTrue();
+        }
+    }
+
+    @Test
+    void anAppAnAppleAndWhatIsFreeOfSomethingAreFine() {
+        for (String s : new String[] {"2 ஆப்", "10 ஆப்பிள்", "5 ऑफिस पास में", "Chemical free facial", "Ammonia-free hair colour",
+            "Tension free massage", "केमिकल फ्री फेशियल", "अमोनिया-फ्री मेहंदी", "మా కెమికల్ ఫ్రీ ఫేషియల్", "मुफ्त पार्किंग", "मुफ़्त वाई-फाई",
+            "मोफत पार्किंग", "मोफत सल्ला", "ఉచిత పార్కింగ్", "ఉచిత వైఫై", "இலவச பார்க்கிங்", "இலவசப் பார்க்கிங்", "இலவச வை-ஃபை", "ಉಚಿತ ಪಾರ್ಕಿಂಗ್",
+            "ಉಚಿತ ವೈಫೈ", "Only 100 metres from the station", "Just 200 m from the metro", "Hair colour 12 shades", "Haircut 90 seconds",
+            "Only 2 km away", "Hair colour in 24 colours", "सिर्फ 100 मीटर दूर", "కేవలం 100 మీటర్లు", "வெறும் 100 மீட்டர்", "ಕೇವಲ 100 ಮೀಟರ್",
+            "फक्त 200 मीटर", "100% कमाल", "फ्री पार्किंग"}) {
+            assertThat(PriceWords.in(s)).as(s).isFalse();
+        }
+    }
+
     @Test
     void aNumberOrAPercentageAloneIsNone() {
         for (String s : new String[] {"100% Ayurvedic products", "100% clean towels, every time", "100 percent herbal", "10 years in Kondapur",

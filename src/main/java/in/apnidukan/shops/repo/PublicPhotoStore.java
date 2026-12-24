@@ -49,7 +49,7 @@ public class PublicPhotoStore {
             + "ORDER BY p.position, p.in_use DESC, p.file_id LIMIT " + INSIDE_MOST + ") "
             + "UNION ALL (SELECT c.photo_file_id, 'CARD', 0, true FROM salon_cards c JOIN shops s ON s.id = c.shop_id "
             + "WHERE c.shop_id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' AND c.is_current AND c.is_on "
-            + "AND c.kind = 'NEXT_VISIT' AND c.design = 0 AND c.check_state = 'OK' AND c.taken_off_at IS NULL "
+            + "AND c.kind = 'NEXT_VISIT' AND c.design = 0 AND c.check_state = 'OK' AND c.taken_off_at IS NULL AND c.hidden_at IS NULL "
             + "AND c.in_plan AND EXISTS (SELECT 1 FROM shop_members m WHERE m.shop_id = c.shop_id AND m.user_id = c.owner_id "
             + "AND m.role = 'OWNER'))) x "
             + "WHERE x.file_id IS NOT NULL";

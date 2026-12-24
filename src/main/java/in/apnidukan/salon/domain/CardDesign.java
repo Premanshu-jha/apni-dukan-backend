@@ -5,11 +5,11 @@ import java.util.Optional;
 
 /**
  * The cards the apps can draw, each by a number that is the same in both apps (their src/cards/types.ts). Stored by number
- * (salon_cards.design): never give one to another drawing, only add; 20 and up are kept free. A number read that isn't here
+ * (salon_cards.design): never give one to another drawing, only add; 22 and up are kept free. A number read that isn't here
  * (written by a newer server) is passed on as it is: the app then draws a safe card.
  */
 public enum CardDesign {
-    /** The owner's own picture, on either kind of card; checked before anyone sees it. Words are his choice. */
+    /** The owner's own picture, on any kind of card; checked before anyone sees it. Words are his choice. */
     OWN(0, null, true, true),
     /** Barber pole, with the salon's photo. */
     POSTER(1, CardKind.NEXT_VISIT, false, true),
@@ -25,7 +25,11 @@ public enum CardDesign {
     VANITY(7, CardKind.BIRTHDAY, true, true),
     /** Barber pole candles. */
     POLES(8, CardKind.BIRTHDAY, false, true),
-    GOLD(9, CardKind.BIRTHDAY, true, true);
+    GOLD(9, CardKind.BIRTHDAY, true, true),
+    /** The salon's photo, in the look of its kind (CardSalon). */
+    SALON(20, CardKind.NEW_PEOPLE, true, true),
+    /** Up to three of its services with their prices of the moment, in the look of its kind. */
+    PRICES(21, CardKind.NEW_PEOPLE, true, false);
 
     private final int number;
     private final CardKind kind;
