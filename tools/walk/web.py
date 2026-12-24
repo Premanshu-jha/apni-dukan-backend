@@ -13,7 +13,9 @@ class Web:
         self.page = self.ctx.new_page(); self.page.set_default_timeout(8000); self.status = None; self.js = js
         self.page.on('pageerror', lambda e: emit('JSERR', error=str(e)[:300])); self.page.on('console', lambda m: emit('CONSOLE', text=m.text[:300], url=self.page.url) if m.type == 'error' else None)
         self.page.on('response', lambda r: emit('HTTP', url=r.url[:160], s=r.status) if r.status >= 400 else None)
-    def go(self, path): r = self.page.goto(HOST + path); self.status = r.status; self.page.wait_for_load_state('load'); return self
+    def go(self, path): r = self.page.goto(HOST + path); self.status = r.status; self.page.wait_for_load_state('load')
+        if self.status >= 500: raise RuntimeError(f'{path}: {self.status}')
+        return self
     def text(self, sel='body'): return re.sub(r'\n\s*\n+', '\n', self.page.inner_text(sel))
     def shot(self, name, full=True):
         Web.n += 1; f = f'{STATE}-{Web.n:03d}-{self.w}-{name}'; self.page.screenshot(path=f'{OUT}/{f}.jpg', type='jpeg', quality=40, full_page=full)
@@ -33,7 +35,7 @@ c = Api('customer').login('9100000130', 'Quiet Reader', 'quiet@example.com')
 def app(k, sid, d):
     r = c('GET', f"/salons/{W[k]['id']}/availability?date={d}&services={sid}", ok=False); s = r.get('starts')
     return [x['time'] for x in s] if s is not None else ['ERR ' + str(r)[:80]]
-def raw(ref, q=''): return requests.get(f'http://localhost:58090/api/v1/web/salons/{ref}{q}', headers={'X-Clozest-Web-Page': 'local-sample', 'X-Clozest-Edge': 'local-edge'}, timeout=20)
+def raw(ref, q=''): return requests.get(f'http://localhost:58090/api/v1/web/salons/{ref}{q}', headers={'X-Clozest-Web-Page': 'local-sample-local-sample-local-sample', 'X-Clozest-Edge': 'local-edge'}, timeout=20)
 tally = {'compared': 0, 'same': 0, 'times': 0}; BAD = []
 def compare(w, k, sname, sid, d, again=False):
     a, t = app(k, sid, d), w.times() or []; line = ' / '.join(w.page.locator('li.open .when p').all_inner_texts())[:200]; shown = w.page.locator('li.open a.day.cur').count() and w.page.locator('li.open a.day.cur').first.get_attribute('href') or ''
