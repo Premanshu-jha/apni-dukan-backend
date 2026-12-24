@@ -892,7 +892,12 @@ here; a browser never calls it.
 
 | Part | What | From |
 | --- | --- | --- |
-| `name`, `area`, `city`, `category`, `mapLink` | as in the app; not the street line, the owner or anyone who works there | `ShopDirectory` |
+| `name`, `area`, `city`, `category`, `mapLink` | as in the app; never the owner or anyone who works there | `ShopDirectory` |
+| `address` | the street line and PIN code too; **null until the salon's owner agreed to a partner policy that says so** (`POLICY_SALON_ADDRESS_VERSION`; not set: null for all) | `SalonAddressConsent` |
+| `level`, `brand` | as in the app | `ShopDirectory` |
+| `praise` | what customers ticked, with how many; none below 5 ratings | `RatingStore` |
+| `week`, `holidays` | the seven days (none: no hours given) and the closed days as far as it takes bookings: the salon's, not one service's staff | the app's own (`BookingService`) |
+| `today`, `bookableUntil` | the day in India, the last day that can be booked | `SalonCalendar` |
 | `rating` | `{average, count, fewerThan5}`: no number below 5 ratings | the salon card's sum |
 | `hours` | `openNow`, `openUntil` or `opensAt`, `closedToday` | the salon card's rule (nobody works: closed) |
 | `takingBookings`, `pausedUntil` | false while paused, or its subscription lapsed (then without a reason) | `SalonSetups` |
@@ -901,13 +906,13 @@ here; a browser never calls it.
 | `frontPhotoUrl`, `insidePhotoUrls`, `previewPhotoUrl` | links that don't run out | public copies, below |
 | `card`, `link` | the salon's own card for the next visit and its link, only while it goes out (see "Salon cards") and the salon takes bookings; else null | `SalonOwnCards.onWebPage` |
 | `shopNumber` | for the Play Store link only; never taken as an address | `SalonLinks` |
-| `day` | with `?day=`: `state` and up to 3 free times | `SalonCalendar`, `Availability`: the app's own |
+| `day` | with `?day=` or `?service=` (alone: today): `state`; all free times of the day in `free.starts` (`free.times`: 3 of them, for the first page we made); `days`, the state of today and the next days, 14 at most | `SalonCalendar`, `Availability`: the app's own |
 | `keepSeconds` | how long the website may keep the answer | 300; 60 with a day; less before it opens, closes or ends a pause |
 
 The day's `state`: `FREE`; `FULL`; `CLOSED` (weekly off, holiday, nobody works); `OVER` (past, or its last hour is);
 `NOT_YET` (further than the salon takes bookings). Except for `FREE`, `free` is the first day that has a time, today
 included, at most 14 days ahead; null: none. The times are for the service named, else (none, unknown, another salon's) the
-first; they are as far apart as the service takes, and how many there are is never said. No phone number.
+first; each has its price then. No phone number, and nothing of how full a day is but `FULL`.
 
 **Who may read it (`WebPageDoor`), in this order:**
 
@@ -922,7 +927,7 @@ first; they are as far apart as the service takes, and how many there are is nev
 
 **A link in a big WhatsApp group is not felt by anyone booking.** Each server keeps an answer 30 seconds; many asking at
 once read it once; a salon that isn't there is kept too. Made-up links don't make more reads: every past day is one entry,
-every far one too, and an unknown service is the first. One answer is fewer than 20 short reads by key, at most 3 at once per
+every far one too, and an unknown service is the first. What is kept of days is bounded by the free times in them (300,000, about 40 MB). One answer is fewer than 20 short reads by key, at most 3 at once per
 server (of 20 connections), and one more is refused at once instead of waiting. The free times use what free-time checks keep
 in memory anyway.
 
@@ -4702,7 +4707,7 @@ an old admin website shows it in the Re-check list with Suspend only.
 
 | Call | Now | Who uses it |
 | --- | --- | --- |
-| `GET /web/salons/{id or linkCode}` | new; with our website's secret only | the website's server; see "The salon web page" |
+| `GET /web/salons/{id or linkCode}` | new; with our website's secret only. December 24: more fields, `?service=` alone is today; what was there is unchanged | the website's server; see "The salon web page" |
 | `GET /shops/me`, `POST /shops`, `PATCH /shops/me` and the other answers with the shop | add `linkCode`, a salon's; null for a kirana | partner app: `clozest.in/s/{linkCode}` where it shares the salon's link (the long link keeps working) |
 
 ### API changes after the reviews of 23 Dec 2026 (V287; nothing of it was live before)
@@ -5708,6 +5713,7 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `CARD_CHECK_ON`, `CARD_CHECK_AI_KEY` | false, none | The check of own card pictures and words; its own key. Off: new ones are refused (409 `CARD_CHECK_OFF`) |
 | `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
 | `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
+| `POLICY_SALON_ADDRESS_VERSION` | none | The partner policy's date from which a salon's address is on its web page, once its owner agreed; none: on no page |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages and days worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
 | `SALON_WEB_PAGE_READS_AT_ONCE` | 3 | How many of them one server works out at the same moment (then 503) |
