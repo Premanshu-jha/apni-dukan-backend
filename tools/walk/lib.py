@@ -135,3 +135,14 @@ def step(name, w=None, stop=False):
 def summary(): emit('SUMMARY', ok=sum(r == 'OK' for _, r in RESULTS), failed=[n for n, r in RESULTS if r != 'OK'])
 def browser(p): return p.chromium.launch(args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
 def ist(): return datetime.now(IST)
+
+def shift(no, minutes_from_now):
+    """Sample data only: puts a booking's start this many minutes from now, so rules tied to the clock can be tried."""
+    db(f"UPDATE appointments SET starts_at = date_trunc('minute', now()) + interval '{minutes_from_now} minutes', ends_at = date_trunc('minute', now()) + interval '{minutes_from_now} minutes' + (ends_at - starts_at) WHERE booking_no = '{no}'")
+def api_book(who, world, key, names, day=0, pick=0, staff=None):
+    s = world[key]; ids = [s['services'][n] for n in names]; d = (ist() + timedelta(days=day)).date().isoformat()
+    q = '&'.join('services=' + i for i in ids); a = who('GET', f"/salons/{s['id']}/availability?date={d}&{q}" + (f'&staffId={staff}' if staff else ''), ok=False)
+    slots = a.get('starts')
+    if not slots: raise RuntimeError('no slots ' + str(a)[:300])
+    at = slots[min(pick, len(slots) - 1)]['startAt']
+    return who('POST', '/bookings', {'salonId': s['id'], 'serviceIds': ids, 'startAt': at, **({'staffId': staff} if staff else {})}, headers={'Idempotency-Key': str(uuid.uuid4())})

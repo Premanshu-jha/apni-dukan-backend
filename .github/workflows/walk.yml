@@ -9,7 +9,8 @@ concurrency: { group: walk, cancel-in-progress: true }
 jobs:
   walk:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 70
+    strategy: { fail-fast: false, matrix: { suite: ['first.py;cust.py', 'own.py', 'crawl.py customer', 'crawl.py owner', 'crawl.py staff'] } }
     services:
       db:
         image: postgis/postgis:16-3.4
@@ -50,7 +51,10 @@ jobs:
       - name: Seed
         run: cd tools-branch/tools/walk && python3 seed.py
       - name: Walk
-        run: cd tools-branch/tools/walk && for f in first.py; do timeout 1500 python3 $f || echo "##STOPPED $f"; done
+        env: { SUITE: "${{ matrix.suite }}" }
+        run: |
+          cd tools-branch/tools/walk; echo "##SUITE $SUITE"; IFS=';' read -ra ALL <<< "$SUITE"
+          for f in "${ALL[@]}"; do timeout 2700 python3 $f || echo "##STOPPED $f"; done
       - name: Server errors
         if: always()
         run: grep -E '"level":"ERROR"' out/backend.log | cut -c1-600 | sort | uniq | head -40 || true
