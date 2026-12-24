@@ -569,6 +569,13 @@ class SalonOwnCardsIntegrationTest {
         booking(people.get(6), salon, NOW.minus(Duration.ofDays(1)), "CONFIRMED");
         CLOCK.advance(Duration.ofDays(15));
         assertThat(totals()).as("cancelled, too late, and before it").isEqualTo(List.of("10", "10", "few", "few", "few"));
+        // The salon cancelled the first one's: still not. She came late to it and was added as a walk-in: she came
+        jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_SALON' WHERE customer_id = ?", people.get(0));
+        assertThat(totalsNow().get(4)).isEqualTo("few");
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, created_at, "
+                + "updated_at, late_booking_id) SELECT gen_random_uuid(), shop_id, staff_id, 'WALK_IN', starts_at, ends_at, 'COMPLETED', "
+                + "created_by, created_at, updated_at, id FROM appointments WHERE customer_id = ?", people.get(0));
+        assertThat(totalsNow().get(4)).isEqualTo("5");
 
         // 30 days later nothing of it is counted
         CLOCK.advance(Duration.ofDays(31));

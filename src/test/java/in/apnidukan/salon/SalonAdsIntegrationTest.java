@@ -624,6 +624,13 @@ class SalonAdsIntegrationTest {
         assertThat(field(mine(owner), "fewPeople")).isEqualTo(false);
         ok(save(owner, ready()));
         assertThat(field(mine(owner), "tryAnother")).isEqualTo(true);
+        // The one the salon cancelled: she came late to it and was added as a walk-in, so she came
+        assertThat(totalsNow().get(4)).isEqualTo("few");
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, created_at, "
+                + "updated_at, late_booking_id) SELECT gen_random_uuid(), shop_id, staff_id, 'WALK_IN', starts_at, ends_at, 'COMPLETED', "
+                + "created_by, created_at, updated_at, id FROM appointments WHERE customer_id = ?", people.get(4));
+        assertThat(totalsNow().get(4)).isEqualTo("5");
+        jdbc.update("DELETE FROM appointments WHERE late_booking_id IS NOT NULL");
         booking(people.get(6), salon, CLOCK.instant(), "CONFIRMED");
         assertThat(totals()).containsExactly("100", "10", "5", "few", "5");
         assertThat(field(mine(owner), "tryAnother")).isEqualTo(false);

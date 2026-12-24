@@ -2839,6 +2839,10 @@ class SalonBookingIntegrationTest {
     void aBookingAboutToBeMarkedMissedCountsAsCameLateToo() {
         UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
         CLOCK.set(at("12:10"));
+        // Its reminder and the like may still wait (nothing was sent here), and an earlier time offered to her
+        assertThat(jobs(b)).anyMatch(j -> j.endsWith(":PENDING"));
+        assertThat(count("notification_jobs WHERE ref_id = '" + b + "' AND type = 'BOOKING_REMINDER' AND status = 'PENDING'"))
+                .isPositive();
         Reply w = lateWalkIn(owner, b, raju, null, UUID.randomUUID());
         id(w);
         assertThat(field(w.body(), "lateBookingId")).isEqualTo(b.toString());
@@ -2847,6 +2851,8 @@ class SalonBookingIntegrationTest {
         assertThat(field(get("/bookings/" + b, customer).body(), "cancelReasonCode")).isEqualTo("CAME_LATE");
         assertThat(count("customer_strikes")).isZero();
         assertThat(jobs(b)).noneMatch(j -> j.startsWith("BOOKING_NO_SHOW:"));
+        assertThat(jdbc.queryForList("SELECT DISTINCT type FROM notification_jobs WHERE ref_id = ? AND status = 'PENDING'",
+                String.class, b)).as("only the new message still goes").containsExactly("BOOKING_NO_SHOW_UNDONE");
         assertThat(told(b)).isEqualTo(1);
     }
 
