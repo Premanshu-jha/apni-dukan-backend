@@ -60,7 +60,7 @@ class SalonWebPageTest {
     void aSalonOpenAllDay() {
         live(true, Instant.parse("2026-12-16T18:30:00Z"));
         when(reads.day(any(), any(), any())).thenAnswer(i -> Optional.of(new WebDay(i.getArgument(1), DayState.FULL,
-                null)));
+                null, List.of())));
         when(links.live()).thenReturn(Map.of("k7m2q9x", SALON));
     }
 
@@ -69,7 +69,8 @@ class SalonWebPageTest {
                 "Hyderabad", null, new WebRating(null, 0, false), new WebHours(true, "21:00", null, false), taking, null,
                 "https://maps", List.of(new WebService(HAIRCUT, "Haircut", null, 30, 20000, false, null),
                 new WebService(SHAVE, "Shave", null, 15, 8000, false, null)), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(),
-                null, null, null, 1001, null, 0), changesAt)));
+                null, null, null, 1001, null, 0, null, null, null, List.of(), List.of(), List.of(),
+                LocalDate.of(2026, 12, 16), LocalDate.of(2027, 1, 15)), changesAt)));
     }
 
     private WebPage page(String day, String service) {
@@ -117,6 +118,19 @@ class SalonWebPageTest {
         assertThat(page(null, null).keepSeconds()).isEqualTo(5);
     }
 
+    /** Midnight in India: 18:30 UTC. */
+    @Test
+    void aServiceWithoutADayIsToday() {
+        assertThat(page(null, null).day()).isNull();
+        assertThat(page(null, SHAVE.toString()).day().asked()).isEqualTo(LocalDate.of(2026, 12, 16));
+        clock.set(Instant.parse("2026-12-16T18:29:50Z"));
+        assertThat(page(null, SHAVE.toString()).day().asked()).isEqualTo(LocalDate.of(2026, 12, 16));
+        clock.set(Instant.parse("2026-12-16T18:30:01Z"));
+        assertThat(page(null, SHAVE.toString()).day().asked()).as("though yesterday's is still kept")
+                .isEqualTo(LocalDate.of(2026, 12, 17));
+        verify(reads).day(SALON, LocalDate.of(2026, 12, 17), SHAVE);
+    }
+
     @Test
     void whileItTakesNoBookingsNoDayIsWorkedOut() {
         live(false, NOW.plusSeconds(600));
@@ -150,12 +164,12 @@ class SalonWebPageTest {
     void oneVisitorCantUseUpEverybodysReads() {
         page(null, null);
         verify(door, times(1)).count();
-        // Kept answers, made-up services and days: nothing more than one past and one far day is worked out
+        // Kept answers, made-up services and days: nothing more than today and one past day is worked out
         for (int i = 1; i <= 200; i++) {
             page(null, UUID.randomUUID().toString());
             page(LocalDate.of(1900, 1, 1).plusDays(i).toString(), UUID.randomUUID().toString());
         }
-        verify(door, times(2)).count();
+        verify(door, times(3)).count();
         // Made-up links: never counted with the real ones, and past their own number not even looked up; "try again", not
         // "gone", as a salon approved a moment ago may be behind one
         doThrow(new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "x")).when(door).countUnknown();
@@ -163,7 +177,7 @@ class SalonWebPageTest {
             assertThat(gone(UUID.randomUUID().toString())).isEqualTo("TOO_MANY_REQUESTS");
         }
         assertThat(gone("bbbbbbb")).isEqualTo("TOO_MANY_REQUESTS");
-        verify(door, times(2)).count();
+        verify(door, times(3)).count();
         verify(links, never()).find(anyString());
         verify(reads, times(1)).facts(any());
         assertThat(page(null, null).name()).isEqualTo("Sharma Hair");

@@ -131,6 +131,7 @@ class SalonWebPageIntegrationTest {
     static void containers(DynamicPropertyRegistry registry) {
         TestContainers.register(registry);
         registry.add("app.salon.web-page.secret", () -> SECRET);
+        registry.add("app.policy.salon-address-version", () -> "2026-12-20");
     }
 
     @Autowired Environment environment;
@@ -180,7 +181,12 @@ class SalonWebPageIntegrationTest {
         Map<?, ?> page = (Map<?, ?>) ok(r);
         assertThat(keys(page)).containsExactlyInAnyOrder("id", "name", "area", "city", "category", "rating", "hours",
                 "takingBookings", "pausedUntil", "mapLink", "services", "registration", "frontPhotoUrl",
-                "insidePhotoUrls", "previewPhotoUrl", "card", "link", "shopNumber", "day", "keepSeconds");
+                "insidePhotoUrls", "previewPhotoUrl", "card", "link", "shopNumber", "day", "keepSeconds", "address", "level",
+                "brand", "praise", "week", "holidays", "today", "bookableUntil");
+        assertThat(field(page, "address")).as("its owner hasn't agreed to that").isNull();
+        assertThat(field(page, "level")).isNull();
+        assertThat(field(page, "brand")).isNull();
+        assertThat(field(page, "praise")).isEqualTo(List.of());
         assertThat(field(page, "card")).isNull();
         assertThat(field(page, "link")).isNull();
         assertThat(field(page, "id")).isEqualTo(salon.toString());
@@ -345,15 +351,17 @@ class SalonWebPageIntegrationTest {
     // ---------- the day ----------
 
     @Test
-    void aFreeDayNamesThreeTimesNeverHowManyThereAre() {
+    void aFreeDayHasEveryStartAndTheThreeTheFirstPageReads() {
         Object page = ok(page("?day=" + THURSDAY + "&service=" + haircut));
         assertThat(field(page, "keepSeconds")).isEqualTo(60);
         Object day = field(page, "day");
-        assertThat(keys(day)).containsExactlyInAnyOrder("asked", "state", "free");
+        assertThat(keys(day)).containsExactlyInAnyOrder("asked", "state", "free", "days");
         assertThat(field(day, "asked")).isEqualTo(THURSDAY);
         assertThat(field(day, "state")).isEqualTo("FREE");
         Object free = field(day, "free");
-        assertThat(keys(free)).containsExactlyInAnyOrder("date", "service", "times");
+        assertThat(keys(free)).containsExactlyInAnyOrder("date", "service", "times", "starts");
+        List<String> starts = starts(day);
+        assertThat(starts).hasSize(43).startsWith("10:00 20000", "10:15 20000", "10:30 20000").endsWith("20:30 20000");
         assertThat(field(free, "date")).isEqualTo(THURSDAY);
         assertThat(field(field(free, "service"), "name")).isEqualTo("Haircut");
         assertThat(times(day)).containsExactly("10:00 20000", "10:30 20000", "11:00 20000");
@@ -361,6 +369,8 @@ class SalonWebPageIntegrationTest {
 
         // The same times as the app offers, which leaves out what is taken
         booked("2026-12-17T10:00", "2026-12-17T10:45");
+        assertThat(starts(field(ok(page("?day=" + THURSDAY + "&service=" + haircut)), "day"))).hasSize(40)
+                .startsWith("10:45 20000", "11:00 20000");
         assertThat(times(field(ok(page("?day=" + THURSDAY + "&service=" + haircut)), "day")))
                 .containsExactly("10:45 20000", "11:15 20000", "11:45 20000");
         // Today: not before the salon's half an hour's notice
@@ -462,6 +472,119 @@ class SalonWebPageIntegrationTest {
         assertThat(read("/web/salons/" + test, SECRET).status()).isEqualTo(404);
     }
 
+    @Test
+    void theNextDaysEachSayHowTheyLookForThisService() {
+        closed("2026-12-19");
+        booked("2026-12-18T10:00", "2026-12-18T21:00");
+        Object page = ok(page("?service=" + haircut));
+        assertThat(field(page, "today")).isEqualTo("2026-12-16");
+        assertThat(field(page, "bookableUntil")).isEqualTo("2026-12-23");
+        Object day = field(page, "day");
+        assertThat(field(day, "asked")).as("a service without a day: today").isEqualTo("2026-12-16");
+        assertThat(field(day, "state")).isEqualTo("FREE");
+        assertThat(days(day)).containsExactly("16 FREE", "17 FREE", "18 FULL", "19 CLOSED", "20 FREE", "21 FREE", "22 FREE",
+                "23 FREE");
+        // Room for a haircut, none for two hours of colour
+        jdbc.update("DELETE FROM appointments WHERE kind = 'BOOKING'");
+        booked("2026-12-18T11:00", "2026-12-18T20:30");
+        assertThat(days(field(ok(page("?service=" + haircut)), "day"))).contains("18 FREE");
+        assertThat(days(field(ok(page("?service=" + colour)), "day"))).contains("18 FULL");
+        // Thirty days ahead: two weeks of them
+        jdbc.update("INSERT INTO salon_settings (shop_id, min_lead_min, max_days_ahead, version, updated_at) VALUES (?, 30, 30, 0, "
+                + "now()) ON CONFLICT (shop_id) DO UPDATE SET max_days_ahead = 30", salon);
+        jdbc.update("UPDATE salon_versions SET version = version + 1, setup_version = setup_version + 1 WHERE shop_id = ?", salon);
+        page = ok(page("?service=" + haircut));
+        assertThat(field(page, "bookableUntil")).isEqualTo("2027-01-15");
+        assertThat(days(field(page, "day"))).hasSize(14).endsWith("29 FREE");
+        assertThat(field(ok(page("")), "day")).as("neither a day nor a service").isNull();
+    }
+
+    @Test
+    void closedTodayOrOverForTodayNamesTheFirstFreeDayWithAllItsTimes() {
+        CLOCK.set(at("2026-12-16T21:30"));
+        Object day = field(ok(page("?service=" + haircut)), "day");
+        assertThat(field(day, "asked") + " " + field(day, "state")).isEqualTo("2026-12-16 OVER");
+        assertThat(days(day)).startsWith("16 OVER", "17 FREE");
+        assertThat(field(field(day, "free"), "date")).isEqualTo(THURSDAY);
+        assertThat(starts(day)).hasSize(43);
+        // Five minutes after midnight in India, still the 16th in UTC
+        CLOCK.set(at("2026-12-17T00:05"));
+        Object page = ok(page("?service=" + haircut));
+        assertThat(field(page, "today")).isEqualTo(THURSDAY);
+        assertThat(field(field(page, "day"), "asked") + " " + field(field(page, "day"), "state")).isEqualTo(THURSDAY + " FREE");
+        CLOCK.set(at("2026-12-17T12:00"));
+        closed(THURSDAY);
+        page = ok(page("?service=" + haircut));
+        assertThat(field(field(page, "hours"), "closedToday")).isEqualTo(true);
+        assertThat(field(page, "holidays")).isEqualTo(List.of(THURSDAY));
+        day = field(page, "day");
+        assertThat(field(day, "state")).isEqualTo("CLOSED");
+        assertThat(days(day)).startsWith("17 CLOSED", "18 FREE");
+        assertThat(field(field(day, "free"), "date")).isEqualTo("2026-12-18");
+    }
+
+    @Test
+    void theWeekIsTheSalonsNotOneServicesStaff() {
+        List<Map<String, Object>> open = new ArrayList<>(week());
+        open.remove(1);   // Tuesday
+        ok(put("/salon/hours", Map.of("days", open), owner));
+        List<?> week = (List<?>) field(ok(page("")), "week");
+        assertThat(week).hasSize(7);
+        assertThat(week.get(0)).isEqualTo(map("day", 1, "open", "10:00", "close", "21:00"));
+        assertThat(week.get(1)).isEqualTo(map("day", 2, "open", null, "close", null));
+        closed("2026-12-20");
+        closed("2027-02-01");
+        assertThat(field(ok(page("")), "holidays")).as("as far as it takes bookings").isEqualTo(List.of("2026-12-20"));
+        // The same as in the app
+        Object inApp = ok(get("/salons/" + salon, person()));
+        assertThat((List<?>) field(inApp, "hours")).hasSize(6);
+        assertThat(field(inApp, "closedDates")).isEqualTo(List.of("2026-12-20"));
+        // Paused: all of it stays, but no day
+        ok(post("/salon/pause", Map.of("until", at("2026-12-16T18:00").toString()), owner));
+        Object paused = ok(page("?service=" + haircut));
+        assertThat(field(paused, "day")).isNull();
+        assertThat((List<?>) field(paused, "week")).hasSize(7);
+        assertThat((List<?>) field(paused, "services")).hasSize(2);
+    }
+
+    @Test
+    void aSalonWithoutAnyHours() {
+        jdbc.update("DELETE FROM salon_hours WHERE shop_id = ?", salon);
+        jdbc.update("DELETE FROM staff_hours WHERE staff_id = ?", ravi);
+        jdbc.update("UPDATE salon_versions SET version = version + 1, setup_version = setup_version + 1 WHERE shop_id = ?", salon);
+        Object page = ok(page("?service=" + haircut));
+        assertThat(field(page, "week")).isEqualTo(List.of());
+        assertThat(field(field(page, "hours"), "openNow")).isNull();
+        Object day = field(page, "day");
+        assertThat(field(day, "state")).isEqualTo("CLOSED");
+        assertThat(field(day, "free")).isNull();
+        assertThat(days(day)).allMatch(d -> d.endsWith("CLOSED"));
+    }
+
+    /** Anybody can read the page: a lady who runs a parlour at home must have agreed to that first. */
+    @Test
+    void theStreetIsThereOnceItsOwnerAgreedToThePolicyThatSaysSo() {
+        agrees(owner, "PARTNER", "2026-12-19");
+        agrees(owner, "CUSTOMER", "2026-12-20");
+        agrees(person(), "PARTNER", "2026-12-20");
+        assertThat(field(ok(page("")), "address")).isNull();
+        agrees(owner, "PARTNER", "2027-01-04");
+        assertThat(field(ok(page("")), "address")).isEqualTo(map("line", "Shop 4, Main Road", "area", "Kondapur", "city",
+                "Hyderabad", "pincode", "500084"));
+    }
+
+    @Test
+    void whatCustomersPraiseFromFiveRatingsOn() {
+        rated(4, 18);
+        jdbc.update("UPDATE salon_rating_totals SET clean = 4, on_time = 1 WHERE shop_id = ?", salon);
+        assertThat(field(ok(page("")), "praise")).as("one of them would know who").isEqualTo(List.of());
+        jdbc.update("UPDATE salon_rating_totals SET ratings = 5 WHERE shop_id = ?", salon);
+        jdbc.update("UPDATE shops SET level = 'PREMIUM' WHERE id = ?", salon);
+        Object page = ok(page(""));
+        assertThat(field(page, "praise")).isEqualTo(List.of(map("tag", "CLEAN", "count", 4), map("tag", "ON_TIME", "count", 1)));
+        assertThat(field(page, "level")).isEqualTo("PREMIUM");
+    }
+
     // ---------- offers ----------
 
     @Test
@@ -485,6 +608,7 @@ class SalonWebPageIntegrationTest {
         Object day = field(page, "day");
         assertThat(field(field(field(day, "free"), "service"), "offer")).isEqualTo(offer);
         assertThat(times(day)).containsExactly("10:00 16000", "10:30 16000", "11:00 20000");
+        assertThat(starts(day)).startsWith("10:00 16000", "10:15 16000", "10:30 16000", "10:45 16000", "11:00 20000");
         // Another day, and that day once its hours are full, have no offer to name
         assertThat(field(field(field(field(ok(page("?day=2026-12-18&service=" + haircut)), "day"), "free"), "service"),
                 "offer")).isNull();
@@ -558,6 +682,7 @@ class SalonWebPageIntegrationTest {
     @Test
     void aLinkOpenedByAHundredPeopleIsReadOnce() throws Exception {
         String path = "/web/salons/" + salon + "?day=" + THURSDAY;
+        rated(5, 23);
         CLOCK.advance(Duration.ofMinutes(5));
         STATEMENTS.set(0);
         assertThat(read(path, SECRET).status()).isEqualTo(200);
@@ -608,6 +733,22 @@ class SalonWebPageIntegrationTest {
     private static List<String> times(Object day) {
         return ((List<?>) field(field(day, "free"), "times")).stream()
                 .map(t -> field(t, "time") + " " + field(t, "pricePaise")).toList();
+    }
+
+    private static List<String> starts(Object day) {
+        return ((List<?>) field(field(day, "free"), "starts")).stream()
+                .map(t -> field(t, "time") + " " + field(t, "pricePaise")).toList();
+    }
+
+    /** "16 FREE", "17 FULL"... */
+    private static List<String> days(Object day) {
+        return ((List<?>) field(day, "days")).stream()
+                .map(d -> field(d, "date").toString().substring(8) + " " + field(d, "state")).toList();
+    }
+
+    private void agrees(UUID who, String side, String version) {
+        jdbc.update("INSERT INTO policy_consents (user_id, side, version, adult, accepted_at) VALUES (?, ?, ?, true, now())", who,
+                side, version);
     }
 
     private static Object service(Object page, UUID id) {
