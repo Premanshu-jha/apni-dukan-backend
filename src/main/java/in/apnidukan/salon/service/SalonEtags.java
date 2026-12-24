@@ -36,7 +36,11 @@ import java.util.regex.Pattern;
 @Component
 public class SalonEtags {
 
-    public static final String DAY = "day";
+    /**
+     * The number goes up whenever the day's answer gets a new field: a tag from the server before it then matches
+     * nothing, and the app gets the whole new answer. day2: mayAddWalkIns.
+     */
+    public static final String DAY = "day2";
     public static final String UPCOMING = "upcoming";
 
     /** "s1-<validUntil, epoch seconds>-<fingerprint>", quoted as HTTP wants. */

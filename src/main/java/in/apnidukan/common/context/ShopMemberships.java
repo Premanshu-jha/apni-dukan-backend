@@ -32,8 +32,9 @@ public interface ShopMemberships {
      * profile with another phone is replaced. The caller holds the profile's lock. Returns the phone as stored.
      * 400 INVALID_PHONE / VALIDATION_FAILED (own number); 409 ALREADY_A_MEMBER (already in this salon),
      * 409 INVITE_PENDING (this phone has another invitation waiting here); 429 after 20 invitations a day.
+     * @param walkIns he may add walk-ins once he accepts; null: no, or as the waiting invitation for this phone says
      */
-    String inviteBarber(UUID shopId, UUID ownerId, UUID staffId, String phone);
+    String inviteBarber(UUID shopId, UUID ownerId, UUID staffId, String phone, Boolean walkIns);
 
     /** Cancels the barber profile's waiting sign-in invitation, if any (the caller holds the profile's lock). */
     void cancelBarberInvite(UUID shopId, UUID staffId, UUID by);

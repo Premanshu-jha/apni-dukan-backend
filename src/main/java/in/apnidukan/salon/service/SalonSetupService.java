@@ -403,7 +403,7 @@ public class SalonSetupService {
         staff.saveAndFlush(barber);
         joinClosedDays(salon, barber, userId);
         if (in.phone() != null && !in.phone().isBlank()) {
-            link(salon, barber, in.phone(), userId);
+            link(salon, barber, in.phone(), null, userId);
         }
         return staffResponse(barber);
     }
@@ -446,15 +446,16 @@ public class SalonSetupService {
      * or not the number has an account, and his profile shows the phone as invitedPhone. He signs in with the normal
      * OTP, accepts (GET /me/invites) and then sees his own day. 409 LOGIN_EXISTS if he already has a sign-in (unlink
      * it first); a waiting invitation with another phone is replaced.
+     * @param walkIns he may add walk-ins once he accepts; null: no, or as the waiting invitation for this phone says
      */
     @Transactional
-    public StaffResponse linkLogin(UUID userId, UUID staffId, String phone) {
+    public StaffResponse linkLogin(UUID userId, UUID staffId, String phone, Boolean walkIns) {
         Membership salon = owner(userId);
         SalonStaff barber = lockBarber(staffId, salon);
         if (!barber.isActive()) {
             throw new ApiException(HttpStatus.CONFLICT, "STAFF_INACTIVE", "Switch this person on first.");
         }
-        link(salon, barber, phone, userId);
+        link(salon, barber, phone, walkIns, userId);
         return staffResponse(barber);
     }
 
@@ -556,12 +557,12 @@ public class SalonSetupService {
     }
 
     /** The caller holds the barber's lock (taken before the invitation's, the order accepting takes them in). */
-    private void link(Membership salon, SalonStaff barber, String phone, UUID by) {
+    private void link(Membership salon, SalonStaff barber, String phone, Boolean walkIns, UUID by) {
         if (barber.getUserId() != null) {
             throw new ApiException(HttpStatus.CONFLICT, "LOGIN_EXISTS",
                     "This person already has a sign-in. Remove it first to use another phone.");
         }
-        memberships.inviteBarber(salon.shopId(), by, barber.getId(), phone);   // he joins when he accepts
+        memberships.inviteBarber(salon.shopId(), by, barber.getId(), phone, walkIns);   // he joins when he accepts
     }
 
     /** The salon's barber, locked; 404 if there's no such barber or he was removed. */

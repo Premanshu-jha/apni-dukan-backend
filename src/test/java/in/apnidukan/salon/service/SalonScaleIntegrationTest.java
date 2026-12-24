@@ -305,6 +305,35 @@ class SalonScaleIntegrationTest {
     }
 
     @Test
+    void whoMayAddWalkInsIsPartOfTheDaysTag() throws Exception {
+        addHelper("9000000301");
+        UUID helper = userWithPhone("9000000301");
+        Reply before = get("/salon/day", helper);
+        assertThat(field(before.body(), "mayAddWalkIns")).isEqualTo(false);
+        assertThat(getWithTag("/salon/day", token(helper), etag(before)).status()).isEqualTo(304);
+        put("/salon/members/" + helper + "/walk-in-access", Map.of("allowed", true), owner);
+        Reply given = getWithTag("/salon/day", token(helper), etag(before));
+        assertThat(given.status()).isEqualTo(200);
+        assertThat(given.text()).contains("\"mayAddWalkIns\":true");
+        put("/salon/members/" + helper + "/walk-in-access", Map.of("allowed", false), owner);
+        assertThat(getWithTag("/salon/day", token(helper), given.etag()).text()).contains("\"mayAddWalkIns\":false");
+
+        // A tag from the server before the field ("day"): the whole new answer, though the salon hasn't changed since
+        String now = etag(get("/salon/day", owner));
+        String until = now.split("-")[1];
+        assertThat(tagOf("day2", until)).as("made as the server makes it").isEqualTo(now);
+        assertThat(getWithTag("/salon/day", token(owner), tagOf("day", until)).status()).isEqualTo(200);
+    }
+
+    private String tagOf(String kind, String until) throws Exception {
+        String what = String.join("|", kind, salon.toString(), Long.toString(versions()[0]), owner.toString(), "OWNER",
+                "date=", until);
+        byte[] hash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(what.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return "\"s1-" + until + "-" + java.util.HexFormat.of().formatHex(hash, 0, 16) + "\"";
+    }
+
+    @Test
     void timeAloneChangesTheAnswerOnlyAtAStartAnEndOrMidnightAndThenTheTagStops() {
         UUID b = id(book(customer, at("11:00")));   // 11:00-11:30
         CLOCK.set(at("10:58"));

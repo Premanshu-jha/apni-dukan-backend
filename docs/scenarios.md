@@ -2130,3 +2130,27 @@ Tests: `SAI` = `SalonAdsIntegrationTest`, `ATT` = `AdTurnTest`, `CST` = `CardSal
 | 44.36 | A test salon's ad; an ad of an owner who left | Only for test accounts; for nobody | SAI `aTestSalons…` | OK-tested |
 | 44.37 | Sixty-one times Home in a minute | 429, the list still opens | SAI `sixtyHomes…` | OK-tested |
 | 44.38 | She saw an ad at 23:50; opens Home at 0:10 | The next one | ATT `theDayEnds…` | OK-tested |
+
+## 45. After the first real walk through both apps (V295; `fix/real-walk-2026-12`)
+
+Tests: `SOI` = `ShopOwnershipIntegrationTest`, `SBI` = `SalonBookingIntegrationTest`, `LGI` = `LanguagesIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 45.1 | The owner invites a helper who may add walk-ins, then signs out; she accepts from her phone | She may add walk-ins at once; before her yes nobody has access | SOI `walkInAccessComesWithTheInvitation` | OK-tested |
+| 45.2 | He changes his mind before she answers; asks again without saying | The waiting invitation is changed; it stays as it is | SOI same | OK-tested |
+| 45.3 | He changes it at the very moment she accepts | One after the other: no access if he was first, else he is told she is a member | SOI `changingItWhile…` | OK-tested |
+| 45.4 | Declined, taken back, run out; she works in another shop | Nothing is given; the next invitation starts without it; it waits with its choice | SOI `anInvitationThatCame…` | OK-tested |
+| 45.5 | She accepts twice, after he took the access back; he invites a member again | 409; access isn't given again | SOI `walkInAccessComesWithTheInvitation` | OK-tested |
+| 45.6 | She left, and is invited again | No access from before | SOI same | OK-tested |
+| 45.7 | A staff member's own sign-in with walk-ins | As for a helper | SOI `walkInAccessComesWithAStaff…` | OK-tested |
+| 45.8 | The salon is handed over or closed while an invitation waits | All of them go, as before | SOI (cancelAll, unchanged) | OK-tested |
+| 45.9 | A kirana's owner sends `walkIns: true` | 400 | SOI `anInvitationThatCame…` | OK-tested |
+| 45.10 | A helper has Today open while the owner gives or takes the access | The next poll says so (`mayAddWalkIns`) | SBI `onlyTheOwnerAndPeople…` | OK-tested |
+| 45.11 | The salon takes back a no-show; an installed app, the next one | The same stored words; the code | SBI `aNoShowIsUndone…` | OK-tested |
+| 45.12 | A salon is approved or sent back; a kirana | "Your salon ..."; "Your shop ..." | LGI, `SubscriptionIntegrationTest`, `KiranaStockIntegrationTest` | OK-tested |
+| 45.13 | Access was given at the very moment she left; she is invited again without it, or with it | None; given anew by this owner | SOI `acceptingWritesWhat…` | OK-tested |
+| 45.14 | The old owner invites a helper or a staff member while the hand-over is being accepted | 403 `OWNER_ONLY`; no invitation is left | SOI `theOldOwnerCannotInvite…` | OK-tested |
+| 45.15 | The owner switches walk-ins on and off at a waiting invitation, also with the day's 20 used up | Changed each time; the 20 aren't touched; a new number is 429 | SOI `changingTheWalkIns…` | OK-tested |
+| 45.16 | The messages to the person invited and to the owner, with and without walk-ins | With: they see everyone's day | SOI `theMessagesSay…`, `NoticeTextsTest` | OK-tested |
+| 45.17 | A phone holds the day's tag from the server before, or from before the access changed | 200 with the new answer, never a 304 | `SalonScaleIntegrationTest` `whoMayAddWalkIns…` | OK-tested |

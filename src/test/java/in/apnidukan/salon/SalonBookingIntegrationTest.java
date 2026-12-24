@@ -1302,8 +1302,16 @@ class SalonBookingIntegrationTest {
         assertThat(refused.status()).isEqualTo(403);
         assertThat(field(refused.body(), "code")).isEqualTo("WALK_INS_NOT_ALLOWED");
 
+        // The day screen says so, the whole day and what changed since, at once when the owner changes it
+        assertThat(field(get("/salon/day", owner).body(), "mayAddWalkIns")).isEqualTo(true);
+        Object day = get("/salon/day", helper).body();
+        assertThat(field(day, "mayAddWalkIns")).isEqualTo(false);
+        String since = "/salon/day?since=" + field(day, "seq");
+        assertThat(field(get(since, helper).body(), "mayAddWalkIns")).as("nothing changed").isEqualTo(false);
+
         Reply granted = put("/salon/members/" + helper + "/walk-in-access", Map.of("allowed", true), owner);
         assertThat(granted.status()).as(granted.text()).isEqualTo(200);
+        assertThat(field(get(since, helper).body(), "mayAddWalkIns")).isEqualTo(true);
         assertThat(walkIn(helper, List.of(haircut), sunil, UUID.randomUUID()).status()).isEqualTo(201);
         assertThat(put("/salon/members/" + helper + "/walk-in-access", Map.of("allowed", true), helper).status())
                 .isEqualTo(403);   // only the owner gives access
@@ -2250,6 +2258,10 @@ class SalonBookingIntegrationTest {
         assertThat(undone.status()).as(undone.text()).isEqualTo(200);
         assertThat(field(undone.body(), "status")).isEqualTo("CANCELLED_BY_SALON");
         assertThat(field(undone.body(), "cancelReason")).isEqualTo("No-show undone");
+        // The customer: installed apps compare the words, the next ones the code
+        Object hers = get("/bookings/" + b, customer).body();
+        assertThat(field(hers, "cancelReason")).isEqualTo("No-show undone");
+        assertThat(field(hers, "cancelReasonCode")).isEqualTo("NO_SHOW_UNDONE");
         assertThat(count("customer_strikes")).isZero();
         assertThat(count("appointment_events WHERE event = 'NO_SHOW_UNDONE' AND detail = 'strike removed'"))
                 .isEqualTo(1);

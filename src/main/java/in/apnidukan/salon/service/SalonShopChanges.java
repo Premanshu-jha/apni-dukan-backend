@@ -184,6 +184,15 @@ class SalonShopChanges implements ShopChangeListener {
         staff.saveAndFlush(barber);
     }
 
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void walkInsDecided(UUID shopId, UUID userId, boolean allowed, UUID by) {
+        access.revokeWalkIns(shopId, userId);   // first in both cases: what is there now says who gave it, and when
+        if (allowed) {
+            access.grantWalkIns(shopId, userId, by, clock.instant());
+        }
+    }
+
     /**
      * Runs inside the shop change's transaction: if that rolls back, the old reminders stay. Every pending reminder of
      * the salon's bookings still to come is written again with the new place, in one statement (the bookings are never

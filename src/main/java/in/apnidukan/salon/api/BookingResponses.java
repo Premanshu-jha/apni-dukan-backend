@@ -422,6 +422,7 @@ public final class BookingResponses {
      * @param barberChanged   they asked for someone, and the salon gave the booking to another barber: they can keep
      *                        it, move it or cancel it (a cancel is then never late: lateCancelFrom is the start). False again once
      *                        they keep it
+     * @param cancelReasonCode null: cancelReason is what somebody typed, or none
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -431,7 +432,13 @@ public final class BookingResponses {
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
                               MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
-                              String salonPhotoUrl, Long totalLowestPricePaise) {
+                              String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode) {
+
+        /** Why it was cancelled, where the app has words of its own. */
+        public enum CancelReasonCode {
+            /** It was a no-show, and the salon took that back: the strike is gone. */
+            NO_SHOW_UNDONE
+        }
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
@@ -439,7 +446,7 @@ public final class BookingResponses {
                     ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
                     lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
-                    barberChanged, salonPhotoUrl, totalLowestPricePaise);
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode);
         }
     }
 
@@ -595,9 +602,10 @@ public final class BookingResponses {
      *                     written: replace by id (or add to the barber's column by staffId); null in full answers
      * @param removed      a delta's appointment ids that are no longer on this board (moved to another day or barber,
      *                     a removed block): drop them if shown; null in full answers
+     * @param mayAddWalkIns whether the caller may add walk-ins: the owner, and those he gave it to
      */
     public record DayView(LocalDate date, List<BarberColumn> barbers, UUID myStaffId, boolean full, String seq,
-                          long setupVersion, List<AppointmentView> changed, List<UUID> removed) {
+                          long setupVersion, List<AppointmentView> changed, List<UUID> removed, boolean mayAddWalkIns) {
     }
 
     /**

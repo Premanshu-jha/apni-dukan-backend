@@ -147,7 +147,7 @@ public final class BookingRequests {
     public record WalkInAccess(@NotNull Boolean allowed) {
     }
 
-    /** Link a barber's sign-in: his 10-digit mobile number. He then signs in with it as usual. */
-    public record LinkLogin(@NotBlank @Size(max = 20) String phone) {
+    /** Link a barber's sign-in: his 10-digit mobile number. He then signs in with it as usual. walkIns: he may add walk-ins once he accepts. */
+    public record LinkLogin(@NotBlank @Size(max = 20) String phone, Boolean walkIns) {
     }
 }

@@ -275,7 +275,7 @@ public class SalonDayService {
         if (cursor.isPresent() && nothingSince(cursor.get(), board, now)) {
             // The counter unchanged and no waiting start passed: nothing at all changed, and nothing else is read
             return new DayView(day, null, c.staffId(), false, cursor(false, day, board, now,
-                    cursor.get().validUntil()), board.setupVersion(), List.of(), List.of());
+                    cursor.get().validUntil()), board.setupVersion(), List.of(), List.of(), c.walkIns());
         }
         Instant dayFrom = Availability.dayStart(day);
         Instant dayTo = Availability.dayStart(day.plusDays(1));
@@ -295,7 +295,7 @@ public class SalonDayService {
         List<AppointmentView> views = changed.isEmpty() ? List.of() : views(c, List.copyOf(changed.values()));
         Instant validUntil = appointments.nextChange(c.shopId(), now, dayFrom, dayTo, false).orElse(dayTo);
         return new DayView(day, null, c.staffId(), false, cursor(false, day, board, now, validUntil),
-                board.setupVersion(), views, delta.get().removed());
+                board.setupVersion(), views, delta.get().removed(), c.walkIns());
     }
 
     /**
@@ -475,7 +475,7 @@ public class SalonDayService {
                 .map(Appointment::startsAt).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(to);
         return new Built(new DayView(day, columns, c.staffId(), true, cursor(false, day, board, now, validUntil),
                 board.setupVersion(),
-                null, null), all);
+                null, null, c.walkIns()), all);
     }
 
     /** What the day screen's tag says about the request: the date asked for (none = today). */
@@ -944,6 +944,9 @@ public class SalonDayService {
         return salonView(c, appointments.find(a.id()).orElseThrow());
     }
 
+    /** The reason stored then: installed customer apps compare it, so it never changes (BookingView.cancelReasonCode). */
+    static final String NO_SHOW_UNDONE = "No-show undone";
+
     /**
      * Undo a No-show (owner or helper, within 24 hours of the start): the customer's strike is taken back, the booking
      * is closed as cancelled by the salon ("No-show undone"), and the customer is told the missed booking no longer
@@ -959,7 +962,7 @@ public class SalonDayService {
             throw wrongStatus("Too late to undo here (more than 24 hours). Clozest support can still remove the "
                     + "customer's strike.", Map.of("reason", "TOO_LATE"));
         }
-        if (!appointments.undoNoShow(a.id(), AppointmentStatus.CANCELLED_BY_SALON, "No-show undone", now)) {
+        if (!appointments.undoNoShow(a.id(), AppointmentStatus.CANCELLED_BY_SALON, NO_SHOW_UNDONE, now)) {
             throw changed();
         }
         boolean hadStrike = a.isBooking() && strikes.remove(a.id());

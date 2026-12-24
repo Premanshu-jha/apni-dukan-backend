@@ -487,7 +487,7 @@ public class ShopAdminService {
                     "Our field team checked the changes to " + name + ". Nothing more to do.",
                     Text.of("SHOP_RECHECKED", Map.of("name", name)));
         } else if (shop.getType() == in.apnidukan.shops.domain.ShopType.SALON) {
-            tellOwner(shop, "SHOP_APPROVED", "Your shop is live",
+            tellOwner(shop, "SHOP_APPROVED", "Your salon is live",
                     name + " is approved. Customers nearby can find it now."
                             + trialEnds.map(ends -> " Your free trial, with everything in Clozest Pro, runs until "
                                     + SubscriptionService.day(ends) + ". "
@@ -495,7 +495,7 @@ public class ShopAdminService {
                                     + "Clozest Start ₹" + start + ", Clozest Grow ₹" + grow + " or Clozest Pro ₹" + pro
                                     + " a month. Nothing to pay now.")
                                     .orElse(""),
-                    Text.of("SHOP_APPROVED", Map.of("name", name, "trial", trialEnds.<Object>map(ends ->
+                    Text.of("SALON_APPROVED", Map.of("name", name, "trial", trialEnds.<Object>map(ends ->
                             Text.of("SHOP_APPROVED.trialPlan", Map.of("day", SubscriptionService.dayValue(ends),
                                     "start", start, "grow", grow, "pro", pro))).orElse(""))));
         } else {
@@ -570,9 +570,10 @@ public class ShopAdminService {
                 issues(checklist), reasons.codes());
         dashboardCounts.clearAfterCommit();
         String name = shop.details().name();
-        tellOwner(shop, "SHOP_NOT_APPROVED", "Your shop needs a change",
+        boolean salon = shop.getType() == in.apnidukan.shops.domain.ShopType.SALON;
+        tellOwner(shop, "SHOP_NOT_APPROVED", salon ? "Your salon needs a change" : "Your shop needs a change",
                 name + " wasn't approved yet: " + reasons.english() + " Fix it in the app and submit again.",
-                Text.of("SHOP_NOT_APPROVED", Map.of("name", name, "reason", reasons.value())));
+                Text.of(salon ? "SALON_NOT_APPROVED" : "SHOP_NOT_APPROVED", Map.of("name", name, "reason", reasons.value())));
         return view(shop);
     }
 

@@ -587,6 +587,233 @@ class ShopOwnershipIntegrationTest {
                 .isEqualTo("ALREADY_IN_A_SHOP");
     }
 
+    /** Kept with the invitation: from whichever phone, it is given when they accept, and only then. */
+    @Test
+    void walkInAccessComesWithTheInvitation() {
+        UUID sita = person("9000000701");
+        Map<String, Object> asked = Map.of("phone", "9000000701", "walkIns", true);
+        assertThat(field(post("/shops/me/helpers", asked, helper).body(), "code")).isEqualTo("OWNER_ONLY");
+        Reply invited = post("/shops/me/helpers", asked, owner);
+        assertThat(field(field(invited.body(), "invite"), "walkIns")).isEqualTo(true);
+        assertThat(walkIns("/shops/me/invites", owner)).containsExactly(true);
+        assertThat(walkIns("/me/invites", sita)).containsExactly(true);
+        assertThat(access(sita)).as("not before the yes").isZero();
+        // Asked again: as it is; with another answer: changed, and still one invitation
+        post("/shops/me/helpers", Map.of("phone", "9000000701"), owner);
+        assertThat(walkIns("/shops/me/invites", owner)).containsExactly(true);
+        post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", false), owner);
+        assertThat(walkIns("/me/invites", sita)).containsExactly(false);
+        Reply last = post("/shops/me/helpers", asked, owner);
+        assertThat(inviteId(last)).isEqualTo(inviteId(invited));
+
+        assertThat(post("/me/invites/" + inviteId(last) + "/accept", Map.of(), sita).status()).isEqualTo(200);
+        assertThat(access(sita)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT granted_by FROM walk_in_access WHERE user_id = ?", UUID.class, sita)).isEqualTo(owner);
+        assertThat(field(get("/salon/day", sita).body(), "mayAddWalkIns")).isEqualTo(true);
+        // The owner takes it back; accepting twice, or inviting a member, gives nothing again
+        put("/salon/members/" + sita + "/walk-in-access", Map.of("allowed", false), owner);
+        assertThat(field(post("/me/invites/" + inviteId(last) + "/accept", Map.of(), sita).body(), "code"))
+                .isEqualTo("INVITE_GONE");
+        assertThat(field(post("/shops/me/helpers", asked, owner).body(), "code")).isEqualTo("ALREADY_A_MEMBER");
+        assertThat(access(sita)).isZero();
+        // Left, and invited again without it
+        put("/salon/members/" + sita + "/walk-in-access", Map.of("allowed", true), owner);
+        assertThat(delete("/shops/me/helpers/" + sita, owner).status()).isEqualTo(200);
+        UUID back = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000701"), owner));
+        assertThat(post("/me/invites/" + back + "/accept", Map.of(), sita).status()).isEqualTo(200);
+        assertThat(access(sita)).isZero();
+    }
+
+    @Test
+    void walkInAccessComesWithAStaffMembersSignIn() {
+        UUID sunil = id(post("/salon/staff", Map.of("name", "Sunil"), owner));
+        UUID his = person("9000000802");
+        String login = "/salon/staff/" + sunil + "/login";
+        assertThat(put(login, Map.of("phone", "9000000802", "walkIns", true), helper).status()).isEqualTo(403);
+        assertThat(put(login, Map.of("phone", "9000000802"), owner).status()).isEqualTo(200);
+        assertThat(walkIns("/me/invites", his)).containsExactly(false);
+        assertThat(put(login, Map.of("phone", "9000000802", "walkIns", true), owner).status()).isEqualTo(200);
+        assertThat(walkIns("/me/invites", his)).containsExactly(true);
+        UUID invite = jdbc.queryForObject("SELECT id FROM shop_invites WHERE to_phone = '9000000802'", UUID.class);
+        assertThat(post("/me/invites/" + invite + "/accept", Map.of(), his).status()).isEqualTo(200);
+        assertThat(access(his)).isEqualTo(1);
+        assertThat(field(get("/salon/day", his).body(), "mayAddWalkIns")).isEqualTo(true);
+    }
+
+    /** Declined, taken back, run out, in another shop, or the salon handed over: nothing is left of it. */
+    @Test
+    void anInvitationThatCameToNothingGivesNoWalkInAccess() {
+        UUID sita = person("9000000701");
+        Map<String, Object> asked = Map.of("phone", "9000000701", "walkIns", true);
+        UUID declined = inviteId(post("/shops/me/helpers", asked, owner));
+        post("/me/invites/" + declined + "/decline", Map.of(), sita);
+        UUID cancelled = inviteId(post("/shops/me/helpers", asked, owner));
+        delete("/shops/me/invites/" + cancelled, owner);
+        UUID late = inviteId(post("/shops/me/helpers", asked, owner));
+        CLOCK.advance(Duration.ofDays(7).plusMinutes(1));
+        for (UUID v : List.of(declined, cancelled, late)) {
+            assertThat(field(post("/me/invites/" + v + "/accept", Map.of(), sita).body(), "code")).isEqualTo("INVITE_GONE");
+        }
+        // The next one starts without it
+        UUID next = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000701"), owner));
+        assertThat(walkIns("/shops/me/invites", owner)).containsExactly(false);
+        post("/shops/me/helpers", asked, owner);
+        UUID theirs = UUID.randomUUID();
+        TestData.salon(jdbc, theirs, sita);
+        assertThat(field(post("/me/invites/" + next + "/accept", Map.of(), sita).body(), "code")).isEqualTo("ALREADY_IN_A_SHOP");
+        assertThat(walkIns("/shops/me/invites", owner)).as("still waiting, with the choice").containsExactly(true);
+        assertThat(count("walk_in_access WHERE user_id = '" + sita + "'")).isZero();
+        // A kirana has no walk-ins
+        jdbc.update("UPDATE shops SET type = 'KIRANA' WHERE id = ?", theirs);
+        Reply kirana = post("/shops/me/helpers", Map.of("phone", "9000000901", "walkIns", true), sita);
+        assertThat(kirana.status()).as(kirana.text()).isEqualTo(400);
+        assertThat(((Map<?, ?>) field(kirana.body(), "details")).containsKey("walkIns")).isTrue();
+        assertThat(post("/shops/me/helpers", Map.of("phone", "9000000901", "walkIns", false), sita).status()).isEqualTo(202);
+    }
+
+    /** Given at the very moment she left, a row of hers can stay behind: her next invitation decides, both ways. */
+    @Test
+    void acceptingWritesWhatTheInvitationSaysOverWhatIsLeftFromBefore() {
+        UUID sita = person("9000000701");
+        jdbc.update("INSERT INTO walk_in_access (shop_id, user_id, granted_by, granted_at) VALUES (?, ?, ?, ?)", salon, sita,
+                helper, java.sql.Timestamp.from(TUESDAY_10_00));
+        UUID without = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000701"), owner));
+        assertThat(post("/me/invites/" + without + "/accept", Map.of(), sita).status()).isEqualTo(200);
+        assertThat(access(sita)).isZero();
+        assertThat(field(get("/salon/day", sita).body(), "mayAddWalkIns")).isEqualTo(false);
+
+        UUID gita = person("9000000702");
+        jdbc.update("INSERT INTO walk_in_access (shop_id, user_id, granted_by, granted_at) VALUES (?, ?, ?, ?)", salon, gita,
+                helper, java.sql.Timestamp.from(TUESDAY_10_00));
+        UUID with = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000702", "walkIns", true), owner));
+        assertThat(post("/me/invites/" + with + "/accept", Map.of(), gita).status()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT granted_by FROM walk_in_access WHERE user_id = ?", UUID.class, gita))
+                .as("who gave it this time").isEqualTo(owner);
+    }
+
+    /** The old owner's calls were let in before the hand-over was done, and waited for the salon's row. */
+    @Test
+    void theOldOwnerCannotInviteOnceTheSalonIsHandedOver() throws Exception {
+        UUID sunil = id(post("/salon/staff", Map.of("name", "Sunil"), owner));
+        org.springframework.transaction.support.TransactionTemplate tx =
+                new org.springframework.transaction.support.TransactionTemplate(transactions);
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try {
+            Future<?> handover = pool.submit(() -> tx.executeWithoutResult(status -> {
+                jdbc.queryForObject("SELECT id FROM shops WHERE id = ? FOR UPDATE", UUID.class, salon);
+                jdbc.update("DELETE FROM shop_members WHERE user_id = ?", owner);
+                jdbc.update("UPDATE shop_members SET role = 'OWNER' WHERE user_id = ?", helper);
+                held.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+            Future<Reply> asHelper = pool.submit(
+                    () -> post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", true), owner));
+            Future<Reply> asStaff = pool.submit(
+                    () -> put("/salon/staff/" + sunil + "/login", Map.of("phone", "9000000802", "walkIns", true), owner));
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(20))
+                    .until(() -> count("pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%for share%'") == 2);
+            release.countDown();
+            handover.get(10, TimeUnit.SECONDS);
+            for (Future<Reply> f : List.of(asHelper, asStaff)) {
+                Reply r = f.get(10, TimeUnit.SECONDS);
+                assertThat(r.status()).as(r.text()).isEqualTo(403);
+                assertThat(field(r.body(), "code")).isEqualTo("OWNER_ONLY");
+            }
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(count("shop_invites WHERE status = 'PENDING'")).isZero();
+    }
+
+    /** Only who is asked for the first time counts among the 20 a day: nobody is told of a changed choice. */
+    @Test
+    void changingTheWalkInsOfAWaitingInvitationDoesNotUseUpTheDay() {
+        UUID sunil = id(post("/salon/staff", Map.of("name", "Sunil"), owner));
+        String login = "/salon/staff/" + sunil + "/login";
+        post("/shops/me/helpers", Map.of("phone", "9000000701"), owner);
+        put(login, Map.of("phone", "9000000802"), owner);
+        for (int i = 0; i < 12; i++) {
+            boolean on = i % 2 == 0;
+            assertThat(post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", on), owner).status()).isEqualTo(202);
+            assertThat(put(login, Map.of("phone", "9000000802", "walkIns", on), owner).status()).isEqualTo(200);
+        }
+        // 4 so far, with the two of setUp
+        for (int i = 0; i < 16; i++) {
+            UUID v = inviteId(post("/shops/me/helpers", Map.of("phone", "90000009" + String.format("%02d", i)), owner));
+            assertThat(delete("/shops/me/invites/" + v, owner).status()).isEqualTo(204);
+        }
+        assertThat(post("/shops/me/helpers", Map.of("phone", "9000000999"), owner).status()).isEqualTo(429);
+        // The day is used up: the choice can still be changed
+        assertThat(post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", true), owner).status()).isEqualTo(202);
+        assertThat(put(login, Map.of("phone", "9000000802", "walkIns", true), owner).status()).isEqualTo(200);
+        assertThat(walkIns("/shops/me/invites", owner)).containsExactly(true, true);
+    }
+
+    @Test
+    void theMessagesSayThatTheySeeEveryonesDay() {
+        UUID sita = person("9000000701");
+        UUID gita = person("9000000702");
+        UUID with = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", true), owner));
+        UUID without = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000702"), owner));
+        assertThat(invitedWords(sita)).contains(" as a helper. You will see everyone's day and can add walk-ins. Open Clozest");
+        assertThat(invitedWords(gita)).contains(" as a helper. Open Clozest");
+        post("/me/invites/" + with + "/accept", Map.of(), sita);
+        post("/me/invites/" + without + "/accept", Map.of(), gita);
+        assertThat(joinedWords(with)).endsWith(" as a helper. They see everyone's day and can add walk-ins.");
+        assertThat(joinedWords(without)).endsWith(" as a helper.");
+    }
+
+    private String invitedWords(UUID who) {
+        return jdbc.queryForObject("SELECT DISTINCT body FROM notification_jobs WHERE type = 'SHOP_INVITE' AND user_id = ?",
+                String.class, who);
+    }
+
+    private String joinedWords(UUID invite) {
+        return jdbc.queryForObject("SELECT DISTINCT body FROM notification_jobs WHERE type = 'SHOP_INVITE_ACCEPTED' "
+                + "AND ref_id = ?", String.class, invite);
+    }
+
+    /** The owner changes his mind at the moment they accept: one after the other, never access against his last word. */
+    @Test
+    void changingItWhileTheyAcceptIsOneAfterTheOther() throws Exception {
+        for (int i = 0; i < 6; i++) {
+            String phone = "900000075" + i;
+            UUID who = person(phone);
+            UUID invite = inviteId(post("/shops/me/helpers", Map.of("phone", phone, "walkIns", true), owner));
+            java.util.concurrent.ExecutorService two = java.util.concurrent.Executors.newFixedThreadPool(2);
+            try {
+                var changed = two.submit(() -> post("/shops/me/helpers", Map.of("phone", phone, "walkIns", false), owner));
+                var accepted = two.submit(() -> post("/me/invites/" + invite + "/accept", Map.of(), who));
+                assertThat(accepted.get().status()).as(accepted.get().text()).isEqualTo(200);
+                Reply answer = changed.get();
+                if (answer.status() == 202) {
+                    assertThat(access(who)).as("the owner was first").isZero();
+                } else {
+                    assertThat(field(answer.body(), "code")).isIn("ALREADY_A_MEMBER", "TRY_AGAIN");
+                    assertThat(access(who)).isEqualTo(1);
+                }
+            } finally {
+                two.shutdownNow();
+            }
+        }
+    }
+
+    private int access(UUID who) {
+        return count("walk_in_access WHERE shop_id = '" + salon + "' AND user_id = '" + who + "'");
+    }
+
+    private List<Object> walkIns(String list, UUID who) {
+        return ((List<?>) get(list, who).body()).stream().<Object>map(v -> field(v, "walkIns")).toList();
+    }
+
     @Test
     void anInvitationCanBeDeclinedCancelledOrRunOutAndAShopInvitesAtMost20Times() {
         UUID asked = person("9000000701");

@@ -164,11 +164,11 @@ class LanguagesIntegrationTest {
         }
 
         Map<String, Object> hi = notice(ownerOf(hindi), "SHOP_NOT_APPROVED");
-        assertThat(hi.get("title")).isEqualTo("आपकी दुकान में कुछ ठीक करना है");
+        assertThat(hi.get("title")).isEqualTo("आपके सैलून में कुछ ठीक करना है");
         assertThat(hi.get("body")).isEqualTo("Sharma Hair अभी मंज़ूर नहीं हुआ: ट्रेड लाइसेंस की तारीख़ निकल गई है, "
                 + "पता ग़लत है। Call us before the visit. ऐप में ठीक करके फिर से भेजें।");
         Map<String, Object> en = notice(ownerOf(english), "SHOP_NOT_APPROVED");
-        assertThat(en.get("title")).isEqualTo("Your shop needs a change");
+        assertThat(en.get("title")).isEqualTo("Your salon needs a change");
         assertThat(en.get("body")).isEqualTo("Raju Cuts wasn't approved yet: the trade licence has expired, the "
                 + "address is wrong. Call us before the visit. Fix it in the app and submit again.");
     }

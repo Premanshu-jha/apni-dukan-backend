@@ -442,9 +442,9 @@ sequenceDiagram
 | `PATCH /api/v1/shops/me` | Owner only (403 `OWNER_ONLY`). Send `version` and only the fields to change; `""` removes a kirana's GSTIN/Udyam (a salon has none: they are ignored). A salon's new name, owner, address, area or pincode checks its trade licence again (`licenceCheck` PENDING) |
 | `PUT /api/v1/shops/me/photos` | Owner. `{version, ownerPhotoFileId?, shopPhotoFileId?}`: ids of photos uploaded to `POST /files` with purpose `OWNER_PHOTO` / `SHOP_PHOTO` |
 | `GET /api/v1/shops/me/members` | Owner. Everyone in the shop: name, phone, role (OWNER, HELPER, BARBER), joined |
-| `POST /api/v1/shops/me/helpers` · `DELETE /api/v1/shops/me/helpers/{userId}` | Owner. `{phone}`: **invites** a helper (see "Helpers and barbers join by invitation"). 202 `{message, invite: {id, phone, role, staffId, createdAt, expiresAt}}`, the same `message` for any number; no account is made, nobody joins until they accept. 409 `TOO_MANY_HELPERS` (helpers + waiting helper invitations reach 10), 409 `ALREADY_A_MEMBER` (already in this shop), 429 `TOO_MANY_REQUESTS` after 20 invitations a day, 400 `VALIDATION_FAILED` (`details.phone`: your own number). Remove: membership and walk-in access go, their sessions end at once. A salon's helper sees every barber, starts (also without code), cancels, reassigns and adds breaks; in a kirana the helper's billing and stock rights come with the kirana work |
-| `GET /api/v1/shops/me/invites` · `DELETE /api/v1/shops/me/invites/{id}` | Owner. The shop's invitations still waiting (helpers and barbers), by the phone typed, never a name: `[{id, phone, role, staffId, createdAt, expiresAt}]`. `DELETE`: cancel one (204; 404 `INVITE_NOT_FOUND` for another shop's) |
-| `GET /api/v1/me/invites` · `POST /api/v1/me/invites/{id}/accept` · `.../decline` | Anyone signed in: invitations waiting for their phone, `[{id, shopId, shopCode, shopName, type, area, city, role, createdAt, expiresAt}]`. Accept: 200 with the shop (`myRole` HELPER or BARBER), then `POST /auth/refresh`. Decline: 204 (the owner is told). 404 `INVITE_NOT_FOUND` (not for your phone), 409 `INVITE_GONE` with `details.status` (`ACCEPTED`, `DECLINED`, `CANCELLED`, `EXPIRED`, `CLOSED`, `CHANGED`, `STAFF_CHANGED`), 409 `ALREADY_IN_A_SHOP` (leave your shop first), 409 `TOO_MANY_HELPERS` |
+| `POST /api/v1/shops/me/helpers` · `DELETE /api/v1/shops/me/helpers/{userId}` | Owner. `{phone, walkIns?}`: **invites** a helper (see "Helpers and barbers join by invitation"). 202 `{message, invite: {id, phone, role, staffId, createdAt, expiresAt, walkIns}}`, the same `message` for any number; no account is made, nobody joins until they accept. 409 `TOO_MANY_HELPERS` (helpers + waiting helper invitations reach 10), 409 `ALREADY_A_MEMBER` (already in this shop), 429 `TOO_MANY_REQUESTS` after 20 invitations a day (one waiting already, asked again, doesn't count), 400 `VALIDATION_FAILED` (`details.phone`: your own number). Remove: membership and walk-in access go, their sessions end at once. A salon's helper sees every barber, starts (also without code), cancels, reassigns and adds breaks; in a kirana the helper's billing and stock rights come with the kirana work |
+| `GET /api/v1/shops/me/invites` · `DELETE /api/v1/shops/me/invites/{id}` | Owner. The shop's invitations still waiting (helpers and barbers), by the phone typed, never a name: `[{id, phone, role, staffId, createdAt, expiresAt, walkIns}]`. `DELETE`: cancel one (204; 404 `INVITE_NOT_FOUND` for another shop's) |
+| `GET /api/v1/me/invites` · `POST /api/v1/me/invites/{id}/accept` · `.../decline` | Anyone signed in: invitations waiting for their phone, `[{id, shopId, shopCode, shopName, type, area, city, role, createdAt, expiresAt, walkIns}]`. Accept: 200 with the shop (`myRole` HELPER or BARBER), then `POST /auth/refresh`. Decline: 204 (the owner is told). 404 `INVITE_NOT_FOUND` (not for your phone), 409 `INVITE_GONE` with `details.status` (`ACCEPTED`, `DECLINED`, `CANCELLED`, `EXPIRED`, `CLOSED`, `CHANGED`, `STAFF_CHANGED`), 409 `ALREADY_IN_A_SHOP` (leave your shop first), 409 `TOO_MANY_HELPERS` |
 | `POST /api/v1/shops/me/leave` | A helper or barber leaves the shop (204), e.g. a phone added without asking. A barber's profile, hours and bookings stay with the salon; only his sign-in goes. 409 `OWNER_CANT_LEAVE` |
 | `PUT /api/v1/shops/me/registration-document` | The owner (403 `OWNER_ONLY`): the shop's document, **optional**, added, replaced or removed at any time. A salon's **trade licence** (`type: "TRADE_LICENCE"`); a kirana's **trade licence or Shops and Establishments certificate** (`"TRADE_LICENCE"` or `"SHOPS_ESTABLISHMENT"`). Any other `type`: 400 `VALIDATION_FAILED` naming `type`. `{version, type, fileId}`, `fileId` a `POST /files` upload with purpose `REG_DOC` (a photo, cleaned like the others, or a PDF kept as it came; only the owner uploads, opens or deletes it). 200 with the shop: `registrationDocType`, `registrationDocFileId`, `licenceCheck` (`PENDING` now), `licenceCheckReason`, `licenceValidUntil`, `registrationDocCheckedAt` (the owner's only). Checked automatically (see "The trade licence, checked automatically" below; a kirana's rules in "A kirana's documents"); the shop's status doesn't change (an approved one stays live). The same file again: nothing changes, unless its check FAILED (then it is checked again). 400 `VALIDATION_FAILED` naming `fileId`, 409 `SHOP_CHANGED` |
 | `DELETE /api/v1/shops/me/registration-document?version=` | The owner removes it (a salon's or a kirana's): no "Licensed" badge; the status doesn't change; the upload stays for him to delete. 409 `SHOP_CHANGED` |
@@ -597,6 +597,14 @@ the partner app if they already have an account) and accepts or declines; it run
 the waiting ones (`GET /shops/me/invites`) and cancels them; a barber's waiting one shows on his profile
 (`invitedPhone`) and goes when he is unlinked, switched off or invited with another phone. Closing or handing over the
 shop cancels them all. Helpers and barbers who joined before this version stay as they are.
+
+**Walk-ins with the invitation (V295).** Both calls take an optional `walkIns` (a salon only; 400 in a kirana): kept with the
+invitation, shown to the owner and to the person invited, and given (`walk_in_access`) in the same transaction as the
+membership when they accept, by what the invitation says at that moment. Not sent for a phone that waits already: it stays as it
+is; sent with another value: that invitation is changed, not a second one made, and it doesn't count among the 20 a day. Declined,
+cancelled, run out: nothing is given. Accepting an invitation without it takes away access left from before. The message to the
+person invited and the one to the owner when they join say that they see everyone's day (`SHOP_INVITE.walkIns`,
+`SHOP_INVITE_ACCEPTED.walkIns`). Whether the caller is still the owner is asked again under the shop's row: after a hand-over 403.
 
 Accepting takes the shop's row (shared), the person's membership, their account row, for a barber his profile (the
 owner's unlink and switch-off take it first too, so a switched-off profile answers 409 `INVITE_GONE` /
@@ -4720,6 +4728,16 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
 
+### API changes after the first real walk (V295; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /shops/me/helpers`, `PUT /salon/staff/{id}/login` | take `walkIns` | partner app: send the owner's choice with the invitation, only once this is live (an older backend refuses unknown fields) |
+| `GET /shops/me/invites`, `GET /me/invites` | add `walkIns` | partner app: show it |
+| `GET /salon/day` | adds `mayAddWalkIns`, for the caller, also with `since`; tags from before it match nothing | partner app: no need to ask `/salon/walk-ins/prices` for that |
+| a customer's booking | adds `cancelReasonCode` (`NO_SHOW_UNDONE` or null); `cancelReason` stays "No-show undone" | customer app: its own words for the code |
+| messages `SHOP_APPROVED`, `SHOP_NOT_APPROVED` | "Your salon ..." to a salon; the types stay | none |
+
 ### API changes for reports on cards (V294; deploy the backend first)
 
 | Call | Now | What the apps should do |
@@ -5842,6 +5860,10 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V295** (walk-ins with an invitation): a column with a constant default on `shop_invites` (no rewrite). An older server ignores it:
+invitations accepted while it runs give no walk-in access. **Rolling back** to a server from before V295 with a partner app out that
+sends `walkIns`: every invitation sent with it is refused (400), so the partner app goes back first.
 
 **V294** (reports on cards): nullable columns and one with a constant default on `salon_card_sends` and `salon_ad_seen` (no rewrite),
 one update of the rows with a report, a column with a constant default on `salon_cards`, indexes on the few hidden cards and the few reports. An older server ignores them.
