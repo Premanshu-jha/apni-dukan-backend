@@ -893,7 +893,7 @@ here; a browser never calls it.
 | Part | What | From |
 | --- | --- | --- |
 | `name`, `area`, `city`, `category`, `mapLink` | as in the app; never the owner or anyone who works there | `ShopDirectory` |
-| `address` | the street line and PIN code too; no line when there is a phone number in it (`PhoneInText`). **This one, `level`, `brand`, `praise` and `holidays` are null until the salon's owner agreed to a partner policy that names them** (`POLICY_SALON_PAGE_VERSION`; not set: null for all) | `SalonPageConsent` |
+| `address` | the street line and PIN code too; no line when there is a phone number in it (`PhoneInText`). **This one, `level`, `brand`, `praise`, `holidays` and `free.starts` are null until the salon's owner agreed to a partner policy that names them** (`POLICY_SALON_PAGE_VERSION`; not set: null for all) | `SalonPageConsent` |
 | `level`, `brand` | as in the app | `ShopDirectory` |
 | `praise` | what customers ticked, with how many; none below 5 ratings | `RatingStore` |
 | `week`, `holidays` | the seven days (none: no hours given) and the closed days as far as it takes bookings: the salon's, not one service's staff | the app's own (`BookingService`) |
@@ -906,7 +906,7 @@ here; a browser never calls it.
 | `frontPhotoUrl`, `insidePhotoUrls`, `previewPhotoUrl` | links that don't run out | public copies, below |
 | `card`, `link` | the salon's own card for the next visit and its link, only while it goes out (see "Salon cards") and the salon takes bookings; else null | `SalonOwnCards.onWebPage` |
 | `shopNumber` | for the Play Store link only; never taken as an address | `SalonLinks` |
-| `day` | with `?day=` or `?service=` (alone: today): `state`; all free times of the day in `free.starts` (`free.times`: 3 of them, for the first page we made); `days`, the state of today and the next days, 14 at most | `SalonCalendar`, `Availability`: the app's own |
+| `day` | with `?day=` or `?service=` (alone: today): `state`; 3 free times in `free.times`, all of the day in `free.starts` once the owner agreed; `days`, the state of today and the next days, 14 at most | `SalonCalendar`, `Availability`: the app's own |
 | `keepSeconds` | how long the website may keep the answer | 300; 60 with a day; less before it opens, closes or ends a pause |
 
 The day's `state`: `FREE`; `FULL`; `CLOSED` (weekly off, holiday, nobody works); `OVER` (past, or its last hour is);
@@ -5714,7 +5714,7 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `CARD_CHECK_ON`, `CARD_CHECK_AI_KEY` | false, none | The check of own card pictures and words; its own key. Off: new ones are refused (409 `CARD_CHECK_OFF`) |
 | `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
 | `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
-| `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
+| `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand, praise and all its free times (else 3 a day) are on its web page, once its owner agreed; none: on no page. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
 | `SALON_WEB_PAGE_DAYS_PER_MINUTE` | 1200 | Days of free times worked out a minute, all together, apart from the pages (then the page without times) |
