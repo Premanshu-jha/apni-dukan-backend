@@ -60,7 +60,7 @@ with sync_playwright() as p:
     with step('late customer: a helper and a staff member', o):
         cu2 = Api('customer').login('9100000032', 'Ritu Shah', 'ritu@example.com'); k = api_book(cu2, world, 'glow', ['Head massage'], 0, 22, G['staff'][0]); shift(k['bookingNo'], -12)
         for key, name, want in (('on', 'Kavita', True), ('asha', 'Asha', False)):
-            w = hs[key]; w.go('/salon/day'); w.settle(700); w.page.get_by_text('Ritu Shah').first.click(); w.settle(500); w.shot('late-sheet-' + name); n = w.page.get_by_role('button', name='Add as walk-in').count(); emit('NOTE', who=name, add_as_walk_in=n, wanted=want)
+            w = hs[key]; w.go('/salon/day'); w.settle(700); r = w.page.get_by_text('Ritu Shah').first; (r.count() and r.is_visible()) or w.page.get_by_text(re.compile('^Done, cancelled and no-shows')).first.click(); w.settle(400); r.click(); w.settle(500); w.shot('late-sheet-' + name); n = w.page.get_by_role('button', name='Add as walk-in').count(); emit('NOTE', who=name, add_as_walk_in=n, wanted=want)
             if ON: assert bool(n) == want
     with step('words when sharing', o):
         o.go('/salon/share'); o.settle(1500); o.shot('share', full=True); t = o.text(); o.tap('Copy link'); emit('NOTE', booking_words=[l for l in t.split('\n') if re.search('book', l, re.I)], copied=pg.evaluate('navigator.clipboard.readText()'), links=pg.evaluate("[...document.querySelectorAll('main a[href]')].map(a => decodeURIComponent(a.href))")[:6])

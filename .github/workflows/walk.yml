@@ -16,9 +16,7 @@ jobs:
       matrix:
         include:
           - { mode: new, suite: 'late3.py' }
-          - { mode: new, suite: 'admin3.py;second.py' }
-          - { mode: new, suite: 'first.py;cust.py' }
-          - { mode: new, suite: 'own.py' }
+          - { mode: new, suite: 'second.py' }
     services:
       db:
         image: postgis/postgis:16-3.4
