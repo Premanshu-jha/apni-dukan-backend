@@ -1,0 +1,59 @@
+# Runs the three apps against a real backend on GitHub's own machine, with sample data. Only on this branch; no secrets.
+name: Walk
+on:
+  push:
+    branches: [diag/real-walk]
+permissions:
+  contents: read
+concurrency: { group: walk, cancel-in-progress: true }
+jobs:
+  walk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      db:
+        image: postgis/postgis:16-3.4
+        env: { POSTGRES_DB: walk, POSTGRES_USER: walk, POSTGRES_PASSWORD: walk }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-retries 20
+      redis: { image: redis:7, ports: ['6379:6379'] }
+    env:
+      ROOT: ${{ github.workspace }}
+      PSQL: postgresql://walk:walk@localhost:5432/walk
+      OUT: ${{ github.workspace }}/out
+      BACKEND_LOG: ${{ github.workspace }}/out/backend.log
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { path: tools-branch, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: backend, ref: f0910aff20e05b2b595bc0f84e4b3cd379559ca1, persist-credentials: false, fetch-depth: 0 }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: 44de05b22c6cac41bc265f6ce7a3038cd3fa63d2, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: 65d1896f96e1d46309ea692135049746044c502a, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: fd286c5dac54f35e1339a35b1b53e2292290a444, persist-credentials: false }
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
+        with: { distribution: temurin, java-version: '21', cache: maven, cache-dependency-path: backend/pom.xml }
+      - name: Build the backend
+        run: cd backend && mvn -q -B package -Dmaven.test.skip=true -Dspotbugs.skip 2>&1 | tail -40; ls -la target/*.jar
+      - name: Build the apps
+        run: |
+          for a in customer partner admin; do
+            printf 'VITE_API_URL=http://localhost:58080\nPHOTO_ORIGIN=http://localhost:59000\nVITE_MAP_TILES=http://localhost:59000/tiles/{z}/{x}/{y}.png\nVITE_KIRANA_ENABLED=false\n' > $a/.env.local
+            (cd $a && npm ci --no-audit --no-fund >/dev/null 2>&1 && npm run build 2>&1 | tail -3)
+          done
+      - name: Tools
+        run: pip install -q playwright==1.63.0 requests pillow && python3 -m playwright install chromium >/dev/null && sudo apt-get install -y -q postgresql-client redis-tools >/dev/null
+      - name: Start
+        run: bash tools-branch/tools/walk/up.sh
+      - name: Seed
+        run: cd tools-branch/tools/walk && python3 seed.py
+      - name: Walk
+        run: cd tools-branch/tools/walk && for f in first.py; do timeout 1500 python3 $f || echo "##STOPPED $f"; done
+      - name: Server errors
+        if: always()
+        run: grep -E '"level":"ERROR"' out/backend.log | cut -c1-600 | sort | uniq | head -40 || true
+      - name: Screens
+        if: always()
+        run: cd tools-branch/tools/walk && python3 images.py
