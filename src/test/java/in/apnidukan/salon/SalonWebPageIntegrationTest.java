@@ -352,6 +352,7 @@ class SalonWebPageIntegrationTest {
 
     @Test
     void aFreeDayHasEveryStartAndTheThreeTheFirstPageReads() {
+        agrees(owner, "PARTNER", "2026-12-20");
         Object page = ok(page("?day=" + THURSDAY + "&service=" + haircut));
         assertThat(field(page, "keepSeconds")).isEqualTo(60);
         Object day = field(page, "day");
@@ -501,6 +502,7 @@ class SalonWebPageIntegrationTest {
 
     @Test
     void closedTodayOrOverForTodayNamesTheFirstFreeDayWithAllItsTimes() {
+        agrees(owner, "PARTNER", "2026-12-20");
         CLOCK.set(at("2026-12-16T21:30"));
         Object day = field(ok(page("?service=" + haircut)), "day");
         assertThat(field(day, "asked") + " " + field(day, "state")).isEqualTo("2026-12-16 OVER");
@@ -514,7 +516,6 @@ class SalonWebPageIntegrationTest {
         assertThat(field(field(page, "day"), "asked") + " " + field(field(page, "day"), "state")).isEqualTo(THURSDAY + " FREE");
         CLOCK.set(at("2026-12-17T12:00"));
         closed(THURSDAY);
-        agrees(owner, "PARTNER", "2026-12-20");
         page = ok(page("?service=" + haircut));
         assertThat(field(field(page, "hours"), "closedToday")).isEqualTo(true);
         assertThat(field(page, "holidays")).isEqualTo(List.of(THURSDAY));
@@ -576,7 +577,17 @@ class SalonWebPageIntegrationTest {
         assertThat(later).allSatisfy(f -> assertThat(field(before, f)).as(f).isNull());
         assertThat((List<?>) field(before, "week")).as("named already, as free times").hasSize(7);
         assertThat(days(field(before, "day"))).contains("20 CLOSED");
+        // "Some free times": three, for each service and day, also of the next free day
+        for (String query : List.of("?service=" + haircut, "?service=" + colour, "?day=" + THURSDAY + "&service=" + haircut,
+                "?day=2026-12-20&service=" + haircut)) {
+            Object free = field(field(ok(page(query)), "day"), "free");
+            assertThat((List<?>) field(free, "times")).as(query).hasSize(3);
+            assertThat(field(free, "starts")).as(query).isNull();
+        }
         agrees(owner, "PARTNER", "2027-01-04");
+        Object day = field(ok(page("?day=2026-12-20&service=" + haircut)), "day");
+        assertThat(starts(day)).as("today's, as the 20th is closed").hasSizeGreaterThan(20);
+        assertThat(times(day)).hasSize(3);
         Object page = ok(page(""));
         assertThat(later).allSatisfy(f -> assertThat(field(page, f)).as(f).isNotNull());
         assertThat(field(page, "address")).isEqualTo(map("line", "Shop 4, Main Road", "area", "Kondapur", "city",
@@ -603,6 +614,7 @@ class SalonWebPageIntegrationTest {
 
     @Test
     void anOfferThatIsReallyLowerComesWithItsLowestPriceAndItsHours() {
+        agrees(owner, "PARTNER", "2026-12-20");
         offer("2026-12-17", "10:00", "11:00");
         Object page = ok(page("?day=" + THURSDAY + "&service=" + haircut));
         Object offer = field(service(page, haircut), "offer");
