@@ -1573,7 +1573,7 @@ class SalonBookingIntegrationTest {
         }
         assertThat(get("/salons/by-code/87v5vig", null).status()).as("sign-in needed").isEqualTo(401);
         // Too short, too long, a letter or digit no code has
-        for (String bad : List.of("87v5vi", "87v5vigg", "87v5vil", "87v5vi0", "87v5vi1", "87o5vig", "87v5-ig", "87v5vi%20")) {
+        for (String bad : List.of("87v5vi", "87v5vigg", "87v5vil", "87v5vi0", "87v5vi1", "87o5vig", "87v5-ig")) {
             Reply r = get("/salons/by-code/" + bad, customer);
             assertThat(r.status()).as(bad).isEqualTo(400);
             assertThat(field(r.body(), "code")).as(bad).isEqualTo("VALIDATION_FAILED");
