@@ -1,0 +1,61 @@
+# The salon's web page against a real server, on GitHub's own machine, with sample data. Only on this branch; no secrets.
+name: Web walk
+on:
+  push:
+    branches: [diag/real-walk]
+permissions:
+  contents: read
+concurrency: { group: webwalk, cancel-in-progress: true }
+jobs:
+  web:
+    if: ${{ !contains(github.event.head_commit.message, 'journeys') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    services:
+      db:
+        image: postgis/postgis:16-3.4
+        env: { POSTGRES_DB: walk, POSTGRES_USER: walk, POSTGRES_PASSWORD: walk }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-retries 20
+      redis: { image: redis:7, ports: ['6379:6379'] }
+    env:
+      ROOT: ${{ github.workspace }}
+      WEB: '1'
+      PSQL: postgresql://walk:walk@localhost:5432/walk
+      OUT: ${{ github.workspace }}/out
+      BACKEND_LOG: ${{ github.workspace }}/out/backend.log
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { path: tools-branch, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { path: backend, ref: f5d5edb6b4b766fd107d88faa41dc39d5f61fc2c, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { path: backendold, ref: f0910aff20e05b2b595bc0f84e4b3cd379559ca1, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: 44de05b22c6cac41bc265f6ce7a3038cd3fa63d2, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { path: site, repository: Premanshu-jha/clozest-websites, ref: d0e53e709d661219d38582ce7d28cb5fe68d1929, persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with: { path: oldsite, repository: Premanshu-jha/clozest-websites, ref: 58ea8784ceea794aa65c1a43a08b01066e084c4c, persist-credentials: false }
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
+        with: { distribution: temurin, java-version: '21', cache: maven, cache-dependency-path: backend/pom.xml }
+      - name: Build the servers
+        run: for d in backend backendold; do (cd $d && mvn -q -B package -Dmaven.test.skip=true -Dspotbugs.skip 2>&1 | tail -20; ls target/*.jar); done
+      - name: Build the app and get wrangler
+        run: |
+          printf 'VITE_API_URL=http://localhost:58080\nPHOTO_ORIGIN=http://localhost:59000\nVITE_MAP_TILES=http://localhost:59000/tiles/{z}/{x}/{y}.png\nVITE_KIRANA_ENABLED=false\n' > customer/.env.local
+          (cd customer && npm ci --no-audit --no-fund >/dev/null 2>&1 && npm run build 2>&1 | tail -2)
+          mkdir wr && cd wr && npm init -y >/dev/null && npm i --no-audit --no-fund wrangler@4.177.0 | tail -1
+      - name: Tools
+        run: |
+          pip install -q playwright==1.63.0 requests pillow && python3 -m playwright install chromium >/dev/null && sudo apt-get install -y -q postgresql-client redis-tools ffmpeg fonts-roboto fonts-noto-core fonts-noto-color-emoji fonts-indic >/dev/null
+          mkdir -p ~/.config/fontconfig && echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><alias binding="strong"><family>system-ui</family><prefer><family>Roboto</family></prefer></alias><alias binding="strong"><family>sans-serif</family><prefer><family>Roboto</family></prefer></alias></fontconfig>' > ~/.config/fontconfig/fonts.conf && fc-cache -f && fc-match system-ui
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x960:rate=10 -t 40 -c:v mjpeg -q:v 6 "$ROOT/camera.mjpeg"
+      - name: Web walk
+        run: echo "##SUITE web" && bash tools-branch/tools/walk/web.sh
+      - name: Server errors
+        if: always()
+        run: grep -E '"level":"ERROR"' out/backend.log | cut -c1-600 | sort | uniq | head -20 || true; tail -5 out/wrangler-8788.log || true
+      - name: Screens
+        if: always()
+        run: cd tools-branch/tools/walk && python3 images.py

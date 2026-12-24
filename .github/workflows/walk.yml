@@ -8,6 +8,7 @@ permissions:
 concurrency: { group: walk, cancel-in-progress: true }
 jobs:
   walk:
+    if: contains(github.event.head_commit.message, 'journeys')
     runs-on: ubuntu-latest
     timeout-minutes: 70
     strategy: { fail-fast: false, matrix: { suite: ['first.py;cust.py', 'own.py'] } }
