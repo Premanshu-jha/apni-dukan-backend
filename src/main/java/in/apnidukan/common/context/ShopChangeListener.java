@@ -67,10 +67,10 @@ public interface ShopChangeListener {
     }
 
     /**
-     * They joined by an invitation with which the owner ({@code by}) lets them add walk-ins; after barberJoined. The salon
-     * module gives them that access.
+     * They joined by an invitation of the owner ({@code by}), which says whether they may add walk-ins; after
+     * barberJoined. The salon module gives them that access, or takes away what is left of an earlier one.
      */
-    default void walkInsGiven(UUID shopId, UUID userId, UUID by) {
+    default void walkInsDecided(UUID shopId, UUID userId, boolean allowed, UUID by) {
     }
 
     /**
