@@ -4738,7 +4738,8 @@ an old admin website shows it in the Re-check list with Suspend only.
 ### API changes for a customer who came late (V296, V297; deploy the backend first; old apps keep working)
 
 A walk-in added from a missed booking (`lateBookingId`) means she came: in the same transaction the missed mark and its strike go,
-for good, whoever may add walk-ins does it, and she is told (type `BOOKING_NO_SHOW_UNDONE`, its own words; a "Missed booking" message
+for good. The owner and helpers do it for any booking, staff with walk-in access for their own only (as the partner app shows
+it; another's: just the walk-in). She is told (type `BOOKING_NO_SHOW_UNDONE`, its own words; a "Missed booking" message
 still waiting is cancelled). The booking's row is locked before any barber's, as reassigning does; NO_SHOW, or CONFIRMED past its 10
 minutes (the job marks once a minute), at most 24 hours after its start. Anything else: the walk-in is added and nothing else changes.
 The booking stays `CANCELLED_BY_SALON` / "No-show undone" for installed apps; `appointments.late_booking_id` on the walk-in says why.

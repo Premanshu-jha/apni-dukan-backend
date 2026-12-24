@@ -2181,7 +2181,7 @@ Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, 
 | 47.3 | Kept for later today; she isn't there then | The mark goes when it is added; a missed walk-in, no strike | SBI `aWalkInKeptForLater…` | OK-tested |
 | 47.4 | She leaves first, or it was the wrong booking: the walk-in is cancelled; then she comes | The mark doesn't come back, no second message; an ordinary walk-in | SBI `cancellingTheWalkIn…` | OK-tested |
 | 47.5 | An older partner app, or New walk-in on purpose; missed before this was live | Still missed; "Undo no-show" as before | SBI `anOrdinaryWalkIn…` | OK-tested |
-| 47.6 | Staff with walk-in access; without; he cancels it in the chair | Yes, but no "Undo no-show"; 403; the owner is told | SBI `whoeverMayAddWalkIns…` | OK-tested |
+| 47.6 | Staff with walk-in access, his own booking; a colleague's; without access; he cancels it in the chair | Yes, but no "Undo no-show"; the walk-in only, still missed; 403; the owner is told | SBI `staffWithWalkInAccess…` | OK-tested |
 | 47.7 | Undone or linked already, over 24 hours, another salon's, not missed, unknown | The walk-in is added, `lateBookingId` null, nothing else changes | SBI `aBookingThatCantBe…` | OK-tested |
 | 47.8 | The barber is busy | 409; still missed, strike and message as they were | SBI `aWalkInThatFails…` | OK-tested |
 | 47.9 | The same tap twice at once | One walk-in, one message, the same answer | SBI `theSameTapTwice…` | OK-tested |
