@@ -242,8 +242,8 @@ public class SalonWebPageReads {
     }
 
     /**
-     * How the day and the next two weeks look for this service (one that isn't there any more: the first), and all free times:
-     * that day's, else the first day's that has any. Empty when nothing can be booked. {@code date}: any; its state says so when it is
+     * How the day and the next two weeks look for this service (one that isn't there any more: the first), and its free times (three
+     * until its owner agreed to all of them, SalonPageConsent): that day's, else the first day's that has any. Empty when nothing can be booked. {@code date}: any; its state says so when it is
      * past or too far.
      */
     @Transactional(readOnly = true)
@@ -275,7 +275,7 @@ public class SalonWebPageReads {
         List<Availability.BarberDay> days = calendar.setupDays(current, able, date);
         List<Instant> starts = Availability.starts(days, length, from, day.end());
         if (!starts.isEmpty()) {
-            return Optional.of(new WebDay(date, DayState.FREE, free(current.setup(), service, length, date, starts), dates));
+            return Optional.of(new WebDay(date, DayState.FREE, free(current, service, length, date, starts), dates));
         }
         List<DayLoad.Chair> chairs = days.stream().map(b -> new DayLoad.Chair(b, length)).toList();
         DayState state = DayLoad.of(chairs, from, day.end()).isPresent() ? DayState.FULL
@@ -306,14 +306,15 @@ public class SalonWebPageReads {
             List<Instant> starts = Availability.starts(calendar.setupDays(current, able, d.date()), length,
                     window.start().isAfter(start) ? window.start() : start, Availability.dayStart(d.date().plusDays(1)));
             if (!starts.isEmpty()) {
-                return free(current.setup(), service, length, d.date(), starts);
+                return free(current, service, length, d.date(), starts);
             }
         }
         return null;
     }
 
-    private static WebFree free(SalonSetups.Setup setup, BookedService service, Duration length, LocalDate date,
-                                List<Instant> starts) {
+    private WebFree free(SalonSetups.Current current, BookedService service, Duration length, LocalDate date,
+                         List<Instant> starts) {
+        SalonSetups.Setup setup = current.setup();
         List<SalonOffer> offers = setup.offersFrom(date);
         List<SalonOffer> then = offers.stream().filter(o -> starts.stream().anyMatch(o::appliesAt)).toList();
         List<WebTime> all = starts.stream()
@@ -321,7 +322,8 @@ public class SalonWebPageReads {
                         SalonOffer.price(List.of(service), offers, t).get(0).pricePaise())).toList();
         List<Instant> three = apart(starts, length);
         return new WebFree(date, service(setup, service, then),
-                all.stream().filter(t -> three.contains(t.startAt())).toList(), all);
+                all.stream().filter(t -> three.contains(t.startAt())).toList(),
+                consent.wholeSalonPage(current.shopId()) ? all : null);   // until then his policy says "some free times"
     }
 
     /** The first of these starts, then the next that begins once the one before would be over: at most {@value #TIMES}. */
