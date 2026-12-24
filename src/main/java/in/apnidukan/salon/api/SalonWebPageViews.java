@@ -49,6 +49,8 @@ public final class SalonWebPageViews {
      * @param holidays          whole days it is closed, from today to bookableUntil
      * @param today             the day in India this answer is of
      * @param bookableUntil     the last day it takes bookings for
+     * @param timesBusy         free times were asked for, but too many are at this moment: day is null, the rest is right. Try
+     *                          again in a few seconds
      */
     public record WebPage(UUID id, String name, String area, String city, SalonCategory category, WebRating rating,
                           WebHours hours, boolean takingBookings, Instant pausedUntil, String mapLink,
@@ -56,7 +58,7 @@ public final class SalonWebPageViews {
                           List<String> insidePhotoUrls, String previewPhotoUrl, WebCard card, SocialLink link,
                           long shopNumber, WebDay day, long keepSeconds, WebAddress address, SalonLevel level,
                           BrandShown brand, List<WebPraise> praise, List<WebWeekday> week, List<LocalDate> holidays,
-                          LocalDate today, LocalDate bookableUntil) {
+                          LocalDate today, LocalDate bookableUntil, boolean timesBusy) {
 
         public WebPage {
             services = List.copyOf(services);
@@ -69,10 +71,17 @@ public final class SalonWebPageViews {
         public WebPage with(WebDay asked, long seconds) {
             return new WebPage(id, name, area, city, category, rating, hours, takingBookings, pausedUntil, mapLink, services,
                     registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, card, link, shopNumber, asked, seconds,
-                    address, level, brand, praise, week, holidays, today, bookableUntil);
+                    address, level, brand, praise, week, holidays, today, bookableUntil, false);
+        }
+
+        public WebPage withoutTimes(long seconds) {
+            return new WebPage(id, name, area, city, category, rating, hours, takingBookings, pausedUntil, mapLink, services,
+                    registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, card, link, shopNumber, null, seconds,
+                    address, level, brand, praise, week, holidays, today, bookableUntil, true);
         }
     }
 
+    /** @param line null: there is a phone number in it */
     public record WebAddress(String line, String area, String city, String pincode) {
     }
 

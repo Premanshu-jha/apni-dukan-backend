@@ -30,6 +30,7 @@ import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.DayLoad;
 import in.apnidukan.salon.domain.Interval;
+import in.apnidukan.salon.domain.PhoneInText;
 import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.AppointmentStore;
@@ -153,15 +154,15 @@ public class SalonWebPageReads {
                 shownPhotos.front(), shownPhotos.inside(), shownPhotos.front(),
                 card(own, pictures), own == null ? null : own.card().content().link(),
                 links.number(salonId), null, 0,
-                whole ? new WebAddress(card.addressLine(), card.area(), card.city(), card.pincode()) : null,
+                whole ? new WebAddress(line(card.addressLine()), card.area(), card.city(), card.pincode()) : null,
                 whole ? card.level() : null,
                 brand == null ? null : new BrandShown(brand.name(), brand.branchName(), brand.branches()),
                 !whole ? null : shown.rating().average() == null ? List.of()
                         : BookingService.ratingSummary(ratings.totals(salonId), true).tags().stream()
                                 .map(t -> new WebPraise(t.tag(), t.count())).toList(),
                 week(BookingService.weekHours(openDays.findByShopIdOrderByWeekdayAsc(salonId), current.setup())),
-                whole ? BookingService.closedDates(appointments.closures(salonId, now), windowEnd) : null, today,
-                LocalDate.ofInstant(windowEnd.minusNanos(1), SalonTime.ZONE));
+                whole ? BookingService.closedDates(appointments.closedDays(salonId, now, windowEnd)) : null, today,
+                LocalDate.ofInstant(windowEnd.minusNanos(1), SalonTime.ZONE), false);
         // shown.today() is there only with stored hours; an offer's last minute today ends its price on the page
         Stream<Instant> offersEnd = offers.stream().filter(o -> today.equals(o.endsOn()) && o.toMin() != null)
                 .map(o -> midnight.plusSeconds(60L * o.toMin()));
@@ -170,6 +171,11 @@ public class SalonWebPageReads {
                         shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin())))
                 .filter(Objects::nonNull).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(tomorrow);
         return Optional.of(new Facts(page, changesAt));
+    }
+
+    /** Without a phone number in it: that needs a yes of its own. */
+    private static String line(String address) {
+        return address == null || PhoneInText.in(address) ? null : address;
     }
 
     /** Seven days, Monday first; none when it has no hours at all. */
