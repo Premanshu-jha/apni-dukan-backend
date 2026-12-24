@@ -459,13 +459,14 @@ public class SalonDayService {
         Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
         Map<UUID, Integer> rewarded = loyalty.percents(services);   // loyalty lines' percent (Loyalty.percents)
         Map<UUID, String> requested = requestedNames(all);
+        Map<UUID, CancelReasonCode> cancelled = appointments.cancelCodes(all, NO_SHOW_UNDONE);
         List<BarberColumn> columns = barbers.stream().map(b -> new BarberColumn(b.getId(), b.getName(),
                 Availability.working(weeks.getOrDefault(b.getId(), List.of()).stream().map(StaffShift::shift)
                         .toList(), day).stream().map(i -> hours(i, day)).toList(),
                 all.stream().filter(a -> a.staffId().equals(b.getId()))
                         .map(a -> {
                             AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
-                                    reminders.get(a.id()));
+                                    reminders.get(a.id())).withCancelCode(cancelled.get(a.id()));
                             return named(rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false)
                                     : v, requested);
                         })
