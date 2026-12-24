@@ -2149,3 +2149,8 @@ Tests: `SOI` = `ShopOwnershipIntegrationTest`, `SBI` = `SalonBookingIntegrationT
 | 45.10 | A helper has Today open while the owner gives or takes the access | The next poll says so (`mayAddWalkIns`) | SBI `onlyTheOwnerAndPeople…` | OK-tested |
 | 45.11 | The salon takes back a no-show; an installed app, the next one | The same stored words; the code | SBI `aNoShowIsUndone…` | OK-tested |
 | 45.12 | A salon is approved or sent back; a kirana | "Your salon ..."; "Your shop ..." | LGI, `SubscriptionIntegrationTest`, `KiranaStockIntegrationTest` | OK-tested |
+| 45.13 | Access was given at the very moment she left; she is invited again without it, or with it | None; given anew by this owner | SOI `acceptingWritesWhat…` | OK-tested |
+| 45.14 | The old owner invites a helper or a staff member while the hand-over is being accepted | 403 `OWNER_ONLY`; no invitation is left | SOI `theOldOwnerCannotInvite…` | OK-tested |
+| 45.15 | The owner switches walk-ins on and off at a waiting invitation, also with the day's 20 used up | Changed each time; the 20 aren't touched; a new number is 429 | SOI `changingTheWalkIns…` | OK-tested |
+| 45.16 | The messages to the person invited and to the owner, with and without walk-ins | With: they see everyone's day | SOI `theMessagesSay…`, `NoticeTextsTest` | OK-tested |
+| 45.17 | A phone holds the day's tag from the server before, or from before the access changed | 200 with the new answer, never a 304 | `SalonScaleIntegrationTest` `whoMayAddWalkIns…` | OK-tested |
