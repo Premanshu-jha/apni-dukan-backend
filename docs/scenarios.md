@@ -2191,3 +2191,11 @@ Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, 
 | 47.13 | Loyalty, with her number on the walk-in | Counts once, for the number; not for her account | LOI `cameLateAndAdded…` | OK-tested |
 | 47.14 | An offer, a card or an ad brought the booking she came late to | Still counted as brought, once; one the salon cancelled isn't | `SalonVisitsIntegrationTest`, `SalonOwnCardsIntegrationTest`, `SalonAdsIntegrationTest` | OK-tested |
 | 47.15 | Not marked missed yet, with its reminder still waiting to be sent | Everything waiting about the booking is cancelled; only the new message goes | SBI `aBookingAboutToBe…` | OK-tested |
+
+## 48. What customers praise, from five ratings on (`feat/praise-from-five-2026-12`)
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 48.1 | A salon has 1 to 4 ratings with tags; the fifth comes | `tags: []`, `average: null`, the count; then both | `SalonVisitsIntegrationTest` `theAverageAndWhat…`, `VisitRulesTest` | OK-tested |
+| 48.2 | The owner's own ratings list with 1 to 4 | The average and the tags, as before | same | OK-tested |
+| 48.3 | An installed customer app gets `tags: []` | No line of praise on the salon's page, as for a salon nobody praised | read in the app (`SalonPage`) | OK |

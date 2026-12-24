@@ -791,7 +791,8 @@ Separately, one request carries at most 200 `serviceIds` and 50 blocks of `hours
 409 `NOT_RATEABLE` before the visit is done, 409 `RATING_CLOSED` after 14 days, 409 `OWN_SALON` for someone working
 in that salon (owner, helper or barber booking it from a customer account), 404 for someone else's booking. Each
 salon's running totals (`salon_rating_totals`) move in the same transaction, so lists never count ratings. Customers
-see the average from 5 ratings on (`average: null` before: the app shows "New"); the salon sees it from the first.
+see the average and the tags from 5 ratings on (`average: null`, `tags: []` before: the app shows "New" and no line of praise;
+with fewer the owner could tell whose word it is); the salon sees both from the first.
 `GET /api/v1/salon/ratings?afterAt=&afterId=` (owner and helpers; 403 `NOT_ALLOWED` for barbers): 30 a page, newest
 first, the first page with the `summary`. A deleted account's comments go; its stars stay in the totals.
 
@@ -802,7 +803,7 @@ closed or not set), `openNow` (null when no hours are set), `closedToday` (weekl
 badge otherwise; the name stays for older apps). One more
 query per page however many salons (`SalonCardStore`). The salon's page (`GET /salons/{id}`) shows the salon's own
 hours (a salon without any yet: from its barbers, as before), `closedDates` within its booking window and its
-`rating` with the tags customers ticked most.
+`rating` with the tags customers ticked most (from 5 ratings on).
 
 **After a visit** (`VisitFollowUpJob`, every minute; rows in `visit_follow_ups`, written in the same statement that
 completes the booking, by the automatic end or Finish):
