@@ -64,7 +64,8 @@ public class SalonWebPage {
     private static final Pattern ID = Pattern.compile("(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     private static final Pattern CODE = Pattern.compile("[2-9a-z]{7}");
     private static final int SALONS_KEPT = 5_000;
-    private static final int DAYS_KEPT = 10_000;
+    /** Free times kept in all days together, about 120 bytes each. */
+    private static final long TIMES_KEPT = 300_000;
 
     private static final Duration LIVE_KEPT = Duration.ofMinutes(1);
     private static final String LIVE = "live";
@@ -103,20 +104,21 @@ public class SalonWebPage {
                 .ticker(this::nanos).build());
         this.live = new OneLoad<>(Caffeine.newBuilder().maximumSize(1).expireAfterWrite(LIVE_KEPT)
                 .ticker(this::nanos).build());
-        this.days = new OneLoad<>(Caffeine.newBuilder().maximumSize(DAYS_KEPT).expireAfterWrite(KEPT)
+        this.days = new OneLoad<>(Caffeine.newBuilder().maximumWeight(TIMES_KEPT)
+                .weigher((DayKey k, Optional<WebDay> d) -> weight(d)).expireAfterWrite(KEPT)
                 .ticker(this::nanos).build());
     }
 
     /**
      * @param secret  what the website's server sent (WebPageDoor)
      * @param salon   the salon's id, or its short link's code; anything else is no salon
-     * @param day     "yyyy-MM-dd", or null: no free times
+     * @param day     "yyyy-MM-dd", or null: today with a service, no free times without
      * @param service the service the free times are for; null, or one that isn't there: the first
      * @throws ApiException 404 SALON_NOT_FOUND; 400 VALIDATION_FAILED for a day or service that isn't one; WebPageDoor's
      */
     public WebPage page(String secret, String salon, String day, String service) {
         door.check(secret);
-        LocalDate asked = date(day);
+        LocalDate given = date(day);
         UUID named = id(service);
         Live known = live.get(LIVE, this::readLive);
         UUID salonId = salonId(salon, known).orElseThrow(SalonWebPage::gone);
@@ -128,18 +130,24 @@ public class SalonWebPage {
         WebPage page = facts.page();
         Instant now = clock.instant();
         long left = Math.max(KEEP_LEAST, Duration.between(now, facts.changesAt()).toSeconds());
+        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        LocalDate asked = given == null && named != null ? today : given;
         if (asked == null || !page.takingBookings() || page.services().isEmpty()) {
             return page.with(null, Math.min(KEEP_PAGE, left));
         }
         UUID forService = page.services().stream().anyMatch(s -> s.id().equals(named)) ? named
                 : page.services().get(0).id();
-        DayKey key = new DayKey(salonId, kept(asked, LocalDate.ofInstant(now, SalonTime.ZONE)), forService);
+        DayKey key = new DayKey(salonId, kept(asked, today), forService);
         WebDay found = days.get(key, () -> {
             door.count();
             return placed(() -> reads.day(salonId, key.date(), forService));
         }).orElse(null);
-        return page.with(found == null ? null : new WebDay(asked, found.state(), found.free()),
+        return page.with(found == null ? null : new WebDay(asked, found.state(), found.free(), found.days()),
                 Math.min(KEEP_TIMES, left));
+    }
+
+    private static int weight(Optional<WebDay> day) {
+        return 10 + day.map(WebDay::free).map(f -> f.starts().size()).orElse(0);
     }
 
     /** An unknown id gives itself: whether it is one is found out when its page is worked out. */

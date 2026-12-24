@@ -1,8 +1,11 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.SalonCategory;
+import in.apnidukan.common.context.SalonLevel;
+import in.apnidukan.salon.api.BookingResponses.BrandShown;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.domain.CardLine;
+import in.apnidukan.salon.domain.RatingTag;
 import in.apnidukan.salon.domain.RegistrationKind;
 import in.apnidukan.salon.domain.SocialLink;
 
@@ -13,7 +16,7 @@ import java.util.UUID;
 
 /**
  * What the salon web page shows of one salon. Anybody with the link reads it: only what the salon tells everyone. Never the
- * people who work there, a phone number, how full it is or anything about a customer. Dates are India dates, "HH:mm" India
+ * people who work there, a phone number, how full a day is or anything about a customer. Dates are India dates, "HH:mm" India
  * time ("24:00": midnight).
  */
 public final class SalonWebPageViews {
@@ -35,24 +38,52 @@ public final class SalonWebPageViews {
      * @param card              the salon's own card for the next visit, while it goes with its reminders; null: none
      * @param link              the salon's video or page, with that card; null: none
      * @param shopNumber        for the Play Store link only
-     * @param day               only when a day was asked for
+     * @param day               only when a day or a service was asked for
      * @param keepSeconds       how long this answer may be kept
+     * @param address           as the app shows it; null until its owner agreed to the policy that says so (SalonAddressConsent)
+     * @param level             as on the app's cards; null: none
+     * @param brand             null: none
+     * @param praise            what customers ticked, most first; empty below 5 ratings: one person's word would show
+     * @param week              Monday to Sunday; empty: it has no hours
+     * @param holidays          whole days it is closed, from today to bookableUntil
+     * @param today             the day in India this answer is of
+     * @param bookableUntil     the last day it takes bookings for
      */
     public record WebPage(UUID id, String name, String area, String city, SalonCategory category, WebRating rating,
                           WebHours hours, boolean takingBookings, Instant pausedUntil, String mapLink,
                           List<WebService> services, WebRegistration registration, String frontPhotoUrl,
                           List<String> insidePhotoUrls, String previewPhotoUrl, WebCard card, SocialLink link,
-                          long shopNumber, WebDay day, long keepSeconds) {
+                          long shopNumber, WebDay day, long keepSeconds, WebAddress address, SalonLevel level,
+                          BrandShown brand, List<WebPraise> praise, List<WebWeekday> week, List<LocalDate> holidays,
+                          LocalDate today, LocalDate bookableUntil) {
 
         public WebPage {
             services = List.copyOf(services);
             insidePhotoUrls = List.copyOf(insidePhotoUrls);
+            praise = List.copyOf(praise);
+            week = List.copyOf(week);
+            holidays = List.copyOf(holidays);
         }
 
         public WebPage with(WebDay asked, long seconds) {
             return new WebPage(id, name, area, city, category, rating, hours, takingBookings, pausedUntil, mapLink, services,
-                    registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, card, link, shopNumber, asked, seconds);
+                    registration, frontPhotoUrl, insidePhotoUrls, previewPhotoUrl, card, link, shopNumber, asked, seconds,
+                    address, level, brand, praise, week, holidays, today, bookableUntil);
         }
+    }
+
+    public record WebAddress(String line, String area, String city, String pincode) {
+    }
+
+    /** @param count how many customers ticked it */
+    public record WebPraise(RatingTag tag, int count) {
+    }
+
+    /**
+     * @param day  1: Monday
+     * @param open null, as close: closed that weekday
+     */
+    public record WebWeekday(int day, String open, String close) {
     }
 
     /**
@@ -126,17 +157,28 @@ public final class SalonWebPageViews {
      * @param asked the day asked for
      * @param free  that day's free times, else those of the first day that has any, today included; null: none in the
      *              next 14 days
+     * @param days  today and the days after, as far as it takes bookings, at most 14: for the same service
      */
-    public record WebDay(LocalDate asked, DayState state, WebFree free) {
+    public record WebDay(LocalDate asked, DayState state, WebFree free, List<WebDate> days) {
+
+        public WebDay {
+            days = List.copyOf(days);
+        }
+    }
+
+    /** @param state never NOT_YET */
+    public record WebDate(LocalDate date, DayState state) {
     }
 
     /**
      * @param service the one the times are for; its offer: the one some of that day's free times are in
-     * @param times   1 to 3 of the free ones, the first first. Never how many there are
+     * @param times   1 to 3 of the free ones, as far apart as the service takes, the first first
+     * @param starts  every start of that day, as the app offers them
      */
-    public record WebFree(LocalDate date, WebService service, List<WebTime> times) {
+    public record WebFree(LocalDate date, WebService service, List<WebTime> times, List<WebTime> starts) {
 
         public WebFree {
+            starts = List.copyOf(starts);
             times = List.copyOf(times);
         }
     }
