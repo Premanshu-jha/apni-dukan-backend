@@ -189,6 +189,7 @@ public class BookingService {
 
     /** G1: the Play review account books only at test salons. */
     private final in.apnidukan.common.context.ReviewAccounts reviewAccounts;
+    private final in.apnidukan.common.context.SalonLinks links;
 
     public BookingService(ShopDirectory shops, SalonCalendar calendar, AppointmentStore appointments,
                           StrikeStore strikes, SalonAccessStore salonAccess,
@@ -200,8 +201,10 @@ public class BookingService {
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
                           SalonRegistrations registrations, SalonOwnCards ownCards, OwnerNumbers ownerNumbers,
+                          in.apnidukan.common.context.SalonLinks links,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
+        this.links = links;
         this.staff = staff;
         this.saves = saves;
         this.stops = stops;
@@ -1222,24 +1225,36 @@ public class BookingService {
     /** The lowest shop number (shops.shop_code starts at 1001) and the most digits a code may have. */
     static final long FIRST_SHOP_CODE = 1001;
     static final int MAX_CODE_DIGITS = 12;
+    /** A salon's link code (shops.link_code), capitals too: at least one letter, digits alone are a number. */
+    private static final java.util.regex.Pattern LINK_CODE = java.util.regex.Pattern.compile(
+            "(?=.*[a-zA-Z])[2-9a-km-np-zA-KM-NP-Z]{7}");
 
     /**
-     * The salon a shop number names (clozest.in/?from=1001, in WhatsApp messages sent before December 25, 2026), for the customer
-     * app to open its page: its id. Counts as a salon read (429 TOO_MANY_REQUESTS past 60 a minute, as the page). 400
-     * VALIDATION_FAILED (code) unless 1 to 12 digits and at least 1001; 404 SALON_NOT_FOUND for an unknown number,
+     * The salon a link code names (clozest.in/?from=87v5vig, the WhatsApp thank-you), or a shop number (?from=1001, in those
+     * sent before December 25, 2026), for the customer app to open its page: its id, the same answers for both. Counts as a salon read (429 TOO_MANY_REQUESTS past 60 a minute, as the page). 400
+     * VALIDATION_FAILED (code) unless a link code, or 1 to 12 digits and at least 1001; 404 SALON_NOT_FOUND for an unknown one,
      * another kind of shop, one not approved, or one hidden for not paying (as the salon list leaves it out).
      */
     public UUID salonIdByCode(UUID customerId, String code) {
+        if (code != null && LINK_CODE.matcher(code).matches()) {
+            requireReadsLeft(customerId);
+            return liveSalonId(customerId, links.find(code.toLowerCase(java.util.Locale.ROOT)).flatMap(shops::find));
+        }
         if (code == null || code.isEmpty() || code.length() > MAX_CODE_DIGITS || !code.chars().allMatch(
                 ch -> ch >= '0' && ch <= '9')) {
-            throw SalonCalendar.invalid("code", "digits only, at most " + MAX_CODE_DIGITS);
+            throw SalonCalendar.invalid("code", "a link code, or digits only, at most " + MAX_CODE_DIGITS);
         }
         long number = Long.parseLong(code);
         if (number < FIRST_SHOP_CODE) {
             throw SalonCalendar.invalid("code", "at least " + FIRST_SHOP_CODE);
         }
         requireReadsLeft(customerId);
-        ShopCard card = visibleSalon(shops.findByCode(number));
+        return liveSalonId(customerId, shops.findByCode(number));
+    }
+
+    /** The salon's id if this customer may see it now; else 404, whatever the reason. */
+    private UUID liveSalonId(UUID customerId, Optional<ShopCard> found) {
+        ShopCard card = visibleSalon(found);
         requireNotHidden(customerId, card.id());   // Deepak 7
         if (setups.current(card.id()).lapsedAt(now())) {
             throw new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No such salon.");
