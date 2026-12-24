@@ -13,7 +13,8 @@ class Web:
         self.page = self.ctx.new_page(); self.page.set_default_timeout(8000); self.status = None; self.js = js
         self.page.on('pageerror', lambda e: emit('JSERR', error=str(e)[:300])); self.page.on('console', lambda m: emit('CONSOLE', text=m.text[:300], url=self.page.url) if m.type == 'error' else None)
         self.page.on('response', lambda r: emit('HTTP', url=r.url[:160], s=r.status) if r.status >= 400 else None)
-    def go(self, path): r = self.page.goto(HOST + path); self.status = r.status; self.page.wait_for_load_state('load')
+    def go(self, path):
+        r = self.page.goto(HOST + path); self.status = r.status; self.page.wait_for_load_state('load')
         if self.status >= 500: raise RuntimeError(f'{path}: {self.status}')
         return self
     def text(self, sel='body'): return re.sub(r'\n\s*\n+', '\n', self.page.inner_text(sel))
