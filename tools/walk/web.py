@@ -25,7 +25,10 @@ class Web:
         l = self.page.locator(sel).first; l.scroll_into_view_if_needed(); before = self.page.url; l.click()
         try: self.page.wait_for_url(lambda u: u != before, timeout=4000)
         except Exception: pass
-        self.page.wait_for_load_state('load'); self.page.wait_for_timeout(60)
+        self.page.wait_for_load_state('load')
+        try: self.page.wait_for_load_state('networkidle', timeout=4000)
+        except Exception: pass
+        self.page.wait_for_timeout(450)
     def times(self):
         o = self.page.locator('li.open')
         if not o.count(): return None
@@ -94,7 +97,7 @@ with sync_playwright() as p:
             w.go(f"{P}?day={day(n)}&service={G['services'][sname]}"); t = w.times(); emit('NOTE', app_screen=sname, app=len(ui), page=len(t), page_in_app=set(t) <= set(ui), equal=t == ui)
         a.shot('app-times', full=True)
     with step('photos and Back'):
-        w.go(P); n = pg.locator('.gal li').count(); pg.locator('.gal a').first.click(); w.page.wait_for_timeout(400); w.shot('photo-open', full=False); emit('NOTE', photos=n, viewer=pg.locator('.view:target').count())
+        w.go(P); n = pg.locator('.view').count(); pg.locator('.topphoto').first.click(); w.page.wait_for_timeout(400); w.shot('photo-open', full=False); emit('NOTE', photos=n, viewer=pg.locator('.view:target').count())
         for i in range(max(0, n - 1)): pg.locator('.view:target .nxt').click(); pg.wait_for_timeout(150)
         emit('NOTE', last=pg.locator('.view:target p').inner_text(), more=pg.locator('.view:target .nxt').count()); pg.go_back(); pg.wait_for_timeout(400); emit('NOTE', after_back=pg.url.replace(HOST, ''), viewer=pg.locator('.view:target').count())
         pg.locator('.inside a').first.click(); pg.wait_for_timeout(300); pg.locator('.view:target .shutview').click(); pg.wait_for_timeout(400); emit('NOTE', after_close=pg.url.replace(HOST, ''), viewer=pg.locator('.view:target').count())
@@ -112,7 +115,7 @@ with sync_playwright() as p:
         with step('link: ' + name): w.go(path); w.shot('link-' + re.sub(r'\W+', '-', name)); emit('NOTE', link=name, status=w.status, h1=pg.locator('h1').first.inner_text(), day_line=pg.locator('.dayline').all_inner_texts(), open=pg.locator('li.open').count(), says=pg.locator('li.open .when p').all_inner_texts()[:4])
     with step('without JavaScript'):
         j = Web(b, js=False); j.go(P); j.page.locator(f'#s-{hair} a.row').click(); j.page.wait_for_load_state('load'); t0 = j.times(); j.page.locator(f'li.open a.day[href*="day={day(2)}"]').click(); j.page.wait_for_load_state('load'); emit('NOTE', nojs_today=len(t0), nojs_day2=len(j.times())); j.shot('nojs-row')
-        j.page.locator('.lang summary').click(); j.page.locator('[data-setlang=hi]').click(); j.page.wait_for_load_state('load'); emit('NOTE', nojs_lang=j.page.locator('html').get_attribute('lang')); j.go(P); j.page.locator('.gal a').first.click(); j.page.wait_for_timeout(300); emit('NOTE', nojs_photo=j.page.locator('.view:target').count()); j.page.locator('.view:target .shutview').click(); j.page.wait_for_timeout(200); emit('NOTE', nojs_photo_closed=j.page.locator('.view:target').count() == 0)
+        j.page.locator('.lang summary').click(); j.page.locator('[data-setlang=hi]').click(); j.page.wait_for_load_state('load'); emit('NOTE', nojs_lang=j.page.locator('html').get_attribute('lang')); j.go(P); j.page.locator('.topphoto').first.click(); j.page.wait_for_timeout(300); emit('NOTE', nojs_photo=j.page.locator('.view:target').count()); j.page.locator('.view:target .shutview').click(); j.page.wait_for_timeout(200); emit('NOTE', nojs_photo_closed=j.page.locator('.view:target').count() == 0)
     with step('laptop, 1280'):
         d = Web(b, 1280, 800, ua='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36')
         for k in SALONS:
@@ -121,7 +124,7 @@ with sync_playwright() as p:
                 d.go(f"/salons/{W[k]['id']}"); d.tap(f'#s-{sid} a.row'); compare(d, k, sname, sid, day(0)); l = d.page.locator(f'li.open a.day[href*="day={day(2)}"]')
                 if l.count(): d.tap(f'li.open a.day[href*="day={day(2)}"]'); compare(d, k, sname, sid, day(2))
                 if i == 0: d.shot(k + '-row')
-        d.go(P); d.page.locator('.turn.on').click(); d.page.wait_for_timeout(700); emit('NOTE', arrow_scrolled=d.page.evaluate("document.querySelector('.gal').scrollLeft"))
+        d.go(P); emit('NOTE', slide_show=d.page.locator('.gal').count())
         emit('TALLY', with_laptop=True, **tally, differences=len(BAD))
     with step('iPhone'): i = Web(b, 390, 844, ua='Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1'); i.go(P); emit('NOTE', iphone_bar=i.text('.bar')); i.shot('iphone', full=False)
     with step('booked in the app, gone from the page'):

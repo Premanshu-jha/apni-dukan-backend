@@ -1,7 +1,7 @@
 """A customer comes late: one tap makes a walk-in of it. Before and after the server marks it missed, tapped twice, network lost at each step, without the right."""
 from lib import *
 world = json.load(open(f'{OUT}/world.json')); C, G = world['corner'], world['glow']; PH = [9100000060]
-SHEETBTN = 'Add as walk-in'
+SHEETBTN = 'Add as walk-in'; CAME = NEW_APP and NEW_SERVER
 with sync_playwright() as p:
     b = browser(p); raju = Api('partner').login('9000000021'); o = Walker(b, 'partner', 'Raju', raju); meena = Api('partner').login('9000000011'); m = Walker(b, 'partner', 'Meena', meena)
     st = lambda k: db(f"SELECT status FROM appointments WHERE id='{k['id']}'")[0][0]
@@ -29,7 +29,8 @@ with sync_playwright() as p:
         strikes = db(f"SELECT kind FROM customer_strikes WHERE appointment_id='{k['id']}'"); ev = db(f"SELECT count(*) FROM appointment_events WHERE appointment_id='{k['id']}' AND event='NO_SHOW'") if EV else None
         fresh = [r for r in rows if r[0] not in SEEN]; SEEN.update(r[0] for r in rows)
         emit('LATE', at=tag, booking=st(k), strikes=len(strikes), no_show_events=ev, walk_ins=len(fresh), walk_in=[r[1:4] for r in fresh], same_services=[r[4] == want for r in fresh])
-        assert st(k) == 'NO_SHOW' and len(strikes) == 1 and len(fresh) == 1 and fresh[0][2] == 'IN_SERVICE' and fresh[0][3] == 't' and fresh[0][4] == want, tag
+        msgs = db(f"SELECT DISTINCT type, title FROM notification_jobs WHERE ref_id='{k['id']}' AND type LIKE 'BOOKING_NO_SHOW%'"); emit('NOTE', at=tag, messages=msgs, events=db(f"SELECT event, detail FROM appointment_events WHERE appointment_id='{k['id']}'"))
+        assert (st(k), len(strikes)) == (('CANCELLED_BY_SALON', 0) if CAME else ('NO_SHOW', 1)) and len(fresh) == 1 and fresh[0][2] == 'IN_SERVICE' and fresh[0][3] == 't' and fresh[0][4] == want, tag
         for r in fresh: db(f"UPDATE appointments SET status='COMPLETED' WHERE id='{r[0]}'")   # the chair is free for the next scene
     SEEN = set(); EV = db("SELECT count(*) FROM information_schema.columns WHERE table_name='appointment_events' AND column_name='event'")[0][0] == '1'
     for minutes in (11, 25):
@@ -38,8 +39,8 @@ with sync_playwright() as p:
             with step(tag, o):
                 case = late('corner', 0, minutes, marked); open_sheet(o, case[2]); emit('NOTE', at=tag, status_when_tapped=st(case[1]), sheet=o.page.get_by_role('dialog').inner_text()[:420]); o.shot(tag + '-sheet'); o.tap(SHEETBTN); o.settle(600); start(o, tag); check(tag, case, o)
                 if minutes == 11:
-                    c = Walker(b, 'customer', case[2], case[0]); c.go('/bookings/' + case[1]['id']); c.shot(tag + '-customer', full=True); emit('NOTE', customer=c.text()[:700]); c.go('/notifications'); c.shot(tag + '-customer-messages', full=True); emit('NOTE', messages=c.text()[:900]); c.go('/bookings'); c.tap('Past'); c.shot(tag + '-customer-past', full=True); c.ctx.close()
-                    open_sheet(o, case[2]); o.shot(tag + '-reopened'); emit('NOTE', at=tag, button_again=o.page.get_by_role('button', name=SHEETBTN).count())
+                    c = Walker(b, 'customer', case[2], case[0]); c.go('/bookings/' + case[1]['id']); c.shot(tag + '-customer', full=True); assert not CAME or ('Came late' in c.text() and 'Tell us' not in c.text() and 'ancelled by the salon' not in c.text() and "doesn't count as a missed booking" in c.text()); emit('NOTE', customer=c.text()[:700]); c.go('/notifications'); c.shot(tag + '-customer-messages', full=True); emit('NOTE', messages=c.text()[:900]); c.go('/bookings'); c.tap('Past'); c.shot(tag + '-customer-past', full=True); c.ctx.close()
+                    open_sheet(o, case[2]); o.shot(tag + '-reopened'); emit('NOTE', at=tag, button_again=o.page.get_by_role('button', name=SHEETBTN).count(), sheet=o.page.get_by_role('dialog').inner_text()[:300]); assert not CAME or (o.page.get_by_role('button', name=SHEETBTN).count() == 0 and o.page.get_by_role('button', name='Undo no-show').count() == 0 and 'Came late' in o.page.get_by_role('dialog').inner_text())
     with step('marked while the sheet is open', o):
         case = late('corner', 0, 11, False); open_sheet(o, case[2]); n = 0
         while st(case[1]) != 'NO_SHOW' and n < 90: time.sleep(1); n += 1

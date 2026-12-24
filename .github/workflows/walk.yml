@@ -15,8 +15,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { mode: new, suite: 'late3.py' }
-          - { mode: new, suite: 'second.py' }
+          - { mode: new, suite: 'first.py;cust.py' }
+          - { mode: new, suite: 'own.py' }
+          - { mode: new, suite: 'second.py;admin3.py' }
+          - { mode: new, suite: 'late3.py;late4.py' }
+          - { mode: new, suite: 'rows.py;wa.py' }
+          - { mode: new, suite: 'crawl.py customer' }
+          - { mode: new, suite: 'crawl.py owner' }
+          - { mode: new, suite: 'crawl.py staff' }
+          - { mode: server-first, suite: 'first.py;cust.py' }
+          - { mode: server-first, suite: 'own.py;lateold.py' }
+          - { mode: apps-first, suite: 'lateold.py' }
+          - { mode: new, suite: 'WORLD policy' }
+          - { mode: new, suite: 'WORLD page' }
     services:
       db:
         image: postgis/postgis:16-3.4
@@ -33,22 +44,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with: { path: tools-branch, persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: backend, ref: "${{ (matrix.mode == 'apps-first' || matrix.mode == 'swap') && 'e1dc045f7fb4bf6457220ce8cdef4b9b88848e31' || 'b91bbd5517888ffa34a4a49a32d78b6082d15cd6' }}", persist-credentials: false, fetch-depth: 0 }
+        with: { path: backend, ref: "${{ matrix.mode == 'apps-first' && 'f963e4e9de80f51e73e32fdbde40160e93c6b21d' || '73b016f90e5cda46e027f7b4e00cffb34ee04787' }}", persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && '44de05b22c6cac41bc265f6ce7a3038cd3fa63d2' || 'ec563866af016d1ea481977a1e57a585494406a0' }}", persist-credentials: false }
+        with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ matrix.mode == 'server-first' && 'e0f7e641b2dbf5864e804728c886ff75cbbd6e29' || 'd48121860c186401ef4ab1f7c5f0ffed95667683' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && '65d1896f96e1d46309ea692135049746044c502a' || 'a63debf386bd282d1092846a1626c5d207fa0b82' }}", persist-credentials: false }
+        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && 'd480eecc34fa62799c743c62a32063357c1a69aa' || '5a4d42e2c288f0a1a24088dfcc3b1657a8dce4eb' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && 'fd286c5dac54f35e1339a35b1b53e2292290a444' || '5f5a2fa7617d9d30f372500d1aad73c704da8430' }}", persist-credentials: false }
+        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ matrix.mode == 'server-first' && '8cf47e9b3f84db9058aca44559d5968cc2bc9ed7' || '8cf47e9b3f84db9058aca44559d5968cc2bc9ed7' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: matrix.mode == 'swap'
-        with: { path: backend2, repository: Premanshu-jha/apni-dukan-backend, ref: b91bbd5517888ffa34a4a49a32d78b6082d15cd6, persist-credentials: false, fetch-depth: 0 }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: matrix.mode == 'swap'
-        with: { path: customer2, repository: Premanshu-jha/apni-dukan-customer, ref: ec563866af016d1ea481977a1e57a585494406a0, persist-credentials: false, fetch-depth: 0 }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: matrix.mode == 'swap'
-        with: { path: partner2, repository: Premanshu-jha/apni-dukan-partner, ref: a63debf386bd282d1092846a1626c5d207fa0b82, persist-credentials: false, fetch-depth: 0 }
+        if: startsWith(matrix.suite, 'WORLD')
+        with: { path: site, repository: Premanshu-jha/clozest-websites, ref: 1122d5a5fe848591eecd4d425a608f9c7f1479ca, persist-credentials: false }
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad  # v6.1.0
         with: { distribution: temurin, java-version: '21', cache: maven, cache-dependency-path: backend/pom.xml }
       - name: Build the backend
@@ -65,15 +70,22 @@ jobs:
           mkdir -p ~/.config/fontconfig && echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><alias binding="strong"><family>system-ui</family><prefer><family>Roboto</family></prefer></alias><alias binding="strong"><family>sans-serif</family><prefer><family>Roboto</family></prefer></alias></fontconfig>' > ~/.config/fontconfig/fonts.conf && fc-cache -f && fc-match system-ui
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x960:rate=10 -t 40 -c:v mjpeg -q:v 6 "$ROOT/camera.mjpeg"
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x960:rate=10 -frames:v 1 one.png && ffmpeg -loglevel error -loop 1 -framerate 10 -i one.png -t 10 -c:v mjpeg -q:v 6 "$ROOT/still.mjpeg"
-      - name: Start
-        run: bash tools-branch/tools/walk/up.sh
-      - name: Seed
-        run: cd tools-branch/tools/walk && python3 seed.py
+      - name: Website tool
+        if: startsWith(matrix.suite, 'WORLD')
+        run: mkdir wr && cd wr && npm init -y >/dev/null && npm i --no-audit --no-fund wrangler@4.177.0 | tail -1
+      - name: This machine's clock shows a morning in India, so a day has free times
+        run: |
+          sudo systemctl stop chrony chronyd systemd-timesyncd ntp 2>/dev/null || true; sudo timedatectl set-ntp false 2>/dev/null || true
+          T=$(date -u -d '2026-12-25 05:00:00' +%s); echo "OFF=$((T - $(date +%s)))" >> $GITHUB_ENV; sudo date -u -s "@$T"
       - name: Walk
         env: { SUITE: "${{ matrix.suite }}", CAMERA: "${{ github.workspace }}/camera.mjpeg", STILL: "${{ github.workspace }}/still.mjpeg", MODE: "${{ matrix.mode }}" }
         run: |
-          cd tools-branch/tools/walk; echo "##SUITE $MODE $SUITE"; IFS=';' read -ra ALL <<< "$SUITE"
+          cd tools-branch/tools/walk; echo "##SUITE $MODE $SUITE"; if [[ $SUITE == WORLD* ]]; then bash webworld.sh ${SUITE#WORLD }; exit 0; fi
+          [[ $SUITE == *wa.py* ]] && export WA=1; bash up.sh && python3 seed.py; IFS=';' read -ra ALL <<< "$SUITE"
           for f in "${ALL[@]}"; do timeout 2700 python3 $f || echo "##STOPPED $f"; done
+      - name: The right time again
+        if: always()
+        run: sudo date -u -s "@$(( $(date +%s) - ${OFF:-0} ))"
       - name: Server errors
         if: always()
         run: grep -E '"level":"ERROR"' out/backend.log | cut -c1-600 | sort | uniq | head -40 || true
