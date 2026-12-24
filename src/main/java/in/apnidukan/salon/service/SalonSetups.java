@@ -100,6 +100,12 @@ public class SalonSetups {
             return icons.get(serviceId);
         }
 
+        /** The services customers can book: the active ones that an active barber does, in the salon's order. */
+        public List<BookedService> bookable() {
+            Set<UUID> done = barbers.stream().flatMap(b -> b.serviceIds().stream()).collect(Collectors.toSet());
+            return services.stream().filter(s -> done.contains(s.serviceId())).toList();
+        }
+
         /** Its offers that still last until this date or later. */
         public List<SalonOffer> offersFrom(LocalDate date) {
             return offers.stream().filter(o -> !o.endsOn().isBefore(date)).toList();
@@ -167,11 +173,15 @@ public class SalonSetups {
 
     /**
      * About how much memory an entry takes, in units of one barber, service or block of weekly hours (each well under
-     * 100 bytes): 1 + barbers + their services + their hours + the salon's services. The default 2,000,000 holds about
-     * 50,000 typical salons (some 40 units each) in about 100 MB per server.
+     * 100 bytes): 1 + barbers + their services + their hours + the salon's services + its offers and
+     * their prices. The default 2,000,000 holds about 50,000 typical salons (some 40 units each) in about 100 MB per
+     * server.
      */
     static int weight(UUID shopId, Setup setup) {
-        long units = 1L + setup.services().size() + setup.offers().size();
+        long units = 1L + setup.services().size();
+        for (SalonOffer o : setup.offers()) {
+            units += 1L + o.prices().size();
+        }
         for (Barber b : setup.barbers()) {
             units += 1L + b.serviceIds().size() + b.week().size();
         }
@@ -237,10 +247,10 @@ public class SalonSetups {
         return new Current(kept, now.pausedUntil(), shopId, now.versions().version(), now.bookableUntil());
     }
 
-    /** The offers that still cover some active service (one whose services were all switched off since offers none). */
+    /** The offers that still cover some active service (one whose services were all switched off offers none). */
     static List<SalonOffer> stillOn(List<SalonOffer> all, List<BookedService> active) {
         Set<UUID> on = active.stream().map(BookedService::serviceId).collect(Collectors.toSet());
-        return all.stream().filter(o -> o.allServices() || o.serviceIds().stream().anyMatch(on::contains)).toList();
+        return all.stream().filter(o -> on.stream().anyMatch(o::covers)).toList();
     }
 
     private Setup load(UUID shopId, long version) {

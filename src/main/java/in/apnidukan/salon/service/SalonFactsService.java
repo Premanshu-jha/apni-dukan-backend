@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.context.SalonFacts;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.RatingStore;
+import in.apnidukan.salon.repo.SalonRegistrationStore;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -15,10 +16,12 @@ class SalonFactsService implements SalonFacts {
 
     private final JdbcTemplate jdbc;
     private final RatingStore ratings;
+    private final SalonRegistrationStore registrations;
 
-    SalonFactsService(JdbcTemplate jdbc, RatingStore ratings) {
+    SalonFactsService(JdbcTemplate jdbc, RatingStore ratings, SalonRegistrationStore registrations) {
         this.jdbc = jdbc;
         this.ratings = ratings;
+        this.registrations = registrations;
     }
 
     @Override
@@ -50,6 +53,7 @@ class SalonFactsService implements SalonFacts {
                         SalonTime.format(rs.getInt("close_min"))),
                 shopId);
         RatingStore.Totals totals = ratings.totals(shopId);
-        return new Profile(services, hours, totals.ratings(), totals.average());
+        return new Profile(services, hours, totals.ratings(), totals.average(), registrations.find(shopId)
+                .map(r -> new Registration(r.kind().name(), r.number(), r.answeredAt())).orElse(null));
     }
 }

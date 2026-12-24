@@ -29,9 +29,11 @@ import in.apnidukan.salon.api.BookingResponses.MyRating;
 import in.apnidukan.salon.api.BookingResponses.OfferBadge;
 import in.apnidukan.salon.api.BookingResponses.OfferMessagesView;
 import in.apnidukan.salon.api.BookingResponses.PriceLine;
+import in.apnidukan.salon.api.BookingResponses.RewardPriceView;
 import in.apnidukan.salon.api.BookingResponses.RewardShown;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
 import in.apnidukan.salon.api.BookingResponses.SalonDetails;
+import in.apnidukan.salon.api.BookingResponses.SalonMessages;
 import in.apnidukan.salon.api.BookingResponses.SalonPreferencesView;
 import in.apnidukan.salon.api.BookingResponses.SalonService;
 import in.apnidukan.salon.api.BookingResponses.SalonSummary;
@@ -39,6 +41,7 @@ import in.apnidukan.salon.api.BookingResponses.ServiceLine;
 import in.apnidukan.salon.api.BookingResponses.Slot;
 import in.apnidukan.salon.api.BookingResponses.Slots;
 import in.apnidukan.salon.api.BookingResponses.TagCount;
+import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
@@ -59,6 +62,8 @@ import in.apnidukan.salon.repo.EarlierSlotAlertStore;
 import in.apnidukan.salon.repo.RatingStore;
 import in.apnidukan.salon.repo.SalonCardStore;
 import in.apnidukan.salon.repo.SalonOfferStore;
+import in.apnidukan.salon.repo.SalonSaveStore;
+import in.apnidukan.salon.repo.SalonStopStore;
 import in.apnidukan.salon.repo.SalonOpenDayRepository;
 import in.apnidukan.salon.repo.SalonStaffRepository;
 import in.apnidukan.salon.repo.VisitFollowUpStore;
@@ -83,8 +88,8 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -169,6 +174,11 @@ public class BookingService {
     private final ShopMemberships memberships;
     private final SalonOfferStore offers;
     private final SalonLoads loads;
+    private final SalonSaveStore saves;
+    private final SalonStopStore stops;
+    private final SalonRegistrations registrations;
+    private final SalonOwnCards ownCards;
+    private final OwnerNumbers ownerNumbers;
     /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
     private final Loyalty loyalty;
     private final int readsPerMinute;
@@ -187,10 +197,16 @@ public class BookingService {
                           SalonCardStore cards, SalonOpenDayRepository openDays, VisitFollowUpStore followUps,
                           Notifications notifications, ShopMemberships memberships, SalonOfferStore offers,
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
-                          SalonStaffRepository staff, CityAreas cities,
+                          SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
+                          SalonRegistrations registrations, SalonOwnCards ownCards, OwnerNumbers ownerNumbers,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
         this.staff = staff;
+        this.saves = saves;
+        this.stops = stops;
+        this.registrations = registrations;
+        this.ownCards = ownCards;
+        this.ownerNumbers = ownerNumbers;
         this.cities = cities;
         this.memberships = memberships;
         this.reviewAccounts = reviewAccounts;
@@ -254,22 +270,38 @@ public class BookingService {
         List<ShopCard> page = shops.nearby("SALON", latitude, longitude, RADIUS_METRES, SALONS_PAGE, after, true,
                 search, reviewAccounts.seesTestSalons(customerId), new ShopDirectory.Reach(city.map(CityAreas.Area::pincodes)
                         .orElse(List.of()), categories, levels));
+        Instant now = now();
+        // How busy each salon is, and its offer, from the main database's counters (never the read copy: it decides
+        // nothing about free times or prices), and from memory while the salons are unchanged
+        Map<UUID, SalonSetups.Current> currents = setups.currentAll(page.stream().map(ShopCard::id).toList());
+        Map<UUID, SalonLoads.CardLoad> busy = loads.forCards(currents.values(), now);
+        return summaries(page, search, city.map(CityAreas.Area::name).orElse(null), currents, busy, now);
+    }
+
+    /**
+     * These salons' cards, in this order: the photos' links in one read and the cards' ratings, services and hours in one.
+     * For the salon list, and a customer's saved salons (MySalons).
+     * @param search   the services it matched are named first; null for none
+     * @param city     where a salon further than the near ones was looked for; null for none
+     * @param currents their setups and counters
+     * @param busy     how busy each is; one left out has no label
+     */
+    public List<SalonSummary> summaries(List<ShopCard> page, ShopDirectory.Search search, String city,
+                                        Map<UUID, SalonSetups.Current> currents,
+                                        Map<UUID, SalonLoads.CardLoad> busy, Instant now) {
         Map<UUID, String> photos = files.links(page.stream().map(ShopCard::shopPhotoFileId)
                 .filter(java.util.Objects::nonNull).toList());
-        Instant now = now();
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
         Map<UUID, SalonCardStore.Facts> facts = cards.facts(page.stream().map(ShopCard::id).toList(),
                 today.getDayOfWeek().getValue(), Availability.dayStart(today), Availability.dayStart(today.plusDays(1)),
-                today, search);
+                search);
         int minuteNow = LocalTime.ofInstant(now, SalonTime.ZONE).toSecondOfDay() / 60;
-        // How busy each salon is, from the main database's counters (never the read copy: it decides nothing about
-        // free times), and from memory while the salons are unchanged
-        Map<UUID, SalonLoads.CardLoad> busy = loads.forCards(page.stream().map(ShopCard::id).toList(), now);
         return page.stream()
                 .map(card -> SalonSummary.from(card, card.shopPhotoFileId() == null ? null
-                        : photos.get(card.shopPhotoFileId()), cardFacts(facts.get(card.id()), today, minuteNow),
-                        LoadView.of(busy.get(card.id())), city.isPresent() && card.distanceMetres() != null
-                        && card.distanceMetres() > RADIUS_METRES ? city.get().name() : null))
+                        : photos.get(card.shopPhotoFileId()), cardFacts(facts.get(card.id()), today, minuteNow,
+                                offerBadge(currents.get(card.id()), today)),
+                        LoadView.of(busy.get(card.id())), city != null && card.distanceMetres() != null
+                        && card.distanceMetres() > RADIUS_METRES ? city : null))
                 .toList();
     }
 
@@ -297,7 +329,7 @@ public class BookingService {
     public record SalonCount(int count, boolean more) {
     }
 
-    private static void requireInIndia(BigDecimal latitude, BigDecimal longitude) {
+    static void requireInIndia(BigDecimal latitude, BigDecimal longitude) {
         if (latitude.doubleValue() < 6 || latitude.doubleValue() > 37.6
                 || longitude.doubleValue() < 68 || longitude.doubleValue() > 97.5) {
             throw SalonCalendar.invalid("lat", "the point must be in India");
@@ -305,7 +337,7 @@ public class BookingService {
     }
 
     /** A card's facts as customers see them (see SalonSummary). */
-    static CardFacts cardFacts(SalonCardStore.Facts f, LocalDate today, int minuteNow) {
+    static CardFacts cardFacts(SalonCardStore.Facts f, LocalDate today, int minuteNow, OfferBadge offer) {
         if (f == null) {
             return new CardFacts(ratingSummary(RatingStore.Totals.NONE, false), List.of(), 0, null, null, false, false,
                     null);
@@ -319,8 +351,21 @@ public class BookingService {
                 : openToday && minuteNow >= f.openMin() && minuteNow < f.closeMin();
         return new CardFacts(ratingSummary(new RatingStore.Totals(f.ratings(), f.starsSum(), Map.of()), false),
                 f.top().stream().map(t -> new PriceLine(t.name(), t.pricePaise(), t.priceIsFrom())).toList(),
-                f.services(), hours, openNow, closedToday, false, f.offer() == null ? null
-                        : new OfferBadge(f.offer().percentOff(), f.offer().startsOn(), f.offer().endsOn()));
+                f.services(), hours, openNow, closedToday, false, offer);
+    }
+
+    /**
+     * The card's offer: the salon's soonest running or coming one (its setup has them in that order) that is really
+     * lower, so a repeat that is no cut never hides one that is; when none is, the soonest; null if it has none.
+     */
+    static OfferBadge offerBadge(SalonSetups.Current current, LocalDate today) {
+        List<SalonOffer> offers = current == null ? List.of() : current.setup().offersFrom(today);
+        if (offers.isEmpty()) {
+            return null;
+        }
+        List<BookedService> bookable = current.setup().bookable();
+        SalonOffer shown = offers.stream().filter(o -> o.lowers(bookable)).findFirst().orElse(offers.get(0));
+        return OfferBadge.of(shown, bookable);
     }
 
     /**
@@ -373,12 +418,14 @@ public class BookingService {
                 .map(c -> LocalDate.ofInstant(c.startsAt(), SalonTime.ZONE))
                 .distinct()
                 .toList();
+        List<BookedService> bookable = current.setup().bookable();
         List<OfferView> running = current.setup().offersFrom(LocalDate.ofInstant(now, SalonTime.ZONE)).stream()
-                .map(OfferView::of).toList();
+                .map(o -> OfferView.of(o, bookable)).toList();
         ShopDirectory.SalonLooks looks = shops.salonLooks(salonId);
         Map<UUID, String> inside = looks.insidePhotoFileIds().isEmpty() ? Map.of()
                 : files.links(looks.insidePhotoFileIds());
-        Boolean offerMessages = !offers.visited(customerId, salonId) ? null : !offers.muted(customerId, salonId);
+        SalonStopStore.Stops stopped = stops.of(customerId, salonId);
+        Boolean offerMessages = !offers.visited(customerId, salonId) ? null : !stopped.offers();
         return new SalonDetails(card.id(), card.name(), card.addressLine(), card.area(), card.city(), card.pincode(),
                 card.latitude(), card.longitude(), SalonNotices.mapLink(card), hours,
                 current.pausedAt(now) ? current.pausedUntil() : null, photo(card), current.setup().maxDaysAhead(),
@@ -390,7 +437,23 @@ public class BookingService {
                         .map(r -> new RewardShown(r.percent())).orElse(null), card.category(), card.level(),
                 looks.brand() == null ? null : new BrandShown(looks.brand().name(),
                         looks.brand().branchName(), looks.brand().branches()),
-                looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList());
+                looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList(),
+                saves.saved(customerId, salonId), stopped.all(), salonMessages(customerId, salonId, stopped),
+                registrations.shown(salonId), ownersNumber(customerId, salonId));
+    }
+
+    /** Null too past a hundred salons' numbers a day (OwnerNumbers). */
+    private String ownersNumber(UUID customerId, UUID salonId) {
+        String phone = ownCards.phoneShown(salonId);
+        return phone != null && ownerNumbers.allowed(customerId, salonId) ? phone : null;
+    }
+
+    /** Whether this salon can write to the customer; one that they stopped needs no read. */
+    private SalonMessages salonMessages(UUID customerId, UUID salonId, SalonStopStore.Stops stopped) {
+        if (stopped.all()) {
+            return SalonMessages.STOPPED;
+        }
+        return stops.canWrite(customerId, salonId) ? SalonMessages.ON : SalonMessages.NONE;
     }
 
     /** The salon's active services that at least one active barber does, in the salon's order. */
@@ -399,16 +462,13 @@ public class BookingService {
         requireReadsLeft(customerId);
         visible(customerId, salonId);
         SalonSetups.Setup setup = setups.of(salonId);
-        Set<UUID> offered = setup.barbers().stream().flatMap(b -> b.serviceIds().stream())
-                .collect(Collectors.toSet());
         List<SalonOffer> running = setup.offersFrom(LocalDate.ofInstant(now(), SalonTime.ZONE));
-        return setup.services().stream()
-                .filter(s -> offered.contains(s.serviceId()))
-                .map(s -> new SalonService(s.serviceId(), s.name(), s.durationMin(), s.pricePaise(), s.priceIsFrom(),
-                        running.stream().filter(o -> o.covers(s.serviceId()))
-                                .max(Comparator.comparingInt(SalonOffer::percentOff))
-                                .map(o -> o.priceOf(s.pricePaise())).orElse(null), setup.icon(s.serviceId())))
-                .toList();
+        return setup.bookable().stream().map(s -> {
+            BookedService cut = SalonOffer.best(s, running);
+            return new SalonService(s.serviceId(), s.name(), s.durationMin(), s.pricePaise(), s.priceIsFrom(),
+                    cut == null ? null : cut.pricePaise(), setup.icon(s.serviceId()),
+                    cut == null ? null : OfferPriceView.of(cut));
+        }).toList();
     }
 
     /**
@@ -464,7 +524,7 @@ public class BookingService {
 
     private static ApiException barberNotAvailable() {
         return new ApiException(HttpStatus.CONFLICT, "BARBER_NOT_AVAILABLE",
-                "This barber can't be booked for these services now. Choose another barber, or any barber.");
+                "This person can't be booked for these services now. Choose someone else, or 'Anyone'.");
     }
 
     /**
@@ -534,14 +594,21 @@ public class BookingService {
         Loyalty.FreeTimes freeTimes = except != null ? null : loyalty.forFreeTimes(salonId, Loyalty.online(customerId), now);
         Optional<in.apnidukan.salon.repo.LoyaltyStore.Reward> reward = starts.isEmpty() ? Optional.empty()
                 : except != null ? loyalty.heldToShow(except) : freeTimes.reward();
-        return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(),
-                starts.stream().map(t -> {
-                    List<BookedService> priced = SalonOffer.price(base, running, t);
-                    return Slot.of(t, t.minus(LATE_CANCEL), priced,
-                            reward.map(r -> Loyalty.totalWith(priced, r)).orElse(null));
-                }).toList(), days,
+        Set<OfferPriceView> offerPrices = new LinkedHashSet<>();
+        Set<RewardPriceView> rewardPrices = new LinkedHashSet<>();
+        List<Slot> slots = new ArrayList<>();
+        for (Instant t : starts) {
+            List<BookedService> priced = SalonOffer.price(base, running, t);
+            List<BookedService> rewarded = reward.map(r -> Loyalty.linesWith(priced, r)).orElse(null);
+            List<BookedService> paid = rewarded == null ? priced : rewarded;
+            paid.stream().map(OfferPriceView::of).filter(Objects::nonNull).forEach(offerPrices::add);
+            paid.stream().map(RewardPriceView::of).filter(Objects::nonNull).forEach(rewardPrices::add);
+            slots.add(Slot.of(t, t.minus(LATE_CANCEL), priced, rewarded));
+        }
+        return new Slots(date, (int) length.toMinutes(), (int) FREE_CANCEL_AFTER_BOOKING.toMinutes(), slots, days,
                 reward.map(r -> new in.apnidukan.salon.api.BookingResponses.RewardShown(r.percent())).orElse(null),
-                freeTimes == null ? null : freeTimes.rule().orElse(null));
+                freeTimes == null ? null : freeTimes.rule().orElse(null), List.copyOf(offerPrices),
+                List.copyOf(rewardPrices));
     }
 
     /**
@@ -549,8 +616,11 @@ public class BookingService {
      * free-time checks by one person in a minute: each check reads every barber's day, and nobody browsing needs that
      * many. If Redis doesn't answer, the read goes ahead.
      */
-    private void requireReadsLeft(UUID customerId) {
-        String key = "salon-reads:" + customerId;
+    public void requireReadsLeft(UUID customerId) {
+        requireLeft("salon-reads:" + customerId);
+    }
+
+    private void requireLeft(String key) {
         try {
             if (!limits.tryHit(key, readsPerMinute, Duration.ofMinutes(1))) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
@@ -564,6 +634,14 @@ public class BookingService {
     }
 
     /**
+     * Stopping a salon's messages, or starting them again: as many a minute as reads, counted on their own, so somebody
+     * who looked at many salons can still stop one.
+     */
+    public void requireStopsLeft(UUID customerId) {
+        requireLeft("salon-stops:" + customerId);
+    }
+
+    /**
      * 429 TOO_MANY_REQUESTS after {@value #BARBER_LISTS_PER_DAY} lists of barbers in a day by one person: these are
      * people's names and faces, and nobody choosing a barber needs that many, only someone collecting them.
      */
@@ -572,7 +650,7 @@ public class BookingService {
         try {
             if (!limits.tryHit(key, BARBER_LISTS_PER_DAY, Duration.ofDays(1))) {
                 throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS",
-                        "You've looked at a lot of salons today. Book with any barber, or try again tomorrow.")
+                        "You've looked at a lot of salons today. Book with 'Anyone', or try again tomorrow.")
                         .retryAfter(limits.secondsLeft(key));
             }
         } catch (DataAccessException redisDown) {
@@ -690,15 +768,17 @@ public class BookingService {
 
     /**
      * Stops (on = false) or allows again this salon's offer messages for me. Its offers still show on its card and
-     * page. 404 if the salon isn't live.
+     * page. While all of the salon's messages are stopped (MySalons) they stay off, and this only changes what "Start
+     * again" brings back. 404 if the salon isn't live.
      */
     @Transactional
     public OfferMessagesView setOfferMessages(UUID customerId, UUID salonId, boolean on) {
+        requireStopsLeft(customerId);
         appointments.lockCustomer(customerId);
         requireLiveAccount(customerId);
         visible(customerId, salonId);
-        offers.setMuted(customerId, salonId, !on, now());
-        return new OfferMessagesView(on);
+        stops.setOffersStopped(customerId, salonId, !on, now());
+        return new OfferMessagesView(!stops.of(customerId, salonId).offers());
     }
 
     // ---------- booking ----------
@@ -869,9 +949,12 @@ public class BookingService {
      * @param staffId the barber they choose now, at this or another time: only he is tried (the same 409s as booking).
      *                Null: any barber, the one it is with first; if it lands with someone else, the customer took the
      *                time over the barber they had asked for, so the booking no longer asks for him
+     * @param expectedPricePaise the total the app showed for the new time, or null: another price now (an offer ended
+     *                meanwhile) is 409 PRICE_CHANGED, as when booking, and nothing moves
      */
     @Transactional
-    public BookingView reschedule(UUID customerId, UUID bookingId, Instant newStart, UUID staffId) {
+    public BookingView reschedule(UUID customerId, UUID bookingId, Instant newStart, UUID staffId,
+                                  Long expectedPricePaise) {
         appointments.lockCustomer(customerId);
         requireLiveAccount(customerId);
         // The shop row (FOR SHARE) before the booking's row, the same order as booking and suspending a shop
@@ -952,6 +1035,12 @@ public class BookingService {
         // it is given back for the next visit (Loyalty.reprice)
         List<BookedService> repriced = loyalty.reprice(a.id(),
                 SalonOffer.price(listPrices(booked), current.setup().offersFrom(date), newStart));
+        long total = repriced.stream().mapToLong(BookedService::pricePaise).sum();
+        if (expectedPricePaise != null && expectedPricePaise != total) {
+            throw new ApiException(HttpStatus.CONFLICT, "PRICE_CHANGED",   // everything here is undone
+                    "The price changed just now. Check the new price, then move again.",
+                    java.util.Map.of("pricePaise", total));
+        }
         if (!repriced.equals(booked)) {
             appointments.reprice(a.id(), repriced);
         }
@@ -1000,7 +1089,7 @@ public class BookingService {
      * Checked after taking the customer's lock: an account deleted while this request waited (or used with a
      * token from before the deletion while Redis is down) can't book or move. 401, like any signed-out call.
      */
-    private void requireLiveAccount(UUID customerId) {
+    public void requireLiveAccount(UUID customerId) {
         if (!users.isActive(customerId)) {
             throw new ApiException(HttpStatus.UNAUTHORIZED, "NOT_SIGNED_IN", "Sign in first.");
         }
@@ -1072,7 +1161,7 @@ public class BookingService {
         requireChangeable(a, now);
         if (!a.staffId().equals(barberId)) {
             throw new ApiException(HttpStatus.CONFLICT, "BARBER_CHANGED",
-                    "The salon changed the barber again. See who it is now.");
+                    "The salon changed who will serve you again. See who it is now.");
         }
         if (!a.barberChanged()) {
             return view(a, now);
@@ -1245,7 +1334,7 @@ public class BookingService {
         boolean anyBarberFree = Availability.barbersFor(days, Interval.of(wanted, length)).stream()
                 .anyMatch(id -> !id.equals(staffId));
         return new ApiException(HttpStatus.CONFLICT, "SLOT_TAKEN",
-                "This barber isn't free at that time any more. Pick one of his nearest free times, or any barber.",
+                "This person isn't free at that time any more. Pick one of their nearest free times, or 'Anyone'.",
                 Map.of("nearest", nearest, "anyBarberFree", anyBarberFree));
     }
 
@@ -1369,7 +1458,8 @@ public class BookingService {
                     shown(barbers.get(a.staffId()), ahead(a) ? photos : Map.of()),
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
                     ahead(a) && a.barberChanged(),
-                    s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()))
+                    s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
+                    BookedService.lowestTotal(lines))
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

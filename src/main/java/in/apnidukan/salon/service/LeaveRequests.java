@@ -144,7 +144,7 @@ public class LeaveRequests {
         for (var m : memberships.members(c.shopId())) {
             if ("OWNER".equals(m.role()) && !m.userId().equals(userId)) {
                 notifications.queue(new Notice(m.userId(), "SALON_LEAVE_REQUESTED", null, now,
-                        barber.getName() + " asked for leave", when + ". Open Barbers' week to answer.", OWNER_URL,
+                        barber.getName() + " asked for leave", when + ". Open Staff week to answer.", OWNER_URL,
                         Map.of())
                         .in("SALON_LEAVE_REQUESTED", Map.of("name", barber.getName(), "when", when(from, to))));
             }

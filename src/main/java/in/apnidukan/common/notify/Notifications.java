@@ -29,6 +29,9 @@ public interface Notifications {
     /** cancelPending() for the messages of one type only (e.g. a booking's earlier-slot offer, not its reminder). */
     void cancelPending(UUID refId, String type);
 
+    /** How many messages of this type are due and not taken by a sender yet, counted up to {@code max}. */
+    int waiting(String type, java.time.Instant now, int max);
+
     /**
      * Rewrites a message that hasn't gone out yet (same subject and type, e.g. a booking's reminder after the salon
      * moved): the text of each channel still waiting is replaced in place, keeping its place in the queue. Channels
@@ -46,6 +49,12 @@ public interface Notifications {
 
     /** forgetSalonMessages for several people at once (everyone left a closed salon). */
     void forgetSalonMessages(java.util.Collection<UUID> userIds);
+
+    /**
+     * What these people's lists show changed without a message of theirs being written (a card taken off): the app reads
+     * them again instead of hearing "nothing changed". After the caller's transaction commits.
+     */
+    void listsChanged(java.util.Collection<UUID> userIds);
 
     /**
      * @param type   what kind of message, e.g. BOOKING_CONFIRMED (for the log and the history)

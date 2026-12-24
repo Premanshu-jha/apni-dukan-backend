@@ -33,10 +33,10 @@ class ConfigurationDefaultsTest {
     }
 
     @Test
-    void thePolicyVersionsAre17DecemberUnlessTheEnvironmentSetsThem() throws IOException {
+    void thePolicyVersionsAre24DecemberUnlessTheEnvironmentSetsThem() throws IOException {
         PropertySourcesPropertyResolver r = defaults();
-        assertThat(r.getProperty("app.policy.customer-version")).isEqualTo("2026-12-17");
-        assertThat(r.getProperty("app.policy.partner-version")).isEqualTo("2026-12-17");
+        assertThat(r.getProperty("app.policy.customer-version")).isEqualTo("2026-12-24");
+        assertThat(r.getProperty("app.policy.partner-version")).isEqualTo("2026-12-24");
         // Sneha's M5: a moved release day is set in Railway, no new build
         MutablePropertySources sources = new MutablePropertySources();
         sources.addFirst(new PropertiesPropertySource("application",
@@ -110,5 +110,18 @@ class ConfigurationDefaultsTest {
     void kiranaIsSwitchedOffUnlessKiranaEnabledIsSet() throws IOException {
         // Until kirana launches the server runs salons only: KIRANA_ENABLED=true turns kirana on
         assertThat(defaults().getProperty("app.kirana.enabled")).isEqualTo("false");
+    }
+
+    @Test
+    void theSalonWebPageIsOffUntilItsSecretIsSetAndTakesFewConnections() throws IOException {
+        PropertySourcesPropertyResolver r = defaults();
+        assertThat(r.getProperty("app.salon.web-page.enabled")).isEqualTo("true");
+        assertThat(r.getProperty("app.salon.web-page.secret")).isEmpty();
+        assertThat(number(r, "app.salon.web-page.per-minute")).isEqualTo(1200);
+        assertThat(number(r, "app.salon.web-page.reads-at-once")).isEqualTo(3)
+                .isLessThan(number(r, "spring.datasource.hikari.maximum-pool-size") / 4);
+        for (String key : new String[] {"bucket", "access-key", "secret-key", "base-url"}) {
+            assertThat(r.getProperty("app.public-photos." + key)).as(key).isEmpty();
+        }
     }
 }

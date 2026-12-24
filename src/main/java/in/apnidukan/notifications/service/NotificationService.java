@@ -189,10 +189,20 @@ public class NotificationService implements Notifications {
     }
 
     @Override
+    public int waiting(String type, java.time.Instant now, int max) {
+        return jobs.waiting(type, now, max);
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void replacePending(Notice notice) {
         jobs.rewritePending(clean(inReadersLanguage(List.of(notice)).get(0)));
         versions.bumpAfterCommit(List.of(notice.userId()));
+    }
+
+    @Override
+    public void listsChanged(Collection<UUID> userIds) {
+        versions.bumpAfterCommit(userIds);
     }
 
     @Override

@@ -12,15 +12,24 @@ import in.apnidukan.salon.api.SalonDashboardResponses.DashboardStatus;
 import in.apnidukan.salon.api.SalonDashboardResponses.DashboardView;
 import in.apnidukan.salon.api.SalonDashboardResponses.DueItem;
 import in.apnidukan.salon.api.SalonDashboardResponses.DueView;
+import in.apnidukan.salon.api.SalonDashboardResponses.FreeDays;
 import in.apnidukan.salon.api.SalonDashboardResponses.IncomeMonth;
 import in.apnidukan.salon.api.SalonDashboardResponses.IncomeView;
 import in.apnidukan.salon.api.SalonDashboardResponses.IncomeYearView;
 import in.apnidukan.salon.api.SalonDashboardResponses.MonthView;
+import in.apnidukan.salon.api.SalonDashboardResponses.NewCustomer;
+import in.apnidukan.salon.api.SalonDashboardResponses.NewCustomers;
+import in.apnidukan.salon.api.SalonDashboardResponses.NewOnClozest;
+import in.apnidukan.salon.api.SalonDashboardResponses.OnClozest;
+import in.apnidukan.salon.api.SalonDashboardResponses.QuietView;
 import in.apnidukan.salon.api.SalonDashboardResponses.RingView;
+import in.apnidukan.salon.api.SalonDashboardResponses.SavedBy;
 import in.apnidukan.salon.api.SalonDashboardResponses.ServiceItem;
 import in.apnidukan.salon.api.SalonDashboardResponses.VisitsDay;
 import in.apnidukan.salon.api.SalonDashboardResponses.VisitsView;
 import in.apnidukan.salon.api.SalonDashboardResponses.YearCompared;
+import in.apnidukan.salon.api.SalonOfferResponses.Few;
+import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.BusyHours;
 import in.apnidukan.salon.domain.CustomerFilter;
@@ -66,7 +75,8 @@ import java.util.function.Supplier;
  *
  * <p><b>Fresh or cached:</b> this week's Visits is read every time (a walk-in added a moment ago shows at once). Every
  * other section is kept 5 minutes per salon on this server: busy hours, customers, due, who comes back and income
- * (with the salon's hours and approval day) together; each month's services and barbers; each past week's visits.
+ * (with the salon's hours and approval day) together; who saved it, New on Clozest and how many use it; each
+ * month's services and barbers; each past week's visits.
  * Changing the week re-reads only Visits, and changing the month only services and barbers.
  *
  * <p><b>Load:</b> the heavy part is the customers' statements (each one pass over the salon's completed visits, as the
@@ -111,9 +121,8 @@ public class SalonDashboard {
     private final SalonAccess access;
     private final DashboardStore store;
     private final SalonPlanStore plans;
-    /** The numbers that replied STOP: not reminded on WhatsApp (Due's "Clozest reminds" count). */
-    /** Deepak 3: no walk-in is counted as reminded on WhatsApp before WhatsApp is set up. */
-    private final in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive;
+    private final QuietTime quiet;
+    private final SalonRegistrations registrations;
     private final RateLimiter limits;
     private final Clock clock;
     private final int readsPerMinute;
@@ -124,6 +133,7 @@ public class SalonDashboard {
     private final Semaphore light;
     /** Each read once per key at a time, never holding back another salon's (OneLoad). */
     private final OneLoad<CoreKey, Core> cores;
+    private final OneLoad<PeopleKey, People> people;
     private final OneLoad<MonthKey, MonthView> months;
     private final OneLoad<WeekKey, List<VisitsDay>> pastWeeks;
     private final OneLoad<YearKey, IncomeYearView> years;
@@ -141,6 +151,16 @@ public class SalonDashboard {
     private record YearKey(UUID shopId, int year, LocalDate today) {
     }
 
+    /**
+     * Who saved the salon and who came through the app, kept as long. Light reads of their own: on the biggest salons they
+     * take up to half a second, and must not hold the one heavy place while another owner opens his Dashboard.
+     */
+    private record People(SavedBy saved, NewOnClozest fresh, OnClozest onClozest) {
+    }
+
+    private record PeopleKey(UUID shopId, LocalDate today) {
+    }
+
     /** What the 5-minute cache keeps for a salon: the facts Visits needs too, and the heavier sections. */
     private record Core(LocalDate approvedOn, Map<Integer, BusyHours.Open> hours, boolean hasAny, boolean default14,
                         BusyView busy, RingView customers, DueView due, BackView back, IncomeView income) {
@@ -151,7 +171,8 @@ public class SalonDashboard {
     }
 
     public SalonDashboard(SalonAccess access, DashboardStore store, SalonPlanStore plans,
-                          in.apnidukan.common.context.WalkInWhatsAppLive whatsAppLive, RateLimiter limits, Clock clock,
+                          QuietTime quiet,
+                          SalonRegistrations registrations, RateLimiter limits, Clock clock,
                           @Value("${app.dashboard.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.dashboard.heavy-reads-at-once:1}") int heavyAtOnce,
                           @Value("${app.dashboard.light-reads-at-once:5}") int lightAtOnce,
@@ -159,7 +180,8 @@ public class SalonDashboard {
         this.access = access;
         this.store = store;
         this.plans = plans;
-        this.whatsAppLive = whatsAppLive;
+        this.quiet = quiet;
+        this.registrations = registrations;
         this.limits = limits;
         this.clock = clock;
         this.readsPerMinute = readsPerMinute;
@@ -170,6 +192,8 @@ public class SalonDashboard {
         // Kept by the app's clock, so tests can move time on
         this.cores = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
                 .<CoreKey, Core>build());
+        this.people = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
+                .<PeopleKey, People>build());
         this.months = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT).ticker(this::nanos)
                 .<MonthKey, MonthView>build());
         this.pastWeeks = new OneLoad<>(Caffeine.newBuilder().maximumSize(size).expireAfterWrite(KEPT)
@@ -226,8 +250,10 @@ public class SalonDashboard {
             throw invalid("month", "a month from " + earliestMonth + " to " + thisMonth);
         }
 
-        Core core = cores.get(new CoreKey(shopId, plan, today), () -> guarded(heavy, () -> core(shopId, plan, now, today)));
+        Core core = coreOf(shopId, plan, now);
         LocalDate approvedOn = core.approvedOn();
+        People who = people.get(new PeopleKey(shopId, today), () -> guarded(light, () -> new People(
+                SavedBy.of(store.savedBy(shopId)), fresh(shopId, today, approvedOn), onClozest(shopId))));
         LocalDate earliestWeek = earliestWeek(thisMonday, approvedOn);
         if (shownWeek.isBefore(earliestWeek)) {
             throw invalid("week", "a Monday from " + earliestWeek + " to " + thisMonday);
@@ -245,8 +271,60 @@ public class SalonDashboard {
                         () -> guarded(light, () -> month(shopId, shownMonth, thisMonth, earliestMonth, today)))
                 : null;
         return new DashboardView(plan.name(), now, approvedOn, hasAny, core.default14(),
-                new VisitsView(shownWeek, thisMonday, earliestWeek, days), core.busy(), core.customers(), core.due(),
-                core.back(), core.income(), monthView);
+                new VisitsView(shownWeek, thisMonday, earliestWeek, days), core.busy().withNext(next(shopId, core, now)),
+                core.customers(), core.due(), core.back(), core.income(), monthView, who.saved(), who.fresh(),
+                who.onClozest(), registrations.waiting(shopId, now));   // read every time: gone once he answered
+    }
+
+    /** The next time the emptiest window comes, never cached (its day may have been closed a moment ago); or null. */
+    private QuietView next(UUID shopId, Core core, Instant now) {
+        BusyView busy = core.busy();
+        return !busy.ready() || busy.even() || busy.emptiest() == null ? null
+                : quiet.next(shopId, busy.emptiest(), now).orElse(null);
+    }
+
+    /** What "Share free times" offers: today, tomorrow and the next emptiest time, each with whether any is free. */
+    public FreeDays freeDays(UUID userId) {
+        Caller c = access.caller(userId);
+        if (!c.isOwner()) {
+            throw SalonAccess.notAllowed();
+        }
+        requireReadsLeft(userId);
+        UUID shopId = c.shopId();
+        Instant now = clock.instant();
+        Core core = coreOf(shopId, planOf(shopId), now);
+        return guarded(light, () -> quiet.days(shopId, next(shopId, core, now), now));
+    }
+
+    /** People on a page of New on Clozest. */
+    static final int NEW_PAGE = 30;
+
+    /**
+     * Who booked the salon on Clozest for the first time, and came: this month (the default) or the one before (400
+     * VALIDATION_FAILED otherwise), the latest first.
+     */
+    public NewCustomers newCustomers(UUID userId, String month, AppointmentCursor after) {
+        Caller c = access.caller(userId);
+        if (!c.isOwner()) {
+            throw SalonAccess.notAllowed();
+        }
+        YearMonth thisMonth = YearMonth.from(LocalDate.ofInstant(clock.instant(), SalonTime.ZONE));
+        YearMonth asked = parseMonth(month);
+        YearMonth shown = asked == null ? thisMonth : asked;
+        if (shown.isAfter(thisMonth) || shown.isBefore(thisMonth.minusMonths(1))) {
+            throw invalid("month", thisMonth.minusMonths(1) + " or " + thisMonth);
+        }
+        requireReadsLeft(userId);
+        List<DashboardStore.FirstVisit> rows = guarded(light, () -> store.firstOnlinePage(c.shopId(),
+                Availability.dayStart(shown.atDay(1)), Availability.dayStart(shown.plusMonths(1).atDay(1)), after,
+                NEW_PAGE + 1));
+        return new NewCustomers(shown.toString(), thisMonth.toString(), rows.size() > NEW_PAGE, rows.stream()
+                .limit(NEW_PAGE).map(v -> new NewCustomer(v.id(), v.name(), v.at(), v.services())).toList());
+    }
+
+    private Core coreOf(UUID shopId, SalonPlan plan, Instant now) {
+        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        return cores.get(new CoreKey(shopId, plan, today), () -> guarded(heavy, () -> core(shopId, plan, now, today)));
     }
 
     /**
@@ -299,11 +377,7 @@ public class SalonDashboard {
             DashboardStore.Ring r = store.ring(shopId, now);
             ring = new RingView(r.total() >= MIN_CUSTOMERS, r.total(), r.fresh(), r.away(), r.regular(), r.other());
             DashboardStore.DueList d = store.due(shopId, now, today, today.plusDays(DUE_DAYS - 1L), DUE_SHOWN);
-            // Walk-ins Clozest reminds on WhatsApp too (Grow and Pro): those a message would really go to now, by the
-            // sending's own rule (Sneha's A5: the month's cap, the salon live, STOP, the yes, 1 a day and 4 a month);
-            // none while WhatsApp isn't set up (Deepak 3)
-            int onWhatsApp = whatsAppLive.wouldMessage(shopId, d.walkInPhones());
-            due = new DueView(d.count(), d.auto() + onWhatsApp, d.items().stream()
+            due = new DueView(d.count(), 0, d.items().stream()
                     .map(i -> new DueItem(i.id(), i.name(), i.service(), i.dueOn())).toList());
             List<DashboardStore.Cohort> cohorts = store.back(shopId, now, today);
             int newOnes = cohorts.stream().mapToInt(DashboardStore.Cohort::total).sum();
@@ -312,6 +386,19 @@ public class SalonDashboard {
         }
         IncomeView income = plan.includes(SalonPlan.PRO) ? income(shopId, now, today, approvedOn) : null;
         return new Core(approvedOn, hours, hasAny, default14, busy, ring, due, back, income);
+    }
+
+    private NewOnClozest fresh(UUID shopId, LocalDate today, LocalDate approvedOn) {
+        YearMonth month = YearMonth.from(today);
+        int[] n = store.firstOnline(shopId, Availability.dayStart(month.minusMonths(1).atDay(1)),
+                Availability.dayStart(month.atDay(1)));
+        boolean first = approvedOn == null || !YearMonth.from(approvedOn).isBefore(month);
+        return new NewOnClozest(n[1], first ? null : n[0], first ? approvedOn : null);
+    }
+
+    private OnClozest onClozest(UUID shopId) {
+        int[] n = store.onClozest(shopId);
+        return new OnClozest(Few.of(n[1]), n[0]);
     }
 
     /**
@@ -375,7 +462,7 @@ public class SalonDashboard {
         boolean ready = approvedOn != null && !approvedOn.isAfter(thisMonday.minusDays(BUSY_MIN_DAYS))
                 && visits >= BUSY_MIN_VISITS && strip.fromHour() != null;
         return new BusyView(ready, visits, strip.fromHour(), strip.toHour(), strip.days(), window(strip.emptiest()),
-                window(strip.busiest()), strip.even());
+                window(strip.busiest()), strip.even(), null);
     }
 
     private static BusyWindow window(BusyHours.Window w) {

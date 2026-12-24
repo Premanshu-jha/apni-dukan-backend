@@ -21,16 +21,21 @@ public final class SalonResponses {
     /**
      * A service as the salon sets it up.
      * @param returnAfterDays days after a visit the customer is reminded to come back for it; 0 = no reminder
+     * @param priceUnderHalf only in the answer to an edit: the new price is under half the old one
      */
     public record ServiceResponse(UUID id, String name, int durationMinutes, long pricePaise, boolean priceIsFrom,
                                   boolean active, int sortOrder, int returnAfterDays, long version, Instant createdAt,
-                                  Instant updatedAt, String icon) {
+                                  Instant updatedAt, String icon, boolean priceUnderHalf) {
 
         public static ServiceResponse from(SalonServiceItem item) {
+            return from(item, false);
+        }
+
+        public static ServiceResponse from(SalonServiceItem item, boolean priceUnderHalf) {
             ServiceDetails d = item.details();
             return new ServiceResponse(item.getId(), d.name(), d.durationMin(), d.pricePaise(), d.priceIsFrom(),
                     d.active(), d.sortOrder(), d.returnAfterDays(), item.getVersion(), item.getCreatedAt(),
-                    item.getUpdatedAt(), d.icon() == null ? null : d.icon().name());
+                    item.getUpdatedAt(), d.icon() == null ? null : d.icon().name(), priceUnderHalf);
         }
     }
 
@@ -91,8 +96,9 @@ public final class SalonResponses {
     /**
      * A common service the owner can tick at registration, with a suggested time and come-back interval; the owner
      * sets the price (and may change the rest).
+     * @param priceIsFrom suggested: the price can go up at the salon ("from ₹..."), as CreateService.priceIsFrom
      */
-    public record CatalogService(String name, int durationMinutes, int returnAfterDays) {
+    public record CatalogService(String name, int durationMinutes, int returnAfterDays, boolean priceIsFrom) {
     }
 
     /**

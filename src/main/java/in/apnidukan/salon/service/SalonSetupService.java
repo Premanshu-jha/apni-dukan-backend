@@ -1,5 +1,7 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.SalonCategory;
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.ShopMemberships.Membership;
 import in.apnidukan.common.context.UserDirectory;
@@ -37,12 +39,14 @@ import in.apnidukan.salon.domain.SalonServiceItem;
 import in.apnidukan.salon.domain.SalonSettings;
 import in.apnidukan.salon.domain.SalonStaff;
 import in.apnidukan.salon.domain.SalonTime;
+import in.apnidukan.salon.domain.LowestPrice.History;
 import in.apnidukan.salon.domain.ServiceDetails;
 import in.apnidukan.salon.domain.ServiceIcon;
 import in.apnidukan.salon.domain.Shift;
 import in.apnidukan.salon.domain.StaffShift;
 import in.apnidukan.salon.domain.StaffSkill;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.PriceHistoryStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonOpenDayRepository;
 import in.apnidukan.salon.repo.SalonServiceItemRepository;
@@ -118,6 +122,8 @@ public class SalonSetupService {
     private final AppointmentStore appointments;
     private final SalonNotices notices;
     private final SalonOpenDayRepository openDays;
+    private final PriceHistoryStore priceHistory;
+    private final ShopDirectory shops;
     private final Clock clock;
 
     public SalonSetupService(SalonServiceItemRepository services, SalonStaffRepository staff,
@@ -125,7 +131,9 @@ public class SalonSetupService {
                              SalonSettingsRepository settings, ShopMemberships memberships, UserDirectory users,
                              SessionRevocations sessions, SalonAccessStore salonAccess, FileRefs files,
                              AppointmentStore appointments, SalonNotices notices, SalonOpenDayRepository openDays,
-                             Clock clock) {
+                             PriceHistoryStore priceHistory, ShopDirectory shops, Clock clock) {
+        this.shops = shops;
+        this.priceHistory = priceHistory;
         this.openDays = openDays;
         this.services = services;
         this.staff = staff;
@@ -156,9 +164,42 @@ public class SalonSetupService {
     public ServiceResponse addService(UUID userId, CreateService in) {
         Membership salon = owner(userId);
         requireRoomForService(salon, 1);
-        SalonServiceItem item = new SalonServiceItem(salon.shopId(), details(in, nextSortOrder(salon)), now());
+        ServiceDetails details = details(in, nextSortOrder(salon));
+        Instant now = now();
+        boolean underHalf = askedUnderHalf(new History(priceHistory.spans(salon.shopId())), details, in.priceChecked(),
+                null, now);
+        SalonServiceItem item = new SalonServiceItem(salon.shopId(), details, now);
         saveService(item);
-        return ServiceResponse.from(item);
+        return ServiceResponse.from(item, underHalf);
+    }
+
+    /**
+     * Whether an added service costs under half of a price its name had here in the last 30 days (switched off, then
+     * added again: LowestPrice counts it as the same one). 409 PRICE_UNDER_HALF when the app asks first.
+     * @param index its place in a batch; null for one alone
+     */
+    private static boolean askedUnderHalf(History history, ServiceDetails d, Boolean priceChecked, Integer index,
+                                          Instant now) {
+        Long before = history.highest(d.name(), now);
+        if (before == null || d.pricePaise() * 2 >= before) {
+            return false;
+        }
+        if (Boolean.FALSE.equals(priceChecked)) {
+            throw priceUnderHalf(before, d, index);
+        }
+        return true;
+    }
+
+    private static ApiException priceUnderHalf(long oldPaise, ServiceDetails d, Integer index) {
+        Map<String, Object> details = new java.util.LinkedHashMap<>();
+        details.put("oldPricePaise", oldPaise);
+        details.put("newPricePaise", d.pricePaise());
+        details.put("name", d.name());
+        if (index != null) {
+            details.put("index", index);
+        }
+        return new ApiException(HttpStatus.CONFLICT, "PRICE_UNDER_HALF",
+                "The new price is less than half the old one. Check it, then save again.", details);
     }
 
     /**
@@ -188,19 +229,25 @@ public class SalonSetupService {
             }
         }
         Instant now = now();
+        History history = new History(priceHistory.spans(salon.shopId()));
         List<ServiceResponse> out = new ArrayList<>();
-        for (ServiceDetails d : all) {
+        for (int i = 0; i < all.size(); i++) {
+            ServiceDetails d = all.get(i);
+            boolean underHalf = askedUnderHalf(history, d, in.get(i).priceChecked(), i, now);   // refused: none is saved
             SalonServiceItem item = new SalonServiceItem(salon.shopId(), d, now);
             saveService(item);
-            out.add(ServiceResponse.from(item));
+            out.add(ServiceResponse.from(item, underHalf));
         }
         return out;
     }
 
-    /** The common services to tick at registration, with suggested times and come-back intervals. */
+    /**
+     * The common services to tick at registration, with suggested times and come-back intervals, in the order that
+     * suits the salon's kind.
+     */
     public List<CatalogService> catalog(UUID userId) {
-        salon(userId);
-        return ServiceCatalog.SERVICES;
+        SalonCategory kind = shops.find(salon(userId).shopId()).map(ShopDirectory.ShopCard::category).orElse(null);
+        return ServiceCatalog.forKind(kind);
     }
 
     /** After the salon's services (the order customers and the setup list see them in). */
@@ -262,6 +309,10 @@ public class SalonSetupService {
         if (updated.equals(old)) {
             return ServiceResponse.from(item);
         }
+        boolean underHalf = updated.pricePaise() * 2 < old.pricePaise();
+        if (underHalf && Boolean.FALSE.equals(in.priceChecked())) {
+            throw priceUnderHalf(old.pricePaise(), updated, null);
+        }
         if (updated.active() && !old.active()) {
             requireRoomForService(salon, 1);   // switching one back on counts like adding it
         }
@@ -279,7 +330,7 @@ public class SalonSetupService {
                 skills.notBestAt(barbers, item.getId());
             }
         }
-        return ServiceResponse.from(item);
+        return ServiceResponse.from(item, underHalf);
     }
 
     /**
@@ -373,7 +424,7 @@ public class SalonSetupService {
             throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the salon owner can change this.");
         }
         if (staff.findByUserId(userId).isPresent()) {
-            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_A_BARBER", "You are already one of the barbers.");
+            throw new ApiException(HttpStatus.CONFLICT, "ALREADY_A_BARBER", "Customers can already book you.");
         }
         requireRoomForStaff(salon);
         Person me = users.find(Set.of(userId)).get(userId);
@@ -401,7 +452,7 @@ public class SalonSetupService {
         Membership salon = owner(userId);
         SalonStaff barber = lockBarber(staffId, salon);
         if (!barber.isActive()) {
-            throw new ApiException(HttpStatus.CONFLICT, "STAFF_INACTIVE", "Switch the barber on first.");
+            throw new ApiException(HttpStatus.CONFLICT, "STAFF_INACTIVE", "Switch this person on first.");
         }
         link(salon, barber, phone, userId);
         return staffResponse(barber);
@@ -508,7 +559,7 @@ public class SalonSetupService {
     private void link(Membership salon, SalonStaff barber, String phone, UUID by) {
         if (barber.getUserId() != null) {
             throw new ApiException(HttpStatus.CONFLICT, "LOGIN_EXISTS",
-                    "This barber already has a sign-in. Remove it first to use another phone.");
+                    "This person already has a sign-in. Remove it first to use another phone.");
         }
         memberships.inviteBarber(salon.shopId(), by, barber.getId(), phone);   // he joins when he accepts
     }
@@ -531,7 +582,7 @@ public class SalonSetupService {
         SalonStaff barber = lockBarber(staffId, salon);
         if (appointments.upcomingForStaff(barber.getId(), now()) > 0) {
             throw new ApiException(HttpStatus.CONFLICT, "STAFF_HAS_BOOKINGS",
-                    "This barber still has upcoming bookings or walk-ins. Reassign or cancel them first.");
+                    "This person still has upcoming bookings or walk-ins. Give them to someone else or cancel them first.");
         }
         barber.remove(now());
         saveStaff(barber);
@@ -553,7 +604,7 @@ public class SalonSetupService {
             // while it's switched off and goes only when it's removed; he stays the owner, signed in, either way.
             switch (why) {
                 case ASKED -> throw new ApiException(HttpStatus.CONFLICT, "OWNER_PROFILE",
-                        "This is your own barber profile. Switch it off or remove it instead.");
+                        "This is you. Switch yourself off or remove yourself instead.");
                 case SWITCHED_OFF -> { }
                 case REMOVED -> {
                     barber.unlinkLogin(now());
@@ -598,7 +649,7 @@ public class SalonSetupService {
             }
             if (!active && barber.isActive() && appointments.upcomingForStaff(barber.getId(), now()) > 0) {
                 throw new ApiException(HttpStatus.CONFLICT, "STAFF_HAS_BOOKINGS",
-                        "This barber still has upcoming bookings or walk-ins. Reassign or cancel them first.");
+                        "This person still has upcoming bookings or walk-ins. Give them to someone else or cancel them first.");
             }
             boolean switchedOn = active && !barber.isActive();
             barber.apply(name, active, now());
@@ -670,7 +721,7 @@ public class SalonSetupService {
                 .collect(Collectors.toSet());
         for (UUID serviceId : wanted) {
             if (!does.contains(serviceId) || !active.contains(serviceId)) {
-                throw invalid("serviceIds", "has a service this barber doesn't do, or one switched off: " + serviceId);
+                throw invalid("serviceIds", "has a service this person doesn't do, or one switched off: " + serviceId);
             }
         }
         List<StaffSkill> changed = his.stream().filter(s -> s.isBestAt() != wanted.contains(s.getServiceId()))
@@ -787,7 +838,7 @@ public class SalonSetupService {
                 .toList();
         if (!outside.isEmpty() && !Boolean.TRUE.equals(in.trimStaffHours())) {
             throw new ApiException(HttpStatus.CONFLICT, "STAFF_HOURS_OUTSIDE",
-                    "Some barbers work outside these hours. Change their hours first, or let the app cut them to fit.",
+                    "Some staff work outside these hours. Change their hours first, or let the app cut them to fit.",
                     Map.of("staff", outside.stream().map(b -> new StaffOutside(b.getId(), b.getName())).toList()));
         }
         for (SalonStaff b : outside) {
@@ -931,7 +982,7 @@ public class SalonSetupService {
         if (!stranded.isEmpty()) {
             ApiException conflicts = SalonDayService.blockConflicts(stranded);
             throw new ApiException(HttpStatus.CONFLICT, "BOOKINGS_IN_THE_WAY",
-                    "Some of his upcoming bookings wouldn't fit any more. Reassign or cancel them first.",
+                    "Some upcoming bookings wouldn't fit any more. Give them to someone else or cancel them first.",
                     conflicts.getDetails());
         }
     }
@@ -1053,7 +1104,7 @@ public class SalonSetupService {
     private void requireRoomForStaff(Membership salon) {
         if (staff.countByShopIdAndActiveTrue(salon.shopId()) >= MAX_STAFF) {
             throw new ApiException(HttpStatus.CONFLICT, "TOO_MANY_STAFF",
-                    "A salon can have up to " + MAX_STAFF + " active barbers. Switch off ones who have left.");
+                    "A salon can have up to " + MAX_STAFF + " active staff. Switch off anyone who has left.");
         }
     }
 
@@ -1103,7 +1154,7 @@ public class SalonSetupService {
     }
 
     private static ApiException noStaff() {
-        return new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "No such barber.");
+        return new ApiException(HttpStatus.NOT_FOUND, "STAFF_NOT_FOUND", "We couldn't find this person.");
     }
 
     private static ApiException serviceChanged() {
@@ -1113,7 +1164,7 @@ public class SalonSetupService {
 
     private static ApiException staffChanged() {
         return new ApiException(HttpStatus.CONFLICT, "STAFF_CHANGED",
-                "Someone else saved changes to this barber. Reload and try again.");
+                "Someone else saved changes to this person. Reload and try again.");
     }
 
     private static ApiException settingsChanged() {

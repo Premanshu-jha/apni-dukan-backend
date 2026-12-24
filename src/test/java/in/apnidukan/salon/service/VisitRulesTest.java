@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.notify.Language;
 import in.apnidukan.salon.api.BookingResponses;
@@ -76,41 +77,41 @@ class VisitRulesTest {
     @Test
     void aCardIsOpenOnlyInsideTodaysHoursAndNotOnAClosedDay() {
         SalonCardStore.Facts open = new SalonCardStore.Facts(3, 13, true, 600, 1260, false, 4,
-                List.of(new SalonCardStore.Top("Haircut", 15000, false)), true,
-                new SalonCardStore.Offer(20, TUESDAY, TUESDAY.plusDays(3)));
-        CardFacts at11 = BookingService.cardFacts(open, TUESDAY, 660);
+                List.of(new SalonCardStore.Top("Haircut", 15000, false)), true);
+        BookingResponses.OfferBadge offer = new BookingResponses.OfferBadge(20, TUESDAY, TUESDAY.plusDays(3),
+                UUID.randomUUID(), null, null, 20, true, null, 0);
+        CardFacts at11 = BookingService.cardFacts(open, TUESDAY, 660, offer);
         assertThat(at11.openNow()).isTrue();
         assertThat(at11.today().open()).isEqualTo("10:00");
         assertThat(at11.rating().average()).isNull();   // 3 ratings: "New"
         assertThat(at11.serviceCount()).isEqualTo(4);
         assertThat(at11.registered()).isFalse();   // no salon is badged since December 2026
-        assertThat(at11.offer()).isEqualTo(new BookingResponses.OfferBadge(20, TUESDAY, TUESDAY.plusDays(3)));
-        assertThat(BookingService.cardFacts(open, TUESDAY, 1260).openNow()).isFalse();   // 21:00: closed
-        assertThat(BookingService.cardFacts(open, TUESDAY, 599).openNow()).isFalse();
+        assertThat(at11.offer()).isEqualTo(offer);
+        assertThat(BookingService.cardFacts(open, TUESDAY, 1260, null).openNow()).isFalse();   // 21:00: closed
+        assertThat(BookingService.cardFacts(open, TUESDAY, 599, null).openNow()).isFalse();
 
-        SalonCardStore.Facts holiday = new SalonCardStore.Facts(0, 0, true, 600, 1260, true, 1, List.of(), true,
-                null);
-        CardFacts h = BookingService.cardFacts(holiday, TUESDAY, 660);
+        SalonCardStore.Facts holiday = new SalonCardStore.Facts(0, 0, true, 600, 1260, true, 1, List.of(), true);
+        CardFacts h = BookingService.cardFacts(holiday, TUESDAY, 660, null);
         assertThat(h.closedToday()).isTrue();
         assertThat(h.openNow()).isFalse();
         assertThat(h.today()).isNull();
 
         SalonCardStore.Facts weeklyOff = new SalonCardStore.Facts(0, 0, true, null, null, false, 1, List.of(),
-                true, null);
-        assertThat(BookingService.cardFacts(weeklyOff, TUESDAY, 660).closedToday()).isTrue();
+                true);
+        assertThat(BookingService.cardFacts(weeklyOff, TUESDAY, 660, null).closedToday()).isTrue();
 
         SalonCardStore.Facts noHours = new SalonCardStore.Facts(0, 0, false, null, null, false, 1, List.of(),
-                false, null);
-        assertThat(BookingService.cardFacts(noHours, TUESDAY, 660).openNow()).isNull();
-        assertThat(BookingService.cardFacts(noHours, TUESDAY, 660).closedToday()).isFalse();
+                false);
+        assertThat(BookingService.cardFacts(noHours, TUESDAY, 660, null).openNow()).isNull();
+        assertThat(BookingService.cardFacts(noHours, TUESDAY, 660, null).closedToday()).isFalse();
 
         // Open hours today but no working barber (none yet, all switched off, or none works Tuesdays): closed
         SalonCardStore.Facts nobody = new SalonCardStore.Facts(0, 0, true, 600, 1260, false, 0, List.of(),
-                false, null);
-        assertThat(BookingService.cardFacts(nobody, TUESDAY, 660).offer()).isNull();
-        assertThat(BookingService.cardFacts(nobody, TUESDAY, 660).closedToday()).isTrue();
-        assertThat(BookingService.cardFacts(nobody, TUESDAY, 660).openNow()).isFalse();
-        assertThat(BookingService.cardFacts(nobody, TUESDAY, 660).today()).isNull();
+                false);
+        assertThat(BookingService.cardFacts(nobody, TUESDAY, 660, null).offer()).isNull();
+        assertThat(BookingService.cardFacts(nobody, TUESDAY, 660, null).closedToday()).isTrue();
+        assertThat(BookingService.cardFacts(nobody, TUESDAY, 660, null).openNow()).isFalse();
+        assertThat(BookingService.cardFacts(nobody, TUESDAY, 660, null).today()).isNull();
     }
 
     @Test
@@ -220,5 +221,35 @@ class VisitRulesTest {
         });
         assertThat(ServiceCatalog.SERVICES).extracting(s -> s.name().toLowerCase(java.util.Locale.ROOT))
                 .doesNotHaveDuplicates();
+    }
+
+    @Test
+    void theFourParlourServicesHaveTheirUsualTimesAndThreeArePricedFrom() {
+        assertThat(ServiceCatalog.SERVICES).filteredOn(s -> s.priceIsFrom())
+                .extracting(s -> s.name() + " " + s.durationMinutes())
+                .containsExactly("Make-up 60", "Bridal make-up 180", "Mehendi 60");
+        assertThat(ServiceCatalog.SERVICES).filteredOn(s -> s.name().equals("Saree draping"))
+                .singleElement().satisfies(s -> assertThat(s.durationMinutes()).isEqualTo(30));
+        assertThat(ServiceCatalog.SERVICES).extracting(s -> s.name()).doesNotContain("Body massage");
+    }
+
+    @Test
+    void everyKindOfSalonGetsTheWholeListInItsOwnOrder() {
+        for (SalonCategory kind : SalonCategory.values()) {
+            assertThat(ServiceCatalog.forKind(kind)).as(kind.name())
+                    .containsExactlyInAnyOrderElementsOf(ServiceCatalog.SERVICES);
+        }
+        assertThat(ServiceCatalog.forKind(SalonCategory.BEAUTY_PARLOUR)).extracting(s -> s.name())
+                .startsWith("Threading", "Facial", "Waxing", "Face clean-up", "Women's haircut", "Make-up",
+                        "Bridal make-up", "Mehendi", "Saree draping");
+        assertThat(ServiceCatalog.forKind(SalonCategory.MENS_SALON)).extracting(s -> s.name())
+                .startsWith("Haircut", "Beard trim", "Haircut and beard").endsWith("Women's haircut", "Saree draping");
+        assertThat(ServiceCatalog.forKind(SalonCategory.SPA_WELLNESS)).extracting(s -> s.name())
+                .startsWith("Head massage", "Facial", "Hair spa");
+        assertThat(ServiceCatalog.forKind(SalonCategory.UNISEX_SALON)).extracting(s -> s.name())
+                .startsWith("Haircut", "Women's haircut", "Beard trim");
+        assertThat(ServiceCatalog.forKind(SalonCategory.OTHER))
+                .isEqualTo(ServiceCatalog.forKind(SalonCategory.UNISEX_SALON))
+                .isEqualTo(ServiceCatalog.forKind(null));
     }
 }

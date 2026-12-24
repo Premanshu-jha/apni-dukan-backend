@@ -93,9 +93,10 @@ public record AdminShopDetail(AdminShopResponse shop, Salon salon, Kirana kirana
      * @param hours         its open days, Monday first; empty until set
      * @param ratings       how many customers rated it
      * @param ratingAverage average stars to one decimal; null with no ratings
+     * @param registration  the owner's answer about the business's registration, which customers see; null: none yet
      */
     public record Salon(int barbers, int services, List<SalonFacts.Service> serviceList, List<SalonFacts.Day> hours,
-                        int ratings, Double ratingAverage) {
+                        int ratings, Double ratingAverage, SalonFacts.Registration registration) {
 
         public Salon {
             serviceList = List.copyOf(serviceList);

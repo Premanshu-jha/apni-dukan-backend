@@ -1569,20 +1569,18 @@ class WalkInWhatsAppIntegrationTest {
     }
 
     @Test
-    void aWalkInsComeBackRespectsTheAccountsSwitchAndTheRatingsGuardsAndTheDashboardCountsTheSame() {
+    void aWalkInsComeBackRespectsTheAccountsSwitchAndTheRatingsGuards() {
         UUID account = UUID.randomUUID();
         TestData.user(jdbc, account, PHONE);
         madeLongAgo(account);
-        // Come-back reminders switched off in the customer app: none, and the Dashboard doesn't count them
+        // Come-back reminders switched off in the customer app: none
         jdbc.update("INSERT INTO salon_customer_prefs (user_id, come_back_reminders, updated_at) VALUES (?, false, now())",
                 account);
         dueComeBackNow(PHONE);
-        assertThat(whatsApp.wouldMessage(salon, List.of(PHONE))).isZero();
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("notification_jobs WHERE type = 'BOOKING_COME_BACK'")).isZero();
-        // Switched on: it goes, and is counted
+        // Switched on: it goes
         jdbc.update("UPDATE salon_customer_prefs SET come_back_reminders = true WHERE user_id = ?", account);
-        assertThat(whatsApp.wouldMessage(salon, List.of(PHONE))).isEqualTo(1);
         CLOCK.advance(Duration.ofDays(1));   // the next visit's come-back (its own row)
         dueComeBackNow(PHONE);
         assertThat(whatsApp.runOnce()).isEqualTo(1);
@@ -1592,11 +1590,9 @@ class WalkInWhatsAppIntegrationTest {
         UUID newer = UUID.randomUUID();
         TestData.user(jdbc, newer, later);
         jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(CLOCK.instant()), newer);
-        assertThat(whatsApp.wouldMessage(salon, List.of(later))).isZero();
         jdbc.update("UPDATE users SET created_at = ? WHERE id = ?", Timestamp.from(NOW.minus(Duration.ofDays(400))),
                 newer);
         TestData.member(jdbc, salon, newer, "HELPER");
-        assertThat(whatsApp.wouldMessage(salon, List.of(later))).isZero();
         dueComeBackNow(later);
         int before = count("notification_jobs WHERE type = 'BOOKING_COME_BACK'");
         whatsApp.runOnce();
@@ -1858,11 +1854,11 @@ class WalkInWhatsAppIntegrationTest {
 
     @Test
     void theSalonsLineGoesWithItsInAppMessagesAndAChangeCountsForThoseWaiting() {
-        Reply set = put("/salon/message-lines", Map.of("comeBack", "Ask for Raju", "birthday", "A free head massage"),
+        Reply set = put("/salon/message-lines", Map.of("comeBack", "Ask for Raju", "birthday", "Come and see us"),
                 owner);
         assertThat(set.status()).as(set.text()).isEqualTo(200);
         assertThat(map(set.body())).containsEntry("comeBack", "Ask for Raju")
-                .containsEntry("birthday", "A free head massage").containsEntry("plan", true);
+                .containsEntry("birthday", "Come and see us").containsEntry("plan", true);
         UUID account = UUID.randomUUID();
         TestData.user(jdbc, account, PHONE);
         madeLongAgo(account);
@@ -1879,6 +1875,14 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_BIRTHDAY' AND "
                 + "user_id = ?", String.class, customer)).isEqualTo("Wishes from Sharma Hair, on Clozest. Happy birthday "
                 + "from Ravi");
+        // One saved before prices were refused doesn't go
+        jdbc.update("UPDATE salon_message_lines SET line = '50% off this week' WHERE kind = 'BIRTHDAY'");
+        UUID next = appCustomerWithBirthday("Ben", 12, 16);
+        birthdayJob.runOnce();
+        whatsApp.runOnce();
+        assertThat(jdbc.queryForObject("SELECT body FROM notification_jobs WHERE type = 'BOOKING_BIRTHDAY' AND "
+                + "user_id = ?", String.class, next)).isEqualTo("Wishes from Sharma Hair, on Clozest.");
+        jdbc.update("UPDATE salon_message_lines SET line = 'Happy birthday from Ravi' WHERE kind = 'BIRTHDAY'");
         // An empty one removes it
         assertThat(map(put("/salon/message-lines", Map.of("comeBack", ""), owner).body())).containsEntry("comeBack", null)
                 .containsEntry("birthday", "Happy birthday from Ravi");
@@ -1893,9 +1897,16 @@ class WalkInWhatsAppIntegrationTest {
             assertThat(r.status()).as(bad).isEqualTo(400);
             assertThat(map(map(r.body()).get("details"))).as(bad).containsKey("comeBack");
         }
+        for (String price : List.of("Open 10am to 8pm, 20% off", "Haircut only 99", "A free head massage", "₹200 haircut",
+                "Haircut 99", "सिर्फ 99 में हेयरकट")) {
+            Reply r = put("/salon/message-lines", Map.of("birthday", price), owner);
+            assertThat(r.status()).as(price).isEqualTo(400);
+            assertThat(map(r.body())).as(price).containsEntry("code", "LINE_PRICE")
+                    .containsEntry("details", Map.of("field", "birthday", "birthday", "can't have a price or a discount"));
+        }
         assertThat(count("salon_message_lines")).isZero();
         // Ordinary lines stay allowed
-        for (String ok : List.of("Ask for Dr. Raju", "Open 10am to 8pm, 20% off")) {
+        for (String ok : List.of("Ask for Dr. Raju", "Open 10am to 8pm", "100% Ayurvedic products")) {
             Reply r = put("/salon/message-lines", Map.of("comeBack", ok), owner);
             assertThat(r.status()).as(ok + ": " + r.text()).isEqualTo(200);
         }

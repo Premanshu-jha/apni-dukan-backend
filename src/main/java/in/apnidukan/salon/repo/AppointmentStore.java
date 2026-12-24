@@ -6,6 +6,7 @@ import in.apnidukan.salon.domain.AppointmentKind;
 import in.apnidukan.salon.domain.AppointmentStatus;
 import in.apnidukan.salon.domain.BlockType;
 import in.apnidukan.salon.domain.BookedService;
+import in.apnidukan.salon.domain.OfferPrice;
 import in.apnidukan.salon.domain.Interval;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -816,18 +817,29 @@ public class AppointmentStore {
         if (appointmentIds.isEmpty()) {
             return out;
         }
-        jdbc.query("SELECT appointment_id, service_id, name, duration_min, price_paise, price_is_from, offer_id, "
-                        + "list_price_paise FROM appointment_services WHERE appointment_id = ANY(?) "
-                        + "ORDER BY appointment_id, position",
+        // An offer's fixed prices (V282) by primary key, for the lines booked with one
+        jdbc.query("SELECT s.appointment_id, s.service_id, s.name, s.duration_min, s.price_paise, s.price_is_from, "
+                        + "s.offer_id, s.list_price_paise, p.offer_id IS NOT NULL AS fixed, "
+                        + "p.list_price_paise AS offer_list, p.offer_price_paise, p.price_is_from AS offer_from, "
+                        + "p.lowest_price_paise, p.lowest_is_from, p.full_30_days FROM appointment_services s "
+                        + "LEFT JOIN salon_offer_prices p ON p.offer_id = s.offer_id AND p.service_id = s.service_id "
+                        + "WHERE s.appointment_id = ANY(?) ORDER BY s.appointment_id, s.position",
                 ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", appointmentIds.toArray())),
                 rs -> {
                     out.computeIfAbsent(rs.getObject("appointment_id", UUID.class), k -> new ArrayList<>())
                             .add(new BookedService(rs.getObject("service_id", UUID.class), rs.getString("name"),
                                     rs.getInt("duration_min"), rs.getLong("price_paise"),
                                     rs.getBoolean("price_is_from"), rs.getObject("offer_id", UUID.class),
-                                    (Long) rs.getObject("list_price_paise")));
+                                    (Long) rs.getObject("list_price_paise"), offerPrice(rs)));
                 });
         return out;
+    }
+
+    private static OfferPrice offerPrice(ResultSet rs) throws SQLException {
+        return !rs.getBoolean("fixed") ? null : new OfferPrice(rs.getObject("service_id", UUID.class),
+                rs.getLong("offer_list"), rs.getLong("offer_price_paise"), rs.getBoolean("offer_from"),
+                (Long) rs.getObject("lowest_price_paise"), rs.getBoolean("lowest_is_from"),
+                rs.getBoolean("full_30_days"));
     }
 
     /**

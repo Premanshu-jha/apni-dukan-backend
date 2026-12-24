@@ -20,20 +20,19 @@ final class WhatsAppTexts {
             "resolved", "fileInApp", "fileLink", "added", "moved", "reopened", "appCustomer", "appPartner");
     /** The public privacy policy the "Got it" links to (people without an account never saw it in an app). */
     static final String PRIVACY = "https://clozest.in/privacy";
-    /** How much of their first message the "Got it" quotes back (their copy of the complaint). */
-    static final int QUOTE = 200;
     /** A media message's caption is at most 1,024 characters (Meta). */
     static final int CAPTION_MAX = 1024;
-    /** A text message is at most 4,096 characters (Meta). */
+    /** A text message's body is at most 4,096 characters (Meta's Cloud API docs, "Text messages", read Dec 2026). */
     static final int TEXT_MAX = 4096;
 
     private WhatsAppTexts() {
     }
 
     /**
-     * "Clozest Support: we've got your message and opened ticket CLZ-1043. We'll reply here on WhatsApp...", the start
-     * of their message quoted back (their copy of what they asked; left out for a photo without words), how to add
-     * more, and the privacy policy's address.
+     * "Clozest Support: we've got your message and opened ticket CLZ-1043. We'll reply here on WhatsApp...", their
+     * message quoted back (their copy of what they asked; left out for a photo without words), how to add more, and the
+     * privacy policy's address. The quote is whole, as by email, unless all of it together would be longer than one
+     * WhatsApp message: then as much as fits, ending in "…".
      */
     static String ack(String ticket, String theirWords, Language language) {
         Language l = usable(language);
@@ -41,10 +40,22 @@ final class WhatsAppTexts {
         if (words.startsWith("[")) {
             words = "";   // only our note about a file: nothing of theirs to quote
         }
-        String quote = words.length() <= QUOTE ? words : words.substring(0, QUOTE - 1) + "…";
-        return text(l, "ack", Map.of("ticket", ticket))
-                + (quote.isEmpty() ? "" : "\n\n" + text(l, "ackQuote", Map.of("quote", quote)))
-                + "\n\n" + text(l, "ackMore", Map.of("privacy", PRIVACY));
+        String start = text(l, "ack", Map.of("ticket", ticket));
+        String end = "\n\n" + text(l, "ackMore", Map.of("privacy", PRIVACY));
+        if (words.isEmpty()) {
+            return start + end;
+        }
+        int room = TEXT_MAX - start.length() - end.length() - 2 - text(l, "ackQuote", Map.of("quote", "")).length();
+        return start + "\n\n" + text(l, "ackQuote", Map.of("quote", upTo(words, room))) + end;
+    }
+
+    /** The words, or as many of them as fit with a "…", never half of a character written with two (an emoji). */
+    private static String upTo(String words, int max) {
+        if (words.length() <= max) {
+            return words;
+        }
+        int end = Character.isHighSurrogate(words.charAt(max - 2)) ? max - 2 : max - 1;
+        return words.substring(0, end) + "…";
     }
 
     /**

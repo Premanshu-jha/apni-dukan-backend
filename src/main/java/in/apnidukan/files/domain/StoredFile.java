@@ -49,6 +49,13 @@ public class StoredFile {
     @Column(name = "duration_seconds")   // a voice message's length (V257); null for every other file
     private Integer durationSeconds;
 
+    @Column(name = "made_with_ai", nullable = false)   // the file said so (V291, AiMark); only looked for in CARD_PHOTO
+    private boolean madeWithAi;
+
+    /** Nobody gets a link, and the row can't be deleted (V291); written in SQL only (FileDeletionStore.lockAway). */
+    @Column(nullable = false, insertable = false, updatable = false)
+    private boolean locked = false;
+
     protected StoredFile() {
         // for JPA
     }
@@ -73,6 +80,12 @@ public class StoredFile {
         return this;
     }
 
+    /** The same file, which says it was made with AI. */
+    public StoredFile saysMadeWithAi() {
+        this.madeWithAi = true;
+        return this;
+    }
+
     public UUID getId() { return id; }
     public UUID getShopId() { return shopId; }
     public FilePurpose getPurpose() { return purpose; }
@@ -84,4 +97,6 @@ public class StoredFile {
     public UUID getUploadedBy() { return uploadedBy; }
     public Instant getCreatedAt() { return createdAt; }
     public Integer getDurationSeconds() { return durationSeconds; }
+    public boolean isMadeWithAi() { return madeWithAi; }
+    public boolean isLocked() { return locked; }
 }

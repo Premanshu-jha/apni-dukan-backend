@@ -133,6 +133,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
     private final in.apnidukan.common.notify.Notifications notifications;
     /** The salons' own lines in their in-app messages, read when each goes. */
     private final in.apnidukan.salon.repo.SalonMessageLineStore lines;
+    /** The salons' own cards, which go with those messages in the line's place. */
+    private final SalonOwnCards cards;
     /** Between two salons' come-back reminders, or birthday wishes, to the same person on one day. */
     private final Duration gap;
     /** Birthday wishes to one person in a day at most; the salons visited longest ago are left out. */
@@ -162,7 +164,8 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                           in.apnidukan.common.notify.SecurityAlerts alerts,
                           in.apnidukan.common.context.ApprovedShopNames approvedNames,
                           @Value("${app.whatsapp.yeses-a-day:50}") int yesesADay,
-                          in.apnidukan.common.context.PaymentsReady payments) {
+                          in.apnidukan.common.context.PaymentsReady payments, SalonOwnCards cards) {
+        this.cards = cards;
         this.payments = payments;
         if (yesesADay < 1) {
             throw new IllegalArgumentException("WHATSAPP_YESES_A_DAY must be at least 1");
@@ -215,20 +218,6 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
      */
     public java.util.Map<UUID, Instant> remindersFor(java.util.Collection<UUID> walkInIds) {
         return java.util.Map.of();
-    }
-
-    /**
-     * The Dashboard's "Clozest reminds" count among walk-ins: the numbers whose Clozest account gets the come-back
-     * reminder in the app (on Grow and Pro, at a live salon): reminders on, made before the walk-in, not working there.
-     * A walk-in without an account gets none since 21 Dec 2026.
-     */
-    @Override
-    public int wouldMessage(UUID shopId, java.util.Collection<String> phones) {
-        if (phones.isEmpty() || !features.grow(shopId)
-                || !store.salon(shopId).map(WalkInWhatsAppStore.Salon::live).orElse(false)) {
-            return 0;
-        }
-        return store.withComeBackAccounts(shopId, phones).size();
     }
 
     /**
@@ -394,11 +383,12 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
      */
     private record Decision(String status, String reason, Kind kind, boolean first, String language,
                             LocalDate month, Instant retryAt, List<String> values,
-                            in.apnidukan.common.notify.Notifications.Notice notice) {
+                            in.apnidukan.common.notify.Notifications.Notice notice,
+                            in.apnidukan.salon.repo.CardSendStore.Outgoing card) {
 
         Decision(String status, String reason, Kind kind, boolean first, String language, LocalDate month,
                  Instant retryAt, List<String> values) {
-            this(status, reason, kind, first, language, month, retryAt, values, null);
+            this(status, reason, kind, first, language, month, retryAt, values, null, null);
         }
 
         static Decision skip(String reason) {
@@ -409,9 +399,13 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
             return new Decision("WAIT", reason, null, false, null, null, at, null);
         }
 
-        /** In the person's Clozest app instead (their number has an account): no WhatsApp, no month's message taken. */
-        static Decision inApp(in.apnidukan.common.notify.Notifications.Notice notice) {
-            return new Decision("IN_APP", null, null, false, null, null, null, null, notice);
+        /**
+         * In the person's Clozest app instead (their number has an account): no WhatsApp, no month's message taken.
+         * @param card the salon's own card going with it; null for none
+         */
+        static Decision inApp(in.apnidukan.common.notify.Notifications.Notice notice,
+                              in.apnidukan.salon.repo.CardSendStore.Outgoing card) {
+            return new Decision("IN_APP", null, null, false, null, null, null, null, notice, card);
         }
     }
 
@@ -440,6 +434,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if ("IN_APP".equals(d.status())) {
             transactions.executeWithoutResult(s -> {
                 if (store.finish(m.id(), "IN_APP", null, null, now)) {
+                    if (d.card() != null) {
+                        cards.sent(d.card(), d.notice().userId(), now);
+                    }
                     notifications.queue(d.notice());
                 }
             });
@@ -623,7 +620,7 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 ? store.onlineComeBackAccount(visit.get().customerId(), m.shopId())
                 : store.comeBackAccount(m.shopId(), m.phone());
         if (account.isEmpty()) {
-            return Decision.skip("NO_APP");   // deleted, switched off or joined the salon since: no WhatsApp instead
+            return Decision.skip("NO_APP");   // deleted, switched off, stopped or joined the salon since: no WhatsApp instead
         }
         Decision window = comeBackWindow(m.shopId(), now);
         if (window != null) {
@@ -639,7 +636,9 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                 >= PER_NUMBER_MONTH) {
             return Decision.skip("LIMIT");
         }
-        return Decision.inApp(comeBackNotice(account.get(), m, now));
+        var card = cards.outgoing(m.shopId(), in.apnidukan.salon.domain.CardKind.NEXT_VISIT, plans.plan(m.shopId()))
+                .orElse(null);
+        return Decision.inApp(comeBackNotice(account.get(), m, now, card), card);
     }
 
     /** An app customer's birthday wish from a salon they visited (BirthdayJob): in the app, in the day's order. */
@@ -651,12 +650,19 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         if (!plans.plan(m.shopId()).includes(SalonPlan.GROW)) {
             return Decision.skip("PLAN");
         }
-        Optional<UUID> account = store.accountOf(m.phone());
+        Optional<UUID> account = store.wishAccount(m.shopId(), m.phone());
         if (account.isEmpty()) {
-            return Decision.skip("NO_ACCOUNT");   // deleted, or its number changed, since it was queued
+            // Deleted, its number changed, or this salon's messages stopped since it was queued: one reason for all, so
+            // the row doesn't tell who stopped a salon
+            return Decision.skip("NO_ACCOUNT");
         }
         Decision timing = wishTiming(m, now);
-        return timing != null ? timing : Decision.inApp(wishNotice(account.get(), m, now));
+        if (timing != null) {
+            return timing;
+        }
+        var card = cards.outgoing(m.shopId(), in.apnidukan.salon.domain.CardKind.BIRTHDAY, plans.plan(m.shopId()))
+                .orElse(null);
+        return Decision.inApp(wishNotice(account.get(), m, now, card), card);
     }
 
     /**
@@ -764,19 +770,34 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
         return "APP_WISH".equals(kind);
     }
 
-    private in.apnidukan.common.notify.Notifications.Notice comeBackNotice(UUID account, Message m, Instant now) {
+    /**
+     * The salon's own line for this kind of message, as its texts' {line}. None beside a card: the card has its own words,
+     * and the message reads complete without it (an app that doesn't know cards shows only the message).
+     */
+    private String line(UUID shopId, String kind, in.apnidukan.salon.repo.CardSendStore.Outgoing card) {
+        String own = card != null ? null : lines.of(shopId).get(kind);
+        // One saved before prices were refused doesn't go either
+        return in.apnidukan.salon.domain.PriceWords.in(own) ? "" : VisitFollowUpJob.lineValue(own);
+    }
+
+    /** The app's page a message opens, with its card's id. */
+    private static String page(String url, in.apnidukan.salon.repo.CardSendStore.Outgoing card) {
+        return card == null ? url : in.apnidukan.common.context.MessageCards.inUrl(url, card.id());
+    }
+
+    private in.apnidukan.common.notify.Notifications.Notice comeBackNotice(UUID account, Message m, Instant now,
+            in.apnidukan.salon.repo.CardSendStore.Outgoing card) {
         String services = m.params().isEmpty() ? "" : m.params().get(0);
         // The salon's APPROVED name at send time, like the thank-you (Sneha's re-check): a rename waiting for its check
         // never shows; the name queued with it only for a salon never approved
         String salon = approvedNames.approvedName(m.shopId())
                 .orElse(m.params().size() < 2 ? "" : m.params().get(1));
-        String line = VisitFollowUpJob.lineValue(lines.of(m.shopId())
-                .get(in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK));
+        String line = line(m.shopId(), in.apnidukan.salon.repo.SalonMessageLineStore.COME_BACK, card);
         long days = appointments.find(m.refId()).map(a -> java.time.temporal.ChronoUnit.DAYS.between(
                 LocalDate.ofInstant(a.endsAt(), SalonTime.ZONE), indiaDay(now))).orElse(0L);
         // An online customer's opens the salon with the services due chosen (their ids, queued with it), as it always did
         String ids = m.params().size() > 2 ? m.params().get(2) : "";
-        String url = "/salons/" + m.shopId() + (ids.matches("[0-9a-f,-]+") ? "?services=" + ids : "");
+        String url = page("/salons/" + m.shopId() + (ids.matches("[0-9a-f,-]+") ? "?services=" + ids : ""), card);
         return new in.apnidukan.common.notify.Notifications.Notice(account, VisitFollowUpJob.COME_BACK_TYPE, m.refId(), now,
                 "Time for your next " + services + "?", "It's been " + VisitFollowUpJob.ago(days) + " since your " + services
                         + " at " + salon + ". Book your next visit in a few taps." + line, url,
@@ -787,13 +808,13 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
                         "salon", salon, "line", line));
     }
 
-    private in.apnidukan.common.notify.Notifications.Notice wishNotice(UUID account, Message m, Instant now) {
+    private in.apnidukan.common.notify.Notifications.Notice wishNotice(UUID account, Message m, Instant now,
+            in.apnidukan.salon.repo.CardSendStore.Outgoing card) {
         String salon = approvedNames.approvedName(m.shopId())   // approved, as the come-back's
                 .orElse(m.params().isEmpty() ? "" : m.params().get(m.params().size() - 1));
-        String line = VisitFollowUpJob.lineValue(lines.of(m.shopId())
-                .get(in.apnidukan.salon.repo.SalonMessageLineStore.BIRTHDAY));
+        String line = line(m.shopId(), in.apnidukan.salon.repo.SalonMessageLineStore.BIRTHDAY, card);
         return new in.apnidukan.common.notify.Notifications.Notice(account, BirthdayJob.APP_TYPE, m.shopId(), now,
-                "Happy birthday!", "Wishes from " + salon + ", on Clozest." + line, "/salons/" + m.shopId(),
+                "Happy birthday!", "Wishes from " + salon + ", on Clozest." + line, page("/salons/" + m.shopId(), card),
                 java.util.Map.of())
                 .in(BirthdayJob.APP_TYPE, java.util.Map.of("salon", salon, "line", line));
     }
