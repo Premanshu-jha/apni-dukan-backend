@@ -131,7 +131,7 @@ class SalonWebPageIntegrationTest {
     static void containers(DynamicPropertyRegistry registry) {
         TestContainers.register(registry);
         registry.add("app.salon.web-page.secret", () -> SECRET);
-        registry.add("app.policy.salon-address-version", () -> "2026-12-20");
+        registry.add("app.policy.salon-page-version", () -> "2026-12-20");
     }
 
     @Autowired Environment environment;
@@ -183,10 +183,9 @@ class SalonWebPageIntegrationTest {
                 "takingBookings", "pausedUntil", "mapLink", "services", "registration", "frontPhotoUrl",
                 "insidePhotoUrls", "previewPhotoUrl", "card", "link", "shopNumber", "day", "keepSeconds", "address", "level",
                 "brand", "praise", "week", "holidays", "today", "bookableUntil");
-        assertThat(field(page, "address")).as("its owner hasn't agreed to that").isNull();
-        assertThat(field(page, "level")).isNull();
-        assertThat(field(page, "brand")).isNull();
-        assertThat(field(page, "praise")).isEqualTo(List.of());
+        for (String later : List.of("address", "level", "brand", "praise", "holidays")) {
+            assertThat(field(page, later)).as(later + ": its owner hasn't agreed to that").isNull();
+        }
         assertThat(field(page, "card")).isNull();
         assertThat(field(page, "link")).isNull();
         assertThat(field(page, "id")).isEqualTo(salon.toString());
@@ -514,6 +513,7 @@ class SalonWebPageIntegrationTest {
         assertThat(field(field(page, "day"), "asked") + " " + field(field(page, "day"), "state")).isEqualTo(THURSDAY + " FREE");
         CLOCK.set(at("2026-12-17T12:00"));
         closed(THURSDAY);
+        agrees(owner, "PARTNER", "2026-12-20");
         page = ok(page("?service=" + haircut));
         assertThat(field(field(page, "hours"), "closedToday")).isEqualTo(true);
         assertThat(field(page, "holidays")).isEqualTo(List.of(THURSDAY));
@@ -532,6 +532,7 @@ class SalonWebPageIntegrationTest {
         assertThat(week.get(1)).isEqualTo(map("day", 2, "open", null, "close", null));
         closed("2026-12-20");
         closed("2027-02-01");
+        agrees(owner, "PARTNER", "2026-12-20");
         assertThat(field(ok(page("")), "holidays")).as("as far as it takes bookings").isEqualTo(List.of("2026-12-20"));
         // The same as in the app
         Object inApp = ok(get("/salons/" + salon, person()));
@@ -561,18 +562,29 @@ class SalonWebPageIntegrationTest {
 
     /** Anybody can read the page: a lady who runs a parlour at home must have agreed to that first. */
     @Test
-    void theStreetIsThereOnceItsOwnerAgreedToThePolicyThatSaysSo() {
+    void whatThePolicyDidntNameIsThereOnceItsOwnerAgreed() {
+        rated(5, 23);
+        jdbc.update("UPDATE salon_rating_totals SET clean = 4 WHERE shop_id = ?", salon);
+        jdbc.update("UPDATE shops SET level = 'PREMIUM' WHERE id = ?", salon);
+        closed("2026-12-20");
+        List<String> later = List.of("address", "level", "praise", "holidays");
         agrees(owner, "PARTNER", "2026-12-19");
         agrees(owner, "CUSTOMER", "2026-12-20");
         agrees(person(), "PARTNER", "2026-12-20");
-        assertThat(field(ok(page("")), "address")).isNull();
+        Object before = ok(page("?service=" + haircut));
+        assertThat(later).allSatisfy(f -> assertThat(field(before, f)).as(f).isNull());
+        assertThat((List<?>) field(before, "week")).as("named already, as free times").hasSize(7);
+        assertThat(days(field(before, "day"))).contains("20 CLOSED");
         agrees(owner, "PARTNER", "2027-01-04");
-        assertThat(field(ok(page("")), "address")).isEqualTo(map("line", "Shop 4, Main Road", "area", "Kondapur", "city",
+        Object page = ok(page(""));
+        assertThat(later).allSatisfy(f -> assertThat(field(page, f)).as(f).isNotNull());
+        assertThat(field(page, "address")).isEqualTo(map("line", "Shop 4, Main Road", "area", "Kondapur", "city",
                 "Hyderabad", "pincode", "500084"));
     }
 
     @Test
     void whatCustomersPraiseFromFiveRatingsOn() {
+        agrees(owner, "PARTNER", "2026-12-20");
         rated(4, 18);
         jdbc.update("UPDATE salon_rating_totals SET clean = 4, on_time = 1 WHERE shop_id = ?", salon);
         assertThat(field(ok(page("")), "praise")).as("one of them would know who").isEqualTo(List.of());
