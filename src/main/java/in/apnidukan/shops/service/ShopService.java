@@ -789,8 +789,8 @@ public class ShopService implements ShopMemberships {
 
     @Override
     @Transactional
-    public String inviteBarber(UUID shopId, UUID ownerId, UUID staffId, String phone) {
-        return invites.inviteBarber(shopId, ownerId, staffId, phone).phone();
+    public String inviteBarber(UUID shopId, UUID ownerId, UUID staffId, String phone, Boolean walkIns) {
+        return invites.inviteBarber(shopId, ownerId, staffId, phone, walkIns).phone();
     }
 
     @Override

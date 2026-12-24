@@ -72,8 +72,8 @@ public class ShopMembersService {
      * Invites a helper by phone (owner only): see ShopInvitesService. The answer is the same whether or not the
      * number has an account; the person joins only when they accept.
      */
-    public ShopInvitesService.InviteResult addHelper(UUID ownerId, String phone) {
-        return invites.inviteHelper(ownerId, phone);
+    public ShopInvitesService.InviteResult addHelper(UUID ownerId, String phone, Boolean walkIns) {
+        return invites.inviteHelper(ownerId, phone, walkIns);
     }
 
     /** Removes a helper (owner only). 404 for anyone who isn't a helper of my shop. */

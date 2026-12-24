@@ -70,9 +70,12 @@ public class ShopInvitesService {
     public static final String SAME_ANSWER = "Invitation sent. They'll see it in Clozest when they sign in with "
             + "this number.";
 
-    /** A waiting invitation, as the owner sees it: the phone they typed, never a name. */
+    /**
+     * A waiting invitation, as the owner sees it: the phone they typed, never a name.
+     * @param walkIns they may add walk-ins once they accept
+     */
     public record InviteView(UUID id, String phone, ShopRole role, UUID staffId, Instant createdAt,
-                             Instant expiresAt) {
+                             Instant expiresAt, boolean walkIns) {
     }
 
     /** @param message always SAME_ANSWER */
@@ -81,7 +84,8 @@ public class ShopInvitesService {
 
     /** An invitation waiting for the person signed in (to their phone). */
     public record IncomingInvite(UUID id, UUID shopId, long shopCode, String shopName, String type, String area,
-                                 String city, ShopRole role, Instant createdAt, Instant expiresAt) {
+                                 String city, ShopRole role, Instant createdAt, Instant expiresAt,
+                                 boolean walkIns) {
     }
 
     private final ShopRepository shops;
@@ -115,9 +119,10 @@ public class ShopInvitesService {
      * Invites the person with this phone to join my shop as a helper (owner only). 409 TOO_MANY_HELPERS when helpers
      * and helper invitations waiting reach ShopMembersService.MAX_HELPERS; 409 ALREADY_A_MEMBER if that phone already
      * works in this shop (the owner sees them in the members list anyway); 429 after INVITES_PER_DAY.
+     * @param walkIns they may add walk-ins once they accept; null: no, or as the waiting invitation says
      */
     @Transactional
-    public InviteResult inviteHelper(UUID ownerId, String phoneInput) {
+    public InviteResult inviteHelper(UUID ownerId, String phoneInput, Boolean walkIns) {
         ShopMember owner = owner(ownerId);
         UUID shopId = owner.getShopId();
         String phone = users.normalizePhone(phoneInput);
@@ -127,6 +132,10 @@ public class ShopInvitesService {
         shops.findForShare(shopId);
         // Two invitations (or accepts) at the same moment are counted one after the other
         members.lockMembers(shopId);
+        if (Boolean.TRUE.equals(walkIns) && !"SALON".equals(shops.typeOf(shopId).orElse(null))) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Some fields are not valid",
+                    Map.of("walkIns", "only a salon has walk-ins"));
+        }
         Instant now = now();
         invites.expire(shopId, now);
         notOwnNumber(ownerId, phone);
@@ -137,7 +146,7 @@ public class ShopInvitesService {
                 // Invited to sign in as a barber here: answering with that one would look like a helper invitation
                 throw invitePending();
             }
-            return new InviteResult(SAME_ANSWER, view(same.get()));   // asked again: the one already waiting
+            return new InviteResult(SAME_ANSWER, view(with(same.get(), walkIns, now)));   // asked again: the one waiting
         }
         if (inThisShop(shopId, phone)) {
             throw new ApiException(HttpStatus.CONFLICT, "ALREADY_A_MEMBER", "This number already works in your shop.");
@@ -152,7 +161,7 @@ public class ShopInvitesService {
         }
         Shop shop = shops.findById(shopId).orElseThrow();
         Invite v = new Invite(UUID.randomUUID(), shopId, ShopRole.HELPER.name(), null, phone, ownerId, "PENDING", now,
-                now.plus(INVITE_LIFETIME));
+                now.plus(INVITE_LIFETIME), Boolean.TRUE.equals(walkIns));
         if (!invites.insert(v)) {
             throw tryAgain();   // the same phone invited at this very moment (the lock above makes it rare)
         }
@@ -164,9 +173,10 @@ public class ShopInvitesService {
      * Invites the person with this phone to sign in as this barber profile (the salon module checked the profile
      * under its lock: active, no sign-in yet). A waiting invitation for the profile is replaced. Same answer for any
      * number. 429 after INVITES_PER_DAY.
+     * @param walkIns as for a helper
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public InviteView inviteBarber(UUID shopId, UUID ownerId, UUID staffId, String phoneInput) {
+    public InviteView inviteBarber(UUID shopId, UUID ownerId, UUID staffId, String phoneInput, Boolean walkIns) {
         String phone = users.normalizePhone(phoneInput);
         requireInvitesLeft(shopId);
         shops.findForShare(shopId);   // the shop's row first, shared (see inviteHelper)
@@ -185,11 +195,11 @@ public class ShopInvitesService {
         Optional<Invite> sameProfile = invites.waitingFor(shopId, now).stream()
                 .filter(v -> staffId.equals(v.staffId())).findFirst();
         if (sameProfile.isPresent() && sameProfile.get().toPhone().equals(phone)) {
-            return view(sameProfile.get());
+            return view(with(sameProfile.get(), walkIns, now));
         }
         invites.cancelForBarber(shopId, staffId, ownerId, now);   // another phone for him: the old one goes
         Invite v = new Invite(UUID.randomUUID(), shopId, ShopRole.BARBER.name(), staffId, phone, ownerId, "PENDING",
-                now, now.plus(INVITE_LIFETIME));
+                now, now.plus(INVITE_LIFETIME), Boolean.TRUE.equals(walkIns));
         if (!invites.insert(v)) {
             throw invitePending();   // this phone already waits as a helper, or for another barber
         }
@@ -257,7 +267,8 @@ public class ShopInvitesService {
         return waiting.stream().filter(v -> byId.containsKey(v.shopId())).map(v -> {
             Shop s = byId.get(v.shopId());
             return new IncomingInvite(v.id(), s.getId(), s.getShopCode(), s.details().name(), s.getType().name(),
-                    s.details().area(), s.details().city(), ShopRole.valueOf(v.role()), v.createdAt(), v.expiresAt());
+                    s.details().area(), s.details().city(), ShopRole.valueOf(v.role()), v.createdAt(), v.expiresAt(),
+                    v.walkIns());
         }).toList();
     }
 
@@ -313,6 +324,10 @@ public class ShopInvitesService {
         }
         if (role == ShopRole.BARBER) {
             listeners.forEach(l -> l.barberJoined(shop.getId(), asked.staffId(), userId));
+        }
+        // Read now that the invitation is ours: the owner may have changed it since it was first read
+        if (invites.find(inviteId).orElseThrow().walkIns()) {
+            listeners.forEach(l -> l.walkInsGiven(shop.getId(), userId, asked.invitedBy()));
         }
         Person me = users.find(Set.of(userId)).get(userId);
         String who = me == null || me.name() == null ? asked.toPhone() : me.name();
@@ -403,9 +418,21 @@ public class ShopInvitesService {
         return m;
     }
 
+    /** The waiting invitation with the owner's new choice, if he made one. */
+    private Invite with(Invite v, Boolean walkIns, Instant now) {
+        if (walkIns == null || walkIns == v.walkIns()) {
+            return v;
+        }
+        if (!invites.setWalkIns(v.id(), walkIns, now)) {
+            throw tryAgain();   // answered or cancelled at this very moment
+        }
+        return new Invite(v.id(), v.shopId(), v.role(), v.staffId(), v.toPhone(), v.invitedBy(), v.status(), v.createdAt(),
+                v.expiresAt(), walkIns);
+    }
+
     private static InviteView view(Invite v) {
         return new InviteView(v.id(), v.toPhone(), ShopRole.valueOf(v.role()), v.staffId(), v.createdAt(),
-                v.expiresAt());
+                v.expiresAt(), v.walkIns());
     }
 
     /** 409 INVITE_GONE, with what happened to it in details.status. */

@@ -1459,7 +1459,9 @@ public class BookingService {
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
                     ahead(a) && a.barberChanged(),
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
-                    BookedService.lowestTotal(lines))
+                    BookedService.lowestTotal(lines), a.status() == AppointmentStatus.CANCELLED_BY_SALON
+                            && SalonDayService.NO_SHOW_UNDONE.equals(a.cancelReason())
+                            ? BookingView.CancelReasonCode.NO_SHOW_UNDONE : null)
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

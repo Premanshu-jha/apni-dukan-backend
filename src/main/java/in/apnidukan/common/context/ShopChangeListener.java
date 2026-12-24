@@ -67,6 +67,13 @@ public interface ShopChangeListener {
     }
 
     /**
+     * They joined by an invitation with which the owner ({@code by}) lets them add walk-ins; after barberJoined. The salon
+     * module gives them that access.
+     */
+    default void walkInsGiven(UUID shopId, UUID userId, UUID by) {
+    }
+
+    /**
      * A closed shop's personal data is being taken out of use (ShopRetirement, in its transaction, the shop's row
      * locked; DPDP). Each module wipes what it holds about the shop's people (the salon module: the barbers' names and
      * photos, also in their history) and returns what it wiped, for the shop's locked copy. Photos only lose their
