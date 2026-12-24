@@ -1,6 +1,6 @@
 """Second round: who may add walk-ins, a customer who comes late, the words when sharing, the same photo twice."""
 from lib import *
-world = json.load(open(f'{OUT}/world.json')); G = world['glow']; ON = NEW_APP and NEW_SERVER
+world = json.load(open(f'{OUT}/world.json')); G = world['glow']; ON = True
 with sync_playwright() as p:
     b = browser(p); OA = Api('partner').login('9000000011'); o = Walker(b, 'partner', 'Meena', OA); pg = o.page; cu = Api('customer').login('9100000031', 'Pooja Nair', 'pooja@example.com')
     try: api_book(cu, world, 'glow', ['Haircut'], 0, 16, G['staff'][0])
@@ -8,7 +8,7 @@ with sync_playwright() as p:
     def row(phone): return pg.locator('li').filter(has_text=f'{phone[:5]} {phone[5:]}')
     def invite(phone, on):
         o.go('/team'); o.fill("Helper's mobile number", phone)
-        if NEW_APP:
+        if True:
             s = pg.get_by_role('switch', name='Can add walk-ins', exact=True); expect(s).to_have_attribute('aria-checked', 'false')
             if on: s.click(); expect(s).to_have_attribute('aria-checked', 'true')
         o.shot('invite-' + phone[-2:], full=True); o.tap('Send invitation'); o.settle(600); o.shot('invited-' + phone[-2:], full=True)
@@ -43,7 +43,7 @@ with sync_playwright() as p:
     with step('staff with the switch on', o):
         o.go(f"/setup/staff/{G['staff'][1]}"); pg.get_by_label('Mobile number').fill('9000000076'); o.shot('staff-invite-off', full=True)
         words = lambda: [l for l in o.text().split('\n') if 'see' in l and 'booking' in l]; emit('NOTE', hint_off=words())
-        if NEW_APP: pg.get_by_role('switch', name=re.compile('can add walk-ins')).click(); o.settle(300); o.shot('staff-invite-on', full=True); emit('NOTE', hint_on=words())
+        if True: pg.get_by_role('switch', name=re.compile('can add walk-ins')).click(); o.settle(300); o.shot('staff-invite-on', full=True); emit('NOTE', hint_on=words())
         emit('CONTROLS', step='imran', controls=o.controls()); pg.get_by_role('button', name=re.compile('^(Invite|Send)')).last.click(); o.settle(700); o.shot('staff-invited', full=True); hs['imran'] = w = join('9000000076', 'Imran', 's76@example.com'); judge(w, 'Imran', True, True)
     with step('staff: taken away, sees only own', o):
         o.go('/team'); o.shot('team-staff', full=True); s = pg.get_by_role('switch', name=re.compile('Imran.* can add walk-ins')); emit('NOTE', switch=s.get_attribute('aria-checked')); s.click() if s.get_attribute('aria-checked') == 'true' else None; o.settle(700); w = hs['imran']; w.page.wait_for_timeout(36000); judge(w, 'Imran after off', False, False); w.shot('staff-after-off', full=True)
@@ -52,7 +52,7 @@ with sync_playwright() as p:
     with step('late customer: owner adds a walk-in', o):
         c1 = Api('customer').login('9100000033', 'Late Lakshman', 'late@example.com'); k = api_book(c1, world, 'glow', ['Haircut', 'Beard trim'], 0, 24, G['staff'][1]); shift(k['bookingNo'], -12)
         o.go('/salon/day'); o.settle(500); o.shot('late-day', full=True); pg.get_by_text('Late Lakshman').first.click(); o.settle(400); o.shot('late-sheet'); emit('NOTE', sheet=pg.get_by_role('dialog').inner_text()[:500])
-        if NEW_APP:
+        if True:
             o.see('The 10 minutes are over'); o.tap('Add as walk-in'); o.settle(900); o.shot('late-walkin', full=True); emit('NOTE', ticked=sum(x.is_checked() for x in pg.get_by_role('checkbox').all()), who=[x.inner_text().replace('\n', ' ') + ' ' + x.get_attribute('aria-pressed') for x in pg.locator('main button[aria-pressed]').all()])
             x = pg.get_by_role('button', name=re.compile('^(Start|Keep).* (with|for) ')); emit('NOTE', main_button=x.first.inner_text() if x.count() else None, controls=o.controls()[-6:])
             if x.count(): x.first.click(); o.settle(1200); o.shot('late-walkin-done', full=True); emit('NOTE', after=pg.url.replace(o.base, ''), says=o.text()[:900])
@@ -68,7 +68,7 @@ with sync_playwright() as p:
     o2 = Walker(b, 'partner', 'Raju', Api('partner').login('9000000021'))
     with step('a quiet day', o2): o2.go('/salon/day'); o2.settle(600); o2.shot('quiet-day', full=True); emit('NOTE', quiet=[l for l in o2.text().split('\n') if 'link' in l.lower() or 'book' in l.lower()][:6])
     with step('one person on the staff: a new service', o2):
-        o2.go('/setup/services'); o2.tap('+ Add a service'); o2.fill('Name', 'Hair wash'); o2.fill('Minutes', '15'); o2.page.get_by_label('Price (₹)').fill('60'); o2.tap('Save'); o2.settle(1200); o2.shot('one-person-service', full=True); seen = 'Hair wash' in str(cu('GET', f"/salons/{world['corner']['id']}/services")); emit('NOTE', one=[l for l in o2.text().split('\n') if 'ticked' in l or 'Nobody' in l], customers_see=seen); assert seen or not NEW_APP
+        o2.go('/setup/services'); o2.tap('+ Add a service'); o2.fill('Name', 'Hair wash'); o2.fill('Minutes', '15'); o2.page.get_by_label('Price (₹)').fill('60'); o2.tap('Save'); o2.settle(1200); o2.shot('one-person-service', full=True); seen = 'Hair wash' in str(cu('GET', f"/salons/{world['corner']['id']}/services")); emit('NOTE', one=[l for l in o2.text().split('\n') if 'ticked' in l or 'Nobody' in l], customers_see=seen); assert seen or not True
     for lang, code in [('తెలుగు', 'te'), ('हिन्दी', 'hi'), ('தமிழ்', 'ta'), ('ಕನ್ನಡ', 'kn'), ('मराठी', 'mr')]:
         with step('team in ' + code, o): o.go('/more'); pg.get_by_role('button', name=lang).first.click(); o.settle(800); o.go('/team'); o.settle(400); o.shot('team-' + code, full=True); o.go('/salon/share'); o.settle(700); o.shot('share-' + code, full=True)
     with step('the same photo twice', o):

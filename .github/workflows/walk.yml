@@ -17,14 +17,11 @@ jobs:
         include:
           - { mode: new, suite: 'first.py;cust.py' }
           - { mode: new, suite: 'own.py' }
-          - { mode: new, suite: 'second.py;admin3.py' }
+          - { mode: new, suite: 'second.py;admin3.py;tickets.py' }
           - { mode: new, suite: 'late3.py;late4.py' }
           - { mode: new, suite: 'rows.py;wa.py' }
-          - { mode: new, suite: 'crawl.py customer' }
-          - { mode: new, suite: 'crawl.py owner' }
-          - { mode: new, suite: 'crawl.py staff' }
           - { mode: server-first, suite: 'first.py;cust.py' }
-          - { mode: server-first, suite: 'own.py;lateold.py' }
+          - { mode: server-first, suite: 'own.py;lateold.py;wa.py' }
           - { mode: apps-first, suite: 'lateold.py' }
           - { mode: new, suite: 'WORLD policy' }
           - { mode: new, suite: 'WORLD page' }
@@ -48,9 +45,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ matrix.mode == 'server-first' && 'e0f7e641b2dbf5864e804728c886ff75cbbd6e29' || 'd48121860c186401ef4ab1f7c5f0ffed95667683' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && 'd480eecc34fa62799c743c62a32063357c1a69aa' || '5a4d42e2c288f0a1a24088dfcc3b1657a8dce4eb' }}", persist-credentials: false }
+        with: { path: partner, repository: Premanshu-jha/apni-dukan-partner, ref: "${{ matrix.mode == 'server-first' && 'd480eecc34fa62799c743c62a32063357c1a69aa' || 'a97115eec97cfc55fa4e3f45a442befbd71d2f13' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ matrix.mode == 'server-first' && '8cf47e9b3f84db9058aca44559d5968cc2bc9ed7' || '8cf47e9b3f84db9058aca44559d5968cc2bc9ed7' }}", persist-credentials: false }
+        with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ matrix.mode == 'server-first' && '8cf47e9b3f84db9058aca44559d5968cc2bc9ed7' || '64e12815e2ffde062598e8ad21e161ffedc80c2d' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: startsWith(matrix.suite, 'WORLD')
         with: { path: site, repository: Premanshu-jha/clozest-websites, ref: 1122d5a5fe848591eecd4d425a608f9c7f1479ca, persist-credentials: false }

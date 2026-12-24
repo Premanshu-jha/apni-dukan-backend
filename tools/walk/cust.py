@@ -96,7 +96,7 @@ with sync_playwright() as p:
             try: api_book(me, world, 'glow', ['Haircut'], 2, i)
             except Exception as e: emit('NOTE', limit=str(e)[:200])
         c.go(f'/salons/{SID}'); c.settle(900); c.shot('third-salon-page', full=True)
-        if NEW_APP: c.see('You already have 2 upcoming bookings'); c.tap('See my bookings', 'link'); c.shot('third-my-bookings')
+        if True: c.see('You already have 2 upcoming bookings'); c.tap('See my bookings', 'link'); c.shot('third-my-bookings')
         else: pg.get_by_role('checkbox').first.check(); c.tap('Pick a time'); c.tap(re.compile('^Tomorrow')); pg.get_by_role('button', name=re.compile(r'^\d+:\d\d [AP]M to ')).nth(9).click(); c.settle(); c.tap(re.compile('^Continue with')); c.tap('Book now'); c.settle(700); c.shot('third-booking', full=True)
     with step('home with a booking and search', c): home(); c.shot('home-with-booking'); pg.get_by_role('searchbox').fill('facial'); c.settle(1500); emit('SEARCH', word='facial, with a booking', result=in_view(c, 'matching'), scrolled=pg.evaluate('scrollY')); c.shot('search-with-booking')
     with step('open a message', c): c.go('/notifications'); pg.locator('main').get_by_role('button').nth(1).click(); c.settle(600); emit('NOTE', message_opens=pg.url.replace(c.base, '')); c.shot('message-opened')
