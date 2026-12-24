@@ -112,12 +112,13 @@ public class ShopController {
     /**
      * Invite a helper by phone (owner only). 202 with the same answer whether or not the number has an account; the
      * person joins when they accept (GET /me/invites). 409 TOO_MANY_HELPERS (helpers and waiting invitations),
-     * 409 ALREADY_A_MEMBER (already in this shop), 429 after 20 invitations a day.
+     * 409 ALREADY_A_MEMBER (already in this shop), 429 after 20 invitations a day. {@code walkIns} (optional, a salon
+     * only): they may add walk-ins once they accept; the same phone again with another value changes the one waiting.
      */
     @PostMapping("/me/helpers")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public InviteResult addHelper(@Valid @RequestBody AddHelper body) {
-        return people.addHelper(currentUser.get().userId(), body.phone());
+        return people.addHelper(currentUser.get().userId(), body.phone(), body.walkIns());
     }
 
     /** My shop's invitations still waiting (helpers and barbers), by the phone typed (owner only). */
@@ -147,7 +148,7 @@ public class ShopController {
     }
 
     /** @param phone the helper's 10-digit mobile number; they sign in with it as usual and accept */
-    public record AddHelper(@NotBlank @Size(max = 20) String phone) {
+    public record AddHelper(@NotBlank @Size(max = 20) String phone, Boolean walkIns) {
     }
 
 

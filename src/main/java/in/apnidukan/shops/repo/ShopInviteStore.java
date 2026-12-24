@@ -21,9 +21,13 @@ import java.util.UUID;
 @Repository
 public class ShopInviteStore {
 
-    /** One invitation. @param staffId the barber profile (BARBER only) */
+    /**
+     * One invitation.
+     * @param staffId the barber profile (BARBER only)
+     * @param walkIns they may add walk-ins once they accept (a salon only)
+     */
     public record Invite(UUID id, UUID shopId, String role, UUID staffId, String toPhone, UUID invitedBy, String status,
-                         Instant createdAt, Instant expiresAt) {
+                         Instant createdAt, Instant expiresAt, boolean walkIns) {
 
         /** Still waiting for an answer at this moment. */
         public boolean waitingAt(Instant now) {
@@ -32,12 +36,12 @@ public class ShopInviteStore {
     }
 
     private static final String COLUMNS = "id, shop_id, role, staff_id, to_phone, invited_by, status, created_at, "
-            + "expires_at";
+            + "expires_at, walk_ins";
     private static final RowMapper<Invite> ROW = (rs, i) -> new Invite(rs.getObject("id", UUID.class),
             rs.getObject("shop_id", UUID.class), rs.getString("role"), rs.getObject("staff_id", UUID.class),
             rs.getString("to_phone"), rs.getObject("invited_by", UUID.class), rs.getString("status"),
             rs.getObject("created_at", OffsetDateTime.class).toInstant(),
-            rs.getObject("expires_at", OffsetDateTime.class).toInstant());
+            rs.getObject("expires_at", OffsetDateTime.class).toInstant(), rs.getBoolean("walk_ins"));
 
     private final JdbcTemplate jdbc;
 
@@ -50,9 +54,15 @@ public class ShopInviteStore {
      * (the unique indexes: two taps at the same moment).
      */
     public boolean insert(Invite v) {
-        return jdbc.update("INSERT INTO shop_invites (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?) "
+        return jdbc.update("INSERT INTO shop_invites (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?) "
                         + "ON CONFLICT DO NOTHING", v.id(), v.shopId(), v.role(), v.staffId(), v.toPhone(),
-                v.invitedBy(), at(v.createdAt()), at(v.expiresAt())) == 1;
+                v.invitedBy(), at(v.createdAt()), at(v.expiresAt()), v.walkIns()) == 1;
+    }
+
+    /** The owner changed his mind about walk-ins; false if it was answered, cancelled or ran out meanwhile. */
+    public boolean setWalkIns(UUID id, boolean walkIns, Instant now) {
+        return jdbc.update("UPDATE shop_invites SET walk_ins = ? WHERE id = ? AND status = 'PENDING' AND expires_at > ?",
+                walkIns, id, at(now)) == 1;
     }
 
     /** Marks the shop's waiting invitations that ran out EXPIRED, so new ones can be made (the unique indexes). */
