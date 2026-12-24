@@ -182,7 +182,8 @@ class SalonWebPageIntegrationTest {
         assertThat(keys(page)).containsExactlyInAnyOrder("id", "name", "area", "city", "category", "rating", "hours",
                 "takingBookings", "pausedUntil", "mapLink", "services", "registration", "frontPhotoUrl",
                 "insidePhotoUrls", "previewPhotoUrl", "card", "link", "shopNumber", "day", "keepSeconds", "address", "level",
-                "brand", "praise", "week", "holidays", "today", "bookableUntil");
+                "brand", "praise", "week", "holidays", "today", "bookableUntil", "timesBusy");
+        assertThat(field(page, "timesBusy")).isEqualTo(false);
         for (String later : List.of("address", "level", "brand", "praise", "holidays")) {
             assertThat(field(page, later)).as(later + ": its owner hasn't agreed to that").isNull();
         }
@@ -580,6 +581,9 @@ class SalonWebPageIntegrationTest {
         assertThat(later).allSatisfy(f -> assertThat(field(page, f)).as(f).isNotNull());
         assertThat(field(page, "address")).isEqualTo(map("line", "Shop 4, Main Road", "area", "Kondapur", "city",
                 "Hyderabad", "pincode", "500084"));
+        jdbc.update("UPDATE shops SET address_line = 'Flat 3, call 98480 12345' WHERE id = ?", salon);
+        assertThat(field(ok(page("")), "address")).as("a phone number isn't an address").isEqualTo(map("line", null, "area",
+                "Kondapur", "city", "Hyderabad", "pincode", "500084"));
     }
 
     @Test
@@ -687,6 +691,21 @@ class SalonWebPageIntegrationTest {
         assertThat(code(r)).isEqualTo("TOO_MANY_REQUESTS");
         assertThat(Integer.parseInt(r.retryAfter())).isBetween(1, 40);
         assertThat(get("/salons/" + salon, person()).status()).isEqualTo(200);
+    }
+
+    @Test
+    void openedDaysOfOneSalonTakeNobodysPage() {
+        Object plain = ok(page(""));
+        for (String key : List.of("rl:salon-web-page-days:" + salon, "rl:salon-web-page-days")) {
+            redis.opsForValue().set(key, "1200", Duration.ofSeconds(40));
+            Object page = ok(page("?day=" + THURSDAY + "&service=" + haircut));
+            assertThat(field(page, "timesBusy")).as(key).isEqualTo(true);
+            assertThat(field(page, "day")).isNull();
+            assertThat(field(page, "services")).isEqualTo(field(plain, "services"));
+            assertThat(field(page, "week")).isEqualTo(field(plain, "week"));
+            redis.delete(key);
+        }
+        assertThat(field(ok(page("?day=" + THURSDAY)), "timesBusy")).isEqualTo(false);
     }
 
     @Test
