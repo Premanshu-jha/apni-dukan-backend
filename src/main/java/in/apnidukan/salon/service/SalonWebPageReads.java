@@ -2,30 +2,41 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.context.PublicPhotos;
 import in.apnidukan.common.context.ReviewAccounts;
+import in.apnidukan.common.context.SalonPageConsent;
 import in.apnidukan.common.context.SalonLinks;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
+import in.apnidukan.salon.api.BookingResponses.BrandShown;
 import in.apnidukan.salon.api.BookingResponses.CardFacts;
+import in.apnidukan.salon.api.BookingResponses.DayHours;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonWebPageViews.DayState;
+import in.apnidukan.salon.api.SalonWebPageViews.WebAddress;
 import in.apnidukan.salon.api.SalonWebPageViews.WebCard;
+import in.apnidukan.salon.api.SalonWebPageViews.WebDate;
 import in.apnidukan.salon.api.SalonWebPageViews.WebDay;
 import in.apnidukan.salon.api.SalonWebPageViews.WebFree;
 import in.apnidukan.salon.api.SalonWebPageViews.WebHours;
 import in.apnidukan.salon.api.SalonWebPageViews.WebOffer;
 import in.apnidukan.salon.api.SalonWebPageViews.WebPage;
+import in.apnidukan.salon.api.SalonWebPageViews.WebPraise;
 import in.apnidukan.salon.api.SalonWebPageViews.WebRating;
 import in.apnidukan.salon.api.SalonWebPageViews.WebRegistration;
 import in.apnidukan.salon.api.SalonWebPageViews.WebService;
 import in.apnidukan.salon.api.SalonWebPageViews.WebTime;
+import in.apnidukan.salon.api.SalonWebPageViews.WebWeekday;
 import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.DayLoad;
 import in.apnidukan.salon.domain.Interval;
+import in.apnidukan.salon.domain.PhoneInText;
 import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonTime;
+import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.RatingStore;
 import in.apnidukan.salon.repo.SalonCardStore;
+import in.apnidukan.salon.repo.SalonOpenDayRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,11 +49,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 /**
@@ -55,7 +69,9 @@ public class SalonWebPageReads {
 
     /** Somebody who isn't signed in: a test salon is hidden from them, as from every real customer. */
     private static final UUID NOBODY = new UUID(0, 0);
-    /** Free times named at most. */
+    /** Days named at most: two weeks, as a small calendar. */
+    static final int DAYS = 14;
+    /** Free times in {@code times}, at most. */
     static final int TIMES = 3;
 
     /** @param changesAt when the page is no longer right by itself: it opens or closes, a pause ends, midnight */
@@ -72,11 +88,20 @@ public class SalonWebPageReads {
     private final PublicPhotos photos;
     private final SalonOwnCards ownCards;
     private final SalonLinks links;
+    private final SalonOpenDayRepository openDays;
+    private final AppointmentStore appointments;
+    private final RatingStore ratings;
+    private final SalonPageConsent consent;
     private final Clock clock;
 
     public SalonWebPageReads(ShopDirectory shops, ReviewAccounts reviewAccounts, SalonSetups setups, SalonCalendar calendar,
                       SalonLoads loads, SalonCardStore cards, SalonRegistrations registrations, PublicPhotos photos,
-                      SalonOwnCards ownCards, SalonLinks links, Clock clock) {
+                      SalonOwnCards ownCards, SalonLinks links, SalonOpenDayRepository openDays,
+                      AppointmentStore appointments, RatingStore ratings, SalonPageConsent consent, Clock clock) {
+        this.openDays = openDays;
+        this.appointments = appointments;
+        this.ratings = ratings;
+        this.consent = consent;
         this.shops = shops;
         this.reviewAccounts = reviewAccounts;
         this.setups = setups;
@@ -115,6 +140,10 @@ public class SalonWebPageReads {
                 .map(s -> service(current.setup(), s, offers)).toList();
         PublicPhotos.Links pictures = photos.of(salonId);
         Photos shownPhotos = saidNothing(pictures, ownCards.madeWithAi(salonId));
+        boolean whole = consent.wholeSalonPage(salonId);   // its owner knows that anybody can read these
+        // Only a brand's salon has one to read
+        ShopDirectory.Brand brand = !whole || card.level() == null || !card.level().isBrand() ? null : shops.salonLooks(salonId).brand();
+        Instant windowEnd = calendar.window(current.setup(), now).end();
         // Nothing to come back for while it takes no bookings
         SalonOwnCards.Going own = current.closedAt(now) ? null : ownCards.onWebPage(salonId).orElse(null);
         WebPage page = new WebPage(card.id(), card.name(), card.area(), card.city(), card.category(),
@@ -124,7 +153,16 @@ public class SalonWebPageReads {
                 new WebRegistration(registrations.shown(salonId).paper()),
                 shownPhotos.front(), shownPhotos.inside(), shownPhotos.front(),
                 card(own, pictures), own == null ? null : own.card().content().link(),
-                links.number(salonId), null, 0);
+                links.number(salonId), null, 0,
+                whole ? new WebAddress(line(card.addressLine()), card.area(), card.city(), card.pincode()) : null,
+                whole ? card.level() : null,
+                brand == null ? null : new BrandShown(brand.name(), brand.branchName(), brand.branches()),
+                !whole ? null : shown.rating().average() == null ? List.of()
+                        : BookingService.ratingSummary(ratings.totals(salonId), true).tags().stream()
+                                .map(t -> new WebPraise(t.tag(), t.count())).toList(),
+                week(BookingService.weekHours(openDays.findByShopIdOrderByWeekdayAsc(salonId), current.setup())),
+                whole ? BookingService.closedDates(appointments.closedDays(salonId, now, windowEnd)) : null, today,
+                LocalDate.ofInstant(windowEnd.minusNanos(1), SalonTime.ZONE), false);
         // shown.today() is there only with stored hours; an offer's last minute today ends its price on the page
         Stream<Instant> offersEnd = offers.stream().filter(o -> today.equals(o.endsOn()) && o.toMin() != null)
                 .map(o -> midnight.plusSeconds(60L * o.toMin()));
@@ -133,6 +171,21 @@ public class SalonWebPageReads {
                         shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin())))
                 .filter(Objects::nonNull).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(tomorrow);
         return Optional.of(new Facts(page, changesAt));
+    }
+
+    /** Without a phone number in it: that needs a yes of its own. */
+    private static String line(String address) {
+        return address == null || PhoneInText.in(address) ? null : address;
+    }
+
+    /** Seven days, Monday first; none when it has no hours at all. */
+    private static List<WebWeekday> week(List<DayHours> open) {
+        if (open.isEmpty()) {
+            return List.of();
+        }
+        Map<Integer, DayHours> byDay = open.stream().collect(Collectors.toMap(DayHours::weekday, Function.identity()));
+        return IntStream.rangeClosed(1, 7).mapToObj(d -> byDay.containsKey(d)
+                ? new WebWeekday(d, byDay.get(d).open(), byDay.get(d).close()) : new WebWeekday(d, null, null)).toList();
     }
 
     /** Its offers with time left: one whose last minute today is over isn't among them. */
@@ -189,8 +242,8 @@ public class SalonWebPageReads {
     }
 
     /**
-     * How the day looks for this service (one that isn't there any more: the first), and up to three free times: that day's,
-     * else the first day's that has any. Empty when nothing can be booked. {@code date}: any; its state says so when it is
+     * How the day and the next two weeks look for this service (one that isn't there any more: the first), and its free times (three
+     * until its owner agreed to all of them, SalonPageConsent): that day's, else the first day's that has any. Empty when nothing can be booked. {@code date}: any; its state says so when it is
      * past or too far.
      */
     @Transactional(readOnly = true)
@@ -207,29 +260,45 @@ public class SalonWebPageReads {
         List<SalonSetups.Barber> able = calendar.barbersFor(current.setup(), List.of(service.serviceId()));
         Interval window = calendar.window(current.setup(), now);
         LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        List<SalonLoads.DayStatus> looks = loads.days(current, able, length, now, null);
+        List<WebDate> dates = looks.stream().limit(DAYS).map(d -> new WebDate(d.date(), state(current, able, length, d)))
+                .toList();
         if (date.isBefore(today)) {
-            return Optional.of(new WebDay(date, DayState.OVER, first(current, able, service, length, window, now)));
+            return Optional.of(new WebDay(date, DayState.OVER, first(current, able, service, length, window, looks), dates));
         }
         if (date.isAfter(LocalDate.ofInstant(window.end().minusNanos(1), SalonTime.ZONE))) {
-            return Optional.of(new WebDay(date, DayState.NOT_YET, first(current, able, service, length, window, now)));
+            return Optional.of(new WebDay(date, DayState.NOT_YET, first(current, able, service, length, window, looks),
+                    dates));
         }
         Interval day = new Interval(Availability.dayStart(date), Availability.dayStart(date.plusDays(1)));
         Instant from = window.start().isAfter(day.start()) ? window.start() : day.start();
         List<Availability.BarberDay> days = calendar.setupDays(current, able, date);
         List<Instant> starts = Availability.starts(days, length, from, day.end());
         if (!starts.isEmpty()) {
-            return Optional.of(new WebDay(date, DayState.FREE, free(current.setup(), service, length, date, starts)));
+            return Optional.of(new WebDay(date, DayState.FREE, free(current, service, length, date, starts), dates));
         }
         List<DayLoad.Chair> chairs = days.stream().map(b -> new DayLoad.Chair(b, length)).toList();
         DayState state = DayLoad.of(chairs, from, day.end()).isPresent() ? DayState.FULL
                 : DayLoad.of(chairs, day.start(), day.end()).isPresent() ? DayState.OVER : DayState.CLOSED;
-        return Optional.of(new WebDay(date, state, first(current, able, service, length, window, now)));
+        return Optional.of(new WebDay(date, state, first(current, able, service, length, window, looks), dates));
+    }
+
+    /** As the state of a day asked for. Its busy time is in memory: SalonLoads has just read these days. */
+    private DayState state(SalonSetups.Current current, List<SalonSetups.Barber> able, Duration length,
+                           SalonLoads.DayStatus d) {
+        if (d.level() != null) {
+            return d.level() == DayLoad.Level.FULL ? DayState.FULL : DayState.FREE;
+        }
+        List<DayLoad.Chair> chairs = calendar.setupDays(current, able, d.date()).stream()
+                .map(b -> new DayLoad.Chair(b, length)).toList();
+        return DayLoad.of(chairs, Availability.dayStart(d.date()), Availability.dayStart(d.date().plusDays(1))).isPresent()
+                ? DayState.OVER : DayState.CLOSED;
     }
 
     /** The first day with a free time, today included, as far as the app colours its day buttons; null: none. */
     private WebFree first(SalonSetups.Current current, List<SalonSetups.Barber> able, BookedService service,
-                          Duration length, Interval window, Instant now) {
-        for (SalonLoads.DayStatus d : loads.days(current, able, length, now, null)) {
+                          Duration length, Interval window, List<SalonLoads.DayStatus> looks) {
+        for (SalonLoads.DayStatus d : looks) {
             if (d.level() == null || d.level() == DayLoad.Level.FULL) {
                 continue;
             }
@@ -237,19 +306,24 @@ public class SalonWebPageReads {
             List<Instant> starts = Availability.starts(calendar.setupDays(current, able, d.date()), length,
                     window.start().isAfter(start) ? window.start() : start, Availability.dayStart(d.date().plusDays(1)));
             if (!starts.isEmpty()) {
-                return free(current.setup(), service, length, d.date(), starts);
+                return free(current, service, length, d.date(), starts);
             }
         }
         return null;
     }
 
-    private static WebFree free(SalonSetups.Setup setup, BookedService service, Duration length, LocalDate date,
-                                List<Instant> starts) {
+    private WebFree free(SalonSetups.Current current, BookedService service, Duration length, LocalDate date,
+                         List<Instant> starts) {
+        SalonSetups.Setup setup = current.setup();
         List<SalonOffer> offers = setup.offersFrom(date);
         List<SalonOffer> then = offers.stream().filter(o -> starts.stream().anyMatch(o::appliesAt)).toList();
-        return new WebFree(date, service(setup, service, then), apart(starts, length).stream()
+        List<WebTime> all = starts.stream()
                 .map(t -> new WebTime(t, SalonTime.format(LocalTime.ofInstant(t, SalonTime.ZONE).toSecondOfDay() / 60),
-                        SalonOffer.price(List.of(service), offers, t).get(0).pricePaise())).toList());
+                        SalonOffer.price(List.of(service), offers, t).get(0).pricePaise())).toList();
+        List<Instant> three = apart(starts, length);
+        return new WebFree(date, service(setup, service, then),
+                all.stream().filter(t -> three.contains(t.startAt())).toList(),
+                consent.wholeSalonPage(current.shopId()) ? all : null);   // until then his policy says "some free times"
     }
 
     /** The first of these starts, then the next that begins once the one before would be over: at most {@value #TIMES}. */

@@ -15,6 +15,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -29,7 +30,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * After either the website shows its general page.
  *
  * <p>Then what costs us something is counted, in a minute and all visitors together (a visitor's own limit is Cloudflare's:
- * every read here comes from our website): a live salon's page or day worked out ({@link #count}, 429 TOO_MANY_REQUESTS), and,
+ * every read here comes from our website): a live salon's page worked out ({@link #count}, 429 TOO_MANY_REQUESTS), a day's free times, for that salon and for all
+ * ({@link #countDay}: apart from the pages, so opened days can't use those up), and,
  * under a small number of its own, a link looked up that names no live salon ({@link #countUnknown}, 429 too: a salon approved
  * a moment ago may be behind it, so it isn't called gone). An answer we still have,
  * and a link known to be made up, count for nothing: one visitor can't use up everybody's.
@@ -43,14 +45,18 @@ public class WebPageDoor {
     /** A shorter secret could be guessed: it counts as none. */
     static final int SHORTEST = 32;
     private static final String KEY = "salon-web-page";
+    private static final String DAYS = "salon-web-page-days";
     private static final String UNKNOWN = "salon-web-page-unknown";
     /** New salons, and ones that are gone: a handful a minute. */
     static final int UNKNOWN_PER_MINUTE = 120;
+    /** Of one salon: two weeks of days of seven services are 98. */
+    static final int DAYS_OF_A_SALON = 200;
     private static final long REPORT_EVERY_MILLIS = 60_000;
 
     private final boolean enabled;
     private final List<byte[]> secrets;
     private final int perMinute;
+    private final int daysPerMinute;
     private final RateLimiter limits;
     private final Clock clock;
     private final AtomicLong refused = new AtomicLong();
@@ -58,7 +64,8 @@ public class WebPageDoor {
 
     public WebPageDoor(@Value("${app.salon.web-page.enabled:true}") boolean enabled,
                        @Value("${app.salon.web-page.secret:}") String secret,
-                       @Value("${app.salon.web-page.per-minute:1200}") int perMinute, RateLimiter limits, Clock clock) {
+                       @Value("${app.salon.web-page.per-minute:1200}") int perMinute,
+                       @Value("${app.salon.web-page.days-per-minute:1200}") int daysPerMinute, RateLimiter limits, Clock clock) {
         this.enabled = enabled;
         List<String> given = Arrays.stream(secret.split(",")).map(String::strip).filter(s -> !s.isEmpty()).toList();
         this.secrets = given.stream().filter(s -> s.length() >= SHORTEST)
@@ -67,6 +74,7 @@ public class WebPageDoor {
             log.error("SALON_WEB_PAGE_SECRET has a value shorter than {} characters: it isn't used", SHORTEST);
         }
         this.perMinute = perMinute;
+        this.daysPerMinute = daysPerMinute;
         this.limits = limits;
         this.clock = clock;
     }
@@ -82,9 +90,15 @@ public class WebPageDoor {
         }
     }
 
-    /** One page or day of a live salon is being worked out. 429 TOO_MANY_REQUESTS. */
+    /** One page of a live salon is being worked out. 429 TOO_MANY_REQUESTS. */
     void count() {
         count(KEY, perMinute);
+    }
+
+    /** One day's free times are. The salon's own first: past those it uses up nobody else's. */
+    void countDay(UUID salonId) {
+        count(DAYS + ":" + salonId, DAYS_OF_A_SALON);
+        count(DAYS, daysPerMinute);
     }
 
     private void count(String key, int most) {

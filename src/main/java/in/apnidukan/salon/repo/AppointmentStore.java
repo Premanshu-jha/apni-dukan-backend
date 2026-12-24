@@ -858,6 +858,12 @@ public class AppointmentStore {
                 rs.getInt("barbers"));
     }
 
+    /** The starts of the salon's closed days not over yet that begin before {@code until}, earliest first. */
+    public List<Instant> closedDays(UUID shopId, Instant from, Instant until) {
+        return jdbc.query("SELECT d.starts_at FROM salon_closed_days d WHERE d.shop_id = ? AND d.ends_at > ? "
+                + "AND d.starts_at < ? ORDER BY d.starts_at", (rs, i) -> instant(rs, "starts_at"), shopId, at(from), at(until));
+    }
+
     /**
      * The salon's closed days not over yet, earliest first (ix_salon_closed_days_shop), with or without barbers.
      */

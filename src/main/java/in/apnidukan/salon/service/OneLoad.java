@@ -5,6 +5,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -25,8 +26,13 @@ final class OneLoad<K, V> {
     }
 
     V get(K key, Supplier<V> load) {
+        return get(key, v -> true, load);
+    }
+
+    /** What is kept is used only while it is {@code right}; else read again. */
+    V get(K key, Predicate<V> right, Supplier<V> load) {
         V hit = cache.getIfPresent(key);
-        if (hit != null) {
+        if (hit != null && right.test(hit)) {
             return hit;
         }
         CompletableFuture<V> mine = new CompletableFuture<>();

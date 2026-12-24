@@ -6,7 +6,9 @@ import in.apnidukan.support.TestClock;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.QueryTimeoutException;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -15,6 +17,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -28,7 +32,7 @@ class WebPageDoorTest {
 
     private WebPageDoor door(boolean enabled, String secret) {
         when(limits.tryHit(anyString(), anyInt(), any())).thenReturn(true);
-        return new WebPageDoor(enabled, secret, 100, limits, new TestClock(Instant.parse("2026-12-16T06:30:00Z")));
+        return new WebPageDoor(enabled, secret, 100, 300, limits, new TestClock(Instant.parse("2026-12-16T06:30:00Z")));
     }
 
     private static ApiException refused(WebPageDoor door, String sent) {
@@ -84,5 +88,25 @@ class WebPageDoorTest {
         when(limits.tryHit(anyString(), anyInt(), any())).thenThrow(new QueryTimeoutException("Redis"));
         assertThatCode(door::count).doesNotThrowAnyException();
         assertThatCode(door::countUnknown).doesNotThrowAnyException();
+        assertThatCode(() -> door.countDay(UUID.randomUUID())).doesNotThrowAnyException();
+    }
+
+    @Test
+    void daysAreCountedApartFromPagesASalonsOwnFirst() {
+        WebPageDoor door = door(true, SECRET);
+        UUID salon = UUID.randomUUID();
+        door.countDay(salon);
+        verify(limits).tryHit("salon-web-page-days:" + salon, 200, Duration.ofMinutes(1));
+        verify(limits).tryHit("salon-web-page-days", 300, Duration.ofMinutes(1));
+        when(limits.tryHit("salon-web-page-days:" + salon, 200, Duration.ofMinutes(1))).thenReturn(false);
+        assertThat(catchThrowableOfType(ApiException.class, () -> door.countDay(salon)).getStatus().value()).isEqualTo(429);
+        verifyNoMoreInteractionsOnShared();
+        door.count();
+        verify(limits).tryHit("salon-web-page", 100, Duration.ofMinutes(1));
+    }
+
+    /** One salon over its own number uses up nobody else's. */
+    private void verifyNoMoreInteractionsOnShared() {
+        verify(limits, times(1)).tryHit("salon-web-page-days", 300, Duration.ofMinutes(1));
     }
 }
