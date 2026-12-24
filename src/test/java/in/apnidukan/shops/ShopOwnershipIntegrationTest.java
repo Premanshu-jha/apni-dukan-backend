@@ -671,6 +671,116 @@ class ShopOwnershipIntegrationTest {
         assertThat(post("/shops/me/helpers", Map.of("phone", "9000000901", "walkIns", false), sita).status()).isEqualTo(202);
     }
 
+    /** Given at the very moment she left, a row of hers can stay behind: her next invitation decides, both ways. */
+    @Test
+    void acceptingWritesWhatTheInvitationSaysOverWhatIsLeftFromBefore() {
+        UUID sita = person("9000000701");
+        jdbc.update("INSERT INTO walk_in_access (shop_id, user_id, granted_by, granted_at) VALUES (?, ?, ?, ?)", salon, sita,
+                helper, java.sql.Timestamp.from(TUESDAY_10_00));
+        UUID without = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000701"), owner));
+        assertThat(post("/me/invites/" + without + "/accept", Map.of(), sita).status()).isEqualTo(200);
+        assertThat(access(sita)).isZero();
+        assertThat(field(get("/salon/day", sita).body(), "mayAddWalkIns")).isEqualTo(false);
+
+        UUID gita = person("9000000702");
+        jdbc.update("INSERT INTO walk_in_access (shop_id, user_id, granted_by, granted_at) VALUES (?, ?, ?, ?)", salon, gita,
+                helper, java.sql.Timestamp.from(TUESDAY_10_00));
+        UUID with = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000702", "walkIns", true), owner));
+        assertThat(post("/me/invites/" + with + "/accept", Map.of(), gita).status()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT granted_by FROM walk_in_access WHERE user_id = ?", UUID.class, gita))
+                .as("who gave it this time").isEqualTo(owner);
+    }
+
+    /** The old owner's calls were let in before the hand-over was done, and waited for the salon's row. */
+    @Test
+    void theOldOwnerCannotInviteOnceTheSalonIsHandedOver() throws Exception {
+        UUID sunil = id(post("/salon/staff", Map.of("name", "Sunil"), owner));
+        org.springframework.transaction.support.TransactionTemplate tx =
+                new org.springframework.transaction.support.TransactionTemplate(transactions);
+        CountDownLatch held = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try {
+            Future<?> handover = pool.submit(() -> tx.executeWithoutResult(status -> {
+                jdbc.queryForObject("SELECT id FROM shops WHERE id = ? FOR UPDATE", UUID.class, salon);
+                jdbc.update("DELETE FROM shop_members WHERE user_id = ?", owner);
+                jdbc.update("UPDATE shop_members SET role = 'OWNER' WHERE user_id = ?", helper);
+                held.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+            Future<Reply> asHelper = pool.submit(
+                    () -> post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", true), owner));
+            Future<Reply> asStaff = pool.submit(
+                    () -> put("/salon/staff/" + sunil + "/login", Map.of("phone", "9000000802", "walkIns", true), owner));
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(20))
+                    .until(() -> count("pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%for share%'") == 2);
+            release.countDown();
+            handover.get(10, TimeUnit.SECONDS);
+            for (Future<Reply> f : List.of(asHelper, asStaff)) {
+                Reply r = f.get(10, TimeUnit.SECONDS);
+                assertThat(r.status()).as(r.text()).isEqualTo(403);
+                assertThat(field(r.body(), "code")).isEqualTo("OWNER_ONLY");
+            }
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+        assertThat(count("shop_invites WHERE status = 'PENDING'")).isZero();
+    }
+
+    /** Only who is asked for the first time counts among the 20 a day: nobody is told of a changed choice. */
+    @Test
+    void changingTheWalkInsOfAWaitingInvitationDoesNotUseUpTheDay() {
+        UUID sunil = id(post("/salon/staff", Map.of("name", "Sunil"), owner));
+        String login = "/salon/staff/" + sunil + "/login";
+        post("/shops/me/helpers", Map.of("phone", "9000000701"), owner);
+        put(login, Map.of("phone", "9000000802"), owner);
+        for (int i = 0; i < 12; i++) {
+            boolean on = i % 2 == 0;
+            assertThat(post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", on), owner).status()).isEqualTo(202);
+            assertThat(put(login, Map.of("phone", "9000000802", "walkIns", on), owner).status()).isEqualTo(200);
+        }
+        // 4 so far, with the two of setUp
+        for (int i = 0; i < 16; i++) {
+            UUID v = inviteId(post("/shops/me/helpers", Map.of("phone", "90000009" + String.format("%02d", i)), owner));
+            assertThat(delete("/shops/me/invites/" + v, owner).status()).isEqualTo(204);
+        }
+        assertThat(post("/shops/me/helpers", Map.of("phone", "9000000999"), owner).status()).isEqualTo(429);
+        // The day is used up: the choice can still be changed
+        assertThat(post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", true), owner).status()).isEqualTo(202);
+        assertThat(put(login, Map.of("phone", "9000000802", "walkIns", true), owner).status()).isEqualTo(200);
+        assertThat(walkIns("/shops/me/invites", owner)).containsExactly(true, true);
+    }
+
+    @Test
+    void theMessagesSayThatTheySeeEveryonesDay() {
+        UUID sita = person("9000000701");
+        UUID gita = person("9000000702");
+        UUID with = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", true), owner));
+        UUID without = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000702"), owner));
+        assertThat(invitedWords(sita)).contains(" as a helper. You will see everyone's day and can add walk-ins. Open Clozest");
+        assertThat(invitedWords(gita)).contains(" as a helper. Open Clozest");
+        post("/me/invites/" + with + "/accept", Map.of(), sita);
+        post("/me/invites/" + without + "/accept", Map.of(), gita);
+        assertThat(joinedWords(with)).endsWith(" as a helper. They see everyone's day and can add walk-ins.");
+        assertThat(joinedWords(without)).endsWith(" as a helper.");
+    }
+
+    private String invitedWords(UUID who) {
+        return jdbc.queryForObject("SELECT DISTINCT body FROM notification_jobs WHERE type = 'SHOP_INVITE' AND user_id = ?",
+                String.class, who);
+    }
+
+    private String joinedWords(UUID invite) {
+        return jdbc.queryForObject("SELECT DISTINCT body FROM notification_jobs WHERE type = 'SHOP_INVITE_ACCEPTED' "
+                + "AND ref_id = ?", String.class, invite);
+    }
+
     /** The owner changes his mind at the moment they accept: one after the other, never access against his last word. */
     @Test
     void changingItWhileTheyAcceptIsOneAfterTheOther() throws Exception {
