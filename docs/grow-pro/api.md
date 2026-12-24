@@ -660,7 +660,7 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 | Monday summary | no | no | yes | yes | no | no |
 | Call me back | no | no | yes | yes | no | no |
 
-## 9. Customer app: a salon by its number (for clozest.in/?from=) — built (Rahul, `fix/panel-rahul`)
+## 9. Customer app: a salon by its number (for clozest.in/?from=; new WhatsApp messages carry the link code instead) — built (Rahul, `fix/panel-rahul`)
 
 `GET /api/v1/salons/by-code/{code}` — signed in (any customer; 401 without). `{code}` is the salon's number
 (`shops.shop_code`, as in the walk-in's first WhatsApp message, clozest.in/?from=1001). Answer 200:

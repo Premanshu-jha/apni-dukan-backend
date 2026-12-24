@@ -265,7 +265,9 @@ included). No feature is removed; the channel changes. `WalkInWhatsApp`, its que
 `(kind, ref_id)`), its checks just before each send, and STOP/START stay.
 
 ### The thank-you (`THANK_YOU`, built)
-- **Every plan**, Start and the trial included. Template `clozest_thank_you`: {1} salon, {2} salon code (its link). It carries
+- **Every plan**, Start and the trial included. Template `clozest_thank_you`: {1} salon, {2} the salon's link code (`shops.link_code`, in
+  `https://clozest.in/?from={{2}}`; our website takes it to `/s/<link code>`. Its number, `shops.shop_code`, for a code without a
+  letter, and in messages sent before 25 Dec 2026: the home page). It carries
   the notice line ("You get this because you said yes at the salon. Privacy: https://clozest.in/privacy") and "Reply STOP to
   stop", so it has no first-message form.
 - Queued when a walk-in with a number is added under a yes in **the words of 21 Dec 2026** (`waWords: "2026-12-21"`). It goes

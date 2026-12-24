@@ -953,7 +953,7 @@ already see of a **live** salon (the approved front photo, the approved inside o
 - Without the four `PUBLIC_PHOTOS_*` settings nothing is copied, the page has no photos, and the salons wait in
   `public_photo_checks`. The main bucket as the public one is refused at the start.
 
-**The short link.** `shops.link_code`: 7 random letters and digits without 0, o, 1, l (`LinkCode`), unique, never made from the
+**The short link.** `shops.link_code`: 7 random letters and digits without 0, o, 1, l, at least one a letter (`LinkCode`), unique, never made from the
 shop's number, never changed. The owner's `linkCode` is in `GET /shops/me` (null for a kirana). Capitals work too.
 
 **Before going live** (names only; nobody writes a value anywhere else than in the two dashboards):
@@ -2123,9 +2123,15 @@ thank-you goes on WhatsApp, through MSG91; everything else about walk-ins is as 
 - **Sending:** `Msg91WhatsApp` (helpdesk module) is the `WhatsAppProvider` when `WHATSAPP_PROVIDER=msg91` (`CloudApiWhatsApp`
   otherwise, the default). One JSON request per number to `WHATSAPP_MSG91_URL` (default MSG91's
   `https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/`), header `authkey`, our queue row's id as `CRQID`,
-  the values as `body_1` (salon) and `body_2` (salon code). `ClozestTemplates` says every other kind and every plain text is
+  the values as `body_1` (salon) and `body_2` (the salon's link code, see "The link in the thank-you"). `ClozestTemplates` says every other kind and every plain text is
   not set up, so nothing else is ever asked of MSG91. 2xx with `hasError`: FAILED; no answer, 502, 504, or 2xx without a
   `request_id`: UNKNOWN, never sent again.
+- **The link in the thank-you:** the approved text has `https://clozest.in/?from={{2}}`; the value is `shops.link_code` (`87v5vig`),
+  which our website takes to `/s/87v5vig`, the salon's own page. It is read from the salon's row when the message goes
+  (`WalkInWhatsAppStore.salon`), never kept in the queue: a message queued before gets it too. A code without a letter (new ones
+  always have one) would be read as a number: that salon's number (`shop_code`) goes, which opens the home page, as in
+  every message sent before. **Deploy:** the website that knows link codes first, then the backend; **rolling back:** the backend
+  first, and the website only if it must (messages already sent with a link code would open the home page). No migration.
 - **The day's people:** `WHATSAPP_DAILY_PEOPLE` (250) different people in any 24 hours, all salons together
   (`whatsapp_day_people`, one row per phone). Counted in `WalkInWhatsApp.countPerson` under the advisory lock 7307
   (`WalkInWhatsAppStore.DAY_LOCK`), taken after the person's lock (7306), in the transaction that marks the message as asked;

@@ -1645,7 +1645,7 @@ TNI = TeamNotificationsIntegrationTest.
 | 34.74 | A live salon sends new photos; our team fixes one; approves early; the owner replaces it | Customers keep the approved ones; PHOTOS_NOT_CHECKED; new ones show only after approval; replaced rows go | SPLI `customersGoOnSeeingTheApprovedPhotos…`, `aLiveSalonTakesAPhotoAway…` | OK-tested |
 | 34.75 | Approve and send back at the same moment; the owner or a salon's own member sets a level | One of the two counts; 403 / OWN_SHOP | SPLI `ofTwoDecisionsAtTheSameMoment…`, `onlyOurTeamSetsALevel…` | OK-tested |
 | 34.76 | A salon adds a trade licence; one it added before; a kirana's | 409 LICENCE_NOT_NEEDED; never read, reminded or badged, can be removed; a kirana's unchanged | LCI `aSalonsLicenceIsNeverAskedFor…`, SVI `aLicenceASalonAddedBefore…`, `ShopRecheckTest` | OK-tested |
-| 34.77 | A walk-in with today's yes, on Start; its services end; the next visit | The thank-you goes at the end (salon, code), once per salon ever; no monthly count | WWI `theThankYouGoesWhenTheServicesEnd…` | OK-tested |
+| 34.77 | A walk-in with today's yes, on Start; its services end; the next visit | The thank-you goes at the end (salon, its link code), once per salon ever; no monthly count | WWI `theThankYouGoesWhenTheServicesEnd…` | OK-tested |
 | 34.78 | Finished early; a kept walk-in started 5 minutes late | At Finish; at the new end | WWI `aFinishedWalkInIsThankedThen…` | OK-tested |
 | 34.79 | The number has an account; the visit is cancelled; it ends at 21:15 | HAS_APP; not sent; at 10:00 the next day | WWI `noThankYouToANumberWithAnAccount…` | OK-tested |
 | 34.80 | Old words (17 Dec), none, V1; a birthday from an older app; the old kinds waiting | Kept but no thank-you / 400 / ignored / SKIPPED RETIRED | WWI `aYesStaysUntilAnUntick…`, `theKindsThatWentAreNeverSent`, `aWalkInsBirthdayIsNotKeptAnyMore` | OK-tested |
@@ -1664,7 +1664,7 @@ beside them, learned only from a report of our own message naming both.
 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
-| 34.86 | A thank-you is due | One call to MSG91: JSON body, one number, CRQID = our message id, body_1 salon, body_2 its code, `authkey` header, no query string; SENT with MSG91's request id | M91 `theThankYouGoesAsOneNumber…`, M91I `theThankYouGoesThroughMsg91…` | OK-tested |
+| 34.86 | A thank-you is due | One call to MSG91: JSON body, one number, CRQID = our message id, body_1 salon, body_2 its link code, `authkey` header, no query string; SENT with MSG91's request id | M91 `theThankYouGoesAsOneNumber…`, M91I `theThankYouGoesThroughMsg91…` | OK-tested |
 | 34.87 | MSG91 answers 2xx with hasError; 2xx without request_id, not JSON or empty; 502/504; no answer | FAILED (clear, the day's person given back); UNKNOWN, never sent again, counts kept | M91 `hasErrorIsAClearRefusal…`, `gatewaysAndNoAnswer…`, M91I `aClearRefusalGivesBack…` | OK-tested |
 | 34.88 | MSG91 answers 429 or 500/503; 400/401/403 | Tried again later; FAILED | M91 `gatewaysAndNoAnswer…` | OK-tested |
 | 34.89 | Anything but a template through MSG91 (a STOP reply, START's T4, support's replies, media) | Never asked: NOT_SET_UP in the queue; NOT_WITH_MSG91 without a call | M91 `onlyTemplatesGoThroughMsg91…` | OK-tested |
@@ -2154,3 +2154,15 @@ Tests: `SOI` = `ShopOwnershipIntegrationTest`, `SBI` = `SalonBookingIntegrationT
 | 45.15 | The owner switches walk-ins on and off at a waiting invitation, also with the day's 20 used up | Changed each time; the 20 aren't touched; a new number is 429 | SOI `changingTheWalkIns…` | OK-tested |
 | 45.16 | The messages to the person invited and to the owner, with and without walk-ins | With: they see everyone's day | SOI `theMessagesSay…`, `NoticeTextsTest` | OK-tested |
 | 45.17 | A phone holds the day's tag from the server before, or from before the access changed | 200 with the new answer, never a 304 | `SalonScaleIntegrationTest` `whoMayAddWalkIns…` | OK-tested |
+
+## 46. The salon's own page from the WhatsApp thank-you (`feat/whatsapp-salon-link-2026-12`)
+
+Tests: `WWI` = `WalkInWhatsAppIntegrationTest`, `M91I` = `Msg91WhatsAppIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 46.1 | A thank-you goes to a walk-in of the salon with the code `87v5vig` | Values: the approved name, `87v5vig` (`https://clozest.in/?from=87v5vig`), both of that salon | WWI `theThankYouGoesWhen…`, M91I `theThankYouGoesThroughMsg91…` | OK-tested |
+| 46.2 | It was queued by the server before | The queue holds the name only: the link code goes | WWI `aThankYouQueuedBefore…` | OK-tested |
+| 46.3 | The salon's code is digits only | Its number goes: the home page, as before | WWI `aSalonWhoseLinkCode…` | OK-tested |
+| 46.4 | A new shop's code comes out digits only | Made again | `LinkCodeTest` `neverDigitsOnly` | OK-tested |
+| 46.5 | The salon is suspended, sent back, closed or hidden for not paying when it is due | Not sent (`SALON_NOT_LIVE`, `UNPAID`), as before | WWI `aSalonThatIsNotLiveSendsNothing` | OK-tested |
