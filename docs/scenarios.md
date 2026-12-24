@@ -2189,3 +2189,5 @@ Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, 
 | 47.11 | The 10 minutes are over, the job hasn't marked it; it is marking it | Came late, no strike; waits, then takes the fresh mark away | SBI `aBookingAboutToBe…`, `aWalkInWaitsForTheJob…` | OK-tested |
 | 47.12 | The owner's numbers; ours; support | One visit at the walk-in's price, no cancellation; "came late, added as a walk-in" | SBI `aWalkInAddedFrom…`, ANI `aBookingSheCameLateTo…` | OK-tested |
 | 47.13 | Loyalty, with her number on the walk-in | Counts once, for the number; not for her account | LOI `cameLateAndAdded…` | OK-tested |
+| 47.14 | An offer, a card or an ad brought the booking she came late to | Still counted as brought, once; one the salon cancelled isn't | `SalonVisitsIntegrationTest`, `SalonOwnCardsIntegrationTest`, `SalonAdsIntegrationTest` | OK-tested |
+| 47.15 | Not marked missed yet, with its reminder still waiting to be sent | Everything waiting about the booking is cancelled; only the new message goes | SBI `aBookingAboutToBe…` | OK-tested |
