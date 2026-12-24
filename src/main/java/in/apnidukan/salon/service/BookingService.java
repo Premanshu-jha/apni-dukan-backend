@@ -374,17 +374,22 @@ public class BookingService {
     }
 
     /**
-     * Ratings as customers see them: the average only from RATINGS_FOR_AVERAGE ratings on, and (when asked) the tags
-     * someone ticked, most mentioned first.
+     * Ratings as customers see them: the average and (when asked) the tags someone ticked only from RATINGS_FOR_AVERAGE
+     * ratings on. With fewer the owner could tell whose word it is.
      */
     static RatingSummary ratingSummary(RatingStore.Totals t, boolean withTags) {
-        List<TagCount> tags = !withTags ? List.of() : t.tagCounts().entrySet().stream()
+        boolean enough = t.ratings() >= RATINGS_FOR_AVERAGE;
+        return new RatingSummary(t.ratings(), enough ? t.average() : null, enough && withTags ? tags(t) : List.of());
+    }
+
+    /** The tags someone ticked, most mentioned first, however few the ratings: the salon's own view only. */
+    static List<TagCount> tags(RatingStore.Totals t) {
+        return t.tagCounts().entrySet().stream()
                 .filter(e -> e.getValue() > 0)
                 .sorted(Map.Entry.<RatingTag, Integer>comparingByValue().reversed()
                         .thenComparing(Map.Entry.<RatingTag, Integer>comparingByKey()))
                 .map(e -> new TagCount(e.getKey(), e.getKey().label(), e.getValue()))
                 .toList();
-        return new RatingSummary(t.ratings(), t.ratings() >= RATINGS_FOR_AVERAGE ? t.average() : null, tags);
     }
 
     /** Its open days: the salon's own hours; one that hasn't set them yet: the earliest start and latest end of its barbers. */

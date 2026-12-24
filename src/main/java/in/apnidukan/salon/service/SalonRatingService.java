@@ -71,8 +71,7 @@ public class SalonRatingService {
         RatingSummary summary = null;
         if (afterAt == null) {
             RatingStore.Totals t = ratings.totals(c.shopId());
-            RatingSummary forCustomers = BookingService.ratingSummary(t, true);
-            summary = new RatingSummary(t.ratings(), t.average(), forCustomers.tags());
+            summary = new RatingSummary(t.ratings(), t.average(), BookingService.tags(t));
         }
         RatingStore.Listed last = rows.isEmpty() ? null : rows.get(rows.size() - 1);
         RatingsNext next = rows.size() < PAGE || last == null ? null

@@ -125,6 +125,10 @@ class VisitRulesTest {
         assertThat(five.average()).isEqualTo(4.6);
         assertThat(five.tags()).extracting(t -> t.tag())
                 .containsExactly(RatingTag.CLEAN, RatingTag.ON_TIME, RatingTag.SKILLED);
+        RatingSummary four = BookingService.ratingSummary(new RatingStore.Totals(4, 20, tags), true);
+        assertThat(four.average()).isNull();
+        assertThat(four.tags()).as("the owner could tell whose word it is").isEmpty();
+        assertThat(BookingService.tags(new RatingStore.Totals(1, 5, tags))).as("the salon's own view").hasSize(3);
         assertThat(BookingService.ratingSummary(new RatingStore.Totals(4, 20, tags), false).average()).isNull();
         assertThat(BookingService.ratingSummary(new RatingStore.Totals(4, 20, tags), false).tags()).isEmpty();
         assertThat(new RatingStore.Totals(3, 13, Map.of()).average()).isEqualTo(4.3);

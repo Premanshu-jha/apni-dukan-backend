@@ -185,7 +185,8 @@ public final class BookingResponses {
      * @param count   how many customers rated it
      * @param average average stars to one decimal; null until it has 5 ratings ("New"), so one early rating can't
      *                define it
-     * @param tags    what customers said went well, most mentioned first; only tags someone ticked
+     * @param tags    what customers said went well, most mentioned first; only tags someone ticked; to customers empty
+     *                until it has 5 ratings, like the average
      */
     public record RatingSummary(int count, Double average, List<TagCount> tags) {
 

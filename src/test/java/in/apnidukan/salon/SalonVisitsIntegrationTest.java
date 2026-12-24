@@ -366,7 +366,7 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
-    void theAverageShowsFromFiveRatings() {
+    void theAverageAndWhatTheyPraiseShowFromFiveRatings() {
         for (int i = 1; i <= 5; i++) {
             UUID customer = person();
             UUID b = completedVisit(customer, at("11:00").plus(Duration.ofMinutes(30L * i)));
@@ -376,6 +376,13 @@ class SalonVisitsIntegrationTest {
             Object average = field(field(card(), "rating"), "average");
             if (i < 5) {
                 assertThat(average).isNull();
+                // Nor what they praise: the count only. The salon itself sees it from the first
+                Object shown = field(get("/salons/" + salon, person()).body(), "rating");
+                assertThat(field(shown, "count")).isEqualTo(i);
+                assertThat(field(shown, "average")).isNull();
+                assertThat((List<?>) field(shown, "tags")).isEmpty();
+                assertThat((List<?>) field(field(get("/salon/ratings", owner).body(), "summary"), "tags"))
+                        .extracting(t -> field(t, "count")).containsExactly(i);
             } else {
                 assertThat(average).isEqualTo(4.6);
             }
