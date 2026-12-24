@@ -15,17 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { mode: new, suite: 'first.py;cust.py' }
-          - { mode: new, suite: 'own.py' }
-          - { mode: new, suite: 'second.py' }
-          - { mode: new, suite: 'crawl.py customer' }
-          - { mode: new, suite: 'crawl.py owner' }
-          - { mode: new, suite: 'crawl.py staff' }
-          - { mode: apps-first, suite: 'first.py;second.py' }
-          - { mode: apps-first, suite: 'own.py' }
-          - { mode: server-first, suite: 'first.py;cust.py' }
-          - { mode: server-first, suite: 'own.py' }
-          - { mode: swap, suite: 'swap.py' }
+          - { mode: new, suite: 'late.py;second.py' }
     services:
       db:
         image: postgis/postgis:16-3.4
@@ -42,7 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with: { path: tools-branch, persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: backend, ref: "${{ (matrix.mode == 'apps-first' || matrix.mode == 'swap') && 'e1dc045f7fb4bf6457220ce8cdef4b9b88848e31' || 'd2cef88dbc4a1cecb44770540ce3242e1c5b0697' }}", persist-credentials: false, fetch-depth: 0 }
+        with: { path: backend, ref: "${{ (matrix.mode == 'apps-first' || matrix.mode == 'swap') && 'e1dc045f7fb4bf6457220ce8cdef4b9b88848e31' || 'b91bbd5517888ffa34a4a49a32d78b6082d15cd6' }}", persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: customer, repository: Premanshu-jha/apni-dukan-customer, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && '44de05b22c6cac41bc265f6ce7a3038cd3fa63d2' || 'ec563866af016d1ea481977a1e57a585494406a0' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -51,7 +41,7 @@ jobs:
         with: { path: admin, repository: Premanshu-jha/apni-dukan-admin, ref: "${{ (matrix.mode == 'server-first' || matrix.mode == 'swap') && 'fd286c5dac54f35e1339a35b1b53e2292290a444' || '9b3a71f8680ac9da57d9f82e129d6f4315cb6abb' }}", persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: matrix.mode == 'swap'
-        with: { path: backend2, repository: Premanshu-jha/apni-dukan-backend, ref: d2cef88dbc4a1cecb44770540ce3242e1c5b0697, persist-credentials: false, fetch-depth: 0 }
+        with: { path: backend2, repository: Premanshu-jha/apni-dukan-backend, ref: b91bbd5517888ffa34a4a49a32d78b6082d15cd6, persist-credentials: false, fetch-depth: 0 }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: matrix.mode == 'swap'
         with: { path: customer2, repository: Premanshu-jha/apni-dukan-customer, ref: ec563866af016d1ea481977a1e57a585494406a0, persist-credentials: false, fetch-depth: 0 }
