@@ -1,5 +1,6 @@
 package in.apnidukan.salon;
 
+import in.apnidukan.salon.repo.CustomerStore;
 import in.apnidukan.common.notify.WhatsAppTemplates;
 import in.apnidukan.common.security.AuthPrincipal;
 import in.apnidukan.common.security.JwtService;
@@ -1253,6 +1254,40 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'ALREADY_THANKED'")).isEqualTo(1);
         assertThat(SENT).hasSize(1);
+    }
+
+    /** Today's words and those of 21 Dec 2026 are the same yes; each is kept as it was given, never rewritten. */
+    @Test
+    void aYesUnderTodaysWordsAndOneOf21DecemberBothGetTheThankYou() {
+        List<String> both = List.of(CustomerStore.WORDS_CURRENT, "2026-12-21");
+        assertThat(CustomerStore.WORDS_CURRENT).isNotIn("V1", "2026-12-17", "2026-12-21");
+        int i = 0;
+        for (String words : both) {
+            String phone = "984801240" + i++;
+            assertThat(map(post("/salon/walk-ins/number", Map.of("phone", phone, "waWords", words), owner).body()))
+                    .as(words).containsEntry("available", true);
+            Reply w = walkIn(Map.of("phone", phone, "whatsappOk", true, "waWords", words));
+            assertThat(w.status()).as(w.text()).isBetween(200, 201);
+            CLOCK.advance(Duration.ofMinutes(31));
+            assertThat(whatsApp.runOnce()).as(words).isEqualTo(1);
+            // The next visit, no tick shown: the yes stays, under the words it was given
+            walkIn(Map.of("phone", phone));
+            CLOCK.advance(Duration.ofMinutes(31));
+            whatsApp.runOnce();
+            assertThat(jdbc.queryForList("SELECT DISTINCT wa_words FROM walk_in_contacts WHERE phone = ?", String.class, phone))
+                    .containsExactly(words);
+        }
+        assertThat(SENT).extracting(Sent::phone).containsExactly("9848012400", "9848012401");
+        // The words before the thank-you: no tick; a yes under those of 17 Dec is kept and gets none; V1 is refused
+        for (String old : List.of("2026-12-17", "V1")) {
+            assertThat(map(post("/salon/walk-ins/number", Map.of("phone", PHONE, "waWords", old), owner).body()))
+                    .as(old).containsEntry("available", false);
+        }
+        walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", "2026-12-17"));
+        CLOCK.advance(Duration.ofMinutes(31));
+        assertThat(whatsApp.runOnce()).isZero();
+        assertThat(SENT).hasSize(2);
+        assertThat(walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", "V1")).status()).isEqualTo(400);
     }
 
     /** The queue holds no code: a message queued by the server before this one gets the link when it goes. */

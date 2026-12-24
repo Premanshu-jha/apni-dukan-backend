@@ -27,7 +27,7 @@ public class SalonWhatsAppController {
 
     /** A typed number (in the body: a number never goes in a URL). */
     /**
-     * @param waWords the tick's words the app shows ("2026-12-21"): only an app that sends today's words is offered the
+     * @param waWords the tick's words the app shows (today's, or "2026-12-21"): only an app that sends one of these is offered the
      *                tick (available); an older app, which shows the words of 17 Dec, isn't (Sneha's M5)
      */
     public record NumberRequest(@NotBlank @Size(max = 20) String phone, @Size(max = 20) String waWords) {

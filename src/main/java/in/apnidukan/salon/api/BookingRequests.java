@@ -93,8 +93,8 @@ public final class BookingRequests {
      *                phone: 400 VALIDATION_FAILED otherwise), recorded with the time, who ticked it and their language;
      *                false: they said no (a yes this salon had for the number ends); left out: the number keeps the yes
      *                (or no) it had at this salon (the tick isn't shown for a number that said yes)
-     * @param waWords optional, with whatsappOk true: the version of the tick's words on the screen ("2026-12-21":
-     *                the thank-you; "2026-12-17", today's app: kept, covers nothing any more); left out: the first
+     * @param waWords optional, with whatsappOk true: the version of the tick's words on the screen (today's,
+     *                CustomerStore.WORDS_CURRENT, or "2026-12-21": the thank-you; "2026-12-17", today's app: kept, covers nothing any more); left out: the first
      *                words ("V1"). Another value: 400 VALIDATION_FAILED
      * @param birthdayMonth ignored since 21 Dec 2026 (walk-ins' birthdays aren't kept: no wish goes on WhatsApp);
      *                accepted so older apps aren't refused. {@code birthdayDay} too

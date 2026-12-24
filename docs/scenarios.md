@@ -2199,3 +2199,10 @@ Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, 
 | 48.1 | A salon has 1 to 4 ratings with tags; the fifth comes | `tags: []`, `average: null`, the count; then both | `SalonVisitsIntegrationTest` `theAverageAndWhat…`, `VisitRulesTest` | OK-tested |
 | 48.2 | The owner's own ratings list with 1 to 4 | The average and the tags, as before | same | OK-tested |
 | 48.3 | An installed customer app gets `tags: []` | No line of praise on the salon's page, as for a salon nobody praised | read in the app (`SalonPage`) | OK |
+
+## 49. The tick's words with the link to the salon's page
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 49.1 | A yes under today's words; under those of 21 Dec 2026 (given before, or from an older partner app) | The tick is offered, the one thank-you goes; each yes keeps its version, also at the next visit | WWI `aYesUnderTodaysWords…` | OK-tested |
+| 49.2 | The words of 17 Dec; `V1` | No tick, no thank-you; `V1` refused for a new yes | same | OK-tested |

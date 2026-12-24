@@ -629,8 +629,8 @@ public class SalonDayService {
         if (!CustomerStore.WORDS.contains(words)) {
             throw SalonCalendar.invalid("waWords", "is not a version of the tick's words");
         }
-        // P5: a new yes is given only under words the customer was shown: today's (21 Dec 2026), or those of 17 Dec that
-        // today's partner app still shows (kept, covering nothing any more); an app that sends none is refused
+        // P5: a new yes is given only under words the customer was shown: today's, those of 21 Dec 2026 (an older
+        // partner app; the same thank-you), or those of 17 Dec (kept, covering nothing any more); an app that sends none is refused
         if (whatsappOk && CustomerStore.WORDS_REMINDERS_ONLY.equals(words)) {
             throw SalonCalendar.invalid("waWords", "a new yes needs the current words (" + CustomerStore.WORDS_CURRENT
                     + ")");

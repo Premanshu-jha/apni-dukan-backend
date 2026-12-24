@@ -81,8 +81,8 @@ public class SalonWhatsApp {
     }
 
     /**
-     * As above, for an app that shows the tick's words {@code waWords}: the tick is offered (available) only with today's
-     * words, so an older partner app never promises reminders and birthday wishes that don't go any more (Sneha's M5).
+     * As above, for an app that shows the tick's words {@code waWords}: the tick is offered (available) only with words
+     * that cover the thank-you (today's, or those of 21 Dec 2026), so an older partner app never promises reminders and birthday wishes that don't go any more (Sneha's M5).
      */
     @Transactional(readOnly = true)
     public NumberState numberState(UUID userId, String typed, String waWords) {
@@ -91,7 +91,8 @@ public class SalonWhatsApp {
         numberReads.require(userId, typed);   // 120 distinct numbers an hour, with the loyalty number and the prices
         State s = state(c.shopId(), phone);
         return new NumberState(s.state(), s.since(), null,
-                whatsApp.live() && in.apnidukan.salon.repo.CustomerStore.WORDS_CURRENT.equals(waWords), null);
+                whatsApp.live() && waWords != null && in.apnidukan.salon.repo.CustomerStore.WORDS_THANK_YOU.contains(waWords),
+                null);
     }
 
     /**
