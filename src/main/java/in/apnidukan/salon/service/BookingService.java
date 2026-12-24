@@ -53,6 +53,7 @@ import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.Interval;
 import in.apnidukan.salon.domain.RatingTag;
 import in.apnidukan.salon.domain.SalonOffer;
+import in.apnidukan.salon.domain.SalonOpenDay;
 import in.apnidukan.salon.domain.SalonStaff;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.domain.Shift;
@@ -382,6 +383,28 @@ public class BookingService {
         return new RatingSummary(t.ratings(), t.ratings() >= RATINGS_FOR_AVERAGE ? t.average() : null, tags);
     }
 
+    /** Its open days: the salon's own hours; one that hasn't set them yet: the earliest start and latest end of its barbers. */
+    static List<DayHours> weekHours(List<SalonOpenDay> own, SalonSetups.Setup setup) {
+        if (!own.isEmpty()) {
+            return own.stream().map(d -> new DayHours(d.day().weekday(), SalonTime.format(d.day().startMin()),
+                    SalonTime.format(d.day().endMin()))).toList();
+        }
+        Map<Integer, int[]> byDay = new HashMap<>();
+        for (SalonSetups.Barber b : setup.barbers()) {
+            for (Shift sh : b.week()) {
+                byDay.merge(sh.weekday(), new int[] {sh.startMin(), sh.endMin()},
+                        (x, y) -> new int[] {Math.min(x[0], y[0]), Math.max(x[1], y[1])});
+            }
+        }
+        return byDay.entrySet().stream().sorted(Map.Entry.comparingByKey())
+                .map(e -> new DayHours(e.getKey(), SalonTime.format(e.getValue()[0]), SalonTime.format(e.getValue()[1])))
+                .toList();
+    }
+
+    static List<LocalDate> closedDates(List<Instant> starts) {
+        return starts.stream().map(t -> LocalDate.ofInstant(t, SalonTime.ZONE)).distinct().toList();
+    }
+
     /**
      * A salon's page: address, map link, opening hours (the salon's own; one that hasn't set them yet: from its
      * barbers' weekly hours, from the setup kept in memory: SalonSetups, read with the pause), its closed days within
@@ -393,31 +416,9 @@ public class BookingService {
         requireReadsLeft(customerId);
         ShopCard card = visible(customerId, salonId);
         SalonSetups.Current current = setups.current(salonId);
-        List<DayHours> hours = openDays.findByShopIdOrderByWeekdayAsc(salonId).stream()
-                .map(d -> new DayHours(d.day().weekday(), SalonTime.format(d.day().startMin()),
-                        SalonTime.format(d.day().endMin())))
-                .toList();
-        if (hours.isEmpty()) {
-            Map<Integer, int[]> byDay = new HashMap<>();
-            for (SalonSetups.Barber b : current.setup().barbers()) {
-                for (Shift sh : b.week()) {
-                    byDay.merge(sh.weekday(), new int[] {sh.startMin(), sh.endMin()},
-                            (x, y) -> new int[] {Math.min(x[0], y[0]), Math.max(x[1], y[1])});
-                }
-            }
-            hours = byDay.entrySet().stream()
-                    .sorted(Map.Entry.comparingByKey())
-                    .map(e -> new DayHours(e.getKey(), SalonTime.format(e.getValue()[0]),
-                            SalonTime.format(e.getValue()[1])))
-                    .toList();
-        }
         Instant now = now();
-        Instant windowEnd = calendar.window(current.setup(), now).end();
-        List<LocalDate> closed = appointments.closures(salonId, now).stream()
-                .filter(c -> c.startsAt().isBefore(windowEnd))
-                .map(c -> LocalDate.ofInstant(c.startsAt(), SalonTime.ZONE))
-                .distinct()
-                .toList();
+        List<DayHours> hours = weekHours(openDays.findByShopIdOrderByWeekdayAsc(salonId), current.setup());
+        List<LocalDate> closed = closedDates(appointments.closedDays(salonId, now, calendar.window(current.setup(), now).end()));
         List<BookedService> bookable = current.setup().bookable();
         List<OfferView> running = current.setup().offersFrom(LocalDate.ofInstant(now, SalonTime.ZONE)).stream()
                 .map(o -> OfferView.of(o, bookable)).toList();

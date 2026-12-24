@@ -30,6 +30,13 @@ public class PolicyConsentStore {
                 Integer.class, userId, side, version).isEmpty();
     }
 
+    /** The same for the present owner of a shop. */
+    public boolean ownerHasSince(UUID shopId, String side, String version) {
+        return !jdbc.queryForList("SELECT 1 FROM shop_members m JOIN policy_consents p ON p.user_id = m.user_id "
+                + "WHERE m.shop_id = ? AND m.role = 'OWNER' AND p.side = ? AND p.version >= ? LIMIT 1", Integer.class, shopId,
+                side, version).isEmpty();
+    }
+
     /** Records the consent; agreeing to the same version again changes nothing (the first time stays). */
     public boolean insert(UUID userId, String side, String version, Instant at, String ip) {
         return jdbc.update("INSERT INTO policy_consents (user_id, side, version, adult, accepted_at, ip) "

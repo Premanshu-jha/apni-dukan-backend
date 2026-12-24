@@ -20,8 +20,8 @@ public class SalonWebPageController {
     }
 
     /**
-     * One live salon by its long id or its short link's code (never by its shop number, which could be counted through); with {@code day}, up to
-     * three free times of the {@code service} named, or of its first. 503 WEB_PAGE_OFF, 403 BAD_SECRET, 429
+     * One live salon by its long id or its short link's code (never by its shop number, which could be counted through); with {@code day}, that
+     * day's free times for the {@code service} named, or for its first; a service without a day: today's. 503 WEB_PAGE_OFF, 403 BAD_SECRET, 429
      * TOO_MANY_REQUESTS, 503 SERVICE_BUSY: the website then shows its general page. 404 SALON_NOT_FOUND: not on Clozest
      * now.
      */

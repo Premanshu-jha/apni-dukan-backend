@@ -1892,12 +1892,12 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
 | 41.1 | A friend opens a salon's link | Name, area, kind, rating, hours, services with prices, registration, directions | WPI `theLinkSays…` | OK-tested |
-| 41.2 | Someone looks for more in the answer | No staff, owner, phone, street line, or how many times are free | WPI `theLinkSays…`, `aFreeDay…` | OK-tested |
+| 41.2 | Someone looks for more in the answer | No staff, owner or phone; no street line until the owner agreed (41.36) | WPI `theLinkSays…`, `aFreeDay…` | OK-tested |
 | 41.3 | The short link; typed in capitals; a shop number in its place | The same page; the same page; 404 | WPI `theShortLink…`, WPT `aShortLink…`, LCT | OK-tested |
 | 41.4 | No rating yet; 1 to 4; 5 | `count` 0; `fewerThan5`; the average and the number | WPI `ratingsUnderFive…` | OK-tested |
 | 41.5 | Before it opens, while open, after it closed, a holiday | `opensAt`; `openUntil`; neither; `closedToday` | WPI `openNow…` | OK-tested |
 | 41.6 | It closes in two minutes | The website keeps the answer two minutes, not five | WPI `openNow…`, WPT `theWebsiteKeeps…` | OK-tested |
-| 41.7 | The day is free | 3 times as far apart as the service takes, as the app has them; today with the salon's notice | WPI `aFreeDay…`, WPT `threeTimes…` | OK-tested |
+| 41.7 | The day is free | Every start as the app has them, each with its price, and three of them apart; today with the salon's notice | WPI `aFreeDay…`, WPT `threeTimes…` | OK-tested |
 | 41.8 | That day filled up | `FULL`, and the first day with a time, today included; none in 14 days: null | WPI `aDayThatFilledUp…` | OK-tested |
 | 41.9 | She opens it a week later; after today's last hour; just after midnight in India | `OVER`, and the next free day | WPI `aDayThatIsOver…` | OK-tested |
 | 41.10 | A day the salon is closed; further than it takes bookings | `CLOSED`; `NOT_YET`; the next free day | WPI same | OK-tested |
@@ -1913,7 +1913,7 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 | 41.20 | Too many pages worked out in a minute | 429 with `Retry-After`; kept answers go on; the app isn't touched | WPI `allItsReads…`, WDT `onlyWhatIs…` | OK-tested |
 | 41.21 | Redis is down | The page goes on; how many at once is still limited | WDT `withoutRedis…` | OK-tested |
 | 41.22 | A hundred people open one link at once | Read once; a booking made meanwhile shows after half a minute at the latest | WPI `aLinkOpened…`, WPT `manyOpening…` | OK-tested |
-| 41.23 | Many different salons at once | 3 at once per server, the next 503 at once; kept answers go on | WPT `withEveryPlace…` | OK-tested |
+| 41.23 | Many different salons at once | 3 at once per server, the next waits 0.3 s, then 503; kept answers go on | WPT `withEveryPlace…` | OK-tested |
 | 41.24 | Someone makes up days, services, codes or ids, 20 a second | No more reads than for one; every other salon's page goes on; past 120 a minute an unknown link isn't even looked up and gets 429, not "gone": a salon approved this minute may be behind it | WPT `madeUpDays…`, `oneVisitor…`, WPI `allItsReads…` | OK-tested |
 | 41.25 | A salon is approved | Its front and inside photos get public copies within a minute or two; never the owner's photo, the video or a licence | PPI `approvedPhotos…` | OK-tested |
 | 41.26 | The phone wrote a place into the photo | Not in the copy | PPI same | OK-tested |
@@ -1926,6 +1926,17 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 | 41.33 | WhatsApp keeps a preview's picture after it was changed | WhatsApp's own copy, out of our reach | by reading | N/A-v1 |
 | 41.34 | The owner wants his phone on the page | Not there, also with "Show my number" on his card | WPI `theLinkSays…` | GAP (planned) |
 | 41.35 | An offer ends while the page is open | Kept no longer than its last minute | WPI `thePageIsKept…` | OK-tested |
+| 41.36 | A lady runs a parlour at home | Her street, level, brand, closed days, praise and more than three free times a day are on the page only after she agreed, in the partner app, to a policy that names them; a customer's or an older yes doesn't count. Hours, three free times and each day's state are there before | WPI `whatThePolicy…` | OK-tested |
+| 41.37 | She taps another service, then looks along the days | That service's own times; each day free, full, closed or over, two weeks at most; a day can be free for a haircut and full for colour | WPI `theNextDays…` | OK-tested |
+| 41.38 | A plain link in the evening, at 0:05, on a holiday, with a service open | Over, closed, or today; with all times of the first free day | WPI `closedToday…`, WPT `aServiceWithoutADay…` | OK-tested |
+| 41.39 | The one who does colour is off on Tuesday; the salon isn't | The week and the holidays are the salon's | WPI `theWeekIs…` | OK-tested |
+| 41.40 | A salon that never gave hours | `week` is empty, no times | WPI `aSalonWithoutAnyHours` | OK-tested |
+| 41.41 | Four customers rated it, one ticked "On time"; five did | Nothing of what they ticked; with how many | WPI `whatCustomersPraise…` | OK-tested |
+| 41.42 | Today's website asks the new server | The fields it reads mean what they did; neither a day nor a service: no `day` | WPI `aFreeDay…`, `theNextDays…` | OK-tested |
+| 41.43 | Four phones tap through every service and day of one salon | After 200 days a minute only that salon's times "didn't load": its services, prices and hours still come, and every other salon's page | WPI `openedDays…`, WPT `daysOverALimit…`, `daysLeaveAPlace…`, WDT `daysAreCounted…` | OK-tested |
+| 41.44 | The page is opened ten seconds after midnight, or after closing, while one from before is kept | Read again: today is today, closed is closed | WPT `aPageThatStopped…` | OK-tested |
+| 41.45 | Somebody makes up days past the salon's booking window | One entry for all | WPT `madeUpDays…` | OK-tested |
+| 41.46 | The owner typed his phone number into the address | No street line; area, city and PIN code stay. Our team isn't told | WPI `whatThePolicy…`, `PhoneInTextTest` | OK-tested |
 
 ## 42. Salon cards (V290; `feat/part-c-cards-2026-12` on `feat/part-c-2026-12`)
 

@@ -60,7 +60,7 @@ class SalonWebPageTest {
     void aSalonOpenAllDay() {
         live(true, Instant.parse("2026-12-16T18:30:00Z"));
         when(reads.day(any(), any(), any())).thenAnswer(i -> Optional.of(new WebDay(i.getArgument(1), DayState.FULL,
-                null)));
+                null, List.of())));
         when(links.live()).thenReturn(Map.of("k7m2q9x", SALON));
     }
 
@@ -69,7 +69,8 @@ class SalonWebPageTest {
                 "Hyderabad", null, new WebRating(null, 0, false), new WebHours(true, "21:00", null, false), taking, null,
                 "https://maps", List.of(new WebService(HAIRCUT, "Haircut", null, 30, 20000, false, null),
                 new WebService(SHAVE, "Shave", null, 15, 8000, false, null)), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(),
-                null, null, null, 1001, null, 0), changesAt)));
+                null, null, null, 1001, null, 0, null, null, null, List.of(), List.of(), List.of(),
+                LocalDate.of(2026, 12, 16), LocalDate.of(2027, 1, 15), false), changesAt)));
     }
 
     private WebPage page(String day, String service) {
@@ -117,6 +118,19 @@ class SalonWebPageTest {
         assertThat(page(null, null).keepSeconds()).isEqualTo(5);
     }
 
+    /** Midnight in India: 18:30 UTC. */
+    @Test
+    void aServiceWithoutADayIsToday() {
+        assertThat(page(null, null).day()).isNull();
+        assertThat(page(null, SHAVE.toString()).day().asked()).isEqualTo(LocalDate.of(2026, 12, 16));
+        clock.set(Instant.parse("2026-12-16T18:29:50Z"));
+        assertThat(page(null, SHAVE.toString()).day().asked()).isEqualTo(LocalDate.of(2026, 12, 16));
+        clock.set(Instant.parse("2026-12-16T18:30:01Z"));
+        assertThat(page(null, SHAVE.toString()).day().asked()).as("at once")
+                .isEqualTo(LocalDate.of(2026, 12, 17));
+        verify(reads).day(SALON, LocalDate.of(2026, 12, 17), SHAVE);
+    }
+
     @Test
     void whileItTakesNoBookingsNoDayIsWorkedOut() {
         live(false, NOW.plusSeconds(600));
@@ -150,12 +164,13 @@ class SalonWebPageTest {
     void oneVisitorCantUseUpEverybodysReads() {
         page(null, null);
         verify(door, times(1)).count();
-        // Kept answers, made-up services and days: nothing more than one past and one far day is worked out
+        // Kept answers, made-up services and days: nothing more than today and one past day is worked out
         for (int i = 1; i <= 200; i++) {
             page(null, UUID.randomUUID().toString());
             page(LocalDate.of(1900, 1, 1).plusDays(i).toString(), UUID.randomUUID().toString());
         }
-        verify(door, times(2)).count();
+        verify(door, times(1)).count();
+        verify(door, times(2)).countDay(SALON);
         // Made-up links: never counted with the real ones, and past their own number not even looked up; "try again", not
         // "gone", as a salon approved a moment ago may be behind one
         doThrow(new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "x")).when(door).countUnknown();
@@ -163,7 +178,8 @@ class SalonWebPageTest {
             assertThat(gone(UUID.randomUUID().toString())).isEqualTo("TOO_MANY_REQUESTS");
         }
         assertThat(gone("bbbbbbb")).isEqualTo("TOO_MANY_REQUESTS");
-        verify(door, times(2)).count();
+        verify(door, times(1)).count();
+        verify(door, times(2)).countDay(SALON);
         verify(links, never()).find(anyString());
         verify(reads, times(1)).facts(any());
         assertThat(page(null, null).name()).isEqualTo("Sharma Hair");
@@ -211,7 +227,7 @@ class SalonWebPageTest {
     }
 
     @Test
-    void withEveryPlaceTakenANewSalonIsBusyAtOnceAndAKeptOneStillAnswers() {
+    void withEveryPlaceTakenANewSalonIsBusyAfterAMomentAndAKeptOneStillAnswers() {
         page(null, null);
         pages.places.acquireUninterruptibly(2);
         assertThat(page(null, null).name()).isEqualTo("Sharma Hair");
@@ -230,12 +246,90 @@ class SalonWebPageTest {
     }
 
     @Test
+    void oneMoreThanThePlacesWaitsAMoment() throws Exception {
+        pages.places.acquireUninterruptibly(2);
+        ExecutorService other = Executors.newSingleThreadExecutor();
+        try {
+            Future<WebPage> waits = other.submit(() -> page(null, null));
+            Thread.sleep(50);
+            assertThat(waits.isDone()).isFalse();
+            pages.places.release(2);
+            assertThat(waits.get().name()).isEqualTo("Sharma Hair");
+        } finally {
+            other.shutdownNow();
+        }
+    }
+
+    /** Whatever is tapped, the salon's services, prices and hours come. */
+    @Test
+    void daysOverALimitLeaveThePageWhole() {
+        doThrow(new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_REQUESTS", "x")).when(door).countDay(SALON);
+        WebPage page = page("2026-12-20", SHAVE.toString());
+        assertThat(page.timesBusy()).isTrue();
+        assertThat(page.day()).isNull();
+        assertThat(page.services()).hasSize(2);
+        assertThat(page.keepSeconds()).as("asked again soon").isEqualTo(5);
+        assertThat(page(null, null).timesBusy()).isFalse();
+        verify(reads, never()).day(any(), any(), any());
+        doNothing().when(door).countDay(SALON);
+        assertThat(page("2026-12-20", SHAVE.toString()).day()).as("the refusal isn't kept here").isNotNull();
+        // No place for it either: the same
+        pages.places.acquireUninterruptibly(2);
+        assertThat(page("2026-12-21", null).timesBusy()).isTrue();
+        pages.places.release(2);
+        assertThat(pages.places.availablePermits()).isEqualTo(2);
+    }
+
+    @Test
+    void daysLeaveAPlaceForPages() throws Exception {
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        page(null, null);
+        when(reads.day(any(), any(), any())).thenAnswer(i -> {
+            go.await();
+            return Optional.empty();
+        });
+        UUID other = UUID.randomUUID();
+        when(reads.facts(other)).thenReturn(Optional.empty());
+        ExecutorService many = Executors.newFixedThreadPool(3);
+        try {
+            List<Future<WebPage>> days = new ArrayList<>();
+            for (String day : List.of("2026-12-20", "2026-12-21", "2026-12-22")) {
+                days.add(many.submit(() -> page(day, null)));
+            }
+            Thread.sleep(100);
+            assertThat(gone(other.toString())).as("answered, not busy").isEqualTo("SALON_NOT_FOUND");
+            go.countDown();
+            for (Future<WebPage> day : days) {
+                assertThat(day.get().name()).isEqualTo("Sharma Hair");
+            }
+        } finally {
+            go.countDown();
+            many.shutdownNow();
+        }
+    }
+
+    @Test
+    void aPageThatStoppedBeingRightIsReadAgain() {
+        page(null, null);
+        clock.set(Instant.parse("2026-12-16T18:29:50Z"));
+        page(null, null);
+        verify(reads, times(2)).facts(SALON);
+        live(true, Instant.parse("2026-12-17T04:30:00Z"));
+        clock.set(Instant.parse("2026-12-16T18:30:10Z"));   // ten seconds past midnight in India, kept for twenty
+        page(null, null);
+        page(null, null);
+        verify(reads, times(3)).facts(SALON);
+    }
+
+    @Test
     void manyOpeningOneLinkAtOnceReadItOnce() throws Exception {
         when(reads.facts(SALON)).thenAnswer(i -> {
             Thread.sleep(200);
             return Optional.of(new Facts(new WebPage(SALON, "Sharma Hair", "Kondapur", "Hyderabad", null,
                     new WebRating(null, 0, false), new WebHours(null, null, null, false), true, null, "https://maps",
-                    List.of(), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(), null, null, null, 1001, null, 0), NOW.plusSeconds(900)));
+                    List.of(), new WebRegistration(RegistrationKind.Shown.NOT_TOLD), null, List.of(), null, null, null, 1001,
+                    null, 0, null, null, null, List.of(), List.of(), List.of(), LocalDate.of(2026, 12, 16),
+                    LocalDate.of(2027, 1, 15), false), NOW.plusSeconds(900)));
         });
         ExecutorService many = Executors.newFixedThreadPool(50);
         try {
