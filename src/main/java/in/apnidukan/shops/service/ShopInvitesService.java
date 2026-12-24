@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -44,7 +45,8 @@ import java.util.stream.Collectors;
  * <p><b>The owner</b> names a phone. The answer is the same whether or not that number has an account: no account is
  * made, no name is shown, and nothing says whether the person already works in a shop (they find that out when they
  * accept, about themselves). A shop may invite {@link #INVITES_PER_DAY} times a day (each names a phone, so many would
- * be a way to message strangers); asking the same phone again answers the invitation already waiting. The owner sees
+ * be a way to message strangers); asking the same phone again answers the invitation already waiting, changes its
+ * walk-ins if the owner says so, and doesn't count: nobody is told anything. The owner sees
  * the waiting ones by the phone they typed (GET /shops/me/invites) and can cancel them.
  *
  * <p><b>The person invited</b> sees it after signing in with that phone (GET /me/invites) and accepts or declines;
@@ -126,10 +128,12 @@ public class ShopInvitesService {
         ShopMember owner = owner(ownerId);
         UUID shopId = owner.getShopId();
         String phone = users.normalizePhone(phoneInput);
-        requireInvitesLeft(shopId);   // counted before anything else is checked: a refused try counts too
+        // Counted before anything else is checked: a refused try counts too. Not when this phone waits already
+        boolean counted = countUnlessWaiting(shopId, phone, null);
         // The shop's row first, shared, as accepting does: a change of the shop's kind (its row FOR UPDATE, then the
         // members' lock) waits or is waited for here, never in a circle over the invitation's key to the shop
         shops.findForShare(shopId);
+        requireStillOwner(shopId, ownerId);
         // Two invitations (or accepts) at the same moment are counted one after the other
         members.lockMembers(shopId);
         if (Boolean.TRUE.equals(walkIns) && !"SALON".equals(shops.typeOf(shopId).orElse(null))) {
@@ -147,6 +151,9 @@ public class ShopInvitesService {
                 throw invitePending();
             }
             return new InviteResult(SAME_ANSWER, view(with(same.get(), walkIns, now)));   // asked again: the one waiting
+        }
+        if (!counted) {
+            requireInvitesLeft(shopId);   // it was answered or cancelled a moment ago: a new one after all
         }
         if (inThisShop(shopId, phone)) {
             throw new ApiException(HttpStatus.CONFLICT, "ALREADY_A_MEMBER", "This number already works in your shop.");
@@ -178,8 +185,9 @@ public class ShopInvitesService {
     @Transactional(propagation = Propagation.MANDATORY)
     public InviteView inviteBarber(UUID shopId, UUID ownerId, UUID staffId, String phoneInput, Boolean walkIns) {
         String phone = users.normalizePhone(phoneInput);
-        requireInvitesLeft(shopId);
+        boolean counted = countUnlessWaiting(shopId, phone, staffId);   // as for a helper
         shops.findForShare(shopId);   // the shop's row first, shared (see inviteHelper)
+        requireStillOwner(shopId, ownerId);
         members.lockMembers(shopId);
         // Read again under the members' lock: a change to a kirana (ShopService.changeType, which takes the same lock)
         // that committed meanwhile is seen, so no barber is ever invited into a kirana
@@ -196,6 +204,9 @@ public class ShopInvitesService {
                 .filter(v -> staffId.equals(v.staffId())).findFirst();
         if (sameProfile.isPresent() && sameProfile.get().toPhone().equals(phone)) {
             return view(with(sameProfile.get(), walkIns, now));
+        }
+        if (!counted) {
+            requireInvitesLeft(shopId);
         }
         invites.cancelForBarber(shopId, staffId, ownerId, now);   // another phone for him: the old one goes
         Invite v = new Invite(UUID.randomUUID(), shopId, ShopRole.BARBER.name(), staffId, phone, ownerId, "PENDING",
@@ -326,15 +337,16 @@ public class ShopInvitesService {
             listeners.forEach(l -> l.barberJoined(shop.getId(), asked.staffId(), userId));
         }
         // Read now that the invitation is ours: the owner may have changed it since it was first read
-        if (invites.find(inviteId).orElseThrow().walkIns()) {
-            listeners.forEach(l -> l.walkInsGiven(shop.getId(), userId, asked.invitedBy()));
-        }
+        // Written both ways: access left over from before (given at the very moment they left) goes with a "no"
+        boolean walkIns = invites.find(inviteId).orElseThrow().walkIns();
+        listeners.forEach(l -> l.walkInsDecided(shop.getId(), userId, walkIns, asked.invitedBy()));
         Person me = users.find(Set.of(userId)).get(userId);
         String who = me == null || me.name() == null ? asked.toPhone() : me.name();
         notifications.queue(new Notice(asked.invitedBy(), "SHOP_INVITE_ACCEPTED", inviteId, now, "Invitation accepted",
                 who + " joined " + shop.details().name() + " as " + (role == ShopRole.HELPER ? "a helper" : "staff")
-                        + ".", "/shops/me", Map.of())
+                        + "." + (walkIns ? " They see everyone's day and can add walk-ins." : ""), "/shops/me", Map.of())
                 .in("SHOP_INVITE_ACCEPTED", Map.of("who", who, "name", shop.details().name(),
+                        "walkIns", walkIns ? Notifications.Text.of("SHOP_INVITE_ACCEPTED.walkIns") : "",
                         "role", Notifications.Text.of(role == ShopRole.HELPER ? "role.helper" : "role.barber"))));
         assignments.memberJoined(shop.getId(), userId);   // a field agent can't visit a business they work in
         return ShopResponse.from(shop, role);
@@ -364,9 +376,12 @@ public class ShopInvitesService {
         // Told in the app if the number has an account; nothing in the owner's answer depends on it
         users.findByPhone(v.toPhone()).ifPresent(to -> notifications.queue(new Notice(to, "SHOP_INVITE", v.id(),
                 v.createdAt(), "An invitation to join " + shop.details().name(), shop.details().name() + " ("
-                + shop.details().area() + ") invited you to join as " + as + ". Open Clozest to accept or decline.",
+                + shop.details().area() + ") invited you to join as " + as + "."
+                + (v.walkIns() ? " You will see everyone's day and can add walk-ins." : "")
+                + " Open Clozest to accept or decline.",
                 "/invites", Map.of())
                 .in("SHOP_INVITE", Map.of("name", shop.details().name(), "area", shop.details().area(),
+                        "walkIns", v.walkIns() ? Notifications.Text.of("SHOP_INVITE.walkIns") : "",
                         "role", Notifications.Text.of("a helper".equals(as) ? "role.helper" : "role.barber")))));
     }
 
@@ -406,6 +421,26 @@ public class ShopInvitesService {
         } catch (DataAccessException redisDown) {
             log.warn("Redis didn't answer the invitation count ({}); letting it through",
                     redisDown.getClass().getSimpleName());
+        }
+    }
+
+    /** Counts this invitation, unless the same one (a helper's: staffId null) waits already; whether it was counted. */
+    private boolean countUnlessWaiting(UUID shopId, String phone, UUID staffId) {
+        if (invites.waitingFor(shopId, now()).stream()
+                .anyMatch(v -> v.toPhone().equals(phone) && Objects.equals(v.staffId(), staffId))) {
+            return false;
+        }
+        requireInvitesLeft(shopId);
+        return true;
+    }
+
+    /**
+     * Asked again once the shop's row is ours: a hand-over accepted while we waited for it has a new owner, and has
+     * cancelled the invitations. Their membership after the shop's row, as every step here takes them.
+     */
+    private void requireStillOwner(UUID shopId, UUID userId) {
+        if (members.lockRole(shopId, userId).filter(ShopRole.OWNER.name()::equals).isEmpty()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "OWNER_ONLY", "Only the shop owner can do this.");
         }
     }
 

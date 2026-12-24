@@ -186,8 +186,11 @@ class SalonShopChanges implements ShopChangeListener {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void walkInsGiven(UUID shopId, UUID userId, UUID by) {
-        access.grantWalkIns(shopId, userId, by, clock.instant());
+    public void walkInsDecided(UUID shopId, UUID userId, boolean allowed, UUID by) {
+        access.revokeWalkIns(shopId, userId);   // first in both cases: what is there now says who gave it, and when
+        if (allowed) {
+            access.grantWalkIns(shopId, userId, by, clock.instant());
+        }
     }
 
     /**
