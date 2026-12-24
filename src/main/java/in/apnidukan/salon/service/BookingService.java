@@ -401,10 +401,8 @@ public class BookingService {
                 .toList();
     }
 
-    /** Its closed days that begin before the end of its booking window. */
-    static List<LocalDate> closedDates(List<AppointmentStore.Closure> closures, Instant windowEnd) {
-        return closures.stream().filter(c -> c.startsAt().isBefore(windowEnd))
-                .map(c -> LocalDate.ofInstant(c.startsAt(), SalonTime.ZONE)).distinct().toList();
+    static List<LocalDate> closedDates(List<Instant> starts) {
+        return starts.stream().map(t -> LocalDate.ofInstant(t, SalonTime.ZONE)).distinct().toList();
     }
 
     /**
@@ -420,7 +418,7 @@ public class BookingService {
         SalonSetups.Current current = setups.current(salonId);
         Instant now = now();
         List<DayHours> hours = weekHours(openDays.findByShopIdOrderByWeekdayAsc(salonId), current.setup());
-        List<LocalDate> closed = closedDates(appointments.closures(salonId, now), calendar.window(current.setup(), now).end());
+        List<LocalDate> closed = closedDates(appointments.closedDays(salonId, now, calendar.window(current.setup(), now).end()));
         List<BookedService> bookable = current.setup().bookable();
         List<OfferView> running = current.setup().offersFrom(LocalDate.ofInstant(now, SalonTime.ZONE)).stream()
                 .map(o -> OfferView.of(o, bookable)).toList();
