@@ -2,7 +2,7 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.context.PublicPhotos;
 import in.apnidukan.common.context.ReviewAccounts;
-import in.apnidukan.common.context.SalonAddressConsent;
+import in.apnidukan.common.context.SalonPageConsent;
 import in.apnidukan.common.context.SalonLinks;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
@@ -90,17 +90,17 @@ public class SalonWebPageReads {
     private final SalonOpenDayRepository openDays;
     private final AppointmentStore appointments;
     private final RatingStore ratings;
-    private final SalonAddressConsent addresses;
+    private final SalonPageConsent consent;
     private final Clock clock;
 
     public SalonWebPageReads(ShopDirectory shops, ReviewAccounts reviewAccounts, SalonSetups setups, SalonCalendar calendar,
                       SalonLoads loads, SalonCardStore cards, SalonRegistrations registrations, PublicPhotos photos,
                       SalonOwnCards ownCards, SalonLinks links, SalonOpenDayRepository openDays,
-                      AppointmentStore appointments, RatingStore ratings, SalonAddressConsent addresses, Clock clock) {
+                      AppointmentStore appointments, RatingStore ratings, SalonPageConsent consent, Clock clock) {
         this.openDays = openDays;
         this.appointments = appointments;
         this.ratings = ratings;
-        this.addresses = addresses;
+        this.consent = consent;
         this.shops = shops;
         this.reviewAccounts = reviewAccounts;
         this.setups = setups;
@@ -139,8 +139,9 @@ public class SalonWebPageReads {
                 .map(s -> service(current.setup(), s, offers)).toList();
         PublicPhotos.Links pictures = photos.of(salonId);
         Photos shownPhotos = saidNothing(pictures, ownCards.madeWithAi(salonId));
+        boolean whole = consent.wholeSalonPage(salonId);   // its owner knows that anybody can read these
         // Only a brand's salon has one to read
-        ShopDirectory.Brand brand = card.level() == null || !card.level().isBrand() ? null : shops.salonLooks(salonId).brand();
+        ShopDirectory.Brand brand = !whole || card.level() == null || !card.level().isBrand() ? null : shops.salonLooks(salonId).brand();
         Instant windowEnd = calendar.window(current.setup(), now).end();
         // Nothing to come back for while it takes no bookings
         SalonOwnCards.Going own = current.closedAt(now) ? null : ownCards.onWebPage(salonId).orElse(null);
@@ -152,14 +153,14 @@ public class SalonWebPageReads {
                 shownPhotos.front(), shownPhotos.inside(), shownPhotos.front(),
                 card(own, pictures), own == null ? null : own.card().content().link(),
                 links.number(salonId), null, 0,
-                addresses.salonAddress(salonId)
-                        ? new WebAddress(card.addressLine(), card.area(), card.city(), card.pincode()) : null, card.level(),
+                whole ? new WebAddress(card.addressLine(), card.area(), card.city(), card.pincode()) : null,
+                whole ? card.level() : null,
                 brand == null ? null : new BrandShown(brand.name(), brand.branchName(), brand.branches()),
-                shown.rating().average() == null ? List.of()
+                !whole ? null : shown.rating().average() == null ? List.of()
                         : BookingService.ratingSummary(ratings.totals(salonId), true).tags().stream()
                                 .map(t -> new WebPraise(t.tag(), t.count())).toList(),
                 week(BookingService.weekHours(openDays.findByShopIdOrderByWeekdayAsc(salonId), current.setup())),
-                BookingService.closedDates(appointments.closures(salonId, now), windowEnd), today,
+                whole ? BookingService.closedDates(appointments.closures(salonId, now), windowEnd) : null, today,
                 LocalDate.ofInstant(windowEnd.minusNanos(1), SalonTime.ZONE));
         // shown.today() is there only with stored hours; an offer's last minute today ends its price on the page
         Stream<Instant> offersEnd = offers.stream().filter(o -> today.equals(o.endsOn()) && o.toMin() != null)

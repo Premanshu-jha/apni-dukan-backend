@@ -40,7 +40,8 @@ public final class SalonWebPageViews {
      * @param shopNumber        for the Play Store link only
      * @param day               only when a day or a service was asked for
      * @param keepSeconds       how long this answer may be kept
-     * @param address           as the app shows it; null until its owner agreed to the policy that says so (SalonAddressConsent)
+     * @param address           as the app shows it. This one, level, brand, praise and holidays are null until its owner agreed
+     *                          to the policy that names them (SalonPageConsent)
      * @param level             as on the app's cards; null: none
      * @param brand             null: none
      * @param praise            what customers ticked, most first; empty below 5 ratings: one person's word would show
@@ -60,9 +61,9 @@ public final class SalonWebPageViews {
         public WebPage {
             services = List.copyOf(services);
             insidePhotoUrls = List.copyOf(insidePhotoUrls);
-            praise = List.copyOf(praise);
+            praise = praise == null ? null : List.copyOf(praise);
             week = List.copyOf(week);
-            holidays = List.copyOf(holidays);
+            holidays = holidays == null ? null : List.copyOf(holidays);
         }
 
         public WebPage with(WebDay asked, long seconds) {
