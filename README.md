@@ -2130,7 +2130,8 @@ thank-you goes on WhatsApp, through MSG91; everything else about walk-ins is as 
   which our website takes to `/s/87v5vig`, the salon's own page. It is read from the salon's row when the message goes
   (`WalkInWhatsAppStore.salon`), never kept in the queue: a message queued before gets it too. A code without a letter (new ones
   always have one) would be read as a number: that salon's number (`shop_code`) goes, which opens the home page, as in
-  every message sent before. **Deploy:** the website that knows link codes first, then the backend; **rolling back:** the backend
+  every message sent before. `GET /salons/by-code/{code}` takes a link code
+  as well as a number, with the same answers, for the app that opens such a link itself. **Deploy:** the website that knows link codes first, then the backend; **rolling back:** the backend
   first, and the website only if it must (messages already sent with a link code would open the home page). No migration.
 - **The day's people:** `WHATSAPP_DAILY_PEOPLE` (250) different people in any 24 hours, all salons together
   (`whatsapp_day_people`, one row per phone). Counted in `WalkInWhatsApp.countPerson` under the advisory lock 7307
