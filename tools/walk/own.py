@@ -2,7 +2,8 @@
 from lib import *
 world = json.load(open(f'{OUT}/world.json')); G = world['glow']; day = lambda n: (ist() + timedelta(days=n)).date().isoformat()
 def photo(w, name, nth=0):
-    w.page.get_by_role('button', name=name).nth(nth).click(); cam = w.page.get_by_role('dialog').last; s = cam.get_by_role('button', name='Take the photo'); expect(s).to_be_enabled(timeout=15000); w.page.wait_for_timeout(2300); s.click(); w.settle(300); cam.get_by_role('button', name=re.compile('^(Use this photo|Use it anyway)$')).click(); w.settle(1200)
+    w.page.get_by_role('button', name=name).nth(nth).click(); cam = w.page.get_by_role('dialog').last; s = cam.get_by_role('button', name='Take the photo'); expect(s).to_be_enabled(timeout=15000); photo.n += 1; w.page.wait_for_timeout(700 + 900 * photo.n); s.click(); w.settle(300); cam.get_by_role('button', name=re.compile('^(Use this photo|Use it anyway)$')).click(); w.settle(1200)
+photo.n = 0
 with sync_playwright() as p:
     b = browser(p)
     if True:
@@ -35,7 +36,7 @@ with sync_playwright() as p:
     with step('break', o): o.go('/salon/day'); o.tap('Add break'); o.shot('break', full=True); emit('CONTROLS', step='break', controls=o.controls()); t = (ist() + timedelta(minutes=60)); t = t.replace(minute=t.minute // 15 * 15); o.fill('From', t.strftime('%H:%M')); o.fill('To', (t + timedelta(minutes=30)).strftime('%H:%M')); o.shot('break-filled', full=True); pg.get_by_role('button', name='Imran', exact=True).first.click(); o.settle(); o.tap('Save break'); o.settle(600); o.shot('break-saved', full=True)
     with step('no-show and undo', o):
         k = api_book(cu, world, 'glow', ['Head massage'], 0, 12, G['staff'][1]); shift(k['bookingNo'], -12); o.go('/salon/day'); o.shot('late'); pg.get_by_text('Farah Khan').first.click(); o.settle(); o.shot('late-sheet'); o.tap('Mark no-show'); o.shot('noshow-ask'); pg.get_by_role('dialog').get_by_role('button', name='Mark no-show').last.click(); o.settle(600); o.shot('noshow'); o.tap('Undo no-show'); o.settle(600); o.shot('noshow-undone')
-    with step('pause bookings and resume', o): o.go('/salon/day'); o.tap(re.compile('^Too busy')); o.shot('pause'); o.tap('Rest of today'); o.tap('Pause', exact=True); o.settle(600); o.shot('paused', full=True); r = cu('GET', f"/salons/{G['id']}", ok=False); emit('NOTE', paused=str(r)[:200]); c9 = Walker(b, 'customer', 'Paused', cu); c9.go(f"/salons/{G['id']}"); c9.shot('salon-paused', full=True); c9.ctx.close(); emit('CONTROLS', step='paused', controls=o.controls()); pg.get_by_role('button', name=re.compile('Start (taking|again|book)|Resume|again|Take bookings', re.I)).first.click(); o.settle(600); o.shot('resumed')
+    with step('pause bookings and resume', o): o.go('/salon/day'); o.tap(re.compile('^Too busy')); o.shot('pause'); o.tap('Rest of today'); o.tap('Pause', exact=True); o.settle(600); o.shot('paused', full=True); r = cu('GET', f"/salons/{G['id']}", ok=False); emit('NOTE', paused=str(r)[:200]); c9 = Walker(b, 'customer', 'Paused', Api('customer').login('9100000004')); c9.go(f"/salons/{G['id']}"); c9.shot('salon-paused', full=True); c9.ctx.close(); emit('CONTROLS', step='paused', controls=o.controls()); pg.get_by_role('button', name=re.compile('Start (taking|again|book)|Resume|again|Take bookings', re.I)).first.click(); o.settle(600); o.shot('resumed')
     with step('dashboard', o): o.go('/salon/dashboard'); o.settle(700); o.shot('dashboard', full=True); emit('CONTROLS', step='dashboard', controls=o.controls())
     with step('registration question', o): o.go('/setup/registration'); o.shot('registration', full=True); pg.get_by_role('radio', name=re.compile('GST')).check(); o.settle(); o.tap('Save'); o.shot('gst-empty'); o.fill('GST number', '36abcps1234f1z5'); o.tap('Save'); o.settle(600); o.shot('gst-saved', full=True)
     with step('salon tab', o): o.go('/setup'); o.shot('salon-tab', full=True)
@@ -52,7 +53,7 @@ with sync_playwright() as p:
     with step('rules', o): o.go('/setup/rules'); o.shot('rules', full=True); pg.get_by_label('Book up to (days ahead)').fill('14'); o.tap('Save'); o.settle(); o.shot('rules-saved')
     with step('offer', o):
         o.go('/salon/offers'); o.shot('offers', full=True); o.go('/salon/offers/new'); o.shot('offer-new', full=True); emit('CONTROLS', step='offer', controls=o.controls()); o.fill('First day', day(1)); o.fill('Last day', day(3)); o.tap('See preview'); o.settle(700); o.shot('offer-preview', full=True); emit('CONTROLS', step='preview', controls=o.controls()); pg.get_by_role('button', name=re.compile('^Publish')).first.click(); o.settle(900); o.shot('offer-live', full=True)
-        c = Walker(b, 'customer', 'Farah', cu); c.go('/'); c.tap('Allow location'); c.settle(800); c.shot('home-offer', full=True); c.go(f"/salons/{G['id']}"); c.shot('salon-offer', full=True); c.page.get_by_role('checkbox').first.check(); c.settle(); c.tap('Pick a time'); c.tap(re.compile('^Tomorrow')); c.shot('times-offer', full=True); c.page.get_by_role('button', name=re.compile(r'^\d+:\d\d [AP]M to ')).nth(3).click(); c.settle(); c.shot('time-offer'); c.tap(re.compile('^Continue with')); c.shot('confirm-offer', full=True); c.tap('Book now'); c.settle(800); c.shot('booked-offer', full=True)
+        c = Walker(b, 'customer', 'Farah', Api('customer').login('9100000004')); c.go('/'); c.tap('Allow location'); c.settle(800); c.shot('home-offer', full=True); c.go(f"/salons/{G['id']}"); c.shot('salon-offer', full=True); c.page.get_by_role('checkbox').first.check(); c.settle(); c.tap('Pick a time'); c.tap(re.compile('^Tomorrow')); c.shot('times-offer', full=True); c.page.get_by_role('button', name=re.compile(r'^\d+:\d\d [AP]M to ')).nth(3).click(); c.settle(); c.shot('time-offer'); c.tap(re.compile('^Continue with')); c.shot('confirm-offer', full=True); c.tap('Book now'); c.settle(800); c.shot('booked-offer', full=True)
     with step('end the offer', o): o.go('/salon/offers'); o.tap('End offer now'); o.shot('offer-end-ask'); o.tap(re.compile('^Yes, end')); o.settle(600); o.shot('offer-ended', full=True)
     with step('cards', o): o.go('/salon/cards'); o.settle(600); o.shot('cards', full=True); emit('CONTROLS', step='cards', controls=o.controls())
     for kind in ['next-visit', 'birthday', 'new-people']:
@@ -61,7 +62,7 @@ with sync_playwright() as p:
         x = Walker(b, 'customer', 'Neha', Api('customer').login('9100000005', 'Neha', 'neha@example.com')); x.go('/'); x.tap('Allow location'); x.settle(900); x.go('/'); x.settle(1200); x.shot('home-ad', full=True); emit('NOTE', ad='Ad' in x.text().split('\n') or 'See all ads' in x.text()); x.go('/featured'); x.shot('featured', full=True); emit('CONTROLS', step='featured', controls=x.controls())
         q = x.page.get_by_role('button', name=re.compile('Ad', re.S)); q = q if q.count() else x.page.locator('main').get_by_role('button'); q.first.click(); x.settle(700); x.shot('ad-open', full=True); emit('CONTROLS', step='ad', controls=x.controls()); x.tap('Book', exact=True); x.shot('ad-book')
     with step('a new service, seen by a customer', o):
-        x = Walker(b, 'customer', 'Seeker', cu); x.go(f"/salons/{G['id']}"); emit('NOTE', hair_wash_on_customer_page='Hair wash' in x.text()); o.go('/setup/services'); emit('NOTE', owner_list=[l for l in o.text().split('\n') if 'wash' in l.lower() or 'nobody' in l.lower()]); o.shot('services-after', full=True); x.ctx.close()
+        x = Walker(b, 'customer', 'Seeker', Api('customer').login('9100000004')); x.go(f"/salons/{G['id']}"); emit('NOTE', hair_wash_on_customer_page='Hair wash' in x.text()); o.go('/setup/services'); emit('NOTE', owner_list=[l for l in o.text().split('\n') if 'wash' in l.lower() or 'nobody' in l.lower()]); o.shot('services-after', full=True); x.ctx.close()
     with step('free times and new customers', o): o.go('/salon/free-times'); o.shot('free-times', full=True); o.go('/salon/new-customers'); o.shot('new-customers', full=True)
     with step('customers', o): o.go('/salon/customers'); o.shot('customers', full=True); pg.get_by_text('Sunil').first.click(); o.settle(); o.shot('customer', full=True)
     with step('loyalty', o): o.go('/salon/loyalty'); o.shot('loyalty', full=True)
@@ -79,8 +80,24 @@ with sync_playwright() as p:
         w.go('/'); w.settle(600); w.shot('staff-first', full=True)
         if w.page.get_by_role('button', name=re.compile('Accept|Join')).count(): w.page.get_by_role('button', name=re.compile('Accept|Join')).first.click(); w.settle(1200)
         w.shot('staff-day', full=True)
-    with step('staff: own day', w): k = api_book(cu, world, 'glow', ['Facial'], 0, 14, G['staff'][0]); w.go('/salon/day'); w.see('Farah Khan'); w.shot('staff-booking', full=True); sp.get_by_text('Farah Khan').first.click(); w.settle(); w.shot('staff-sheet'); emit('CONTROLS', step='staff sheet', controls=w.controls())
+    with step('staff: own day', w): cu = Api('customer').login('9100000004'); k = api_book(cu, world, 'glow', ['Facial'], 0, 14, G['staff'][0]); w.go('/salon/day'); w.see('Farah Khan'); w.shot('staff-booking', full=True); sp.get_by_text('Farah Khan').first.click(); w.settle(); w.shot('staff-sheet'); emit('CONTROLS', step='staff sheet', controls=w.controls())
+    with step('staff: walk-in without the owner\'s OK', w): w.go('/salon/day'); w.tap(re.compile('Walk-in')); w.shot('staff-walkin', full=True)
     with step('staff: leave request', w): w.go('/salon/leave'); w.shot('leave', full=True); w.fill('First day', day(5)); w.fill('Last day', day(6)); w.tap('Send to the owner'); w.settle(600); w.shot('leave-sent', full=True); o.go('/salon/week'); o.shot('week-request', full=True); o.tap('Approve'); o.settle(700); o.shot('week-approved', full=True)
     for path in ['/salon/bookings', '/more', '/salon/info', '/salon/dashboard']:
         with step('staff: ' + path, w): w.go(path); w.shot('staff' + path.replace('/', '-'), full=True)
+    with step('leave shows on the week', o): o.go('/salon/week'); o.tap('Next week'); o.shot('week-with-leave', full=True)
+    with step('helper: joins and works', o):
+        h = Walker(b, 'partner', 'Helper', Api('partner').login('9000000013', 'Suresh', 'suresh@example.com')); h.go('/'); h.settle(600); h.shot('helper-first', full=True); h.page.get_by_role('button', name=re.compile('Accept')).first.click(); h.settle(1200); h.shot('helper-day', full=True); h.go('/setup'); h.shot('helper-setup', full=True); h.go('/more'); h.shot('helper-more', full=True); h.go('/salon/walk-in'); h.shot('helper-walkin', full=True)
+    with step('every row of the Salon tab', o):
+        o.go('/setup'); rows = o.page.evaluate("[...document.querySelectorAll('main a[href]')].map(a => [a.innerText.split('\\n')[0], a.getAttribute('href')])"); emit('NOTE', rows=rows)
+        for name, href in rows:
+            if not href.startswith('/'): continue
+            o.go('/setup'); o.page.locator(f'main a[href="{href}"]').first.click(); o.settle(500); emit('ROW', row=name, href=href, to=o.page.url.replace(o.base, ''), title=o.text().split('\n')[1:3])
+    with step('kind and level', o): o.go('/setup/kind'); o.shot('kind-edit', full=True)
+    for lang, code in [('తెలుగు', 'te'), ('हिन्दी', 'hi'), ('தமிழ்', 'ta')]:
+        with step('owner language ' + code, o):
+            o.go('/more'); o.page.get_by_role('button', name=lang).first.click(); o.settle(900)
+            for q in ['/salon/day', '/salon/dashboard', '/setup/services', '/salon/cards', '/salon/offers/new', '/more']: o.go(q); o.shot(code + q.replace('/', '-'), full=True)
+    with step('owner offline', o):
+        o.go('/more'); o.page.get_by_role('button', name='English').first.click(); o.settle(900); o.go('/salon/day'); o.ctx.set_offline(True); o.page.get_by_role('link', name='Dashboard').click(); o.settle(1500); o.shot('offline-dashboard'); o.page.get_by_role('link', name='Bookings').click(); o.settle(1500); o.shot('offline-bookings'); o.page.wait_for_timeout(9000); o.shot('offline-bookings-10s'); o.ctx.set_offline(False); o.settle(4000); o.shot('online-again')
     summary(); b.close()

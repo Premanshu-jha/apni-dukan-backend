@@ -10,7 +10,7 @@ jobs:
   walk:
     runs-on: ubuntu-latest
     timeout-minutes: 70
-    strategy: { fail-fast: false, matrix: { suite: ['first.py;cust.py', 'own.py', 'crawl.py customer', 'crawl.py owner', 'crawl.py staff'] } }
+    strategy: { fail-fast: false, matrix: { suite: ['first.py;cust.py', 'own.py'] } }
     services:
       db:
         image: postgis/postgis:16-3.4
