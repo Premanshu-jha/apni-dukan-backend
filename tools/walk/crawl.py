@@ -23,7 +23,7 @@ COLLECT = r'''(scope) => {
 }'''
 STATE = r'''() => { const v = e => e.getBoundingClientRect().height > 0; return JSON.stringify([location.href, document.body.innerText, [...document.querySelectorAll('button,a,input,select,textarea,[role]')].filter(v).map(e => ['aria-pressed','aria-selected','aria-checked','aria-expanded','aria-current','aria-disabled','data-state','class'].map(a => e.getAttribute(a)).join() + e.value + e.checked + e.disabled), [...document.images].map(i => i.src.split('?')[0]), scrollY, [...document.querySelectorAll('*')].filter(e => e.scrollLeft || (e.scrollTop && e !== document.documentElement)).map(e => [e.scrollLeft | 0, e.scrollTop | 0]), (window.__calls || []).length]) }'''
 STUBS = '''window.__calls = []; const n = (k) => (...a) => { window.__calls.push(k + JSON.stringify(a).slice(0, 200)); return Promise.resolve() }
-Object.defineProperty(navigator, 'share', { value: n('share'), configurable: true }); Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true }); window.print = n('print'); window.open = (...a) => { window.__calls.push('open ' + a[0]); return null }'''
+Object.defineProperty(navigator, 'share', { value: n('share'), configurable: true }); Object.defineProperty(navigator, 'canShare', { value: () => true, configurable: true }); window.print = n('print'); HTMLInputElement.prototype.showPicker = n('picker'); window.open = (...a) => { window.__calls.push('open ' + a[0]); return null }'''
 START = {'customer': ['/', '/bookings', '/profile', f"/salons/{G['id']}", f"/salons/{world['corner']['id']}", '/notifications', '/help', '/help/answers', '/help/chat', '/places', '/places/new', '/saved', '/featured', '/stopped-salons', '/profile/email', '/profile/phone', '/about', '/contact', '/terms', '/privacy'],
          'owner': ['/salon/day', '/salon/dashboard', '/salon/bookings', '/setup', '/more', '/notifications', '/help', '/help/chat', '/salon/walk-in', '/salon/time-off', '/salon/closures', '/salon/offers', '/salon/offers/new', '/salon/cards', '/salon/customers', '/salon/new-customers', '/salon/free-times', '/salon/ratings', '/salon/week', '/salon/loyalty', '/salon/own-line', '/salon/share', '/salon/info', '/subscription', '/subscription/plan', '/setup/services', '/setup/staff', f"/setup/staff/{G['staff'][0]}", '/setup/rules', '/setup/hours', '/setup/registration', '/setup/details', '/setup/photos', '/setup/address', '/setup/kind', '/setup/complete', '/team', '/profile/email', '/profile/phone', '/shop/handover', '/shop/close'],
          'staff': ['/salon/day', '/salon/bookings', '/more', '/notifications', '/salon/leave', '/salon/time-off', '/salon/info', '/salon/ratings', '/salon/share', '/salon/walk-in', '/help', '/setup', '/salon/dashboard']}[who]
@@ -32,13 +32,15 @@ norm = lambda u: re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', '{id}', urllib.parse.urlpa
 def fixtures():
     me = Api('customer').login('9100000021', 'Nisha Verma', 'nisha@example.com'); other = Api('customer').login('9100000022', 'Om Prakash', 'om@example.com')
     own = Api('partner').login('9000000011'); ids = []
+    try:
+        k = api_book(me, world, 'glow', ['Beard trim'], 0, 1); shift(k['bookingNo'], 3); code = db(f"SELECT start_code FROM appointments WHERE id='{k['id']}'")[0][0]
+        own('POST', f"/salon/appointments/{k['id']}/start", {'code': code}); own('POST', f"/salon/appointments/{k['id']}/finish"); visit = k
+    except Exception as e: emit('SEEDNOTE', visit=str(e)[:300])
     for a, d, n, sv in ((me, 1, 6, ['Haircut']), (me, 0, 9, ['Haircut', 'Beard trim']), (other, 0, 4, ['Head massage']), (other, 2, 2, ['Facial'])):
         try: ids.append(api_book(a, world, 'glow', sv, d, n))
         except Exception as e: emit('SEEDNOTE', book=str(e)[:200])
-    try:
-        k = api_book(me, world, 'glow', ['Beard trim'], 0, 1); shift(k['bookingNo'], 3); code = db(f"SELECT start_code FROM appointments WHERE id='{k['id']}'")[0][0]
-        own('POST', f"/salon/appointments/{k['id']}/start", {'code': code}); own('POST', f"/salon/appointments/{k['id']}/finish"); ids.append(k)
-    except Exception as e: emit('SEEDNOTE', visit=str(e)[:300])
+    try: ids.append(visit)
+    except NameError: pass
     return me, own, ids
 with sync_playwright() as p:
     b = browser(p); me, own, ids = fixtures()
@@ -60,7 +62,7 @@ with sync_playwright() as p:
         except Exception: pass
         pg.wait_for_timeout(350)
     def press(k):
-        loc = pg.locator(f'[data-walk={json.dumps(k)}]').first
+        loc = pg.locator(f'[data-walk={json.dumps(k, ensure_ascii=False)}]').first
         try: loc.scroll_into_view_if_needed(timeout=1500); loc.click(timeout=2500)
         except Exception as e:
             t = str(e); why = re.search(r'(<[^\n]{0,160}intercepts pointer events)', t); return why[1] if why else t[:160]
@@ -68,7 +70,7 @@ with sync_playwright() as p:
     def judge(path, trail, c):
         """Tap one control on the screen as it is; say what changed."""
         global tapped
-        k = f"{c['role']}|{c['name']}|{c['nth']}"; loc = pg.locator(f'[data-walk={json.dumps(k)}]').first
+        k = f"{c['role']}|{c['name']}|{c['nth']}"; loc = pg.locator(f'[data-walk={json.dumps(k, ensure_ascii=False)}]').first
         try: loc.scroll_into_view_if_needed(timeout=1200)
         except Exception: pass
         pg.wait_for_timeout(80); a = pg.evaluate(STATE); n0, f0 = len(w.net), len(choosers); err = press(k); pg.wait_for_timeout(450); tapped += 1
@@ -96,8 +98,11 @@ with sync_playwright() as p:
             if c['chrome']:
                 if k in chrome: continue
                 chrome.add(k)
-            load(path); now = pg.evaluate(COLLECT, 'page')
-            if not any(f"{x['role']}|{x['name']}|{x['nth']}" == k for x in now): emit('GONE', path=key, control=k); continue
+            load(path); now = pg.evaluate(COLLECT, 'page'); keys = [f"{x['role']}|{x['name']}|{x['nth']}" for x in now]
+            if k not in keys:
+                near = [x for x in now if x['role'] == c['role'] and x['name'][:16] == c['name'][:16] and x['nth'] == c['nth']]
+                if not near: emit('GONE', path=key, control=k); continue
+                c = near[0]; k = f"{c['role']}|{c['name']}|{c['nth']}"
             u, dlg = judge(path, [], c)
             if u and norm(u) not in done and norm(u) not in [norm(q) for q in queue]: queue.append(u)
             if dlg:

@@ -120,6 +120,8 @@ class Walker:
         return self.page.evaluate(r'''() => [...document.querySelectorAll('button,a[href],input,select,textarea,[role=button],[role=switch],[role=radio],[role=checkbox],[role=tab]')].filter(e => e.getBoundingClientRect().height > 0).map(e => (e.getAttribute('role') || e.tagName.toLowerCase()) + ':' + (e.getAttribute('aria-label') || e.labels?.[0]?.innerText || e.innerText || e.placeholder || '').trim().replace(/\s+/g, ' ').slice(0, 60) + (e.disabled || e.ariaDisabled === 'true' ? ' [off]' : ''))''')
 
 RESULTS = []
+def in_view(w, pattern):
+    return w.page.evaluate("p => { const r = new RegExp(p); for (const e of document.querySelectorAll('main *')) { if ([...e.childNodes].some(n => n.nodeType === 3 && r.test(n.textContent))) { const b = e.getBoundingClientRect(); if (b.height > 1) return { text: e.innerText.slice(0, 80), top: b.top | 0, visible: b.top < innerHeight - 60 && b.bottom > 56, screen: innerHeight } } } return null }", pattern)
 @contextmanager
 def step(name, w=None, stop=False):
     t = time.time()
@@ -133,7 +135,7 @@ def step(name, w=None, stop=False):
             except Exception: pass
         if stop: raise
 def summary(): emit('SUMMARY', ok=sum(r == 'OK' for _, r in RESULTS), failed=[n for n, r in RESULTS if r != 'OK'])
-def browser(p): return p.chromium.launch(args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
+def browser(p): return p.chromium.launch(args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] + (['--use-file-for-fake-video-capture=' + os.environ['CAMERA']] if os.environ.get('CAMERA') else []))
 def ist(): return datetime.now(IST)
 
 def shift(no, minutes_from_now):

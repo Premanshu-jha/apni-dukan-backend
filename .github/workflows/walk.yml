@@ -45,13 +45,16 @@ jobs:
             (cd $a && npm ci --no-audit --no-fund >/dev/null 2>&1 && npm run build 2>&1 | tail -3)
           done
       - name: Tools
-        run: pip install -q playwright==1.63.0 requests pillow && python3 -m playwright install chromium >/dev/null && sudo apt-get install -y -q postgresql-client redis-tools >/dev/null
+        run: |
+          pip install -q playwright==1.63.0 requests pillow && python3 -m playwright install chromium >/dev/null && sudo apt-get install -y -q postgresql-client redis-tools ffmpeg fonts-roboto fonts-noto-core fonts-noto-color-emoji fonts-indic >/dev/null
+          mkdir -p ~/.config/fontconfig && echo '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><alias binding="strong"><family>system-ui</family><prefer><family>Roboto</family></prefer></alias><alias binding="strong"><family>sans-serif</family><prefer><family>Roboto</family></prefer></alias></fontconfig>' > ~/.config/fontconfig/fonts.conf && fc-cache -f && fc-match system-ui
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x960:rate=10 -t 40 -c:v mjpeg -q:v 6 "$ROOT/camera.mjpeg"
       - name: Start
         run: bash tools-branch/tools/walk/up.sh
       - name: Seed
         run: cd tools-branch/tools/walk && python3 seed.py
       - name: Walk
-        env: { SUITE: "${{ matrix.suite }}" }
+        env: { SUITE: "${{ matrix.suite }}", CAMERA: "${{ github.workspace }}/camera.mjpeg" }
         run: |
           cd tools-branch/tools/walk; echo "##SUITE $SUITE"; IFS=';' read -ra ALL <<< "$SUITE"
           for f in "${ALL[@]}"; do timeout 2700 python3 $f || echo "##STOPPED $f"; done

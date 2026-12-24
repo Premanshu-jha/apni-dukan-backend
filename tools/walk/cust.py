@@ -17,9 +17,9 @@ with sync_playwright() as p:
             for i in range(n): boxes.nth(i).check()
             c.settle(); c.shot('all-ticked-' + name.split()[0]); c.tap('Pick a time'); c.shot('all-times-' + name.split()[0], full=True)
     with step('photos', c):
-        c.go(f'/salons/{SID}')
-        for i in range(6): emit('NOTE', photo=i, text=' '.join(re.findall(r'\d+ / \d+', c.text())), controls=[x for x in c.controls() if 'hoto' in x][:8]); pg.locator('main').get_by_role('button', name=re.compile('hoto', re.I)).nth(min(i, 3)).click(timeout=2500); c.settle(250)
-        c.shot('photo-open')
+        c.go(f'/salons/{SID}'); pg.get_by_role('button', name=re.compile('^Photo 1 of 5. See all')).click(); c.settle(); c.shot('photo-open')
+        for i in range(4): c.tap(re.compile('next', re.I)); emit('NOTE', photo=re.findall(r'Photo \d of \d', c.text())[:1])
+        c.shot('photo-last'); c.tap(re.compile('close', re.I)); c.settle(); pg.get_by_role('button', name='Photo 4 of 5', exact=True).click(); c.settle(600); emit('NOTE', strip=re.findall(r'\d / \d', c.text())[:1])
     with step('every day and staff member', c):
         c.go(f'/salons/{SID}'); pg.get_by_role('checkbox').first.check(); c.tap('Pick a time')
         for who in ['Anyone', 'Asha', 'Imran']:
@@ -61,16 +61,16 @@ with sync_playwright() as p:
     with step('save a salon', c): c.go(f'/salons/{SID}'); pg.get_by_role('button', name=re.compile('^Save')).first.click(); c.settle(); c.shot('saved'); home(); c.shot('home-saved', full=True); c.go('/saved'); c.shot('saved-list')
     with step('stop messages', c): c.go(f'/salons/{SID}'); c.tap('Stop messages from this salon'); c.shot('stopped'); c.go('/stopped-salons'); c.shot('stopped-list'); c.tap(re.compile('^Start again')); c.shot('started-again')
     for word in ['beard', 'facal', 'Corner', 'pedicure', 'x']:
-        with step('search ' + word, c): home(); pg.get_by_role('searchbox').fill(word); c.settle(1200); c.shot('search-' + word)
+        with step('search ' + word, c): home(); pg.get_by_role('searchbox').fill(word); c.settle(1500); emit('SEARCH', word=word, result=in_view(c, 'matching|named|No salon|Type at least'), scrolled=pg.evaluate('scrollY')); c.shot('search-' + word); c.shot('search-full-' + word, full=True)
     with step('filters', c):
         home(); pg.get_by_role('button', name=re.compile('filter', re.I)).first.click(); c.settle(); c.shot('filters', full=True); emit('CONTROLS', step='filters', controls=c.controls())
     with step('every chip', c):
         home()
-        for w in ['Haircut', 'Beard', 'Facial', 'Hair colour', 'Head massage', 'Threading', 'Waxing']: c.tap(w, exact=True); c.settle(800); t = c.text(); emit('CHIP', chip=w, head=re.findall(r'\n(\d+ salons? .*|No salon .*)', t)[:2]); c.tap(w, exact=True)
+        for w in ['Haircut', 'Beard', 'Facial', 'Hair colour', 'Head massage', 'Threading', 'Waxing']: c.tap(w, exact=True); c.settle(800); t = c.text(); emit('CHIP', chip=w, view=in_view(c, 'matching|named|No salon'), scrolled=pg.evaluate('scrollY'), head=re.findall(r'\n(\d+ salons? .*|No salon .*)', t)[:2]); c.shot('chip-' + w[:6]) if w in ('Threading', 'Haircut') else None; c.shot('chip-full-' + w[:6], full=True) if w == 'Threading' else None; c.tap(w, exact=True)
     with step('messages list and open one', c): c.go('/notifications'); c.shot('inbox', full=True); emit('CONTROLS', step='inbox', controls=c.controls())
     with step('profile', c): c.go('/profile'); c.shot('profile', full=True); emit('CONTROLS', step='profile', controls=c.controls())
     with step('birthday', c):
-        s = pg.locator('select'); emit('NOTE', selects=s.count()); s.nth(0).select_option(index=5); s.nth(1).select_option(index=3); c.settle(); c.shot('birthday', full=True)
+        c.go('/profile'); pg.get_by_role('button', name=re.compile('birthday', re.I)).first.click(); c.settle(); c.shot('birthday', full=True); emit('CONTROLS', step='birthday', controls=c.controls()); s = pg.locator('select'); s.nth(0).select_option(index=5); s.nth(1).select_option(index=3); c.settle(); c.tap('Save'); c.shot('birthday-saved', full=True)
     for t in ['Come-back reminders', "Offers from salons I've visited", 'Booking notifications']:
         with step('switch ' + t, c): x = pg.get_by_role('switch', name=re.compile(re.escape(t))).first; a = x.get_attribute('aria-checked'); x.click(); c.settle(700); emit('NOTE', switch=t, before=a, after=x.get_attribute('aria-checked')); c.shot('switch-' + re.sub(r'\W', '', t)[:12])
     with step('address by hand', c):
@@ -84,7 +84,10 @@ with sync_playwright() as p:
             left = [x for x in c.text().split('\n') if re.fullmatch(r"[A-Za-z][A-Za-z ,.'-]{12,}", x)]; emit('ENGLISH', lang=script, left=left[:15])
     with step('back to English', c): c.go('/profile'); pg.get_by_role('button', name='English').first.click(); c.settle(700)
     with step('offline and back', c):
-        home(); c.ctx.set_offline(True); c.shot('offline-home'); pg.get_by_text('Corner Cuts').first.click(); c.settle(1200); c.shot('offline-salon'); c.go('/bookings') if False else pg.evaluate("history.back()"); c.settle(500); c.tap('Bookings', 'link'); c.settle(1200); c.shot('offline-bookings'); c.ctx.set_offline(False); c.settle(3500); c.shot('back-online')
+        home(); c.ctx.set_offline(True); c.shot('offline-home'); pg.get_by_text('Corner Cuts').first.click(); c.settle(1200); c.shot('offline-salon'); pg.wait_for_timeout(12000); c.shot('offline-salon-13s'); c.go('/bookings') if False else pg.evaluate("history.back()"); c.settle(500); c.tap('Bookings', 'link'); c.settle(1200); c.shot('offline-bookings'); c.ctx.set_offline(False); c.settle(3500); c.shot('back-online')
+    with step('book again from Home', c): home(); emit('NOTE', again=re.findall(r'Want to book\s+again\?\n(.*)', c.text())[:1], last_done='Haircut + Beard trim'); c.tap('Book now'); c.settle(600); c.shot('book-again')
+    with step('missed: customer 12 minutes late', c):
+        k = api_book(me, world, 'glow', ['Haircut'], 0, 20); shift(k['bookingNo'], -12); c.go('/bookings/' + k['id']); c.shot('late-customer', full=True); o.go('/salon/day'); o.page.get_by_text('Anil Kumar').last.click(); o.settle(); o.shot('late-owner'); emit('CONTROLS', step='late', controls=o.controls()[-9:]); o.tap('Mark no-show'); o.page.get_by_role('dialog').get_by_role('button', name='Mark no-show').last.click(); o.settle(600); c.go('/bookings/' + k['id']); c.shot('missed-customer', full=True); o.tap('Undo no-show'); o.settle(500); c.go('/bookings/' + k['id']); c.shot('undone-customer', full=True)
     with step('sign out and in again', c): c.go('/profile'); c.tap('Sign out', exact=True); c.shot('signed-out'); emit('NOTE', url=pg.url)
     with step('delete the account', c):
         d = Walker(b, 'customer', 'Leaver', Api('customer').login('9100000009', 'Kiran Test', 'kiran@example.com')); d.go('/profile/delete'); d.shot('delete', full=True); d.tap(re.compile('^Send code to')); d.page.get_by_label('SMS code').fill(code_for('9100000009')); d.shot('delete-code'); d.tap('Delete my account'); d.settle(900); d.shot('deleted'); d.ctx.close()
