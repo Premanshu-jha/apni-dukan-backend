@@ -668,7 +668,7 @@ public class SalonDayService {
         }
         // Her missed booking, locked before any barber's row, as reassigning locks them; what it is now decides
         Optional<Appointment> late = in.lateBookingId() == null ? Optional.empty()
-                : lockedLate(c.shopId(), in.lateBookingId(), now);
+                : lockedLate(c, in.lateBookingId(), now);
         // From the setup in memory (SalonSetups), with the same checks; once his row is locked below, that he is still
         // active, and (if the setup changed meanwhile) that he still does these services, against the database
         SalonSetups.Setup setup = setups.of(c.shopId());
@@ -983,21 +983,24 @@ public class SalonDayService {
     /**
      * This missed online booking of the salon, locked, if its customer coming late now can still be told so: NO_SHOW (or
      * CONFIRMED past the 10 minutes it is held, for the up to a minute until the job marks it), its start at most 24 hours
-     * ago, as undoing takes it. Else empty, whatever the reason: she is standing there, the walk-in is added anyway.
+     * ago, as undoing takes it; and the caller acts for its barber (a barber: his own bookings only). Else empty, whatever the
+     * reason: she is standing there, the walk-in is added anyway.
      */
-    private Optional<Appointment> lockedLate(UUID shopId, UUID bookingId, Instant now) {
+    private Optional<Appointment> lockedLate(Caller c, UUID bookingId, Instant now) {
+        java.util.function.Predicate<Appointment> his = a -> a.isBooking() && a.shopId().equals(c.shopId())
+                && c.actsFor(a.staffId());
         // Looked at before locking too, so nobody can lock another salon's rows by guessing ids
-        if (appointments.find(bookingId).filter(a -> a.isBooking() && a.shopId().equals(shopId)).isEmpty()) {
+        if (appointments.find(bookingId).filter(his).isEmpty()) {
             return Optional.empty();
         }
-        return appointments.lock(bookingId).filter(a -> !now.isAfter(a.startsAt().plus(UNDO_NO_SHOW_WITHIN))
+        return appointments.lock(bookingId).filter(his).filter(a -> !now.isAfter(a.startsAt().plus(UNDO_NO_SHOW_WITHIN))
                 && (a.status() == AppointmentStatus.NO_SHOW || a.status() == AppointmentStatus.CONFIRMED
                         && !now.isBefore(a.startsAt().plus(LATE_ALLOWANCE))));
     }
 
     /**
-     * She came late to this booking (locked, {@link #lockedLate}) and is being added as a walk-in: as undoNoShow, by whoever
-     * may add walk-ins, with words of its own. A "Missed booking" message still waiting doesn't go. For good: the walk-in
+     * She came late to this booking (locked, {@link #lockedLate}) and is being added as a walk-in: as undoNoShow, also by
+     * a barber with walk-in access for his own booking, with words of its own. A "Missed booking" message still waiting doesn't go. For good: the walk-in
      * cancelled later changes nothing here, since she did come.
      */
     private void cameLate(Caller c, Appointment b, Instant now) {
