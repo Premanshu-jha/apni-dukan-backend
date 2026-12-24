@@ -244,9 +244,10 @@ class SalonBookingIntegrationTest {
         // Deepak 7: the Play review salon (its owner a test account) is hidden from real customers everywhere
         jdbc.update("UPDATE users SET test_account = true WHERE id = ?", owner);
         long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        jdbc.update("UPDATE shops SET link_code = '87v5vig' WHERE id = ?", salon);
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).body()).as("the list").isEmpty();
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365&q=haircut", customer).body()).as("search").isEmpty();
-        for (String path : List.of("/salons/" + salon, "/salons/by-code/" + code, "/salons/" + salon + "/services",
+        for (String path : List.of("/salons/" + salon, "/salons/by-code/" + code, "/salons/by-code/87v5vig", "/salons/" + salon + "/services",
                 "/salons/" + salon + "/availability?services=" + haircut + "&date=2026-11-10")) {
             Reply r = get(path, customer);
             assertThat(r.status()).as(path + ": " + r.text()).isEqualTo(404);
@@ -268,6 +269,7 @@ class SalonBookingIntegrationTest {
                     .isEqualTo(salon.toString()));
             assertThat(get("/salons/" + salon, who).status()).isEqualTo(200);
             assertThat(field(get("/salons/by-code/" + code, who).body(), "id")).isEqualTo(salon.toString());
+            assertThat(field(get("/salons/by-code/87v5vig", who).body(), "id")).isEqualTo(salon.toString());
         }
         assertThat(book(review, at("12:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
         assertThat(book(tester, at("14:00"), List.of(haircut), UUID.randomUUID()).status()).isEqualTo(201);
@@ -1562,15 +1564,55 @@ class SalonBookingIntegrationTest {
     }
 
     @Test
+    void aSalonsLinkCodeFindsItsIdWithTheSameAnswersAsItsNumber() {
+        jdbc.update("UPDATE shops SET link_code = '87v5vig' WHERE id = ?", salon);
+        for (String code : List.of("87v5vig", "87V5VIG")) {
+            Reply found = get("/salons/by-code/" + code, customer);
+            assertThat(found.status()).as(found.text()).isEqualTo(200);
+            assertThat(found.body()).isEqualTo(Map.of("id", salon.toString()));
+        }
+        assertThat(get("/salons/by-code/87v5vig", null).status()).as("sign-in needed").isEqualTo(401);
+        // Too short, too long, a letter or digit no code has
+        for (String bad : List.of("87v5vi", "87v5vigg", "87v5vil", "87v5vi0", "87v5vi1", "87o5vig", "87v5-ig", "87v5vi%20")) {
+            Reply r = get("/salons/by-code/" + bad, customer);
+            assertThat(r.status()).as(bad).isEqualTo(400);
+            assertThat(field(r.body(), "code")).as(bad).isEqualTo("VALIDATION_FAILED");
+        }
+        // Digits alone are a number, also when some salon's code looks like that
+        jdbc.update("UPDATE shops SET link_code = '2345678' WHERE id = ?", salon);
+        Reply unknown = get("/salons/by-code/2345678", customer);
+        assertThat(unknown.status()).isEqualTo(404);
+        jdbc.update("UPDATE shops SET link_code = '87v5vig' WHERE id = ?", salon);
+        // Unknown, not a salon, not live: one and the same answer, as for a number
+        UUID kirana = UUID.randomUUID();
+        TestData.shop(jdbc, kirana, person("9000000202"));
+        jdbc.update("UPDATE shops SET status = 'APPROVED', link_code = 'k7m2q9x' WHERE id = ?", kirana);
+        List<Reply> none = new ArrayList<>(List.of(get("/salons/by-code/zzzzzzz", customer), get("/salons/by-code/k7m2q9x", customer)));
+        for (String status : List.of("DRAFT", "PENDING_VISIT", "SUSPENDED", "CLOSED")) {
+            jdbc.update("UPDATE shops SET status = ? WHERE id = ?", status, salon);
+            none.add(get("/salons/by-code/87v5vig", customer));
+        }
+        for (Reply r : none) {
+            assertThat(r.status()).as(r.text()).isEqualTo(404);
+            assertThat(field(r.body(), "code")).isEqualTo("SALON_NOT_FOUND");
+            assertThat(field(r.body(), "message")).isEqualTo(field(unknown.body(), "message"));
+        }
+    }
+
+    @Test
     void aSalonsNumberCountsAsASalonRead() {
         long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        jdbc.update("UPDATE shops SET link_code = '87v5vig' WHERE id = ?", salon);
         for (int i = 0; i < 60; i++) {
-            assertThat(get(i % 2 == 0 ? "/salons/by-code/" + code : "/salons/" + salon, customer).status())
+            assertThat(get(i % 3 == 0 ? "/salons/by-code/" + code : i % 3 == 1 ? "/salons/by-code/87v5vig" : "/salons/" + salon,
+                    customer).status())
                     .as("read " + (i + 1)).isEqualTo(200);
         }
         Reply over = get("/salons/by-code/" + code, customer);
         assertThat(over.status()).isEqualTo(429);
         assertThat(field(over.body(), "code")).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(get("/salons/by-code/87v5vig", customer).status()).isEqualTo(429);
+        assertThat(get("/salons/by-code/zzzzzzz", customer).status()).as("nor guess on").isEqualTo(429);
         // A wrong number is refused before it counts
         assertThat(get("/salons/by-code/12", customer2).status()).isEqualTo(400);
     }
