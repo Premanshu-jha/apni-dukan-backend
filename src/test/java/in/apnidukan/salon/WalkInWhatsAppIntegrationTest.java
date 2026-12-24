@@ -644,9 +644,8 @@ class WalkInWhatsAppIntegrationTest {
         jdbc.update("DELETE FROM whatsapp_thanked");   // as a fresh thank-you: its lasting mark too
     }
 
-    private long shopCode() {
-        Long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
-        return code == null ? 0 : code;
+    private void linkCode(String code) {
+        jdbc.update("UPDATE shops SET link_code = ? WHERE id = ?", code, salon);
     }
 
     // ---------- birthdays ----------
@@ -1235,6 +1234,7 @@ class WalkInWhatsAppIntegrationTest {
                 Map.of("phone", PHONE, "waWords", "2026-12-17"))) {
             assertThat(map(post("/salon/walk-ins/number", old, owner).body())).containsEntry("available", false);
         }
+        linkCode("87v5vig");
         Instant end = keptTime();
         assertThat(end).isEqualTo(NOW.plus(Duration.ofMinutes(30)));   // the start + Haircut's 30 minutes
         // Queued READY: a server from before this round claims only WAITING rows, so it can't skip it for good
@@ -1245,7 +1245,7 @@ class WalkInWhatsAppIntegrationTest {
         CLOCK.set(end);
         assertThat(whatsApp.runOnce()).isEqualTo(1);
         assertThat(SENT).containsExactly(new Sent(PHONE, WhatsAppTemplates.Kind.THANK_YOU, false, "en",
-                List.of("Sharma Hair", Long.toString(shopCode()))));
+                List.of("Sharma Hair", "87v5vig")));   // https://clozest.in/?from=87v5vig
         assertThat(map(get("/salon/whatsapp/month", owner).body())).containsEntry("used", 1).containsEntry("cap", 0);
         // The next visit: this salon thanked the number already, ever
         walkIn(Map.of("phone", PHONE, "whatsappOk", true, "waWords", WORDS));
@@ -1253,6 +1253,31 @@ class WalkInWhatsAppIntegrationTest {
         assertThat(whatsApp.runOnce()).isZero();
         assertThat(count("whatsapp_messages WHERE status = 'SKIPPED' AND reason = 'ALREADY_THANKED'")).isEqualTo(1);
         assertThat(SENT).hasSize(1);
+    }
+
+    /** The queue holds no code: a message queued by the server before this one gets the link when it goes. */
+    @Test
+    void aThankYouQueuedBeforeCarriesTheLinkOfItsOwnSalon() {
+        linkCode("87v5vig");
+        UUID other = UUID.randomUUID();
+        TestData.salon(jdbc, other, person("Another owner"));
+        jdbc.update("UPDATE shops SET status = 'APPROVED', name = 'Other', link_code = 'k7m2q9x' WHERE id = ?", other);
+        Instant end = keptTime();
+        assertThat(jdbc.queryForObject("SELECT array_to_string(params, '|') FROM whatsapp_messages WHERE kind = 'THANK_YOU'",
+                String.class)).isEqualTo("Sharma Hair");
+        CLOCK.set(end);
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT.get(0).values()).containsExactly("Sharma Hair", "87v5vig");
+    }
+
+    /** A code of digits only would be read as a number: such a salon's message carries its number, as before. */
+    @Test
+    void aSalonWhoseLinkCodeHasNoLetterSendsItsNumber() {
+        linkCode("2345678");
+        Long number = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
+        CLOCK.set(keptTime());
+        assertThat(whatsApp.runOnce()).isEqualTo(1);
+        assertThat(SENT.get(0).values()).containsExactly("Sharma Hair", String.valueOf(number));
     }
 
     @Test
