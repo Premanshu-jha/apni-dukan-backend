@@ -763,11 +763,11 @@ class ShopOwnershipIntegrationTest {
         UUID gita = person("9000000702");
         UUID with = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000701", "walkIns", true), owner));
         UUID without = inviteId(post("/shops/me/helpers", Map.of("phone", "9000000702"), owner));
-        assertThat(invitedWords(sita)).contains(" as a helper. You will see everyone's day and can add walk-ins. Open Clozest");
+        assertThat(invitedWords(sita)).contains(" as a helper. You will see everyone's bookings for the day and can add walk-ins. Open Clozest");
         assertThat(invitedWords(gita)).contains(" as a helper. Open Clozest");
         post("/me/invites/" + with + "/accept", Map.of(), sita);
         post("/me/invites/" + without + "/accept", Map.of(), gita);
-        assertThat(joinedWords(with)).endsWith(" as a helper. They see everyone's day and can add walk-ins.");
+        assertThat(joinedWords(with)).endsWith(" as a helper. They see everyone's bookings for the day and can add walk-ins.");
         assertThat(joinedWords(without)).endsWith(" as a helper.");
     }
 

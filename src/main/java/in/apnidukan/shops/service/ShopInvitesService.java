@@ -344,7 +344,7 @@ public class ShopInvitesService {
         String who = me == null || me.name() == null ? asked.toPhone() : me.name();
         notifications.queue(new Notice(asked.invitedBy(), "SHOP_INVITE_ACCEPTED", inviteId, now, "Invitation accepted",
                 who + " joined " + shop.details().name() + " as " + (role == ShopRole.HELPER ? "a helper" : "staff")
-                        + "." + (walkIns ? " They see everyone's day and can add walk-ins." : ""), "/shops/me", Map.of())
+                        + "." + (walkIns ? " They see everyone's bookings for the day and can add walk-ins." : ""), "/shops/me", Map.of())
                 .in("SHOP_INVITE_ACCEPTED", Map.of("who", who, "name", shop.details().name(),
                         "walkIns", walkIns ? Notifications.Text.of("SHOP_INVITE_ACCEPTED.walkIns") : "",
                         "role", Notifications.Text.of(role == ShopRole.HELPER ? "role.helper" : "role.barber"))));
@@ -377,7 +377,7 @@ public class ShopInvitesService {
         users.findByPhone(v.toPhone()).ifPresent(to -> notifications.queue(new Notice(to, "SHOP_INVITE", v.id(),
                 v.createdAt(), "An invitation to join " + shop.details().name(), shop.details().name() + " ("
                 + shop.details().area() + ") invited you to join as " + as + "."
-                + (v.walkIns() ? " You will see everyone's day and can add walk-ins." : "")
+                + (v.walkIns() ? " You will see everyone's bookings for the day and can add walk-ins." : "")
                 + " Open Clozest to accept or decline.",
                 "/invites", Map.of())
                 .in("SHOP_INVITE", Map.of("name", shop.details().name(), "area", shop.details().area(),
