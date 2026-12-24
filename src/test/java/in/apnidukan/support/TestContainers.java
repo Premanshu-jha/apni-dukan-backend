@@ -64,6 +64,14 @@ public final class TestContainers {
                     .waitingFor(Wait.forLogMessage(".*database system is ready to accept connections.*\\s", 2)
                             .withStartupTimeout(Duration.ofMinutes(2)));
             postgres.start();
+            // Throwaway trial: the database is already at V294 when this older server first meets it
+            var next = org.flywaydb.core.Flyway.configure().dataSource(jdbcUrl(), DB_USER, DB_PASSWORD)
+                    .locations("classpath:db/migration", "classpath:db/next").mixed(true)
+                    .initSql("SET statement_timeout = 0")
+                    .configuration(java.util.Map.of("flyway.postgresql.transactional.lock", "false")).load().migrate();
+            if (!"294".equals(next.targetSchemaVersion)) {
+                throw new IllegalStateException("The database is at " + next.targetSchemaVersion + ", not 294");
+            }
         }
         return postgres;
     }
