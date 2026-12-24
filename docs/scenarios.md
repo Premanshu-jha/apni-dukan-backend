@@ -1913,7 +1913,7 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 | 41.20 | Too many pages worked out in a minute | 429 with `Retry-After`; kept answers go on; the app isn't touched | WPI `allItsReads…`, WDT `onlyWhatIs…` | OK-tested |
 | 41.21 | Redis is down | The page goes on; how many at once is still limited | WDT `withoutRedis…` | OK-tested |
 | 41.22 | A hundred people open one link at once | Read once; a booking made meanwhile shows after half a minute at the latest | WPI `aLinkOpened…`, WPT `manyOpening…` | OK-tested |
-| 41.23 | Many different salons at once | 3 at once per server, the next 503 at once; kept answers go on | WPT `withEveryPlace…` | OK-tested |
+| 41.23 | Many different salons at once | 3 at once per server, the next waits 0.3 s, then 503; kept answers go on | WPT `withEveryPlace…` | OK-tested |
 | 41.24 | Someone makes up days, services, codes or ids, 20 a second | No more reads than for one; every other salon's page goes on; past 120 a minute an unknown link isn't even looked up and gets 429, not "gone": a salon approved this minute may be behind it | WPT `madeUpDays…`, `oneVisitor…`, WPI `allItsReads…` | OK-tested |
 | 41.25 | A salon is approved | Its front and inside photos get public copies within a minute or two; never the owner's photo, the video or a licence | PPI `approvedPhotos…` | OK-tested |
 | 41.26 | The phone wrote a place into the photo | Not in the copy | PPI same | OK-tested |
@@ -1933,6 +1933,10 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 | 41.40 | A salon that never gave hours | `week` is empty, no times | WPI `aSalonWithoutAnyHours` | OK-tested |
 | 41.41 | Four customers rated it, one ticked "On time"; five did | Nothing of what they ticked; with how many | WPI `whatCustomersPraise…` | OK-tested |
 | 41.42 | Today's website asks the new server | The fields it reads mean what they did; neither a day nor a service: no `day` | WPI `aFreeDay…`, `theNextDays…` | OK-tested |
+| 41.43 | Four phones tap through every service and day of one salon | After 200 days a minute only that salon's times "didn't load": its services, prices and hours still come, and every other salon's page | WPI `openedDays…`, WPT `daysOverALimit…`, `daysLeaveAPlace…`, WDT `daysAreCounted…` | OK-tested |
+| 41.44 | The page is opened ten seconds after midnight, or after closing, while one from before is kept | Read again: today is today, closed is closed | WPT `aPageThatStopped…` | OK-tested |
+| 41.45 | Somebody makes up days past the salon's booking window | One entry for all | WPT `madeUpDays…` | OK-tested |
+| 41.46 | The owner typed his phone number into the address | No street line; area, city and PIN code stay. Our team isn't told | WPI `whatThePolicy…`, `PhoneInTextTest` | OK-tested |
 
 ## 42. Salon cards (V290; `feat/part-c-cards-2026-12` on `feat/part-c-2026-12`)
 
