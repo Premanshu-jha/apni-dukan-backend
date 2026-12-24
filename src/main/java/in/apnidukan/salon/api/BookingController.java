@@ -112,7 +112,7 @@ public class BookingController {
         return bookings.salon(me(), id);
     }
 
-    /** The salon a shop number names (clozest.in/?from=1001): {"id": "…"}. 400 VALIDATION_FAILED, 404 SALON_NOT_FOUND. */
+    /** The salon a shop number names (clozest.in/?from=1001, in WhatsApp messages sent before December 25, 2026): {"id": "…"}. 400 VALIDATION_FAILED, 404 SALON_NOT_FOUND. */
     @GetMapping("/api/v1/salons/by-code/{code}")
     public SalonByCode salonByCode(@PathVariable String code) {
         return new SalonByCode(bookings.salonIdByCode(me(), code));

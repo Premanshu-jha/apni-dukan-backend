@@ -168,10 +168,12 @@ public class WalkInWhatsAppStore {
     }
 
     /**
-     * A salon as a message needs it: its code (shops.shop_code, as in clozest.in/?from=: A1) and whether it is live
+     * A salon as a message needs it: what its link carries (clozest.in/?from=) and whether it is live
      * (APPROVED: not suspended, sent back for a check or closed; Nikhil's N2).
+     * @param from the salon's link code (shops.link_code), which our website takes to the salon's own page; its number
+     *             (shops.shop_code) if that code has no letter: digits alone are read as a number there
      */
-    public record Salon(long code, boolean live) {
+    public record Salon(String from, boolean live) {
     }
 
     /**
@@ -216,8 +218,9 @@ public class WalkInWhatsAppStore {
 
     /** The salon, if its row is there (one read by the primary key). */
     public java.util.Optional<Salon> salon(UUID shopId) {
-        return jdbc.query("SELECT shop_code, status = 'APPROVED' FROM shops WHERE id = ?",
-                (rs, i) -> new Salon(rs.getLong(1), rs.getBoolean(2)), shopId).stream().findFirst();
+        return jdbc.query("SELECT CASE WHEN link_code ~ '[a-z]' THEN link_code ELSE shop_code::text END, "
+                        + "status = 'APPROVED' FROM shops WHERE id = ?",
+                (rs, i) -> new Salon(rs.getString(1), rs.getBoolean(2)), shopId).stream().findFirst();
     }
 
     /**

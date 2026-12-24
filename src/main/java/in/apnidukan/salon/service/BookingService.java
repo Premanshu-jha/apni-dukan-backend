@@ -1224,7 +1224,7 @@ public class BookingService {
     static final int MAX_CODE_DIGITS = 12;
 
     /**
-     * The salon a shop number names (clozest.in/?from=1001, the walk-in's first WhatsApp message), for the customer
+     * The salon a shop number names (clozest.in/?from=1001, in WhatsApp messages sent before December 25, 2026), for the customer
      * app to open its page: its id. Counts as a salon read (429 TOO_MANY_REQUESTS past 60 a minute, as the page). 400
      * VALIDATION_FAILED (code) unless 1 to 12 digits and at least 1001; 404 SALON_NOT_FOUND for an unknown number,
      * another kind of shop, one not approved, or one hidden for not paying (as the salon list leaves it out).
