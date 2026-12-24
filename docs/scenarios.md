@@ -2169,3 +2169,23 @@ Tests: `WWI` = `WalkInWhatsAppIntegrationTest`, `M91I` = `Msg91WhatsAppIntegrati
 | 46.6 | The app opens `?from=87v5vig` itself: `GET /salons/by-code/87v5vig`, capitals too | `{"id": …}`, nothing more, as for its number | `SalonBookingIntegrationTest` `aSalonsLinkCodeFinds…` | OK-tested |
 | 46.7 | A made-up code; a kirana's; a salon not live, hidden for not paying, or a test salon | One and the same 404 `SALON_NOT_FOUND`; letters or a length no code has: 400 | same, `aTestSalonIsThere…`, `SubscriptionIntegrationTest` | OK-tested |
 | 46.8 | Somebody tries codes one after the other | 60 salon reads a minute, found or not, then 429 | `SalonBookingIntegrationTest` `aSalonsNumberCounts…` | OK-tested |
+
+## 47. Came late, still served (V296, V297; `feat/came-late-2026-12`)
+
+Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, `ANI` = `AnalyticsIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 47.1 | Walk-in from her missed booking; the owner only looks and goes back | Mark and strike go, `CAME_LATE` in both apps, one message, the waiting "Missed" one cancelled; nothing | SBI `aWalkInAddedFrom…` | OK-tested |
+| 47.2 | "Missed" went already; three strikes had paused her booking | It stays, the new one follows; she may book at once | SBI `theMissedMessageThatWent…` | OK-tested |
+| 47.3 | Kept for later today; she isn't there then | The mark goes when it is added; a missed walk-in, no strike | SBI `aWalkInKeptForLater…` | OK-tested |
+| 47.4 | She leaves first, or it was the wrong booking: the walk-in is cancelled; then she comes | The mark doesn't come back, no second message; an ordinary walk-in | SBI `cancellingTheWalkIn…` | OK-tested |
+| 47.5 | An older partner app, or New walk-in on purpose; missed before this was live | Still missed; "Undo no-show" as before | SBI `anOrdinaryWalkIn…` | OK-tested |
+| 47.6 | Staff with walk-in access; without; he cancels it in the chair | Yes, but no "Undo no-show"; 403; the owner is told | SBI `whoeverMayAddWalkIns…` | OK-tested |
+| 47.7 | Undone or linked already, over 24 hours, another salon's, not missed, unknown | The walk-in is added, `lateBookingId` null, nothing else changes | SBI `aBookingThatCantBe…` | OK-tested |
+| 47.8 | The barber is busy | 409; still missed, strike and message as they were | SBI `aWalkInThatFails…` | OK-tested |
+| 47.9 | The same tap twice at once | One walk-in, one message, the same answer | SBI `theSameTapTwice…` | OK-tested |
+| 47.10 | Two people at once; "Undo no-show" at the same moment | Linked once, told once; one of the two | SBI `twoPeopleAtOnce…` | OK-tested |
+| 47.11 | The 10 minutes are over, the job hasn't marked it; it is marking it | Came late, no strike; waits, then takes the fresh mark away | SBI `aBookingAboutToBe…`, `aWalkInWaitsForTheJob…` | OK-tested |
+| 47.12 | The owner's numbers; ours; support | One visit at the walk-in's price, no cancellation; "came late, added as a walk-in" | SBI `aWalkInAddedFrom…`, ANI `aBookingSheCameLateTo…` | OK-tested |
+| 47.13 | Loyalty, with her number on the walk-in | Counts once, for the number; not for her account | LOI `cameLateAndAdded…` | OK-tested |

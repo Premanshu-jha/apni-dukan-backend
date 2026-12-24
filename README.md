@@ -4735,6 +4735,22 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
 
+### API changes for a customer who came late (V296, V297; deploy the backend first; old apps keep working)
+
+A walk-in added from a missed booking (`lateBookingId`) means she came: in the same transaction the missed mark and its strike go,
+for good, whoever may add walk-ins does it, and she is told (type `BOOKING_NO_SHOW_UNDONE`, its own words; a "Missed booking" message
+still waiting is cancelled). The booking's row is locked before any barber's, as reassigning does; NO_SHOW, or CONFIRMED past its 10
+minutes (the job marks once a minute), at most 24 hours after its start. Anything else: the walk-in is added and nothing else changes.
+The booking stays `CANCELLED_BY_SALON` / "No-show undone" for installed apps; `appointments.late_booking_id` on the walk-in says why.
+These are left out of the history's counts and our own daily `visits` by status (`NOT_CAME_LATE`).
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /salon/walk-ins` | takes `lateBookingId`; the answer has it when the mark went, else null | partner app: send it from "Add as walk-in" on a missed booking, only once this is live (an older backend refuses unknown fields) |
+| the salon's appointments (`/salon/day`, `/salon/history`, ...) | add `cancelReasonCode` (`CAME_LATE`, `NO_SHOW_UNDONE`, null) and `lateBookingId`; tags from before match nothing | partner app: "Came late" |
+| a customer's booking | `cancelReasonCode` may be `CAME_LATE` | customer app: its own words |
+| a visit named to support (ticket messages, the support chat) | adds `cancelReasonCode` | admin website: "came late" |
+
 ### API changes after the first real walk (V295; deploy the backend first; old apps keep working)
 
 | Call | Now | What the apps should do |
@@ -5867,6 +5883,10 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V296, V297** (a walk-in from a missed booking): an empty, nullable column with a key on `appointments` (no rewrite, no scan), then
+its unique index CONCURRENTLY (as V24). An older server ignores the column: bookings linked meanwhile read "No-show undone" there.
+Rolling back with a partner app out that sends `lateBookingId`: that walk-in is refused (400), so the partner app goes back first.
 
 **V295** (walk-ins with an invitation): a column with a constant default on `shop_invites` (no rewrite). An older server ignores it:
 invitations accepted while it runs give no walk-in access. **Rolling back** to a server from before V295 with a partner app out that
