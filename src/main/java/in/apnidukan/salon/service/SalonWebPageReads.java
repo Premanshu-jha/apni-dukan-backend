@@ -139,7 +139,8 @@ public class SalonWebPageReads {
                 .map(s -> service(current.setup(), s, offers)).toList();
         PublicPhotos.Links pictures = photos.of(salonId);
         Photos shownPhotos = saidNothing(pictures, ownCards.madeWithAi(salonId));
-        ShopDirectory.Brand brand = shops.salonLooks(salonId).brand();
+        // Only a brand's salon has one to read
+        ShopDirectory.Brand brand = card.level() == null || !card.level().isBrand() ? null : shops.salonLooks(salonId).brand();
         Instant windowEnd = calendar.window(current.setup(), now).end();
         // Nothing to come back for while it takes no bookings
         SalonOwnCards.Going own = current.closedAt(now) ? null : ownCards.onWebPage(salonId).orElse(null);

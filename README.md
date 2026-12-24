@@ -927,7 +927,7 @@ first; each has its price then. No phone number, and nothing of how full a day i
 
 **A link in a big WhatsApp group is not felt by anyone booking.** Each server keeps an answer 30 seconds; many asking at
 once read it once; a salon that isn't there is kept too. Made-up links don't make more reads: every past day is one entry,
-every far one too, and an unknown service is the first. What is kept of days is bounded by the free times in them (300,000, about 40 MB). One answer is fewer than 20 short reads by key, at most 3 at once per
+every far one too, and an unknown service is the first. What is kept of days is bounded by the free times in them (300,000, about 40 MB). One answer is fewer than 25 short reads by key, at most 3 at once per
 server (of 20 connections), and one more is refused at once instead of waiting. The free times use what free-time checks keep
 in memory anyway.
 
