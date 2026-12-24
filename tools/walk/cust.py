@@ -62,6 +62,7 @@ with sync_playwright() as p:
     with step('stop messages', c): c.go(f'/salons/{SID}'); c.tap('Stop messages from this salon'); c.shot('stopped'); c.go('/stopped-salons'); c.shot('stopped-list'); c.tap(re.compile('^Start again')); c.shot('started-again')
     for word in ['beard', 'facal', 'Corner', 'pedicure', 'x']:
         with step('search ' + word, c): home(); pg.get_by_role('searchbox').fill(word); c.settle(1500); emit('SEARCH', word=word, result=in_view(c, 'matching|named|No salon|Type at least'), scrolled=pg.evaluate('scrollY')); c.shot('search-' + word); c.shot('search-full-' + word, full=True)
+    with step('find me again', c): home(); a = c.text(); c.tap(re.compile('Find me again')); c.settle(1500); emit('NOTE', find_again=[l for l in c.text().split('\n') if l not in a.split('\n')][:5]); c.shot('find-again')
     with step('filters', c):
         home(); pg.get_by_role('button', name=re.compile('filter', re.I)).first.click(); c.settle(); c.shot('filters', full=True); emit('CONTROLS', step='filters', controls=c.controls())
     with step('every chip', c):
@@ -94,7 +95,9 @@ with sync_playwright() as p:
         for i in (5, 9):
             try: api_book(me, world, 'glow', ['Haircut'], 2, i)
             except Exception as e: emit('NOTE', limit=str(e)[:200])
-        c.go(f'/salons/{SID}'); pg.get_by_role('checkbox').first.check(); c.tap('Pick a time'); c.tap(re.compile('^Tomorrow')); pg.get_by_role('button', name=re.compile(r'^\d+:\d\d [AP]M to ')).nth(9).click(); c.settle(); c.tap(re.compile('^Continue with')); c.tap('Book now'); c.settle(700); c.shot('third-booking', full=True)
+        c.go(f'/salons/{SID}'); c.settle(900); c.shot('third-salon-page', full=True)
+        if NEW_APP: c.see('You already have 2 upcoming bookings'); c.tap('See my bookings', 'link'); c.shot('third-my-bookings')
+        else: pg.get_by_role('checkbox').first.check(); c.tap('Pick a time'); c.tap(re.compile('^Tomorrow')); pg.get_by_role('button', name=re.compile(r'^\d+:\d\d [AP]M to ')).nth(9).click(); c.settle(); c.tap(re.compile('^Continue with')); c.tap('Book now'); c.settle(700); c.shot('third-booking', full=True)
     with step('home with a booking and search', c): home(); c.shot('home-with-booking'); pg.get_by_role('searchbox').fill('facial'); c.settle(1500); emit('SEARCH', word='facial, with a booking', result=in_view(c, 'matching'), scrolled=pg.evaluate('scrollY')); c.shot('search-with-booking')
     with step('open a message', c): c.go('/notifications'); pg.locator('main').get_by_role('button').nth(1).click(); c.settle(600); emit('NOTE', message_opens=pg.url.replace(c.base, '')); c.shot('message-opened')
     with step('change email', c): c.go('/profile/email'); c.shot('email-change'); c.tap('Send SMS code'); pg.get_by_label('SMS code').fill(code_for('9100000002')); c.settle(400); c.shot('email-new', full=True)
