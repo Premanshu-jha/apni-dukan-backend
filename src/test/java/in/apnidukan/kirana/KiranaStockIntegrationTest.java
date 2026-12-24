@@ -754,6 +754,8 @@ class KiranaStockIntegrationTest {
         long version = jdbc.queryForObject("SELECT version FROM shops WHERE id = ?", Long.class, shop);
         Reply approved = post("/admin/shops/" + shop + "/approve", Map.of("version", version), superAdmin());
         assertThat(approved.status()).as(approved.body().toString()).isEqualTo(200);
+        assertThat(jdbc.queryForList("SELECT DISTINCT title FROM notification_jobs WHERE type = 'SHOP_APPROVED'", String.class))
+                .as("a kirana is a shop").containsExactly("Your shop is live");
         assertThat(jdbc.queryForList("SELECT photo_file_id::text FROM kirana_catalogue_items WHERE photo_file_id IS "
                 + "NOT NULL", String.class)).containsExactly(taaza);
         // Another shop's same pack now has a picture with no photo of its own: nothing for it to take
