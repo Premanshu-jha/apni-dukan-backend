@@ -902,7 +902,7 @@ here; a browser never calls it.
 | Part | What | From |
 | --- | --- | --- |
 | `name`, `area`, `city`, `category`, `mapLink` | as in the app; never the owner or anyone who works there | `ShopDirectory` |
-| `address` | the street line and PIN code too; no line when there is a phone number in it (`PhoneInText`). **This one, `level`, `brand`, `praise`, `holidays` and `free.starts` are null until the salon's owner agreed to a partner policy that names them** (`POLICY_SALON_PAGE_VERSION`; not set: null for all) | `SalonPageConsent` |
+| `address` | the street line and PIN code too; no line when there is a phone number in it (`PhoneInText`). **This one, `level`, `brand`, `praise` and `holidays` are null until the salon's owner agreed to a partner policy that names them** (`POLICY_SALON_PAGE_VERSION`; not set: null for all) | `SalonPageConsent` |
 | `level`, `brand` | as in the app | `ShopDirectory` |
 | `praise` | what customers ticked, with how many; none below 5 ratings | `RatingStore` |
 | `week`, `holidays` | the seven days (none: no hours given) and the closed days as far as it takes bookings: the salon's, not one service's staff | the app's own (`BookingService`) |
@@ -915,7 +915,7 @@ here; a browser never calls it.
 | `frontPhotoUrl`, `insidePhotoUrls`, `previewPhotoUrl` | links that don't run out | public copies, below |
 | `card`, `link` | the salon's own card for the next visit and its link, only while it goes out (see "Salon cards") and the salon takes bookings; else null | `SalonOwnCards.onWebPage` |
 | `shopNumber` | for the Play Store link only; never taken as an address | `SalonLinks` |
-| `day` | with `?day=` or `?service=` (alone: today): `state`; 3 free times in `free.times`, all of the day in `free.starts` once the owner agreed; `days`, the state of today and the next days, 14 at most | `SalonCalendar`, `Availability`: the app's own |
+| `day` | with `?day=` or `?service=` (alone: today): `state`; all of the day's free times in `free.starts` (one a quarter of an hour, so 96 at most), for every salon, whatever its owner agreed to; 3 of them in `free.times`, for callers from before; `days`, the state of today and the next days, 14 at most | `SalonCalendar`, `Availability`: the app's own |
 | `keepSeconds` | how long the website may keep the answer | 300; 60 with a day; less before it opens, closes or ends a pause |
 
 The day's `state`: `FREE`; `FULL`; `CLOSED` (weekly off, holiday, nobody works); `OVER` (past, or its last hour is);
@@ -2299,7 +2299,7 @@ app and as a push, opening `/terms`.
   apps' `policiesUpdated` (`src/lib/business.ts`) must all be the actual go-live day, India date, the day payments are
   set up (the trials move then): otherwise the notice, the policy pages and the consent prompts disagree. Set the
   three variables in Railway before deploying if the day isn't 2026-12-17. That was the three plans' go-live: a later
-  policy date (2026-12-24) moves the two policy versions and both apps' `policiesUpdated`, never `RELEASE_DATE`.
+  policy date (2026-12-25) moves the two policy versions and both apps' `policiesUpdated`, never `RELEASE_DATE`.
 - **Ads start with the policy that names them.** When that text goes live, `POLICY_ADS_VERSION` gets the same date as
   `POLICY_CUSTOMER_VERSION`, once: later changes of the policy leave it alone. Not set, or later than the policy in force,
   nobody sees an ad (a line in the log at start says so).
@@ -5288,15 +5288,15 @@ app has its own policy, with a version (the date it last changed): `app.policy.c
 partner-app, partner-web), else the website it came from (`Origin`); the admin website asks no consent. Every answer
 with the person in it (`GET /auth/me`, sign-in, refresh, phone change, recovery) carries `consentNeeded` (true until
 the person agreed to the version in force for that app) and `policyVersion`. The app shows the policy and asks; then
-**`POST /auth/me/consent`** `{"version": "2026-12-24", "adult": true}` records it (who, which app, which version,
+**`POST /auth/me/consent`** `{"version": "2026-12-25", "adult": true}` records it (who, which app, which version,
 when, from which address): 200 with the person; 400 `VALIDATION_FAILED` (`details.adult`) without the confirmation of
 being 18 or older (Clozest is for adults only); 409 `POLICY_CHANGED` (`details.version`: the one in force) when the
 app showed an older version; 400 `UNKNOWN_APP` from the admin website or no app; agreeing again changes nothing.
 Changing a version makes everyone agree again on their next open. **Change the version together with the policy's
 text in the app** (`src/lib/business.ts`, `policiesUpdated`, in both the customer and partner apps).
-**Release notes, release A (offer prices, V282):** both versions are `2026-12-24` (before it `2026-12-17`, the Grow/Pro round). If the release day moves, the backend's two versions and both apps' policy dates
+**Release notes, release A (offer prices, V282):** both versions are `2026-12-25` (before it `2026-12-17`, the Grow/Pro round). If the release day moves, the backend's two versions and both apps' policy dates
 move together, in the same release: the backend's are set without a new build by `POLICY_CUSTOMER_VERSION` and
-`POLICY_PARTNER_VERSION` in Railway (default `2026-12-24`; a value that isn't a date stops the server at start). **The
+`POLICY_PARTNER_VERSION` in Railway (default `2026-12-25`; a value that isn't a date stops the server at start). **The
 backend's main and the customer and partner apps' mains go live in one window** (backend first and healthy, then both
 apps at once, the same hour): with the backend on the new version and an app still on the old screens, everyone on that
 app is asked to agree again and is shown the old policy text, and their agreeing to the old date answers 409
@@ -5758,7 +5758,7 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `CARD_CHECK_ON`, `CARD_CHECK_AI_KEY` | false, none | The check of own card pictures and words; its own key. Off: new ones are refused (409 `CARD_CHECK_OFF`) |
 | `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
 | `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
-| `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand, praise and all its free times (else 3 a day) are on its web page, once its owner agreed; none: on no page. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
+| `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. Its free times don't wait for it. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
 | `SALON_WEB_PAGE_DAYS_PER_MINUTE` | 1200 | Days of free times worked out a minute, all together, apart from the pages (then the page without times) |

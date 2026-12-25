@@ -188,7 +188,7 @@ public class SalonWebPage {
     }
 
     private static int weight(Optional<WebDay> day) {
-        return 10 + day.map(WebDay::free).map(f -> f.starts() == null ? f.times().size() : f.starts().size()).orElse(0);
+        return 10 + day.map(WebDay::free).map(f -> f.starts().size()).orElse(0);
     }
 
     /** An unknown id gives itself: whether it is one is found out when its page is worked out. */

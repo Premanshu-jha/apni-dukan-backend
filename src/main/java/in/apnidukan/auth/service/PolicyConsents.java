@@ -44,7 +44,10 @@ public class PolicyConsents implements AdsConsent, SalonPageConsent {
     private final String partnerVersion;
     /** The first version of the customer app's policy that names ads; null: none yet. */
     private final String adsVersion;
-    /** The first version of the partner app's policy that names all its web page shows, such as its address; null: none yet. */
+    /**
+     * The first version of the partner app's policy that names what a salon's web page shows of it, such as its address (its
+     * free times are there without it); null: none yet.
+     */
     private final String salonPageVersion;
 
     public PolicyConsents(PolicyConsentStore store, UserRepository users, SecurityLog securityLog, Clock clock,
