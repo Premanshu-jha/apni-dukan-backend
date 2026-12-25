@@ -139,6 +139,7 @@ class SalonWebPageIntegrationTest {
     @Autowired StringRedisTemplate redis;
     @Autowired JwtService jwt;
     @Autowired SessionRevocations sessions;
+    @Autowired in.apnidukan.common.context.SalonPageConsent pageConsent;
 
     RestClient http;
     UUID owner;
@@ -352,7 +353,6 @@ class SalonWebPageIntegrationTest {
 
     @Test
     void aFreeDayHasEveryStartAndTheThreeTheFirstPageReads() {
-        agrees(owner, "PARTNER", "2026-12-20");
         Object page = ok(page("?day=" + THURSDAY + "&service=" + haircut));
         assertThat(field(page, "keepSeconds")).isEqualTo(60);
         Object day = field(page, "day");
@@ -562,6 +562,39 @@ class SalonWebPageIntegrationTest {
         assertThat(days(day)).allMatch(d -> d.endsWith("CLOSED"));
     }
 
+    /** POLICY_SALON_PAGE_VERSION not set, as on a server nobody set it on: free times yes, address and the like no. */
+    @Test
+    void withNoVersionSetEveryFreeTimeIsThereAndNothingThatWaitsForTheOwner() {
+        rated(5, 23);
+        jdbc.update("UPDATE shops SET level = 'PREMIUM' WHERE id = ?", salon);
+        closed("2026-12-20");
+        agrees(owner, "PARTNER", "2027-01-04");
+        Object rules = org.springframework.test.util.AopTestUtils.getTargetObject(pageConsent);
+        Object set = org.springframework.test.util.ReflectionTestUtils.getField(rules, "salonPageVersion");
+        org.springframework.test.util.ReflectionTestUtils.setField(rules, "salonPageVersion", null);
+        try {
+            Object page = ok(page("?day=" + THURSDAY + "&service=" + haircut));
+            assertThat(starts(field(page, "day"))).hasSize(43);
+            assertThat(times(field(page, "day"))).hasSize(3);
+            for (String waits : List.of("address", "level", "brand", "praise", "holidays")) {
+                assertThat(field(page, waits)).as(waits).isNull();
+            }
+        } finally {
+            org.springframework.test.util.ReflectionTestUtils.setField(rules, "salonPageVersion", set);
+        }
+    }
+
+    /** Open round the clock, the shortest service: a quarter of an hour apart, so never more than 96. */
+    @Test
+    void aDayRoundTheClockHasAtMost96FreeTimes() {
+        jdbc.update("UPDATE salon_hours SET open_min = 0, close_min = 1440 WHERE shop_id = ?", salon);
+        jdbc.update("UPDATE staff_hours SET start_min = 0, end_min = 1440 WHERE staff_id = ?", ravi);
+        jdbc.update("UPDATE salon_services SET duration_min = 5 WHERE id = ?", haircut);
+        jdbc.update("UPDATE salon_versions SET version = version + 1, setup_version = setup_version + 1 WHERE shop_id = ?", salon);
+        assertThat(starts(field(ok(page("?day=" + THURSDAY + "&service=" + haircut)), "day"))).hasSize(96)
+                .startsWith("00:00 20000").endsWith("23:45 20000");
+    }
+
     /** Anybody can read the page: a lady who runs a parlour at home must have agreed to that first. */
     @Test
     void whatThePolicyDidntNameIsThereOnceItsOwnerAgreed() {
@@ -577,12 +610,12 @@ class SalonWebPageIntegrationTest {
         assertThat(later).allSatisfy(f -> assertThat(field(before, f)).as(f).isNull());
         assertThat((List<?>) field(before, "week")).as("named already, as free times").hasSize(7);
         assertThat(days(field(before, "day"))).contains("20 CLOSED");
-        // "Some free times": three, for each service and day, also of the next free day
+        // Every free time, for each service and day, also of the next free day: they don't wait for her
         for (String query : List.of("?service=" + haircut, "?service=" + colour, "?day=" + THURSDAY + "&service=" + haircut,
                 "?day=2026-12-20&service=" + haircut)) {
             Object free = field(field(ok(page(query)), "day"), "free");
             assertThat((List<?>) field(free, "times")).as(query).hasSize(3);
-            assertThat(field(free, "starts")).as(query).isNull();
+            assertThat((List<?>) field(free, "starts")).as(query).hasSizeGreaterThan(20);
         }
         agrees(owner, "PARTNER", "2027-01-04");
         Object day = field(ok(page("?day=2026-12-20&service=" + haircut)), "day");
