@@ -40,8 +40,8 @@ public final class SalonWebPageViews {
      * @param shopNumber        for the Play Store link only
      * @param day               only when a day or a service was asked for
      * @param keepSeconds       how long this answer may be kept
-     * @param address           as the app shows it. This one, level, brand, praise, holidays and a day's starts are null until its owner agreed
-     *                          to the policy that names them (SalonPageConsent)
+     * @param address           as the app shows it. This one, level, brand, praise and holidays are null until its owner agreed to the
+     *                          policy that names them (SalonPageConsent)
      * @param level             as on the app's cards; null: none
      * @param brand             null: none
      * @param praise            what customers ticked, most first; empty below 5 ratings: one person's word would show
@@ -183,12 +183,12 @@ public final class SalonWebPageViews {
     /**
      * @param service the one the times are for; its offer: the one some of that day's free times are in
      * @param times   1 to 3 of the free ones, as far apart as the service takes, the first first
-     * @param starts  every start of that day, as the app offers them; null until its owner agreed (SalonPageConsent)
+     * @param starts  every start of that day, as the app offers them: one a quarter of an hour, so 96 at most
      */
     public record WebFree(LocalDate date, WebService service, List<WebTime> times, List<WebTime> starts) {
 
         public WebFree {
-            starts = starts == null ? null : List.copyOf(starts);
+            starts = List.copyOf(starts);
             times = List.copyOf(times);
         }
     }

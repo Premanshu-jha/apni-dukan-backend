@@ -242,9 +242,9 @@ public class SalonWebPageReads {
     }
 
     /**
-     * How the day and the next two weeks look for this service (one that isn't there any more: the first), and its free times (three
-     * until its owner agreed to all of them, SalonPageConsent): that day's, else the first day's that has any. Empty when nothing can be booked. {@code date}: any; its state says so when it is
-     * past or too far.
+     * How the day and the next two weeks look for this service (one that isn't there any more: the first), and all
+     * its free times: that day's, else the first day's that has any. Empty when nothing can be booked. {@code date}: any; its
+     * state says so when it is past or too far.
      */
     @Transactional(readOnly = true)
     public Optional<WebDay> day(UUID salonId, LocalDate date, UUID serviceId) {
@@ -323,7 +323,7 @@ public class SalonWebPageReads {
         List<Instant> three = apart(starts, length);
         return new WebFree(date, service(setup, service, then),
                 all.stream().filter(t -> three.contains(t.startAt())).toList(),
-                consent.wholeSalonPage(current.shopId()) ? all : null);   // until then his policy says "some free times"
+                all);   // for every salon, whatever its owner agreed to: the app offers them to anybody who books
     }
 
     /** The first of these starts, then the next that begins once the one before would be over: at most {@value #TIMES}. */
