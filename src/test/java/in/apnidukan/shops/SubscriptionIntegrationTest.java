@@ -1609,6 +1609,8 @@ class SubscriptionIntegrationTest {
         String byCode = "/salons/by-code/" + jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?",
                 Long.class, salon);
         assertThat(get(byCode, customer).body()).isEqualTo(Map.of("id", salon.toString()));
+        jdbc.update("UPDATE shops SET link_code = '87v5vig' WHERE id = ?", salon);
+        assertThat(get("/salons/by-code/87v5vig", customer).body()).isEqualTo(Map.of("id", salon.toString()));
         // Midnight: hidden
         CLOCK.set(HIDDEN.plusSeconds(1));
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "HIDDEN");
@@ -1619,6 +1621,7 @@ class SubscriptionIntegrationTest {
         Reply hiddenCode = get(byCode, customer);
         assertThat(hiddenCode.status()).isEqualTo(404);
         assertThat(hiddenCode.code()).isEqualTo("SALON_NOT_FOUND");
+        assertThat(get("/salons/by-code/87v5vig", customer).code()).isEqualTo("SALON_NOT_FOUND");
         Reply refused = book(at(LocalDate.of(2026, 12, 15), "12:00"), haircut);
         assertThat(refused.status()).isEqualTo(409);
         assertThat(refused.code()).isEqualTo("SALON_NOT_BOOKABLE");

@@ -20,4 +20,23 @@ class LinkCodeTest {
         }
         assertThat(seen).hasSize(1000);
     }
+
+    @Test
+    void neverDigitsOnly() {
+        // The first seven picks are digits, the next seven end in a letter
+        int[] picks = {0, 1, 2, 3, 4, 5, 6, 7, 7, 7, 7, 7, 7, 8};
+        int[] at = {0};
+        java.util.random.RandomGenerator scripted = new java.util.random.RandomGenerator() {
+            @Override
+            public long nextLong() {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public int nextInt(int bound) {
+                return picks[at[0]++];
+            }
+        };
+        assertThat(LinkCode.random(scripted)).isEqualTo("999999a");
+    }
 }

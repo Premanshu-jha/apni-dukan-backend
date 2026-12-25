@@ -37,6 +37,7 @@ import in.apnidukan.salon.domain.Availability.BarberDay;
 import in.apnidukan.salon.domain.Availability.WalkInSlot;
 import in.apnidukan.salon.domain.BlockType;
 import in.apnidukan.salon.domain.BookedService;
+import in.apnidukan.salon.domain.CancelReasonCode;
 import in.apnidukan.salon.domain.DayCursor;
 import in.apnidukan.salon.domain.Interval;
 import in.apnidukan.salon.domain.SalonOffer;
@@ -458,13 +459,14 @@ public class SalonDayService {
         Map<UUID, Instant> reminders = kept.isEmpty() ? Map.of() : whatsApp.remindersFor(kept);
         Map<UUID, Integer> rewarded = loyalty.percents(services);   // loyalty lines' percent (Loyalty.percents)
         Map<UUID, String> requested = requestedNames(all);
+        Map<UUID, CancelReasonCode> cancelled = appointments.cancelCodes(all, NO_SHOW_UNDONE);
         List<BarberColumn> columns = barbers.stream().map(b -> new BarberColumn(b.getId(), b.getName(),
                 Availability.working(weeks.getOrDefault(b.getId(), List.of()).stream().map(StaffShift::shift)
                         .toList(), day).stream().map(i -> hours(i, day)).toList(),
                 all.stream().filter(a -> a.staffId().equals(b.getId()))
                         .map(a -> {
                             AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
-                                    reminders.get(a.id()));
+                                    reminders.get(a.id())).withCancelCode(cancelled.get(a.id()));
                             return named(rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false)
                                     : v, requested);
                         })
@@ -627,8 +629,8 @@ public class SalonDayService {
         if (!CustomerStore.WORDS.contains(words)) {
             throw SalonCalendar.invalid("waWords", "is not a version of the tick's words");
         }
-        // P5: a new yes is given only under words the customer was shown: today's (21 Dec 2026), or those of 17 Dec that
-        // today's partner app still shows (kept, covering nothing any more); an app that sends none is refused
+        // P5: a new yes is given only under words the customer was shown: today's, those of 21 Dec 2026 (an older
+        // partner app; the same thank-you), or those of 17 Dec (kept, covering nothing any more); an app that sends none is refused
         if (whatsappOk && CustomerStore.WORDS_REMINDERS_ONLY.equals(words)) {
             throw SalonCalendar.invalid("waWords", "a new yes needs the current words (" + CustomerStore.WORDS_CURRENT
                     + ")");
@@ -664,6 +666,9 @@ public class SalonDayService {
         if (shops.findForBooking(c.shopId()).isEmpty()) {
             throw staffNotFound();
         }
+        // Her missed booking, locked before any barber's row, as reassigning locks them; what it is now decides
+        Optional<Appointment> late = in.lateBookingId() == null ? Optional.empty()
+                : lockedLate(c, in.lateBookingId(), now);
         // From the setup in memory (SalonSetups), with the same checks; once his row is locked below, that he is still
         // active, and (if the setup changed meanwhile) that he still does these services, against the database
         SalonSetups.Setup setup = setups.of(c.shopId());
@@ -698,7 +703,7 @@ public class SalonDayService {
         Appointment a = new Appointment(UUID.randomUUID(), c.shopId(), barber.id(), AppointmentKind.WALK_IN, null,
                 null, null, null, guest, null, start, start.plus(length),
                 later ? AppointmentStatus.CONFIRMED : AppointmentStatus.IN_SERVICE, later ? null : now,
-                null, null, c.userId(), requestId, now, now);
+                null, null, c.userId(), requestId, now, now).forLate(late.map(Appointment::id).orElse(null));
         if (!appointments.lockActiveBarber(barber.id())) {
             throw staffNotFound();
         }
@@ -711,6 +716,7 @@ public class SalonDayService {
                 .noneMatch(w -> w.contains(slot))) {
             throw SalonCalendar.invalid("startAt", "is outside " + barber.name() + "'s hours today");
         }
+        late.ifPresent(b -> cameLate(c, b, now));   // undone with everything else if the walk-in can't be added
         if (!appointments.insertIfFree(a)) {
             BarberDay day = calendar.setupDays(List.of(barber), today(now), null).get(0);
             Optional<WalkInSlot> next = Availability.walkIn(day, length, now,
@@ -972,6 +978,43 @@ public class SalonDayService {
             notices.noShowUndone(a, salonCard(c.shopId()), now);
         }
         return salonView(c, appointments.find(a.id()).orElseThrow());
+    }
+
+    /**
+     * This missed online booking of the salon, locked, if its customer coming late now can still be told so: NO_SHOW (or
+     * CONFIRMED past the 10 minutes it is held, for the up to a minute until the job marks it), its start at most 24 hours
+     * ago, as undoing takes it; and the caller acts for its barber (a barber: his own bookings only). Else empty, whatever the
+     * reason: she is standing there, the walk-in is added anyway.
+     */
+    private Optional<Appointment> lockedLate(Caller c, UUID bookingId, Instant now) {
+        java.util.function.Predicate<Appointment> his = a -> a.isBooking() && a.shopId().equals(c.shopId())
+                && c.actsFor(a.staffId());
+        // Looked at before locking too, so nobody can lock another salon's rows by guessing ids
+        if (appointments.find(bookingId).filter(his).isEmpty()) {
+            return Optional.empty();
+        }
+        return appointments.lock(bookingId).filter(his).filter(a -> !now.isAfter(a.startsAt().plus(UNDO_NO_SHOW_WITHIN))
+                && (a.status() == AppointmentStatus.NO_SHOW || a.status() == AppointmentStatus.CONFIRMED
+                        && !now.isBefore(a.startsAt().plus(LATE_ALLOWANCE))));
+    }
+
+    /**
+     * She came late to this booking (locked, {@link #lockedLate}) and is being added as a walk-in: as undoNoShow, also by
+     * a barber with walk-in access for his own booking, with words of its own. A "Missed booking" message still waiting doesn't go. For good: the walk-in
+     * cancelled later changes nothing here, since she did come.
+     */
+    private void cameLate(Caller c, Appointment b, Instant now) {
+        boolean closed = b.status() == AppointmentStatus.NO_SHOW
+                ? appointments.undoNoShow(b.id(), AppointmentStatus.CANCELLED_BY_SALON, NO_SHOW_UNDONE, now)
+                : appointments.close(b.id(), AppointmentStatus.CANCELLED_BY_SALON, NO_SHOW_UNDONE, now);
+        if (!closed) {
+            throw changed();   // can't happen under its lock
+        }
+        boolean hadStrike = strikes.remove(b.id());
+        appointments.event(b.id(), now, c.userId(), "CAME_LATE", hadStrike ? "strike removed" : null);
+        if (users.isActive(b.customerId())) {
+            notices.cameLate(b, salonCard(c.shopId()), now);
+        }
     }
 
     /**
@@ -1512,9 +1555,10 @@ public class SalonDayService {
         // A visit priced with a loyalty reward: its percent on those lines, on every read (Loyalty.percents)
         Map<UUID, Integer> rewarded = loyalty.percents(services);
         Map<UUID, String> requested = requestedNames(list);
+        Map<UUID, CancelReasonCode> cancelled = appointments.cancelCodes(list, NO_SHOW_UNDONE);
         return list.stream().map(a -> {
             AppointmentView v = view(a, services.getOrDefault(a.id(), List.of()), customers, now, c,
-                    reminders.get(a.id()));
+                    reminders.get(a.id())).withCancelCode(cancelled.get(a.id()));
             return named(rewarded.containsKey(a.id()) ? v.withLoyalty(rewarded.get(a.id()), false) : v, requested);
         }).toList();
     }

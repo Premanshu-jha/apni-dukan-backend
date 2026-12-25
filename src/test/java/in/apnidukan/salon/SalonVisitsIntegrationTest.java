@@ -366,7 +366,7 @@ class SalonVisitsIntegrationTest {
     }
 
     @Test
-    void theAverageShowsFromFiveRatings() {
+    void theAverageAndWhatTheyPraiseShowFromFiveRatings() {
         for (int i = 1; i <= 5; i++) {
             UUID customer = person();
             UUID b = completedVisit(customer, at("11:00").plus(Duration.ofMinutes(30L * i)));
@@ -376,6 +376,13 @@ class SalonVisitsIntegrationTest {
             Object average = field(field(card(), "rating"), "average");
             if (i < 5) {
                 assertThat(average).isNull();
+                // Nor what they praise: the count only. The salon itself sees it from the first
+                Object shown = field(get("/salons/" + salon, person()).body(), "rating");
+                assertThat(field(shown, "count")).isEqualTo(i);
+                assertThat(field(shown, "average")).isNull();
+                assertThat((List<?>) field(shown, "tags")).isEmpty();
+                assertThat((List<?>) field(field(get("/salon/ratings", owner).body(), "summary"), "tags"))
+                        .extracting(t -> field(t, "count")).containsExactly(i);
             } else {
                 assertThat(average).isEqualTo(4.6);
             }
@@ -1139,6 +1146,15 @@ class SalonVisitsIntegrationTest {
         Map<?, ?> mine = (Map<?, ?>) list.stream().filter(o -> offerId.toString().equals(field(field(o, "offer"), "id")))
                 .findFirst().orElseThrow();
         assertThat(mine.get("bookings")).isEqualTo(1);
+        // Cancelled by the salon it isn't counted; unless he came late to it and was added as a walk-in
+        jdbc.update("UPDATE appointments SET status = 'CANCELLED_BY_SALON' WHERE id = ?", daves);
+        assertThat(broughtBy(offerId)).isEqualTo(0);
+        jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, created_at, "
+                + "updated_at, late_booking_id) SELECT gen_random_uuid(), shop_id, staff_id, 'WALK_IN', starts_at, ends_at, 'COMPLETED', "
+                + "created_by, created_at, updated_at, id FROM appointments WHERE id = ?", daves);
+        assertThat(broughtBy(offerId)).isEqualTo(1);
+        jdbc.update("DELETE FROM appointments WHERE late_booking_id = ?", daves);
+        jdbc.update("UPDATE appointments SET status = 'CONFIRMED' WHERE id = ?", daves);
         Reply ended = post("/salon/offers/" + offerId + "/end", Map.of(), owner);
         assertThat(ended.status()).as(ended.text()).isEqualTo(200);
         assertThat(field(ended.body(), "state")).isEqualTo("ENDED");
@@ -1388,6 +1404,13 @@ class SalonVisitsIntegrationTest {
     /** A moment on Tuesday 10 Nov 2026, India time. */
     private static Instant at(String hhmm) {
         return LocalDate.of(2026, 11, 10).atTime(LocalTime.parse(hhmm)).atZone(INDIA).toInstant();
+    }
+
+    /** The bookings the owner's list says this offer brought. */
+    private Object broughtBy(UUID offerId) {
+        return ((List<?>) get("/salon/offers", owner).body()).stream()
+                .filter(o -> offerId.toString().equals(field(field(o, "offer"), "id"))).findFirst()
+                .map(o -> field(o, "bookings")).orElseThrow();
     }
 
     private int count(String tableAndWhere) {

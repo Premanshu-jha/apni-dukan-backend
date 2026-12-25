@@ -791,7 +791,8 @@ Separately, one request carries at most 200 `serviceIds` and 50 blocks of `hours
 409 `NOT_RATEABLE` before the visit is done, 409 `RATING_CLOSED` after 14 days, 409 `OWN_SALON` for someone working
 in that salon (owner, helper or barber booking it from a customer account), 404 for someone else's booking. Each
 salon's running totals (`salon_rating_totals`) move in the same transaction, so lists never count ratings. Customers
-see the average from 5 ratings on (`average: null` before: the app shows "New"); the salon sees it from the first.
+see the average and the tags from 5 ratings on (`average: null`, `tags: []` before: the app shows "New" and no line of praise;
+with fewer the owner could tell whose word it is); the salon sees both from the first.
 `GET /api/v1/salon/ratings?afterAt=&afterId=` (owner and helpers; 403 `NOT_ALLOWED` for barbers): 30 a page, newest
 first, the first page with the `summary`. A deleted account's comments go; its stars stay in the totals.
 
@@ -802,7 +803,7 @@ closed or not set), `openNow` (null when no hours are set), `closedToday` (weekl
 badge otherwise; the name stays for older apps). One more
 query per page however many salons (`SalonCardStore`). The salon's page (`GET /salons/{id}`) shows the salon's own
 hours (a salon without any yet: from its barbers, as before), `closedDates` within its booking window and its
-`rating` with the tags customers ticked most.
+`rating` with the tags customers ticked most (from 5 ratings on).
 
 **After a visit** (`VisitFollowUpJob`, every minute; rows in `visit_follow_ups`, written in the same statement that
 completes the booking, by the automatic end or Finish):
@@ -953,7 +954,7 @@ already see of a **live** salon (the approved front photo, the approved inside o
 - Without the four `PUBLIC_PHOTOS_*` settings nothing is copied, the page has no photos, and the salons wait in
   `public_photo_checks`. The main bucket as the public one is refused at the start.
 
-**The short link.** `shops.link_code`: 7 random letters and digits without 0, o, 1, l (`LinkCode`), unique, never made from the
+**The short link.** `shops.link_code`: 7 random letters and digits without 0, o, 1, l, at least one a letter (`LinkCode`), unique, never made from the
 shop's number, never changed. The owner's `linkCode` is in `GET /shops/me` (null for a kirana). Capitals work too.
 
 **Before going live** (names only; nobody writes a value anywhere else than in the two dashboards):
@@ -2123,9 +2124,16 @@ thank-you goes on WhatsApp, through MSG91; everything else about walk-ins is as 
 - **Sending:** `Msg91WhatsApp` (helpdesk module) is the `WhatsAppProvider` when `WHATSAPP_PROVIDER=msg91` (`CloudApiWhatsApp`
   otherwise, the default). One JSON request per number to `WHATSAPP_MSG91_URL` (default MSG91's
   `https://api.msg91.com/api/v5/whatsapp/whatsapp-outbound-message/bulk/`), header `authkey`, our queue row's id as `CRQID`,
-  the values as `body_1` (salon) and `body_2` (salon code). `ClozestTemplates` says every other kind and every plain text is
+  the values as `body_1` (salon) and `body_2` (the salon's link code, see "The link in the thank-you"). `ClozestTemplates` says every other kind and every plain text is
   not set up, so nothing else is ever asked of MSG91. 2xx with `hasError`: FAILED; no answer, 502, 504, or 2xx without a
   `request_id`: UNKNOWN, never sent again.
+- **The link in the thank-you:** the approved text has `https://clozest.in/?from={{2}}`; the value is `shops.link_code` (`87v5vig`),
+  which our website takes to `/s/87v5vig`, the salon's own page. It is read from the salon's row when the message goes
+  (`WalkInWhatsAppStore.salon`), never kept in the queue: a message queued before gets it too. A code without a letter (new ones
+  always have one) would be read as a number: that salon's number (`shop_code`) goes, which opens the home page, as in
+  every message sent before. `GET /salons/by-code/{code}` takes a link code
+  as well as a number, with the same answers, for the app that opens such a link itself. **Deploy:** the website that knows link codes first, then the backend; **rolling back:** the backend
+  first, and the website only if it must (messages already sent with a link code would open the home page). No migration.
 - **The day's people:** `WHATSAPP_DAILY_PEOPLE` (250) different people in any 24 hours, all salons together
   (`whatsapp_day_people`, one row per phone). Counted in `WalkInWhatsApp.countPerson` under the advisory lock 7307
   (`WalkInWhatsAppStore.DAY_LOCK`), taken after the person's lock (7306), in the transaction that marks the message as asked;
@@ -4728,6 +4736,24 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `GET /salon/customers/{id}/whatsapp` | `wishedOn` always null | partner app: take the line off |
 | `PUT /salons/{id}/messages`, `/offer-messages` | their own 60 a minute | none |
 
+### API changes for a customer who came late (V296, V297; deploy the backend first; old apps keep working)
+
+A walk-in added from a missed booking (`lateBookingId`) means she came: in the same transaction the missed mark and its strike go,
+for good. The owner and helpers do it for any booking, staff with walk-in access for their own only (as the partner app shows
+it; another's: just the walk-in). She is told (type `BOOKING_NO_SHOW_UNDONE`, its own words; a "Missed booking" message
+still waiting is cancelled). The booking's row is locked before any barber's, as reassigning does; NO_SHOW, or CONFIRMED past its 10
+minutes (the job marks once a minute), at most 24 hours after its start. Anything else: the walk-in is added and nothing else changes.
+The booking stays `CANCELLED_BY_SALON` / "No-show undone" for installed apps; `appointments.late_booking_id` on the walk-in says why.
+These are left out of the history's counts and our own daily `visits` by status (`NOT_CAME_LATE`), and still count as brought by
+an offer, a card or an ad (`NOT_CANCELLED`): she booked and came. Whatever waited to be sent about the booking is cancelled.
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /salon/walk-ins` | takes `lateBookingId`; the answer has it when the mark went, else null | partner app: send it from "Add as walk-in" on a missed booking, only once this is live (an older backend refuses unknown fields) |
+| the salon's appointments (`/salon/day`, `/salon/history`, ...) | add `cancelReasonCode` (`CAME_LATE`, `NO_SHOW_UNDONE`, null) and `lateBookingId`; tags from before match nothing | partner app: "Came late" |
+| a customer's booking | `cancelReasonCode` may be `CAME_LATE` | customer app: its own words |
+| a visit named to support (ticket messages, the support chat) | adds `cancelReasonCode` | admin website: "came late" |
+
 ### API changes after the first real walk (V295; deploy the backend first; old apps keep working)
 
 | Call | Now | What the apps should do |
@@ -5860,6 +5886,10 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V296, V297** (a walk-in from a missed booking): an empty, nullable column with a key on `appointments` (no rewrite, no scan), then
+its unique index CONCURRENTLY (as V24). An older server ignores the column: bookings linked meanwhile read "No-show undone" there.
+Rolling back with a partner app out that sends `lateBookingId`: that walk-in is refused (400), so the partner app goes back first.
 
 **V295** (walk-ins with an invitation): a column with a constant default on `shop_invites` (no rewrite). An older server ignores it:
 invitations accepted while it runs give no walk-in access. **Rolling back** to a server from before V295 with a partner app out that

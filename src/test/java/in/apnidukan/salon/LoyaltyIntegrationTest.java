@@ -233,6 +233,24 @@ class LoyaltyIntegrationTest {
         assertThat(count("loyalty_rewards WHERE status = 'USED'")).isZero();
     }
 
+    /** The missed booking brings no visit; the walk-in one, for its number, not for her account (as any walk-in). */
+    @Test
+    void cameLateAndAddedAsAWalkInCountsOnceNeverTwice() {
+        UUID venu = person("Venu");
+        Instant at = india("2026-12-18T11:00");
+        UUID booked = id(book(venu, at, null));
+        CLOCK.set(at.plus(Duration.ofMinutes(12)));
+        autoEnd.runOnce();
+        Reply w = call(HttpMethod.POST, "/salon/walk-ins", Map.of("serviceIds", List.of(haircut), "staffId", ravi.toString(),
+                "phone", PHONE, "lateBookingId", booked.toString()), owner, UUID.randomUUID());
+        id(w);
+        assertThat(map(w.body())).containsEntry("lateBookingId", booked.toString());
+        finish(at.plus(Duration.ofMinutes(12)));
+        assertThat(sinceLastReward("P" + PHONE)).isEqualTo(1);
+        assertThat(sinceLastReward("U" + venu)).isZero();
+        assertThat(count("loyalty_visits")).isEqualTo(1);
+    }
+
     @Test
     void theCustomerAppsFreeTimesShowTheRewardsTotalAndHoldNothing() {
         UUID venu = person("Venu");

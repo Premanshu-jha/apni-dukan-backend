@@ -38,10 +38,11 @@ public class SalonEtags {
 
     /**
      * The number goes up whenever the day's answer gets a new field: a tag from the server before it then matches
-     * nothing, and the app gets the whole new answer. day2: mayAddWalkIns.
+     * nothing, and the app gets the whole new answer. day2: mayAddWalkIns; day3 and
+     * upcoming2: cancelReasonCode, lateBookingId.
      */
-    public static final String DAY = "day2";
-    public static final String UPCOMING = "upcoming";
+    public static final String DAY = "day3";
+    public static final String UPCOMING = "upcoming2";
 
     /** "s1-<validUntil, epoch seconds>-<fingerprint>", quoted as HTTP wants. */
     private static final Pattern OURS = Pattern.compile("\"s1-(\\d{1,12})-([0-9a-f]{32})\"");

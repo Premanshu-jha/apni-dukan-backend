@@ -29,11 +29,12 @@ public class SalonProfileFacts implements ProfileFacts {
     @Override
     @Transactional(readOnly = true)
     public Section about(UUID userId) {
-        List<String> lines = jdbc.query("SELECT a.booking_no, s.name, a.starts_at, a.status FROM appointments a "
+        List<String> lines = jdbc.query("SELECT a.booking_no, s.name, a.starts_at, a.status, "
+                        + in.apnidukan.salon.repo.AppointmentStore.NOT_CAME_LATE + " AS as_it_says FROM appointments a "
                         + "JOIN shops s ON s.id = a.shop_id WHERE a.customer_id = ? AND a.kind = 'BOOKING' "
                         + "ORDER BY a.starts_at DESC, a.id LIMIT " + LATEST,
                 (rs, i) -> rs.getString("booking_no") + " at " + rs.getString("name") + ", "
-                        + WHEN.format(rs.getTimestamp("starts_at").toInstant()) + ": " + status(rs.getString("status")),
+                        + WHEN.format(rs.getTimestamp("starts_at").toInstant()) + ": " + (rs.getBoolean("as_it_says") ? status(rs.getString("status")) : "came late, added as a walk-in"),
                 userId);
         return lines.isEmpty() ? null : new Section(30, "Latest bookings", lines);
     }

@@ -158,8 +158,9 @@ public class SalonAdStore {
         return jdbc.queryForObject("""
                 WITH f AS (SELECT ?::timestamptz AS since, ?::timestamptz AS until), booked AS MATERIALIZED (
                     SELECT a.customer_id, a.created_at FROM appointments a, f WHERE a.shop_id = ? AND a.kind = 'BOOKING'
-                        AND a.starts_at >= f.since AND a.created_at < f.until AND (a.status NOT IN ('CANCELLED_BY_CUSTOMER',
-                            'CANCELLED_BY_SALON') OR a.updated_at >= f.until)),
+                        AND a.starts_at >= f.since AND a.created_at < f.until AND (""" + AppointmentStore.NOT_CANCELLED
+                + """
+                         OR a.updated_at >= f.until)),
                 people AS MATERIALIZED (
                     SELECT CASE WHEN d.opened_at < f.until THEN d.opened_at ELSE d.opened_before_at END AS opened_at,
                         CASE WHEN d.link_at < f.until THEN d.link_at ELSE d.link_before_at END AS link_at,

@@ -1201,7 +1201,7 @@ checked by Lakshmi (language reviewer, `lakshmi/grow-pro-notices`; the `_NEWONE`
 | P.7a | Neha's 1b: the trial's end and the hiding, no plan picked | `SUBSCRIPTION_ENDED` with `SUBSCRIPTION_ENDED_PICK` ("Your free trial has ended" / "Pick your plan and pay in Clozest by {payBy}, or customers won't find your salon from the next day.") and `SUBSCRIPTION_HIDDEN` with `SUBSCRIPTION_HIDDEN_PICK`: no plan, no price. In all six languages (Lakshmi). A plan picked (a checkout made): its plan and price, as before | PNT, SIT `ownersAreToldAWeekBefore…`, `aTrialSalonThatPickedAPlan…` | OK-tested |
 | P.8 | Prices over ₹999 (P11) | Indian grouping everywhere a message names a price or takings: ₹1,999; ₹12,450; ₹1,00,000 (AutoPay on, paid, failed, ended, hidden, the approval's trial line, the Monday summary) | PNT `rupeesAreGrouped…`, PCIT (₹1,999) | OK-tested |
 | P.9 | A walk-in's WhatsApp come-back with several services | The names joined with the walk-in's language's "and" (list.and: hi "और", te ", "), not the English "and" | VRT | OK-tested |
-| P.10 | A customer opens clozest.in/?from=1001 (a walk-in's first WhatsApp message) | `GET /salons/by-code/1001` → `{"id": …}`, then the salon's page; the link itself carries the numeric shop_code, never the UUID (Kiran's `fix/panel-kiran`, WWIT checks the exact URL) | BIT `aSalonsNumberFindsItsIdForTheCustomerApp` | OK-tested |
+| P.10 | A customer opens clozest.in/?from=1001 (a walk-in's first WhatsApp message) | `GET /salons/by-code/1001` → `{"id": …}`, then the salon's page; the link carried the numeric shop_code (since 25 Dec 2026 the link code: 46.1, 46.6), never the UUID (Kiran's `fix/panel-kiran`, WWIT checks the exact URL) | BIT `aSalonsNumberFindsItsIdForTheCustomerApp` | OK-tested |
 | P.11 | A wrong number in the link (letters, 1000 or below, 13+ digits) | 400 `VALIDATION_FAILED` (`code`) | BIT same | OK-tested |
 | P.12 | An unknown number, a kirana's, a suspended salon's | 404 `SALON_NOT_FOUND` | BIT same | OK-tested |
 | P.13 | The salon is hidden for not paying, then pays | 404 `SALON_NOT_FOUND` while hidden; found again once paid | SIT `aLapsedSalonIsHidden…` | OK-tested |
@@ -1645,7 +1645,7 @@ TNI = TeamNotificationsIntegrationTest.
 | 34.74 | A live salon sends new photos; our team fixes one; approves early; the owner replaces it | Customers keep the approved ones; PHOTOS_NOT_CHECKED; new ones show only after approval; replaced rows go | SPLI `customersGoOnSeeingTheApprovedPhotos…`, `aLiveSalonTakesAPhotoAway…` | OK-tested |
 | 34.75 | Approve and send back at the same moment; the owner or a salon's own member sets a level | One of the two counts; 403 / OWN_SHOP | SPLI `ofTwoDecisionsAtTheSameMoment…`, `onlyOurTeamSetsALevel…` | OK-tested |
 | 34.76 | A salon adds a trade licence; one it added before; a kirana's | 409 LICENCE_NOT_NEEDED; never read, reminded or badged, can be removed; a kirana's unchanged | LCI `aSalonsLicenceIsNeverAskedFor…`, SVI `aLicenceASalonAddedBefore…`, `ShopRecheckTest` | OK-tested |
-| 34.77 | A walk-in with today's yes, on Start; its services end; the next visit | The thank-you goes at the end (salon, code), once per salon ever; no monthly count | WWI `theThankYouGoesWhenTheServicesEnd…` | OK-tested |
+| 34.77 | A walk-in with today's yes, on Start; its services end; the next visit | The thank-you goes at the end (salon, its link code), once per salon ever; no monthly count | WWI `theThankYouGoesWhenTheServicesEnd…` | OK-tested |
 | 34.78 | Finished early; a kept walk-in started 5 minutes late | At Finish; at the new end | WWI `aFinishedWalkInIsThankedThen…` | OK-tested |
 | 34.79 | The number has an account; the visit is cancelled; it ends at 21:15 | HAS_APP; not sent; at 10:00 the next day | WWI `noThankYouToANumberWithAnAccount…` | OK-tested |
 | 34.80 | Old words (17 Dec), none, V1; a birthday from an older app; the old kinds waiting | Kept but no thank-you / 400 / ignored / SKIPPED RETIRED | WWI `aYesStaysUntilAnUntick…`, `theKindsThatWentAreNeverSent`, `aWalkInsBirthdayIsNotKeptAnyMore` | OK-tested |
@@ -1664,7 +1664,7 @@ beside them, learned only from a report of our own message naming both.
 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
-| 34.86 | A thank-you is due | One call to MSG91: JSON body, one number, CRQID = our message id, body_1 salon, body_2 its code, `authkey` header, no query string; SENT with MSG91's request id | M91 `theThankYouGoesAsOneNumber…`, M91I `theThankYouGoesThroughMsg91…` | OK-tested |
+| 34.86 | A thank-you is due | One call to MSG91: JSON body, one number, CRQID = our message id, body_1 salon, body_2 its link code, `authkey` header, no query string; SENT with MSG91's request id | M91 `theThankYouGoesAsOneNumber…`, M91I `theThankYouGoesThroughMsg91…` | OK-tested |
 | 34.87 | MSG91 answers 2xx with hasError; 2xx without request_id, not JSON or empty; 502/504; no answer | FAILED (clear, the day's person given back); UNKNOWN, never sent again, counts kept | M91 `hasErrorIsAClearRefusal…`, `gatewaysAndNoAnswer…`, M91I `aClearRefusalGivesBack…` | OK-tested |
 | 34.88 | MSG91 answers 429 or 500/503; 400/401/403 | Tried again later; FAILED | M91 `gatewaysAndNoAnswer…` | OK-tested |
 | 34.89 | Anything but a template through MSG91 (a STOP reply, START's T4, support's replies, media) | Never asked: NOT_SET_UP in the queue; NOT_WITH_MSG91 without a call | M91 `onlyTemplatesGoThroughMsg91…` | OK-tested |
@@ -2154,3 +2154,55 @@ Tests: `SOI` = `ShopOwnershipIntegrationTest`, `SBI` = `SalonBookingIntegrationT
 | 45.15 | The owner switches walk-ins on and off at a waiting invitation, also with the day's 20 used up | Changed each time; the 20 aren't touched; a new number is 429 | SOI `changingTheWalkIns…` | OK-tested |
 | 45.16 | The messages to the person invited and to the owner, with and without walk-ins | With: they see everyone's day | SOI `theMessagesSay…`, `NoticeTextsTest` | OK-tested |
 | 45.17 | A phone holds the day's tag from the server before, or from before the access changed | 200 with the new answer, never a 304 | `SalonScaleIntegrationTest` `whoMayAddWalkIns…` | OK-tested |
+
+## 46. The salon's own page from the WhatsApp thank-you (`feat/whatsapp-salon-link-2026-12`)
+
+Tests: `WWI` = `WalkInWhatsAppIntegrationTest`, `M91I` = `Msg91WhatsAppIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 46.1 | A thank-you goes to a walk-in of the salon with the code `87v5vig` | Values: the approved name, `87v5vig` (`https://clozest.in/?from=87v5vig`), both of that salon | WWI `theThankYouGoesWhen…`, M91I `theThankYouGoesThroughMsg91…` | OK-tested |
+| 46.2 | It was queued by the server before | The queue holds the name only: the link code goes | WWI `aThankYouQueuedBefore…` | OK-tested |
+| 46.3 | The salon's code is digits only | Its number goes: the home page, as before | WWI `aSalonWhoseLinkCode…` | OK-tested |
+| 46.4 | A new shop's code comes out digits only | Made again | `LinkCodeTest` `neverDigitsOnly` | OK-tested |
+| 46.5 | The salon is suspended, sent back, closed or hidden for not paying when it is due | Not sent (`SALON_NOT_LIVE`, `UNPAID`), as before | WWI `aSalonThatIsNotLiveSendsNothing` | OK-tested |
+| 46.6 | The app opens `?from=87v5vig` itself: `GET /salons/by-code/87v5vig`, capitals too | `{"id": …}`, nothing more, as for its number | `SalonBookingIntegrationTest` `aSalonsLinkCodeFinds…` | OK-tested |
+| 46.7 | A made-up code; a kirana's; a salon not live, hidden for not paying, or a test salon | One and the same 404 `SALON_NOT_FOUND`; letters or a length no code has: 400 | same, `aTestSalonIsThere…`, `SubscriptionIntegrationTest` | OK-tested |
+| 46.8 | Somebody tries codes one after the other | 60 salon reads a minute, found or not, then 429 | `SalonBookingIntegrationTest` `aSalonsNumberCounts…` | OK-tested |
+
+## 47. Came late, still served (V296, V297; `feat/came-late-2026-12`)
+
+Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, `ANI` = `AnalyticsIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 47.1 | Walk-in from her missed booking; the owner only looks and goes back | Mark and strike go, `CAME_LATE` in both apps, one message, the waiting "Missed" one cancelled; nothing | SBI `aWalkInAddedFrom…` | OK-tested |
+| 47.2 | "Missed" went already; three strikes had paused her booking | It stays, the new one follows; she may book at once | SBI `theMissedMessageThatWent…` | OK-tested |
+| 47.3 | Kept for later today; she isn't there then | The mark goes when it is added; a missed walk-in, no strike | SBI `aWalkInKeptForLater…` | OK-tested |
+| 47.4 | She leaves first, or it was the wrong booking: the walk-in is cancelled; then she comes | The mark doesn't come back, no second message; an ordinary walk-in | SBI `cancellingTheWalkIn…` | OK-tested |
+| 47.5 | An older partner app, or New walk-in on purpose; missed before this was live | Still missed; "Undo no-show" as before | SBI `anOrdinaryWalkIn…` | OK-tested |
+| 47.6 | Staff with walk-in access, his own booking; a colleague's; without access; he cancels it in the chair | Yes, but no "Undo no-show"; the walk-in only, still missed; 403; the owner is told | SBI `staffWithWalkInAccess…` | OK-tested |
+| 47.7 | Undone or linked already, over 24 hours, another salon's, not missed, unknown | The walk-in is added, `lateBookingId` null, nothing else changes | SBI `aBookingThatCantBe…` | OK-tested |
+| 47.8 | The barber is busy | 409; still missed, strike and message as they were | SBI `aWalkInThatFails…` | OK-tested |
+| 47.9 | The same tap twice at once | One walk-in, one message, the same answer | SBI `theSameTapTwice…` | OK-tested |
+| 47.10 | Two people at once; "Undo no-show" at the same moment | Linked once, told once; one of the two | SBI `twoPeopleAtOnce…` | OK-tested |
+| 47.11 | The 10 minutes are over, the job hasn't marked it; it is marking it | Came late, no strike; waits, then takes the fresh mark away | SBI `aBookingAboutToBe…`, `aWalkInWaitsForTheJob…` | OK-tested |
+| 47.12 | The owner's numbers; ours; support | One visit at the walk-in's price, no cancellation; "came late, added as a walk-in" | SBI `aWalkInAddedFrom…`, ANI `aBookingSheCameLateTo…` | OK-tested |
+| 47.13 | Loyalty, with her number on the walk-in | Counts once, for the number; not for her account | LOI `cameLateAndAdded…` | OK-tested |
+| 47.14 | An offer, a card or an ad brought the booking she came late to | Still counted as brought, once; one the salon cancelled isn't | `SalonVisitsIntegrationTest`, `SalonOwnCardsIntegrationTest`, `SalonAdsIntegrationTest` | OK-tested |
+| 47.15 | Not marked missed yet, with its reminder still waiting to be sent | Everything waiting about the booking is cancelled; only the new message goes | SBI `aBookingAboutToBe…` | OK-tested |
+
+## 48. What customers praise, from five ratings on (`feat/praise-from-five-2026-12`)
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 48.1 | A salon has 1 to 4 ratings with tags; the fifth comes | `tags: []`, `average: null`, the count; then both | `SalonVisitsIntegrationTest` `theAverageAndWhat…`, `VisitRulesTest` | OK-tested |
+| 48.2 | The owner's own ratings list with 1 to 4 | The average and the tags, as before | same | OK-tested |
+| 48.3 | An installed customer app gets `tags: []` | No line of praise on the salon's page, as for a salon nobody praised | read in the app (`SalonPage`) | OK |
+
+## 49. The tick's words with the link to the salon's page
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 49.1 | A yes under today's words; under those of 21 Dec 2026 (given before, or from an older partner app) | The tick is offered, the one thank-you goes; each yes keeps its version, also at the next visit | WWI `aYesUnderTodaysWords…` | OK-tested |
+| 49.2 | The words of 17 Dec; `V1` | No tick, no thank-you; `V1` refused for a new yes | same | OK-tested |

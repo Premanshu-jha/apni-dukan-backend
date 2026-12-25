@@ -418,10 +418,17 @@ public class CustomerStore {
      * The words of 21 Dec 2026 ("18 or older and OK with one WhatsApp thank-you from Clozest for this salon, after this
      * visit, with a link to book in the Clozest app"): the thank-you, the only WhatsApp message to walk-ins.
      */
-    public static final String WORDS_CURRENT = "2026-12-21";
+    public static final String WORDS_LINK_TO_APP = "2026-12-21";
+    /**
+     * Today's words: the same one thank-you, "with a link to this salon's page". The day they went live; the only place it
+     * stands in the backend (the partner app's WA_WORDS says the same).
+     */
+    public static final String WORDS_CURRENT = "2026-12-25";
+    /** The words that cover the thank-you. A yes keeps the version it was given under, and counts as long as it is here. */
+    public static final java.util.Set<String> WORDS_THANK_YOU = java.util.Set.of(WORDS_LINK_TO_APP, WORDS_CURRENT);
     /** The versions an app may send (an app without the new screens sends none: the first words). */
     public static final java.util.Set<String> WORDS = java.util.Set.of(WORDS_REMINDERS_ONLY,
-            WORDS_REMINDERS_AND_BIRTHDAYS, WORDS_CURRENT);
+            WORDS_REMINDERS_AND_BIRTHDAYS, WORDS_LINK_TO_APP, WORDS_CURRENT);
 
     /**
      * A salon's yes for a number (its latest walk-in row): the words' version, the language of whoever ticked (the
@@ -429,9 +436,9 @@ public class CustomerStore {
      */
     public record WhatsAppYes(String words, String language, Instant at) {
 
-        /** The words cover the thank-you: only those of 21 Dec 2026 (POOJA-WORDING-2026-12-21-WHATSAPP, 2). */
+        /** The words cover the thank-you: those of 21 Dec 2026 and today's ({@link #WORDS_THANK_YOU}). */
         public boolean thankYou() {
-            return WORDS_CURRENT.equals(words);
+            return WORDS_THANK_YOU.contains(words);
         }
     }
 

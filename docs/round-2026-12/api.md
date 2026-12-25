@@ -265,7 +265,9 @@ included). No feature is removed; the channel changes. `WalkInWhatsApp`, its que
 `(kind, ref_id)`), its checks just before each send, and STOP/START stay.
 
 ### The thank-you (`THANK_YOU`, built)
-- **Every plan**, Start and the trial included. Template `clozest_thank_you`: {1} salon, {2} salon code (its link). It carries
+- **Every plan**, Start and the trial included. Template `clozest_thank_you`: {1} salon, {2} the salon's link code (`shops.link_code`, in
+  `https://clozest.in/?from={{2}}`; our website takes it to `/s/<link code>`. Its number, `shops.shop_code`, for a code without a
+  letter, and in messages sent before 25 Dec 2026: the home page). It carries
   the notice line ("You get this because you said yes at the salon. Privacy: https://clozest.in/privacy") and "Reply STOP to
   stop", so it has no first-message form.
 - Queued when a walk-in with a number is added under a yes in **the words of 21 Dec 2026** (`waWords: "2026-12-21"`). It goes
@@ -279,10 +281,12 @@ included). No feature is removed; the channel changes. `WalkInWhatsApp`, its que
   plans view's `whatsAppCaps`, `trialWhatsAppCap` and `whatsAppCap` answer 0 for older apps.
 
 ### The tick (walk-in form)
-- `waWords`: `"2026-12-21"` (today's words, the thank-you). `"2026-12-17"` (today's live partner app) is still accepted and
+- `waWords`: today's words (`CustomerStore.WORDS_CURRENT`, the day they went live: "with a link to this salon's page") or
+  `"2026-12-21"` ("a link to book in the Clozest app", an older partner app): the thank-you, under both. A yes keeps the version it
+  was given under. An older server refuses today's words (400), so the backend goes live first and the partner app goes back first. `"2026-12-17"` (today's live partner app) is still accepted and
   kept, but covers nothing that goes on WhatsApp now; none or `"V1"` with a new yes: 400.
 - `POST /salon/walk-ins/number`: `available` is true on every plan once WhatsApp is set up; `capUsedUp` and `birthday` always
-  null. `whatsApp`: `YES` only under today's words, `YES_OLD_WORDS` under older ones.
+  null. `whatsApp`: `YES` under either of those words, `YES_OLD_WORDS` under older ones.
 - **Walk-ins' birthdays aren't kept** (V270 erased them, DPDP s. 8(7)): `birthdayMonth`/`birthdayDay` on the walk-in are ignored;
   `PUT /salon/customers/{id}/birthday` answers 409 `BIRTHDAY_NOT_KEPT`; the customer's page shows none for a walk-in. App
   customers' own birthdays stay.

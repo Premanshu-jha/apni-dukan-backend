@@ -579,12 +579,12 @@ public class WalkInWhatsApp implements WhatsAppReplies, in.apnidukan.common.cont
             return Decision.skip("NOT_SET_UP");
         }
         // Its template names the salon by its APPROVED name (a rename waiting for its check never goes out; Sneha's H2)
-        // and its code (clozest.in/?from=<code>), and carries the notice line and STOP
+        // and its link (clozest.in/?from=<link code>, read now: never kept with the message), and carries the notice line and STOP
         String name = approvedNames.approvedName(m.shopId()).orElse(m.params().isEmpty() ? "" : m.params().get(0));
         if (badValue(name)) {
             return Decision.skip("BAD_VALUE");
         }
-        List<String> values = List.of(name, Long.toString(salon.get().code()));
+        List<String> values = List.of(name, salon.get().from());
         // The day's different people, all salons together: the last check, so a message that won't go takes no room
         Decision full = countPerson(m, now);
         if (full != null) {

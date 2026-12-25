@@ -8,6 +8,7 @@ import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.AppointmentKind;
 import in.apnidukan.salon.domain.AppointmentStatus;
 import in.apnidukan.salon.domain.BlockType;
+import in.apnidukan.salon.domain.CancelReasonCode;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.domain.BookedService;
@@ -184,7 +185,8 @@ public final class BookingResponses {
      * @param count   how many customers rated it
      * @param average average stars to one decimal; null until it has 5 ratings ("New"), so one early rating can't
      *                define it
-     * @param tags    what customers said went well, most mentioned first; only tags someone ticked
+     * @param tags    what customers said went well, most mentioned first; only tags someone ticked; to customers empty
+     *                until it has 5 ratings, like the average
      */
     public record RatingSummary(int count, Double average, List<TagCount> tags) {
 
@@ -434,12 +436,6 @@ public final class BookingResponses {
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
                               String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode) {
 
-        /** Why it was cancelled, where the app has words of its own. */
-        public enum CancelReasonCode {
-            /** It was a no-show, and the salon took that back: the strike is gone. */
-            NO_SHOW_UNDONE
-        }
-
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink,
@@ -532,6 +528,10 @@ public final class BookingResponses {
      * @param requestedStaffId the barber the customer asked for ("Requested"), also after the booking was given to
      *                     someone else; null for any barber, walk-ins and blocks
      * @param requestedStaffName his name
+     * @param cancelReasonCode a booking that was missed, and the salon took that back: how ({@link CancelReasonCode}); null
+     *                     for anything else
+     * @param lateBookingId a walk-in added from a missed booking (WalkIn.lateBookingId) that no longer counts as missed: that
+     *                     booking; null for anything else
      */
     public record AppointmentView(UUID id, AppointmentKind kind, BlockType blockType, UUID staffId,
                                   AppointmentStatus status, Instant startsAt, Instant endsAt, Instant startedAt,
@@ -539,14 +539,15 @@ public final class BookingResponses {
                                   String customerName, String customerPhone, String guestName,
                                   String cancelReason, UUID closureId, boolean notStarted, Instant noShowFrom,
                                   boolean addedByMe, Instant whatsAppReminderAt, boolean loyaltyKept,
-                                  UUID requestedStaffId, String requestedStaffName) {
+                                  UUID requestedStaffId, String requestedStaffName,
+                                  CancelReasonCode cancelReasonCode, UUID lateBookingId) {
 
         /** The answer of the walk-in just added: the reward's percent on its lines, and whether it was kept. */
         public AppointmentView withLoyalty(Integer percent, boolean kept) {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, ServiceLine.withLoyalty(services, percent), bookingNo, customerName,
                     customerPhone, guestName, cancelReason, closureId, notStarted, noShowFrom, addedByMe,
-                    whatsAppReminderAt, kept, requestedStaffId, requestedStaffName);
+                    whatsAppReminderAt, kept, requestedStaffId, requestedStaffName, cancelReasonCode, lateBookingId);
         }
 
         /** With the name of the barber the customer asked for. */
@@ -554,7 +555,15 @@ public final class BookingResponses {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
                     closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
-                    name);
+                    name, cancelReasonCode, lateBookingId);
+        }
+
+        /** With the reason's code. */
+        public AppointmentView withCancelCode(CancelReasonCode code) {
+            return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
+                    startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
+                    closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
+                    requestedStaffName, code, lateBookingId);
         }
 
         public static AppointmentView of(Appointment a, List<BookedService> services, String customerName,
@@ -571,7 +580,7 @@ public final class BookingResponses {
                     customerName, customerPhone, a.guestName(), a.cancelReason(), a.closureId(),
                     notStarted, a.kind() == AppointmentKind.BLOCK ? null : noShowFrom,
                     viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt, false,
-                    a.requestedStaffId(), null);
+                    a.requestedStaffId(), null, null, a.lateBookingId());
         }
     }
 

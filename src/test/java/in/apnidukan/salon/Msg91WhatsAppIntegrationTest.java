@@ -175,7 +175,7 @@ class Msg91WhatsAppIntegrationTest {
         owner = person("Owner");
         salon = UUID.randomUUID();
         TestData.salon(jdbc, salon, owner);
-        jdbc.update("UPDATE shops SET status = 'APPROVED', name = 'Sharma Hair' WHERE id = ?", salon);
+        jdbc.update("UPDATE shops SET status = 'APPROVED', name = 'Sharma Hair', link_code = '87v5vig' WHERE id = ?", salon);
         haircut = id(post("/salon/services", Map.of("name", "Haircut", "durationMinutes", 30, "pricePaise", 15000),
                 owner));
         Reply hours = put("/salon/hours", Map.of("days", week()), owner);
@@ -199,7 +199,7 @@ class Msg91WhatsAppIntegrationTest {
         JsonNode one = sent.path("payload").path("template").path("to_and_components").path(0);
         assertThat(one.path("to").path(0).asString()).isEqualTo("91" + PHONE);
         assertThat(one.path("components").path("body_1").path("value").asString()).isEqualTo("Sharma Hair");
-        assertThat(one.path("components").path("body_2").path("value").asString()).isEqualTo(Long.toString(shopCode()));
+        assertThat(one.path("components").path("body_2").path("value").asString()).isEqualTo("87v5vig");
         assertThat(sent.path("payload").path("template").path("name").asString()).isEqualTo("clozest_thank_you");
         assertThat(jdbc.queryForObject("SELECT status || ' ' || provider_id FROM whatsapp_messages WHERE id = ?",
                 String.class, ours)).isEqualTo("SENT req-1");
@@ -637,11 +637,6 @@ class Msg91WhatsAppIntegrationTest {
                 h.set("X-Clozest-Webhook-Secret", secret);
             }
         }).contentType(MediaType.APPLICATION_JSON).body(body).exchange((rq, res) -> read(res));
-    }
-
-    private long shopCode() {
-        Long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, salon);
-        return code == null ? 0 : code;
     }
 
     private UUID person(String name) {

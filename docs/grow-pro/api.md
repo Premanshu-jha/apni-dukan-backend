@@ -660,15 +660,17 @@ account, the shop; never a phone or an email), and the deletion in the ticket's 
 | Monday summary | no | no | yes | yes | no | no |
 | Call me back | no | no | yes | yes | no | no |
 
-## 9. Customer app: a salon by its number (for clozest.in/?from=) — built (Rahul, `fix/panel-rahul`)
+## 9. Customer app: a salon by its number (for clozest.in/?from=; new WhatsApp messages carry the link code instead) — built (Rahul, `fix/panel-rahul`)
 
-`GET /api/v1/salons/by-code/{code}` — signed in (any customer; 401 without). `{code}` is the salon's number
-(`shops.shop_code`, as in the walk-in's first WhatsApp message, clozest.in/?from=1001). Answer 200:
+`GET /api/v1/salons/by-code/{code}` — signed in (any customer; 401 without). `{code}` is the salon's link code
+(`shops.link_code`, as in the WhatsApp thank-you, clozest.in/?from=87v5vig; capitals too) or its number
+(`shops.shop_code`, as in messages sent before 25 Dec 2026, clozest.in/?from=1001), with the same answers for both. Answer 200:
 
 ```json
 {"id": "6f1c…"}
 ```
-- 400 `VALIDATION_FAILED` (`details.code`): not 1 to 12 digits 0-9, or below 1001. Refused before anything is counted.
+- 400 `VALIDATION_FAILED` (`details.code`): not a link code (7 letters and digits without 0, o, 1, l, at least one a letter) and not 1 to 12 digits
+  0-9 from 1001. An older server refuses every link code so. Refused before anything is counted.
 - 404 `SALON_NOT_FOUND`: no shop with that number, a shop that isn't a salon, not approved (draft, waiting for the
   visit, suspended), or hidden for not paying (the salon list leaves it out too; while payments aren't set up nothing
   is hidden for it).
