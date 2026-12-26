@@ -8,8 +8,10 @@ import in.apnidukan.salon.api.SalonPageViews.SetGoodToKnow;
 import in.apnidukan.salon.api.SalonPageViews.SetKnownFor;
 import in.apnidukan.salon.api.SalonPageViews.SetLandmark;
 import in.apnidukan.salon.api.SalonPageViews.SetSays;
+import in.apnidukan.salon.api.SalonPageViews.ShownAsWoman;
 import in.apnidukan.salon.service.SalonPages;
 import jakarta.validation.Valid;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -20,7 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 /**
- * The partner app: "Your salon's page". The owner's only (403 OWNER_ONLY), from sign-up on. Every save answers with the whole page;
+ * The partner app: "Your salon's page". The owner's only (403 OWNER_ONLY), from sign-up on; but "shown-as-woman" is for
+ * each of the staff. Every save answers with the whole page;
  * 409 PAGE_CHANGED when the version sent isn't the one there is.
  */
 @RestController
@@ -57,7 +60,19 @@ public class SalonPageController {
         return pages.goodToKnow(me(), body.version(), body.goodToKnow(), body.womenStaff());
     }
 
-    /** What is near the door, 2 to 60 letters. 400 PAGE_TEXT_REFUSED. */
+    /** For anybody who works in a salon, about themselves: whether customers see "Woman" under their name. */
+    @GetMapping("/shown-as-woman")
+    public ShownAsWoman shownAsWoman() {
+        return pages.shownAsWoman(me());
+    }
+
+    /** "Take it off", by herself. Safe to repeat. */
+    @DeleteMapping("/shown-as-woman")
+    public ShownAsWoman notAWoman() {
+        return pages.notAWoman(me());
+    }
+
+    /** What is near the door, 2 to 60 letters. 400 PAGE_TEXT_REFUSED; 409 LANDMARK_TAKEN_OFF: our team took these words off. */
     @PutMapping("/landmark")
     public PageView landmark(@Valid @RequestBody SetLandmark body) {
         return pages.landmark(me(), body.version(), body.landmark());

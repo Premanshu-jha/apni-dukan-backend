@@ -8,6 +8,7 @@ import in.apnidukan.salon.api.SalonPageViews.NewWords;
 import in.apnidukan.salon.api.SalonPageViews.PageView;
 import in.apnidukan.salon.api.SalonPageViews.SalonAsCustomer;
 import in.apnidukan.salon.api.SalonPageViews.SetWomen;
+import in.apnidukan.salon.api.SalonPageViews.ShownAsWoman;
 import in.apnidukan.salon.api.SalonPageViews.WomenStaff;
 import in.apnidukan.salon.domain.GoodToKnow;
 import in.apnidukan.salon.domain.PublicPage;
@@ -60,11 +61,12 @@ public class SalonPages {
     private final SalonStaffRepository staff;
     private final ShopDirectory shops;
     private final BookingService bookings;
+    private final SalonNotices notices;
     private final Clock clock;
 
     public SalonPages(SalonAccess access, ShopMemberships memberships, AppointmentStore appointments, SalonPageStore pages,
                       WorkPhotoStore photos, PageChecks checks, PageCheckStore checkStore, SalonServiceItemRepository services, SalonStaffRepository staff,
-                      ShopDirectory shops, BookingService bookings, Clock clock) {
+                      ShopDirectory shops, BookingService bookings, SalonNotices notices, Clock clock) {
         this.access = access;
         this.memberships = memberships;
         this.appointments = appointments;
@@ -76,6 +78,7 @@ public class SalonPages {
         this.staff = staff;
         this.shops = shops;
         this.bookings = bookings;
+        this.notices = notices;
         this.clock = clock;
     }
 
@@ -191,6 +194,28 @@ public class SalonPages {
             throw SalonCalendar.invalid("womenStaff.saidYes", "each of them must have said yes to customers seeing it");
         }
         pages.women(row.shopId(), wanted, userId, now);
+        // Each new one is told, once for this tick: an owner who didn't ask her is found out
+        ShopDirectory.ShopCard salon = shops.find(row.shopId()).orElseThrow();
+        staff.findAllById(wanted.stream().filter(id -> !row.women().contains(id)).toList()).stream()
+                .filter(s -> s.getUserId() != null && !s.getUserId().equals(userId))
+                .forEach(s -> notices.shownAsWoman(salon, s.getId(), s.getUserId(), now));
+    }
+
+    /** Whether customers may see "Woman" under this person's own name; for somebody who works in no salon as one of the staff: no. */
+    @Transactional(readOnly = true)
+    public ShownAsWoman shownAsWoman(UUID userId) {
+        return staff.findByUserId(userId).map(s -> new ShownAsWoman(pages.ticked(s.getShopId(), s.getId()),
+                shops.find(s.getShopId()).map(ShopDirectory.ShopCard::name).orElse(null))).orElseGet(() -> new ShownAsWoman(false, null));
+    }
+
+    /** "Take it off", by herself: at once, also while our team looks at a complaint. The owner can only tick her again with her yes. */
+    @Transactional
+    public ShownAsWoman notAWoman(UUID userId) {
+        pages.salonOf(userId).ifPresent(shopId -> {
+            appointments.lockSalonCalendar(shopId);
+            staff.findByUserId(userId).filter(s -> s.getShopId().equals(shopId)).ifPresent(s -> pages.notAWoman(shopId, s.getId()));
+        });
+        return shownAsWoman(userId);
     }
 
     @Transactional
@@ -200,6 +225,10 @@ public class SalonPages {
         Row row = hold(shopId, userId);
         requireVersion(row, version);
         if (!Objects.equals(landmark, row.landmark())) {
+            if (landmark != null && pages.landmarkWasOff(shopId, landmark)) {
+                throw new ApiException(HttpStatus.CONFLICT, "LANDMARK_TAKEN_OFF", "Our team took these words off. Write what is near your "
+                        + "door.");
+            }
             Instant now = now();
             pages.begin(shopId, userId, now);
             pages.landmark(shopId, landmark, userId, now);

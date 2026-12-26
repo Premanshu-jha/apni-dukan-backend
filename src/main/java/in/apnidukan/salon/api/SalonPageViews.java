@@ -155,6 +155,14 @@ public final class SalonPageViews {
         }
     }
 
+    /** For one of the staff about herself. @param salonName null: works in no salon */
+    public record ShownAsWoman(boolean shown, String salonName) {
+    }
+
+    /** @param landmark the words our team saw */
+    public record TakeLandmarkOff(@NotBlank @Size(max = 60) String landmark, @NotBlank @Size(max = 500) String note) {
+    }
+
     /** @param words what we were told, for our team only; without the customer's name or number */
     public record HideWomen(@NotBlank @Size(max = 500) String words) {
     }

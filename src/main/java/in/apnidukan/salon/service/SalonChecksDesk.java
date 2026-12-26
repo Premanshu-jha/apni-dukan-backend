@@ -11,6 +11,7 @@ import in.apnidukan.salon.api.SalonPageViews.FoundSalon;
 import in.apnidukan.salon.api.SalonPageViews.NewWords;
 import in.apnidukan.salon.api.SalonPageViews.TeamPage;
 import in.apnidukan.salon.domain.SalonServiceItem;
+import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.PublicNumberStore;
 import in.apnidukan.salon.repo.PublicNumberStore.Answer;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
@@ -42,6 +43,7 @@ public class SalonChecksDesk {
     private final SalonPageDesk desk;
     private final ShopDirectory shops;
     private final ShopMemberships memberships;
+    private final AppointmentStore appointments;
     private final SalonPageStore pages;
     private final PublicNumberStore numbers;
     private final PublicNumberRule rule;
@@ -50,11 +52,12 @@ public class SalonChecksDesk {
     private final WorkPhotoStore codes;
     private final Clock clock;
 
-    SalonChecksDesk(SalonPageDesk desk, ShopDirectory shops, ShopMemberships memberships, SalonPageStore pages, PublicNumberStore numbers,
-                    PublicNumberRule rule, SalonOwnCardStore owners, SalonServiceItemRepository services, WorkPhotoStore codes, Clock clock) {
+    SalonChecksDesk(SalonPageDesk desk, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments, SalonPageStore pages,
+                    PublicNumberStore numbers, PublicNumberRule rule, SalonOwnCardStore owners, SalonServiceItemRepository services, WorkPhotoStore codes, Clock clock) {
         this.desk = desk;
         this.shops = shops;
         this.memberships = memberships;
+        this.appointments = appointments;
         this.pages = pages;
         this.numbers = numbers;
         this.rule = rule;
@@ -105,6 +108,22 @@ public class SalonChecksDesk {
                 ? "As you asked us. New online bookings have stopped; bookings already made stay. Choose a number and they start again."
                 : "As you asked us. You can choose a number again any time.", rule.missing(shopId) ? "SALON_NUMBER_OFF" : "SALON_NUMBER_OFF_ONLY",
                 "/setup/number");
+        return view(salon);
+    }
+
+    /** Off his page, and the same words can't come back. He is told. 409 LANDMARK_CHANGED: it says something else now. */
+    @Transactional
+    public TeamPage takeLandmarkOff(UUID adminId, UUID shopId, String landmark, String note) {
+        desk.requireSupport(adminId);
+        ShopCard salon = desk.salon(shopId);
+        appointments.lockSalonCalendar(shopId);   // as his own save
+        if (!pages.landmarkOff(shopId, landmark.strip())) {
+            throw new ApiException(HttpStatus.CONFLICT, "LANDMARK_CHANGED", "Someone else did this, or the owner wrote something else.");
+        }
+        pages.decided(shopId, new Decision("LANDMARK", null, "TAKEN_OFF", adminId, note.strip(),
+                clock.instant().truncatedTo(ChronoUnit.MICROS)));
+        desk.tellOwner(shopId, "SALON_LANDMARK_OFF", "We took \"How to find us\" off your page", "Write only what is near your door.",
+                "SALON_LANDMARK_OFF", PageVerdicts.PAGE);
         return view(salon);
     }
 

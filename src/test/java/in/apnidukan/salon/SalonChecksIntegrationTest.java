@@ -44,6 +44,25 @@ class SalonChecksIntegrationTest extends SalonPageTestBase {
         assertThat(ok(get(CHECKS + list, support))).as(list).isEqualTo(ok(get(CHECKS + list + "?page=1", support)));
     }
 
+    /** Nikhil's S7: nobody reads it before it shows, so our team can take it off. */
+    @Test
+    void wordsAboutTheWayThatArentRightComeOffAndCantComeBack() {
+        ok(put("/salon/page/landmark", map("version", 0, "landmark", "Next to Raju's, who cheats"), owner));
+        String path = "/admin/salon-checks/salons/" + salon + "/landmark/take-off";
+        assertThat(post(path, map("landmark", "Next to Raju's, who cheats", "note", "An insult"), owner).status()).isEqualTo(403);
+        assertThat(post(path, map("landmark", "Something else", "note", "An insult"), support).code()).isEqualTo("LANDMARK_CHANGED");
+        assertThat(field(ok(post(path, map("landmark", "Next to Raju's, who cheats", "note", "An insult"), support)), "landmark")).isNull();
+        assertThat(field(ok(get("/salons/" + salon, asha)), "landmark")).isNull();
+        assertThat(told(owner)).last().isEqualTo("SALON_LANDMARK_OFF|We took \"How to find us\" off your page|Write only what is near your "
+                + "door.");
+        Object mine = ok(get("/salon/page", owner));
+        assertThat(put("/salon/page/landmark", map("version", field(mine, "version"), "landmark", "next to raju's, who cheats"), owner).code())
+                .isEqualTo("LANDMARK_TAKEN_OFF");
+        ok(put("/salon/page/landmark", map("version", field(mine, "version"), "landmark", "Next to the bank"), owner));
+        assertThat(field(((java.util.List<?>) ok(get("/admin/salon-checks/salons/" + salon + "/decisions", support))).get(0), "about"))
+                .isEqualTo("LANDMARK");
+    }
+
     @Test
     void everyListGoesOnAfterFifty() {
         int i = 0;

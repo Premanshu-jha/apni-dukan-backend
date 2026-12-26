@@ -18,6 +18,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -93,6 +94,18 @@ public class SalonPageStore {
                 shopId, by, AppointmentStore.at(now));
     }
 
+    /** Our team took it off: these words don't come back. False: it says something else now. */
+    public boolean landmarkOff(UUID shopId, String landmark) {
+        return jdbc.update("UPDATE salon_pages SET landmark_off = landmark, landmark = NULL, version = version + 1 WHERE shop_id = ? AND landmark "
+                + "= ?", shopId, landmark) == 1;
+    }
+
+    /** The very words our team took off last. */
+    public boolean landmarkWasOff(UUID shopId, String landmark) {
+        return !jdbc.queryForList("SELECT 1 FROM salon_pages WHERE shop_id = ? AND lower(landmark_off) = lower(?)", Integer.class, shopId,
+                landmark).isEmpty();
+    }
+
     private static final String MOVED = "version = version + 1, updated_by = ?, updated_at = ? WHERE shop_id = ?";
 
     /** A ready line, words found fine before, or neither; what waited for a check is gone. */
@@ -156,11 +169,25 @@ public class SalonPageStore {
         jdbc.update("UPDATE salon_pages SET women_off = NULL, " + MOVED, by, AppointmentStore.at(now), shopId);
     }
 
-    /** She was switched off or removed: her tick goes, and with the last one the claim, by itself. */
+    /** She was switched off or removed: her tick goes, and with the last one the claim, by itself. The owner reads why. */
     public void womanOff(UUID shopId, UUID staffId) {
+        womanOff(shopId, staffId, true);
+    }
+
+    /** She left, deleted her account or doesn't want it. */
+    public void notAWoman(UUID shopId, UUID staffId) {
+        womanOff(shopId, staffId, false);
+    }
+
+    /** The salon where this person signs in as one of the staff; no entity is loaded, so what is read under the lock next is fresh. */
+    public Optional<UUID> salonOf(UUID userId) {
+        return jdbc.queryForList("SELECT shop_id FROM salon_staff WHERE user_id = ?", UUID.class, userId).stream().findFirst();
+    }
+
+    private void womanOff(UUID shopId, UUID staffId, boolean switchedOff) {
         if (jdbc.update("DELETE FROM salon_women_staff WHERE staff_id = ? AND shop_id = ?", staffId, shopId) == 1) {
             jdbc.update("UPDATE salon_pages SET version = version + 1, women_off = CASE WHEN EXISTS (SELECT 1 FROM salon_women_staff w "
-                    + "WHERE w.shop_id = salon_pages.shop_id) THEN NULL ELSE ?::uuid END WHERE shop_id = ?", staffId, shopId);
+                    + "WHERE w.shop_id = salon_pages.shop_id) THEN NULL ELSE ?::uuid END WHERE shop_id = ?", switchedOff ? staffId : null, shopId);
         }
     }
 

@@ -448,6 +448,13 @@ public class SalonNotices {
         notifications.forgetSalonMessages(userIds);
     }
 
+    /** The owner ticked "Woman" for her. She can take it off herself (SalonPages.notAWoman). */
+    public void shownAsWoman(ShopCard salon, UUID staffId, UUID userId, Instant now) {
+        notifications.queue(new Notice(userId, "SALON_SHOWN_AS_WOMAN", staffId, now, "Customers see \"Woman\" under your name",
+                salon.name() + " shows customers \"Woman\" under your name. Not OK? Take it off.", "/salon/shown-as-woman", Map.of())
+                .in("SALON_SHOWN_AS_WOMAN", Map.of("salon", salon.name())));
+    }
+
     /** Started, no-show: nothing more to remind about. */
     public void closed(Appointment a) {
         notifications.cancelPending(a.id());

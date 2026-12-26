@@ -38,7 +38,8 @@ import java.util.UUID;
  * <ul>
  *   <li>as a customer: every booking still waiting (CONFIRMED) is cancelled, with no strike, and the salon is
  *       told the time is free;</li>
- *   <li>as a barber with a sign-in: the sign-in is unlinked (his name, hours and history stay for the salon);</li>
+ *   <li>as a barber with a sign-in: the sign-in is unlinked (his name, hours and history stay for the salon), and customers don't see
+ *       "Woman" under her name any more;</li>
  *   <li>any walk-in access goes;</li>
  *   <li>the comments of their ratings go (the stars and tags stay in the salons' totals), and no rating request or
  *       come-back reminder is sent any more;</li>
@@ -62,6 +63,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
 
     private final AppointmentStore appointments;
     private final SalonStaffRepository staff;
+    private final in.apnidukan.salon.repo.SalonPageStore pages;
     private final SalonAccessStore access;
     private final ShopMemberships memberships;
     private final SalonNotices notices;
@@ -88,7 +90,8 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp;
     private final in.apnidukan.common.context.UserDirectory users;
 
-    SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff, SalonAccessStore access,
+    SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff,
+                         in.apnidukan.salon.repo.SalonPageStore pages, SalonAccessStore access,
                          ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
                          SalonStopStore stops, SalonSaveStore saves, CardSendStore cardSends,
@@ -118,6 +121,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         this.versions = versions;
         this.appointments = appointments;
         this.staff = staff;
+        this.pages = pages;
         this.access = access;
         this.memberships = memberships;
         this.notices = notices;
@@ -147,6 +151,8 @@ class SalonAccountDeletion implements AccountDeletionListener {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void accountDeleted(UUID userId, Instant now) {
+        // The salon's calendar before everything else, as everybody who changes its staff; then the profile is read
+        pages.salonOf(userId).ifPresent(appointments::lockSalonCalendar);
         summaries.forget(userId);
         birthdays.deleteUser(userId);   // the birthday goes with the account at once (customer policy keepDelete)
         // Waits for a booking or move of theirs in progress; one waiting behind this sees the account deleted
@@ -170,6 +176,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
             memberships.removeMember(barber.getShopId(), userId);
             barber.unlinkLogin(now);
             staff.saveAndFlush(barber);
+            pages.notAWoman(barber.getShopId(), barber.getId());
         });
         access.revokeAllWalkIns(userId);
         java.util.Map<String, String> comments = ratings.forgetComments(userId);

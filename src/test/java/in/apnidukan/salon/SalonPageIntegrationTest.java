@@ -354,6 +354,75 @@ class SalonPageIntegrationTest extends SalonPageTestBase {
         assertThat(field(page(), "goodToKnow")).isEqualTo(List.of());
     }
 
+    /** Nikhil's M2: the word the owner gave for her ends when she leaves. */
+    @Test
+    void whenSheLeavesNobodyReadsWomanUnderHerNameAnyMore() {
+        UUID her = signsIn(lakshmi);
+        ok(women(0, lakshmi));
+        assertThat(filtered()).isEqualTo(1);
+        ok(post("/shops/me/leave", map(), her));
+        nobodyIsAWoman();
+        assertThat(field(field(mine(), "womenStaff"), "offBecause")).as("she isn't switched off").isNull();
+    }
+
+    @Test
+    void whenSheDeletesHerAccountTheTickGoesToo() {
+        UUID her = signsIn(lakshmi);
+        ok(women(0, lakshmi));
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(s -> deletions.forEach(l ->
+                l.accountDeleted(her, CLOCK.instant())));
+        nobodyIsAWoman();
+    }
+
+    @Test
+    void sheIsToldOnceAndTakesItOffHerself() {
+        UUID her = signsIn(lakshmi);
+        ok(women(0, lakshmi));
+        assertThat(told(her)).containsExactly("SALON_SHOWN_AS_WOMAN|Customers see \"Woman\" under your name|New Look shows customers "
+                + "\"Woman\" under your name. Not OK? Take it off.");
+        ok(women(1, lakshmi));   // the same again
+        assertThat(told(her)).hasSize(1);
+        assertThat(ok(get("/salon/page/shown-as-woman", her))).isEqualTo(Map.of("shown", true, "salonName", "New Look"));
+        assertThat(ok(call(org.springframework.http.HttpMethod.DELETE, "/salon/page/shown-as-woman", null, her)))
+                .isEqualTo(Map.of("shown", false, "salonName", "New Look"));
+        ok(call(org.springframework.http.HttpMethod.DELETE, "/salon/page/shown-as-woman", null, her));
+        nobodyIsAWoman();
+        assertThat(field(ok(call(org.springframework.http.HttpMethod.DELETE, "/salon/page/shown-as-woman", null, asha)), "shown"))
+                .as("a customer: nothing").isEqualTo(false);
+    }
+
+    /** The owner's save and her leaving wait for each other, and never deadlock. */
+    @Test
+    void herLeavingWhileTheOwnerSavesNeverLeavesTheClaim() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            UUID her = signsIn(lakshmi);
+            int version = (Integer) field(mine(), "version");
+            List<Reply> both = together(() -> women(version, lakshmi), () -> post("/shops/me/leave", map(), her));
+            assertThat(both.get(1).status()).as(both.get(1).text()).isEqualTo(204);
+            assertThat(both.get(0).status()).as(both.get(0).text()).isIn(200, 409);
+            // Ticked after she had left: his word is about somebody who has no sign-in, as for any other
+            jdbc.update("DELETE FROM salon_women_staff");
+        }
+    }
+
+    private void nobodyIsAWoman() {
+        assertThat(count("salon_women_staff")).isZero();
+        assertThat(filtered()).isZero();
+        assertThat(field(page(), "goodToKnow")).isEqualTo(List.of());
+        assertThat(woman((List<?>) field(page(), "people"))).isEmpty();
+    }
+
+    /** She signs in as this one of the staff. */
+    private UUID signsIn(UUID staff) {
+        UUID her = person();
+        TestData.member(jdbc, salon, her, "BARBER");
+        jdbc.update("UPDATE salon_staff SET user_id = ? WHERE id = ?", her, staff);
+        return her;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired org.springframework.transaction.PlatformTransactionManager transactions;
+    @org.springframework.beans.factory.annotation.Autowired List<in.apnidukan.common.context.AccountDeletionListener> deletions;
+
     @Test
     void switchingHerOffWhileSheIsTickedNeverLeavesTheClaim() throws Exception {
         int version = version(lakshmi);
