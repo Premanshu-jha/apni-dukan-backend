@@ -94,13 +94,16 @@ public class CardCheckStore {
             + "AND c.taken_off_reason = 'PICTURE')";
 
     /**
-     * What counts towards stopping, since then and since our team last allowed the salon again: refusals decided, and each
-     * time our team took an own picture or words off.
+     * What counts towards stopping, since then and since our team last allowed the salon again: refusals decided, of cards and of
+     * the salon's page (PageCheckStore), and each time our team took an own picture or words off.
      */
     public int strikesSince(UUID shopId, UUID ownerId, Instant since) {
         return count("SELECT count(*) FROM salon_card_checks k WHERE (k.shop_id = ? OR k.owner_id = ?) AND k.counts "
                         + "AND k.state IN ('REFUSED', 'PERSON') AND k.decided_at >= ? AND k.decided_at > " + SINCE_ALLOWED, shopId, ownerId,
-                AppointmentStore.at(since), shopId) + takenOffSince(shopId, ownerId, since);
+                AppointmentStore.at(since), shopId) + takenOffSince(shopId, ownerId, since)
+                + count("SELECT count(*) FROM salon_page_checks k WHERE (k.shop_id = ? OR k.owner_id = ?) AND k.counts AND k.state IN "
+                        + "('REFUSED', 'PERSON') AND k.decided_at >= ? AND k.decided_at > " + SINCE_ALLOWED, shopId, ownerId,
+                AppointmentStore.at(since), shopId);
     }
 
     public int takenOffSince(UUID shopId, UUID ownerId, Instant since) {
@@ -118,7 +121,9 @@ public class CardCheckStore {
         return jdbc.query("WITH strikes AS (SELECT k.shop_id, k.owner_id, k.decided_at AS at, k.id::text AS one FROM "
                         + "salon_card_checks k WHERE k.counts AND k.state IN ('REFUSED', 'PERSON') AND k.decided_at >= ? UNION ALL "
                         + "SELECT DISTINCT c.shop_id, c.owner_id, c.taken_off_at, c.shop_id::text || c.taken_off_at::text "
-                        + "FROM salon_cards c WHERE " + TAKEN + " AND c.taken_off_at >= ?), "
+                        + "FROM salon_cards c WHERE " + TAKEN + " AND c.taken_off_at >= ? UNION ALL SELECT k.shop_id, k.owner_id, "
+                        + "k.decided_at, k.id::text FROM salon_page_checks k WHERE k.counts AND k.state IN ('REFUSED', 'PERSON') "
+                        + "AND k.decided_at >= ?), "
                         + "at_salons AS (SELECT shop_id, at, one FROM strikes UNION SELECT m.shop_id, x.at, x.one FROM strikes x "
                         + "JOIN shop_members m ON m.user_id = x.owner_id AND m.role = 'OWNER'), "
                         + "many AS (SELECT x.shop_id, count(DISTINCT x.one)::int AS strikes FROM at_salons x LEFT JOIN "
@@ -133,7 +138,7 @@ public class CardCheckStore {
                         + "ORDER BY locked DESC, refusals DESC, s.id LIMIT ?",
                 (rs, i) -> new Stopped(rs.getObject("id", UUID.class), rs.getString("name"), rs.getLong("shop_code"),
                         rs.getInt("refusals"), rs.getBoolean("locked")), AppointmentStore.at(since), AppointmentStore.at(since),
-                from, most);
+                AppointmentStore.at(since), from, most);
     }
 
     public void allow(UUID shopId, UUID by, Instant now) {
