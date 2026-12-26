@@ -1793,6 +1793,8 @@ Tests: `MSI` = `MySalonsIntegrationTest` (real Postgres and Redis), `MSR` = `MyS
 | 36.28 | The owner opens his customer list, her page and the Dashboard before and after she stops | The same, word for word | MSI `aWalkInWithAnAccount…` | OK-tested |
 | 36.29 | Somebody stopped, then started to work there | `STOPPED` ("Start again" works), then `NONE` | MSI `theSalonPageSays…` | OK-tested |
 | 36.20 | Redis is down | Saving and stopping go on (only the limit of 60 reads a minute is skipped) | by reading | OK-untested |
+| 36.30 | The saved salon has a price group, a brand and is known for a service; it is paused; it left | The same card as in the city's list; without a next free time; none. As many statements for 30 as for 2 | MSI `aSavedSalonShows…`, `bothListsArePaged…` | OK-tested |
+| 36.31 | A salon closes for good; also in the minute the hourly round counts it | How much it used Clozest is deleted with it; the round takes what is left | `ShopOwnershipIntegrationTest`, `AnalyticsIntegrationTest.whatASalonUsed…` | OK-tested |
 
 ## 37. When an offer's message goes, and one a week (V283)
 

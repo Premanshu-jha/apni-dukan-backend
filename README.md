@@ -827,7 +827,8 @@ data export in this backend; one added later must carry both.
 `TOO_MANY_SAVED`), checked under the person's lock, so two phones at once can't pass it. `GET /me/saved-salons` gives 30
 at a time, the last saved first, each with the salon list's own card and next free time, and a `state`: `BOOKABLE`,
 `PAUSED`, `NOT_TAKING_BOOKINGS` (its subscription lapsed) or `NOT_ON_CLOZEST` (closed, suspended or waiting for a check:
-only its name). The number of statements doesn't grow with the page. A salon that left can be saved again ("Undo"), one
+only its name). `card` is the very card of `GET /salons/list` (`ListCards`): price group, brand, what it is known for, small photo,
+whether today's offer still has a free time. The number of statements doesn't grow with the page. A salon that left can be saved again ("Undo"), one
 that was never live can't (404).
 
 **The owner's total** is in every plan's Dashboard (`saved`): `{count: 30, fewerThan5: false}` for 30 to 39 (see
@@ -3448,7 +3449,7 @@ counts in `appupdates` (`AppVersionCounts`).
   such as a no-show); the counts of "now" (accounts, salons by status) are kept per day as they stood at its last
   hour. Each day is its own transaction with the job statement limit. `salon_usage` (one row per salon):
   last active day (never goes back), bookings, completed, walk-ins and no-shows over 30 days, services, barbers,
-  pictures.
+  pictures. A closed salon's row goes as it closes (`ClosedSalonUsage`), and the hourly job takes any left behind.
 - **Reads** (from the read copy, small): `GET /money?months=1..36` (every month, per source: payments, salons, paid,
   refunded, Razorpay's fee, Google's fee estimate, what is left; the monthly money now: each paid-up salon at what it
   last paid, less any part refunded; refunded in full: not counted), `GET /money/{yyyy-MM}.csv` (that month's payments for the accountant, UTF-8 with a byte order mark; a cell
@@ -4893,6 +4894,7 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `GET /salons/{id}` | also `priceGroup, says, knownFor, goodToKnow, landmark, people` | customer app: the salon's page |
 | `GET /salons/{id}/barbers` | each has `woman`; `choose` true for one alone who is a woman | customer app: "Woman" under her name; older apps show one person to choose |
 | `GET /salons/list` | `knownFor` filled; `womenStaff=true` finds salons | — |
+| `GET /me/saved-salons` | each also has `card`, as in `GET /salons/list`; null when `NOT_ON_CLOZEST` | customer app: the same card on both screens; `salon` stays for older apps |
 | `GET /salon/staff` | each has `woman` | partner app: "Woman" under her name |
 | `GET /bookings/{id}`, `POST /bookings/{id}/rating` | `priceQuestion`; `paidMore` | customer app: the price box under the stars, while `priceQuestion` isn't null. **Not before the backend is live:** an older server refuses `paidMore` |
 | `POST /files` (`WORK_PHOTO`), `/salon/page/photos…` | new; see "Our work" (V305) | partner app: "Our work" |
