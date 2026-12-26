@@ -2500,12 +2500,12 @@ first, 30 at a time. Distance alone decides the order. `GET /salons` stays as it
 | `qKind` | `NAME` or `SERVICE`, when the app knows (a chip is a service); left out: a word that names one of our service pictures is a service; other words are a name when a salon's name matches |
 | `group` | the open tab: `POCKET`, `MID`, `HIGHER`; left out: All |
 | `category` | one or more `SalonCategory` |
-| `womenStaff` | `true`: only salons that said a woman can serve you (nothing says so yet: `salon_list.women_staff` waits for the profile) |
+| `womenStaff` | `true`: only salons where a woman can serve you: the owner said who, with her yes, it isn't hidden, and she can be booked ("Your salon's page") |
 | `cursor` | the page before's `next`, with everything else the same |
 
 | Answers | |
 | --- | --- |
-| `salons` | the cards: `id, name, addressLine, area, city, distanceKm, distanceMetres, photoUrl, photoSmallUrl, rating, prices, serviceCount, today, openNow, closedToday, offer, offerFreeToday, load, category, priceGroup, brand {name, branches}, knownFor`. As `GET /salons` where the name is the same; `photoSmallUrl` (640 px wide, whole) null: use `photoUrl`; `prices`: at most two `{name, pricePaise, priceIsFrom}`, the searched service first, then the kind's most common; `offerFreeToday`: a time is still free today inside the offer's hours (null: no offer today); `load.nextFree` is the next free time; `knownFor` is `[]` until the profile |
+| `salons` | the cards: `id, name, addressLine, area, city, distanceKm, distanceMetres, photoUrl, photoSmallUrl, rating, prices, serviceCount, today, openNow, closedToday, offer, offerFreeToday, load, category, priceGroup, brand {name, branches}, knownFor`. As `GET /salons` where the name is the same; `photoSmallUrl` (640 px wide, whole) null: use `photoUrl`; `prices`: at most two `{name, pricePaise, priceIsFrom}`, the searched service first, then the kind's most common, then what it is known for; `offerFreeToday`: a time is still free today inside the offer's hours (null: no offer today); `load.nextFree` is the next free time; `knownFor`: up to three `{name, icon}`, in the owner's order |
 | `next` | null: the end |
 | `city`, `scope` | the city's name (null: not known); `CITY`, `NEAREST_NO_SALON_IN_CITY` or `NEAREST_CITY_UNKNOWN` |
 | `cityTotal` | first page: how many live salons the city has, below 10; else null |
@@ -2577,6 +2577,43 @@ A salon's group comes from its own list prices, never from the owner's choice. I
 | `GET /admin/price-groups/{shopId}` | `{shopId, salonName, priceGroup, history: [{kind, from, to, byName, reason, at}], suggestions: [{id, serviceId, serviceName, oldPaise, suggestedPaise, byName, at, answer, answeredAt}]}`. 404 `SALON_NOT_FOUND` |
 | `PUT /admin/price-groups/{shopId}` | `{group, reason}`; `group` null or left out: none. Answers as above |
 | `POST /admin/price-groups/{shopId}/price-suggestions` | `{serviceId, pricePaise}` (from ₹1). Answers as above. 404 `SERVICE_NOT_FOUND` |
+
+### Your salon's page (V303)
+
+What an owner tells customers of his salon. All of it optional, in every plan, from sign-up on; it never changes a place in the list.
+Customers get it in `GET /salons/{id}`: `priceGroup`, `says` (`{readyLine, ownWords}`, one of the two; null: nothing), `knownFor`
+(`[{serviceId, name, icon}]`), `goodToKnow` (`WOMEN_STAFF, WOMEN_ONLY, WOMEN_ROOM, AC, PARKING, CHILDREN, NO_STEPS`; what isn't there
+wasn't told, which is no "no"), `landmark`, `people` (`[{id, name, photoUrl, bestAt, freeThatDay: null, woman}]`; `[]` past 200 salons a
+day for a person: names and faces). `GET /salons/{id}/barbers` has `woman` too, and `choose` is true for one alone who is a woman.
+
+It is read with the salon's setup (`SalonSetups`), one statement for a whole page of salons, and kept in memory with it: every change
+moves `setup_version`, which also makes the salon's row of the list anew.
+
+| Call | The owner only (403 `OWNER_ONLY`). Every save answers with the page |
+| --- | --- |
+| `GET /salon/page` | `{version, readyLine, ownWords, newWords: {words, state: CHECKING or REFUSED, reason, waitsForApproval} or null, knownFor: [ids], goodToKnow, canTick, womenStaff: {state: ON, OFF, HIDDEN or STOPPED, staffIds, offBecause, reply, repliedAt}, landmark}`. Send `version` back with each save: 409 `PAGE_CHANGED` |
+| `PUT /salon/page/says` | `{version, readyLine}` (`ready1` to `ready5`: the apps have the words), or `{version, ownWords}` (2 to 80 letters), or neither. Own words are checked first, as on a card; what customers read goes on until then. 400 `PAGE_TEXT_REFUSED` (`details` `field`, `reason`: `PHONE`, `LINK`, `PRICE`); 409 `CARD_REFUSED`, `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`; 429 `CARD_CHECKS_LIMIT` |
+| `PUT /salon/page/known-for` | `{version, serviceIds}`: at most 3 active services of his. One switched off leaves by itself, and isn't back by itself |
+| `PUT /salon/page/good-to-know` | `{version, goodToKnow, womenStaff: {staffIds, saidYes} or null}`. `womenStaff` null: stays; `staffIds` empty: off. 400 on `womenStaff.saidYes` when somebody new is ticked without it; 409 `WOMEN_STAFF_HIDDEN`, `WOMEN_STAFF_STOPPED` |
+| `PUT /salon/page/landmark` | `{version, landmark}`: 2 to 60 letters, no phone number or link; blank: none |
+| `POST /salon/page/women-staff/reply` | `{words}`: his side while it is hidden. 409 `NOTHING_HIDDEN` |
+| `GET /salon/page/as-customer` | `{salon, services}`: exactly what the customer app gets of `GET /salons/{id}` and its services. Before the first approval with his own words that still wait for their check |
+
+- **Women staff.** `salon_women_staff` keeps who, when he told us she said yes, and that he did. Her row goes when she is switched off or
+  removed (under the salon's calendar lock, so ticking her at that moment can't leave it); the owner reads `offBecause`. **One credible
+  complaint hides it** everywhere at once: customers tell us in the chat, and our team says which is credible. The owner is told (never
+  by whom, nor her words) and can answer; he can't change it until we decided: true, shown again; not true, off, and he can't tick
+  it until we allow it. `GET /salon/staff` has `woman` for the salon itself.
+- **The check of own words** (`PageCheckJob`, `salon_page_checks`) is the cards' own: the same questions, models, rules, money a day and
+  24 hours, then our team. 30 a day and 120 in 30 days for a salon and its owner, words and work photos together. Refusals here and on
+  cards count together: five in 30 days stop both, and `POST /admin/salon-cards/checks/allow/{shopId}` starts both again.
+
+| Our team: support people and super admins (403 `SUPPORT_ONLY`) | |
+| --- | --- |
+| `GET /admin/salon-checks/counts` | how much waits, for the numbers beside "Salon checks" |
+| `GET /admin/salon-checks/words`, `POST …/words/{id}/yes`, `…/no` `{reason}` | own words a person must decide on: `[{id, shopId, salonName, shopCode, words, why, since}]`. 404 `CHECK_NOT_FOUND`, 409 `CHECK_OVER` |
+| `GET /admin/salon-checks/women-staff`, `…/{shopId}` | `{shopId, salonName, category, state, women: [{staffId, name, saidYesAt}], complaint, hiddenAt, reply, repliedAt, decisions: [{about, item, decision, byName, note, at}]}` |
+| `POST …/women-staff/{shopId}/hide` `{words}`, `/back`, `/take-off` `{note}` | 404 `SALON_NOT_FOUND`, 409 `WOMEN_STAFF_OVER` |
 
 **The old levels** (`shops.level`) stay for installed apps: they may send, read and filter by them, and our team's calls work.
 Nothing new reads them. Sending a salon for its visit needs none any more. A brand is still kept inside as `CITY_BRAND` or
@@ -4832,6 +4869,17 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `PATCH /shops/me`, `POST /shops` | `brandName` and `branchName` without `level` ask for a brand (400 naming the missing one); a blank `brandName` takes it away | partner app: "part of a brand" beside the kind |
 | `GET /salon/service-catalog` | "Threading" is "Eyebrow threading"; new: "Bridal trial", "Body massage, 60 minutes" | partner app: its translations and pictures go by these names. A salon that has "Threading" keeps it |
 
+### API changes for the salon's page (V303; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `/salon/page…` | new; see "Your salon's page" | partner app: "Your salon's page" in Setup |
+| `GET /salons/{id}` | also `priceGroup, says, knownFor, goodToKnow, landmark, people` | customer app: the salon's page |
+| `GET /salons/{id}/barbers` | each has `woman`; `choose` true for one alone who is a woman | customer app: "Woman" under her name; older apps show one person to choose |
+| `GET /salons/list` | `knownFor` filled; `womenStaff=true` finds salons | — |
+| `GET /salon/staff` | each has `woman` | partner app: "Woman" under her name |
+| `/admin/salon-checks…` | new | admin website: "Salon checks" |
+
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
 
 | Call | Now | Who uses it |
@@ -6000,6 +6048,10 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 (`shops`, `salon_services`, `salon_staff`, and `revinfo` through the new tables' keys) last, so those locks are held
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
+
+**V303** (the salon's page): new, empty tables, and three functions of the list made anew with `women_staff` (V299's others stay).
+Rolled back, an older server ignores the tables; someone it switches off keeps her tick and loses it from sight (the list and the page ask
+whether she works).
 
 **V298–V302** (price groups, the city list, small photos): V298 and V299 make new tables and functions, nothing in use is touched
 but `users` and `salon_services` for the new keys (a moment). V300 puts triggers on `shops` and `salon_versions` (a moment each, at most

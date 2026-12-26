@@ -2279,3 +2279,34 @@ Tests: `PGI` = `PriceGroupIntegrationTest`, `PGR` = `PriceGroupRuleTest`, `PGS` 
 | 51.20 | A new salon is sent without a level; an older app sends one | Accepted; kept | SPL `theNewAppNeeds…` | OK-tested |
 | 51.21 | A brand without a level; one of the names missing; a blank name | Waits for our team; 400; none any more | SPL `aBrandIsAsked…` | OK-tested |
 | 51.22 | The owner is told on the day it moves | Not yet: messages come with a later piece | — | GAP |
+
+## 52. The salon's own page and women staff (V303)
+
+Tests: `SPG` = `SalonPageIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 52.1 | A salon whose owner said nothing | Nulls and `[]` everywhere; nothing missing is an error | SPG `anEmptyPage…` | OK-tested |
+| 52.2 | A ready line, known for, ticks, a landmark; taken away again | On the page and the card at once | SPG `whatTheOwnerSaves…` | OK-tested |
+| 52.3 | The card's second price with "Known for" | The kind's most common, then the first known for | SPG `theCardsSecondPrice…` | OK-tested |
+| 52.4 | A service is switched off, and on again; nobody does it any more | Leaves "Known for", back only by hand; not shown | SPG `aServiceSwitchedOff…` | OK-tested |
+| 52.5 | Another salon's service, one twice, four; an unknown ready line; both kinds of line; 81 letters; a phone number, link or price; a phone number as landmark | 400, with the field; `PAGE_TEXT_REFUSED` with the reason | SPG `whatIsRefused` | OK-tested |
+| 52.6 | "Women only" in a salon that became a men's | Not shown | same | OK-tested |
+| 52.7 | A helper; somebody without a salon | 403 `OWNER_ONLY`; 404 `NO_SHOP` | same | OK-tested |
+| 52.8 | Two phones save at the same moment | One saves, the other 409 `PAGE_CHANGED` | SPG `ofTwoPhones…` | OK-tested |
+| 52.9 | Own words; a double tap | The old line goes on until they are checked; one check | SPG `hisOwnWords…` | OK-tested |
+| 52.10 | Own words refused; the same again | Why, the old line stays; 409 `CARD_REFUSED` | SPG `refusedWords…` | OK-tested |
+| 52.11 | Other words while the AI thinks about the first | The first answer changes nothing | SPG `anAnswerAbout…` | OK-tested |
+| 52.12 | Words that talk to the checker | Our team decides; twice: 409 `CHECK_OVER` | SPG `wordsThatTalk…` | OK-tested |
+| 52.13 | Before the first approval | Nothing is checked; "See it as a customer" shows how it will look; checked after the approval | SPG `beforeTheApproval…` | OK-tested |
+| 52.14 | More than 30 checks a day, the last two together | 429 with `per`; a ready line always works | SPG `thirtyChecks…` | OK-tested |
+| 52.15 | The AI's money for today is used up; it doesn't answer; a server stops in the middle | As the cards' checks: later, or our team after 24 hours | read in the code (the same code paths as section 42's) | OK-untested |
+| 52.16 | Women staff without her yes; somebody who isn't here | 400 | SPG `womenStaffNeed…` | OK-tested |
+| 52.17 | With her yes | The filter, the page, the staff, the choice of who serves | same | OK-tested |
+| 52.18 | She is the only one who does it | `choose` true, she alone | SPG `theOnlyOne…` | OK-tested |
+| 52.19 | She is switched off, and on again; at the moment she is ticked | Off by itself, with her name; never on by itself | SPG `switchedOff…`, `switchingHerOff…` | OK-tested |
+| 52.20 | She has no hours | The filter and the page leave it out | SPG `withoutHours…` | OK-tested |
+| 52.21 | One credible complaint | Hidden everywhere at once; the owner is told without who or her words, answers, can't get round it; shown again | SPG `oneCredible…` | OK-tested |
+| 52.22 | It wasn't true | Off; he can't tick again until we allow it | SPG `takenOff…` | OK-tested |
+| 52.23 | A person opens more than 200 salons a day | The page without names and faces | read in the code | OK-untested |
+| 52.24 | The salon closes for good | Its page, ticks and words are deleted | read in the code (`SalonPageStore.retire`) | OK-untested |
