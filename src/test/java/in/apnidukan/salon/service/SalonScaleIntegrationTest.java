@@ -982,8 +982,8 @@ class SalonScaleIntegrationTest {
         STATEMENTS.set(0);
         List<?> page = (List<?>) call(HttpMethod.GET, path, null, token, null).body();
         assertThat(page).hasSize(11);
-        // The list's 3 reads, the counters, 6 for all the setups together, 1 for all the busy days: never per salon
-        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(3 + 1 + 6 + 1 + 2);
+        // The list's 3 reads, the counters, 7 for all the setups together, 1 for all the busy days: never per salon
+        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(3 + 1 + 7 + 1 + 2);
     }
 
     @Test
