@@ -139,14 +139,15 @@ public class BookingController {
 
     /**
      * Free start times for these services on this India date; with {@code staffId}, only that barber's (409
-     * BARBER_NOT_AVAILABLE when he can't be booked for them).
+     * BARBER_NOT_AVAILABLE when he can't be booked for them). {@code anyone}: as in Reschedule, for the booking {@code moving}.
      */
     @GetMapping("/api/v1/salons/{id}/availability")
     public Slots availability(@PathVariable UUID id, @RequestParam List<UUID> services,
                               @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date,
                               @RequestParam(required = false) UUID moving,
-                              @RequestParam(required = false) UUID staffId) {
-        return bookings.availability(me(), id, services, date, moving, staffId);
+                              @RequestParam(required = false) UUID staffId,
+                              @RequestParam(defaultValue = "false") boolean anyone) {
+        return bookings.availability(me(), id, services, date, moving, staffId, anyone);
     }
 
     /** Book (Idempotency-Key header required). 201. */
@@ -185,17 +186,24 @@ public class BookingController {
      */
     @PostMapping("/api/v1/bookings/{id}/keep-barber")
     public BookingView keepBarber(@PathVariable UUID id, @Valid @RequestBody KeepBarber body) {
-        return bookings.keepBarber(me(), id, body.barberId());
+        return bookings.keepBarber(me(), id, body.barberId(), body.person());
     }
 
-    /** @param barberId the barber they were shown */
-    public record KeepBarber(@jakarta.validation.constraints.NotNull UUID barberId) {
+    /** @param barberId the barber they were shown @param person optional: the number beside that name; another one now is 409 PERSON_CHANGED */
+    public record KeepBarber(@jakarta.validation.constraints.NotNull UUID barberId, Integer person) {
+    }
+
+    /** "I can't find the salon", from 30 minutes before until the kept time ends. 409 WRONG_STATUS (details.reason). */
+    @PostMapping("/api/v1/bookings/{id}/cant-find")
+    public BookingView cantFind(@PathVariable UUID id) {
+        return bookings.sendCantFind(me(), id);
     }
 
     /** Move to another free start. */
     @PostMapping("/api/v1/bookings/{id}/reschedule")
     public BookingView reschedule(@PathVariable UUID id, @Valid @RequestBody Reschedule body) {
-        return bookings.reschedule(me(), id, body.startAt(), body.staffId(), body.expectedPricePaise());
+        return bookings.reschedule(me(), id, body.startAt(), body.staffId(), body.expectedPricePaise(), Boolean.TRUE.equals(body.anyone()),
+                Boolean.TRUE.equals(body.byName()), body.person());
     }
 
     /**

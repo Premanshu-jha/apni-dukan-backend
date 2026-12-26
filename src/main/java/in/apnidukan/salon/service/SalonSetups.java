@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import in.apnidukan.salon.domain.BookedService;
+import in.apnidukan.salon.domain.PublicPage;
 import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonSettings;
 import in.apnidukan.salon.domain.SalonStaff;
@@ -11,6 +12,7 @@ import in.apnidukan.salon.domain.Shift;
 import in.apnidukan.salon.domain.StaffShift;
 import in.apnidukan.salon.domain.StaffSkill;
 import in.apnidukan.salon.repo.SalonOfferStore;
+import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.domain.SalonServiceItem;
 import in.apnidukan.salon.repo.SalonServiceItemRepository;
 import in.apnidukan.salon.repo.SalonSettingsRepository;
@@ -55,9 +57,10 @@ public class SalonSetups {
      * sign-in (null if he has none: the salon's messages about his bookings go to it).
      * @param photoFileId his photo, or null
      * @param bestAt      the services the owner says he is best at (at most 3), each one he does
+     * @param person      which person this profile is (SalonStaff.person)
      */
     public record Barber(UUID id, String name, Instant addedAt, Set<UUID> serviceIds, List<Shift> week, UUID login,
-                         UUID photoFileId, Set<UUID> bestAt) {
+                         UUID photoFileId, Set<UUID> bestAt, int person) {
 
         public Barber {
             serviceIds = Set.copyOf(serviceIds);
@@ -67,7 +70,7 @@ public class SalonSetups {
 
         /** Without the photo and "Best at" (working out free times needs neither). */
         public Barber(UUID id, String name, Instant addedAt, Set<UUID> serviceIds, List<Shift> week, UUID login) {
-            this(id, name, addedAt, serviceIds, week, login, null, Set.of());
+            this(id, name, addedAt, serviceIds, week, login, null, Set.of(), 1);
         }
 
         /** Someone can be booked with him: he does a service and has weekly hours. */
@@ -84,9 +87,16 @@ public class SalonSetups {
      * @param offers       its offers not ended early that lasted until the day it was read or later (each says itself
      *                     when it applies: SalonOffer.appliesAt), soonest first
      * @param icons        the active services' icons (ServiceIcon names; a service without one is left out)
+     * @param page         what the salon tells customers of itself, and its price group
      */
     public record Setup(long version, List<Barber> barbers, List<BookedService> services, int minLeadMin,
-                        int maxDaysAhead, List<SalonOffer> offers, Map<UUID, String> icons) {
+                        int maxDaysAhead, List<SalonOffer> offers, Map<UUID, String> icons, PublicPage page) {
+
+        /** Without a page (working out free times needs none). */
+        public Setup(long version, List<Barber> barbers, List<BookedService> services, int minLeadMin, int maxDaysAhead,
+                     List<SalonOffer> offers, Map<UUID, String> icons) {
+            this(version, barbers, services, minLeadMin, maxDaysAhead, offers, icons, PublicPage.EMPTY);
+        }
 
         public Setup {
             barbers = List.copyOf(barbers);
@@ -104,6 +114,20 @@ public class SalonSetups {
         public List<BookedService> bookable() {
             Set<UUID> done = barbers.stream().flatMap(b -> b.serviceIds().stream()).collect(Collectors.toSet());
             return services.stream().filter(s -> done.contains(s.serviceId())).toList();
+        }
+
+        /** What it is known for, in the owner's order: of what he chose only what customers can book. */
+        public List<BookedService> knownFor() {
+            if (page.knownFor().isEmpty()) {
+                return List.of();
+            }
+            List<BookedService> bookable = bookable();
+            return page.knownFor().stream().flatMap(id -> bookable.stream().filter(s -> s.serviceId().equals(id))).toList();
+        }
+
+        /** Customers may be told that a woman serves them with this person. */
+        public boolean woman(Barber b) {
+            return page.women().contains(b.id());
         }
 
         /** Its offers that still last until this date or later. */
@@ -124,8 +148,9 @@ public class SalonSetups {
      * @param version       the salon's change counter when this was read (salon_versions.version): the barbers' busy
      *                      time kept in memory (SalonCalendar) is used only while it is the same
      * @param bookableUntil when its subscription lapses; null without a subscription row
+     * @param noNumber      it needs a number customers can call, and has none (NumberNeeded)
      */
-    public record Current(Setup setup, Instant pausedUntil, UUID shopId, long version, Instant bookableUntil) {
+    public record Current(Setup setup, Instant pausedUntil, UUID shopId, long version, Instant bookableUntil, boolean noNumber) {
 
         public boolean pausedAt(Instant now) {
             return pausedUntil != null && pausedUntil.isAfter(now);
@@ -136,9 +161,14 @@ public class SalonSetups {
             return bookableUntil != null && !bookableUntil.isAfter(now);
         }
 
-        /** No new online bookings now: paused by the salon, or its subscription lapsed (moves: only the pause). */
+        /** No new online bookings, with no end to name: it lapsed, or there is no number customers can call. */
+        public boolean stoppedAt(Instant now) {
+            return noNumber || lapsedAt(now);
+        }
+
+        /** No new online bookings now: paused by the salon, or stopped (moves: only the pause). */
         public boolean closedAt(Instant now) {
-            return pausedAt(now) || lapsedAt(now);
+            return pausedAt(now) || stoppedAt(now);
         }
     }
 
@@ -149,12 +179,13 @@ public class SalonSetups {
     private final SalonServiceItemRepository services;
     private final SalonSettingsRepository settings;
     private final SalonOfferStore offers;
+    private final SalonPageStore pages;
     private final Clock clock;
     private final Cache<UUID, Setup> cache;
 
     public SalonSetups(SalonVersionStore versions, SalonStaffRepository staff, StaffSkillRepository skills,
                        StaffShiftRepository shifts, SalonServiceItemRepository services,
-                       SalonSettingsRepository settings, SalonOfferStore offers, Clock clock,
+                       SalonSettingsRepository settings, SalonOfferStore offers, SalonPageStore pages, Clock clock,
                        @Value("${app.salon.setup-cache-weight:2000000}") long maxWeight) {
         if (maxWeight < 1) {
             throw new IllegalStateException("app.salon.setup-cache-weight must be at least 1");
@@ -166,6 +197,7 @@ public class SalonSetups {
         this.services = services;
         this.settings = settings;
         this.offers = offers;
+        this.pages = pages;
         this.clock = clock;
         // Bounded by size, not by count: a 50-barber salon with 100 services weighs as much as dozens of small ones
         this.cache = Caffeine.newBuilder().maximumWeight(maxWeight).weigher(SalonSetups::weight).build();
@@ -178,7 +210,7 @@ public class SalonSetups {
      * server.
      */
     static int weight(UUID shopId, Setup setup) {
-        long units = 1L + setup.services().size();
+        long units = 1L + setup.services().size() + setup.page().photos().size();
         for (SalonOffer o : setup.offers()) {
             units += 1L + o.prices().size();
         }
@@ -213,8 +245,8 @@ public class SalonSetups {
      */
     public Map<UUID, Current> currentAll(java.util.Collection<UUID> shopIds) {
         Map<UUID, SalonVersionStore.Now> all = versions.findAllWithPause(shopIds);
-        // The setups this server doesn't hold (or holds under an older setup_version): read together, six statements
-        // for the whole page however many salons (a cold server, right after a deploy, isn't six per salon)
+        // The setups this server doesn't hold (or holds under an older setup_version): read together, seven statements
+        // for the whole page however many salons (a cold server, right after a deploy, isn't seven per salon)
         Map<UUID, Long> missing = new java.util.LinkedHashMap<>();
         for (Map.Entry<UUID, SalonVersionStore.Now> e : all.entrySet()) {
             Setup kept = cache.getIfPresent(e.getKey());
@@ -244,7 +276,7 @@ public class SalonSetups {
             kept = load(shopId, version);
             cache.put(shopId, kept);
         }
-        return new Current(kept, now.pausedUntil(), shopId, now.versions().version(), now.bookableUntil());
+        return new Current(kept, now.pausedUntil(), shopId, now.versions().version(), now.bookableUntil(), now.noNumber());
     }
 
     /** The offers that still cover some active service (one whose services were all switched off offers none). */
@@ -259,7 +291,7 @@ public class SalonSetups {
 
     /**
      * The setups of these salons (each under the setup_version read for it): one statement per table for all of them
-     * (barbers, what they do, their weeks, services, settings, offers).
+     * (barbers, what they do, their weeks, services, settings, offers, pages).
      */
     private Map<UUID, Setup> loadAll(Map<UUID, Long> versionsByShop) {
         java.util.Collection<UUID> shopIds = versionsByShop.keySet();
@@ -284,6 +316,7 @@ public class SalonSetups {
         LocalDate yesterday = LocalDate.ofInstant(clock.instant(), SalonTime.ZONE).minusDays(1);
         Map<UUID, List<SalonOffer>> offersByShop = offers.currentAll(shopIds, yesterday).stream()
                 .collect(Collectors.groupingBy(SalonOffer::shopId, java.util.LinkedHashMap::new, Collectors.toList()));
+        Map<UUID, PublicPage> pageByShop = pages.shown(shopIds);
         Map<UUID, List<SalonStaff>> staffByShop = active.stream()
                 .collect(Collectors.groupingBy(SalonStaff::getShopId, java.util.LinkedHashMap::new,
                         Collectors.toList()));
@@ -293,7 +326,7 @@ public class SalonSetups {
             List<Barber> barbers = staffByShop.getOrDefault(shopId, List.of()).stream()
                     .map(b -> new Barber(b.getId(), b.getName(), b.getCreatedAt(),
                             does.getOrDefault(b.getId(), Set.of()), weeks.getOrDefault(b.getId(), List.of()),
-                            b.getUserId(), b.getPhotoFileId(), best.getOrDefault(b.getId(), Set.of())))
+                            b.getUserId(), b.getPhotoFileId(), best.getOrDefault(b.getId(), Set.of()), b.getPerson()))
                     .toList();
             List<SalonServiceItem> activeServices = servicesByShop.getOrDefault(shopId, List.of());
             List<BookedService> offered = activeServices.stream()
@@ -307,7 +340,7 @@ public class SalonSetups {
             out.put(shopId, new Setup(e.getValue(), barbers, offered,
                     saved.map(SalonSettings::getMinLeadMin).orElse(SalonSettings.DEFAULT_MIN_LEAD_MIN),
                     saved.map(SalonSettings::getMaxDaysAhead).orElse(SalonSettings.DEFAULT_MAX_DAYS_AHEAD),
-                    stillOn(offersByShop.getOrDefault(shopId, List.of()), offered), icons));
+                    stillOn(offersByShop.getOrDefault(shopId, List.of()), offered), icons, pageByShop.get(shopId)));
         }
         return out;
     }

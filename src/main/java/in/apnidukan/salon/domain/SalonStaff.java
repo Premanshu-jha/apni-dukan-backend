@@ -48,6 +48,10 @@ public class SalonStaff {
     @Column(name = "removed_at")
     private Instant removedAt;
 
+    /** Which person this profile is: goes up when it becomes somebody else's (never for a corrected name). */
+    @Column(name = "person_no", nullable = false)
+    private int person = 1;
+
     @Version
     @Column(nullable = false)
     private long version;
@@ -81,6 +85,11 @@ public class SalonStaff {
         this.active = false;
         this.removedAt = now;
         this.updatedAt = now;
+    }
+
+    /** Somebody else has this profile from now on. */
+    public void becomesSomebodyElse() {
+        this.person++;
     }
 
     public boolean isRemoved() { return removedAt != null; }
@@ -120,6 +129,7 @@ public class SalonStaff {
     /** His sign-in, or null if he has none. */
     public UUID getUserId() { return userId; }
     public UUID getPhotoFileId() { return photoFileId; }
+    public int getPerson() { return person; }
     public long getVersion() { return version; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

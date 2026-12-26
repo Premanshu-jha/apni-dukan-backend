@@ -1315,9 +1315,28 @@ public class TicketStore {
     // ---------- emails to send ----------
 
     public void queueEmail(UUID ticketId, String to, String subject, String body, Instant now) {
+        queueEmail(ticketId, to, subject, body, false, now);
+    }
+
+    /** @param automatic nobody typed it (V316) */
+    public void queueEmail(UUID ticketId, String to, String subject, String body, boolean automatic, Instant now) {
         jdbc.update("INSERT INTO ticket_emails (id, ticket_id, to_address, subject, body, status, next_try_at, "
-                + "created_at) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?)", UUID.randomUUID(), ticketId, to,
-                cut(subject, 250), body, ts(now), ts(now));
+                + "created_at, automatic) VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)", UUID.randomUUID(), ticketId, to,
+                cut(subject, 250), body, ts(now), ts(now), automatic);
+    }
+
+    /** Tickets that emails made since then: everybody's (ix_tickets_by_email). */
+    public int byEmailSince(Instant since, boolean proven) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE source = 'EMAIL' AND created_at > ? AND sender_verified = ?", Integer.class,
+                ts(since), proven);
+        return n == null ? 0 : n;
+    }
+
+    /** The same from one address (ix_tickets_requester_email). */
+    public int byEmailSince(String from, Instant since) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE lower(requester_email) = lower(?) AND source = 'EMAIL' "
+                + "AND created_at > ?", Integer.class, from, ts(since));
+        return n == null ? 0 : n;
     }
 
     /**
@@ -1345,10 +1364,10 @@ public class TicketStore {
                         SET claimed_until = clock_timestamp() + make_interval(secs => CAST(? AS double precision)),
                             attempts = e.attempts + 1
                         FROM due WHERE e.id = due.id AND e.status = 'PENDING'
-                        RETURNING e.id, e.ticket_id, e.to_address, e.subject, e.body, e.attempts""",
+                        RETURNING e.id, e.ticket_id, e.to_address, e.subject, e.body, e.attempts, e.automatic""",
                 (rs, i) -> new Outgoing(rs.getObject("id", UUID.class), rs.getObject("ticket_id", UUID.class),
                         rs.getString("to_address"), rs.getString("subject"), rs.getString("body"),
-                        rs.getInt("attempts")), ts(now), maxAttempts, limit, claimFor.toMillis() / 1000.0);
+                        rs.getInt("attempts"), rs.getBoolean("automatic")), ts(now), maxAttempts, limit, claimFor.toMillis() / 1000.0);
     }
 
     /** Gives back claims not used (a round that stopped before sending them): due again at once. */
@@ -1403,7 +1422,7 @@ public class TicketStore {
     }
 
     /** An email to send. @param attempts including this one */
-    public record Outgoing(UUID id, UUID ticketId, String to, String subject, String body, int attempts) {
+    public record Outgoing(UUID id, UUID ticketId, String to, String subject, String body, int attempts, boolean automatic) {
     }
 
     private static Timestamp ts(Instant i) {

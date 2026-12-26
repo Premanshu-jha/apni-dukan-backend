@@ -75,6 +75,11 @@ class FilesIntegrationTest {
                 }
 
                 @Override
+                public String unkeptLinkAt(String key, java.time.Instant signedAt, java.time.Duration validFor, String downloadName) {
+                    return real.unkeptLinkAt(key, signedAt, validFor, downloadName);
+                }
+
+                @Override
                 public void delete(String key) {
                     if (r2DeletesFail) {
                         throw new IllegalStateException("R2 is down");
@@ -119,6 +124,8 @@ class FilesIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired JwtService jwt;
     @Autowired in.apnidukan.files.service.FileDeletionJob deletionJob;
+    @Autowired in.apnidukan.files.service.SmallPhotoJob smallPhotoJob;
+    @Autowired in.apnidukan.common.files.FileRefs files;
 
     RestClient http;
 
@@ -321,6 +328,58 @@ class FilesIntegrationTest {
         assertThat(download.headers().firstValue("Content-Disposition").orElse(""))
                 .startsWith("attachment")
                 .contains("filename*=UTF-8''");
+    }
+
+    @Test
+    void aShopsPhotoGetsASmallCopyAtUploadOldOnesByTheJobAndBothGoTogether() throws Exception {
+        java.awt.image.BufferedImage picture = new java.awt.image.BufferedImage(1600, 1200,
+                java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.io.ByteArrayOutputStream jpeg = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(picture, "jpg", jpeg);
+        String id = (String) upload(SHOP_A, jpeg.toByteArray(), "front.jpg", "SHOP_PHOTO").body().get("id");
+        UUID fileId = UUID.fromString(id);
+        String key = jdbc.queryForObject("SELECT storage_key FROM files WHERE id = ?", String.class, fileId);
+        String small = key.replace(".jpg", "-small.jpg");
+        assertThat(jdbc.queryForObject("SELECT has_small FROM files WHERE id = ?", Boolean.class, fileId)).isTrue();
+        java.awt.image.BufferedImage made = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(stored(small)));
+        assertThat(made.getWidth()).isEqualTo(640);
+        assertThat(made.getHeight()).isEqualTo(480);   // the whole picture
+        assertThat(files.smallLinks(java.util.List.of(fileId)).get(fileId)).contains("-small.jpg");
+        // A photo of another purpose has none
+        upload(SHOP_A, jpeg.toByteArray(), "me.jpg", "OWNER_PHOTO");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM files WHERE has_small", Integer.class)).isEqualTo(1);
+
+        // From before there were small copies: the job makes it, once; a picture nobody can read is left as it is
+        jdbc.update("UPDATE files SET has_small = false WHERE id = ?", fileId);
+        try (S3Client s3 = TestContainers.s3Client()) {
+            s3.deleteObject(b -> b.bucket(TestContainers.BUCKET).key(small));
+            s3.putObject(b -> b.bucket(TestContainers.BUCKET).key("shops/" + SHOP_B + "/profile/broken.jpg"),
+                    software.amazon.awssdk.core.sync.RequestBody.fromBytes(fakeJpeg()));
+        }
+        jdbc.update("INSERT INTO files (id, shop_id, purpose, storage_key, content_type, size_bytes, sha256, uploaded_by, created_at) "
+                + "VALUES (gen_random_uuid(), ?::uuid, 'SHOP_PHOTO', ?, 'image/jpeg', 2048, ?, ?::uuid, now())", SHOP_B,
+                "shops/" + SHOP_B + "/profile/broken.jpg", "b".repeat(64), OTHER_OWNER);
+        assertThat(smallPhotoJob.runOnce()).isEqualTo(1);
+        assertThat(stored(small)).isNotEmpty();
+        assertThat(smallPhotoJob.runOnce()).isZero();
+        assertThat(jdbc.queryForObject("SELECT small_tries FROM files WHERE storage_key LIKE '%broken.jpg'", Integer.class))
+                .isEqualTo(10);
+
+        assertThat(delete(SHOP_A, "/files/" + id).status()).isEqualTo(204);
+        jdbc.update("UPDATE file_deletions SET next_try_at = now() - interval '1 second'");
+        assertThat(deletionJob.runOnce()).isEqualTo(1);
+        try (S3Client s3 = TestContainers.s3Client()) {
+            for (String gone : java.util.List.of(key, small)) {
+                assertThatThrownBy(() -> s3.headObject(b -> b.bucket(TestContainers.BUCKET).key(gone))).as(gone)
+                        .isInstanceOf(software.amazon.awssdk.services.s3.model.S3Exception.class);
+            }
+        }
+    }
+
+    private static byte[] stored(String key) {
+        try (S3Client s3 = TestContainers.s3Client()) {
+            return s3.getObjectAsBytes(b -> b.bucket(TestContainers.BUCKET).key(key)).asByteArray();
+        }
     }
 
     @Test

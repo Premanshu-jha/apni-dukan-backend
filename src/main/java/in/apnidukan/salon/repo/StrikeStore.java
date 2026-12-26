@@ -6,7 +6,10 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /** The customer_strikes table: no-shows and late cancels, one per booking at most. */
@@ -40,6 +43,13 @@ public class StrikeStore {
     /** Takes back the strike of this booking; false if it had none. */
     public boolean remove(UUID appointmentId) {
         return jdbc.update("DELETE FROM customer_strikes WHERE appointment_id = ?", appointmentId) == 1;
+    }
+
+    /** Those of these bookings that have a strike. */
+    public Set<UUID> struck(Collection<UUID> appointmentIds) {
+        return new HashSet<>(jdbc.query("SELECT appointment_id FROM customer_strikes WHERE appointment_id = ANY (?)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", appointmentIds.toArray())),
+                (rs, i) -> rs.getObject(1, UUID.class)));
     }
 
     /** A strike with the booking it came from, for support. */

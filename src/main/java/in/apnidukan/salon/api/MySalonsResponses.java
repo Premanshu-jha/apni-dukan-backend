@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.salon.api.BookingResponses.SalonSummary;
+import in.apnidukan.salon.api.SalonListResponses.ListedSalon;
 
 import java.time.Instant;
 import java.util.List;
@@ -38,9 +39,11 @@ public final class MySalonsResponses {
      * @param distanceKm  from the point asked with; null without one, or when NOT_ON_CLOZEST
      * @param salon       the same card as in GET /salons; its load is null unless BOOKABLE, its brandName and farInCity
      *                    always. Null when NOT_ON_CLOZEST
+     * @param card        the same card as in GET /salons/list, with its price group, brand, what it is known for and small photo;
+     *                    offerFreeToday null unless BOOKABLE. Null when NOT_ON_CLOZEST
      */
     public record SavedSalon(UUID id, String name, Instant savedAt, SavedState state, Instant pausedUntil,
-                             Double distanceKm, SalonSummary salon) {
+                             Double distanceKm, SalonSummary salon, ListedSalon card) {
     }
 
     /**

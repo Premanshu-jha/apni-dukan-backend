@@ -89,6 +89,10 @@ public class FileDeletionJob {
                 tried++;
                 try {
                     storage.delete(p.storageKey());   // deleting a key that is already gone counts as done
+                    String small = SmallPhotos.keyOf(p.storageKey());
+                    if (small != null) {
+                        storage.delete(small);   // a shop photo's small copy goes with it
+                    }
                     queue.done(p.storageKey());
                     deleted++;
                 } catch (RuntimeException e) {

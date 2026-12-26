@@ -69,10 +69,30 @@ public class LeaveRequestStore {
                 staffId).stream().findFirst();
     }
 
-    /** The barber's latest request, if any. */
-    public Optional<Row> latest(UUID staffId) {
-        return jdbc.query("SELECT " + COLUMNS + " FROM leave_requests WHERE staff_id = ? ORDER BY asked_at DESC, id DESC "
-                + "LIMIT 1", ROW, staffId).stream().findFirst();
+    /** The latest request this person made for this profile, if any; never one of whoever had the profile before. */
+    public Optional<Row> latest(UUID staffId, UUID askedBy) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM leave_requests WHERE staff_id = ? AND asked_by = ? "
+                + "ORDER BY asked_at DESC, id DESC LIMIT 1", ROW, staffId, askedBy).stream().findFirst();
+    }
+
+    /**
+     * This sign-in still has this profile, and keeps it until the transaction ends (its row, shared). Taken before a new request is
+     * written, so none is left behind by somebody whose profile is another's at this very moment.
+     */
+    public boolean stillHas(UUID staffId, UUID userId) {
+        return jdbc.query("SELECT user_id FROM salon_staff WHERE id = ? FOR SHARE", (rs, n) -> rs.getObject(1, UUID.class), staffId)
+                .contains(userId);
+    }
+
+    /** The profile's waiting request, held until the transaction ends: before the profile's row, as {@link #approve} has them. */
+    public void lockWaiting(UUID staffId) {
+        jdbc.query("SELECT id FROM leave_requests WHERE staff_id = ? AND status = 'WAITING' FOR UPDATE", rs -> null, staffId);
+    }
+
+    /** The profile is somebody else's now, or may be (another name, no sign-in): a waiting request of the one before becomes CLOSED. */
+    public void closeWaiting(UUID staffId, UUID by, Instant now) {
+        jdbc.update("UPDATE leave_requests SET status = 'CLOSED', decided_by = ?, decided_at = ? WHERE staff_id = ? AND status = 'WAITING'",
+                by, at(now), staffId);
     }
 
     /**

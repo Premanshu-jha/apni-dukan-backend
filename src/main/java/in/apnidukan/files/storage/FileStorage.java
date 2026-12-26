@@ -29,6 +29,12 @@ public interface FileStorage {
     /** As {@link #signedLinkAt(String, Instant, Duration)}, downloaded (never opened in the browser) as this name. */
     String signedLinkAt(String key, Instant signedAt, Duration validFor, String downloadName);
 
+    /**
+     * As {@link #signedLinkAt(String, Instant, Duration, String)} ({@code downloadName} may be null: shown), and storage answers it with
+     * Cache-Control: no-store: the browser keeps nothing of it, neither in memory nor on disk, whatever the object itself says.
+     */
+    String unkeptLinkAt(String key, Instant signedAt, Duration validFor, String downloadName);
+
     void delete(String key);
 
     /**

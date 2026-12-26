@@ -151,8 +151,11 @@ class ShopOwnershipIntegrationTest {
                 .isEqualTo("SHOP_CHANGED");
         assertThat(field(post("/shops/me/close", Map.of("version", shopVersion()), helper).body(), "code"))
                 .isEqualTo("OWNER_ONLY");
+        jdbc.update("INSERT INTO salon_usage (shop_id, bookings_30d, completed_30d, walk_ins_30d, no_shows_30d, services, staff, "
+                + "pictures, updated_at) VALUES (?, 1, 1, 1, 0, 1, 1, 1, now())", salon);
         Reply closed = post("/shops/me/close", Map.of("version", shopVersion(), "reason", "Moving to Pune"), owner);
         assertThat(closed.status()).as(closed.text()).isEqualTo(200);
+        assertThat(count("salon_usage")).as("how much it used Clozest").isZero();
         assertThat(field(closed.body(), "status")).isEqualTo("CLOSED");
 
         // Its personal data is out of use at once (DPDP), in the row and in its history, and kept locked for a year

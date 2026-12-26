@@ -12,8 +12,10 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -94,13 +96,16 @@ public class CardCheckStore {
             + "AND c.taken_off_reason = 'PICTURE')";
 
     /**
-     * What counts towards stopping, since then and since our team last allowed the salon again: refusals decided, and each
-     * time our team took an own picture or words off.
+     * What counts towards stopping, since then and since our team last allowed the salon again: refusals decided, of cards and of
+     * the salon's page (PageCheckStore), and each time our team took an own picture or words off.
      */
     public int strikesSince(UUID shopId, UUID ownerId, Instant since) {
         return count("SELECT count(*) FROM salon_card_checks k WHERE (k.shop_id = ? OR k.owner_id = ?) AND k.counts "
                         + "AND k.state IN ('REFUSED', 'PERSON') AND k.decided_at >= ? AND k.decided_at > " + SINCE_ALLOWED, shopId, ownerId,
-                AppointmentStore.at(since), shopId) + takenOffSince(shopId, ownerId, since);
+                AppointmentStore.at(since), shopId) + takenOffSince(shopId, ownerId, since)
+                + count("SELECT count(*) FROM salon_page_checks k WHERE (k.shop_id = ? OR k.owner_id = ?) AND k.counts AND k.state IN "
+                        + "('REFUSED', 'PERSON') AND k.decided_at >= ? AND k.decided_at > " + SINCE_ALLOWED, shopId, ownerId,
+                AppointmentStore.at(since), shopId);
     }
 
     public int takenOffSince(UUID shopId, UUID ownerId, Instant since) {
@@ -118,7 +123,9 @@ public class CardCheckStore {
         return jdbc.query("WITH strikes AS (SELECT k.shop_id, k.owner_id, k.decided_at AS at, k.id::text AS one FROM "
                         + "salon_card_checks k WHERE k.counts AND k.state IN ('REFUSED', 'PERSON') AND k.decided_at >= ? UNION ALL "
                         + "SELECT DISTINCT c.shop_id, c.owner_id, c.taken_off_at, c.shop_id::text || c.taken_off_at::text "
-                        + "FROM salon_cards c WHERE " + TAKEN + " AND c.taken_off_at >= ?), "
+                        + "FROM salon_cards c WHERE " + TAKEN + " AND c.taken_off_at >= ? UNION ALL SELECT k.shop_id, k.owner_id, "
+                        + "k.decided_at, k.id::text FROM salon_page_checks k WHERE k.counts AND k.state IN ('REFUSED', 'PERSON') "
+                        + "AND k.decided_at >= ?), "
                         + "at_salons AS (SELECT shop_id, at, one FROM strikes UNION SELECT m.shop_id, x.at, x.one FROM strikes x "
                         + "JOIN shop_members m ON m.user_id = x.owner_id AND m.role = 'OWNER'), "
                         + "many AS (SELECT x.shop_id, count(DISTINCT x.one)::int AS strikes FROM at_salons x LEFT JOIN "
@@ -133,7 +140,7 @@ public class CardCheckStore {
                         + "ORDER BY locked DESC, refusals DESC, s.id LIMIT ?",
                 (rs, i) -> new Stopped(rs.getObject("id", UUID.class), rs.getString("name"), rs.getLong("shop_code"),
                         rs.getInt("refusals"), rs.getBoolean("locked")), AppointmentStore.at(since), AppointmentStore.at(since),
-                from, most);
+                AppointmentStore.at(since), from, most);
     }
 
     public void allow(UUID shopId, UUID by, Instant now) {
@@ -311,13 +318,43 @@ public class CardCheckStore {
 
     // ---------- locked pictures ----------
 
+    /**
+     * @param storageKey   where its bytes lay then
+     * @param shopId       null, as the owner, for a file in a ticket
+     * @param ticketNumber of that ticket; else null
+     * @param why          and by whom ({@code by}; null: the check)
+     * @param keptUntil    it must be kept so long at least, also when the lock ends before; null: nobody ever saw it
+     */
+    public record NewLock(CardCheck.LockedKind kind, UUID picture, String storageKey, UUID shopId, UUID ownerId, Long ticketNumber,
+                          CardCheck.WhyLocked why, UUID by, Instant keptUntil) {
+    }
+
     /** False: it was locked before, and still is. */
-    public boolean lock(UUID picture, String storageKey, UUID shopId, UUID ownerId, CardCheck.WhyLocked why, UUID by, Instant now) {
-        return jdbc.update("INSERT INTO salon_card_locks AS l (picture, storage_key, shop_id, owner_id, why, locked_at, locked_by) VALUES "
-                        + "(?, ?, ?, ?, ?, ?, ?) ON CONFLICT (picture) DO UPDATE SET why = EXCLUDED.why, locked_at = "
-                        + "EXCLUDED.locked_at, locked_by = EXCLUDED.locked_by, unlocked_at = NULL, unlocked_by = NULL, "
-                        + "unlocked_why = NULL WHERE l.unlocked_at IS NOT NULL", picture, storageKey, shopId, ownerId, why.name(),
-                AppointmentStore.at(now), by) == 1;
+    public boolean lock(NewLock l, Instant now) {
+        return jdbc.update("INSERT INTO salon_card_locks AS l (picture, storage_key, shop_id, owner_id, why, locked_at, locked_by, kind, "
+                        + "ticket_number, kept_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (picture) DO UPDATE SET why = EXCLUDED.why, "
+                        + "locked_at = EXCLUDED.locked_at, locked_by = EXCLUDED.locked_by, kept_until = GREATEST(l.kept_until, "
+                        + "EXCLUDED.kept_until), unlocked_at = NULL, unlocked_by = NULL, unlocked_why = NULL WHERE l.unlocked_at IS NOT NULL",
+                l.picture(), l.storageKey(), l.shopId(), l.ownerId(), l.why().name(), AppointmentStore.at(now), l.by(), l.kind().name(),
+                l.ticketNumber(), l.keptUntil() == null ? null : AppointmentStore.at(l.keptUntil())) == 1;
+    }
+
+    /** Those of these files that are locked away now. */
+    public Set<UUID> lockedOf(Collection<UUID> files) {
+        return new HashSet<>(jdbc.query("SELECT picture FROM salon_card_locks WHERE unlocked_at IS NULL AND picture = ANY (?)",
+                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", files.toArray())), (rs, i) -> rs.getObject(1, UUID.class)));
+    }
+
+    /** The salon of a locked picture; empty: it isn't locked, or it is a file of a ticket. */
+    public Optional<UUID> lockedShop(UUID picture) {
+        return jdbc.queryForList("SELECT shop_id FROM salon_card_locks WHERE picture = ? AND unlocked_at IS NULL AND shop_id IS NOT NULL", UUID.class,
+                picture).stream().findFirst();
+    }
+
+    /** How long a picture that was ever locked must be kept at least. */
+    public Optional<Instant> keptUntil(UUID picture) {
+        return jdbc.query("SELECT kept_until FROM salon_card_locks WHERE picture = ? AND kept_until IS NOT NULL", (rs, i) ->
+                SalonOwnCardStore.instant(rs, "kept_until"), picture).stream().findFirst();
     }
 
     /** False: it isn't locked. */
@@ -338,16 +375,20 @@ public class CardCheckStore {
                 shopId, ownerId) > 0;
     }
 
-    public record Locked(UUID picture, String storageKey, UUID shopId, String salonName, long shopCode, CardCheck.WhyLocked why, Instant at) {
+    /** @param shopId null, as the name, for a file of a ticket; {@code storageKey}: where its bytes lie now */
+    public record Locked(CardCheck.LockedKind kind, UUID picture, String storageKey, UUID shopId, String salonName, long shopCode, Long ticketNumber,
+                         CardCheck.WhyLocked why, Instant at, Instant keptUntil) {
     }
 
     /** The longest locked first, those of closed salons too. */
     public List<Locked> locked(int most) {
-        return jdbc.query("SELECT l.picture, l.storage_key, l.shop_id, s.name, s.shop_code, l.why, l.locked_at FROM salon_card_locks l "
-                        + "JOIN shops s ON s.id = l.shop_id WHERE l.unlocked_at IS NULL ORDER BY l.locked_at, l.picture LIMIT ?",
-                (rs, i) -> new Locked(rs.getObject("picture", UUID.class), rs.getString("storage_key"), rs.getObject("shop_id", UUID.class),
-                        rs.getString("name"), rs.getLong("shop_code"), CardCheck.WhyLocked.valueOf(rs.getString("why")),
-                        SalonOwnCardStore.instant(rs, "locked_at")), most);
+        return jdbc.query("SELECT l.kind, l.picture, COALESCE(f.storage_key, l.storage_key) AS storage_key, l.shop_id, s.name, s.shop_code, "
+                        + "l.ticket_number, l.why, l.locked_at, l.kept_until FROM salon_card_locks l LEFT JOIN shops s ON s.id = l.shop_id LEFT JOIN files "
+                        + "f ON f.id = l.picture WHERE l.unlocked_at IS NULL ORDER BY l.locked_at, l.picture LIMIT ?",
+                (rs, i) -> new Locked(CardCheck.LockedKind.valueOf(rs.getString("kind")), rs.getObject("picture", UUID.class),
+                        rs.getString("storage_key"), rs.getObject("shop_id", UUID.class), rs.getString("name"), rs.getLong("shop_code"),
+                        rs.getObject("ticket_number", Long.class), CardCheck.WhyLocked.valueOf(rs.getString("why")),
+                        SalonOwnCardStore.instant(rs, "locked_at"), SalonOwnCardStore.instant(rs, "kept_until")), most);
     }
 
     // ---------- what it costs ----------

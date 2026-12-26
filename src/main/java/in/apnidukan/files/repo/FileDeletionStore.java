@@ -52,6 +52,14 @@ public class FileDeletionStore {
                 + "EXCLUDED.next_try_at)", storageKey, at(now), at(dueAt));
     }
 
+    /**
+     * Takes a key queued with {@link #queueFrom} off again because a row uses it from now on, in that row's transaction. False: the job has
+     * claimed it meanwhile and deletes it, so nothing may use it.
+     */
+    public boolean takeBack(String storageKey, Instant dueAt) {
+        return jdbc.update("DELETE FROM file_deletions WHERE storage_key = ? AND next_try_at = ?", storageKey, at(dueAt)) == 1;
+    }
+
     /** R2 confirmed the object is gone. */
     public void done(String storageKey) {
         jdbc.update("DELETE FROM file_deletions WHERE storage_key = ?", storageKey);
@@ -111,13 +119,69 @@ public class FileDeletionStore {
 
     /**
      * Locked away, or not any more: nobody gets a link to it, and the database keeps its row (tr_files_keep_locked), which
-     * keeps its bytes. Queued for deletion already: taken off the queue.
+     * keeps its bytes. Queued for deletion already: taken off the queue. Its bytes have to move ({@link #toMove}), also again.
      */
     public void lockAway(java.util.UUID fileId, boolean locked) {
-        jdbc.update("UPDATE files SET locked = ? WHERE id = ?", locked, fileId);
+        jdbc.update("UPDATE files SET locked = ?, kept_until = NULL, key_moved = false WHERE id = ?", locked, fileId);
         if (locked) {
-            jdbc.update("DELETE FROM file_deletions d USING files f WHERE f.id = ? AND d.storage_key = f.storage_key", fileId);
+            unqueue(fileId);
         }
+    }
+
+    /** The same until then; one that is locked away without an end stays so. */
+    public void keepAway(java.util.UUID fileId, Instant until) {
+        if (jdbc.update("UPDATE files SET locked = true, kept_until = GREATEST(kept_until, ?), key_moved = false WHERE id = ? AND (NOT locked "
+                + "OR kept_until IS NOT NULL)", at(until), fileId) == 1) {
+            unqueue(fileId);
+        }
+    }
+
+    public void useAgain(java.util.UUID fileId) {
+        jdbc.update("UPDATE files SET locked = false, kept_until = NULL, key_moved = false WHERE id = ? AND kept_until IS NOT NULL", fileId);
+    }
+
+    private void unqueue(java.util.UUID fileId) {
+        jdbc.update("DELETE FROM file_deletions d USING files f WHERE f.id = ? AND d.storage_key = f.storage_key", fileId);
+    }
+
+    /** The locked ones of these; with when their time ends, or null. */
+    public java.util.Map<java.util.UUID, Instant> locked(java.util.Collection<java.util.UUID> fileIds) {
+        java.util.Map<java.util.UUID, Instant> out = new java.util.HashMap<>();
+        jdbc.query("SELECT id, kept_until FROM files WHERE locked AND id = ANY (?)", ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid",
+                fileIds.toArray())), rs -> {
+                    OffsetDateTime until = rs.getObject(2, OffsetDateTime.class);
+                    out.put(rs.getObject(1, java.util.UUID.class), until == null ? null : until.toInstant());
+                });
+        return out;
+    }
+
+    public java.util.Optional<String> storageKey(java.util.UUID fileId) {
+        return jdbc.queryForList("SELECT storage_key FROM files WHERE id = ?", String.class, fileId).stream().findFirst();
+    }
+
+    /** The row of a kept one whose time is over goes; where its bytes lie. Empty: its time isn't over, or it is locked away. */
+    public java.util.Optional<String> endKept(java.util.UUID fileId, Instant now) {
+        java.util.Optional<String> key = jdbc.queryForList("UPDATE files SET locked = false WHERE id = ? AND locked AND kept_until <= ? RETURNING "
+                + "storage_key", String.class, fileId, at(now)).stream().findFirst();
+        if (key.isPresent()) {
+            jdbc.update("DELETE FROM files WHERE id = ?", fileId);
+        }
+        return key;
+    }
+
+    /** A locked file whose bytes still lie where links of before point. */
+    public record ToMove(java.util.UUID id, String storageKey, boolean small) {
+    }
+
+    public List<ToMove> toMove(int most) {
+        return jdbc.query("SELECT id, storage_key, has_small FROM files WHERE locked AND NOT key_moved ORDER BY id LIMIT ?", (rs, i) -> new ToMove(
+                rs.getObject(1, java.util.UUID.class), rs.getString(2), rs.getBoolean(3)), most);
+    }
+
+    /** Its bytes lie there now. False: it isn't locked any more, or another server moved it. */
+    public boolean moved(ToMove from, String key, boolean small) {
+        return jdbc.update("UPDATE files SET storage_key = ?, has_small = ?, key_moved = true WHERE id = ? AND storage_key = ? AND locked AND NOT "
+                + "key_moved", key, small, from.id(), from.storageKey()) == 1;
     }
 
     /** One more failed try; the next one not before {@code nextTry}. */

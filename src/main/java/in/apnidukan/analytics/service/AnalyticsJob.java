@@ -86,6 +86,7 @@ public class AnalyticsJob {
             log.info("Analytics: worked out {} days of history", days);
         }
         statements.run(() -> totals.refreshSalonUsage(now));
+        statements.run(totals::forgetClosedSalons);
         return days;
     }
 }

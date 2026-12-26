@@ -1582,7 +1582,7 @@ SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceForm
 | 34.39a | A recorder that writes the place or the phone into the file | Blanked before it is stored; the sound is untouched | VFT `whatThePhoneWroteBesideTheSound…` | OK-tested |
 | 34.39b | A file named "bill[turned text]gpj.exe" | Kept and shown as "billgpj.exe" | TicketFileNameTest | OK-tested |
 | 34.39c | One person has 150 MB with us and no email; then verifies one | 409 `FILES_FULL`; then room again, up to 500 MB | SCI `whatOnePersonHasStored…` | OK-tested |
-| 34.40 | A new email to support@: from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
+| 34.40 | A new email to support@ with `SUPPORT_EMAIL_TICKETS_PER_DAY=0` (on by default since V316: section 60): from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
 | 34.41 | A reply to one of our emails, its sender proven by Cloudflare and the ticket's own account (or, on a ticket with no account, its address) | Goes onto its ticket and opens it again if resolved, with its files | HIT `aReplyToAResolvedTicket…`, `aReplyFromTheirNewVerifiedEmail…`, `everyFileOfAnEmail…` | OK-tested |
 | 34.42 | Someone else quotes the number; an unproven sender with the ticket's own address; an address the account gave up | Nothing is added, no ticket, no file stored | HIT `aReplyToAResolvedTicket…`, `anUnprovenReplyIsNeverAdded`, `anEmailFromAnAddressTheyGaveUpIsNeverAdded` | OK-tested |
 | 34.42a | A genuine reply whose sender can't be proven (their own mail server without DMARC) | Not on its ticket and no answer: only in the mailbox, where a person reads it and writes back | HIT `anUnprovenReplyIsNeverAdded` | OK-tested, needs the named reader |
@@ -1639,7 +1639,10 @@ TNI = TeamNotificationsIntegrationTest.
 | 34.68 | A brand level approved before the brand is linked; brand made twice with other capitals; linked; a second branch; one branch suspended | BRAND_NOT_LINKED; one brand (BRAND_EXISTS); approved, customers see our team's name and the branches count (2, then 1) | SPLI `aBrandIsApprovedOnlyOnceOurTeamLinkedIt…` | OK-tested |
 | 34.69 | Our team corrects the level; sets the one already set; agrees with what was asked | Owner told once with the old level; no second message; no message when it agrees | SPLI `theOwnerIsToldWhenOurTeamCorrects…`, `aLiveSalonThatAsksForABrand…` | OK-tested |
 | 34.70 | Customers filter by level and category with a search word; paused salons; a page past the first | The count equals the list each time; paused ones are in neither; each salon once over the pages | SPLI `customersFilterByLevelAndTheCountIs…`, `theCountIsRightPastTheListsFirstPage` | OK-tested |
-| 34.71 | The owner reads his photos; a barber reads them; 2 to 6 inside photos, doubles, the front photo, another salon's file, 7 | Each with its state and no camera claim; no owner photo for the barber; 400 naming `insidePhotoFileIds` | SPLI `theOwnerSeesEveryPhoto…`, `insidePhotosAreThisSalons…` | OK-tested |
+| 34.71 | The owner reads his photos; a barber reads them; 1 to 3 inside photos, doubles, the front photo, another salon's file, 4 | Each with its state and no camera claim; no owner photo for the barber; 400 naming `insidePhotoFileIds` | SPLI `theOwnerSeesEveryPhoto…`, `insidePhotosAreThisSalons…` | OK-tested |
+| 34.173 | A salon has 6 inside photos from before: reads, saves the same, reorders, retakes one, adds a 7th, removes to 4, to 2 | Keeps all; customers and the web see the first 3; 400 for more than it has until it is below 3 | SPLI `aSalonWithSix…`, PPI `ofSixInside…` | OK-tested |
+| 34.174 | A new salon with no inside photo submits; with one | 409 `PHOTOS_REQUIRED`; sent | SPLI `theNewAppNeedsAnInside…` | OK-tested |
+| 34.175 | A salon's card uses its 5th inside photo | In the app as before; on the web page the card is drawn without it, which has copies of the first 3 only | read in the code | INCONVENIENCE |
 | 34.72 | Our team sends the front and one inside photo back; the owner takes only those again; Submit before | Others `OK`; old apps get the general reasons; Submit 409 with `photoIds` until retaken | SPLI `ourTeamSendsPhotosBackOneByOne…`, `aMarkMustFitItsPhoto…` | OK-tested |
 | 34.73 | Approve without comparing the owner; with it; a new front photo later | OWNER_NOT_CHECKED; approved and written on the timeline; no second comparison | SPLI `theOwnersPhotoIsComparedOnce…` | OK-tested |
 | 34.74 | A live salon sends new photos; our team fixes one; approves early; the owner replaces it | Customers keep the approved ones; PHOTOS_NOT_CHECKED; new ones show only after approval; replaced rows go | SPLI `customersGoOnSeeingTheApprovedPhotos…`, `aLiveSalonTakesAPhotoAway…` | OK-tested |
@@ -1793,6 +1796,8 @@ Tests: `MSI` = `MySalonsIntegrationTest` (real Postgres and Redis), `MSR` = `MyS
 | 36.28 | The owner opens his customer list, her page and the Dashboard before and after she stops | The same, word for word | MSI `aWalkInWithAnAccount…` | OK-tested |
 | 36.29 | Somebody stopped, then started to work there | `STOPPED` ("Start again" works), then `NONE` | MSI `theSalonPageSays…` | OK-tested |
 | 36.20 | Redis is down | Saving and stopping go on (only the limit of 60 reads a minute is skipped) | by reading | OK-untested |
+| 36.30 | The saved salon has a price group, a brand and is known for a service; it is paused; it left | The same card as in the city's list; without a next free time; none. As many statements for 30 as for 2 | MSI `aSavedSalonShows…`, `bothListsArePaged…` | OK-tested |
+| 36.31 | A salon closes for good; also in the minute the hourly round counts it | How much it used Clozest is deleted with it; the round takes what is left | `ShopOwnershipIntegrationTest`, `AnalyticsIntegrationTest.whatASalonUsed…` | OK-tested |
 
 ## 37. When an offer's message goes, and one a week (V283)
 
@@ -1942,7 +1947,7 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 
 ## 42. Salon cards (V290; `feat/part-c-cards-2026-12` on `feat/part-c-2026-12`)
 
-Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `SLT` = `SocialLinkTest`, `CST` = `CardSalonTest`, `CWT` = `CardWordsTest`, `WPI` = `SalonWebPageIntegrationTest`, `PPI` = `PublicPhotosIntegrationTest`.
+Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `CST` = `CardSalonTest`, `CWT` = `CardWordsTest`, `WPI` = `SalonWebPageIntegrationTest`, `PPI` = `PublicPhotosIntegrationTest`.
 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
@@ -1950,13 +1955,10 @@ Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `SLT` = `SocialLinkTest`, `CST` =
 | 42.2 | A card chosen, the same again (a double tap), changed while on | Kept whole; nothing written; "On since" stays, one card a kind | OCI `aCardIsKeptWhole…` | OK-tested |
 | 42.3 | Words with a phone number (also spelled apart, in Hindi digits, behind a hidden joiner), a link, over 100 characters, two lines | 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `VALIDATION_FAILED` | CWT all, OCI `whatDoesntFit…` | OK-tested |
 | 42.4 | Telugu words typed with joiners | Kept as typed | CWT `ordinaryWords…` | OK-tested |
-| 42.5 | A birthday design on the other card, number 0 or an unknown one, a link or his number on a birthday card, line and words together | 400 on that field | OCI `whatDoesntFit…` | OK-tested |
+| 42.5 | A birthday design on the other card, number 0 or an unknown one, his number on a birthday card, line and words together | 400 on that field | OCI `whatDoesntFit…` | OK-tested |
 | 42.6 | A line of another kind of salon; `SERVICES` with one service; `BRIDAL` without; chair or pole for a spa | 400 on `line` or `design` | OCI `theLinesFollow…`, CST `eachKind…` | OK-tested |
 | 42.7 | Another salon's photo, or one our team hasn't approved | 400 `PHOTO_NOT_APPROVED` | OCI `whatDoesntFit…` | OK-tested |
-| 42.8 | A link to each of the ten sites, with tracking, from the phone's site, a name alone | A clean address of the site; says which app it opens | SLT `aKnownPage…`, OCI `theLinkIsRead…` | OK-tested |
-| 42.9 | A site's own redirect page, a login, its home page, `..`, `%`, two ids | `NOT_THIS_PAGE` | SLT `theRightSite…` | OK-tested |
-| 42.10 | `youtube.com@evil.com`, a port, a look-alike or hidden letter, `javascript:`, two lines | `NOT_A_LINK` | SLT `notALink…` | OK-tested |
-| 42.11 | `youtube.com.evil.com`, a site in the query, another subdomain; bit.ly; `http`; WhatsApp | `NOT_SOCIAL`, `SHORT_LINK`, `NOT_HTTPS`, `WHATSAPP` | SLT `anotherWebsite`, `theOtherReasons…` | OK-tested |
+| 42.8 | A card with a link, from an app installed before | None since V308 (44.3) | OCI `whatAppsInstalledBefore…` | OK-tested |
 | 42.12 | A helper, a customer, nobody signed in, another owner | 403, 404, 401; his own salon only | OCI `onlyTheOwner…` | OK-tested |
 | 42.13 | Two phones save at once | One of the two cards, whole | OCI `ofTwoPhones…` | OK-tested |
 | 42.14 | The trial or plan ends; Grow again; Pro | `PLAN`: saved, no reminder; may be stopped, not changed; goes again by itself | OCI `onStart…` | OK-tested |
@@ -1968,22 +1970,21 @@ Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `SLT` = `SocialLinkTest`, `CST` =
 | 42.20 | A service named on it, or its photo, goes before a message is sent | "Time for a fresh look?", the front photo, without "Made with AI" | OCI `whatWasTrue…` | OK-tested |
 | 42.21 | Its photo is taken down after it was sent | The card without a photo | OCI same | OK-tested |
 | 42.22 | Somebody else's card: opened, counted, reported | 404, ignored, 404 | OCI `nobodyElses…` | OK-tested |
-| 42.23 | Seen, opened, link, Call: twice, out of order, from two phones | Each once; the later ones imply the earlier | OCI `eachStep…` | OK-tested |
+| 42.23 | Seen, opened (also "link" and "Call" of an app installed before: counted as opened): twice, out of order, from two phones | Each once; the later ones imply the earlier | OCI `eachStep…` | OK-tested |
 | 42.24 | 4 people, 5, 12; booked, cancelled since, before seeing it, after 14 days; 31 days later | No number, 5, 10; only the bookings that count; no number | OCI same | OK-tested |
 | 42.25 | 51 cards in one call, none, an unknown step, 61 calls a minute | 400, 400, 400, 429 | OCI `aBatch…` | OK-tested |
 | 42.26 | "Tell us" twice at once, then with another reason | One message in her chat; the salon isn't told | OCI `tellUs…` | OK-tested |
 | 42.27 | An 11th card reported in 24 hours | 429 `TOO_MANY_REPORTS`; one already told is fine | OCI `tenReports…` | OK-tested |
 | 42.28 | Our team takes a card off | Gone for everyone at once, in every version with that part, also from a list the app kept; the messages stay; the owner is told once, in Hindi | OCI `ourTeam…` | OK-tested |
-| 42.29 | He chooses the same link again; another; the take-off was a mistake | 409 `CARD_TAKEN_OFF`; fine; seen again | OCI same | OK-tested |
-| 42.30 | Taken off for a link it doesn't have; by the owner, a customer, a field agent | 400; 403 | OCI `aReason…`, `ourTeam…` | OK-tested |
+| 42.29 | He chooses the same words again; another; the take-off was a mistake | 409 `CARD_TAKEN_OFF`; fine; seen again | OCI same | OK-tested |
+| 42.30 | Taken off for a picture or words it doesn't have, or for a link; by the owner, a customer, a field agent | 400; 403 | OCI `aReason…`, `ourTeam…` | OK-tested |
 | 42.31 | The salon is suspended and back | Hidden, then as before | OCI `aSuspended…` | OK-tested |
-| 42.32 | The salon closes | Cards end; words and link in the locked copy only | OCI `aClosed…` | OK-tested |
+| 42.32 | The salon closes | Cards end; words in the locked copy only | OCI `aClosed…` | OK-tested |
 | 42.33 | The salon is handed over; also by an older server | The new owner has none, and no card shows either owner's number | OCI `theNextOwner…`, `aCardAnOlderServer…` | OK-tested |
 | 42.34 | A customer deletes their account | Every card they got goes | OCI `aDeletedAccount…` | OK-tested |
 | 42.35 | 89 days, 91 days | There; gone, also before the clean-up runs; unused versions go | OCI `afterNinety…` | OK-tested |
 | 42.36 | His own words are rude, or name another salon | Refused before anyone sees them (see 43) | OPI `wordsThatName…` | OK-tested |
-| 42.37 | A page behind a link turns private or bad later | We don't open links: only "Tell us" catches it | by reading | N/A-v1 |
-| 42.38 | Someone opens the salon's web page while his card is on; only a birthday card; stopped, Start, paused, taken off | The card and its link; none; none within half a minute, and back by itself | WPI `theCardForTheNextVisit…` | OK-tested |
+| 42.38 | Someone opens the salon's web page while his card is on; only a birthday card; stopped, Start, paused, taken off | The card; none; none within half a minute, and back by itself | WPI `theCardForTheNextVisit…` | OK-tested |
 | 42.39 | The card's photo on the web page: before its copy is up, after, taken away since | No photo; the public copy; the front one | PPI `theCardShows…` | OK-tested |
 | 42.40 | The front photo was ticked "made with AI", on either card, or found by us; it stands in for one taken away | The card says so; WhatsApp's preview takes another photo | PPI same, `aPhotoMadeWithAi…`; OCI `theFrontPhoto…` | OK-tested |
 | 42.41 | A reported card is fine; somebody tells us again; a report came while our team was looking; two people tap | Off the list; back on it; it stays; the first one's name is kept | OCI `aReportedCardThatIsFine…` | OK-tested |
@@ -2022,7 +2023,7 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.22 | A mistake in our code tries to show an unchecked card | The database refuses | OPI `theDatabaseItself…` | OK-tested |
 | 43.23 | "Is this a mistake?", twice, and again after our team's no | Our team's list, once; 409 `NOTHING_REFUSED` | OPI `heAsksOnce…` | OK-tested |
 | 43.24 | Our team says yes, or no with a reason; for a part that wasn't checked; two people at once | On, or refused with it; 400; the first stays, the other 409 `CHECK_OVER` | OPI same, `ofTwoPeople…`; roles: `onlySupportPeople…` | OK-tested |
-| 43.25 | A card of his is taken off, for its picture or its link, while one with the same is being checked; our team says yes to it | Only that card ends, no strike; the same picture elsewhere goes on; put-back ends it; 409 `CARD_TAKEN_OFF` | OPI `whatOurTeamTookOff…`, `aBadLink…`, `ourTeamsYesDoesnt…` | OK-tested |
+| 43.25 | A card of his is taken off, for its picture or its words, while one with the same is being checked; our team says yes to it | Only that card ends, no strike; the same picture elsewhere goes on; put-back ends it; 409 `CARD_TAKEN_OFF` | OPI `whatOurTeamTookOff…`, `wordsTakenOffMeanwhile…`, `ourTeamsYesDoesnt…` | OK-tested |
 | 43.26 | Made with AI: ticked, said by the file, found by the check, added by our team | Every card with that photo says so, also where it was sent; only his own tick can be undone | OPI `madeWithAi…`, `ourTeamAdds…`, AMT | OK-tested |
 | 43.27 | An 11th check in a day, a 41st in 30 days; a ready card then | 429 with `per`; fine | OPI `tenADay…` | OK-tested |
 | 43.28 | Five refusals and take-offs in 30 days; dark photos | Stopped until our team allows it; don't count; after 30 days none counts | OPI `fiveRefusals…`, `refusalsCount…` | OK-tested |
@@ -2063,16 +2064,15 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.63 | A day to share: a short service would fit, the first one doesn't | Not free, as the salon's web page says | `SalonDashboardIntegrationTest.aDayIsFree…` | OK-tested |
 | 43.64 | A customer says a card isn't right to show; "something else" | Gone for that person at once, also when it comes again; nothing changes | OCI `whoeverToldUs…` | OK-tested |
 | 43.65 | Two, then three different customers say so; the same on a ready card | Seen; hidden for everybody within a minute, the reminder goes with words only, `HIDDEN`; never | OCI `threeDifferent…` | OK-tested |
-| 43.66 | He changes the line on a hidden card; takes the link off | Still hidden; seen | OCI `threeDifferent…` | OK-tested |
+| 43.66 | He puts the words of a hidden card on another drawing; chooses a ready line instead | Still hidden; seen | OCI `threeDifferent…` | OK-tested |
 | 43.67 | Our team says "It's fine"; the same three tell us again; three others | Seen again; seen; hidden | OCI `threeDifferent…` | OK-tested |
 | 43.68 | One customer says so of his own picture at night, and nobody looks for an hour; again after "It's fine"; somebody new does | Hidden, its public copy too, no strike; seen; hidden after a new hour | OPI `hisOwnPictureHides…` | OK-tested |
 | 43.69 | "It's fine" and hiding at the same moment | One after the other: the salon's rows are held | by reading | OK-untested |
-| 43.70 | He switches off "Show my number" while a new photo is being checked | Only the number goes, from both; the photo goes on being checked and brings no number back | OCI `onlyTheNumber…` | OK-tested |
+| 43.70 | He switches off "Show my number" while a new photo is being checked | Only the number goes, from the salon's page; the photo goes on being checked and brings no number back | OCI `onlyTheNumber…` | OK-tested |
 | 43.71 | A star on the wall behind the chair, five times | Refused, no strike | CRT `anHonestBad…` | OK-tested |
 | 43.72 | "Only 100 metres from the station", "12 shades" | Fine | PWT `anAppAnApple…` | OK-tested |
-| 43.73 | Our team says "It's fine" to a harmless drawing with the same words, or link, as his own picture that is hidden | The drawing is seen again; the picture stays hidden, on the list, with its report | OPI `whatOurTeamDidnt…` | OK-tested |
+| 43.73 | Our team says "It's fine" to a harmless drawing with the same words as his own picture that is hidden | The drawing is seen again; the picture stays hidden, on the list, with its report | OPI `whatOurTeamDidnt…` | OK-tested |
 | 43.74 | A rival, a rival's helper, somebody found wrong twice, two accounts of this week, and two customers say so; then one of the new ones was served somewhere | Our team hears of all; seen; hidden | OCI `whoseWord…` | OK-tested |
-| 43.75 | Strangers report the ad; his reminder has the same link | Only the ad hides | OCI `reportsOnAnAd…` | OK-tested |
 | 43.76 | A new account reports two own pictures and nobody looks; the owner of another salon does; a helper of another salon does | One hides, the other a day later; none; it hides | OPI `onePersonHides…`, `aHelpersWord…` | OK-tested |
 | 43.77 | Whoever told us deletes the account, or 90 days pass, while the card is hidden | It stays on our team's list; "It's fine" works | OCI `aHiddenCardStays…` | OK-tested |
 | 43.78 | Our team puts a card back that three people had told us of | It isn't hidden again a minute later | OCI `whatWePutBack…` | OK-tested |
@@ -2081,57 +2081,27 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.81 | "Something else: a nude of me"; then the right reason; then "is somebody there?" | An email each time; the hour goes on from when she first said it isn't right; 10 a day in all | OPI `ourTeamHears…`, OCI `sheCanTellUsAgain…` | OK-tested |
 | 43.82 | A card hides that four, or five, people got | `HIDDEN` and no notice; one notice in his language, without a number | OCI `theOwnerIsTold…` | OK-tested |
 | 43.83 | Asha is the tenth who booked, today; the fifth cancels today | He sees it tomorrow | OCI `eachStepCounts…` | OK-tested |
-| 43.84 | One person reports his picture; the ad has the same words, or link; his birthday card the same picture; then two more people | An hour later both cards with the picture hide, the ad not; with three, the ad too | OPI `whatOurTeamDidnt…` | OK-tested |
+| 43.84 | One person reports his picture; his birthday card has the same words, an earlier card the same picture; then two more people | An hour later both with the picture hide, the birthday card not; with three, that too | OPI `whatOurTeamDidnt…` | OK-tested |
 | 43.85 | One person reports three reminders with one card; two in one month and one in the next | Seen; seen | OCI `onePersonThree…`, `threeOver…` | OK-tested |
 | 43.86 | She reported two reminders with one card, and it was fine | One mistake: her word counts for other cards | OCI `oneFineIsOne…` | OK-tested |
 | 43.87 | We found his drawing fine that she reported; then her own photo comes with the same words | Her report hides it after an hour | OPI `herWordAbout…` | OK-tested |
 | 43.88 | While his picture is hidden he takes out a copy with a pixel less that passed last week | A person looks; the hidden one itself stays hidden | OPI `aSpareCopy…` | OK-tested |
 | 43.89 | She writes ten times about one card, and once more two days later, then about another | Eleven on one day: 429; later it counts anew | OCI `sheCanTellUsAgain…` | OK-tested |
 
-## 44. Ads of salons nearby (V293; `feat/part-d-2026-12` on `feat/part-c-own-photo-2026-12`)
+## 44. "Featured nearby" is gone (V308)
 
-Tests: `SAI` = `SalonAdsIntegrationTest`, `ATT` = `AdTurnTest`, `CST` = `CardSalonTest`, `OPI` = `OwnCardPicturesIntegrationTest`.
+The ads of V293 and their rows were deleted. What is left is what installed apps still ask.
 
 | # | Scenario | What happens | Test | Verdict |
 | --- | --- | --- | --- | --- |
-| 44.1 | An owner on Pro chooses the salon's photo, a line, his number and page | On; people near him get it; the number is on his page too | SAI `heMakesIt…` | OK-tested |
-| 44.2 | Another card's design or line, a price in his words, services of another salon, one twice, more than three | 400 with the field, or `CARD_WORDS_PRICE` | SAI `whatDoesntFit…`, CST | OK-tested |
-| 44.3 | He shows three prices, then changes one, publishes an offer, switches a service off, switches all three off | The new price at once; both prices with the lowest of 30 days; off the ad; his first services | SAI `thePricesAre…` | OK-tested |
-| 44.4 | The free month ends, he moves to Grow, comes back to Pro | Not shown within a minute, saved, `PLAN`; opened: gone at once; again by itself | SAI `onlyOnPro…` | OK-tested |
-| 44.5 | He stops it | Gone at the next opening of Home | SAI `onlyOnPro…` | OK-tested |
-| 44.6 | He pauses bookings; nobody works there any more; nobody has a free time for a week; suspended | Not shown, `PAUSED`, by itself again after; `NOT_BOOKABLE`; passed over on Home (`more` true), still in the list; gone | SAI `aSalonNobody…` | OK-tested |
-| 44.7 | His own picture | Checked first, as on the other cards; until then nobody sees it, people get the one before | OPI `hisOwnPictureOnTheAd…` | OK-tested |
-| 44.8 | She booked there, also if cancelled; saved, stopped or hid it; works there | Never that ad; undone, it comes back | SAI `neverOneThat…` | OK-tested |
-| 44.9 | She came as a walk-in only | She may get it: the ad says "haven't booked it on Clozest" | by reading | OK-untested |
-| 44.10 | 1.99 km and 2.02 km away; a kind picked in the filter; the ad's salon is one of the first two in the list | In and out; only that kind; another one first, that one if there is no other | SAI `withinTwo…` | OK-tested |
-| 44.11 | An ad or a plan, and the salon list | The same order | SAI `theSalonList…` | OK-tested |
-| 44.12 | 20,000 people, 10 salons | Each salon first for a tenth of them | ATT `everySalon…` | OK-tested |
-| 44.13 | Eight days, four salons; two servers | A new one each day, all four before any again, in the same order; the same all day | SAI `salonsTakeTurns…`, ATT | OK-tested |
-| 44.14 | He keeps changing his ad to be shown more | His turn stays where it was | SAI `changingAnAd…` | OK-tested |
-| 44.15 | She has the ad open or in the list while he changes or stops it | "This card isn't available now", with the salon's name | SAI `changingAnAd…` | OK-tested |
-| 44.16 | 45 ads, seen while she pages | Three pages, each ad once, those seen before last | SAI `everyAdIs…` | OK-tested |
-| 44.17 | A second page after midnight, or a day later | The first page's order; 400 after a day: read again | SAI `everyAdIs…` | OK-tested |
-| 44.18 | One ad only; none | `more: false`; `ad: null` | SAI `heMakesIt…` | OK-tested |
-| 44.19 | The same showing from two phones at once, and again | One row, one count | SAI `salonsTakeTurns…` | OK-tested |
-| 44.20 | Views sent for a card that is no ad, a stopped one, by his own helper | Not counted | SAI `whatIsntAnAd…`, `theOwnerSees…` | OK-tested |
-| 44.21 | 0, 99, 100 people saw it; 4, then 5 of them booked | "fewer than 5", 90, 100; "try another" at 100 with 4; not with 5; another design: its hundred begin anew | SAI `theOwnerSees…` | OK-tested |
-| 44.22 | She tells us about it with two taps; our team takes it off, puts it back; she tells us again with the reason she meant | One message, in our team's list; gone within the kept minute too; back once he turns it on; gone for her | SAI `aReportedAd…` | OK-tested |
-| 44.23 | She deletes her account; a salon closes; 90 days pass | What she saw and hid goes; that salon's rows go within the hour; the rest after 90 days | SAI `aClosedSalons…` | OK-tested |
-| 44.24 | Everybody opens Home at 7 PM | One read a square and minute for each server, a few short ones a person | measured, README | OK-untested in CI |
-| 44.25 | Redis is down | Ads are shown and counted; opened without the number | by reading | OK-untested |
-| 44.26 | She says the ad isn't right to show; three new accounts say so; three that are a week old | Gone for her at once; seen; hidden for everybody, `HIDDEN` | SAI `anAdThatIsnt…` | OK-tested |
-| 44.27 | She agreed to the policy from before the ads, or only in the partner app; then to a later one | No ad, nothing written; ads | SAI `noAdsForWho…` | OK-tested |
-| 44.28 | Seventeen salons near her are full for the week, one isn't | That one on Home | SAI `salonsFull…` | OK-tested |
-| 44.29 | Somebody opens every ad of a city for the numbers | 100 salons' numbers a day, salon pages counted too, then both without | SAI `theNumbers…` | OK-tested |
-| 44.30 | Somebody asks for a thousand made-up places | 5 read at once; no ad beyond that, what is kept is answered | `NearbyAdsTest` | OK-tested |
-| 44.31 | Three people open it again today; a helper of another salon saw it | His totals don't fall; the helper isn't counted | SAI `theOwnerSees…` | OK-tested |
-| 44.32 | She shares "Our prices" | The answer has the day the prices are of | SAI `thePricesAre…` | OK-tested |
-| 44.33 | She came as a walk-in and said that the card in his message isn't right to show | No ad of that salon; an open one isn't available | SAI `whatSheToldUs…` | OK-tested |
-| 44.34 | "Show my number" is off; "Made with AI"; our check takes the photo out of view | No number; said on Home, in the list and opened; the front photo, or none | SAI `hisNumber…`, `madeWithAi…`, `aPhotoTaken…` | OK-tested |
-| 44.35 | He picks a service that nobody there does; his only barber stops while she has "Our prices" open | 400, and it isn't offered to him; not available | SAI `whatNobodyDoes…` | OK-tested |
-| 44.36 | A test salon's ad; an ad of an owner who left | Only for test accounts; for nobody | SAI `aTestSalons…` | OK-tested |
-| 44.37 | Sixty-one times Home in a minute | 429, the list still opens | SAI `sixtyHomes…` | OK-tested |
-| 44.38 | She saw an ad at 23:50; opens Home at 0:10 | The next one | ATT `theDayEnds…` | OK-tested |
+| 44.1 | An installed customer app opens Home, "See all", or an ad it had kept; counts, hides and reports one | Nothing: `ad: null`, an empty list, 404 `CARD_NOT_FOUND`, 204, `{hidden}`; nothing is written | OCI `whatAppsInstalledBefore…` | OK-tested |
+| 44.2 | An installed partner app opens "My own cards", also on Pro | Two cards; no link and no counts of link and Call | OCI `beforeHeChooses…`, `whatAppsInstalledBefore…` | OK-tested |
+| 44.3 | It checks a link, or saves a card with one | 400 `CARD_LINK`; saved without it | OCI `whatAppsInstalledBefore…` | OK-tested |
+| 44.4 | It saves the card for new people | 400; also the database refuses it, from an older server | OCI `whatAppsInstalledBefore…` | OK-tested |
+| 44.5 | The new app saves a card and says nothing of the number | What he had said before stays, on the salon's page | OCI `aCardSavedWithoutSaying…` | OK-tested |
+| 44.6 | A reminder from before with a link and Call | Drawn as before, without the two | OCI `aReminderCarries…` | OK-tested |
+| 44.7 | His own picture was on the ad only | The next clean-up deletes it, as any own picture on no card | by reading; V308 tried on rows of before | OK-untested |
+| 44.8 | A refused picture of an ad; one locked away | The refusal goes on counting; the lock stays | V308 tried on rows of before | OK-untested |
 
 ## 45. After the first real walk through both apps (V295; `fix/real-walk-2026-12`)
 
@@ -2191,7 +2161,7 @@ Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, 
 | 47.11 | The 10 minutes are over, the job hasn't marked it; it is marking it | Came late, no strike; waits, then takes the fresh mark away | SBI `aBookingAboutToBe…`, `aWalkInWaitsForTheJob…` | OK-tested |
 | 47.12 | The owner's numbers; ours; support | One visit at the walk-in's price, no cancellation; "came late, added as a walk-in" | SBI `aWalkInAddedFrom…`, ANI `aBookingSheCameLateTo…` | OK-tested |
 | 47.13 | Loyalty, with her number on the walk-in | Counts once, for the number; not for her account | LOI `cameLateAndAdded…` | OK-tested |
-| 47.14 | An offer, a card or an ad brought the booking she came late to | Still counted as brought, once; one the salon cancelled isn't | `SalonVisitsIntegrationTest`, `SalonOwnCardsIntegrationTest`, `SalonAdsIntegrationTest` | OK-tested |
+| 47.14 | An offer or a card brought the booking she came late to | Still counted as brought, once; one the salon cancelled isn't | `SalonVisitsIntegrationTest`, `SalonOwnCardsIntegrationTest` | OK-tested |
 | 47.15 | Not marked missed yet, with its reminder still waiting to be sent | Everything waiting about the booking is cancelled; only the new message goes | SBI `aBookingAboutToBe…` | OK-tested |
 
 ## 48. What customers praise, from five ratings on (`feat/praise-from-five-2026-12`)
@@ -2208,3 +2178,432 @@ Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, 
 | --- | --- | --- | --- | --- |
 | 49.1 | A yes under today's words; under those of 21 Dec 2026 (given before, or from an older partner app) | The tick is offered, the one thank-you goes; each yes keeps its version, also at the next visit | WWI `aYesUnderTodaysWords…` | OK-tested |
 | 49.2 | The words of 17 Dec; `V1` | No tick, no thank-you; `V1` refused for a new yes | same | OK-tested |
+
+## 50. Every salon of the city (`GET /salons/list`, V298–V302; `feat/city-and-profile-2026-12`)
+
+Tests: `CLI` = `CityListIntegrationTest`, `CLP` = `CityListPlanIntegrationTest`, `FIT` = `FilesIntegrationTest`, `LCT` = `ListCursorTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 50.1 | A search within 2 km: names, services, pictures, slips, `%` and `_`, five Indian scripts | The same salons in the same order as `GET /salons?q=` | CLI `aSearchFindsTheSame…` | OK-tested |
+| 50.2 | The whole city to its last page; 50 salons in one building across a page's end | Each once, nearest first, at the same distance by id; `next` null at the end | CLI `theWholeCityPageByPage…` | OK-tested |
+| 50.3 | Exactly 30 salons | One page, `next` null, no empty page after it | same | OK-tested |
+| 50.4 | A salon 1.9 km away across the city's border; one 2.1 km away across it | Listed by distance among the city's; not listed | CLI `theBorderTwo…` | OK-tested |
+| 50.5 | A small town beside a big city, to its last page | The town's all, never the big city's beyond 2 km | same | OK-tested |
+| 50.6 | A salon with a pincode nobody knows | In the nearest known pincode's city | CLI `aPincodeNobodyKnows…` | OK-tested |
+| 50.7 | No live salon in the city; no city around the point | The nearest ones anywhere: `NEAREST_NO_SALON_IN_CITY`, `NEAREST_CITY_UNKNOWN` | CLI `aCityWithNoSalon…` | OK-tested |
+| 50.8 | The city's first salon opens while somebody scrolls the nearest ones; its only one pauses | Her pages finish as they began; the next list is the city's within a minute. At once "no salon" | same | OK-tested |
+| 50.9 | 1, 9 and 10 salons; all in one group; one without a group | `cityTotal` 1, 9, null; no tabs below 10 or with one group; without a group: in All, in no tab | CLI `tabsFromTen…` | OK-tested |
+| 50.10 | Between two pages salons pause, close, move, change name or group, open; the one the cursor stands on is suspended | None twice, none of the others missed | CLI `salonsThatChange…` | OK-tested |
+| 50.11 | A name from a tab: only there; in one other; only without a group; also elsewhere; nowhere | Stays; moves there; All; All; stays, empty | CLI `aNameFromATab…` | OK-tested |
+| 50.12 | A service from a tab: there; only in one other; in several others | Stays; moves there; All. Filters count, the whole city | CLI `aServiceStays…` | OK-tested |
+| 50.13 | A name with filters on; the app says `qKind` itself | Filters left out, `filtersIgnored`; as the app says | same | OK-tested |
+| 50.14 | The next page of a search that moved | Goes on in the new tab, filters still left out | CLI `aSearchThatMoved…` | OK-tested |
+| 50.15 | "Women staff" and the kind; a tab with none of them | Narrowed; `allCount` says how many are in All | CLI `filtersForTheKind…` | OK-tested (nothing sets women staff yet) |
+| 50.40 | 67 salons match a name, 2 in the tab he taps; a tab with none; also a service | Those two, no jump; empty with `allCount`; the same | CLI `aTabTapped…` | OK-tested |
+| 50.16 | More than 100 salons for the filter's button | `{count: 100, more: true}` | CLI `theCountStops…` | OK-tested |
+| 50.17 | The Play review salon | Only for test accounts | CLI `aTestSalon…` | OK-tested |
+| 50.18 | An unpaid salon while payments are set up | Left out (the same rule as `GET /salons`) | read in the code (`NOT_LAPSED`) | OK-untested |
+| 50.19 | The 61st page in a minute; the 101st in a day; the 31st new search; the older app's address | 429 with `Retry-After`; the search's next page still comes; no limit there | CLI `sixtyPages…`, `thirtyNewSearches…` | OK-tested |
+| 50.20 | The database is slow | 503 `SERVICE_BUSY` with `Retry-After` after a second | CLI `aSlowDatabase…` | OK-tested |
+| 50.21 | More than 10 lists at the same moment on a server; the database is slow while the cards are made | A short wait, then 503 with `Retry-After: 2`; a page has its place until its cards are made | `CitySalonsTest` | OK-tested |
+| 50.22 | Redis is down | The list goes on without limits | `CitySalonsTest` | OK-tested |
+| 50.23 | A cursor somebody made up; a point outside India; one letter; an unknown group | 400 | CLI `whatIsRefused`, LCT | OK-tested |
+| 50.24 | A service is switched off, renamed; its barber has no hours; the salon is renamed, moved, suspended | The list follows with the change itself | CLI `theListFollows…` | OK-tested |
+| 50.25 | Two changes of the same salon at once, again and again | No deadlock, no wrong row | CLI `twoKindsOfChange…` | OK-tested |
+| 50.26 | The row can't be made | The change isn't saved either | CLI `aRowThatCant…` | OK-tested |
+| 50.27 | A row is wrong all the same | Found and put right at night, an ERROR in the log | CLI `theListFollows…` | OK-tested |
+| 50.28 | Somebody changes the statement so that it sorts the city | The test fails | CLP | OK-tested |
+| 50.29 | A shop's photo is uploaded; one from before; one that can't be read; it is deleted | Small copy at once; by the job, once; left as it is; both go | FIT `aShopsPhotoGets…` | OK-tested |
+| 50.30 | Storage doesn't answer while the job runs | The round stops; the next goes on; a photo is given up after 10 tries | read in the code | OK-untested |
+| 50.31 | 200 pages a second on Neon with 20,000 salons, bookings beside it | Without Neon: 125 pages a second on four shared cores, bookings within 49 ms (27 Dec 2026). With Neon at 1,000 live salons in one city, 10 pages a second, or before a big campaign | — | GAP |
+| 50.33 | The card's two prices without a search, after a service, after a name; an offer for hours that are over or full today | The kind's most common; the searched one first; as without; `offerFreeToday` false | CLI `theTwoPrices…` | OK-tested |
+| 50.32 | The read copy is stopped while lists come in | The main database answers (as `GET /salons`, the same `ReadCopy`) | the older list's tests | OK |
+
+## 51. Price groups instead of levels (V298)
+
+Tests: `PGI` = `PriceGroupIntegrationTest`, `PGR` = `PriceGroupRuleTest`, `PGS` = `PriceGroupStateTest`, `SPL` = `SalonPhotosAndLevelIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 51.1 | A price exactly on a range's edge, each service | ₹199 pocket, ₹200 mid, ₹499 mid, ₹500 higher; and so on | PGR `aPriceOnTheEdge…` | OK-tested |
+| 51.2 | Three groups; two; four | The middle; the lower; the lower of the two in the middle | PGR `theMiddleGroup…` | OK-tested |
+| 51.3 | Only a facial; only a men's haircut; only a massage | None, and what is missing; a group; a group | PGR `twoCommonServices…` | OK-tested |
+| 51.4 | Kids, bridal, packages, a price of ₹0 | Don't count | PGR `onlyWhatCounts…` | OK-tested |
+| 51.5 | "Threading" from before; "Hair cut", "Ladies haircut", "Haircut and beard" typed by the owner; a 90-minute massage | Eyebrow threading; none of these counts | PGR `onlyTheExactNames…` | OK-tested |
+| 51.5b | "Haircut" in a men's, unisex or other salon; in a parlour; with "Women's haircut" beside it | The men's range; the women's; both count | PGR `aHaircutIsAMans…` | OK-tested |
+| 51.5c | A spa: all five; only the massage; two without it; one without it; a men's haircut | Each in its own range, the middle one; enough alone; a group; none; doesn't count. `missing`: massage, women's haircut, threading, clean-up, facial, in this order | PGR `aSpaCounts…` | OK-tested |
+| 51.6 | A salon whose services have names of its own, or in Hindi or Telugu | No group: only in All, and `missing` says what to add from our list | PGR `onlyTheExactNames…` | INCONVENIENCE (Padma's rule: never guess) |
+| 51.7 | The owner looks before sending the salon | The group, each service with its range; nothing is kept yet | PGI `theOwnerReads…` | OK-tested |
+| 51.8 | A bridal specialist | No group, `bridalOnly` | same | OK-tested |
+| 51.9 | A price changes in the last second of the 7 days; a second later | At once; in 30 days, with the date | PGI `sevenDays…`, PGS | OK-tested |
+| 51.10 | A second before the 30 days are over; when they are | Nothing; it moves, also in the customers' list | same | OK-tested |
+| 51.11 | Another price of the same new group in between; the old price back | The days go on; it stays | PGI `sevenDays…`, `pricesPutBack…` | OK-tested |
+| 51.12 | The price was saved by an older server | Found at night; the days count from the price history | PGI `aPriceSavedByAServer…` | OK-tested |
+| 51.13 | Our ranges change; the owner says another kind | 30 days from then, not from the old prices | PGI `anotherKind…` | OK-tested |
+| 51.14 | A salon that was live with a level | Its 7 days start with the first round after the deploy; the card until it was shown | PGI `aSalonThatWasLive…` | OK-tested |
+| 51.15 | Two services saved at the same moment | Both count | PGI `twoServices…` | OK-tested |
+| 51.16 | We think a price is typed wrong | Only the owner's yes changes it, in his name in the history; no; asked twice; changed meanwhile; another owner | PGI `ourTeamAsks…` | OK-tested |
+| 51.17 | The owner says the group is wrong | One note, the newest words; "right" with a reason; decided twice: 409 | PGI `theOwnerTellsUs…` | OK-tested |
+| 51.18 | Our team corrects the group | Who, when, why; it stays while the prices say the same; no price changes | same, PGS | OK-tested |
+| 51.19 | A helper, somebody without a salon, a field agent | 403 `OWNER_ONLY`; 404 `NO_SHOP`; 403 `SUPER_ADMIN_ONLY` | PGI `whoMayDoWhat` | OK-tested |
+| 51.20 | A new salon is sent without a level; an older app sends one | Accepted; kept | SPL `theNewAppNeeds…` | OK-tested |
+| 51.21 | A brand without a level; one of the names missing; a blank name | Waits for our team; 400; none any more | SPL `aBrandIsAsked…` | OK-tested |
+| 51.22 | The owner is told on the day it moves | Not yet: messages come with a later piece | — | GAP |
+
+## 52. The salon's own page and women staff (V303)
+
+Tests: `SPG` = `SalonPageIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 52.1 | A salon whose owner said nothing | Nulls and `[]` everywhere; nothing missing is an error | SPG `anEmptyPage…` | OK-tested |
+| 52.2 | A ready line, known for, ticks, a landmark; taken away again | On the page and the card at once | SPG `whatTheOwnerSaves…` | OK-tested |
+| 52.3 | The card's second price with "Known for" | The kind's most common, then the first known for | SPG `theCardsSecondPrice…` | OK-tested |
+| 52.4 | A service is switched off, and on again; nobody does it any more | Leaves "Known for", back only by hand; not shown | SPG `aServiceSwitchedOff…` | OK-tested |
+| 52.5 | Another salon's service, one twice, four; an unknown ready line; both kinds of line; 81 letters; a phone number, link or price; a phone number as landmark | 400, with the field; `PAGE_TEXT_REFUSED` with the reason | SPG `whatIsRefused` | OK-tested |
+| 52.6 | "Women only" in a salon that became a men's | Not shown | same | OK-tested |
+| 52.7 | A helper; somebody without a salon | 403 `OWNER_ONLY`; 404 `NO_SHOP` | same | OK-tested |
+| 52.8 | Two phones save at the same moment | One saves, the other 409 `PAGE_CHANGED` | SPG `ofTwoPhones…` | OK-tested |
+| 52.9 | Own words; a double tap | The old line goes on until they are checked; one check | SPG `hisOwnWords…` | OK-tested |
+| 52.10 | Own words refused; the same again | Why, the old line stays; 409 `CARD_REFUSED` | SPG `refusedWords…` | OK-tested |
+| 52.11 | Other words while the AI thinks about the first | The first answer changes nothing | SPG `anAnswerAbout…` | OK-tested |
+| 52.12 | Words that talk to the checker | Our team decides; twice: 409 `CHECK_OVER` | SPG `wordsThatTalk…` | OK-tested |
+| 52.13 | Before the first approval | Nothing is checked; "See it as a customer" shows how it will look; checked after the approval | SPG `beforeTheApproval…` | OK-tested |
+| 52.14 | More than 30 checks a day, the last two together | 429 with `per`; a ready line always works | SPG `thirtyChecks…` | OK-tested |
+| 52.15 | The AI's money for today is used up; it doesn't answer; a server stops in the middle | As the cards' checks: later, or our team after 24 hours | read in the code (the same code paths as section 42's) | OK-untested |
+| 52.16 | Women staff without her yes; somebody who isn't here | 400 | SPG `womenStaffNeed…` | OK-tested |
+| 52.17 | With her yes | The filter, the page, the staff, the choice of who serves | same | OK-tested |
+| 52.18 | She is the only one who does it | `choose` true, she alone | SPG `theOnlyOne…` | OK-tested |
+| 52.19 | She is switched off, and on again; at the moment she is ticked | Off by itself, with her name; never on by itself | SPG `switchedOff…`, `switchingHerOff…` | OK-tested |
+| 52.20 | She has no hours | The filter and the page leave it out | SPG `withoutHours…` | OK-tested |
+| 52.21 | One credible complaint | Hidden everywhere at once; the owner is told without who or her words, answers, can't get round it; shown again | SPG `oneCredible…` | OK-tested |
+| 52.22 | It wasn't true | Off; he can't tick again until we allow it | SPG `takenOff…` | OK-tested |
+| 52.23 | A person opens more than 200 salons a day | The page without names and faces | read in the code | OK-untested |
+| 52.24 | The salon closes for good | Its page, ticks and words are deleted | read in the code (`SalonPageStore.retire`) | OK-untested |
+| 52.60 | The salon's page is opened from a link; its next times are taken; it pauses | The next free time of its card, always the same as there; none while paused; small photos beside the big ones, null where there is no copy | SPG `thePageHasTheSmall…` | OK-tested |
+
+## 53. The number customers can call (V304)
+
+Tests: `PNI` = `PublicNumberIntegrationTest`, `NNI` = `NumberNeededIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 53.1 | The owner never answered, and no policy that asks him is in force | As before: no number (or his own by "Show my number"), and bookings go on | PNI `withoutAnAnswer…` | OK-tested |
+| 53.2 | He answered, but agreed only to the old policy; then to the new one | Not shown; shown, also on the booking and to older apps | PNI `theSignInNumber…` | OK-tested |
+| 53.3 | He changes the number he signs in with | The new one is shown | same | OK-tested |
+| 53.4 | Another number: before its code, a wrong code, the right one, twice | The old one stays; 400 `WRONG_CODE`; shown; 409 `NOTHING_TO_CONFIRM` | PNI `anotherNumber…` | OK-tested |
+| 53.5 | The code of a number he replaced; another owner's | 400; 409 | PNI `aCodeIsFor…` | OK-tested |
+| 53.6 | A sixth code in a day, to any number | 429 with `Retry-After`; his own number always works | PNI `fiveCodes…` | OK-tested |
+| 53.7 | A landline: called and theirs, called and not, changed meanwhile, confirmed as a mobile | Shown; he is asked again; 409 `NUMBER_CHANGED`; never | PNI `aLandline…` | OK-tested |
+| 53.8 | Nothing, both, a wrong number; a helper; a customer in our team's list | 400; 403 | PNI `whatIsRefused…` | OK-tested |
+| 53.9 | A hand-over | The new owner is asked; the old one's number is never shown | PNI `aNewOwner…` | OK-tested |
+| 53.10 | Two phones answer at once | One answer, whole | PNI `ofTwoPhones…` | OK-tested |
+| 53.11 | Redis is down | The chosen number is shown, one of "Show my number" isn't (`OwnerNumbers`); no code can be sent (503) | read in the code | OK-untested |
+| 53.12 | A salon that was live before: until its day, at midnight in India, then without a number | As before, told the date; not in the lists nor their counts, its page says it takes no bookings, 409 `SALON_NOT_BOOKABLE`, "not taking bookings" among the saved; bookings made stay | NNI `aSalonLiveBefore…` | OK-tested |
+| 53.13 | It agrees, then chooses; later wants another number; gets a new owner | Off, on at once; on meanwhile; off | NNI `aSalonLiveBefore…` | OK-tested |
+| 53.14 | A new salon is approved without a number; had "Show my number"; its landline waits for our call | Off from the start; doesn't count; on once we called | NNI `aNewSalon…` | OK-tested |
+| 53.15 | The day is set too early, or not at all; the policy isn't in force | Seven days after the policy; only new salons; nobody | `NumberNeedTest` | OK-tested |
+| 53.16 | Somebody looks at her 101st salon of the day | The chosen number is there all the same | NNI `whoeverBooks…` | OK-tested |
+| 53.18 | Release day; two servers at once; 2 days before; a new salon; after 9 PM | One notice; still one each; one reminder; "takes no bookings until"; the next morning | `NumberNoticesIntegrationTest` | OK-tested |
+| 53.19 | A landline our team hasn't called 2 days before its day | He is told that it waits for us and what to do meanwhile; our list has first whose bookings stopped, then who has a day | same `oneNotice…`, `ourTeam…` | OK-tested |
+| 53.17 | An older partner app, which can't ask the question | A new salon can't take bookings before its owner updates the app | — | INCONVENIENCE |
+
+## 54. Our work: photos (V305, V306)
+
+Tests: `WPH` = `WorkPhotosIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 54.1 | A photo from the gallery with a place in it | Drawn again without it; seen once checked, with its service and a small copy | WPH `aPhotoIsDrawn…` | OK-tested |
+| 54.2 | Several with one tick; without it; one of them wrong; sent twice | Together; 400; none; once | WPH `severalAtOnce…` | OK-tested |
+| 54.3 | The 12th and 13th at the same moment | One is added, the other 409 `TOO_MANY_PHOTOS` | WPH `twelveStay…` | OK-tested |
+| 54.4 | Show first, another service, remove twice; its service is switched off | His order; the name is left out | WPH `hisOrder…` | OK-tested |
+| 54.5 | A helper; another owner's file; a card's picture; another salon's photo | 403; 400 `CARD_PICTURE_GONE`; 404 | WPH `whoMay…` | OK-tested |
+| 54.6 | A copied photo; he writes to us; we say no; he removes it and sends it again | Why; our team; no second time; 409 `CARD_REFUSED` | WPH `aCopiedPhoto…` | OK-tested |
+| 54.7 | Made with AI | Refused | WPH `onePhotoMade…` | OK-tested |
+| 54.8 | The next photo after we took one off | A person looks | WPH `afterWeTook…` | OK-tested |
+| 54.9 | A picture nobody may see | Locked away; stays when he removes it; nothing else can be added | WPH `aPictureNobody…` | OK-tested |
+| 54.10 | "This is me"; twice; he replies; he removes it and sends it again | Only that photo, at once; `already`; our team reads it; 409 | WPH `thisIsMe…` | OK-tested |
+| 54.11 | The owner's messages and answers after a report | What was said, never who | same | OK-tested |
+| 54.12 | The same said again after we put it back; nudity the first time | We look first; hidden at once, with 2 hours, and no picture by surprise | WPH `putBack…` | OK-tested |
+| 54.13 | A person whose earlier report was false | We look first; nudity still hides; another person's word counts | WPH `afterOneFalse…` | OK-tested |
+| 54.14 | "Isn't the salon's work", something else; we can't tell; a mistake of ours | Stays until we looked; off without a mark; undone | WPH `theOtherTwo…` | OK-tested |
+| 54.15 | Two people at the same moment | Hidden once, told once, both kept, the more urgent counts | WPH `twoPeople…` | OK-tested |
+| 54.16 | An eleventh report in a day; a photo nobody is shown; another salon | 429; 404 | WPH `tenReports…` | OK-tested |
+| 54.17 | Our team is told | Email within a minute, again when it failed, once; the admin website; without who | WPH `ourTeam…` | OK-tested |
+| 54.18 | Never sent; removed; decided long ago | Gone after a day, 40 days or a year, 180 days | WPH `whatIsPast…` | OK-tested |
+| 54.22 | Refused, taken off, taken away by him after a refusal; he wrote to us about one | From storage too 30 days after the decision; that one stays until we decided, then 30 days | WPH `refusedAndTakenOff…` | OK-tested |
+| 54.19 | The owner leaves; the salon closes | His photos go; rows and files go with it | WPH `aLeavingOwner…`; read in the code | OK-tested |
+| 54.20 | The bigger picture of a hidden photo is open on somebody's phone | Its link works at most 30 more minutes | read in the code | INCONVENIENCE |
+| 54.21 | A photo of a child: with "Kids haircut"; with another service, where the AI sees a child; a teenager nobody reports | 409 `NO_PHOTOS_OF_CHILDREN`, also when changing the service; our team looks before it is shown; only the tick and reports find it | WPH `noPhotoOf…`, `whereTheAi…` | OK-tested; the last a GAP we don't promise to close |
+
+## 55. "Did you pay more?" (V307)
+
+Tests: `PAI` = `PriceAnswersIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 55.1 | A completed booking with one price; answered, twice, changed, taken back | Asked with the price; one answer, the last; none | PAI `itIsAsked…` | OK-tested |
+| 55.2 | The owner opens his ratings and messages | Nothing of it | same | OK-tested |
+| 55.3 | A "from" price, ₹0, a missed booking, 15 days later; sent all the same | Not asked; nothing is kept | PAI `itIsNotAsked…` | OK-tested |
+| 55.4 | Three yeses of two people; of three; 4 in 40; 4 in 41 | No; our team sees it; still; no more | PAI `ourTeamSees…` | OK-tested |
+| 55.5 | Our team opens it | The visits, never who said it; an owner or a customer: 403 | same | OK-tested |
+| 55.6 | Asked twice; later; explained, and new answers | 409; back after 30 days; only the new ones count | PAI `askedExplained…` | OK-tested |
+| 55.7 | 31 days; 90 days | Don't count; deleted | PAI `answersGo…` | OK-tested |
+| 55.8 | An older app changes a rating | The answer goes, as for one that was taken off | read in the code | INCONVENIENCE |
+
+## 56. Directions inside the app (V310)
+
+Tests: `DIR` = `DirectionsIntegrationTest`, `GRT` = `GoogleRoutesTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 56.1 | The first tap; yes; taken back; another person | 409 `DIRECTIONS_YES_NEEDED`; the way; asked again; one's yes is nobody else's | DIR `theWay…` | OK-tested |
+| 56.2 | What stays of it | No point, line, time or key in Redis or the log; Google gets no name, number or booking | same | OK-tested |
+| 56.3 | 550 m; 1.4 km | On foot; two-wheeler | same | OK-tested |
+| 56.4 | No way; 200 km; Google refuses, stops, sends nonsense; no such salon; a point in London | 409 `NO_ROUTE` (the second without asking); 503 `DIRECTIONS_UNAVAILABLE` within 4 s; 404; 400 | DIR `whatGoesWrong…`, GRT | OK-tested |
+| 56.5 | An 11th in a day | 429 with `Retry-After`; others go on | DIR `tenADay…` | OK-tested |
+| 56.10 | A few accounts use up the day's ways | Only half: who has a booking there today still gets one | DIR `halfOfTheDays…` | OK-tested |
+| 56.6 | Ten people for the last four ways of the day | Google is asked four times; the refused lose nothing of their own | DIR `theDaysCap…` | OK-tested |
+| 56.7 | No key; Redis is down | 503 `DIRECTIONS_OFF`; 503 `SERVICE_BUSY`, Google isn't asked | read in the code | OK-untested |
+| 56.8 | A two-wheeler rider who is 900 m away | Gets the walking way | — | INCONVENIENCE |
+| 56.9 | An address searched before by somebody else; what was kept before with Google's text | Only the point is shared; never read, deleted | `AddressLocatorTest`, `ShopGeocodeIntegrationTest` `whatWasKept…` | OK-tested |
+
+## 57. "I can't find the salon" (V311)
+
+Tests: `CFI` = `CantFindIntegrationTest`, `CFM` = `CantFindMessageTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 57.1 | 31 minutes before; 30 minutes before, tapped twice at once | 409 `TOO_EARLY`; one message to the owner, the helper and that barber, no SMS | CFI `fromThirty…` | OK-tested |
+| 57.2 | Seen; a helper answers; the owner a moment later; the helper again | `SEEN`; the customer is told; 409 `ALREADY_ANSWERED` with who; 200 | CFI `seenThen…` | OK-tested |
+| 57.3 | Two answers at the same moment | One is kept, the customer is told once | CFI `ofTwoAnswers…` | OK-tested |
+| 57.4 | Nobody answers and the customer misses it; the next time within 90 days | No strike, told so; a strike, and the booking said so before | CFI `nobodyAnswered…` | OK-tested |
+| 57.5 | Two unanswered bookings of one customer missed in one round of the job | One is let off | CFI `twoBookings…` | OK-tested |
+| 57.6 | Sent 2:59 before the kept time ends; at its end | Counts; 409 `HELD_OVER` | CFI `sentTooLate…`, CFM | OK-tested |
+| 57.7 | An answer after 3 minutes; sent again; a third time | It counts and ends the protection; once more; nothing | CFI `anAnswerAfter…` | OK-tested |
+| 57.8 | A late cancel after 3 minutes; right after sending | Free; late | CFI `aLateCancel…` | OK-tested |
+| 57.9 | An answer and a cancel at the same moment | Late if the answer was first, else the answer is 409 `CHANGED` | CFI `anAnswerAndACancel…` | OK-tested |
+| 57.10 | An answer and the job at the end of the kept time | The answer is refused; no strike | CFI `theEnd…` | OK-tested |
+| 57.11 | Moving under an hour; after 3 minutes, also after the start; to an earlier time; a second time | 409 `TOO_LATE_TO_MOVE`; later times only; 400; no | CFI `afterNoAnswer…` | OK-tested |
+| 57.12 | Another customer, another salon, another barber; a barber's own card | 404, no card; without the number, no "I'll call" | CFI `anotherCustomer…`, `seenThen…` | OK-tested |
+| 57.13 | Today is open while it comes, ends, and nothing happens | In the next poll; `NOBODY_ANSWERED` by time alone; null | CFI `theDaysAnswers…` | OK-tested |
+| 57.14 | The salon undoes the no-show | The customer has the one time back | CFI `aMissTakenBack…` | OK-tested |
+| 57.15 | 90 days; the account goes | Deleted | CFI `itGoes…` | OK-tested |
+| 57.16 | The phones of the salon are silent, or notifications are off | Nobody sees it in time: the number and the address are on the customer's screen | — | INCONVENIENCE |
+| 57.17 | The push arrives late (the phone slept) | The card says how it stands; the message is taken back only while it still waits with us | read in the code | INCONVENIENCE |
+
+## 58. The salon's profile on the web page (V313)
+
+Tests: `WPF` = `WebProfileIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 58.1 | Before the owner agreed; after | `profile` null and no copy of a photo is made; all of it, with the chosen number | WPF `theProfile…` | OK-tested |
+| 58.2 | Who works there, "best at", which of them is a woman | Never | same | OK-tested |
+| 58.3 | A work photo is reported, refused, taken away | Off the page at once here (the website keeps an answer at most 5 minutes), its copy goes within about a minute | WPF `aPhotoHidden…` | OK-tested |
+| 58.4 | Only "Show my number" of before | Not on the web | WPF `theOldShow…` | OK-tested |
+
+## 59. A customer who chose a woman (V314; `feat/city-and-profile-2026-12`)
+
+`WCI` = `WomanChosenIntegrationTest` (real Postgres and Redis).
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 59.1 | The salon gives it to another woman customers see as one, or back to her | As any booking: the customer is told, may cancel free | WCI `anotherWoman…` | OK-tested |
+| 59.2 | To a man, without having asked; from an app of before | 409 `ASK_CUSTOMER_FIRST`, nothing changes, nobody is told | same | OK-tested |
+| 59.3 | To a man, with "I asked, and the answer was yes" (owner or helper) | Given; the customer reads what the salon says of them; who said it is kept | same | OK-tested |
+| 59.4 | Then on to another man | Asked again: the yes was about one person | same | OK-tested |
+| 59.5 | The other woman's mark was taken back, hidden after a complaint, or taken off by us | She counts as nobody told: asked first. Back to the one they asked for: always | WCI `aMarkTakenBack…` | OK-tested |
+| 59.6 | Leave for her; she is switched off or removed | Refused while the booking is there | WCI `timeOff…` | OK-tested |
+| 59.7 | The customer never agreed: cancels 5 minutes before; doesn't come (by hand, or the job) | Never a strike; said so; the one free time in 90 days isn't used | WCI `theCustomerMayCancel…` | OK-tested |
+| 59.8 | "Keep it", then doesn't come | Counts, as any | WCI `onceTheyKeepIt…` | OK-tested |
+| 59.9 | They move it, no person chosen (or an app of before) | Only women's times; another woman may take it; never a man | WCI `movingIt…` | OK-tested |
+| 59.10 | They move it and tap "Anyone" | Also a man; from then on an ordinary booking | same | OK-tested |
+| 59.11 | They move it while it is with the man | He stays, or they choose by name | WCI `movedWithRavi…` | OK-tested |
+| 59.12 | "Anyone", or a man chosen, when booking | Ordinary | WCI `anyoneOrAMan…` | OK-tested |
+| 59.13 | **At once:** her mark taken back and the booking given; cancelled and given | One after the other; never given to somebody unmarked without asking | WCI `takingHerMarkBack…`, `cancelling…` | OK-tested |
+| 59.14 | An earlier time opens and the one they asked for has left the salon | Offered only with whom it is | read | OK-untested |
+
+## 60. Our team and owners: numbers, lists, prices, brands, emails (V315 to V317)
+
+`SCI2` = `SalonChecksIntegrationTest`, `NNI` = `NumberNeededIntegrationTest`, `PGI` = `PriceGroupIntegrationTest`, `PAI` = `PriceAnswersIntegrationTest`, `SPL` =
+`SalonPhotosAndLevelIntegrationTest`, `ESI` = `EmailToSupportIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 60.1 | An owner writes that he wants no number; two of our team do it at once | Off everywhere, also the one that waited; bookings stop at once; one did it, the other reads 409 `NUMBER_CHANGED`; he is told, and never asked again | NNI `takenBack…` | OK-tested |
+| 60.2 | He chooses one again | As before; bookings go on | same | OK-tested |
+| 60.3 | "Show my number" of before | Off too | NNI `theOldShowMyNumber…` | OK-tested |
+| 60.4 | Lists with 51: pages 1, 2, 3; page 0, 1001, x | 50, 1, none; nothing twice; 400 | SCI2 `everyList…`, `salonsWhereCustomersPaidMore…` | OK-tested |
+| 60.5 | A salon by its number; what its page says; somebody not of support | Found, or 404; 403 | SCI2 `aSalonIsFound…` | OK-tested |
+| 60.6 | The field agent asks about any price; one of another's salon; of the salon he works in; two taps | Asked once, the owner told once; 404; 403 `OWN_SHOP` | PGI `aFieldAgentAsks…` | OK-tested |
+| 60.7 | Our team answers his note, or sets the group | Told, once | PGI `theOwnerTellsUs…` | OK-tested |
+| 60.8 | What customers paid is explained | Told only when we had asked him | PAI `theSalonHears…` | OK-tested |
+| 60.9 | The group moves after 30 days: by his prices; by our ranges; to none, found at 2 AM; two servers at once | Told once with the true reason; from 9 AM | PGI `sevenDays…`, `movedByOurRanges…`, `anotherKind…`, `twoServers…` | OK-tested |
+| 60.10 | A brand refused; taken off | No word about levels | SPL `aBrandIsRefused…` | OK-tested |
+| 60.11 | A new email from a proven address, delivered twice at once | One ticket, one reply: number, day, their words quoted, no link, not their subject or name | ESI `aProvenSender…`; TicketEmailsTest | OK-tested |
+| 60.11a | The same with a long complaint | All that the ticket keeps comes back (up to 10,000 letters; a longer email is cut there, in the ticket too, and is whole in the support Gmail); none of it to an address that isn't proven | ESI `aLongComplaint…`; TicketEmailsTest | OK-tested |
+| 60.12 | From an address that isn't proven | The number only; the ticket waits for our team to send the copy | ESI `aProvenAccount…` | OK-tested |
+| 60.13 | An automatic reply, bounce, list, newsletter, no-reply address, our own mailbox, a hidden copy, a forged address | No ticket, no reply | ESI `robots…`; InboundEmailTest | OK-tested |
+| 60.14 | A robot answers our reply | It ends there | ESI `anotherRobot…` | OK-tested |
+| 60.15 | 9 at once from one address; 12 at once from everybody (limit 8) | 5; 8 | ESI `atMostFive…`, `atMostSoMany…` | OK-tested |
+| 60.16 | INCONVENIENCE: the same person writes a second email without the number | A second ticket. "Add to CLZ-…" joins them | read | OK-reviewed |
+
+## 61. After the reviews of 26 Dec 2026: what somebody could abuse, and what goes wrong in a deploy (V318, V319)
+
+`WPH` = `WorkPhotosIntegrationTest`, `SPG` = `SalonPageIntegrationTest`, `CFI` = `CantFindIntegrationTest`, `PNI` = `PublicNumberIntegrationTest`, `NNI` =
+`NumberNeededIntegrationTest`, `PGI` = `PriceGroupIntegrationTest`, `CLI` = `CityListIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 61.1 | The owner removes a photo said to be nude, twice; we take it off | Off his page; still on our list, with its file; it counts, he is told, a person looks at his next | WPH `aPhotoSaidToBeNude…` | OK-tested |
+| 61.2 | The same, under 18, and we lock it; and we find it fine | Locked; gone for good, may come again | WPH `oneThatMayShow…`, `oneWeFindFine…` | OK-tested |
+| 61.3 | **At once:** the report and his removing | The report counts, or the photo was gone before it | WPH `aReportAndHis…` | OK-tested |
+| 61.4 | He closes the salon, or leaves it, instead | The photo stays for our team | WPH `leavingOrClosing…` | OK-tested |
+| 61.5 | Who told us deletes their account | The hidden photo stays on our list, by the same time | WPH `whatIsHidden…` | OK-tested |
+| 61.6 | "Nude" again on a photo we found fine: by a rival; nobody decides for 2 hours; we decide; by a customer of the salon; by one who was wrong before | Shown, first on our list; hides itself; stays; hidden at once; shown | WPH `onAPhotoWeFound…`, `somebodyWhoBooked…` | OK-tested |
+| 61.7 | "False report" while two people told us | 400 without whose; only the named one's next report waits | WPH `aFalseReport…` | OK-tested |
+| 61.8 | A server stops while it writes to our team | Told again, never not | `WorkPhotoAlertsTest` | OK-tested |
+| 61.9 | She leaves; deletes her account; is ticked; takes it off herself | "Woman" ends everywhere; told once, off at once | SPG `whenSheLeaves…`, `whenSheDeletes…`, `sheIsTold…` | OK-tested |
+| 61.10 | **At once:** she leaves and the owner saves | One after the other, no deadlock | SPG `herLeaving…` | OK-tested |
+| 61.11 | "Next to Raju's, who cheats" | Shows at once; our team takes it off; the same words don't come back | `SalonChecksIntegrationTest` `wordsAboutTheWay…` | OK-tested |
+| 61.12 | Books, sends "I can't find the salon", cancels within 10 minutes | Late, unless nobody answered for 3 minutes | CFI `onceSent…` | OK-tested |
+| 61.13 | Moves late to tomorrow, then cancels; again within 90 days | Free, the one in 90 days; late | CFI `movedLate…` | OK-tested |
+| 61.14 | Six accounts send a code to one stranger; four landlines in a day; a mobile typed as a landline | The sixth 429; the fourth 429; marked for our team | PNI `fiveCodesADayToOne…`, `threeLandlines…` | OK-tested |
+| 61.15 | A script opens the 201st salon's page of the day | 429; the same salon again is free | NNI `twoHundred…` | OK-tested |
+| 61.16 | "Haircut from ₹99" alone; a live salon makes its haircut a "from" price; fixes it | No group, and which service to fix; 30 days with the date, then told; back at once | `PriceGroupRuleTest`, PGI `aPriceThatBecomes…` | OK-tested |
+| 61.17 | "haircut facial" in a city of 20,000 | The same salons, each line asked cheaply first | `CityListPlanIntegrationTest` `twoServices…`, CLI `aSearchFindsTheSame…` | OK-tested (time: measured by hand) |
+| 61.18 | Salons are renamed for years | Words nobody uses go at night | CLI `wordsNoSalon…` | OK-tested |
+| 61.19 | An older server approves a salon before the policy; deletes the copies of work photos | It has its days to answer; the copies come back | `NumberNoticesIntegrationTest` `aSalonAnOlder…`, `WebProfileIntegrationTest` `whatAnOlder…` | OK-tested |
+| 61.20 | `main` is reverted after this round | The older version migrates the newer database | `MigrationUpgradeIntegrationTest` `theVersionBefore…` | OK-tested |
+| 61.21 | An owner renames a service to "Kids haircut" after its photo is shown; a photo is sent at that very moment | Its photos leave the page, he is told why and how many; one of the two sees the other | WPH `aServiceThatIsForChildrenNow…` | OK-tested |
+| 61.22 | INCONVENIENCE: a town's landline that begins like a mobile (0674, 080) | Marked "could be a mobile" for our team, who ask | — | INCONVENIENCE |
+| 61.23 | Redis is down | Photo reports, list pages and salon pages are let through without a count | read in the code | GAP (Siddharth's N6) |
+
+## 62. What our team can do and what rings (Deepak's review of 26 Dec 2026; V320)
+
+`WPH`, `CFI` as in 61; `TNI` = `TeamNotificationsIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 62.1 | Somebody mails that a work photo is nude | Our team writes it down: off at once, due two hours from the mail, no name kept; twice is once | WPH `whatCameByEmail…` | OK-tested |
+| 62.2 | The same photo was found fine before; one report in the app was false | Off all the same: a person of our team says so. Only somebody who told us in the app can be marked as wrong | WPH `whatCameByEmail…` | OK-tested |
+| 62.3 | A chat says "this isn't their work" | It stays until we decide, 7 days at most | WPH `whatIsNotUrgent…` | OK-tested |
+| 62.4 | Our team itself sees a bad photo; two of us tap; it was a mistake | Off with a reason, the owner told; the second is told somebody decided; back again | WPH `ourTeamTakesDown…` | OK-tested |
+| 62.5 | A bad outside or inside photo of a live salon | Gone at once, the salon stays open, the owner is asked for another; customers see the next one only when a person approved it | WPH `anOutsideAndAnInside…` | OK-tested |
+| 62.5a | The same for a salon that is paused, not live, unpaid or without a number | The message asks for another photo and doesn't say it stays open for bookings, in all six languages | `NumberNoticesIntegrationTest` `whoTakesNoBookings…`, `NoticeTextsTest`, `SubscriptionIntegrationTest` `aLapsedSalon…` | OK-tested |
+| 62.6 | A photo said to be nude comes at midnight and everybody sleeps; one of somebody under 18 | Hidden at once (or after two hours); rings after 30, 60, 90, 120 minutes, then every 2 hours. Under 18: once at night, and again at 8:00 | WPH `nudeOrUnderAge…`, `SalonPageTeamWorkTest` | OK-tested |
+| 62.7 | A customer writes that a miss isn't fair | Our team sees when "I can't find the salon" was sent, seen and answered, by whom, and whether it counts; the customer never does | CFI `ourTeamSees…` | OK-tested |
+| 62.8 | Our team takes the strike away; twice | The customer is told once; 404 | CFI `ourTeamSees…` | OK-tested |
+| 62.9 | A ticket nobody acknowledged for 23 hours; one open for 6 days and 20 hours | It rings once more, "Last call" | TNI `aPromiseComingUp…` | OK-tested |
+| 62.10 | A phone's or browser's own "do not disturb" | It doesn't ring there; we can't know | — | GAP (whoever is on call lets it through) |
+| 62.11 | A price note, "Did you pay more?", a reply about women staff | No ring; counted beside "Salon checks" | read | GAP (after the launch) |
+| 62.12 | A salon's own photo shows a child, on the page or waiting for us | "Lock it" there: off at once, evidence, and he can't choose it again | WPH `anOutsidePhotoIsLocked…` | OK-tested |
+| 62.13 | The older server runs again while a salon has no outside photo | An error on that salon's page until the next one is approved, or the safety net of the README (V320) is there. Settled: an empty column would show the photo we took off | README | GAP (small, settled) |
+
+## 63. Out of everybody's reach, and the second round of 26 Dec 2026 (V321, V322)
+
+`WPH`, `CFI`, `SPG`, `OPI` as above; `EMI` = `EmailToSupportIntegrationTest`, `HIT` = `HelpdeskIntegrationTest`, `NNI` = `NumberNoticesIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 63.1 | Somebody saved the link of a photo before we took it off | It opens nothing within about 20 seconds; the small copy neither. The owner, our team and `/files/{id}/link` get none | WPH `oneWeTookOffHasNoLink…` | OK-tested |
+| 63.2 | We took the wrong one off | Put back within 30 days, without seeing it; the photo is there whole. He tells us in a chat: the app takes no question about what our team decided | WPH `oneWeTookOffHasNoLink…` | OK-tested |
+| 63.3 | He closes the salon the day after; a year of clean-ups | Kept 180 days all the same, then erased by itself; a locked one until a super admin | WPH `neitherClosing…` | OK-tested |
+| 63.4 | "Lock it" on a photo that is on, hidden, taken off, refused; twice; unlocked too early | Locked once each; unlocked it stays out of use until its 180 days are over | WPH `theLockWorks…` | OK-tested |
+| 63.5 | A photo said to be nude or of somebody under 18: what the owner sees | "Being checked", no message, until our team tells him; found fine, he never hears of it. "This is me": told at once | WPH `ofNudityAndUnder18…` | OK-tested |
+| 63.6 | A colleague says "Fine" while "Take it off" is open; two decide at the same moment | The older screen is refused; one of the two counts | WPH `aScreenFromBefore…` | OK-tested |
+| 63.7 | An outside photo we took off, never replaced, 180 days later | Erased; the salon has none and goes on | WPH `anOutsidePhotoWeTookOff…` | OK-tested |
+| 63.8 | A picture in a chat nobody may see; the ticket and the account end | Opens for nobody, on the Locked list with the ticket's number; stays | HIT `aLockedFile…` | OK-tested |
+| 63.9 | The same picture came by email or WhatsApp | The copy in Gmail and on WhatsApp isn't ours to lock | the admin sheet says so | GAP (by hand, the procedure) |
+| 63.10 | A phone or browser that has the picture already | Up to an hour there; the web page's copy up to about 6 minutes | read | INCONVENIENCE (can't be reached) |
+| 63.11 | A server stops in the middle of moving a locked picture | The picture is under the key its row says; a copy that no row names is deleted an hour later, also when every try leaves one | WPH `aServerThatStops…` | OK-tested |
+| 63.12 | A forged email whose sender's name says `dmarc=pass`, quoted, with ";" in it, or closing a bracket | Not proven: number only, no ticket joined, no words sent; with a failed check nothing at all | `MailProofTest`, EMI `whatTheSenderPuts…` | OK-tested |
+| 63.13 | Cloudflare writes its line in another way than we know | Nobody is proven; the log has the shape; the first real mail at go-live shows it | README, go-live list, B16 | GAP (needs a real line) |
+| 63.14 | 200 invented addresses write in a day | 50 tickets at most; proven people always have room; the super admins hear once | EMI `unprovenAddresses…` | OK-tested |
+| 63.15 | The acknowledgement by hand to an address that isn't proven | "Did you write to us?" with the number, none of the words | EMI `aProvenAccountGets…` | OK-tested |
+| 63.16 | He writes a man's name over hers on a profile shown as "Woman" | The tick ends, the answer says so; only capitals changed: nothing. Who chose her: 64.2 | SPG `anotherName…` | OK-tested |
+| 63.17 | A support person works in the salon it is about | 403 `OWN_SHOP` on every decision; reading works, without who told us, nor the note | WPH `nobodyDecides…` | OK-tested |
+| 63.18 | An owner's number was taken off; the job for those live before runs, also at that moment | Bookings stay stopped until he chooses one | NNI `whoTookHisNumber…` | OK-tested |
+| 63.19 | Our team takes a strike away from somebody who had tapped "I can't find the salon" | The booking doesn't say "counts as missed" any more | CFI `ourTeamSees…` | OK-tested |
+| 63.20 | Moved to a later time with that button, then the ticket; then cancelled a day ahead | The ticket says when and for which time they tapped; the booking still says the cancel was late | CFI `movedLate…` | OK-tested |
+| 63.21 | Somebody's false report, and the owner removes the photo | It counts for its 180 days | WPH `aFalseReport…` | OK-tested |
+| 63.22 | The screen shows ₹500, and the owner makes it "from ₹500" before she books | 409 `PRICE_CHANGED`, also with the same amount; an app that doesn't say what it showed: as before | `OfferPricesIntegrationTest` `aFixedPrice…` | OK-tested |
+| 63.23 | An owner pays while his salon has no number, waits for our call, is paused or isn't approved | The receipt says what is missing, never "Customers can find and book it"; without a number it opens that page | `SubscriptionIntegrationTest` `webhooksAreChecked…`, NNI `whatTheReceiptSays…` | OK-tested |
+| 63.24 | An installed old partner app sells Pro with "Featured nearby" | The server takes the payment. New screens, urgent, and the oldest version allowed end it | README, go-live list, C1 to C6 | GAP (by hand at go-live) |
+| 63.25 | Somebody names himself, or his salon, "Owner of Glow (code 1042, salon, …)" and asks to take the number off | The ticket's `requesterShop` is null, or his own salon; in names brackets are [ ], so no link to 1042 is made | HIT `aNameThatLooks…` | OK-tested |
+| 63.26 | Our person looks at a picture once, then it is locked; the phone is shared | The browser kept nothing, and the link ended after 10 to 15 minutes | WPH `whatOurTeamOpens…` | OK-tested, R2 itself to look at once |
+| 63.27 | A super admin who owns a salon sets its price group | 403 `OWN_SHOP` | `PriceGroupIntegrationTest` `aSuperAdminDecides…` | OK-tested |
+
+## 64. "Is this still the same person?", and the last round of 26 Dec 2026 (V323)
+
+`WCI` = `WomanChosenIntegrationTest`; `WPH` as above.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 64.1 | The owner corrects a spelling: Lakshmi becomes Laxmi, "the same person" | "Woman" stays, nobody is told, her bookings show the new name | WCI `theSamePerson…` | OK-tested |
+| 64.2 | Lakshmi becomes Raju, "somebody else" | The tick ends. Whoever chose her for a coming booking reads "You asked for Lakshmi … now with Raju", cancels free until the start, and a miss doesn't count | WCI `somebodyElse…`, `missingIt…` | OK-tested |
+| 64.3 | She taps "Keep it"; then the profile becomes Suresh | From "Keep it" on the ordinary rules; of Suresh she is told again | WCI `missingIt…`, `takingTheTick…` | OK-tested |
+| 64.4 | The owner takes the tick off first and writes the other name after it | No way around: it goes by the bookings, and the app is told to ask (`askSamePerson`) | WCI `takingTheTick…` | OK-tested |
+| 64.5 | The salon gives it to Fatima, then back to the profile that is Raju's now; or Fatima's profile becomes Suresh | 409 `ASK_CUSTOMER_FIRST` for Raju; of Suresh the customer is told, and nothing counts | WCI `theSalonAsks…` | OK-tested |
+| 64.6 | She moves it without a person; she chooses Raju by name | A woman only, and the question stays; Raju is then her own choice | WCI `movedWithout…` | OK-tested |
+| 64.7 | A booking, or "Give to…", at the very moment of the new name | Told, or refused; never with somebody else unknown to her | WCI `aBookingOrAMove…`, `givingItToHer…` | OK-tested |
+| 64.8 | The owner says "the same person", and it is a man | We can't know. The bookings' history has what he said, with the time and who | WCI `theSamePerson…` | GAP (a complaint shows it; "Woman" is hidden then) |
+| 64.9 | The customer's screen still shows Lakshmi and she books minutes after the new name | 409 `PERSON_CHANGED`, nothing booked: 66.2. An app from before that: booked with Raju, whose name the answer and the booking show | WCI `aPageLeftOpen…` | OK-tested |
+| 64.10 | The mover stands still for an hour, and the deletion job takes its copy | The row stays with the old key and its bytes; the next round moves it | WPH `aMoveThatTook…` | OK-tested |
+| 64.11 | The salon gave it to Ravi, she hasn't answered, and moves it; today's app sends Ravi by itself | Back with Lakshmi when she is free then, else a woman, else with Ravi and still a question, with the free cancel | WCI `aNewTimeIsNoYes…` | OK-tested |
+| 64.12 | The same for a man who asked for Raju and got Sunil; the answer is lost and the app sends it again | Raju when he is free; else Sunil, unanswered. Sent again: nothing moves | `SalonBookingIntegrationTest` `aNewTimeIsNoYes…` | OK-tested |
+| 64.13 | He taps Sunil's name, or "Anyone", or Sunil at the same time | His own choice: no question, the ordinary rules | `SalonBookingIntegrationTest` `anyoneOrTheirName…` | OK-tested |
+| 64.14 | An earlier time opens while she hasn't answered | Offered only with Lakshmi or a woman, who is named; the move books her. With Ravi, or when Lakshmi is gone: no message | WCI `anEarlierTime…`, `EarlierSlotOfferTest` `whoHasntAnswered…` | OK-tested |
+| 64.15 | She taps "with Lakshmi" in an older app, and Lakshmi is taken meanwhile | A woman, or Ravi, at that time; it stays a question. The new app names the person and gets 409 | read | INCONVENIENCE (older apps only) |
+| 64.16 | Lakshmi's profile becomes Raju's: her photo, "Best at" | Gone at once when the owner said "somebody else"; kept for "the same person" and for an older app. A link opened before works until it ends, up to 2 hours | WCI `somebodyElseHasNeither…` | OK-tested |
+| 64.17 | Is Raju a woman? | "The salon hasn't told us that Raju is a woman", in the message and on the booking; on the booking it goes when the owner ticks her | WCI `somebodyElseHasNeither…`, `aNewTimeIsNoYes…` | OK-tested |
+
+## 65. Redis is gone (F1 of the load test, 27 Dec 2026)
+
+`ROI` = `RedisOutageIntegrationTest`: a Redis of its own, really stopped and started again.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 65.1 | Redis stops; people look, book, open their bookings | As always, and as fast: each command is refused at once | ROI `withoutRedis…` | OK-tested |
+| 65.2 | Somebody asks for a code or for directions meanwhile | 503 `SERVICE_BUSY` at once, no SMS, Google isn't asked | ROI `withoutRedis…`, `GlobalExceptionHandlerTest` | OK-tested |
+| 65.3 | It is back, without its data | Codes and directions within seconds, limits count again from 0 | ROI `withoutRedis…` | OK-tested |
+| 65.4 | The connection breaks ten times while people ask | Nobody gets an error | ROI `aBrokenConnection…`, `RedisGapTest` | OK-tested |
+| 65.5 | The connection breaks while a command is on its way | Sent again for half a second: a count is at most one too high, a code is used up once | `RedisGapTest` `onlyABroken…`, ROI `aBrokenConnection…` | OK-tested |
+| 65.6 | Redis goes right after a booking SMS was sent | It isn't sent again | ROI `anSmsSent…` | OK-tested |
+| 65.7 | SMS and push wait together while Redis is gone for an hour | Push goes out; the SMS waits without losing a try, and goes when Redis is back | ROI `anSmsSent…` | OK-tested |
+| 65.8 | Redis is there but hangs | Each command waits its 500 ms; an answer takes seconds | read | INCONVENIENCE (known) |
+
+## 66. Which person (Sneha's last check, 27 Dec 2026; V324)
+
+`WCI` as above, `SBI` = `SalonBookingIntegrationTest`, `BWIT` = `BarbersWeekIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 66.1 | The salon gives Lakshmi's bookings to Ravi, she leaves, her profile becomes Raju's. An older app: "Another time with Lakshmi", or the earlier time's button | A woman, else it stays with Ravi; whom she asked for stays Lakshmi, the question and the free cancel too. Never Raju | WCI `givenAwayFirst…` | OK-tested |
+| 66.2 | A page, a link or a list left open that means Lakshmi: booking, moving, keeping | 409 `PERSON_CHANGED` with who it is now; nothing happens | WCI `aPageLeftOpen…`, `givenAwayFirst…`, `keepingIt…` | OK-tested |
+| 66.3 | She reads "Raju" and taps him | He is her own choice, with his number | WCI `givenAwayFirst…`, `aPageLeftOpen…` | OK-tested |
+| 66.4 | The new person, and a booking or a move with Lakshmi, at the same moment | Booked before: it stays Lakshmi's and she is told. After: refused | WCI `theNewPersonAndABooking…` | OK-tested |
+| 66.5 | A man asked for Raju by name; Raju's profile becomes Imran's | He is told, cancels free until the start; a miss counts as always. Who asked for nobody hears nothing | SBI `whoAskedForSomebody…` | OK-tested |
+| 66.6 | "Book again" from a visit of before | The visit shows Lakshmi, number 1, without a photo; the list has Raju, number 2 | WCI `aVisitOfBefore…` | OK-tested |
+| 66.7 | A corrected name | The same number, nothing else | WCI `aPageLeftOpen…`, `theSamePerson…` | OK-tested |
+| 66.8 | The owner renames a profile in an older partner app that doesn't ask | "Woman", a coming booking that asked for this one by name, a sign-in or a waiting invitation: 409 `SAME_PERSON_NEEDED`, nothing saved, "… Update the app to answer and change this name." None of these: a corrected name | SBI `anOlderPartnerApp…`, `whoeverHadTheProfile…`; WCI `somebodyElseUnder…` | OK-tested |
+| 66.9 | Only capitals or spaces changed | The same person, whatever the app sends | WCI `theSamePerson…`, SBI `anOlderPartnerApp…` | OK-tested |
+| 66.10 | Given to Sunil and back; she taps Sunil at the same time | With Sunil, her own choice. The same request again, or an older app's: `unchanged`, never "Moved" | SBI `aTapOnAPerson…` | OK-tested |
+| 66.11 | "Anyone" at the same time while the question is open | The question is over, it stays with whom it is | SBI `aTapOnAPerson…` | OK-tested |
+| 66.12 | The salon closes | No name of its staff stays: profiles, their history, those before, `asked_name`; the bookings' history has numbers only | WCI `aVisitOfBefore…`, SBI `anOlderPartnerApp…` | OK-tested |
+| 66.13 | V324 runs while somebody reads `salon_staff` | It tries again and again for a moment; no booking waits longer than that | WCI `theMigrationNever…` | OK-tested |
+| 66.14 | "Somebody else" tapped by mistake | Can't be undone; the old name back is a third person. The button says so | read | INCONVENIENCE |
+| 66.15 | Priya left; the owner types Kavitha and taps "Somebody else". Nobody has a booking with her | The app asks because she has a sign-in. Priya is signed out at once, no rights, no salon messages, no message to her; Kavitha needs her own invitation | SBI `whoeverHadTheProfile…` | OK-tested |
+| 66.16 | An invitation to Priya still waits | The app asks because of it. Cancelled; for a corrected name it stays | SBI `aWaitingInvitation…` | OK-tested |
+| 66.17 | It is the owner's own profile | His own sign-in is no reason to ask. He stays the owner, in the same session, and can have a new profile | SBI `theOwnerNever…` | OK-tested |
+| 66.18 | She leaves by herself at the same moment | In each order: neither a membership nor a link is left; the new name alone ends her sign-in | SBI `leavingAndTheNewPerson…` | OK-tested |
+| 66.19 | A spelling corrected in an older partner app, while a coming booking asked for this one by name | 409 `SAME_PERSON_NEEDED`: nobody is signed out, the name waits until the app is updated | SBI `anOlderPartnerApp…` | INCONVENIENCE (the sentence is English in every language) |
+| 66.20 | The screen was loaded, then a customer books Raju by name, then the owner corrects "Raju" to "Rajuu" | 409 `SAME_PERSON_NEEDED`; the new app reads again and asks | SBI `aBookingByNameAfter…` | OK-tested |
+| 66.21 | The invited one accepts at the very moment of the new name | Either the new name is refused, or the invitation is; never a sign-in under the new name | SBI `anInvitationAccepted…` | OK-tested |
+| 66.22 | The owner gives the new owner's profile another name, or removes it, while the new owner accepts the hand-over | 404 `NO_SHOP`, nothing saved | SBI `whoeverHasJustHandedTheSalonOver…` (two) | OK-tested |
+| 66.23 | Priya's leave request waits when her profile becomes Kavitha's; or she asks that very moment | `CLOSED`, no message; a yes from an old screen is 409 `WRONG_STATUS`; Kavitha sees none of hers | BWIT `aWaitingRequestOfTheOneBefore…`, `askingAtTheMoment…` | OK-tested |
+| 66.24 | Somebody is removed while a leave request waits | It stays in Staff week under the old name: a yes is 404 `STAFF_NOT_FOUND`, no works, else it lapses | read | INCONVENIENCE |
+| 66.25 | Priya left by herself, or her sign-in was taken away, while her leave request waits; then the profile gets another name, which nothing asks about | `CLOSED`, no message; Kavitha can ask for her own days. Also when only Priya's spelling was corrected: she can't open the salon any more. Only capitals: it stays | BWIT `aWaitingRequestOfSomebody…` | OK-tested |

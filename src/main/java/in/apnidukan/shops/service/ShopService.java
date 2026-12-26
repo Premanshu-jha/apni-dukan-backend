@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static in.apnidukan.common.error.DatabaseErrors.violated;
@@ -226,6 +227,7 @@ public class ShopService implements ShopMemberships {
             if (described) {
                 boolean waits = askedBrand && recheck(shop, userId);   // our team looks at a brand before customers see it
                 saveShop(shop);
+                listeners.forEach(l -> l.described(shop.getId()));
                 if (waits) {
                     assignments.startedWaiting(shop.getId(), "RECHECK");
                 }
@@ -256,6 +258,9 @@ public class ShopService implements ShopMemberships {
         if (moved) {
             listeners.forEach(l -> l.locationChanged(shop.getId()));   // e.g. salon reminders with the new address
         }
+        if (described) {
+            listeners.forEach(l -> l.described(shop.getId()));
+        }
         if (waitsNow) {
             assignments.startedWaiting(shop.getId(), "RECHECK");
         } else if (!old.pincode().equals(updated.pincode())) {
@@ -276,6 +281,7 @@ public class ShopService implements ShopMemberships {
         UUID front = in.shopPhotoFileId() == null ? shop.getShopPhotoFileId()
                 : photo("shopPhotoFileId", in.shopPhotoFileId(), shop, "SHOP_PHOTO");
         List<UUID> inside = in.insidePhotoFileIds() == null ? null : insidePhotos(in.insidePhotoFileIds(), front, shop);
+        requireNotTakenOff(shop, in.shopPhotoFileId(), inside);
         java.util.Set<UUID> camera = in.fromCamera() == null ? java.util.Set.of() : java.util.Set.copyOf(in.fromCamera());
         boolean newOwner = !java.util.Objects.equals(owner, shop.getOwnerPhotoFileId());
         boolean newFront = !java.util.Objects.equals(front, shop.getShopPhotoFileId());
@@ -569,14 +575,10 @@ public class ShopService implements ShopMemberships {
         if (!salons.hasOpeningHours(shop.getId())) {
             missing.put("hours", "set the salon's opening hours");
         }
-        if (shop.salonCategory() != null && shop.salonLevel() == null && shop.salonLevelRequested() == null) {
-            missing.put("level", "pick the salon's level");
-        }
+        // No level any more: the salon's prices say its group (SalonPriceGroups). An older app still asks for one, and may send it
         if (!missing.isEmpty()) {
             throw new ApiException(HttpStatus.CONFLICT, "REGISTRATION_INCOMPLETE",
-                    missing.containsKey("services") || missing.containsKey("hours")
-                            ? "Add the salon's services and its opening hours first." : "Pick your salon's level first.",
-                    missing);
+                    "Add the salon's services and its opening hours first.", missing);
         }
     }
 
@@ -617,18 +619,20 @@ public class ShopService implements ShopMemberships {
     }
 
     /**
-     * A salon's inside photos as sent: SHOP_PHOTO uploads of this salon, each once and none its front photo; at most 6, and at
-     * least 2 once it was approved (while signing up they are saved as they come). 400 naming the field.
+     * A salon's inside photos as sent: SHOP_PHOTO uploads of this salon, each once and none its front photo; at most
+     * PhotoKind.INSIDE_MAX, or as many as it has when that is more (from before the limit: they stay, in any order, retaken or fewer), and at
+     * least INSIDE_MIN once it was approved (while signing up they are saved as they come). 400 naming the field.
      */
     private List<UUID> insidePhotos(List<UUID> ids, UUID front, Shop shop) {
         String field = "insidePhotoFileIds";
         if (shop.getType() != ShopType.SALON) {
             throw invalid(field, "only a salon has inside photos");
         }
-        int least = shop.isEverApproved() ? ShopPhotos.INSIDE_MIN : 0;
-        if (ids.size() < least || ids.size() > ShopPhotos.INSIDE_MAX) {
-            throw invalid(field, least == 0 ? "at most " + ShopPhotos.INSIDE_MAX + " photos"
-                    : least + " to " + ShopPhotos.INSIDE_MAX + " photos");
+        if (shop.isEverApproved() && ids.size() < PhotoKind.INSIDE_MIN) {
+            throw invalid(field, "at least " + PhotoKind.INSIDE_MIN + " photo of the inside");
+        }
+        if (ids.size() > PhotoKind.INSIDE_MAX && ids.size() > photos.inside(shop.getId()).size()) {
+            throw invalid(field, "at most " + PhotoKind.INSIDE_MAX + " photos of the inside");
         }
         if (new java.util.HashSet<>(ids).size() != ids.size() || ids.contains(front)) {
             throw invalid(field, "each photo once, and not the front photo again");
@@ -652,8 +656,19 @@ public class ShopService implements ShopMemberships {
     /**
      * The level the owner picks, with his brand's and branch's names for a brand's (all optional: what is left out stays).
      * True when a brand waits for our team now. 400 naming brandName or branchName when a brand level lacks one.
+     *
+     * <p>Without a level (the apps since price groups): both names ask for a brand, which our team links and approves as
+     * before; a blank brandName says the salon is of none. Inside, a brand is still kept as the level CITY_BRAND: only its name
+     * and how many branches it has are shown.
      */
     private static boolean pickLevel(Shop shop, SalonLevel wanted, String brandName, String branchName, Instant now) {
+        if (wanted == null && brandName != null && brandName.isBlank()) {
+            shop.noBrand(now);
+            return false;
+        }
+        if (wanted == null && brandName != null && !shop.salonHasBrandLevel()) {
+            wanted = SalonLevel.CITY_BRAND;
+        }
         SalonLevel level = wanted != null ? wanted
                 : shop.salonLevelRequested() != null ? shop.salonLevelRequested() : shop.salonLevel();
         if (level == null) {
@@ -683,10 +698,9 @@ public class ShopService implements ShopMemberships {
                     "Take the photos we sent back again first.", Map.of("photoIds", again));
         }
         long inside = now.stream().filter(p -> p.kind() == PhotoKind.INSIDE).count();
-        if (shop.salonCategory() != null && inside < ShopPhotos.INSIDE_MIN) {
-            throw new ApiException(HttpStatus.CONFLICT, "PHOTOS_REQUIRED", "Add " + ShopPhotos.INSIDE_MIN
-                    + " photos of the inside of your salon first.", Map.of("insidePhotoFileIds", "add "
-                    + (ShopPhotos.INSIDE_MIN - inside) + " more"));
+        if (shop.salonCategory() != null && inside < PhotoKind.INSIDE_MIN) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHOTOS_REQUIRED", "Add a photo of the inside of your salon first.",
+                    Map.of("insidePhotoFileIds", "add " + (PhotoKind.INSIDE_MIN - inside) + " more"));
         }
     }
 
@@ -741,6 +755,21 @@ public class ShopService implements ShopMemberships {
     }
 
     /** The file, if it is a photo this shop uploaded for this purpose; 400 naming the field otherwise. */
+    /** One our team took off can't come back, neither where it was nor in another place; the app sends it along as long as he has it. */
+    private void requireNotTakenOff(Shop shop, UUID front, List<UUID> inside) {
+        Set<UUID> fresh = new java.util.LinkedHashSet<>(inside == null ? List.of() : inside);
+        fresh.removeAll(photos.inside(shop.getId()));
+        boolean newFront = front != null && !front.equals(shop.getShopPhotoFileId());
+        if (newFront) {
+            fresh.add(front);
+        }
+        Set<UUID> away = fresh.isEmpty() ? Set.of() : files.away(fresh).keySet();
+        if (!away.isEmpty()) {
+            throw invalid(newFront && away.contains(front) ? "shopPhotoFileId" : "insidePhotoFileIds",
+                    "Our team took this photo off. Take another one.");
+        }
+    }
+
     private UUID photo(String field, UUID fileId, Shop shop, String purpose) {
         FileRef f = files.find(fileId)
                 .filter(x -> shop.getId().equals(x.shopId()) && purpose.equals(x.purpose()) && x.isPhoto())

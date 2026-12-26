@@ -42,9 +42,10 @@ import java.util.UUID;
  * this order:
  * <ul>
  *   <li>per person: {@value #PER_USER_PER_HOUR} searches an hour, cache hits included, then 429 TRY_LATER;</li>
- *   <li>the cache, by a hash of the tidied address: a found address is kept {@value #CACHE_DAYS} days (a partial
- *       match 1 day), an address Google doesn't know {@value #NOT_FOUND_HOURS} hours. A hit doesn't call Google and
- *       doesn't count below;</li>
+ *   <li>the cache, by a hash of the tidied address: only the point, {@value #CACHE_DAYS} days (a partial match 1 day).
+ *       Google's terms let nothing else of its answers be shared between people, and the point no longer than 30 days. A hit
+ *       doesn't call Google and doesn't count below; it says AREA, whatever Google had said, so the owner looks at the pin,
+ *       and gives back the address as this person typed it;</li>
  *   <li>per person: {@value #PER_USER_GOOGLE_PER_DAY} calls to Google a day, then 429 TRY_LATER, so one person (or one
  *       made-up account) can't use up everyone's day;</li>
  *   <li>for everyone: {@value #DAILY_CAP} calls to Google a day, under the 300 a day set as Google's own quota, so the
@@ -55,8 +56,8 @@ import java.util.UUID;
  * Google is never called unguarded. Only keeping an answer may fail quietly: the owner still gets the pin.
  *
  * The other way round, {@link #describe} (POST /shops/reverse-geocode) gives the address at the phone's GPS point, to
- * fill the form's empty fields. Same people, same limits and the same counters (one budget for both), its answers
- * kept by the point rounded to 4 decimals (about 11 m): found 30 days, nothing there {@value #NOT_FOUND_HOURS} hours.
+ * fill the form's empty fields. Same people, same limits and the same counters (one budget for both). Its answers are
+ * address text, so none is kept: Google is asked each time, for the point rounded to 4 decimals (about 11 m).
  *
  * Customers set their saved places the same way (POST /me/places/geocode and /reverse-geocode, {@link Asker#CUSTOMER}):
  * anyone signed in, with the same per-person limits and cache, but at most {@value #CUSTOMER_DAILY_CAP} of the day's
@@ -73,27 +74,23 @@ public class AddressLocator {
     /** Of {@link #DAILY_CAP}, what customers may use between them (their saved places). */
     static final int CUSTOMER_DAILY_CAP = 100;
     static final int CACHE_DAYS = 30;
-    static final int NOT_FOUND_HOURS = 6;
     /** Google's quota day. */
     static final ZoneId GOOGLE_ZONE = ZoneId.of("America/Los_Angeles");
-    /** Kept in the cache for an address Google doesn't know. */
-    static final String NOT_FOUND = "NONE";
+    /** Before the hash of an address. Entries of before ("geocode:", "geocode-at:") also hold address text: {@link OldAddressCache}. */
+    static final String CACHE = "geocode-point:";
 
     /** Who is searching: an owner registering (or someone about to), or a customer saving a place. */
     public enum Asker {
         OWNER, CUSTOMER
     }
 
-    /** Where the typed address is: the pin to show, how exact it is, and Google's tidy form of the address. */
+    /** Where the typed address is: the pin to show, how exact it is, and the address in a tidy form (Google's, or as typed). */
     public record Located(double latitude, double longitude, Precision precision, String formattedAddress) {
     }
 
     /** The address at a GPS point, in the form's fields ("" where Google gave nothing). */
     public record Described(String addressLine, String area, String city, String pincode, String formattedAddress) {
     }
-
-    /** Between the fields of a kept reverse answer (can't appear in an address). */
-    private static final String SEP = String.valueOf((char) 0x1F);
 
     private final GoogleGeocoder google;
     private final RateLimiter limits;
@@ -137,26 +134,16 @@ public class AddressLocator {
         guard(asker, userId);
 
         String address = tidy(addressLine) + ", " + tidy(area) + ", " + tidy(city) + " " + pincode.strip();
-        String cacheKey = "geocode:" + sha256(address.toLowerCase(Locale.ROOT));
-        String cached = redis.opsForValue().get(cacheKey);
-        if (NOT_FOUND.equals(cached)) {
-            throw notFound();
-        }
-        Optional<Located> kept = fromCache(cached);
+        String cacheKey = CACHE + sha256(address.toLowerCase(Locale.ROOT));
+        Optional<Located> kept = fromCache(redis.opsForValue().get(cacheKey), address);
         if (kept.isPresent()) {
             return kept.get();
         }
 
         beforeGoogle(asker, userId);
-        Optional<Found> answer = google.find(address, pincode.strip());
-        if (answer.isEmpty()) {
-            keep(cacheKey, NOT_FOUND, Duration.ofHours(NOT_FOUND_HOURS));
-            throw notFound();
-        }
-        Found found = answer.get();
-        Located located = new Located(found.latitude(), found.longitude(), found.precision(), found.formattedAddress());
-        keep(cacheKey, toCache(located), found.partial() ? Duration.ofDays(1) : Duration.ofDays(CACHE_DAYS));
-        return located;
+        Found found = google.find(address, pincode.strip()).orElseThrow(AddressLocator::notFound);
+        keep(cacheKey, found.latitude() + "|" + found.longitude(), found.partial() ? Duration.ofDays(1) : Duration.ofDays(CACHE_DAYS));
+        return new Located(found.latitude(), found.longitude(), found.precision(), found.formattedAddress());
     }
 
     /**
@@ -172,26 +159,9 @@ public class AddressLocator {
         guard(asker, userId);
         String lat = latitude.setScale(4, RoundingMode.HALF_UP).toPlainString();
         String lng = longitude.setScale(4, RoundingMode.HALF_UP).toPlainString();
-        String cacheKey = "geocode-at:" + lat + "," + lng;
-        String cached = redis.opsForValue().get(cacheKey);
-        if (NOT_FOUND.equals(cached)) {
-            throw notFound();
-        }
-        Optional<Described> kept = describedFromCache(cached);
-        if (kept.isPresent()) {
-            return kept.get();
-        }
-
         beforeGoogle(asker, userId);
-        Optional<Place> answer = google.describe(lat, lng);
-        if (answer.isEmpty()) {
-            keep(cacheKey, NOT_FOUND, Duration.ofHours(NOT_FOUND_HOURS));
-            throw notFound();
-        }
-        Place p = answer.get();
-        Described described = new Described(p.addressLine(), p.area(), p.city(), p.pincode(), p.formattedAddress());
-        keep(cacheKey, toCache(described), Duration.ofDays(CACHE_DAYS));
-        return described;
+        Place p = google.describe(lat, lng).orElseThrow(AddressLocator::notFound);
+        return new Described(p.addressLine(), p.area(), p.city(), p.pincode(), p.formattedAddress());
     }
 
     /**
@@ -270,41 +240,17 @@ public class AddressLocator {
         return s == null ? "" : s.strip().replaceAll("\\s+", " ");
     }
 
-    /** "lat|lng|PRECISION|formatted address" (the address last: it may itself contain "|"). */
-    static String toCache(Located l) {
-        return l.latitude() + "|" + l.longitude() + "|" + l.precision().name() + "|" + l.formattedAddress();
-    }
-
-    /** The cached answer, or empty for none (or an unreadable one, which is then simply asked again). */
-    static Optional<Located> fromCache(String value) {
-        if (value == null) {
-            return Optional.empty();
-        }
-        String[] parts = value.split("\\|", 4);
-        if (parts.length != 4) {
+    /** The point kept, with this person's own address; empty for none (or an unreadable one, which is then simply asked again). */
+    static Optional<Located> fromCache(String value, String typed) {
+        String[] parts = value == null ? new String[0] : value.split("\\|", -1);
+        if (parts.length != 2) {
             return Optional.empty();
         }
         try {
-            return Optional.of(new Located(Double.parseDouble(parts[0]), Double.parseDouble(parts[1]),
-                    Precision.valueOf(parts[2]), parts[3]));
-        } catch (IllegalArgumentException e) {   // NumberFormatException is one too
+            return Optional.of(new Located(Double.parseDouble(parts[0]), Double.parseDouble(parts[1]), Precision.AREA, typed));
+        } catch (NumberFormatException e) {
             return Optional.empty();
         }
-    }
-
-    /** The five fields joined by an invisible separator. */
-    static String toCache(Described d) {
-        return String.join(SEP, d.addressLine(), d.area(), d.city(), d.pincode(), d.formattedAddress());
-    }
-
-    static Optional<Described> describedFromCache(String value) {
-        if (value == null) {
-            return Optional.empty();
-        }
-        String[] parts = value.split(java.util.regex.Pattern.quote(SEP), -1);
-        return parts.length == 5
-                ? Optional.of(new Described(parts[0], parts[1], parts[2], parts[3], parts[4]))
-                : Optional.empty();
     }
 
     static String sha256(String s) {

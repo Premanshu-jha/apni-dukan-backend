@@ -33,7 +33,7 @@ public class SalonProfileFacts implements ProfileFacts {
                         + in.apnidukan.salon.repo.AppointmentStore.NOT_CAME_LATE + " AS as_it_says FROM appointments a "
                         + "JOIN shops s ON s.id = a.shop_id WHERE a.customer_id = ? AND a.kind = 'BOOKING' "
                         + "ORDER BY a.starts_at DESC, a.id LIMIT " + LATEST,
-                (rs, i) -> rs.getString("booking_no") + " at " + rs.getString("name") + ", "
+                (rs, i) -> rs.getString("booking_no") + " at " + ProfileFacts.typed(rs.getString("name")) + ", "
                         + WHEN.format(rs.getTimestamp("starts_at").toInstant()) + ": " + (rs.getBoolean("as_it_says") ? status(rs.getString("status")) : "came late, added as a walk-in"),
                 userId);
         return lines.isEmpty() ? null : new Section(30, "Latest bookings", lines);

@@ -62,7 +62,7 @@ import java.util.UUID;
  * database transaction, then notices (SMS, email) after it has committed.
  */
 @Service
-public class AuthService implements in.apnidukan.common.context.AccountDeletions {
+public class AuthService implements in.apnidukan.common.context.AccountDeletions, in.apnidukan.common.context.NumberCodes {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
 
@@ -961,6 +961,53 @@ public class AuthService implements in.apnidukan.common.context.AccountDeletions
             otp.verify(OtpPurpose.EDIT_UNLOCK, user.getPhone(), code, ip);
         }
         return editUnlocks.unlock(userId);
+    }
+
+    // ---------------- another number that is theirs too (a salon's, for its customers) ----------------
+
+    @Override
+    public String mobile(String typed) {
+        return PhoneNumbers.normalize(typed);
+    }
+
+    /** At most this many codes a day to other numbers for one account, whatever number they go to. */
+    static final int NUMBER_CODES_PER_ACCOUNT_PER_DAY = 5;
+    /** And so many to one number, whoever asks: with ten accounts somebody would send a stranger fifty. */
+    static final int NUMBER_CODES_TO_ONE_PER_DAY = 5;
+
+    /** A test account in test mode, and the Play review account: no SMS, as for their other codes. */
+    @Override
+    public void send(UUID userId, String mobile, String ip) {
+        User user = me(userId);
+        limitSends(ip);
+        if (testMode.acceptsAnyCode(user.getPhone()) || playReview.keepsSignedIn(user)) {
+            return;
+        }
+        String dayKey = "number-codes-user:" + userId;
+        if (!limits.tryHit(dayKey, NUMBER_CODES_PER_ACCOUNT_PER_DAY, Duration.ofHours(24))) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_CODES", "Too many codes today. Try again later, or use the "
+                    + "number you sign in with for now.").retryAfter(limits.secondsLeft(dayKey));
+        }
+        String numberKey = "number-codes-to:" + mobile;
+        if (!limits.tryHit(numberKey, NUMBER_CODES_TO_ONE_PER_DAY, Duration.ofHours(24))) {
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_CODES", "Too many codes today. Try again later, or use the "
+                    + "number you sign in with for now.").retryAfter(limits.secondsLeft(numberKey));
+        }
+        SmsBudget.To to = SmsBudget.To.recovery(mobile);   // a number new to us: counted as new
+        smsBudget.requireRoom(to);
+        String code = otp.issue(OtpPurpose.PUBLIC_NUMBER, userId + ":" + mobile, ip);
+        sendSms(to, () -> sms.sendOtp(mobile, code));
+    }
+
+    @Override
+    public void verify(UUID userId, String mobile, String code, String ip) {
+        User user = me(userId);
+        limitVerifies(ip);
+        if (playReview.keepsSignedIn(user)) {
+            playReview.check(code);
+        } else if (!testCodeAccepted(user.getPhone(), code)) {
+            otp.verify(OtpPurpose.PUBLIC_NUMBER, userId + ":" + mobile, code, ip);
+        }
     }
 
     // ---------------- the admin website's email step ----------------

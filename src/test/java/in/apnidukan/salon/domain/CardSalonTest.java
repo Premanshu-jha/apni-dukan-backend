@@ -35,7 +35,6 @@ class CardSalonTest {
                 CardLine.APPOINT, CardLine.RELAX);
         for (CardSalon s : CardSalon.values()) {
             assertThat(lines(s, CardKind.BIRTHDAY)).containsExactly(CardLine.WARM, CardLine.YEAR);
-            assertThat(lines(s, CardKind.NEW_PEOPLE)).containsExactly(CardLine.NEW_HERE, CardLine.BOOK_FIRST);
         }
     }
 
@@ -46,13 +45,11 @@ class CardSalonTest {
     @Test
     void aDesignsNumberIsNeverGivenToAnother() {
         assertThat(Arrays.stream(CardDesign.values()).map(d -> d.number() + " " + d.name())).containsExactly("0 OWN",
-                "1 POSTER", "2 CHAIR", "3 ARCH", "4 QUIET", "5 MIRROR", "6 MARIGOLD", "7 VANITY", "8 POLES", "9 GOLD", "20 SALON", "21 PRICES");
+                "1 POSTER", "2 CHAIR", "3 ARCH", "4 QUIET", "5 MIRROR", "6 MARIGOLD", "7 VANITY", "8 POLES", "9 GOLD");
         assertThat(choices(CardKind.NEXT_VISIT, false)).containsExactly(0, 1, 2, 3, 4, 5);
         assertThat(choices(CardKind.NEXT_VISIT, true)).containsExactly(0, 3, 4, 5);
         assertThat(choices(CardKind.BIRTHDAY, false)).containsExactly(0, 6, 7, 8, 9);
         assertThat(choices(CardKind.BIRTHDAY, true)).containsExactly(0, 6, 7, 9);
-        assertThat(choices(CardKind.NEW_PEOPLE, false)).containsExactly(0, 20, 21);
-        assertThat(choices(CardKind.NEW_PEOPLE, true)).containsExactly(0, 20, 21);
     }
 
     @Test
@@ -60,7 +57,6 @@ class CardSalonTest {
         for (CardKind message : List.of(CardKind.NEXT_VISIT, CardKind.BIRTHDAY)) {
             assertThat(Arrays.stream(SalonPlan.values()).filter(message::on)).containsExactly(SalonPlan.GROW, SalonPlan.PRO);
         }
-        assertThat(Arrays.stream(SalonPlan.values()).filter(CardKind.NEW_PEOPLE::on)).containsExactly(SalonPlan.PRO);
     }
 
     private static List<Integer> choices(CardKind kind, boolean spa) {

@@ -1,5 +1,6 @@
 package in.apnidukan.salon.api;
 
+import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
@@ -9,6 +10,11 @@ import in.apnidukan.salon.domain.AppointmentKind;
 import in.apnidukan.salon.domain.AppointmentStatus;
 import in.apnidukan.salon.domain.BlockType;
 import in.apnidukan.salon.domain.CancelReasonCode;
+import in.apnidukan.salon.domain.GoodToKnow;
+import in.apnidukan.salon.domain.PaidMore;
+import in.apnidukan.salon.domain.PublicPage;
+import in.apnidukan.salon.api.CantFindViews.CantFind;
+import in.apnidukan.salon.api.CantFindViews.CantFindCard;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.domain.BookedService;
@@ -112,7 +118,7 @@ public final class BookingResponses {
      * A salon card's busy label: "Many free times · Next free 11:30 AM", "Filling fast", "Full today".
      * @param date     the day the level is about: today while it still has bookable time, else the next day the
      *                 salon works (the app then names that day: "Tomorrow: Many free times")
-     * @param level    MANY (less than half of that day's bookable working time taken), FILLING (half or more),
+     * @param level    MANY (less than three quarters of that day's bookable working time taken), FILLING (three quarters or more),
      *                 FULL (no start free for even the shortest service)
      * @param nextFree the first free start from now on, within 7 days and the salon's booking window; null if none
      * @param nextFreeTime nextFree as "HH:mm" in India time (null with it)
@@ -214,16 +220,29 @@ public final class BookingResponses {
      * @param licensedUntil always null since December 2026 (as registered on the cards)
      * @param level         as on the card
      * @param brand         the brand our team linked it to; null for none
-     * @param insidePhotoUrls its inside photos a person approved, in order, links valid for at least 15 minutes
-     * @param notTakingBookings the salon isn't taking new online bookings for now (its Clozest subscription lapsed);
+     * @param insidePhotoUrls its inside photos a person approved, the first 3 in the owner's order, links valid for at least 15 minutes
+     * @param notTakingBookings the salon isn't taking new online bookings for now (its Clozest subscription lapsed, or it has no number customers can call);
      *                          the page says so instead of offering times. Bookings already made stay
      * @param saved             this customer saved it
      * @param messagesStopped   this customer stopped its reminders, wishes and offers (offerMessages is then false)
      * @param salonMessages     whether it can send this customer such messages: "Stop messages from this salon" shows
      *                          only when ON
      * @param registration      the one line about the business's registration, never null
-     * @param phone             the owner's number, while his own card for the next visit goes out with "Show my number";
-     *                          else null
+     * @param phone             see publicPhone
+     * @param publicPhone       the number customers can call (PublicNumberRule), 10 digits, or 11 with a 0 for a landline; null:
+     *                          none. {@code phone} is the same, for older apps
+     * @param priceGroup        as on the card; null for none
+     * @param says              what it stands for; null: the owner didn't say
+     * @param knownFor          up to three of the services customers can book there, in the owner's order
+     * @param goodToKnow        what is true there, as its owner says; what isn't in it wasn't told, which is no "no"
+     * @param landmark          what is near its door; null: none
+     * @param people            who works there and can be booked, the oldest first (freeThatDay is null); empty for somebody
+     *                          who opened very many salons today: these are people's names and faces
+     * @param workPhotos        photos of its work, at most 12, checked, in the owner's order
+     * @param photoSmallUrl     photoUrl's copy, 640 px wide, the whole picture; null: none (yet), use photoUrl
+     * @param insidePhotoSmallUrls the same of each of insidePhotoUrls, in its order and as many; null in it: none (yet)
+     * @param load              how busy it is and its next free time, exactly as on its card in the list; null: it takes no online bookings now,
+     *                          or nobody there can be booked this week
      */
     public record SalonDetails(UUID id, String name, String addressLine, String area, String city, String pincode,
                                BigDecimal latitude, BigDecimal longitude, String mapLink, List<DayHours> hours,
@@ -233,14 +252,34 @@ public final class BookingResponses {
                                SalonCategory category, SalonLevel level, BrandShown brand,
                                List<String> insidePhotoUrls, boolean saved, boolean messagesStopped,
                                SalonMessages salonMessages,
-                               SalonRegistrationViews.RegistrationShown registration, String phone) {
+                               SalonRegistrationViews.RegistrationShown registration, String phone, String publicPhone, PriceGroup priceGroup,
+                               Says says, List<KnownForService> knownFor, List<GoodToKnow> goodToKnow, String landmark,
+                               List<BarberCard> people, List<WorkPhotoViews.WorkPhoto> workPhotos, String photoSmallUrl,
+                               List<String> insidePhotoSmallUrls, LoadView load) {
 
         public SalonDetails {
+            insidePhotoSmallUrls = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(insidePhotoSmallUrls));   // with nulls
             insidePhotoUrls = List.copyOf(insidePhotoUrls);
+            knownFor = List.copyOf(knownFor);
+            goodToKnow = List.copyOf(goodToKnow);
+            people = List.copyOf(people);
+            workPhotos = List.copyOf(workPhotos);
             hours = List.copyOf(hours);
             closedDates = List.copyOf(closedDates);
             offers = List.copyOf(offers);
         }
+    }
+
+    /** One of the two, never both: a ready line's code (the apps have the words in every language), or the owner's own words. */
+    public record Says(String readyLine, String ownWords) {
+
+        /** null for a salon that says nothing. */
+        public static Says of(PublicPage p) {
+            return p.readyLine() == null && p.ownWords() == null ? null : new Says(p.readyLine(), p.ownWords());
+        }
+    }
+
+    public record KnownForService(UUID serviceId, String name, String icon) {
     }
 
     /** A salon's offers, come-back reminders and birthday wishes, for the customer who asks. */
@@ -273,7 +312,8 @@ public final class BookingResponses {
 
     /**
      * The barbers a customer can choose from for the chosen services.
-     * @param choose  false while the salon has fewer than two barbers who can be booked: the app shows no choice
+     * @param choose  false while the salon has fewer than two barbers who can be booked: the app shows no choice; true for one
+     *                alone who is a woman
      * @param barbers those who do all of the services, oldest in the salon first ("Any barber" is the app's own card)
      */
     public record BarberChoice(boolean choose, List<BarberCard> barbers) {
@@ -287,8 +327,10 @@ public final class BookingResponses {
      * @param photoUrl a link valid for at least 15 more minutes; null if he has no photo
      * @param bestAt   what the owner ticked for him, at most 3 active services, in the salon's order
      * @param freeThatDay whether he has any free time on the day asked; null when no day was asked
+     * @param woman       the salon says she is a woman, with her yes; false says nothing
+     * @param person      which person this profile is: the same id with another number is somebody else. Sent back when they are chosen
      */
-    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt, Boolean freeThatDay) {
+    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt, Boolean freeThatDay, boolean woman, int person) {
 
         public BarberCard {
             bestAt = List.copyOf(bestAt);
@@ -298,8 +340,12 @@ public final class BookingResponses {
     public record BestAt(UUID serviceId, String name) {
     }
 
-    /** A booking's barber. @param photoUrl only while the booking is ahead or in progress; null if he has none */
-    public record BarberShown(UUID id, String name, String photoUrl) {
+    /**
+     * A booking's barber: the person it was then, also when the profile is somebody else's now.
+     * @param photoUrl only while the booking is ahead or in progress; null if he has none
+     * @param person   as in BarberCard
+     */
+    public record BarberShown(UUID id, String name, String photoUrl, int person) {
     }
 
     /**
@@ -405,7 +451,8 @@ public final class BookingResponses {
      * @param canMove      true while it can also be moved to another time (the salon is approved and not paused,
      *                     and it is more than 1 hour away)
      * @param lateCancelFrom a cancel after this moment counts as late (a strike): 1 hour before the start, or 10
-     *                     minutes after booking if that is later
+     *                     minutes after booking if that is later and "I can't find the salon" wasn't sent. In the past for a
+     *                     booking that was moved when it was too late for that
      * @param earlierAlert true if the customer asked to be told when an earlier time opens that day
      * @param rating       the customer's rating of this visit; null if not rated
      * @param rateUntil    while set, the customer can rate the visit (or change the rating) until this moment:
@@ -420,11 +467,22 @@ public final class BookingResponses {
      *                     null when no end is set (the salon on Pro) or no reward is held (Kavya)
      * @param salonPhotoUrl   the salon's photo, a link valid for at least 15 more minutes; null if none
      * @param barber          who it is with now
-     * @param requestedBarber the barber the customer asked for; null for any barber
-     * @param barberChanged   they asked for someone, and the salon gave the booking to another barber: they can keep
+     * @param requestedBarber the barber the customer asked for; null for any barber. The same id as barber's with the name they chose, when
+     *                        that profile is somebody else's now
+     * @param barberChanged   they asked for someone, and the salon gave the booking (or that profile) to another barber: they can keep
      *                        it, move it or cancel it (a cancel is then never late: lateCancelFrom is the start). False again once
      *                        they keep it
      * @param cancelReasonCode null: cancelReason is what somebody typed, or none
+     * @param publicPhone      the number to call, as on the salon's page; in GET /bookings/{id} only, null in lists
+     * @param landmark         what is near its door, the same way
+     * @param priceQuestion    "Did you pay more?", to ask with the rating; null: not asked (a "from" price, a walk-in, not
+     *                         completed, too late to rate), and in lists
+     * @param cantFind         "I can't find the salon"; null for a walk-in visit
+     * @param choseWoman       this customer chose somebody told to them as a woman
+     * @param salonSaysYes     the salon gave such a booking to somebody else and says the customer agreed; they haven't said "Keep it".
+     *                         Also in one they then missed, which doesn't count
+     * @param womanNotTold     they chose a woman, haven't answered to the person the salon changed, and it doesn't say of that one that she is a woman
+     * @param unchanged        only in the answer of a move: it changed nothing (the same time and person, or the same request again)
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -434,7 +492,18 @@ public final class BookingResponses {
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
                               MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
-                              String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode) {
+                              String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode,
+                              String publicPhone, String landmark, PriceQuestion priceQuestion, CantFind cantFind, boolean choseWoman,
+                              boolean salonSaysYes, boolean womanNotTold, boolean unchanged) {
+
+        /** The answer of a move that changed nothing. */
+        public BookingView nothingChanged() {
+            return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
+                    totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
+                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark,
+                    priceQuestion, cantFind, choseWoman, salonSaysYes, womanNotTold, true);
+        }
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
@@ -442,8 +511,34 @@ public final class BookingResponses {
                     ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
                     lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
-                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode);
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark,
+                    priceQuestion, cantFind, choseWoman, salonSaysYes, womanNotTold, unchanged);
         }
+
+        /** How to find and call the salon. */
+        public BookingView withSalon(String itsPhone, String itsLandmark) {
+            return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
+                    totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
+                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, itsPhone, itsLandmark,
+                    priceQuestion, cantFind, choseWoman, salonSaysYes, womanNotTold, unchanged);
+        }
+
+        public BookingView withPriceQuestion(PriceQuestion q) {
+            return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
+                    totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
+                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark, q, cantFind,
+                    choseWoman, salonSaysYes, womanNotTold, unchanged);
+        }
+    }
+
+    /**
+     * "Your booking was ₹250. Did you pay more?"
+     * @param pricePaise what the booking said
+     * @param answer     what they answered before; null: nothing
+     */
+    public record PriceQuestion(long pricePaise, PaidMore answer) {
     }
 
     /**
@@ -532,6 +627,7 @@ public final class BookingResponses {
      *                     for anything else
      * @param lateBookingId a walk-in added from a missed booking (WalkIn.lateBookingId) that no longer counts as missed: that
      *                     booking; null for anything else
+     * @param choseWoman   the customer chose somebody told to them as a woman: to give it to anybody who isn't, they are asked first
      */
     public record AppointmentView(UUID id, AppointmentKind kind, BlockType blockType, UUID staffId,
                                   AppointmentStatus status, Instant startsAt, Instant endsAt, Instant startedAt,
@@ -540,14 +636,15 @@ public final class BookingResponses {
                                   String cancelReason, UUID closureId, boolean notStarted, Instant noShowFrom,
                                   boolean addedByMe, Instant whatsAppReminderAt, boolean loyaltyKept,
                                   UUID requestedStaffId, String requestedStaffName,
-                                  CancelReasonCode cancelReasonCode, UUID lateBookingId) {
+                                  CancelReasonCode cancelReasonCode, UUID lateBookingId, boolean choseWoman) {
 
         /** The answer of the walk-in just added: the reward's percent on its lines, and whether it was kept. */
         public AppointmentView withLoyalty(Integer percent, boolean kept) {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, ServiceLine.withLoyalty(services, percent), bookingNo, customerName,
                     customerPhone, guestName, cancelReason, closureId, notStarted, noShowFrom, addedByMe,
-                    whatsAppReminderAt, kept, requestedStaffId, requestedStaffName, cancelReasonCode, lateBookingId);
+                    whatsAppReminderAt, kept, requestedStaffId, requestedStaffName, cancelReasonCode, lateBookingId,
+                    choseWoman);
         }
 
         /** With the name of the barber the customer asked for. */
@@ -555,7 +652,7 @@ public final class BookingResponses {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
                     closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
-                    name, cancelReasonCode, lateBookingId);
+                    name, cancelReasonCode, lateBookingId, choseWoman);
         }
 
         /** With the reason's code. */
@@ -563,7 +660,7 @@ public final class BookingResponses {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
                     closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
-                    requestedStaffName, code, lateBookingId);
+                    requestedStaffName, code, lateBookingId, choseWoman);
         }
 
         public static AppointmentView of(Appointment a, List<BookedService> services, String customerName,
@@ -580,7 +677,7 @@ public final class BookingResponses {
                     customerName, customerPhone, a.guestName(), a.cancelReason(), a.closureId(),
                     notStarted, a.kind() == AppointmentKind.BLOCK ? null : noShowFrom,
                     viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt, false,
-                    a.requestedStaffId(), null, null, a.lateBookingId());
+                    a.askedName() == null ? a.requestedStaffId() : null, null, null, a.lateBookingId(), a.womanChosen());
         }
     }
 
@@ -612,9 +709,12 @@ public final class BookingResponses {
      * @param removed      a delta's appointment ids that are no longer on this board (moved to another day or barber,
      *                     a removed block): drop them if shown; null in full answers
      * @param mayAddWalkIns whether the caller may add walk-ins: the owner, and those he gave it to
+     * @param cantFind     customers who can't find the salon, all of them, the first sent first (none on another day than today);
+     *                     null: as in the answer before (a delta in which nothing changed)
      */
     public record DayView(LocalDate date, List<BarberColumn> barbers, UUID myStaffId, boolean full, String seq,
-                          long setupVersion, List<AppointmentView> changed, List<UUID> removed, boolean mayAddWalkIns) {
+                          long setupVersion, List<AppointmentView> changed, List<UUID> removed, boolean mayAddWalkIns,
+                          List<CantFindCard> cantFind) {
     }
 
     /**
@@ -627,8 +727,11 @@ public final class BookingResponses {
                                   List<UUID> removed) {
     }
 
-    /** @param hours his working hours that day, "HH:mm" in India time */
-    public record BarberColumn(UUID staffId, String name, List<HoursBlock> hours, List<AppointmentView> appointments) {
+    /**
+     * @param hours his working hours that day, "HH:mm" in India time
+     * @param woman customers see "Woman" under this name now
+     */
+    public record BarberColumn(UUID staffId, String name, List<HoursBlock> hours, List<AppointmentView> appointments, boolean woman) {
     }
 
     public record HoursBlock(String start, String end) {

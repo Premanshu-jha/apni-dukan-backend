@@ -64,7 +64,26 @@ class EarlierSlotOfferTest {
         Candidate c = candidate(ASIF, "15:00", "15:45");
         assertThat(earliest(c, List.of(FACIAL_45), days, freed, at("12:00"), List.of())).isEmpty();
         assertThat(EarlierSlotAlerts.earliest(c, List.of(), BARBERS.get(0), BARBERS, days, freed, at("12:00"),
-                List.of())).isEmpty();   // no services read: nothing to fit
+                List.of(), java.util.Set.of())).isEmpty();   // no services read: nothing to fit
+    }
+
+    /** The salon changed the person and they haven't answered. RAJU's time was freed. */
+    @Test
+    void whoHasntAnsweredIsOfferedOnlyWhomTheyAskedForOrAWoman() {
+        Interval freed = between("12:00", "13:00");
+        List<BarberDay> allFree = List.of(day(RAJU), day(SUNIL), day(ASIF));
+        java.util.function.BiFunction<UUID, Boolean, Candidate> of = (wanted, woman) -> new Candidate(UUID.randomUUID(), UUID.randomUUID(), RAJU,
+                at("15:00"), at("15:30"), null, wanted, true, woman);
+        java.util.function.BiFunction<Candidate, java.util.Set<UUID>, Optional<Instant>> offered = (c, women) -> EarlierSlotAlerts.earliest(c,
+                List.of(HAIRCUT_30), BARBERS.get(0), BARBERS, allFree, freed, at("12:00"), List.of(), women);
+        UUID gone = new UUID(0, 99);
+        assertThat(offered.apply(of.apply(RAJU, false), java.util.Set.of())).as("whom they asked for").contains(at("12:00"));
+        assertThat(offered.apply(of.apply(SUNIL, false), java.util.Set.of())).as("the new one, not accepted").isEmpty();
+        assertThat(offered.apply(of.apply(gone, false), java.util.Set.of())).as("whom they asked for left").isEmpty();
+        assertThat(offered.apply(of.apply(null, true), java.util.Set.of())).as("she is somebody else now").isEmpty();
+        assertThat(offered.apply(of.apply(null, true), java.util.Set.of(RAJU))).as("a woman").contains(at("12:00"));
+        assertThat(offered.apply(of.apply(null, true), java.util.Set.of(RAJU, SUNIL))).as("another woman was free already").isEmpty();
+        assertThat(offered.apply(of.apply(null, false), java.util.Set.of(RAJU))).as("they never chose a woman").isEmpty();
     }
 
     @Test
@@ -139,7 +158,7 @@ class EarlierSlotOfferTest {
 
     private static Optional<Instant> earliest(Candidate c, List<BookedService> services, List<BarberDay> days,
                                               Interval freed, Instant from, List<Interval> others) {
-        return EarlierSlotAlerts.earliest(c, services, BARBERS.get(0), BARBERS, days, freed, from, others);
+        return EarlierSlotAlerts.earliest(c, services, BARBERS.get(0), BARBERS, days, freed, from, others, java.util.Set.of());
     }
 
     private static Candidate candidate(UUID staffId, String from, String to) {

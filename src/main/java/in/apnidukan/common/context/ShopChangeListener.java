@@ -15,11 +15,29 @@ public interface ShopChangeListener {
     void locationChanged(UUID shopId);
 
     /**
+     * The field team approved the shop (its row is saved): for the first time, after a suspension, or a live one's re-check. The
+     * salon module works out its price group.
+     */
+    default void approved(UUID shopId) {
+    }
+
+    /** The owner said something else of his salon: which kind it is (saved). The salon module looks at its price group again. */
+    default void described(UUID shopId) {
+    }
+
+    /**
      * Apni Dukan suspended the shop: customers can't find it any more. The salon module cancels its upcoming online
      * bookings and tells each customer. Called after the shop's row is saved (and locked) as SUSPENDED, so a booking
      * in progress has finished and new ones see the status.
      */
     void suspended(UUID shopId);
+
+    /**
+     * Somebody is about to leave the shop, or to hand it over; nothing is written or locked yet. The salon module takes the salon's calendar
+     * lock here, which everybody takes before the shop's row and the people's: taken later it could deadlock with them.
+     */
+    default void memberLeaving(UUID shopId) {
+    }
 
     /**
      * A helper or barber left the shop or was removed (their membership is already gone). The salon module takes
@@ -81,5 +99,13 @@ public interface ShopChangeListener {
      */
     default java.util.Map<String, Object> retiring(UUID shopId, java.time.Instant now) {
         return java.util.Map.of();
+    }
+
+    /**
+     * Files of a closed shop that must not go with its others yet, asked right after {@link #retiring}: the module lets them go itself
+     * (the salon module: photos our team must decide on first).
+     */
+    default java.util.Set<UUID> keptFiles(UUID shopId) {
+        return java.util.Set.of();
     }
 }

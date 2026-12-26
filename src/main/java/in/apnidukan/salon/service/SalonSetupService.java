@@ -46,9 +46,12 @@ import in.apnidukan.salon.domain.Shift;
 import in.apnidukan.salon.domain.StaffShift;
 import in.apnidukan.salon.domain.StaffSkill;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.FormerPersonStore;
+import in.apnidukan.salon.repo.LeaveRequestStore;
 import in.apnidukan.salon.repo.PriceHistoryStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonOpenDayRepository;
+import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.repo.SalonServiceItemRepository;
 import in.apnidukan.salon.repo.SalonSettingsRepository;
 import in.apnidukan.salon.repo.SalonStaffRepository;
@@ -124,6 +127,13 @@ public class SalonSetupService {
     private final SalonOpenDayRepository openDays;
     private final PriceHistoryStore priceHistory;
     private final ShopDirectory shops;
+    /** Each change of a service may move the salon's price group. */
+    private final SalonPriceGroups priceGroups;
+    /** What is switched off leaves the salon's page too. */
+    private final SalonPageStore page;
+    private final FormerPersonStore formers;
+    private final LeaveRequestStore leaveRequests;
+    private final WorkPictures workPictures;
     private final Clock clock;
 
     public SalonSetupService(SalonServiceItemRepository services, SalonStaffRepository staff,
@@ -131,7 +141,14 @@ public class SalonSetupService {
                              SalonSettingsRepository settings, ShopMemberships memberships, UserDirectory users,
                              SessionRevocations sessions, SalonAccessStore salonAccess, FileRefs files,
                              AppointmentStore appointments, SalonNotices notices, SalonOpenDayRepository openDays,
-                             PriceHistoryStore priceHistory, ShopDirectory shops, Clock clock) {
+                             PriceHistoryStore priceHistory, ShopDirectory shops, SalonPriceGroups priceGroups,
+                             SalonPageStore page, FormerPersonStore formers, LeaveRequestStore leaveRequests,
+                             WorkPictures workPictures, Clock clock) {
+        this.leaveRequests = leaveRequests;
+        this.workPictures = workPictures;
+        this.page = page;
+        this.formers = formers;
+        this.priceGroups = priceGroups;
         this.shops = shops;
         this.priceHistory = priceHistory;
         this.openDays = openDays;
@@ -170,6 +187,7 @@ public class SalonSetupService {
                 null, now);
         SalonServiceItem item = new SalonServiceItem(salon.shopId(), details, now);
         saveService(item);
+        priceGroups.changed(salon.shopId());
         return ServiceResponse.from(item, underHalf);
     }
 
@@ -238,6 +256,7 @@ public class SalonSetupService {
             saveService(item);
             out.add(ServiceResponse.from(item, underHalf));
         }
+        priceGroups.changed(salon.shopId());
         return out;
     }
 
@@ -317,7 +336,8 @@ public class SalonSetupService {
             requireRoomForService(salon, 1);   // switching one back on counts like adding it
         }
         boolean switchedOff = old.active() && !updated.active();
-        if (switchedOff) {
+        boolean forChildren = WorkPhotos.forChildren(updated.name()) && !WorkPhotos.forChildren(old.name());
+        if (switchedOff || forChildren) {
             appointments.lockSalonCalendar(salon.shopId());   // as setBestAt: one of the two sees the other
         }
         item.apply(updated, now());
@@ -329,8 +349,17 @@ public class SalonSetupService {
             if (!barbers.isEmpty()) {
                 skills.notBestAt(barbers, item.getId());
             }
+            page.forgetService(salon.shopId(), item.getId());
         }
-        return ServiceResponse.from(item, underHalf);
+        int photosGone = 0;
+        if (forChildren) {
+            photosGone = workPictures.serviceForChildren(salon.shopId(), item.getId(), now());
+            if (photosGone > 0) {
+                notices.photosOfChildren(userId, item.getId(), updated.name(), now());
+            }
+        }
+        priceGroups.changed(salon.shopId());
+        return ServiceResponse.from(item, underHalf, photosGone);
     }
 
     /**
@@ -363,7 +392,7 @@ public class SalonSetupService {
 
     // ---------- barbers ----------
 
-    /** Every barber, oldest first, each with the services he does and his week. Three queries in all. */
+    /** Every barber, oldest first, each with the services he does and his week. Four queries in all. */
     @Transactional(readOnly = true)
     public List<StaffResponse> staff(UUID userId) {
         Membership salon = salon(userId);
@@ -382,6 +411,8 @@ public class SalonSetupService {
                         Collectors.mapping(StaffShift::shift, Collectors.toList())));
         // Barbers' sign-in phones (and the phones invited) are for the owner only, not for other members
         boolean owner = OWNER.equals(salon.role());
+        Set<UUID> women = Set.copyOf(page.of(salon.shopId()).women());
+        Set<UUID> chosen = owner ? appointments.askedByName(salon.shopId(), now()) : Set.of();   // only he changes a name
         Map<UUID, Person> logins = !owner ? Map.of() : users.find(barbers.stream()
                 .map(SalonStaff::getUserId).filter(Objects::nonNull).toList());
         Map<UUID, String> invited = !owner ? Map.of() : memberships.waitingBarberInvites(salon.shopId());
@@ -390,7 +421,9 @@ public class SalonSetupService {
                         weekOf.getOrDefault(b.getId(), List.of()),
                         b.getUserId() == null || !logins.containsKey(b.getUserId()) ? null
                                 : logins.get(b.getUserId()).phone(), invited.get(b.getId()),
-                        sorted(bestOf.getOrDefault(b.getId(), List.of()))))
+                        sorted(bestOf.getOrDefault(b.getId(), List.of())), women.contains(b.getId()),
+                        owner && (women.contains(b.getId()) || chosen.contains(b.getId()) || invited.containsKey(b.getId())
+                                || b.getUserId() != null && !b.getUserId().equals(userId))))
                 .toList();
     }
 
@@ -578,8 +611,7 @@ public class SalonSetupService {
      */
     @Transactional
     public void removeStaff(UUID userId, UUID staffId) {
-        Membership salon = owner(userId);
-        appointments.lockSalonCalendar(salon.shopId());   // before the barber's row lock (see joinClosedDays)
+        Membership salon = ownerHoldingCalendar(userId);
         SalonStaff barber = lockBarber(staffId, salon);
         if (appointments.upcomingForStaff(barber.getId(), now()) > 0) {
             throw new ApiException(HttpStatus.CONFLICT, "STAFF_HAS_BOOKINGS",
@@ -587,11 +619,12 @@ public class SalonSetupService {
         }
         barber.remove(now());
         saveStaff(barber);
+        page.womanOff(salon.shopId(), barber.getId());
         unlink(salon, barber, userId, Unlink.REMOVED);
     }
 
-    /** Why a barber's sign-in is being unlinked: the owner's own profile keeps his link unless it is removed. */
-    private enum Unlink { REMOVED, SWITCHED_OFF, ASKED }
+    /** Why a barber's sign-in is being unlinked: the owner's own profile keeps his link unless it is removed, or somebody else's now. */
+    private enum Unlink { REMOVED, SOMEBODY_ELSE, SWITCHED_OFF, ASKED }
 
     private void unlink(Membership salon, SalonStaff barber, UUID by, Unlink why) {
         memberships.cancelBarberInvite(salon.shopId(), barber.getId(), by);   // a waiting one goes too
@@ -599,15 +632,14 @@ public class SalonSetupService {
         if (login == null) {
             return;
         }
-        if (memberships.find(login).filter(m -> m.shopId().equals(salon.shopId()) && OWNER.equals(m.role()))
-                .isPresent()) {
+        if (isOwner(salon.shopId(), login)) {
             // The owner's own barber profile. He can't be invited back (it's his own number), so the link stays
-            // while it's switched off and goes only when it's removed; he stays the owner, signed in, either way.
+            // while it's switched off and goes only when it's removed or somebody else's; he stays the owner, signed in, either way.
             switch (why) {
                 case ASKED -> throw new ApiException(HttpStatus.CONFLICT, "OWNER_PROFILE",
                         "This is you. Switch yourself off or remove yourself instead.");
                 case SWITCHED_OFF -> { }
-                case REMOVED -> {
+                case REMOVED, SOMEBODY_ELSE -> {
                     barber.unlinkLogin(now());
                     saveStaff(barber);
                 }
@@ -623,6 +655,10 @@ public class SalonSetupService {
         sessions.revokeAllAfterCommit(login, "Barber sign-in removed");
     }
 
+    private boolean isOwner(UUID shopId, UUID login) {
+        return memberships.find(login).filter(m -> m.shopId().equals(shopId) && OWNER.equals(m.role())).isPresent();
+    }
+
     private void saveStaff(SalonStaff barber) {
         try {
             staff.saveAndFlush(barber);
@@ -631,11 +667,19 @@ public class SalonSetupService {
         }
     }
 
-    /** Rename a barber, or switch him off and on. Stale version → 409 STAFF_CHANGED. */
+    /**
+     * Rename a barber, or switch him off and on. Stale version → 409 STAFF_CHANGED. Another name without an answer to "Is this still the
+     * same person?", when that has to be asked: 409 SAME_PERSON_NEEDED, nothing saved.
+     */
     @Transactional
     public StaffResponse updateStaff(UUID userId, UUID staffId, UpdateStaff in) {
-        Membership salon = owner(userId);
-        appointments.lockSalonCalendar(salon.shopId());   // before the barber's row lock (see joinClosedDays)
+        Membership salon = ownerHoldingCalendar(userId);
+        if (in.name() != null) {
+            // Before the bookings and the person's row, as a yes to the request does
+            leaveRequests.lockWaiting(staffId);
+            // Before the person's row, as whoever moves or gives away a booking: so a new name and that never wait for each other
+            appointments.lockAskedByName(salon.shopId(), staffId, now());
+        }
         // Locked: a booking for him takes a shared lock on the same row, so switching him off and a new booking
         // run one after the other (see AppointmentStore.lockActiveBarber)
         SalonStaff barber = lockBarber(staffId, salon);
@@ -653,17 +697,98 @@ public class SalonSetupService {
                         "This person still has upcoming bookings or walk-ins. Give them to someone else or cancel them first.");
             }
             boolean switchedOn = active && !barber.isActive();
+            // Another name may be another person: "Woman" was this one's own yes. Only capitals or spaces: the same person
+            String before = barber.getName();
+            boolean renamed = !letters(name).equals(letters(before));
+            boolean somebodyElse = renamed && Boolean.FALSE.equals(in.samePerson());
+            // Read again under the person's lock: a booking made a moment ago is among them
+            List<Appointment> theirs = renamed ? appointments.lockAskedByName(salon.shopId(), barber.getId(), now()) : List.of();
+            boolean ticked = renamed && page.ticked(salon.shopId(), barber.getId());
+            if (renamed && in.samePerson() == null && (ticked || !theirs.isEmpty() || opensTheSalon(barber))) {
+                // Never guessed: a wrong guess signs a real employee out, or leaves whoever left signed in
+                throw new ApiException(HttpStatus.CONFLICT, "SAME_PERSON_NEEDED",
+                        "Is this still the same person, or somebody else now? Update the app to answer and change this name.");
+            }
+            boolean womanEnds = somebodyElse && ticked;
+            FormerPersonStore.Former was = new FormerPersonStore.Former(barber.getId(), barber.getPerson(), before, now());
             barber.apply(name, active, now());
+            if (somebodyElse) {
+                formers.add(was);
+                barber.becomesSomebodyElse();
+                noFaceOfTheOneBefore(barber);
+            }
             saveStaff(barber);
+            if (somebodyElse || renamed && barber.getUserId() == null) {
+                // The days off were the one's before. Without a sign-in too: whoever asked can't open the salon any more, and nothing was
+                // asked about the new name, so it may be the next person's
+                leaveRequests.closeWaiting(barber.getId(), userId, now());
+            }
+            if (somebodyElse) {
+                unlink(salon, barber, userId, Unlink.SOMEBODY_ELSE);   // whoever left can't open the salon under the next one's name
+            }
+            if (womanEnds) {
+                page.notAWoman(salon.shopId(), barber.getId());
+            }
+            if (!theirs.isEmpty()) {
+                whoAskedByName(theirs, barber, was, somebodyElse, userId);
+            }
             if (!active) {
+                page.womanOff(salon.shopId(), barber.getId());
                 unlink(salon, barber, userId, Unlink.SWITCHED_OFF);   // a barber who left can't sign in to the salon any more
             }
             if (switchedOn) {
                 joinClosedDays(salon, barber, userId);
                 fitToSalonHours(salon, barber);
             }
+            if (womanEnds) {
+                return staffResponse(barber).womanTickEnds();
+            }
         }
         return staffResponse(barber);
+    }
+
+    /**
+     * Somebody could open the salon through this profile: it has a sign-in, or an invitation waits. Then another name has to say whose it
+     * is. Not the owner's own profile: he sees everything anyway. The caller holds the profile's lock, which an acceptance takes too.
+     */
+    private boolean opensTheSalon(SalonStaff person) {
+        return person.getUserId() != null ? !isOwner(person.getShopId(), person.getUserId())
+                : memberships.waitingBarberInvites(person.getShopId()).containsKey(person.getId());
+    }
+
+    private static String letters(String name) {
+        return name.replaceAll("[\\s\\p{Z}]+", "").toLowerCase(Locale.ROOT);
+    }
+
+    /** Somebody else has this profile now: the photo and "Best at" were the one's before. The file stays with the salon, as a replaced one. */
+    private void noFaceOfTheOneBefore(SalonStaff person) {
+        person.setPhoto(null, now());
+        List<StaffSkill> best = skills.findByStaffId(person.getId()).stream().filter(StaffSkill::isBestAt).toList();
+        best.forEach(s -> s.setBestAt(false));
+        skills.saveAll(best);
+        skills.flush();
+    }
+
+    /**
+     * Coming bookings of customers who asked for somebody by name, with a profile that has another name now. Somebody else: as when the salon
+     * gives the booking away, whatever became of a "Woman" tick before, so that taking it off first hides nothing; whom they asked for stays the
+     * one before. Either way the bookings' history says what the owner said: with
+     * the profile's numbers, not the names (they are in its own history, which goes when the salon closes).
+     */
+    private void whoAskedByName(List<Appointment> theirs, SalonStaff person, FormerPersonStore.Former was, boolean another, UUID userId) {
+        Instant now = now();
+        List<UUID> ids = theirs.stream().map(Appointment::id).toList();
+        appointments.eventAll(ids, now, userId, another ? "ANOTHER_PERSON" : "SAME_PERSON", person.getId() + ": " + was.person() + " -> "
+                + person.getPerson());
+        if (another) {
+            appointments.anotherPerson(ids, person.getId(), was, now);
+            ids.forEach(notices::withdrawEarlierSlot);   // "with Lakshmi just opened up"
+            List<Appointment> told = appointments.findAll(ids).stream().filter(a -> a.staffId().equals(person.getId()) && a.startsAt().isAfter(now))
+                    .toList();
+            if (!told.isEmpty()) {
+                notices.anotherPerson(told, person.getName(), shops.find(person.getShopId()).orElseThrow(), now);
+            }
+        }
     }
 
     /**
@@ -1080,6 +1205,19 @@ public class SalonSetupService {
         return m;
     }
 
+    /**
+     * The caller's salon with its calendar locked (always before a barber's row, see joinClosedDays), and he still owns it: accepting a
+     * hand-over takes the same lock first, so one that was accepted while we waited is seen here, and none can follow until we are done.
+     */
+    private Membership ownerHoldingCalendar(UUID userId) {
+        Membership salon = owner(userId);
+        appointments.lockSalonCalendar(salon.shopId());
+        if (!owner(userId).shopId().equals(salon.shopId())) {
+            throw noStaff();   // he owns another one by now
+        }
+        return salon;
+    }
+
     // ---------- helpers ----------
 
     /**
@@ -1120,7 +1258,10 @@ public class SalonSetupService {
         // Only the owner changes a barber, so only the owner gets this answer
         String invited = barber.getUserId() != null ? null
                 : memberships.waitingBarberInvites(barber.getShopId()).get(barber.getId());
-        return StaffResponse.from(barber, serviceIds, week, phone, invited, bestAt);
+        boolean woman = page.of(barber.getShopId()).women().contains(barber.getId());
+        return StaffResponse.from(barber, serviceIds, week, phone, invited, bestAt, woman,
+                woman || invited != null || barber.getUserId() != null && !isOwner(barber.getShopId(), barber.getUserId())
+                        || appointments.askedByName(barber.getShopId(), now()).contains(barber.getId()));
     }
 
     /** Same order every time, so the app's list doesn't jump around. */

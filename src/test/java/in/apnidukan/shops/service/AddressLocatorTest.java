@@ -93,12 +93,12 @@ class AddressLocatorTest {
     }
 
     @Test
-    void asksGoogleWithTheTidiedAddressAndKeepsTheAnswer30Days() {
+    void asksGoogleWithTheTidiedAddressAndKeepsOnlyThePoint30Days() {
         googleFinds(Precision.STREET, false);
         Located l = locate();
         assertThat(l).isEqualTo(new Located(17.4374, 78.4482, Precision.STREET, "12, MG Road, Hyderabad"));
         verify(google).find("12, MG Road, Ameerpet, Hyderabad 500016", "500016");
-        verify(values).set(startsWith("geocode:"), eq("17.4374|78.4482|STREET|12, MG Road, Hyderabad"),
+        verify(values).set(startsWith("geocode-point:"), eq("17.4374|78.4482"),
                 eq(Duration.ofDays(30)));
         verify(limits).tryHit("geocode-user-day:" + OWNER, 10, Duration.ofHours(24));
     }
@@ -123,14 +123,14 @@ class AddressLocatorTest {
     void aPartialMatchIsKeptOnlyADay() {
         googleFinds(Precision.AREA, true);
         assertThat(locate().precision()).isEqualTo(Precision.AREA);
-        verify(values).set(startsWith("geocode:"), anyString(), eq(Duration.ofDays(1)));
+        verify(values).set(startsWith("geocode-point:"), anyString(), eq(Duration.ofDays(1)));
     }
 
     @Test
     void aCachedAddressDoesntAskGoogleOrUseTheDaysLimits() {
-        when(values.get(startsWith("geocode:"))).thenReturn("17.4374|78.4482|EXACT|12, MG Road | Ameerpet");
+        when(values.get(startsWith("geocode-point:"))).thenReturn("17.4374|78.4482");
         Located l = locate();
-        assertThat(l).isEqualTo(new Located(17.4374, 78.4482, Precision.EXACT, "12, MG Road | Ameerpet"));
+        assertThat(l).as("the address is this person's own").isEqualTo(new Located(17.4374, 78.4482, Precision.AREA, "12, MG Road, Ameerpet, Hyderabad 500016"));
         verify(google, never()).find(anyString(), anyString());
         verify(limits, never()).hit(startsWith("geocode-day:"), any());
         verify(limits, never()).tryHit(startsWith("geocode-user-day:"), anyInt(), any());
@@ -140,27 +140,20 @@ class AddressLocatorTest {
     @Test
     void theSameAddressTypedDifferentlyHitsTheSameCacheEntry() {
         String a = AddressLocator.sha256("12, MG Road, Ameerpet, Hyderabad 500016".toLowerCase(java.util.Locale.ROOT));
-        when(values.get("geocode:" + a)).thenReturn("17.0|78.0|AREA|x");
+        when(values.get("geocode-point:" + a)).thenReturn("17.0|78.0");
         assertThat(locator.locate(Asker.OWNER, OWNER, "12, mg road", " AMEERPET ", "hyderabad", "500016").precision())
                 .isEqualTo(Precision.AREA);
         verify(google, never()).find(anyString(), anyString());
     }
 
     @Test
-    void anAddressGoogleDoesntKnowIsKeptSixHoursSoRetriesDontUseTheCap() {
+    void anAddressGoogleDoesntKnowIsNotKept() {
         when(google.find(anyString(), anyString())).thenReturn(Optional.empty());
         assertThatThrownBy(this::locate).isInstanceOfSatisfying(ApiException.class, e -> {
             assertThat(e.getCode()).isEqualTo("ADDRESS_NOT_FOUND");
             assertThat(e.getStatus().value()).isEqualTo(404);
         });
-        verify(values).set(startsWith("geocode:"), eq("NONE"), eq(Duration.ofHours(6)));
-
-        // Asked again: answered from the cache
-        when(values.get(startsWith("geocode:"))).thenReturn("NONE");
-        assertThatThrownBy(this::locate).isInstanceOfSatisfying(ApiException.class,
-                e -> assertThat(e.getCode()).isEqualTo("ADDRESS_NOT_FOUND"));
-        verify(google).find(anyString(), anyString());   // still only the first time
-        verify(limits).hit(startsWith("geocode-day:"), any());
+        verify(values, never()).set(anyString(), anyString(), any(Duration.class));
     }
 
     @Test
@@ -304,39 +297,17 @@ class AddressLocatorTest {
     }
 
     @Test
-    void theAddressAtAPointIsAskedRoundedToFourDecimalsAndKept30Days() {
+    void theAddressAtAPointIsAskedRoundedToFourDecimalsAndNeverKept() {
         when(google.describe(anyString(), anyString())).thenReturn(Optional.of(new GoogleGeocoder.Place(
                 "Ithum Tower, Sector 62 Road", "Sector 62", "Noida", "201309", "Ithum Tower, Noida")));
         assertThat(describe("28.621549", "77.365249")).isEqualTo(NOIDA);
         verify(google).describe("28.6215", "77.3652");
-        verify(values).set(eq("geocode-at:28.6215,77.3652"), anyString(), eq(Duration.ofDays(30)));
+        verify(values, never()).set(anyString(), anyString(), any(Duration.class));
+        verify(values, never()).get(anyString());
         // The same budget as the forward search
         verify(limits).tryHit("geocode-user:" + OWNER, 20, Duration.ofHours(1));
         verify(limits).tryHit("geocode-user-day:" + OWNER, 10, Duration.ofHours(24));
         verify(limits).hit("geocode-day:2026-11-07", Duration.ofHours(25));
-    }
-
-    @Test
-    void aKeptAddressAtAPointComesBackWithoutGoogle() {
-        when(values.get("geocode-at:28.6215,77.3652")).thenReturn(AddressLocator.toCache(NOIDA));
-        assertThat(describe("28.62151", "77.36521")).isEqualTo(NOIDA);
-        verify(google, never()).describe(anyString(), anyString());
-        verify(limits, never()).hit(startsWith("geocode-day:"), any());
-        // Empty fields survive the cache
-        AddressLocator.Described partial = new AddressLocator.Described("", "Sector 62", "Noida", "", "");
-        assertThat(AddressLocator.describedFromCache(AddressLocator.toCache(partial))).contains(partial);
-        assertThat(AddressLocator.describedFromCache("garbage")).isEmpty();
-    }
-
-    @Test
-    void nothingAtAPointIsKeptSixHours() {
-        when(google.describe(anyString(), anyString())).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> describe("28.6215", "77.3652")).isInstanceOfSatisfying(ApiException.class,
-                e -> assertThat(e.getCode()).isEqualTo("ADDRESS_NOT_FOUND"));
-        verify(values).set("geocode-at:28.6215,77.3652", "NONE", Duration.ofHours(6));
-        when(values.get("geocode-at:28.6215,77.3652")).thenReturn("NONE");
-        assertThatThrownBy(() -> describe("28.6215", "77.3652")).isInstanceOf(ApiException.class);
-        verify(google).describe(anyString(), anyString());
     }
 
     @Test
@@ -357,19 +328,9 @@ class AddressLocatorTest {
     }
 
     @Test
-    void ifRedisDoesntKeepTheAddressAtAPointItStillComesBack() {
-        when(google.describe(anyString(), anyString())).thenReturn(Optional.of(new GoogleGeocoder.Place(
-                "Ithum Tower, Sector 62 Road", "Sector 62", "Noida", "201309", "Ithum Tower, Noida")));
-        doThrow(new RedisConnectionFailureException("down")).when(values)
-                .set(anyString(), anyString(), any(Duration.class));
-        assertThat(describe("28.6215", "77.3652")).isEqualTo(NOIDA);
-    }
-
-    @Test
     void anUnreadableCacheEntryIsAskedAgain() {
-        assertThat(AddressLocator.fromCache("garbage")).isEmpty();
-        assertThat(AddressLocator.fromCache("x|y|EXACT|a")).isEmpty();
-        assertThat(AddressLocator.fromCache("1|2|NOPE|a")).isEmpty();
-        assertThat(AddressLocator.fromCache(null)).isEmpty();
+        for (String odd : new String[] {"garbage", "x|y", "1|2|EXACT|12, MG Road", "", null}) {
+            assertThat(AddressLocator.fromCache(odd, "a")).as(String.valueOf(odd)).isEmpty();
+        }
     }
 }

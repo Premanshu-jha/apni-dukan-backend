@@ -9,7 +9,6 @@ import in.apnidukan.salon.domain.AppointmentStatus;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.CardSendStore;
 import in.apnidukan.salon.repo.RatingStore;
-import in.apnidukan.salon.repo.SalonAdStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
 import in.apnidukan.salon.repo.SalonVersionStore;
@@ -39,12 +38,15 @@ import java.util.UUID;
  * <ul>
  *   <li>as a customer: every booking still waiting (CONFIRMED) is cancelled, with no strike, and the salon is
  *       told the time is free;</li>
- *   <li>as a barber with a sign-in: the sign-in is unlinked (his name, hours and history stay for the salon);</li>
+ *   <li>as a barber with a sign-in: the sign-in is unlinked (his name, hours and history stay for the salon), and customers don't see
+ *       "Woman" under her name any more;</li>
  *   <li>any walk-in access goes;</li>
  *   <li>the comments of their ratings go (the stars and tags stay in the salons' totals), and no rating request or
  *       come-back reminder is sent any more;</li>
  *   <li>the salons they saved and those whose messages they stopped go, and which salons' cards they got and opened, and ads they
  *       saw or hid;</li>
+ *   <li>what they told us of work photos and of prices they paid goes, their yes to Google's directions, and
+ *       that they couldn't find a salon;</li>
  *   <li>their day-summary settings go.</li>
  * </ul>
  * Past bookings and strikes stay as they are.
@@ -61,6 +63,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
 
     private final AppointmentStore appointments;
     private final SalonStaffRepository staff;
+    private final in.apnidukan.salon.repo.SalonPageStore pages;
     private final SalonAccessStore access;
     private final ShopMemberships memberships;
     private final SalonNotices notices;
@@ -71,7 +74,10 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final SalonStopStore stops;
     private final SalonSaveStore saves;
     private final CardSendStore cardSends;
-    private final SalonAdStore ads;
+    private final in.apnidukan.salon.repo.WorkPhotoStore workPhotos;
+    private final in.apnidukan.salon.repo.PriceAnswerStore priceAnswers;
+    private final in.apnidukan.salon.repo.DirectionsYesStore directionsYes;
+    private final in.apnidukan.salon.repo.CantFindStore cantFind;
     private final OfferMessageStore offerMessages;
     private final SalonSummaryStore summaries;
     private final PrivacyVault vault;
@@ -84,11 +90,14 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp;
     private final in.apnidukan.common.context.UserDirectory users;
 
-    SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff, SalonAccessStore access,
+    SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff,
+                         in.apnidukan.salon.repo.SalonPageStore pages, SalonAccessStore access,
                          ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
-                         SalonStopStore stops, SalonSaveStore saves, CardSendStore cardSends, SalonAdStore ads,
-                         OfferMessageStore offerMessages,
+                         SalonStopStore stops, SalonSaveStore saves, CardSendStore cardSends,
+                         in.apnidukan.salon.repo.WorkPhotoStore workPhotos, in.apnidukan.salon.repo.PriceAnswerStore priceAnswers,
+                         in.apnidukan.salon.repo.DirectionsYesStore directionsYes,
+                         in.apnidukan.salon.repo.CantFindStore cantFind, OfferMessageStore offerMessages,
                          SalonSummaryStore summaries, PrivacyVault vault,
                          in.apnidukan.salon.repo.BirthdayStore birthdays,
                          in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
@@ -100,7 +109,10 @@ class SalonAccountDeletion implements AccountDeletionListener {
         this.stops = stops;
         this.saves = saves;
         this.cardSends = cardSends;
-        this.ads = ads;
+        this.workPhotos = workPhotos;
+        this.priceAnswers = priceAnswers;
+        this.directionsYes = directionsYes;
+        this.cantFind = cantFind;
         this.offerMessages = offerMessages;
         this.summaries = summaries;
         this.ratings = ratings;
@@ -109,6 +121,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         this.versions = versions;
         this.appointments = appointments;
         this.staff = staff;
+        this.pages = pages;
         this.access = access;
         this.memberships = memberships;
         this.notices = notices;
@@ -138,6 +151,8 @@ class SalonAccountDeletion implements AccountDeletionListener {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public void accountDeleted(UUID userId, Instant now) {
+        // The salon's calendar before everything else, as everybody who changes its staff; then the profile is read
+        pages.salonOf(userId).ifPresent(appointments::lockSalonCalendar);
         summaries.forget(userId);
         birthdays.deleteUser(userId);   // the birthday goes with the account at once (customer policy keepDelete)
         // Waits for a booking or move of theirs in progress; one waiting behind this sees the account deleted
@@ -161,6 +176,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
             memberships.removeMember(barber.getShopId(), userId);
             barber.unlinkLogin(now);
             staff.saveAndFlush(barber);
+            pages.notAWoman(barber.getShopId(), barber.getId());
         });
         access.revokeAllWalkIns(userId);
         java.util.Map<String, String> comments = ratings.forgetComments(userId);
@@ -173,7 +189,10 @@ class SalonAccountDeletion implements AccountDeletionListener {
         stops.forget(userId);   // which salons' messages, or only offers, they stopped
         saves.forget(userId);
         cardSends.forget(userId);
-        ads.forget(userId);
+        workPhotos.forgetReporter(userId);
+        priceAnswers.forgetCustomer(userId);
+        directionsYes.forget(userId);
+        cantFind.forgetCustomer(userId);
         offerMessages.forget(userId);   // which salons wrote to it this week
         // The number's WhatsApp day count (read before AuthService wipes the phone)
         in.apnidukan.common.context.UserDirectory.Person person = users.find(java.util.List.of(userId)).get(userId);

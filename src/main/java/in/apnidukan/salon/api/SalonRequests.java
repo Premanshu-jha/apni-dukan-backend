@@ -80,11 +80,16 @@ public final class SalonRequests {
     /**
      * Rename a barber, or switch him off (left) and on.
      * @param version the version you last read; if someone saved in between you get 409 STAFF_CHANGED
+     * @param samePerson with another name: "Is this still the same person?" (StaffResponse.askSamePerson). True: the name was corrected and
+     *                   nothing else changes. False: "Woman" ends, customers who asked for this one by name are told, the sign-in of the
+     *                   one before or a waiting invitation ends as with a removal, and the photo and "Best at" go. Left out while
+     *                   askSamePerson is true: 409 SAME_PERSON_NEEDED, nothing saved
      */
     public record UpdateStaff(
             @NotNull Long version,
             @Size(min = 2, max = 60) String name,
-            Boolean active) {
+            Boolean active,
+            Boolean samePerson) {
     }
 
     /**

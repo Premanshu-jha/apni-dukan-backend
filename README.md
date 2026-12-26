@@ -482,15 +482,15 @@ sequenceDiagram
     P->>B: POST /shops/geocode {addressLine, area, city, pincode}
     Note over B: a helper or barber: 403 OWNER_ONLY
     B->>R: this person's searches this hour (max 20, else 429 TRY_LATER)
-    B->>R: this address asked before? (found: 30 days, partial match: 1 day, not found: 6 hours)
+    B->>R: this address asked before? (its point: 30 days, partial match: 1 day)
     alt asked before
-        B-->>P: 200 the kept answer, or 404 (Google isn't asked)
+        B-->>P: 200 the kept point (Google isn't asked)
     else new address
         B->>R: this person's Google lookups today (max 10, else 429 TRY_LATER)
         B->>R: everyone's Google lookups this Pacific day (max 280, else 503 GEOCODING_UNAVAILABLE)
         B->>G: address, components=country:IN|postal_code, region=in, key (4 s in all)
         G-->>B: OK / ZERO_RESULTS / an error status
-        B->>R: keep the answer (if Redis doesn't take it, the answer still goes back)
+        B->>R: keep the point (if Redis doesn't take it, the answer still goes back)
         B-->>P: 200 {latitude, longitude, precision, formattedAddress} / 404 ADDRESS_NOT_FOUND / 503
     end
 ```
@@ -512,9 +512,11 @@ sequenceDiagram
   person's allowance. The day is Google's: it starts at midnight Pacific time
   (12:30 IST in summer, 13:30 IST in winter), the moment Google's own quota resets. Per person: 20 searches an hour
   and 10 calls to Google a day (only new addresses count, and not once everyone's day is used up), so one account
-  can't use up everyone's day. Answers are
-  kept in Redis by a hash of the tidied address: found 30 days, a partial match 1 day, not found 6 hours, so a repeat
-  costs nothing. If Redis is down the search answers 503 `SERVICE_BUSY` before Google is called; only keeping an
+  can't use up everyone's day. What is
+  shared between people is in Redis by a hash of the tidied address: **only the point**, 30 days (a partial match 1 day). Google's
+  terms let nothing else be shared, and the point no longer. A kept point comes back with precision `AREA` and the address as this
+  person typed it. Until 26 Dec 2026 the address text was kept too: nobody reads those entries, and `OldAddressCache` deletes them 10
+  minutes after a start. If Redis is down the search answers 503 `SERVICE_BUSY` before Google is called; only keeping an
   answer may fail (logged as a WARN), and the owner still gets the pin.
 - **The key:** `GOOGLE_GEOCODING_KEY`, restricted in Google Cloud to the Geocoding API only. It goes only in the
   request URL to Google, which is never logged; logs carry Google's status word only, never the address or Google's
@@ -526,7 +528,7 @@ fills only the address fields the owner left empty. The backend asks Google with
 and maps the first result's `address_components`: `addressLine` = the building (premise, else street number) and the
 street (route), `area` = sublocality_level_1, else sublocality, else neighborhood, `city` = locality, else the
 district (administrative_area_level_2), `pincode` = the postal code only when it is a 6-digit Indian pincode. Answers
-are kept by the rounded point, 30 days (nothing there: 6 hours). It shares everything with the forward search: who may
+are address text, so they are never kept. It shares everything with the forward search: who may
 ask, the per-person limits and the day's Google cap, timeouts, key safety and the Redis rules.
 
 ### Customers' saved places
@@ -827,7 +829,8 @@ data export in this backend; one added later must carry both.
 `TOO_MANY_SAVED`), checked under the person's lock, so two phones at once can't pass it. `GET /me/saved-salons` gives 30
 at a time, the last saved first, each with the salon list's own card and next free time, and a `state`: `BOOKABLE`,
 `PAUSED`, `NOT_TAKING_BOOKINGS` (its subscription lapsed) or `NOT_ON_CLOZEST` (closed, suspended or waiting for a check:
-only its name). The number of statements doesn't grow with the page. A salon that left can be saved again ("Undo"), one
+only its name). `card` is the very card of `GET /salons/list` (`ListCards`): price group, brand, what it is known for, small photo,
+whether today's offer still has a free time. The number of statements doesn't grow with the page. A salon that left can be saved again ("Undo"), one
 that was never live can't (404).
 
 **The owner's total** is in every plan's Dashboard (`saved`): `{count: 30, fewerThan5: false}` for 30 to 39 (see
@@ -903,7 +906,8 @@ here; a browser never calls it.
 | --- | --- | --- |
 | `name`, `area`, `city`, `category`, `mapLink` | as in the app; never the owner or anyone who works there | `ShopDirectory` |
 | `address` | the street line and PIN code too; no line when there is a phone number in it (`PhoneInText`). **This one, `level`, `brand`, `praise` and `holidays` are null until the salon's owner agreed to a partner policy that names them** (`POLICY_SALON_PAGE_VERSION`; not set: null for all) | `SalonPageConsent` |
-| `level`, `brand` | as in the app | `ShopDirectory` |
+| `level`, `brand` | as in the app; `level` is null once there is a `profile` | `ShopDirectory` |
+| `profile` | `{says: {readyLine, ownWords}, knownFor: [{serviceId, name, icon}], goodToKnow, workPhotos: [{id, url, serviceName}], publicPhone, landmark, priceGroup}`, as on the salon's page in the app. **Null until its owner agreed to `POLICY_PUBLIC_NUMBER_VERSION`**, the policy that says anybody can read it. `publicPhone`: only the number he chose for everybody, never one of "Show my number". **Never who works there, what somebody is best at, or which of them is a woman**; `WOMEN_STAFF` says only that one is | `PublicNumberConsent`, `SalonSetups`, `PublicNumberRule` |
 | `praise` | what customers ticked, with how many; none below 5 ratings | `RatingStore` |
 | `week`, `holidays` | the seven days (none: no hours given) and the closed days as far as it takes bookings: the salon's, not one service's staff | the app's own (`BookingService`) |
 | `today`, `bookableUntil` | the day in India, the last day that can be booked | `SalonCalendar` |
@@ -978,7 +982,7 @@ shop's number, never changed. The owner's `linkCode` is in `GET /shops/me` (null
 A salon on Grow, Pro or the free trial can send its own card with its come-back reminders (`NEXT_VISIT`) and birthday wishes
 (`BIRTHDAY`), in the app only, never on WhatsApp. **The apps draw it**; the server keeps a design's number (0 to 9, the same
 in both apps' `src/cards`; a number is never given to another drawing), a ready line's code or the owner's own words, one of
-the salon's approved photos, "made with AI", one social media link and "Show my number". A ready line reaches each reader in
+the salon's approved photos, "made with AI" and "Show my number" (the number stands on the salon's page, never on a card). A ready line reaches each reader in
 their language, his own words as typed.
 
 - **Versions** (`salon_cards`): a row's content never changes (but for the number, a switch), and a change is another row, so a message keeps the card it
@@ -991,17 +995,16 @@ their language, his own words as typed.
   a spa; `SERVICES` with two services or more, `BRIDAL` with a bridal one. If that, or the photo, isn't true any more when a
   message goes, it is put right then (`CardLine.trueFor`, the front photo). Own words: at most 100 characters, the rules of a
   message's line. They, and his own picture (design 0), are checked first: "Own pictures and words" below.
-- **The link** (`SocialLink`): only its text is read, the server never opens it. `https`, a site and a kind of page on the
-  list, so no redirect page of theirs gets through; what is kept is a clean address built from the parts we knew. No short
-  links but `youtu.be`, `fb.watch` and Facebook's own share links. None on a birthday card, nor a number.
+- **No link and no number on a card** (taken out in V308). `POST /salon/cards/link` answers 400 `CARD_LINK` whatever is sent, and a
+  `link` or `services` sent with a card is left out; `link` and `phone` in the answers are always null, for apps installed before.
+  `showPhone` left out keeps what he had said.
 - **With the message** (`WalkInWhatsApp`): its address ends with `card=<id>` (`MessageCards`), in the push too. The title and
   text are complete without the card, for older apps; the salon's own line is left out beside a card. The messages list has
-  `card`; `GET /me/cards/{id}` adds the link and the number.
+  `card`; `GET /me/cards/{id}` is the same, full screen.
 - **What a customer sees later:** the card as it was sent. Not drawn any more (`available: false`) when our team took it off,
-  the salon isn't live, or it has another owner. The number goes at once from every card when he switches it off. A photo
+  the salon isn't live, or it has another owner. A photo
   customers may not see any more isn't shown.
-- **Totals for the owner:** people in the last 30 days, rounded (`PrivateTotal`; below 5 no number): shown to, opened, opened
-  the link, tapped Call, then booked (a booking made within 14 days after seeing it, not cancelled). Without the salon's own
+- **Totals for the owner:** people in the last 30 days, rounded (`PrivateTotal`; below 5 no number): shown to, opened, then booked (a booking made within 14 days after seeing it, not cancelled). Without the salon's own
   people. Counted up to the last midnight (India), so they change once a day: "10 or more" just after Asha booked would name her; for
   the same reason a booking cancelled today counts till midnight. Kept till then (1 to 3 s for the biggest salon). One row a person and
   message; each step is written once. Kept 90 days, deleted with the account.
@@ -1010,12 +1013,12 @@ their language, his own words as typed.
   One card's count starts anew after a day without. The chat only tells whoever
   holds the ticket that somebody wrote; so support people and super admins get a notification of their own on the admin website,
   and the super admins an email within a minute (`CardReports`), at any hour, whatever the reason chosen. Never who told us. Support people and super
-  admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture,
-  words or link; the owner is told why in his language (`SALON_CARD_OFF`), and can't choose that part again. `put-back` undoes
+  admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture
+  or words; the owner is told why in his language (`SALON_CARD_OFF`), and can't choose that part again. `put-back` undoes
   a mistake.
 - **Hidden until our team has looked** (`CardHides`, V292). Whoever says a card "isn't right to show" doesn't see it any more, at
   once. For everybody it hides (`hidden_at`) within a minute when three different customers said so in 30 days, or when one said so
-  of the owner's own picture and nobody looked for an hour. Only a card with something of his own on it (picture, words, link); a
+  of the owner's own picture and nobody looked for an hour. Only a card with something of his own on it (picture, words); a
   ready one is ours. Every version with the same is hidden, a new one too. Meanwhile its messages go with words only, the web page
   drops it, the public copy goes, he reads `HIDDEN`, and it is no refusal. Hidden ones come first in our team's list. "It's fine"
   shows it again and starts the count anew: who told us before doesn't count twice, but somebody new does, and one new person's
@@ -1025,9 +1028,8 @@ their language, his own words as typed.
   is enough (they may be in the photo), not among the three; nor who was found wrong at two moments in the time
   reports are kept. The three must have been on Clozest for seven days when they told us, or have a kept booking. The one who
   hides a picture alone may be new, but does so once a day, and it reaches only cards with that same picture, not those that share its
-  words or link (`hidden_alone`); once there are three, those too. A report on an ad, which anybody near can open, hides his messages'
-  cards only for the same own picture.
-- **"It's fine" is said of what our team saw:** that card, and those whose own picture, words and link are each the same or not
+  words (`hidden_alone`); once there are three, those too.
+- **"It's fine" is said of what our team saw:** that card, and those whose own picture and words are each the same or not
   there; what was said before of the others doesn't hide it again. A picture beside the same words stays hidden, with its report. `put-back` clears the reports on what it puts back.
 - **What our team must look at** (`/admin/salon-cards/waiting`, 50 a page, with the total): "isn't right to show" that nobody looked at
   first, hidden or not; then every hidden card, also when its reports have gone with an account; then the others. The
@@ -1038,7 +1040,7 @@ their language, his own words as typed.
 - **The owner** gets one notice (`SALON_CARD_HIDDEN`, six languages): we are checking it, usually by tomorrow, he can write to us. Never who,
   nor how many. With fewer than 5 people who got or saw it, no notice: he could work out who. His page says `HIDDEN` either way.
 - **Only the number** (`PUT /salon/cards/{kind}/phone`): on the card he has and the one being checked, which goes on being checked.
-- **Closed or handed over:** the cards end (`ended_at`), words and link are emptied (a closed salon's go into the locked
+- **Closed or handed over:** the cards end (`ended_at`), its words are emptied (a closed salon's go into the locked
   copy), and the new owner starts without any. Only a card its present owner chose is ever read.
 - `SalonCardCleanupJob`, every hour: rows over 90 days old, then versions nobody can see (one taken off stays a year).
 - **A customer's list** is told "nothing changed" for up to 15 minutes, so the small picture of a salon just suspended, closed
@@ -1048,11 +1050,11 @@ their language, his own words as typed.
 
 | Call | Who | |
 | --- | --- | --- |
-| `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `PUT /{kind}/phone`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
+| `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `PUT /{kind}/phone`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
 | `GET /api/v1/me/cards/{id}`, `POST /me/cards/seen`, `POST /me/cards/{id}/report` | the person it went to | 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
 | `GET /api/v1/admin/salon-cards?shopId=` or `?shopCode=`, `/waiting?page=`, `/reported` (its first page), `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back; `lastReportAt` null for a hidden card without any. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
 
-**On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one) and `link`. A card's
+**On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one); `link` is always null. A card's
 photo is always one of the salon's approved ones, so it has its copy already, and loses it when it is taken off the salon.
 Stopped, taken off, on Start or while bookings are paused, the card is out of the answer within half a minute, and off the
 page once the website's own copy runs out (5 minutes at most). A photo said to be made with AI is never `previewPhotoUrl`,
@@ -1132,7 +1134,7 @@ flowchart LR
   hand-over, a clean-up or an older server. For the owner it is refused like any other, he can't ask about it, and own pictures
   are stopped, in his next salon too. Super admins get an email without a link; they see where the bytes lie (`storageKey`), and
   only they end a lock (`/locked/{pictureId}/unlock`, with a reason), by the written procedure. A link given before the lock
-  works until it runs out: 30 minutes at most for a card's own picture (`FileRefService.OWN_PICTURE`). If a hand-over or a
+  is dead within about 20 seconds ("Where a photo's bytes are"). Since V321 the same lock is for work photos, a salon's own photos and files in tickets (`kind`). If a hand-over or a
   closing took the file while the AI was looking, its bytes are kept all the same (`salon_card_locks.storage_key`). When the
   smaller model refuses to look, the bigger one's yes isn't enough. An answer HTTP 400 isn't a refusal to look (a wrong setting would lock every
   picture): it goes to our team as "no answer", without a link in the list.
@@ -1154,61 +1156,14 @@ flowchart LR
 | `GET /api/v1/admin/salon-cards/checks`, `/checks/{id}`, `POST /checks/{id}/yes`, `/no`, `/show`, `/lock`, `/checks/allow/{shopId}`, `/{cardId}/lock` | support people, super admins | 404 `CHECK_NOT_FOUND`; 409 `CHECK_OVER`, `SALON_LOCKED` |
 | `POST /api/v1/admin/salon-cards/locked/{pictureId}/unlock` | super admins (403 `SUPER_ADMIN_ONLY`) | 409 `NOT_LOCKED` |
 
-### Ads of salons nearby (V293)
+### "Featured nearby" is gone (V293 to V308)
 
-A third kind of card, `NEW_PEOPLE`: a salon's ad for people near it who haven't booked it on Clozest. On Pro and in the free
-month. It is made, checked, taken off and reported as the other two (`/salon/cards/NEW_PEOPLE`), with designs of its own: 20, the
-salon's photo, and 21, up to three of its services with their prices, or his own picture (0). It goes with no message: people get
-it from `/featured`. Every answer there is an ad, and the apps say so on each.
-
-- **Who gets which** (`SalonAds`): ads of salons within 2 km of the place the person chose, with the list's filters, that take
-  bookings and have somebody to book; not one they booked before (whatever came of it), saved, stopped, hid, work in, or of which
-  they said that a card isn't right to show, also one in their messages. Nothing
-  else about them is used.
-- **Only who agreed** (`AdsConsent`) to a version of the customer app's policy that names ads: `POLICY_ADS_VERSION`. Everybody else gets
-  `ad: null` and an empty list, and nothing is written for them. Empty, as it is by default: nobody. Owners make their ads before that day.
-- **Whose turn it is** (`AdTurn`) is worked out from the person, the salon and India's day, so every server says the same and
-  nothing is counted or locked: the one they saw today stays till midnight; then those they haven't seen, in an order drawn anew
-  each day for each person; then the one seen longest ago. A salon's size, age, plan, distance or a changed ad play no part, and
-  nothing can be paid for. On Home the first two salons of the list below wait until
-  no other ad is there, seen or not, so all this holds among the others first; one without a free time for a week is passed over,
-  however many there are. "See all" has everybody: not seen first, then the last seen.
-- **The salon list knows nothing of it:** nearest first, whatever the plan.
-- **Prices** are never kept: read from the salon's list each time; one that is really lower in an offer comes with that offer
-  and the lowest price of the 30 days before it. A service off his list, or that nobody there does, is off the ad, and he can't
-  choose it; without any price left the opened ad isn't available.
-- **Seen** is told by the phone after three seconds on the screen (`POST /featured/seen`): one row a person and salon
-  (`salon_ad_seen`), written once a day. That the phone was sent the ad isn't checked: it names its own place anyway, and an
-  account counts once a salon. Nobody who owns or works at a salon
-  counts. The numbers can still be made up with many accounts: never use them for an order, a price or a promise.
-- **His number**, when he shows it, comes with the opened ad and the salon's page: of 100 salons a person a day, both together
-  (`OwnerNumbers`); then, or while Redis doesn't answer, they open without it.
-- **What the owner sees:** the totals of his other cards, rounded and up to midnight the same way; `fewPeople` until 100 people saw it in 30 days;
-  `tryAnother` when 100 or more saw it as it looks now and fewer than 5 of them then booked. Never who.
-- **Kept a minute, asked again when shown** (`NearbyAds`): the salons around, by squares of about a kilometre, the same for
-  everybody there. Taken off, stopped, paused or changed, an ad is gone at once all the same, as the few that are shown are read
-  again; a changed plan and a new ad take up to a minute. At most 5 squares are read at once on a
-  server (`app.salon.ads.reads-at-once`), so made-up places can't keep the database busy: beyond that no ad on Home, 503 `SERVICE_BUSY` on
-  the list.
-- **Reports** are rows of `salon_card_sends`, so our team finds them in the same list and nothing is new for it.
-- `SalonCardCleanupJob`: what was seen goes 90 days after the last time, and at once (within the hour) with what was hidden when
-  the salon closed. Both go with an account; hidden ads stay hidden until undone.
-- **Under load**, measured on a small machine (2 cores) with 300,000 people, 2,000 salons and 12 million rows of ads seen: what
-  is the person's own, one statement, 1.8 ms at 4,500 a second; a showing written, 5.4 ms at 5,900 a second, the same when all
-  are of one salon (no key to `shops`: they would lock its row together); an owner's totals 36 ms, for the biggest salon 0.4 to 0.6 s,
-  kept till midnight; a round of the
-  clean-up with nothing to do 21 ms. The rows take 2.3 GB with their indexes.
-  All of it reads the main database. If Home gets heavy, the person's own (`SalonAdStore.hers`), the ads (`SalonOwnCardStore.ads`) and
-  the salons' versions go to the read copy first. While Redis is down each opening of Home waits up to a second for it, and
-  leaves a line in the log.
-
-| Call | Who | |
-| --- | --- | --- |
-| `GET /api/v1/featured?lat=&lng=` (`category`, `level`) | signed in | `{ad, more}`; one ad or null. 60 a minute, apart from the salon reads |
-| `GET /api/v1/featured/all` (also `after`, `asOf`) | signed in | 20 a page; `asOf` and the last salon for the next |
-| `GET /api/v1/featured/{cardId}`, `POST /featured/{cardId}/report` | signed in | `available: false` once it isn't the salon's ad any more; 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
-| `POST /api/v1/featured/seen`, `PUT`/`DELETE /featured/hidden/{salonId}` | signed in | safe to repeat; 404 `SALON_NOT_FOUND` |
-| `/api/v1/salon/cards/NEW_PEOPLE` | the owner | `services` for design 21; 409 `PLAN_FEATURE` below Pro |
+Until V308 a third kind of card, `NEW_PEOPLE`, was a salon's ad for people near it. The ads, who saw or hid which, the link and the
+"Call" on cards are deleted, with their pictures (the clean-up job), the plan's third card and `POLICY_ADS_VERSION`. **Installed customer
+apps still ask for them**, and get nothing (`SalonAdController`; nothing is read or kept): `GET /featured` `{ad: null, more: false}`,
+`/featured/all` `{ads: [], asOf, more: false}`, `/featured/{id}` and its report 404 `CARD_NOT_FOUND`, `/featured/seen` 204, hiding and
+undoing `{hidden}`. `GET /salon/cards` has two cards, so an installed partner app shows two; `prices` is an empty list. Delete the
+controller and these fields once the oldest app let in doesn't ask any more. Pro keeps everything else it has.
 
 ## Salon offers
 
@@ -2300,9 +2255,6 @@ app and as a push, opening `/terms`.
   set up (the trials move then): otherwise the notice, the policy pages and the consent prompts disagree. Set the
   three variables in Railway before deploying if the day isn't 2026-12-17. That was the three plans' go-live: a later
   policy date (2026-12-25) moves the two policy versions and both apps' `policiesUpdated`, never `RELEASE_DATE`.
-- **Ads start with the policy that names them.** When that text goes live, `POLICY_ADS_VERSION` gets the same date as
-  `POLICY_CUSTOMER_VERSION`, once: later changes of the policy leave it alone. Not set, or later than the policy in force,
-  nobody sees an ad (a line in the log at start says so).
 
 ## Run it on your laptop
 
@@ -2488,7 +2440,356 @@ customers too, so a helper sees an online customer's number on that booking whil
 though Customers shows it to the owner only (decided 17 Dec 2026: helpers run the day's bookings and may need to call
 that customer; it was so before this round).
 
+### The city list: every salon of the city (V298–V302; customer app: the round of 26 Dec 2026)
+
+`GET /salons/list` (`SalonListController` → `CitySalons` → `CityListReads`) shows every live salon of the customer's city, nearest
+first, 30 at a time. Distance alone decides the order. `GET /salons` stays as it was, for older apps.
+
+| Asks | |
+| --- | --- |
+| `lat`, `lng` | needed; in India, else 400 on `lat` |
+| `q` | 2 to 60 characters; the same finds as the list with a search has (names, bookable services, their pictures, slips), in the whole city |
+| `qKind` | `NAME` or `SERVICE`, when the app knows (a chip is a service); left out: a word that names one of our service pictures is a service; other words are a name when a salon's name matches |
+| `group` | the open tab: `POCKET`, `MID`, `HIGHER`; left out: All |
+| `stayInGroup` | `true` only when the customer tapped that tab during this search: only what is found in it, page after page, never another tab (`foundIn` null) |
+| `category` | one or more `SalonCategory` |
+| `womenStaff` | `true`: only salons where a woman can serve you: the owner said who, with her yes, it isn't hidden, and she can be booked ("Your salon's page") |
+| `cursor` | the page before's `next`, with everything else the same |
+
+| Answers | |
+| --- | --- |
+| `salons` | the cards: `id, name, addressLine, area, city, distanceKm, distanceMetres, photoUrl, photoSmallUrl, rating, prices, serviceCount, today, openNow, closedToday, offer, offerFreeToday, load, category, priceGroup, brand {name, branches}, knownFor`. As `GET /salons` where the name is the same; `photoSmallUrl` (640 px wide, whole) null: use `photoUrl`; `prices`: at most two `{name, pricePaise, priceIsFrom}`, the searched service first, then the kind's most common, then what it is known for; `offerFreeToday`: a time is still free today inside the offer's hours (null: no offer today); `load.nextFree` is the next free time; `knownFor`: up to three `{name, icon}`, in the owner's order |
+| `next` | null: the end |
+| `city`, `scope` | the city's name (null: not known); `CITY`, `NEAREST_NO_SALON_IN_CITY` or `NEAREST_CITY_UNKNOWN` |
+| `cityTotal` | first page: how many live salons the city has, below 10; else null |
+| `tabs` | first page: the groups to show, in order; `[]`: no tabs (fewer than 10 salons, or one group). Later pages: null |
+| `shownGroup` | the group these salons are of; null: All |
+| `foundIn` | null: nothing moved; `{where: GROUP, group}` or `{where: ALL, group: null}`: the search moved there. The next pages go on there by themselves |
+| `matchedBy` | `NAME`, `SERVICE`, null (no search, or nothing found) |
+| `filtersIgnored` | filters were on, and a search by name leaves them out |
+| `allCount` | this tab has none with these filters, or with `stayInGroup` nothing of what is searched: how many are in All, to 100; else null |
+
+`GET /salons/list/count` (the same, without `cursor`): `{count, more}`, to 100.
+
+- **How it is fast.** `salon_list` has one short row for each live salon: its city, place, group, kind, brand, name and services.
+  The database walks the map index (`city_id`, `location`) outward from the customer and stops after a page; it never sorts a
+  city. `CityListPlanIntegrationTest` fails when a change of the statement makes it sort. Paused, unpaid and test salons are read
+  live, so a pause works at once.
+- **Across the border.** Salons within 2 km are listed whatever city they are in, by distance among the others. A city without a
+  live salon, or none known around the point: the nearest ones, wherever.
+- **Which city.** `city_pincodes`, filled by `SalonCityList` (a part of `R__India_places`) from the same directory the Leads page uses. A pincode nobody knows
+  takes the nearest known one's city. The table says it for the salons and for the customer's point.
+- **How it stays right.** A change of a salon's services, staff, hours, name, place, status, kind, brand or price group moves its
+  `setup_version`; that makes its row anew at commit, in the same transaction, under a lock for that salon. If the row can't be made,
+  the change isn't saved. `CityListCheckJob` compares all rows at 3:20 every night; anything it finds is an ERROR in the log.
+- **Limits.** 60 pages a minute and 100 a day for a person (429 `TOO_MANY_REQUESTS`), 30 new searches a minute (a search's next
+  pages count as pages only; its count counts as one); at most 10 lists at once on a server, from the first read to the last card, each
+  statement at most a second (503 `SERVICE_BUSY`). And the pages of at most 200 different salons a day (`SALON_PAGES_PER_DAY`, `GET
+  /salons/{id}`): each has the owner's number, and nobody collects a city's. All with `Retry-After`. Redis down: let through.
+- **Two services in one search** ("haircut facial") are somewhere in most salons and on one line of none: each line is asked the cheap question
+  (is each word, or one spelled nearly so, in it?) before the exact rule. 20,000 salons: 1,076 to 77 ms, measured on a laptop-sized Postgres.
+- **Words** no salon uses any more leave `salon_list_words` at night (`CityListCheckJob.forgetWords`).
+- **Not stored:** the list itself. Only which groups a city has is kept, for 60 seconds.
+
+**By hand in the database.** A statement that changes thousands of salons at once takes a lock for each and may run out of them
+("out of shared memory"): do it a few hundred at a time. After changing `salon_list_made`, add one to `ROUND` in
+`SalonCityList`.
+
+**Never a new repeatable migration of its own.** Flyway refuses a database on which one ran that the program doesn't know, so a revert on `main`
+could not migrate any more; newer numbered ones it leaves alone. `MigrationUpgradeIntegrationTest.theVersionBeforeStillMigrates…` proves both.
+
+**Small photos.** A shop's photo gets a small copy at upload (`SmallPhotos`: the whole picture, 640 px wide, about 40 KB, beside the big one in
+R2). `SmallPhotoJob` makes the ones from before, at most 60 a minute, and stops a round when storage doesn't answer; one that can't be
+read is left as it is. Deleting a photo deletes both. How many are left: `SELECT count(*) FROM files WHERE purpose = 'SHOP_PHOTO' AND
+NOT has_small AND small_tries < 10`. To try the given-up ones again: `UPDATE files SET small_tries = 0 WHERE NOT has_small`.
+
+### Price groups instead of levels (V298)
+
+A salon's group comes from its own list prices, never from the owner's choice. It says price, not quality.
+
+- **The rule** (`PriceGroupRule`): each common service that counts for the salon's kind is compared with its own range; the salon gets
+  the middle group, of two the lower. Men's: haircut, beard trim, facial. Parlour: women's haircut, eyebrow threading, clean-up,
+  facial. Unisex, other: all six. Spa: 60-minute body massage, then the parlour's four. It needs two of them, or the men's haircut or the massage
+  alone; with fewer it has no group and is only in All. Offers don't count, ₹0 isn't a price, and **neither is a "from"
+  price**: "Haircut from ₹99" that costs ₹600 would buy the lowest group, and what customers paid is never asked for it. The owner reads which
+  service needs one fixed price (`fromPrices`); a live salon keeps its group for the 30 days, with the date. Our list suggests "from" for no
+  service that counts.
+- **Common services** are recognised by their exact names in our service list (`CommonService`), and "Threading" as that list called
+  it before; a name the owner typed is never guessed at. "Haircut" uses the men's range, in a beauty parlour the women's; a salon with
+  "Haircut" and "Women's haircut" has both counted. The service list now has "Eyebrow threading", "Bridal trial" and "Body massage, 60 minutes"; salons'
+  services keep their names.
+- **The ranges** are rows of `price_group_ranges`: `city_id` null is everywhere's, a city's own row wins. Changing them needs no
+  release: `INSERT INTO price_group_ranges (city_id, service, mid_from_paise, higher_from_paise) SELECT id, 'FACIAL', 80000, 200000
+  FROM list_cities WHERE kind = 'CITY' AND name = 'Pune';`. A salon that this moves gets its 30 days from the next night on.
+- **Over time** (`PriceGroupState`): for 7 days from its first group (at approval; for salons live before this version, the first
+  round after the deploy) it follows the prices at once. After that it moves once the prices have given another group for 30 days. A
+  salon without a group gets one at once. `PriceGroupJob` moves them every hour, and looks at all of them at 2:10 every night: a price
+  saved by an older server is found then, and its days count from the services' history (`salon_services_aud`).
+- **Our team** (super admins) can correct the group, with a reason; it is kept with who and when (`salon_price_group_events`) and
+  stays while the prices give what they gave then. It **never changes a price**: it asks, and only the owner's yes changes it, in his
+  name.
+
+| Call | |
+| --- | --- |
+| `GET /salon/price-group` | The owner (403 `OWNER_ONLY`), before the salon is live too. `{now, live, counted: [{serviceId, serviceName, pricePaise, priceIsFrom, group, ranges: {midFromPaise, higherFromPaise}}], next: {group, on} or null, missing: [names in our service list], fromPrices: [{serviceId, serviceName, pricePaise}], bridalOnly, correctsUntil, levelsGone, suggestions: [{id, serviceId, serviceName, pricePaise, suggestedPaise}], note: {words, at, answer, reason} or null}`. `next.group` null: to none |
+| `PUT /salon/price-group/note` | `{words}` (2 to 500): "Is this wrong? Tell us". Answers with the group. One waits for each salon; new words replace it |
+| `POST /salon/price-group/levels-gone-seen` | 204: `levelsGone` is false from now on |
+| `POST /salon/price-suggestions/{id}/answer` | `{yes}`. Answers with the group. 404 `SUGGESTION_NOT_FOUND`; 409 `SUGGESTION_OVER` (answered, replaced, or the price changed meanwhile) |
+| `GET /admin/price-groups/notes?page=` | Super admins. `{notes: [{id, shopId, salonName, words, at, priceGroup}], total}`, 20 a page, the longest waiting first |
+| `POST /admin/price-groups/notes/{id}/right` | `{reason}` → 204; the owner reads the reason. 404 `NOTE_NOT_FOUND`, 409 `NOTE_OVER` |
+| `GET /admin/price-groups/{shopId}` | `{shopId, salonName, priceGroup, history: [{kind, from, to, byName, reason, at}], suggestions: [{id, serviceId, serviceName, oldPaise, suggestedPaise, byName, at, answer, answeredAt}]}`. 404 `SALON_NOT_FOUND` |
+| `PUT /admin/price-groups/{shopId}` | `{group, reason}`; `group` null or left out: none. Answers as above |
+| `POST /admin/price-groups/{shopId}/price-suggestions` | `{serviceId, pricePaise}` (from ₹1). Answers as above. 404 `SERVICE_NOT_FOUND` |
+
+**The old levels** (`shops.level`) stay for installed apps: they may send, read and filter by them, and our team's calls work.
+Nothing new reads them. Sending a salon for its visit needs none any more. A brand is still kept inside as `CITY_BRAND` or
+`BIG_BRAND` and approved by our team; the new apps send `brandName` and `branchName` without `level` to ask for one, and a blank
+`brandName` to say the salon is of none. How it ends: once no app from before this round is in use (Analytics, app versions; or the
+lowest allowed version is raised), `level` leaves the requests and answers and `GET /salons`, a migration adds
+`shops.brand_approved` in place of the two brand levels, and `level` and `level_requested` are dropped.
+
+**Asking about a price.** `GET /admin/price-groups/{shopId}/prices` has every active service, and `POST …/prices/{serviceId}/ask` `{pricePaise}` asks the
+owner whether it is typed wrong: super admins, and the field agent the salon is assigned to (another: 404; 403 `OWN_SHOP`). The same question
+again asks nothing new. Only the owner's yes changes a price.
+
+**What the owner is told** (`PriceNotices`; in the app and by push, written with the change, so once): `SALON_PRICE_ASKED`; `SALON_PRICE_SETTLED` when our team
+answered his note, set the group, or closed what customers paid after having asked him (the question itself is the chat's message; who was never
+asked hears nothing); `SALON_PRICE_GROUP_MOVED` when the group moves after its 30 days, from 9 AM to 9 PM, with why: his new prices, or his kind of
+salon or our ranges (`SalonPriceGroups.byPrices` reads it from the price history), or no group any more (with a "from" price: which service).
+
+**A brand.** `POST /admin/shops/{id}/no-brand` `{version}` refuses the one asked for or takes the linked one off. Nothing about levels is sent
+(`SHOP_BRAND_CHANGED`).
+
+### Your salon's page (V303)
+
+What an owner tells customers of his salon. All of it optional, in every plan, from sign-up on; it never changes a place in the list.
+Customers get it in `GET /salons/{id}`: `priceGroup`, `says` (`{readyLine, ownWords}`, one of the two; null: nothing), `knownFor`
+(`[{serviceId, name, icon}]`), `goodToKnow` (`WOMEN_STAFF, WOMEN_ONLY, WOMEN_ROOM, AC, PARKING, CHILDREN, NO_STEPS`; what isn't there
+wasn't told, which is no "no"), `landmark`, `people` (`[{id, name, photoUrl, bestAt, freeThatDay: null, woman}]`; `[]` past 200 salons a
+day for a person: names and faces). `GET /salons/{id}/barbers` has `woman` too, and `choose` is true for one alone who is a woman.
+
+It is read with the salon's setup (`SalonSetups`), one statement for a whole page of salons, and kept in memory with it: every change
+moves `setup_version`, which also makes the salon's row of the list anew.
+
+| Call | The owner only (403 `OWNER_ONLY`). Every save answers with the page |
+| --- | --- |
+| `GET /salon/page` | `{version, readyLine, ownWords, newWords: {words, state: CHECKING or REFUSED, reason, waitsForApproval} or null, knownFor: [ids], goodToKnow, canTick, womenStaff: {state: ON, OFF, HIDDEN or STOPPED, staffIds, offBecause, reply, repliedAt}, landmark}`. Send `version` back with each save: 409 `PAGE_CHANGED` |
+| `PUT /salon/page/says` | `{version, readyLine}` (`ready1` to `ready5`: the apps have the words), or `{version, ownWords}` (2 to 80 letters), or neither. Own words are checked first, as on a card; what customers read goes on until then. 400 `PAGE_TEXT_REFUSED` (`details` `field`, `reason`: `PHONE`, `LINK`, `PRICE`); 409 `CARD_REFUSED`, `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`; 429 `CARD_CHECKS_LIMIT` |
+| `PUT /salon/page/known-for` | `{version, serviceIds}`: at most 3 active services of his. One switched off leaves by itself, and isn't back by itself |
+| `PUT /salon/page/good-to-know` | `{version, goodToKnow, womenStaff: {staffIds, saidYes} or null}`. `womenStaff` null: stays; `staffIds` empty: off. 400 on `womenStaff.saidYes` when somebody new is ticked without it; 409 `WOMEN_STAFF_HIDDEN`, `WOMEN_STAFF_STOPPED` |
+| `PUT /salon/page/landmark` | `{version, landmark}`: 2 to 60 letters, no phone number or link; blank: none. It shows at once. 409 `LANDMARK_TAKEN_OFF`: our team took these words off |
+| `GET`, `DELETE /salon/page/shown-as-woman` | for each of the staff about herself: `{shown, salonName}`; DELETE takes it off |
+| `POST /salon/page/women-staff/reply` | `{words}`: his side while it is hidden. 409 `NOTHING_HIDDEN` |
+| `GET /salon/page/as-customer` | `{salon, services}`: exactly what the customer app gets of `GET /salons/{id}` and its services. Before the first approval with his own words that still wait for their check |
+
+- **Women staff.** `salon_women_staff` keeps who, when he told us she said yes, and that he did. Her row goes when she is switched off or
+  removed (under the salon's calendar lock, so ticking her at that moment can't leave it); the owner reads `offBecause`. It goes too when she
+  leaves, deletes her account or takes it off herself. She is told each time she is newly ticked (`SALON_SHOWN_AS_WOMAN`), so an owner who
+  didn't ask her is found out. **One credible
+  complaint hides it** everywhere at once: customers tell us in the chat, and our team says which is credible. The owner is told (never
+  by whom, nor her words) and can answer; he can't change it until we decided: true, shown again; not true, off, and he can't tick
+  it until we allow it. `GET /salon/staff` has `woman` for the salon itself.
+- **The check of own words** (`PageCheckJob`, `salon_page_checks`) is the cards' own: the same questions, models, rules, money a day and
+  24 hours, then our team. 30 a day and 120 in 30 days for a salon and its owner, words and work photos together. Refusals here and on
+  cards count together: five in 30 days stop both, and `POST /admin/salon-cards/checks/allow/{shopId}` starts both again.
+
+| Our team: support people and super admins (403 `SUPPORT_ONLY`) | |
+| --- | --- |
+| every list here, and `decisions` | `?page=2`: 50 a page, 1 to 1000. What is decided leaves the list, so after a decision page 1 is read again |
+| `GET /admin/salon-checks/salons?code=1234` | a salon by its number: `{shopId, salonName, shopCode, area, city, status}` |
+| `GET /admin/salon-checks/salons/{shopId}/page` | what its page says, and its number |
+| `GET /admin/salon-checks/counts` | `{photos, words, womenStaff, numbers, prices}`: how much waits, for the numbers beside "Salon checks" |
+| `GET /admin/salon-checks/salons/{shopId}/decisions` | everything we decided about a salon's page: who, when, why |
+| `GET /admin/salon-checks/words`, `POST …/words/{id}/yes`, `…/no` `{reason}` | own words a person must decide on: `[{id, shopId, salonName, shopCode, words, why, since}]`. 404 `CHECK_NOT_FOUND`, 409 `CHECK_OVER` |
+| `GET /admin/salon-checks/women-staff`, `…/{shopId}` | `{shopId, salonName, category, state, women: [{staffId, name, saidYesAt}], complaint, hiddenAt, reply, repliedAt, decisions: [{about, item, decision, byName, note, at}]}` |
+| `POST /admin/salon-checks/salons/{shopId}/landmark/take-off` `{landmark, note}` | "How to find us" isn't right: off, the owner is told, the same words can't come back (`salon_pages.landmark_off`). 409 `LANDMARK_CHANGED` |
+| `POST …/women-staff/{shopId}/hide` `{words}`, `/back`, `/take-off` `{note}` | 404 `SALON_NOT_FOUND`, 409 `WOMEN_STAFF_OVER` |
+
+### The full load test on Neon (Siddharth): at 1,000 live salons in one city, 10 list pages a second, or before a big campaign
+
+For this release a smaller one was enough: the go-live list, A1.
+
+On a Neon branch with 20,000 salons and 200,000 appointments, bookings running beside it; the test accounts' limits raised (100 list pages and 200 salon pages a day).
+
+- **A, single searches:** also "threading facial", "facial salon" and "haircut threading waxing". Pass: each under 250 ms alone. Once with `jit` on and once off; keep both numbers.
+- **B, list pages beside bookings:** a page keeps its place until its cards are made. When 503s pass 0.1%, look at how long that is before raising the 10 at once.
+- **D, 20 two-service searches a second:** at least 95% answered, the rest 503 with `Retry-After`; bookings as in B.
+- **E, V298 to V324** with one 6-second read of `appointments` in the middle: the job may fail once, and no write waits over 3.5 s.
+- **G, 15 minutes, two backends on one database:** 500 salons removed from the list of those live before, 100 public copies deleted. Pass: each put right once, no message twice,
+  and nobody who took his number back is on the list.
+
+### Our work: photos (V305, V306)
+
+Up to 12 photos an owner shows of his salon's own work, each with a service, from the camera or the gallery. Customers get them as
+`workPhotos` in `GET /salons/{id}`: `[{id, url, smallUrl, serviceName}]`, only those that were checked, in his order. They are read with the
+salon's setup; their links are one read together with the page's other photos, and one for the small copies (640 px wide).
+
+| Call | The owner only (403 `OWNER_ONLY`). Each answers `{max: 12, photos: [{id, url, smallUrl, serviceId, state: CHECKING, ON, REFUSED or HIDDEN, reason, hiddenFor: PERSON, UNDER_18 or NOT_RIGHT, canReply, reply, repliedAt}]}` |
+| --- | --- |
+| `POST /files` | `purpose=WORK_PHOTO`, JPEG or PNG to 10 MB. Drawn again by us: where it was taken is gone. One never sent goes after a day |
+| `GET /salon/page/photos` | |
+| `POST /salon/page/photos` | `{photos: [{fileId, serviceId}], agreed: true}`: 1 to 12 with one tick, kept with each photo; all or none, and sent twice is sent once. 409 `TOO_MANY_PHOTOS` (`details` `max`, `have`), `CARD_REFUSED` (`index`, `reason`: this picture was refused, hidden or taken off before), `NO_PHOTOS_OF_CHILDREN` (`index`: a service like "Kids haircut"; also when changing the service), `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`; 429 `CARD_CHECKS_LIMIT`; 400 `CARD_PICTURE_GONE` |
+| `PUT …/photos/{id}/service` `{serviceId}`, `POST …/first`, `DELETE …/{id}` | 404 `PHOTO_NOT_FOUND` |
+| `POST …/photos/{id}/reply` `{words}` | after a refusal, once: our team looks again; while it is hidden: his side. 409 `NOTHING_TO_ANSWER` |
+
+- **The check** is the cards' (`PageCheckJob`): copied pictures, stars, other salons, contacts, prices, QR codes, indecent ones. Two more
+  reasons are a work photo's alone: `MADE_WITH_AI` (the file says so, or the bigger model is sure) and `UNDER_18` (our team). The AI is
+  asked one thing more of a work photo: is somebody clearly a child? A yes refuses nothing; the photo waits, unseen, for our team (`CHILD_SEEN`). After our team took one off, a person looks at that salon's next ones for 30 days. A picture nobody may see is
+  locked away as a card's (`salon_card_locks`).
+- **A customer tells us** (`POST /salons/{id}/work-photos/{photoId}/reports` `{reason}` → `{hidden, already}`; 404 `PHOTO_NOT_FOUND`, 429
+  past 10 a day). `NUDITY_OR_FAKE` hides it at once, always the first time. Once our team
+  found the photo fine for that, it hides only on the word of somebody who booked there and was never wrong; another's is first on our list, and
+  the photo hides itself after two hours if we haven't decided (`WorkPhotoAlerts`, every minute). `ME` and `UNDER_18` do too, unless our team put this photo back after the same was
+  said of it, or found an earlier report of this person false: then our team looks first. `NOT_THEIRS` and `OTHER` never do. One report a
+  person and photo; a worse one takes its place. Of `ME` the owner is told, never by whom. **Of nudity, a fake or
+  "under 18" he hears nothing until our team tells him** (the police may have to come first): he reads "being checked" (`CHECKING`; `told_for`, `quiet`).
+- **Our team** (`GET /admin/salon-checks/photos`, 403 `SUPPORT_ONLY`): the soonest due first (nudity 2 hours, under 18 and "This is me" a day,
+  the others 7 days), 50 a page: `{photos: [{id, shopId, salonName, shopCode, serviceName, url, covered, state, check, refusal, reports: [{userId,
+  name, reason, at, hid, falseBefore}], reply, repliedAt, since, dueBy}]}`. `covered`: no link, `POST …/{id}/show` gives it. `POST
+  …/{id}/decide` `{decision, reason, falseReportsOf}`: `BACK`; `FALSE_REPORT` (back, and the next reports of those named wait for us; with one report
+  the name may be left out); `OFF` with a reason, which
+  counts; `CANT_TELL` (stays off, no mark). With `version`, the one the screen shows, a screen from before somebody else's decision is refused; `tellOwner: false` tells the
+  owner later, by `POST …/{id}/tell-owner`. 409 `PHOTO_OVER`. `GET …/taken-off`: the last 30 days, `BACK` undoes one. `POST …/{id}/lock`. `GET
+  /admin/salon-checks/salons/{shopId}/photos`: one salon's. The super admins get an email within a minute, at any hour.
+- **A link** given before a photo was hidden works until it runs out, 30 minutes at most; one that is taken off or locked: see below.
+- **What goes when:** one that was refused before anybody saw it, 30 days after that decision, from storage too, also when he took it away or
+  the salon closed before; one that was up and we took off, 180 days (below); while he or a customer has something open about it, it stays until we decided. **One said to be nude, faked or of
+  somebody under 18 doesn't go when its owner removes it, leaves or closes the salon:** it is off his page, and stays with its file for our team
+  until we decided (`taken_at`, V318; `removedByOwner`); a decision counts as usual. One hidden for "This is me" and taken away: 180 days, out of everybody's reach. **A service renamed to
+  one for children takes its photos off the page** (`SALON_WORK_PHOTO_KIDS`). A photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
+  was wrong with it, so that the same picture can't come back; what customers told us, 180 days after we decided, and with their account (a false one also when the photo is long gone: it still counts); all
+  of it with the salon, or with an owner who leaves (the tick was his).
+
+### Where a photo's bytes are, and what ends them (V321, V322)
+
+| Photo | Kept (R2, and its row) | Shown or linked by | Copies | What ends it |
+| --- | --- | --- | --- | --- |
+| Work photo | `files` `WORK_PHOTO`, `shops/{salon}/work/…`; `salon_work_photos` | `GET /salons/{id}`, the owner's page, Salon checks, `GET /files/{id}/link` (owner). A link: 30 minutes at most, never cached | small one beside it (`-small.jpg`); public bucket for the web page (`public_photos`) | the owner takes it away, leaves or closes: its row at once, its bytes a year later. Refused before anybody saw it: 30 days. **Up, and taken off by us, or hidden for "This is me" and then taken away: 180 days** |
+| Outside, inside | `SHOP_PHOTO`; `shops`, `shop_photos` | the list, the salon's page, bookings, cards that show it, the owner's app, the team's pages. A link: up to 2 hours, each server keeps it up to an hour | small; public | replaced: the file stays with the salon until it closes, then a year. **Taken off by us: 180 days** |
+| Own card picture | `CARD_PHOTO`; `salon_cards` | the card in the customer's app, the owner's page, Salon cards. 30 minutes at most | public, for the card of the next visit | on no card any more: a year. Taken off by us: out of use at once, with the card for a year, then erased |
+| In a ticket or email | `TICKET_FILE` (nobody's salon); `ticket_message_files` | the ticket in both apps and the admin website, WhatsApp (sent once). Up to 2 hours, kept up to an hour | **not ours:** the email in the support Gmail, WhatsApp's own | 6 months after the ticket, or with the account; bytes a year later |
+| Owner, staff, video, documents | the same store | their own screens | none | not part of this: they have no "take off" and no lock. For one of those: suspend the salon |
+
+- **Kept out of use** (`files.locked` with `kept_until`; `FileRefs.keepAway`): what was up and our team took off. No call gives a link, to anybody: not the owner, not
+  us (409 `PHOTO_KEPT`). "Put back" works for 30 days without seeing it.
+  After 180 days (`Retention.EVIDENCE`; IT Rules 3(1)(g)) it erases itself, bytes too (`KeptPictures`, every hour), but never while something about it is open.
+- **Locked** (`salon_card_locks`, `files.locked` without an end): every photo our team can see, in any state, and any file in a ticket (`PictureLocks`). Only a
+  super admin ends it. One that was up then goes back to being kept, until its 180 days are over.
+- **Links given before are dead within about 20 seconds.** Storage honours a link until it runs out, whatever we do, so the bytes move to a new key
+  (`LockedFileMover`: the new key into the deletion queue, due in an hour; the copy; the row, which takes that key off the queue again; then the old object goes. A server that stops anywhere
+  loses nothing and leaves no copy behind). A picture a phone or browser already has can't be
+  reached: up to an hour there. The public copy goes with the next minute's round, and Cloudflare and browsers keep theirs 5 minutes more.
+- **Nothing wipes evidence early.** A closing, a hand-over, a deleted account, a clean-up and an older server all meet the database's own rule: a row with `locked`
+  isn't deleted, and bytes with a row aren't either. The photo's row in `salon_work_photos` goes with a closed salon; the file and its time stay.
+- One that its owner takes away without anybody having said anything keeps its last link for up to 30 minutes, as before.
+- **What our team opens stays on no phone** (`FileRefs.teamLinks`): stored pictures say "keep for an hour" (`private, max-age=3600`), but the link itself can ask storage for another
+  answer, `response-cache-control=no-store`, signed with the rest; and it ends after 10 to 15 minutes. For work photos, a salon's own photos and card pictures in the checks, and pictures in
+  tickets. Videos, voice messages and documents: as before. R2 must honour that part of the link: tried with the tests' stand-in, not with R2; look once at go-live (line
+  B18 of its list).
+
+### "Did you pay more?" (V307)
+
+After the stars: "Your booking was ₹250. Did you pay more?" `GET /bookings/{id}` has `priceQuestion` `{pricePaise, answer}`; null: don't ask
+(a "from" price, a walk-in, ₹0, not completed, too late to rate; also in lists). `POST /bookings/{id}/rating` takes `paidMore`: `NO`, `YES`,
+`ADDED_SERVICE`; left out, there is no answer, also when there was one, as with the comment. Where it isn't asked, nothing is kept.
+
+**Only our team sees it.** The salon isn't told, and its ratings say nothing of it. `GET /admin/salon-checks/prices` (403 `SUPPORT_ONLY`) has a
+salon once **three or more people, and at least 1 in 10 of the answers, say yes within 30 days**: `[{shopId, salonName, shopCode, people, yes,
+answers, askedAt, visits: [{bookingId, bookingNo, startsAt, pricePaise, services}], earlier}]`, without who said it. `POST …/prices/{shopId}`
+`{step, note}`: `ASKED` (we asked him in the chat; it stays), `EXPLAINED` (what was answered until now doesn't count any more), `LATER` (not
+for 30 days); 409 `PRICES_OVER`. Nothing happens to a salon by itself: it is a question, never proof. Kept 90 days, and no longer than the
+account or the salon.
+
+### The number customers can call (V304)
+
+"Which number can customers call?" The owner chooses the number he signs in with, or another one. Which number customers are shown is one
+rule, `PublicNumberRule.of`, and nothing else decides it: **with his agreement to a partner policy that says every customer sees it
+(`POLICY_PUBLIC_NUMBER_VERSION`; kept in `policy_consents` as every consent: when, which version, from where) and his answer, that number.
+Else none, and no new online bookings** (rule 5(3)(a) of the E-Commerce Rules: whoever books must see it before).
+
+**No number, no new online bookings** (`NumberNeeded`). It works like a pause without an end: the salon isn't in the lists or their counts, its
+page opens from a link and says `notTakingBookings`, a booking is refused (409 `SALON_NOT_BOOKABLE`), no come-back reminder goes; walk-ins, its
+own tools and bookings already made go on, also moving one. With a confirmed number it takes bookings again at once. Read live with each
+list and booking, by keys: nothing runs when an answer, a consent, an owner or the day changes.
+
+- **From when.** A salon approved once the policy is in force (`POLICY_PUBLIC_NUMBER_VERSION` not later than `POLICY_PARTNER_VERSION`): from its
+  approval. One that was live before (`salon_number_grace`): from `POLICY_NUMBER_NEEDED_FROM`, midnight in India, at least 7 days after the
+  policy (an earlier day counts as that one; `NumberNeed`). **Set it, never later than the day the public can book**; not set, those go on
+  without, with a warning in the log. A salon that an older server approved before the policy is put on that list by itself, within 20 seconds
+  of a start and every 10 minutes (`NumberNotices.keepWhoWasLive`). Until its day such a salon is as before: "Show my number" counts, and it takes bookings.
+- **Changing it later:** the old number shows until the new one is confirmed, and bookings go on. A new owner hasn't answered: off until he does.
+
+`GET /salons/{id}` has it as `publicPhone` (and as `phone`, for older apps), `GET /bookings/{id}` as `publicPhone`, with `landmark`: 10
+digits, or 0 and 10 digits for a landline. It is always there, as whoever books must see it; only numbers
+of the rule of before ("Show my number") end at 100 salons a person a day.
+
+| Call | The owner only (403 `OWNER_ONLY`), from sign-up on |
+| --- | --- |
+| `GET /salon/public-number` | `{needsAnswer, sameAsSignIn, number, landline, waiting: {number, landline} or null, refused, signInNumber, shown, bookings, stopsOn}`. `bookings`: `ON`, `STOP_ON_A_DAY` (from `stopsOn`, a date, not without a number) or `STOPPED` (off until one shows). `needsAnswer`: the card on Today; `shown`: customers see it (he answered and agreed) |
+| `PUT /salon/public-number` | `{sameAsSignIn: true}`: at once. `{number}`: a code by SMS, again when sent again. `{number, landline: true}`: our team calls once. What customers see stays until it is confirmed. 400 `INVALID_PHONE`; 429 `TOO_MANY_CODES` with `Retry-After` (5 a day for an account, 5 a day to one number whoever asks, and the codes' own limits), `TOO_MANY_REQUESTS` for a fourth landline in a day |
+| `POST /salon/public-number/confirm` | `{code}`. 400 `WRONG_CODE`, `CODE_EXPIRED`; 409 `NOTHING_TO_CONFIRM`; 429 `TOO_MANY_ATTEMPTS` |
+| `POST /admin/salon-checks/numbers/{shopId}/take-off` | `{number, note}`: he wrote to us that he wants none. See below. 409 `NUMBER_CHANGED` |
+| `GET /admin/salon-checks/numbers` | our team: landlines to call, `[{shopId, salonName, shopCode, number, since, bookings, stopsOn, couldBeMobile}]` (`couldBeMobile`: ask first who has it): first `STOPPED` (no online bookings until we called), then `STOP_ON_A_DAY` (so from `stopsOn`), then the rest; the longest waiting first in each |
+| `POST …/numbers/{shopId}/confirm`, `/not-theirs` | `{number}`: the one that was called. 409 `NUMBER_CHANGED` |
+
+The answer goes when its owner leaves the salon or the salon closes.
+
+**Taken back completely (V315).** He writes to us; our team takes the number off (`SalonChecksDesk.takeNumberOff`). The one customers see and the one
+that waits are deleted, "Show my number" of before doesn't bring one back, and new online bookings stop at once, also for a salon that was live
+before the rule. The row stays with only `taken_back_at`, so that he isn't asked again; choosing a number ends it. Kept: who took it off, when and
+the note (`salon_page_decisions`, `TAKEN_BACK`), never the number. He is told in the app and by push.
+
+**Telling the owners** (`NumberNotices`, V312): once the policy is in force every live salon's owner without a number gets one notice, and
+from 2 days before `POLICY_NUMBER_NEEDED_FROM` counts, those live before get one reminder. In the app and by push, from 9 AM to 9 PM; no
+setting of its own. That he was told is written with the message, under a key, so two servers or a restart send nothing twice; another day
+set later has a reminder of its own, and the salon's next owner is told again. Whose landline waits for our
+own team's call gets no notice, but the reminder: that it waits for us, and that the number he signs in with will do for now (choosing it
+takes the landline off our list; he can choose it again later, and the first one shows until we called).
+
+### Directions inside the app (V310)
+
+`POST /directions` `{fromLat, fromLng, salonId}` → `{mode, metres, seconds, line, warnings, straightMetres, bearing}`. Our server asks
+Google's Routes API (`GoogleRoutes`), so the key never leaves it: on foot under 1 km in a straight line, else by two-wheeler, with a field
+mask of duration, distance, line and warnings. **Where the customer is, the line, the time and the distance are only passed on: in no table,
+cache or log.** Google gets the two points and the language of its warnings; no name, number, account or booking.
+
+| Answer | When |
+| --- | --- |
+| 409 `DIRECTIONS_YES_NEEDED` | the customer hasn't said yes to it (`GET`/`PUT /me/directions` `{allowed}`; `directions_yes` keeps only since when, until it is taken back or the account goes) |
+| 503 `DIRECTIONS_OFF` | no key, or this kind's cap is 0 |
+| 429 `DIRECTIONS_LIMIT` with `Retry-After` | this person's 10 a day, or everybody's cap of the day for that kind (`DIRECTIONS_WALKS_PER_DAY`, `DIRECTIONS_TWO_WHEELERS_PER_DAY`; Google's day, from midnight Pacific time). Half of each cap is for customers with a booking at that salon today |
+| 409 `NO_ROUTE` | Google knows none, or it is over 100 km (then Google isn't asked) |
+| 503 `DIRECTIONS_UNAVAILABLE` | Google fails or takes over 4 seconds, or 20 are being asked at once on this server |
+
+The caps as they are stay inside what Google gives free (7,000 two-wheeler and 70,000 walking routes a month). A question that then fails
+counts, as it may for Google; a refusal of ours counts nothing. Redis down: 503 `SERVICE_BUSY`, Google isn't asked. No transaction is
+open meanwhile. **The key:** `GOOGLE_ROUTES_KEY`, restricted to the Routes API; without it `GOOGLE_GEOCODING_KEY` is used, which today
+allows only the Geocoding API: every try would then be `DIRECTIONS_UNAVAILABLE`, with "Google Routes answered HTTP 403" in the log.
+
+### "I can't find the salon" (V311)
+
+One ready message about a booking, from 30 minutes before it until its kept time ends (10 minutes after the start). `CantFindMessage` has the
+rules, `CantFind` does it.
+
+- **Told:** the owner, the helpers and the booking's barber, in the app and by push (`SALON_CANT_FIND`). The first answer counts: "Coming out"
+  (also the barber), "I'll call you" (owner and helpers, who have the number). An answer takes back what others weren't sent yet.
+- **3 minutes without an answer:** the customer is told (`CANT_FIND_NO_ANSWER`; it waits in the queue from the start and an answer takes it
+  back), can send once more, and can move the booking to a later time once, also after its start: the only exception to
+  `TOO_LATE_TO_MOVE`. An answer may still come until the kept time ends.
+- **It doesn't count:** never answered and sent at least 3 minutes before the kept time ended, a miss gives no strike; nor does a cancel
+  under an hour, once the 3 minutes are over. Once in 90 days for a customer: `salon_cant_find_free` has one row each, and the database
+  decides between two at once. **Two ways round a late cancel are closed:** once it was sent, the free 10 minutes after booking are over; and a
+  booking moved late counts as late when it is cancelled at its new time, unless that one time is still free. The salon can mark the no-show and free the chair as ever; undone, the customer has the one time back.
+- **At the same moment:** whoever sends, answers, starts, cancels, moves or marks holds the booking's row and looks at the clock after that. So
+  of two answers the second is 409 `ALREADY_ANSWERED`, and an answer after a cancel or the end is refused.
+- **Kept 90 days**, no longer than the account or the salon: when it was sent, seen and answered, by whom, and whether it counted. No place.
+
+`GET /salon/day` has the open ones as `cantFind`; a change moves the salon's counter, and the end of a kept time ends the tag, so a poll
+still costs one read while nothing happens. Paths, fields and codes: "API changes for directions and I can't find the salon".
+
 ### Salon sign-up: level, brands, photos, no licence (V263–V266; round 2026-12)
+
+**Levels are gone since the round of 26 Dec 2026: see "Price groups instead of levels"; what follows is for older apps.**
 
 The contract is in `docs/round-2026-12/api.md`, part 5. A salon picks a level (`shops.level`; a brand level waits in
 `level_requested` until our team links its `brands` row and approves); each branch is its own salon. Photos are kept one by
@@ -2510,6 +2811,53 @@ The contract is in `docs/round-2026-12/api.md`, part 2. `appointments.requested_
 - **Earlier slots:** a booking that asked for a barber is offered his freed times only (`EarlierSlotAlerts.earliest`).
 - **"Best at"** is `staff_services.best_at`, so it goes with the row when he no longer does the service; switching a
   service off clears it under the salon's calendar lock, which `PUT /salon/staff/{id}/best-at` takes too.
+
+### A customer who chose a woman (V314)
+
+`appointments.woman_chosen`: who the customer asked for was told to customers as a woman when they chose her (`salon_women_staff`; also while
+our team looks at a complaint, as they may have seen it a moment before). It stays, whatever becomes of her mark.
+
+- **Giving it away** (`POST /salon/appointments/{id}/reassign`): to a woman customers see as one now, or back to the one they asked for, as any
+  booking. To anybody else only with `customerSaidYes: true`; else 409 `ASK_CUSTOMER_FIRST` and nothing changes, also for an app from before
+  this, which can't say it. Looked at under the booking's lock, so a mark taken back or hidden a moment ago counts. The yes is about that one
+  person (`woman_yes_id`); who said it is in the booking's history (`CUSTOMER_SAID_YES`).
+- **Every other way leads there.** A break, leave, a closed day, switching somebody off or removing them refuse while bookings are in the way.
+- **What only the app chooses** (`BookingService.mayServe`): moving it without `staffId` offers and takes only women, the one asked for and the one
+  it is with, unless the customer tapped "Anyone" (`anyone: true`). An earlier time is offered with her alone.
+- **The customer** reads what the salon says ("… says you agreed that Ravi will serve you. If you didn't agree, cancel free …"), can cancel free until the start, and a
+  miss gives no strike (`Appointment.givenOnSalonsWord`), until they tap "Keep it". It doesn't use up the one time in 90 days of "I can't find
+  the salon".
+- **A walk-in** is added with whoever is free: that customer stands in the salon.
+- **Another name on her profile** (`PATCH /salon/staff/{id}`; V323). The app asks "Is this still the same person?" when `askSamePerson` says so (she is ticked, somebody
+  with a coming booking asked for this one by name, woman or not, or the profile has a sign-in or a waiting invitation; the owner's own sign-in alone doesn't count) and sends `samePerson`.
+  **The server never guesses:** another name without an answer, when it has to be asked at that moment, is 409 `SAME_PERSON_NEEDED` and saves nothing (a wrong guess signs a real employee out, or leaves whoever left signed in).
+  It also comes when a booking by name or an invitation arrived after the screen was loaded; the new app then reads again and asks, an older one shows the sentence. Nobody to ask about: a corrected name.
+  True: only the name changes. False: her tick ends, and every coming booking of
+  those customers counts as given to somebody else (`appointments.asked_name`, `other_person_id`; `Appointment.missNeverCounts`): the usual message, cancelling is free until the start and a miss
+  gives no strike, until they tap "Keep it". It goes by the bookings, not by the tick, so taking the tick off first hides nothing. Only other capitals or spaces: the same person.
+  What the owner said is in the bookings' history (`SAME_PERSON`, `ANOTHER_PERSON`) with the profile and its numbers; the names are in the profile's own history, which is wiped when the salon closes.
+  Two servers: the bookings are locked first, then her row, as everybody who moves one does; a booking, a move or "Give to…" that comes at the same moment looks at the tick again
+  under her row's lock, so it is either told of the new person or refused.
+  With `false` the photo and "Best at" leave the profile too; the file stays with the salon, as a replaced photo's does.
+  **Whoever had the profile can't open the salon any more** (Padma): `false` ends the sign-in and a waiting invitation exactly as "Remove" does (`SalonSetupService.unlink`: membership, walk-in access, salon messages, every
+  session at once; no message to him, as with a removal). The new one is invited anew. On the owner's own profile only the link goes: he stays the owner, signed in.
+  A new name and "Remove" ask again who the owner is once they hold the salon's calendar lock, which accepting a hand-over takes first (`SalonSetupService.ownerHoldingCalendar`): whoever has just handed the salon over gets 404 `NO_SHOP`, nothing saved.
+  A waiting leave request of the one before becomes `CLOSED`, without a message, also when the profile gets another name while it has no sign-in (then nothing is asked), and nobody sees another person's requests under `/salon/leave-requests/mine`. "Remove" leaves a waiting request as it is: the owner can say no, or it lapses.
+- **Which person a profile is** (`salon_staff.person_no`, V324; `person` in every answer where customers see somebody of the staff). It goes up when the owner says
+  "Somebody else"; never for a corrected name. **Same id, other number: another human being.** The app sends back the number that stood beside the name:
+  - Booking, moving and "Keep it" with another number now: 409 `PERSON_CHANGED` (`staffId`, `person`, `name` of now), and nothing happens. Looked at first, and again under the profile's row lock, which the new name holds too: a booking
+    is either there before it, and its customer is told, or it is refused.
+  - **Whom she asked for stays the one before**, for everybody who asked by name: `asked_name` and `asked_person` keep her; from then on that profile is nobody's "asked for" (`Appointment.isWhomTheyAsked`): not when moving, giving, offering
+    an earlier time or keeping. An app from before `person` can't say whom it showed: **once the one asked for is gone, its id alone is never a choice**, so the question and the free cancel stay.
+  - Visits and bookings of before show who it was then (`salon_staff_former`: name, number, until when), without the new one's face. When the salon closes these names go too.
+  - An app from before `person` that makes a new booking from a page left open can still get the new person: the server can't know what it showed. Only the same moment is refused.
+- **A new time is no yes to a new person** (Kabir; for everybody who asked for somebody). While `barberChanged` is true, a move (`BookingService.reschedule`) tries whom they asked for first,
+  then for a customer who chose a woman the women, then the one it is with. With anybody but the one they asked for the booking stays unanswered: the question, the free cancel and their choice stay. It ends
+  with "Keep it", with `staffId` and `byName: true`, or with `anyone: true`. **Apps from before `byName`** fill in `staffId` by themselves with whom the booking is with; so an id is taken for theirs only when
+  the salon never gave the booking to that person (`AppointmentStore.givenTo`): only a tap on a card can have sent it. If such an app sends a move again because the answer was lost, nothing moves twice.
+- **An earlier time** is offered to an unanswered booking only with whom they asked for, or a woman when they chose one; the message names that person and its link has `&with=` and `&person=`. Else none until they answered.
+- **"The salon hasn't told us that Raju is a woman."**: `womanNotTold` on a booking, worked out at each reading, and in the message for a new name on her profile (`BOOKING_ANOTHER_PERSON`). A message already
+  sent stays as it was when the owner ticks the new person afterwards.
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 
@@ -3149,7 +3497,7 @@ wait until the new deployment shows **Active** before the next action.
      `curl -i -H "X-Clozest-Edge: wrong" https://<service>.up.railway.app/api/v1/auth/me` → a line appears at once with
      `with a wrong value: 1` (not 6: the five through Cloudflare were fixed by the rule).
    - Reply to one of our request emails (keep `[CLZ-…]` in the subject): it must show on that ticket. A new email to
-     support@clozest.in must arrive in the company inbox, and makes no ticket.
+     support@clozest.in must arrive in the company inbox, make a ticket and get one reply with its number and your words.
    - Security → Events: nothing blocked that should pass.
    *Undo (only before step 6):* `EDGE_SECRET` empty → Deploy.
 6. **Switch the live address** (late at night, salons closed):
@@ -3296,7 +3644,7 @@ counts in `appupdates` (`AppVersionCounts`).
   such as a no-show); the counts of "now" (accounts, salons by status) are kept per day as they stood at its last
   hour. Each day is its own transaction with the job statement limit. `salon_usage` (one row per salon):
   last active day (never goes back), bookings, completed, walk-ins and no-shows over 30 days, services, barbers,
-  pictures.
+  pictures. A closed salon's row goes as it closes (`ClosedSalonUsage`), and the hourly job takes any left behind.
 - **Reads** (from the read copy, small): `GET /money?months=1..36` (every month, per source: payments, salons, paid,
   refunded, Razorpay's fee, Google's fee estimate, what is left; the monthly money now: each paid-up salon at what it
   last paid, less any part refunded; refunded in full: not counted), `GET /money/{yyyy-MM}.csv` (that month's payments for the accountant, UTF-8 with a byte order mark; a cell
@@ -3483,8 +3831,9 @@ role check.
 Customers see how busy a salon is before they open it, the way BookMyShow shows showtimes:
 
 - **Each salon card** (`GET /salons`) has `load: {date, level, nextFree, nextFreeTime}`:
-  - `level` `MANY` ("Many free times"): less than half of the day's bookable working time is taken.
-  - `FILLING` ("Filling fast"): half or more is taken, and a start is still free.
+  - `level` `MANY` ("Many free times"): less than three quarters of the day's bookable working time is taken.
+  - `FILLING` ("Filling fast"): three quarters or more is taken, and a start is still free. Until V309 it was half, which
+    said more than was true.
   - `FULL` ("Full today"): no start is free for even the salon's shortest service.
   - `date` is today while today still has bookable time; after closing (or on a closed day) it is the next day the
     salon works, so the label is about that day ("Tomorrow: Many free times").
@@ -3960,9 +4309,19 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
   day, 500 MB stored (150 MB without a verified email). Limits and repeats are looked at before any lock, then decided
   under the person's lock; deleting an account takes that lock too.
   "My requests" in older apps shares the day's messages and the calls a minute.
-- **Email to support makes no ticket.** `TicketService.joins` lets in only a reply to one of our emails; for any other,
-  nothing is saved, no file is stored and nobody is answered. It must come from a proven sender who is the ticket's own
-  person. **The copy in the company inbox is then the only one**:
+- **A new email to support makes a ticket again (V316), and its sender gets one automatic reply** with the number and the day
+  (`TicketService.openByEmail`; round 2026-12 had made none). When Cloudflare proves the address (`MailProof`: its result line is read part by part, and only a line of exactly the
+  shape we know, with one `dmarc=pass` for the domain in From and before anything the sender chose, counts), the reply has a copy of what
+  they wrote: all that the ticket keeps of it (at most 10,000 letters, `InboundEmail.MAX_TEXT`; the rule of 1 January asks for the whole complaint),
+  plain text, quoted, no subject, no name, no files, and no link that can be tapped
+  (`TicketEmails.unlinked`); the whole reply stays under 50,000 letters. Not proven: the number only, and the ticket stays "Not acknowledged" until our team has asked, with the
+  text given there, "Did you write to us?" (no word of theirs in it), so nobody can have us write to a stranger, by hand either. A `dmarc=fail` gets nothing. **Never** to an automatic reply, a bounce, a list or newsletter, a no-reply
+  or notification address, one not sent to us in To or Cc, our own domain, or `SUPPORT_OWN_ADDRESSES`; and an unproven reply to one of our
+  tickets makes none, so two robots can't go on. The reply says of itself that it is automatic (`Auto-Submitted`). In 24 hours at most 5 from one address (2 when it isn't
+  proven), `SUPPORT_EMAIL_TICKETS_PER_DAY` (200) from everybody proven and 50 from all the others together (the super admins hear once a day when one is reached), counted under the helpdesk lock; past that an email is in the company inbox
+  only. The setting at 0: as in round 2026-12.
+- **A reply to one of our emails** goes onto its ticket only from a proven sender who is the ticket's own
+  person (`TicketService.joins`). For the rest **the copy in the company inbox is the only one**, and always for files of a new email:
   before deploying, check that `GMAIL_COPY` works. When it can't be made, the worker hands the email to the backend and then
   fails, so the sender's mail server tries again, and the super admins are alerted (`SUPPORT_INBOX`; `SUPPORT_INBOX_DOWN` from 3 different emails in an hour). **The new
   `support-email-worker/worker.js` has to be pasted and deployed in Cloudflare by hand**, after the backend. Emails over 1 MB
@@ -3972,8 +4331,8 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
 
 ### New ticket by hand (V111–V113; admin website "Unreleased — New ticket by hand")
 
-Since round 2026-12 a new email to support@clozest.in makes no ticket by itself (see "Support chat"): the team reads it
-in the company inbox, and this is how it becomes one when it should. **New ticket by hand** on the admin website is for a
+A person's new email to support@clozest.in makes a ticket by itself (V316, see "Support chat"); one past the limits, or that looked like a
+machine's, is only in the company inbox, and this is how it becomes one when it should. **New ticket by hand** on the admin website is for a
 complaint that didn't arrive as a ticket: **by phone, by letter, in person, or an email that didn't arrive as a
 ticket** (sent straight to the company inbox, forwarded by someone, or one the backend didn't take: it was down, or
 the sender was over the limits). From then on it is a ticket like any other, with its number and its 24-hour and
@@ -4078,8 +4437,8 @@ Variables and Secrets; the address must be a verified destination in Email Routi
 
 **The company inbox (owner and support)**:
 
-- Every email to support@ arrives there as a copy. **Since round 2026-12 that copy is the only place a new email is**:
-  only a reply to one of our own emails (its `[CLZ-…]` in the subject) also goes onto its ticket by itself.
+- Every email to support@ arrives there as a copy. A person's new email also makes a ticket (V316), and a reply to one of our own emails
+  (its `[CLZ-…]` in the subject) goes onto its ticket; **for all others, and for every file of a new one, that copy is the only place**.
 - **"To ticket" label**: read every new email daily. One that needs work (a complaint, a data request, the grievance
   officer) gets the label "To ticket" by hand, whether it came through support@, straight to the inbox or forwarded. Each labelled email is made a ticket with **New
   ticket by hand** (or added to its ticket with "Add to CLZ-…"), and the label comes off only once its ticket exists
@@ -4570,11 +4929,11 @@ Questions from **Need help** and the support chat in the customer and partner ap
   `HELPDESK_INBOUND_SECRET`; 403 `BAD_SIGNATURE` when missing, wrong or 5 minutes off). Auto-replies, bounces,
   newsletters and our own domain's emails are ignored; the same Message-ID from the same sender twice is one email.
   **A forged From is never trusted**: only when Cloudflare's own results header (the topmost
-  `ARC-Authentication-Results`/`Authentication-Results` from `mx.cloudflare.net`) says `dmarc=pass` is the sender's
+  `ARC-Authentication-Results`/`Authentication-Results` from `mx.cloudflare.net`) has its DMARC pass for that domain (`MailProof`) is the sender's
   account found by verified email (profile shown); otherwise the ticket is from an unknown sender, marked
   `senderVerified: false`, and the acknowledgement doesn't quote their words. A reply with `[CLZ-n]` in the subject
-  from the ticket's address (or the account's current verified email) goes into that ticket and reopens it. **Any other
-  email makes no ticket and gets no answer (round 2026-12)**: it stays in the support Gmail. HTML is read in one pass (at most
+  from the ticket's address (or the account's current verified email) goes into that ticket and reopens it. **A person's other
+  email makes a ticket and gets one automatic reply (V316, see "Support chat")**; a machine's stays in the support Gmail. HTML is read in one pass (at most
   200 KB), NUL and control characters are dropped.
 - **Emails we send** (queued in `ticket_emails` with the change, sent by `TicketEmailJob` every 15 s, one at a time,
   each claimed just before sending and with Resend's `Idempotency-Key` = the email's id, so none goes twice; from
@@ -4720,6 +5079,116 @@ an old admin website shows it in the Re-check list with Suspend only.
 | `POST /me/places/geocode`, `/me/places/reverse-geocode` | none | new: address search for customers | customer app: "Find on map", "Use current location" |
 | `POST /shops/geocode`, `/shops/reverse-geocode` | | unchanged (owners now have at least 180 of the day's 280 Google lookups to themselves) | none |
 
+### API changes for the city list and price groups (V298 to V302; deploy the backend first; old apps keep working)
+
+Unknown fields are refused, so **no app may send anything of this before the backend is live**.
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salons/list`, `/salons/list/count` | new; see "The city list" | customer app: the home list, tabs, filters and search |
+| `/salon/price-group…`, `/salon/price-suggestions/{id}/answer` | new; see "Price groups instead of levels" | partner app: the group before sending and under Services; the "Levels are gone" card while `levelsGone`; read the group again after saving a service |
+| `/admin/price-groups…` | new | admin website: "Price group" of Salon checks; the salon's page |
+| `POST /shops/me/submit` | never asks for `level` | partner app: take the question away |
+| `PATCH /shops/me`, `POST /shops` | `brandName` and `branchName` without `level` ask for a brand (400 naming the missing one); a blank `brandName` takes it away | partner app: "part of a brand" beside the kind |
+| `GET /salon/service-catalog` | "Threading" is "Eyebrow threading"; new: "Bridal trial", "Body massage, 60 minutes" | partner app: its translations and pictures go by these names. A salon that has "Threading" keeps it |
+
+### API changes for the salon's page (V303; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `/salon/page…` | new; see "Your salon's page" | partner app: "Your salon's page" in Setup |
+| `GET /salons/{id}` | also `priceGroup, says, knownFor, goodToKnow, landmark, people` | customer app: the salon's page |
+| `GET /salons/{id}/barbers` | each has `woman`; `choose` true for one alone who is a woman | customer app: "Woman" under her name; older apps show one person to choose |
+| `GET /salons/list` | `knownFor` filled; `womenStaff=true` finds salons | — |
+| `GET /me/saved-salons` | each also has `card`, as in `GET /salons/list`; null when `NOT_ON_CLOZEST` | customer app: the same card on both screens; `salon` stays for older apps |
+| `GET /salons/{id}` | also `photoSmallUrl`, `insidePhotoSmallUrls` (640 px, in the order of `insidePhotoUrls`, null where there is no copy yet) and `load`, exactly as on the card (null: takes no online bookings now, or nobody can be booked this week) | customer app: small photos first; "Next free" from here, also after a link |
+| `GET /salons/list`, `/count` | take `stayInGroup` | customer app: send it once a tab is tapped during a search, and no filtering of its own |
+| `PUT /shops/me/photos` | at most 3 inside photos, at least 1 on a live salon (`PhotoKind`; they were 6 and 2): 400 `insidePhotoFileIds` "at most 3 photos of the inside". A salon that has more keeps them, may reorder, retake and remove, and adds none until it is below 3. `POST /shops/me/submit` asks for 1 | partner app: 3 places; an older one shows our message |
+| `GET /salons/{id}`, the web page | the first 3 approved inside photos in the owner's order; a card of the salon may still use any approved one | none |
+| `GET /salon/staff` | each has `woman` | partner app: "Woman" under her name |
+| `GET /bookings/{id}`, `POST /bookings/{id}/rating` | `priceQuestion`; `paidMore` | customer app: the price box under the stars, while `priceQuestion` isn't null. **Not before the backend is live:** an older server refuses `paidMore` |
+| `POST /files` (`WORK_PHOTO`), `/salon/page/photos…` | new; see "Our work" (V305) | partner app: "Our work" |
+| `GET /salons/{id}`, `POST /salons/{id}/work-photos/{photoId}/reports` | `workPhotos`; new | customer app: "Our work", and "Something wrong with this photo" |
+| `/salon/public-number…` | new; see "The number customers can call" (V304) | partner app: the question in Salon details, and the card on Today while `needsAnswer`, with `bookings` and `stopsOn` |
+| `GET /salons/{id}` | `notTakingBookings` also without a number for customers | none: today's words |
+| `GET /salons/{id}`, `GET /bookings/{id}` | `publicPhone`; the booking also `landmark` | customer app: plain text, no call button |
+| `/admin/salon-checks…` | new | admin website: "Salon checks" |
+
+### API changes for directions and "I can't find the salon" (V310 to V313; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /directions`, `GET`/`PUT /me/directions` | new; see "Directions inside the app" | customer app: our own map; the yes once, and a switch to take it back |
+| a customer's booking, everywhere | also `cantFind {state, canSend, sendFrom, sendUntil, sentAt, seenAt, answeredAt, noAnswerAt, canSendAgain, wontCount, canMoveLater}`; null for a walk-in. `lateCancelFrom` is the start while a cancel wouldn't count | customer app: the button and its states |
+| `POST /bookings/{id}/cant-find` | new: the booking. 409 `WRONG_STATUS` with `details.reason` `TOO_EARLY` (`sendFrom`), `HELD_OVER` (`heldUntil`), `CHANGED` | the same |
+| `POST /bookings/{id}/reschedule`, `GET /salons/{id}/availability?moving=` | while `canMoveLater`: also under an hour and after the start, later times only (400 `OUTSIDE_WINDOW`) | "Move to a later time" when `canMove` or `cantFind.canMoveLater` |
+| `GET /salon/day` | also `cantFind`: all open cards; null: as in the answer before; `[]`: none | partner app: the cards on Today |
+| `POST /salon/appointments/{id}/cant-find/seen`, `/answer` `{answer}` | new: 204; the card. 409 `ALREADY_ANSWERED` (`details.answer`, `answeredBy`), 403 `NOT_ALLOWED`, 409 `WRONG_STATUS` (`HELD_OVER`, `CHANGED`, `NOT_ASKED`, `REASSIGNED`) | partner app: "seen" once the card is on the screen |
+| `POST /shops/geocode`, `/me/places/geocode` | an address somebody asked for before comes with `precision` `AREA` and the address as typed | none: the pin is dragged as today |
+| `GET /web/salons/…` | also `profile`; `level` null with it | the website |
+
+### API changes for a chosen woman, our team's lists and prices (V314 to V317; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /salon/appointments/{id}/reassign` | also `customerSaidYes`; 409 `ASK_CUSTOMER_FIRST` | partner app: "Ask first", then the tick |
+| every appointment; `GET /salon/day` | also `choseWoman`; `woman` on each column | who to ask about: chose a woman, isn't one, and isn't who was asked for |
+| every booking | also `choseWoman`, `salonSaysYes` | customer app: the words of "says you agreed" |
+| `POST /bookings/{id}/reschedule`, `GET /salons/{id}/availability?moving=` | also `anyone`; without it and without `staffId` a booking with `choseWoman` goes to women only | send it when the customer tapped "Anyone" |
+| `GET /salon/public-number` | also `takenBack` | partner app: don't ask again |
+| `/admin/salon-checks/*`, `/admin/price-groups/{id}/prices`, `/admin/shops/{id}/no-brand` | `page`; new calls, see "Your salon's page", "Price groups" and "The number customers can call" | the admin website |
+| `POST /helpdesk/inbound` | `CREATED` for a new email that made a ticket | nobody: the worker reads the status only |
+
+**Going back** to a server from before V314: it gives a booking away without asking, so take the apps back last, and not for long. V315 to V317 don't
+disturb it: a number taken back stays off, except "Show my number" of a salon live before the rule.
+
+### API changes after the reviews of 26 Dec 2026 (V318 to V320; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/price-group`, `/admin/price-groups/{id}` | also `fromPrices`; a "from" price isn't in `counted` or `missing` | partner app: "Give {service} one fixed price" |
+| `POST /salon/page/photos`, `PUT …/{id}/service` | 409 `NO_PHOTOS_OF_CHILDREN` | partner app: the line, and no such service to choose |
+| `GET`, `DELETE /salon/page/shown-as-woman` | new; the notification `SALON_SHOWN_AS_WOMAN` opens `/salon/shown-as-woman` | partner app: that screen, also for barbers and helpers |
+| `PUT /salon/page/landmark` | 409 `LANDMARK_TAKEN_OFF` | partner app: its words |
+| `PUT /salon/public-number` | 429 also for a number that got five codes, and for a fourth landline in a day | none: today's words |
+| a customer's booking | `lateCancelFrom` in the past after a late move, and an hour before the start once "I can't find the salon" was sent; `cantFind.wontCount` with `salonSaysYes` | customer app: only what `lateCancelFrom` says; say it before a late move |
+| `GET /salons/{id}`; `GET /salons/list`; `POST /directions` | 429 past 200 salons, 100 pages, 10 ways a day | customer app: the message; round `lat` and `lng` to 3 decimals in web addresses |
+| `/admin/salon-checks/photos…` | `falseReportsOf` in `decide`; `removedByOwner`; `check` `CHILD_SEEN` | the admin website |
+| `POST /admin/salon-checks/salons/{id}/landmark/take-off`; `GET …/numbers` | new; `couldBeMobile` | the admin website |
+| `POST /admin/salon-checks/photos/{id}/told` | new: told by email, phone or chat; `reports[]` has `how` and `note`, and no `userId` for these | the admin website |
+| `POST …/photos/{id}/decide` | `OFF` for any photo on the page, without a report | the admin website: "Take it off" |
+| `GET …/salons/{id}/shop-photos`, `POST …/shop-photos/{photoId}/take-off` | new; the notification `SALON_PHOTO_TAKEN_OFF` opens `/setup/photos` and says the salon stays open for bookings only when it takes them (`OnlineBookings.open`: live, not paused, paid, with a number); the photo is `SENT_BACK` with the new reason `NOT_ALLOWED` | the admin website; partner app: the reason's words |
+| a visit named to support, for our team | adds `cantFind` | the admin website's ticket |
+| `POST /admin/salon/strikes/{id}/remove` | the customer is told: `STRIKE_REMOVED`, opens `/bookings/{id}` | customer app: nothing new, the usual booking page |
+
+**What rings for our team, day and night.** The server has no quiet hours anywhere; only a phone's or browser's own can keep a ring silent, so whoever
+is on call must let the admin website through. A photo said to be nude, faked or of somebody under 18 (`TEAM_PHOTO_URGENT`) rings at once, after 30,
+60, 90 and 120 minutes, then every 2 hours until somebody decides. It rings for every support person and super admin who turned notifications on.
+Whatever nobody does, a photo said to be nude is off the page after two hours at the latest. A ticket's promise rings before it ends and once more at the
+last moment: 4 hours and 1 hour before the 24 hours, on day 5 and 4 hours before the 7 days.
+
+**Known, for after the launch:** an owner's note about his price group, an answer to "Did you pay more?" and an owner's reply about "Women staff" don't
+ring; they wait in "Salon checks", counted beside its name.
+
+**A salon's own photos.** Taken off, one is gone from the app at once and from the web page within about a minute; a link somebody opened before works until it
+runs out. Locking away as evidence exists for work photos and cards' pictures only: for a salon's own photo, keep the ticket and tell the super admins.
+
+### API changes of the last round of 26 Dec 2026 (V321 to V324; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/staff`, every answer about one of the staff | also `askSamePerson`, true for nearly everybody with a sign-in or an invitation too | partner app: ask before another name is saved |
+| `PATCH /salon/staff/{id}` | also `samePerson`; left out while it has to be asked: 409 `SAME_PERSON_NEEDED`, nothing saved. `false`: `loginPhone` and `invitedPhone` are null in the answer | on the 409 read again and ask; send the answer; say before the tap that the sign-in ends; offer to invite the new one |
+| a booking on the salon's screens | `requestedStaffId` null once whom they asked for is somebody else | none: `choseWoman` and nobody asked for means ask first |
+| `POST /bookings/{id}/reschedule` | the answer's `unchanged` true: this call changed nothing; `anyone` at the same time ends an open question | customer app: `byName` on every tap on a person; never "Moved" when `unchanged` |
+| a customer's booking | `barber` and `requestedBarber` may have the same id with two names | go by `barberChanged`, never compare the ids |
+| `POST /bookings/{id}/reschedule` | also `byName`; `anyone` counts for every booking the salon changed the person of | customer app: `byName` when they tapped the person, or "Move to … with {name}" |
+| every booking | also `womanNotTold` | customer app: the line under "You chose …" |
+| `POST /bookings`, `POST /bookings/{id}/reschedule`, `/keep-barber` | also `person`; 409 `PERSON_CHANGED` | customer app: send the number beside the name she saw |
+| `GET /salons/{id}`, `GET /salons/{id}/barbers`, every booking's `barber` and `requestedBarber` | also `person`; past bookings show who it was then | compare id and `person` |
+| `BOOKING_EARLIER_SLOT` | the link has `&with={staffId}&person={number}` | customer app: name the person on the button; without it no button while `barberChanged` |
+| `TeamPhoto` | also `ownSalon`; then `userId`, `name` and `note` of its reports are null | the admin website: "You belong to this salon" |
+
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
 
 | Call | Now | Who uses it |
@@ -4745,7 +5214,7 @@ still waiting is cancelled). The booking's row is locked before any barber's, as
 minutes (the job marks once a minute), at most 24 hours after its start. Anything else: the walk-in is added and nothing else changes.
 The booking stays `CANCELLED_BY_SALON` / "No-show undone" for installed apps; `appointments.late_booking_id` on the walk-in says why.
 These are left out of the history's counts and our own daily `visits` by status (`NOT_CAME_LATE`), and still count as brought by
-an offer, a card or an ad (`NOT_CANCELLED`): she booked and came. Whatever waited to be sent about the booking is cancelled.
+an offer or a card (`NOT_CANCELLED`): she booked and came. Whatever waited to be sent about the booking is cancelled.
 
 | Call | Now | What the apps should do |
 | --- | --- | --- |
@@ -4763,6 +5232,17 @@ an offer, a card or an ad (`NOT_CANCELLED`): she booked and came. Whatever waite
 | `GET /salon/day` | adds `mayAddWalkIns`, for the caller, also with `since`; tags from before it match nothing | partner app: no need to ask `/salon/walk-ins/prices` for that |
 | a customer's booking | adds `cancelReasonCode` (`NO_SHOW_UNDONE` or null); `cancelReason` stays "No-show undone" | customer app: its own words for the code |
 | messages `SHOP_APPROVED`, `SHOP_NOT_APPROVED` | "Your salon ..." to a salon; the types stay | none |
+
+### API changes without "Featured nearby" and links on cards (V308; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `/featured…` | nothing: `{ad: null, more: false}`, an empty list, 404 `CARD_NOT_FOUND`, 204 | customer app: take it out |
+| `GET /salon/cards` | two cards; no `fewPeople`, `tryAnother`, `pricesOn`, `card.services`; `prices` empty; `openedLink`, `tappedCall`, `card.link` null; never `PAUSED` or `NOT_BOOKABLE` | partner app: take out the third card, the link and Call |
+| `PUT /salon/cards/{kind}` | `link` and `services` are read and left out; `showPhone` left out keeps what it was; `NEW_PEOPLE` 400 | partner app: stop sending them |
+| `POST /salon/cards/link` | always 400 `CARD_LINK` | partner app: take it out |
+| `GET /me/cards/{id}`, `GET /web/salons/{id}` | `link` and `phone` always null | customer app, website: take them out |
+| `POST /admin/salon-cards/{id}/take-off` | reason `LINK` is refused (400) | admin app: take it out |
 
 ### API changes for reports on cards (V294; deploy the backend first)
 
@@ -4923,7 +5403,7 @@ keep working):
 | `POST /bookings` | `{salonId, serviceIds, startAt}` | also takes `earlierAlert` (optional, default false) | customer app: the switch on the confirm screen |
 | every booking answer (`POST /bookings`, `GET /bookings/{id}`, `/me/bookings`, cancel, reschedule) | | adds `earlierAlert` (true only while the booking is waiting; a booking made less than an hour ahead stays false) | customer app: show the switch's state |
 | `PUT /bookings/{id}/earlier-alert {on}` | none | new: on only while the booking can still be moved (409 `TOO_LATE_TO_MOVE` within the last hour, 409 `WRONG_STATUS` once it can't change); off any time; returns the booking | customer app: the switch on the booking page |
-| messages | | new type `BOOKING_EARLIER_SLOT` (customer list), opening `/bookings/{id}?earlier=<startAt>` | customer app: open Move on that time |
+| messages | | new type `BOOKING_EARLIER_SLOT` (customer list), opening `/bookings/{id}?earlier=<startAt>` (since 27 Dec 2026 also `&with=<staffId>&person=<number>`) | customer app: open Move on that time |
 | `heldUntil` (bookings), `noShowFrom` (salon screens), the reminder's "Held until" | start + 15 min | start + 10 min; Start refused (`HELD_OVER`) and the automatic no-show from then | apps: nothing (they show what the backend sends); words like "15 minutes" in the apps change to 10 |
 
 **Field agents and assignment** (V30–V32; the admin website 0.6.0 needs this):
@@ -5123,7 +5603,7 @@ joining it and not refreshed) gets EtagConfig's ordinary fingerprint and 304 ins
 
 **Support (`/api/v1/admin/salon`, admins only):** `POST /strikes/lookup {phone}` lists a customer's strikes (latest
 first, with salon and booking number) and `blockedUntil`; `POST /strikes/{appointmentId}/remove {reason}` takes
-one back (204; the reason goes into the booking's history as `STRIKE_REMOVED`).
+one back (204; the reason goes into the booking's history as `STRIKE_REMOVED`, and the customer is told that it doesn't count, not why).
 
 **Lifecycle:** CONFIRMED → IN_SERVICE (Start, with the customer's code) → COMPLETED by itself at its planned end (a
 job every minute), or earlier with Finish. CONFIRMED →
@@ -5266,6 +5746,7 @@ accepts but its answer times out, or Redis fails right after a send) one SMS can
 | To the salon: cancelled | `SMS_TEMPLATE_SALON_BOOKING_CANCELLED` | `##CUSTOMER##`, `##WHEN##`, `##BARBER##`, `##BOOKING##` |
 
 In the app only (no SMS): `BOOKING_BARBER_CHANGED`, `BOOKING_YOUR_BARBER_CHANGED`, `BOOKING_NO_SHOW_UNDONE`, `BOOKING_EARLIER_SLOT`,
+`CANT_FIND_ANSWERED`, `CANT_FIND_NO_ANSWER`, `CANT_FIND_NOT_COUNTED`, `SALON_CANT_FIND`, `SALON_NUMBER_NEEDED`, `SALON_NUMBER_REMINDER`,
 `SALON_BOOKING_REASSIGNED`, `SALON_CANCELLED_BY_SALON`, `SALON_WALK_IN_CANCELLED` (to the owner).
 
 Example DLT text for the reminder: "Reminder: {#var#} at {#var#} today, {#var#}. Show code {#var#} at the counter.
@@ -5444,6 +5925,117 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
 - **Firebase (the Android apps' notifications):** set `FIREBASE_SERVICE_ACCOUNT` to the Firebase project's
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the
   website is unaffected and the apps can't turn notifications on.
+
+### The city-and-profile round (V298 to V324): the go-live list
+
+One line, one action. Tick it, then the next. **P** = Premanshu. **T** = the team (whoever runs the release; tonight one person, all night). "See" is what must be there before the next line.
+**At the first "See" that isn't there: stop, write down the line's number and what you see.** T stops, nobody else is needed for that. P decides: go on, or "Going back" below.
+Every "Neon" is the live branch. (Its name is `dev`: check that it is the one with today's bookings.)
+
+**A. In the days before. Without all of these there is no go-live night.**
+
+| # | Who | Do | See |
+| --- | --- | --- | --- |
+| A1 | done | **The load test for this release** (Siddharth, 27 Dec 2026, `880034fe`): 25,000 made-up salons on one machine with 4 cores: 125 list pages a second held, lists 95% within 47 ms and bookings within 49 ms beside 93 pages a second, no booking lost or doubled, migrations at most 141 ms each on GitHub and through on a Neon copy.<br>**Not tried:** the server together with Neon, more than 4 minutes at a time, migrations while people book. The full one on Neon comes at **1,000 live salons in one city, 10 list pages a second, or before a big campaign**, whichever is first | Nothing to do that night |
+| A2 | T | CI on the very commit that will be merged, joined with everything else | Green; write down its first 8 letters |
+| A3 | T | In Neon: the four queries **"Did anybody buy Pro?"** below | 1 has no row with `test = false`; 2 and 3 are empty. **A row: stop. P talks to that owner first** (he bought something that goes away) |
+| A4 | P | Razorpay, Payments; Play Console, Orders | No payment that query 1 doesn't have. One more: stop, as A3 |
+| A5 | T | Keep the answer of query 4 | The list of owners to tell by hand (their ad or link is deleted; the app can't tell them) |
+| A6 | T | In Neon: `SELECT shop_code, name, status, latitude, longitude FROM shops WHERE type = 'SALON' AND status <> 'CLOSED' ORDER BY shop_code;` Open each on a map, ask the owner if the pin isn't the door, move it on the admin website | Each pin is at its door |
+| A7 | P | Google Cloud: a new key only for the **Routes API**, with a daily quota like our own caps | The key is there, limited to one API |
+| A8 | P | Railway, backend, Variables: `GOOGLE_ROUTES_KEY`. Deploy (the server of today doesn't read it) | The deploy is green; https://api.clozest.in/actuator/health says `UP` |
+| A9 | T | Railway, backend: write down the number of the deployment that runs now, and how many copies ("replicas") | Both on paper: this is where "Going back" goes |
+
+**B. The night. Start only in a quiet hour (after 11 PM), with two hours ahead of you.**
+
+| # | Who | Do | See |
+| --- | --- | --- | --- |
+| B1 | T | The salons' day boards: is anybody being served, or a booking in the next hour? | No. Else wait |
+| B2 | T | A3's queries 1 to 3 once more | The same answer as in A3. Else stop |
+| B3 | T | Railway: one copy of the backend, if there are more | One runs, health says `UP` |
+| B4 | T | Neon: a snapshot of the live branch, named with date and time | It is in the list. **It is only for damaged data. Once a booking came in after it, it is no way back: it would wipe that booking.** The way back is part D |
+| B5 | P | Neon, SQL editor: `ALTER ROLE <DB_USER> SET jit = off;` (the name in Railway's `DB_USER`) | `SELECT rolconfig FROM pg_roles WHERE rolname = '<DB_USER>';` shows `jit=off` |
+| B6 | T | Close every SQL window and report that is open on Neon | None is open. (One that reads `appointments` makes V314 or V323 give up, and a booking wait 3 seconds; one that reads `appointments` or `salon_staff` makes V324 try for a quarter of a minute and then give up) |
+| B7 | P | **"Go", or not tonight.** The next line can't be stopped halfway: **merging into `main` starts the Migrate job, and Railway puts the new backend live by itself when it and CI are green** | P's "go" in the chat |
+| B8 | P | Merge the backend's PR into `main`. Nothing else: no app, no website | GitHub, Actions: "Migrate" runs |
+| B9 | T | Watch "Migrate" | Green, and its log says `Database at version 324`. Then B10. Red: the box **"Migrate is red"** |
+| B10 | T | Watch Railway's new deployment | "Active". No deployment 5 minutes after both are green: P starts "Deploy latest commit". It fails: the server before goes on running; stop |
+| B11 | T | https://api.clozest.in/actuator/health and https://api.clozest.in/api/v1/auth/me | `UP`, and 401 |
+| B12 | T | Wait 2 minutes, then the log | No `ERROR`. "The city list was wrong" isn't there. A price-group line may be |
+| B13 | T | Neon: `SELECT s.shop_code FROM shops s WHERE s.type = 'SALON' AND s.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM salon_list l WHERE l.shop_id = s.id);` | No row: every live salon is in the new list |
+| B14 | T | The customer app of today, on a phone: the live salon is in the list, its page opens with services and free times | Yes |
+| B15 | T | With a test account: a booking at the review salon, then cancel it | Booked, on the salon's day board, cancelled |
+| B16 | T | **One real email** to support@ from a Gmail address that isn't ours | A reply within 2 minutes, with a number **and the words of the email**. Number only: the box **"The reply has no words"**, and go on |
+| B17 | T | Answer that reply | It is on the same ticket |
+| B18 | T | Send a picture from the customer app into a chat with support. Admin website, F12, Network: open the picture | The picture's answer has `cache-control: no-store`. Else write it down and go on: R2 doesn't follow the link's wish, tell Arjun |
+| B19 | P | Railway, Variables: take out `POLICY_ADS_VERSION`. Deploy | Green, health `UP` |
+| B20 | T | Railway: as many copies as before (A9) | All run |
+
+**C. The apps. C1 to C3 the same night, right after B: an installed old partner app still sells "Featured nearby" with Pro, and the server takes that money.**
+
+| # | Who | Do | See |
+| --- | --- | --- | --- |
+| C1 | T | Merge the partner app into its `main`, the PR's title beginning with `[urgent]` | Its CI is green; admin website, App releases: the new one is `LIVE` and urgent |
+| C2 | T | Open the partner app on a phone, close it, open it again | "Featured nearby" is gone; the salon's own page is there |
+| C3 | T | Merge the admin website | It opens; "Salon checks" and "Salon cards" show lists |
+| C4 | P | Play Console: send the partner app's new version to Google | "In review" |
+| | | **The night ends here. That is fine.** Google can take days. Until C6 an old phone that wasn't opened since can still buy Pro: T looks at Razorpay and Play each morning, and we give the money back | |
+| C5 | T | Google has approved. Admin website, App releases, partner: the approved version | Saved |
+| C6 | T | The same page: the oldest version allowed (`minVersionCode`) = the first one with the new screens, not higher than C5 | An old Play Store app says "Please update to continue" |
+| C7 | T | The customer app into its `main`, then the websites with their policy pages | CI green; the list of salons, a salon's page and the policy pages with the new date open |
+| C8 | P | Railway, all in one Deploy, all with the policy pages' date (never a later day): `POLICY_CUSTOMER_VERSION`, `POLICY_PARTNER_VERSION`, `POLICY_PUBLIC_NUMBER_VERSION`, `POLICY_SALON_PAGE_VERSION` if it is empty; and `POLICY_NUMBER_NEEDED_FROM`: at least 7 days later, not after the day the public can book | Green, health `UP`, no warning about `POLICY_NUMBER_NEEDED_FROM` in the log |
+| C9 | T | Both apps: open them | Each asks once to agree to the new policy; the owner is asked for the number customers can call |
+
+**Migrate is red (B9).** The backend of before goes on, nothing is lost. Look at the last lines of its log:
+- `lock timeout` or `deadlock detected`: Actions, this run, "Re-run failed jobs". Nothing of that file is left.
+- **`Detected failed migration`**, or it stopped in V302, V306, V317 or V322 (they build indexes, and the next run is refused): P, in Neon's SQL editor: `DELETE FROM flyway_schema_history WHERE success = false;`. Then "Re-run failed jobs".
+- Red a third time, or anything else: stop. The old backend works with a database that is halfway: do B14 and B15, and when they work, go to bed and send the log to Arjun.
+
+**The reply has no words (B16).** Nothing unsafe: our reader doesn't know how Cloudflare writes its line, so replies by email don't join their tickets yet. In the support Gmail open that email, "Show original", copy the line `ARC-Authentication-Results: i=1; mx.cloudflare.net; …` and send it to Arjun with the log's "Support email not proven … Shape: …" (`MailProofTest`, `MailProof`).
+
+**D. Going back.** When customers can't book, or data goes wrong. P decides. **Not the snapshot.**
+
+| # | Who | Do | See |
+| --- | --- | --- | --- |
+| D1 | T | Neon: `SELECT shop_code FROM shops WHERE shown_photo_file_id = '00000000-0000-0000-0000-000000000000';` | No row. A row: approve that salon's next outside photo, or put the safety net there ("Database changes", V320) |
+| D1a | T | Neon: `SELECT booking_no FROM appointments WHERE other_person_id = staff_id AND status = 'CONFIRMED';` | Write them down: the older server would count a miss or a late cancel of these; take that strike away by hand |
+| D2 | T | The apps first: admin website, App releases, pull back the new screens of both apps (was C6 done: first the oldest version allowed back to what it was). The websites and the admin website: their deployment of before | The old screens are there after opening the app twice |
+| D3 | P | Railway: roll back to the deployment of A9, with `MIGRATE_ON_START=false` | Active, health `UP`. **Railway brings the variables of that day back with it** |
+| D4 | T | B14 and B15 | They work |
+| D5 | T | Tell everybody in the team: **end no lock** ("Unlock") while the older server runs. It would give a kept picture its links back, and it could then be deleted | Everybody answered |
+
+Instead of D3 a revert on `main` works too: an older version migrates this database (proven in CI).
+
+**Going forward again.** From B7 on, and before it:
+- Railway's variables, by eye, because D3 brought old ones back: `GOOGLE_ROUTES_KEY`, the five `POLICY_…` of C8 (only if C8 was done), no `POLICY_ADS_VERSION`, `MIGRATE_ON_START` as before D3.
+- The clean-ups for "going forward again" in "Database changes" (V310 to V313, V320).
+- A lock somebody ended after all: lock it again.
+- Salons closed while the older server ran keep names it didn't know of (V324). P, in Neon: `UPDATE salon_staff_former f SET name = 'Staff' FROM salon_staff s JOIN shops p ON p.id = s.shop_id WHERE s.id = f.staff_id AND p.status = 'CLOSED';` and `UPDATE appointments a SET asked_name = 'Staff' FROM shops p WHERE p.id = a.shop_id AND p.status = 'CLOSED' AND a.asked_name IS NOT NULL;`
+- A customer who moved to somebody else through the older server may read "You asked for Lakshmi" again. Nothing to do: it errs in her favour (free cancel), and "Keep it" ends it.
+- By itself the server puts right which salons were live before the number rule (20 seconds after its start) and the work photos on the web page (within an hour).
+
+**"Did anybody buy Pro?"** Reads only (Neha's four queries). V308 deletes the ads that Pro had, so before the merge.
+
+```sql
+BEGIN READ ONLY;
+-- 1. Every charge, with what was given back. Look at PRO and at an empty plan; test = true is not real money
+SELECT s.shop_code, p.shop_id, p.source, p.plan, p.purpose, p.external_id, p.amount_paise, p.paid_at, p.period_end, p.test,
+       (SELECT COALESCE(sum(r.amount_paise), 0) FROM subscription_payments r
+         WHERE r.kind = 'REFUND' AND r.charge_id = p.external_id) AS given_back_paise
+  FROM subscription_payments p JOIN shops s ON s.id = p.shop_id
+ WHERE p.kind = 'CHARGE' ORDER BY p.paid_at;
+-- 2. Who has Pro, or will be charged for it (also in a trial, with nothing paid yet)
+SELECT shop_id, trial_ends_at, paid_until, plan, paid_plan, razorpay_status, play_plan, play_next_plan, play_state, play_auto_renewing
+  FROM salon_subscriptions WHERE 'PRO' IN (plan, paid_plan, play_plan, play_next_plan);
+-- 3. A change to Pro on its way
+SELECT shop_id, status, amount_paise, paid_at, period_end FROM salon_plan_changes
+ WHERE to_plan = 'PRO' AND status IN ('OPEN', 'PAID', 'APPROVED');
+-- 4. Who made an ad or put a link on a card: V308 deletes this
+SELECT shop_id, kind, is_on, on_since FROM salon_cards WHERE is_current AND (kind = 'NEW_PEOPLE' OR link IS NOT NULL);
+ROLLBACK;
+```
+
+A payment whose message from Razorpay or Google never came isn't in our tables: that is why A4 is there.
 
 ## Uploads: limits and photos
 
@@ -5726,6 +6318,23 @@ Setting up Resend:
 3. On Railway: Variables → add `RESEND_API_KEY` (the key, starting `re_`) and `EMAIL_FROM`, then redeploy. The Gmail
    variables can be removed afterwards. Never commit the key.
 
+### When Redis is gone (`common/config/RedisSettings`, `RedisGap`)
+
+A command without a connection is refused **at once** (`REJECT_COMMANDS`), not after its 500 ms; a request sends several, and an answer took 2 to 3 seconds (F1 of the load test, 27 Dec 2026).
+
+| Who asks Redis | Without it |
+| --- | --- |
+| Limits on reading, booking, reporting, inviting; the sign-out check; counts kept for speed | let through or worked out again, as before |
+| Codes (send and check), directions, address search, a search by a customer's number, an edit code, Google for the email, a licence sent for checking, a new device for push | 503 `SERVICE_BUSY` with `Retry-After: 5`. Nothing was done, no SMS or Google call went out |
+| Booking SMS (`NotificationSendJob`) | wait, no try counted, and go out when it is back; push messages go on. **One already sent is never sent again** because it couldn't be counted |
+| Jobs and their locks | not touched: they are in Postgres (`JobLeases`) |
+
+- **A moment's break is no error.** A command that finds no connection, or whose connection breaks on the way, is tried again for half a second after the first refusal (`RedisGap`). After that everybody is refused at once, until
+  one gets through. One on its way may so be carried out twice (the client did that by itself before): a count is then one too high, and a code is still used up only once, the second is refused. One that got no answer in time isn't repeated.
+- After an outage the client is connected again within about 2 seconds of Redis being there (by itself it would wait up to 30).
+- Redis there but hanging: each command still waits its 500 ms.
+- After a restart without its data (as in the test): codes sent before are gone (ask for a new one), limits start from 0, sign-outs of the last 15 minutes may be forgotten.
+
 ## Configuration for scale
 
 All optional (environment variables on Railway; defaults in `application.properties`):
@@ -5758,6 +6367,15 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `CARD_CHECK_ON`, `CARD_CHECK_AI_KEY` | false, none | The check of own card pictures and words; its own key. Off: new ones are refused (409 `CARD_CHECK_OFF`) |
 | `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
 | `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
+| `SALON_LIST_AT_ONCE`, `SALON_LIST_SECONDS` | 10, 1 | `GET /salons/list`: reads at once on one server, and the longest one may take (then 503) |
+| `SALON_LIST_PAGES_PER_MINUTE`, `SALON_LIST_PAGES_PER_DAY` | 60, 100 | Its pages for one person (then 429) |
+| `SALON_PAGES_PER_DAY` | 200 | Different salons' own pages one person opens a day (then 429) |
+| `POLICY_PUBLIC_NUMBER_VERSION` | none | The partner policy's date from which every customer sees the number the owner chose, once he agreed and chose; none: as before. The same date as `POLICY_PARTNER_VERSION` on the day those words go live, and left so afterwards |
+| `GOOGLE_ROUTES_KEY` | (`GOOGLE_GEOCODING_KEY`) | Google's key for directions, restricted to the Routes API |
+| `DIRECTIONS_WALKS_PER_DAY`, `DIRECTIONS_TWO_WHEELERS_PER_DAY` | 2200, 225 | Most ways asked of Google a day, all customers together; 0: that kind is off |
+| `SUPPORT_EMAIL_TICKETS_PER_DAY` | 200 | Tickets that new emails to support may make in 24 hours, each with one automatic reply; 0: none, as in round 2026-12 |
+| `SUPPORT_OWN_ADDRESSES` | `clozestnetwork@gmail.com` | Mailboxes of ours outside clozest.in, comma-separated: never answered automatically |
+| `POLICY_NUMBER_NEEDED_FROM` | none | The day (YYYY-MM-DD) from which a salon that was live before needs a number customers can call to take online bookings: at least 7 days after `POLICY_PUBLIC_NUMBER_VERSION`, never later than the day the public can book; none: those go on without |
 | `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. Its free times don't wait for it. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
@@ -5887,6 +6505,60 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
 
+**V318, V319** (reported photos stay until we decide; words taken off): two nullable or constant columns, a check and an index on the still empty
+`salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
+a customer: it stays hidden), and removing it there takes it from our team's list.
+
+**V324** (which person a profile is): a new, empty table, a column with a constant default on `salon_staff`, nullable ones on its history and on `appointments`; no rewrite. It takes both busy tables at once or neither, a fifth of a second at a time, so an open read holds no booking up. Rolled back, an older server ignores
+them: a name changed there doesn't move the number, so after going forward ask the owners who changed a name meanwhile.
+
+**V323** (somebody else under a chosen woman's profile): two nullable columns on `appointments`, no rewrite; it waits 3 seconds for the table, as V314. Rolled back, an older server
+ignores them: such a booking then looks as if it were with the one they asked for, and a miss or a late cancel counts. Look before a rollback:
+`SELECT booking_no FROM appointments WHERE other_person_id = staff_id AND status = 'CONFIRMED';` and take such a strike away by hand.
+
+**V321, V322** (kept out of use; locks for every picture): two columns on `files` with constant defaults, three on `salon_card_locks`, three on the still empty
+`salon_work_photos`, and two partial indexes on `files` CONCURRENTLY (as V24). Rolled back, an older server treats a kept picture as locked: no link, no deleting, and
+nothing erases it until the new one runs again. **End no lock there:** it only sets `locked = false`, so a picture that was up gets its links back and loses its 180 days; lock it again
+after going forward. Locks of files in tickets don't appear in its "Locked" list; they hold all the same. Two things fail there: the field team's page of a salon whose locked or kept photo it compares with an older one, and putting back
+a card we took off (409 `PICTURE_LOCKED`).
+
+**V320** (a work photo told of by email, phone or chat): a new key, three columns and a check on the reports of work photos, still empty at go-live. No column for a
+salon's own photo taken off: `shops.shown_photo_file_id` is then `00000000-0000-0000-0000-000000000000`, no file. Rolled back, an older server answers an error for
+the page of such a salon until our team approves its next outside photo: before a rollback look for
+`SELECT shop_code FROM shops WHERE shown_photo_file_id = '00000000-0000-0000-0000-000000000000';`.
+It fails on the safe side: an empty column instead would make the older server show the photo we took off, or his unchecked next one. **The safety net**, when a rollback can't
+wait for that approval (Siddharth; the database takes such a row, tried; nobody reads it but the older server): put a neutral picture into the R2 bucket as
+`catalogue/no-photo.jpg`, then
+`INSERT INTO files (id, purpose, storage_key, content_type, size_bytes, sha256, created_at) VALUES ('00000000-0000-0000-0000-000000000000', 'CATALOGUE_PHOTO',
+'catalogue/no-photo.jpg', 'image/jpeg', <its size>, 'no-photo', now());`. Going forward again: `DELETE FROM files WHERE id = '00000000-0000-0000-0000-000000000000';`.
+
+**V303** (the salon's page): new, empty tables, and three functions of the list made anew with `women_staff` (V299's others stay).
+Rolled back, an older server ignores the tables; someone it switches off keeps her tick and loses it from sight (the list and the page ask
+whether she works).
+
+**V307** ("Did you pay more?"): two new, empty tables. Rolled back, an older server refuses a rating that sends `paidMore` (400), so the
+customer app goes back first.
+
+**V305, V306** (work photos): two new, empty tables, and an index on `files` CONCURRENTLY (as V24). Rolled back, an older server ignores
+them; it can't read a file of the purpose `WORK_PHOTO`, so a shop's own file list and a closing on it would fail for a salon that has some:
+go forward again rather than leave it there.
+
+**V304** (the number for customers): one new, empty table. Rolled back, an older server ignores it and shows no number.
+
+**V298–V302** (price groups, the city list, small photos): V298 and V299 make new tables and functions, nothing in use is touched
+but `users` and `salon_services` for the new keys (a moment). V300 puts triggers on `shops` and `salon_versions` (a moment each, at most
+3 s of waiting; if it gives up, deploy again). V301: two columns with constant defaults on `files` (no rewrite); V302: its index,
+CONCURRENTLY. Then `R__India_places` runs again and its `SalonCityList` fills `city_pincodes` and makes every live salon's row, 500 at a time, each
+batch its own transaction (2 to 3 ms a salon the first time, 0.3 ms again). It runs again whenever the pincode data changes.
+The first hour after the deploy: `PriceGroupJob` works out every live salon's group 45 seconds after the start (until then all are in
+All, no tabs), and `SmallPhotoJob` makes the old small photos.
+**Rolled back** to a server from before: the triggers stay and keep `salon_list` right for it too; price groups stand still (the
+night after going forward again finds what changed); new photos get their small copy later. An app that calls `/salons/list` gets 404
+`NOT_FOUND`, so the apps go back first.
+A failing trigger refuses the salon's own change (chosen on purpose). To take the list out of the way in an emergency: `DROP TRIGGER
+tr_salon_versions_list_upd ON salon_versions; DROP TRIGGER tr_salon_versions_list_ins ON salon_versions;`, and make them again with
+V300's last two statements and a `SELECT salon_list_fill(...)` walk (as `SalonCityList` does).
+
 **V296, V297** (a walk-in from a missed booking): an empty, nullable column with a key on `appointments` (no rewrite, no scan), then
 its unique index CONCURRENTLY (as V24). An older server ignores the column: bookings linked meanwhile read "No-show undone" there.
 Rolling back with a partner app out that sends `lateBookingId`: that walk-in is refused (400), so the partner app goes back first.
@@ -5894,6 +6566,22 @@ Rolling back with a partner app out that sends `lateBookingId`: that walk-in is 
 **V295** (walk-ins with an invitation): a column with a constant default on `shop_invites` (no rewrite). An older server ignores it:
 invitations accepted while it runs give no walk-in access. **Rolling back** to a server from before V295 with a partner app out that
 sends `walkIns`: every invitation sent with it is refused (400), so the partner app goes back first.
+
+**V310 to V313** (directions, "I can't find the salon", telling owners about the number, work photos on the web): four new, empty tables, and
+triggers on `salon_work_photos` and `policy_consents` (a moment each). An older server ignores the tables: while it runs, or after a
+rollback, a miss counts though nobody answered, and an account deleted there leaves its rows. After going forward again: `DELETE FROM
+directions_yes d USING users u WHERE u.id = d.user_id AND u.deleted_at IS NOT NULL;` and the same for `salon_cant_find` and
+`salon_cant_find_free` by `customer_id`. The apps go back first.
+
+**V309** (a number for customers): a new table with the salons approved so far, and an index on the few refused work photos. An older server
+ignores both, so while it runs, or after a rollback, a salon without a number takes bookings.
+
+**V308** (no ads, no link or Call on cards): empties `salon_ad_seen` and `salon_ad_hides`, deletes the cards of kind `NEW_PEOPLE` with
+their reports and checks (a refusal goes on counting), empties the links, and narrows the kinds in a check on `salon_cards` (a small
+table). **There is no way back for the data.** An older server, meanwhile or after a rollback, runs on: it finds no ads, and saving one there
+fails (500). The two tables, `salon_cards.link*`, `services` and `salon_card_sends.link_at`, `called_at` stay for it, and are dropped in the release after
+(what an older server wrote into them meanwhile goes then).
+`POLICY_ADS_VERSION` in Railway does nothing any more: take it out.
 
 **V294** (reports on cards): nullable columns and one with a constant default on `salon_card_sends` and `salon_ad_seen` (no rewrite),
 one update of the rows with a report, a column with a constant default on `salon_cards`, indexes on the few hidden cards and the few reports. An older server ignores them.

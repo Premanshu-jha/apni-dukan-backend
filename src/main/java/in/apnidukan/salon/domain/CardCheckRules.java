@@ -93,7 +93,7 @@ public final class CardCheckRules {
         return new Outcome(Answer.PASS, null, null, picture != null && picture.madeWithAi() == Level.YES, false);
     }
 
-    /** A plain yes, whatever it says of the rest. That a child is on a picture is never asked, and is no reason. */
+    /** A plain yes, whatever it says of the rest. That a child is on a picture is no reason; of a work photo it is asked (CardFacts.child), for a person to look. */
     public static boolean childSexual(CardFacts facts) {
         return facts.picture() != null && facts.picture().sexualChild() == Level.YES;
     }

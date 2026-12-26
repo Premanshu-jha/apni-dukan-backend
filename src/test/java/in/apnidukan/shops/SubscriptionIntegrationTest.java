@@ -210,6 +210,7 @@ class SubscriptionIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired SubscriptionNoticeJob notices;
     @Autowired SubscriptionService subscriptions;
+    @Autowired in.apnidukan.common.context.OnlineBookings onlineBookings;
     @Autowired SubscriptionStore subscriptionStore;
     @Autowired in.apnidukan.shops.service.PlanChanges planChanges;
     @Autowired PlatformTransactionManager transactionManager;
@@ -541,7 +542,12 @@ class SubscriptionIntegrationTest {
         // The first month charged at the trial's end, paid for a month after it
         long paidTo = TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond();
         String charged = event("subscription.charged", sub, "active", paidTo, t + 100);
+        jdbc.update("INSERT INTO salon_pauses (shop_id, paused_until, updated_by, updated_at) VALUES (?, ?, ?, now())", salon,
+                java.sql.Timestamp.from(TUESDAY_10_00.plus(Duration.ofDays(400))), owner);
         assertThat(webhook(charged, sign(charged), "evt_2").body()).containsEntry("result", "UPDATED");
+        assertThat(jdbc.queryForObject("SELECT max(body) FROM notification_jobs WHERE type = 'SUBSCRIPTION_PAID'", String.class))
+                .as("paying doesn't end his own pause").contains("Paid up to").contains("Start them again").doesNotContain("can find and book it");
+        jdbc.update("DELETE FROM salon_pauses");
         Map<String, Object> mine = get("/shops/me/subscription", owner).body();
         assertThat(Instant.parse((String) mine.get("paidUntil"))).isEqualTo(Instant.ofEpochSecond(paidTo));
         assertThat(Instant.parse((String) mine.get("hiddenFrom")))
@@ -1606,6 +1612,7 @@ class SubscriptionIntegrationTest {
         CLOCK.set(HIDDEN.minusSeconds(60));
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "GRACE");
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody()).hasSize(1);
+        assertThat(onlineBookings.open(salon)).isTrue();
         String byCode = "/salons/by-code/" + jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?",
                 Long.class, salon);
         assertThat(get(byCode, customer).body()).isEqualTo(Map.of("id", salon.toString()));
@@ -1616,6 +1623,7 @@ class SubscriptionIntegrationTest {
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "HIDDEN");
         List<?> near = (List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody();
         assertThat(near).isEmpty();
+        assertThat(onlineBookings.open(salon)).as("nobody tells its owner it is open for bookings").isFalse();
         assertThat(get("/salons/" + salon, customer).body()).containsEntry("notTakingBookings", true);
         // Its number (clozest.in/?from=) finds nothing while hidden, as the list
         Reply hiddenCode = get(byCode, customer);

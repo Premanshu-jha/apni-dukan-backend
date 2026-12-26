@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.PublicNumberConsent;
 import in.apnidukan.common.context.PublicPhotos;
 import in.apnidukan.common.context.ReviewAccounts;
 import in.apnidukan.common.context.SalonPageConsent;
@@ -9,7 +10,9 @@ import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.salon.api.BookingResponses.BrandShown;
 import in.apnidukan.salon.api.BookingResponses.CardFacts;
 import in.apnidukan.salon.api.BookingResponses.DayHours;
+import in.apnidukan.salon.api.BookingResponses.KnownForService;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
+import in.apnidukan.salon.api.BookingResponses.Says;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonWebPageViews.DayState;
 import in.apnidukan.salon.api.SalonWebPageViews.WebAddress;
@@ -21,16 +24,19 @@ import in.apnidukan.salon.api.SalonWebPageViews.WebHours;
 import in.apnidukan.salon.api.SalonWebPageViews.WebOffer;
 import in.apnidukan.salon.api.SalonWebPageViews.WebPage;
 import in.apnidukan.salon.api.SalonWebPageViews.WebPraise;
+import in.apnidukan.salon.api.SalonWebPageViews.WebProfile;
 import in.apnidukan.salon.api.SalonWebPageViews.WebRating;
 import in.apnidukan.salon.api.SalonWebPageViews.WebRegistration;
 import in.apnidukan.salon.api.SalonWebPageViews.WebService;
 import in.apnidukan.salon.api.SalonWebPageViews.WebTime;
 import in.apnidukan.salon.api.SalonWebPageViews.WebWeekday;
+import in.apnidukan.salon.api.SalonWebPageViews.WebWorkPhoto;
 import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.DayLoad;
 import in.apnidukan.salon.domain.Interval;
 import in.apnidukan.salon.domain.PhoneInText;
+import in.apnidukan.salon.domain.PublicPage;
 import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.AppointmentStore;
@@ -92,16 +98,21 @@ public class SalonWebPageReads {
     private final AppointmentStore appointments;
     private final RatingStore ratings;
     private final SalonPageConsent consent;
+    private final PublicNumberConsent profileConsent;
+    private final PublicNumberRule numbers;
     private final Clock clock;
 
     public SalonWebPageReads(ShopDirectory shops, ReviewAccounts reviewAccounts, SalonSetups setups, SalonCalendar calendar,
                       SalonLoads loads, SalonCardStore cards, SalonRegistrations registrations, PublicPhotos photos,
                       SalonOwnCards ownCards, SalonLinks links, SalonOpenDayRepository openDays,
-                      AppointmentStore appointments, RatingStore ratings, SalonPageConsent consent, Clock clock) {
+                      AppointmentStore appointments, RatingStore ratings, SalonPageConsent consent,
+                      PublicNumberConsent profileConsent, PublicNumberRule numbers, Clock clock) {
         this.openDays = openDays;
         this.appointments = appointments;
         this.ratings = ratings;
         this.consent = consent;
+        this.profileConsent = profileConsent;
+        this.numbers = numbers;
         this.shops = shops;
         this.reviewAccounts = reviewAccounts;
         this.setups = setups;
@@ -141,6 +152,7 @@ public class SalonWebPageReads {
         PublicPhotos.Links pictures = photos.of(salonId);
         Photos shownPhotos = saidNothing(pictures, ownCards.madeWithAi(salonId));
         boolean whole = consent.wholeSalonPage(salonId);   // its owner knows that anybody can read these
+        WebProfile profile = profileConsent.numberShown(salonId) ? profile(card, current.setup(), pictures) : null;
         // Only a brand's salon has one to read
         ShopDirectory.Brand brand = !whole || card.level() == null || !card.level().isBrand() ? null : shops.salonLooks(salonId).brand();
         Instant windowEnd = calendar.window(current.setup(), now).end();
@@ -149,20 +161,20 @@ public class SalonWebPageReads {
         WebPage page = new WebPage(card.id(), card.name(), card.area(), card.city(), card.category(),
                 rating(shown.rating()), hours(shown, stored, minute), !current.closedAt(now),
                 // A salon that takes none for another reason has no end to name
-                paused && !current.lapsedAt(now) ? current.pausedUntil() : null, SalonNotices.mapLink(card), services,
+                paused && !current.stoppedAt(now) ? current.pausedUntil() : null, SalonNotices.mapLink(card), services,
                 new WebRegistration(registrations.shown(salonId).paper()),
                 shownPhotos.front(), shownPhotos.inside(), shownPhotos.front(),
-                card(own, pictures), own == null ? null : own.card().content().link(),
+                card(own, pictures), null,
                 links.number(salonId), null, 0,
                 whole ? new WebAddress(line(card.addressLine()), card.area(), card.city(), card.pincode()) : null,
-                whole ? card.level() : null,
+                whole && profile == null ? card.level() : null,
                 brand == null ? null : new BrandShown(brand.name(), brand.branchName(), brand.branches()),
                 !whole ? null : shown.rating().average() == null ? List.of()
                         : BookingService.ratingSummary(ratings.totals(salonId), true).tags().stream()
                                 .map(t -> new WebPraise(t.tag(), t.count())).toList(),
                 week(BookingService.weekHours(openDays.findByShopIdOrderByWeekdayAsc(salonId), current.setup())),
                 whole ? BookingService.closedDates(appointments.closedDays(salonId, now, windowEnd)) : null, today,
-                LocalDate.ofInstant(windowEnd.minusNanos(1), SalonTime.ZONE), false);
+                LocalDate.ofInstant(windowEnd.minusNanos(1), SalonTime.ZONE), false, profile);
         // shown.today() is there only with stored hours; an offer's last minute today ends its price on the page
         Stream<Instant> offersEnd = offers.stream().filter(o -> today.equals(o.endsOn()) && o.toMin() != null)
                 .map(o -> midnight.plusSeconds(60L * o.toMin()));
@@ -171,6 +183,18 @@ public class SalonWebPageReads {
                         shown.today() == null ? null : midnight.plusSeconds(60L * stored.closeMin())))
                 .filter(Objects::nonNull).filter(t -> t.isAfter(now)).min(Comparator.naturalOrder()).orElse(tomorrow);
         return Optional.of(new Facts(page, changesAt));
+    }
+
+    /** Only the number he chose for everybody: one shown because of "Show my number", the rule of before, was a yes for the app only. */
+    private WebProfile profile(ShopCard card, SalonSetups.Setup setup, PublicPhotos.Links pictures) {
+        PublicPage said = setup.page();
+        PublicNumberRule.Shown number = numbers.of(card.id());
+        Map<UUID, String> names = setup.services().stream().collect(Collectors.toMap(BookedService::serviceId, BookedService::name));
+        return new WebProfile(Says.of(said), setup.knownFor().stream().map(k -> new KnownForService(k.serviceId(), k.name(),
+                setup.icon(k.serviceId()))).toList(), BookingService.goodToKnow(said, setup, card.category()),
+                said.photos().stream().filter(p -> pictures.byFile().containsKey(p.fileId())).map(p -> new WebWorkPhoto(p.id(),
+                        pictures.byFile().get(p.fileId()), names.get(p.serviceId()))).toList(),
+                number.chosen() ? number.number() : null, said.landmark(), said.priceGroup());
     }
 
     /** Without a phone number in it: that needs a yes of its own. */

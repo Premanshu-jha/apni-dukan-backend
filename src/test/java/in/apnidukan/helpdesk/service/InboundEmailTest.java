@@ -29,6 +29,22 @@ class InboundEmailTest {
     }
 
     @Test
+    void answersOnlyWhatAPersonSeemsToHaveWrittenToUs() {
+        String to = "To: Clozest <support@clozest.in>\r\n";
+        assertThat(parse("From: a@b.com\r\n" + to + "Subject: Reply all?\r\n\r\nHi").answerable()).isTrue();
+        assertThat(parse("From: a@b.com\r\nTo: x@y.com\r\nCc: Support@Clozest.in\r\n\r\nHi").answerable()).isTrue();
+        assertThat(parse("From: donald@b.com\r\n" + to + "\r\nHi").answerable()).isTrue();
+        assertThat(parse("From: a@b.com\r\n\r\nHi").answerable()).as("to nobody").isFalse();
+        assertThat(parse("From: a@b.com\r\nTo: support@clozest.in.evil.com\r\n\r\nHi").answerable()).isFalse();
+        for (String robot : new String[] {"do-not-reply@b.com", "do_not_reply@b.com", "bounces+12@b.com", "notifications@b.com"}) {
+            assertThat(parse("From: " + robot + "\r\n" + to + "\r\nHi").answerable()).as(robot).isFalse();
+        }
+        assertThat(parse("From: a@b.com\r\n" + to + "Subject: AUTO: away\r\n\r\nHi").answerable()).isFalse();
+        assertThat(parse("From: a@b.com\r\n" + to + "Content-Type: multipart/report; boundary=b\r\n\r\n--b\r\n\r\nx\r\n--b--").answerable())
+                .isFalse();
+    }
+
+    @Test
     void findsTheTicketNumberInAReply() {
         assertThat(parse("From: a@b.com\r\nSubject: Re: [CLZ-1042] We've got your request\r\n\r\nok").ticketNumber())
                 .isEqualTo(1042L);
@@ -82,7 +98,7 @@ class InboundEmailTest {
     void cloudflaresDmarcPassOnTopProvesTheSenderAndNothingElseDoes() {
         assertThat(parse("ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass;\r\n dmarc=pass header.from=b.com\r\n"
                 + "From: a@b.com\r\n\r\nHi").senderVerified()).isTrue();
-        assertThat(parse("Authentication-Results: mx.cloudflare.net; dmarc=pass\r\nFrom: a@b.com\r\n\r\nHi")
+        assertThat(parse("Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=b.com\r\nFrom: a@B.com\r\n\r\nHi")
                 .senderVerified()).isTrue();
         assertThat(parse("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=fail\r\n"
                 + "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass\r\nFrom: a@b.com\r\n\r\nHi")

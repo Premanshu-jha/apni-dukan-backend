@@ -82,6 +82,14 @@ class ResendEmailSenderTest {
     }
 
     @Test
+    void anAutomaticReplySaysSoInItsHeaders() throws IOException {
+        new ResendEmailSender("re_test_key", "a@clozest.in", start()).send(new EmailSender.Email("a@gmail.com", "S", "B", "a@clozest.in", null,
+                "ticket email", "key-1", true));
+        assertThat(seen.get("body")).isEqualTo("{\"from\":\"a@clozest.in\",\"to\":[\"a@gmail.com\"],\"subject\":\"S\",\"text\":\"B\","
+                + "\"headers\":{\"Auto-Submitted\":\"auto-replied\",\"X-Auto-Response-Suppress\":\"All\"}}");
+    }
+
+    @Test
     void tooManyAtOnceIsTriedOnceMoreAfterRetryAfter() throws IOException {
         firstAnswers.add(429);
         new ResendEmailSender("re_test_key", "a@clozest.in", start())

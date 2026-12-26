@@ -42,7 +42,21 @@ public record CardCheck(UUID id, UUID cardId, UUID shopId, UUID ownerId, CardKin
         /** The same while a card of his is hidden and nobody decided on it yet: one cut pixel makes the picture another file. */
         HIDDEN,
         /** Many corner marks of QR codes: more than we read, and the AI saw no code. */
-        QR_CODE
+        QR_CODE,
+        /** Of a work photo: the AI says somebody in it is clearly a child. It never refuses for that. */
+        CHILD_SEEN
+    }
+
+    /** What kind of picture is locked away; stored by name (salon_card_locks.kind). */
+    public enum LockedKind {
+        /** An owner's own picture on a card. */
+        CARD,
+        /** One of the salon's work, on its page. */
+        WORK,
+        /** The salon from outside or inside. */
+        SHOP,
+        /** A file in a support ticket, of whoever sent it. */
+        CHAT
     }
 
     /** Why a picture is locked away; stored by name (salon_card_locks.why). */
