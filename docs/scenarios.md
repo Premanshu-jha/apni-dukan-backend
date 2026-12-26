@@ -2216,7 +2216,7 @@ Tests: `CLI` = `CityListIntegrationTest`, `CLP` = `CityListPlanIntegrationTest`,
 | 50.28 | Somebody changes the statement so that it sorts the city | The test fails | CLP | OK-tested |
 | 50.29 | A shop's photo is uploaded; one from before; one that can't be read; it is deleted | Small copy at once; by the job, once; left as it is; both go | FIT `aShopsPhotoGets…` | OK-tested |
 | 50.30 | Storage doesn't answer while the job runs | The round stops; the next goes on; a photo is given up after 10 tries | read in the code | OK-untested |
-| 50.31 | 200 pages a second on Neon with 20,000 salons, bookings beside it | To be measured before release (Siddharth's test 8) | — | GAP |
+| 50.31 | 200 pages a second on Neon with 20,000 salons, bookings beside it | Without Neon: 125 pages a second on four shared cores, bookings within 49 ms (27 Dec 2026). With Neon at 1,000 live salons in one city, 10 pages a second, or before a big campaign | — | GAP |
 | 50.33 | The card's two prices without a search, after a service, after a name; an offer for hours that are over or full today | The kind's most common; the searched one first; as without; `offerFreeToday` false | CLI `theTwoPrices…` | OK-tested |
 | 50.32 | The read copy is stopped while lists come in | The main database answers (as `GET /salons`, the same `ReadCopy`) | the older list's tests | OK |
 
