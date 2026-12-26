@@ -978,7 +978,7 @@ shop's number, never changed. The owner's `linkCode` is in `GET /shops/me` (null
 A salon on Grow, Pro or the free trial can send its own card with its come-back reminders (`NEXT_VISIT`) and birthday wishes
 (`BIRTHDAY`), in the app only, never on WhatsApp. **The apps draw it**; the server keeps a design's number (0 to 9, the same
 in both apps' `src/cards`; a number is never given to another drawing), a ready line's code or the owner's own words, one of
-the salon's approved photos, "made with AI", one social media link and "Show my number". A ready line reaches each reader in
+the salon's approved photos, "made with AI" and "Show my number" (the number stands on the salon's page, never on a card). A ready line reaches each reader in
 their language, his own words as typed.
 
 - **Versions** (`salon_cards`): a row's content never changes (but for the number, a switch), and a change is another row, so a message keeps the card it
@@ -991,17 +991,16 @@ their language, his own words as typed.
   a spa; `SERVICES` with two services or more, `BRIDAL` with a bridal one. If that, or the photo, isn't true any more when a
   message goes, it is put right then (`CardLine.trueFor`, the front photo). Own words: at most 100 characters, the rules of a
   message's line. They, and his own picture (design 0), are checked first: "Own pictures and words" below.
-- **The link** (`SocialLink`): only its text is read, the server never opens it. `https`, a site and a kind of page on the
-  list, so no redirect page of theirs gets through; what is kept is a clean address built from the parts we knew. No short
-  links but `youtu.be`, `fb.watch` and Facebook's own share links. None on a birthday card, nor a number.
+- **No link and no number on a card** (taken out in V308). `POST /salon/cards/link` answers 400 `CARD_LINK` whatever is sent, and a
+  `link` or `services` sent with a card is left out; `link` and `phone` in the answers are always null, for apps installed before.
+  `showPhone` left out keeps what he had said.
 - **With the message** (`WalkInWhatsApp`): its address ends with `card=<id>` (`MessageCards`), in the push too. The title and
   text are complete without the card, for older apps; the salon's own line is left out beside a card. The messages list has
-  `card`; `GET /me/cards/{id}` adds the link and the number.
+  `card`; `GET /me/cards/{id}` is the same, full screen.
 - **What a customer sees later:** the card as it was sent. Not drawn any more (`available: false`) when our team took it off,
-  the salon isn't live, or it has another owner. The number goes at once from every card when he switches it off. A photo
+  the salon isn't live, or it has another owner. A photo
   customers may not see any more isn't shown.
-- **Totals for the owner:** people in the last 30 days, rounded (`PrivateTotal`; below 5 no number): shown to, opened, opened
-  the link, tapped Call, then booked (a booking made within 14 days after seeing it, not cancelled). Without the salon's own
+- **Totals for the owner:** people in the last 30 days, rounded (`PrivateTotal`; below 5 no number): shown to, opened, then booked (a booking made within 14 days after seeing it, not cancelled). Without the salon's own
   people. Counted up to the last midnight (India), so they change once a day: "10 or more" just after Asha booked would name her; for
   the same reason a booking cancelled today counts till midnight. Kept till then (1 to 3 s for the biggest salon). One row a person and
   message; each step is written once. Kept 90 days, deleted with the account.
@@ -1010,12 +1009,12 @@ their language, his own words as typed.
   One card's count starts anew after a day without. The chat only tells whoever
   holds the ticket that somebody wrote; so support people and super admins get a notification of their own on the admin website,
   and the super admins an email within a minute (`CardReports`), at any hour, whatever the reason chosen. Never who told us. Support people and super
-  admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture,
-  words or link; the owner is told why in his language (`SALON_CARD_OFF`), and can't choose that part again. `put-back` undoes
+  admins take a card off everywhere at once (`/admin/salon-cards`), with every other of that salon with the same picture
+  or words; the owner is told why in his language (`SALON_CARD_OFF`), and can't choose that part again. `put-back` undoes
   a mistake.
 - **Hidden until our team has looked** (`CardHides`, V292). Whoever says a card "isn't right to show" doesn't see it any more, at
   once. For everybody it hides (`hidden_at`) within a minute when three different customers said so in 30 days, or when one said so
-  of the owner's own picture and nobody looked for an hour. Only a card with something of his own on it (picture, words, link); a
+  of the owner's own picture and nobody looked for an hour. Only a card with something of his own on it (picture, words); a
   ready one is ours. Every version with the same is hidden, a new one too. Meanwhile its messages go with words only, the web page
   drops it, the public copy goes, he reads `HIDDEN`, and it is no refusal. Hidden ones come first in our team's list. "It's fine"
   shows it again and starts the count anew: who told us before doesn't count twice, but somebody new does, and one new person's
@@ -1025,9 +1024,8 @@ their language, his own words as typed.
   is enough (they may be in the photo), not among the three; nor who was found wrong at two moments in the time
   reports are kept. The three must have been on Clozest for seven days when they told us, or have a kept booking. The one who
   hides a picture alone may be new, but does so once a day, and it reaches only cards with that same picture, not those that share its
-  words or link (`hidden_alone`); once there are three, those too. A report on an ad, which anybody near can open, hides his messages'
-  cards only for the same own picture.
-- **"It's fine" is said of what our team saw:** that card, and those whose own picture, words and link are each the same or not
+  words (`hidden_alone`); once there are three, those too.
+- **"It's fine" is said of what our team saw:** that card, and those whose own picture and words are each the same or not
   there; what was said before of the others doesn't hide it again. A picture beside the same words stays hidden, with its report. `put-back` clears the reports on what it puts back.
 - **What our team must look at** (`/admin/salon-cards/waiting`, 50 a page, with the total): "isn't right to show" that nobody looked at
   first, hidden or not; then every hidden card, also when its reports have gone with an account; then the others. The
@@ -1038,7 +1036,7 @@ their language, his own words as typed.
 - **The owner** gets one notice (`SALON_CARD_HIDDEN`, six languages): we are checking it, usually by tomorrow, he can write to us. Never who,
   nor how many. With fewer than 5 people who got or saw it, no notice: he could work out who. His page says `HIDDEN` either way.
 - **Only the number** (`PUT /salon/cards/{kind}/phone`): on the card he has and the one being checked, which goes on being checked.
-- **Closed or handed over:** the cards end (`ended_at`), words and link are emptied (a closed salon's go into the locked
+- **Closed or handed over:** the cards end (`ended_at`), its words are emptied (a closed salon's go into the locked
   copy), and the new owner starts without any. Only a card its present owner chose is ever read.
 - `SalonCardCleanupJob`, every hour: rows over 90 days old, then versions nobody can see (one taken off stays a year).
 - **A customer's list** is told "nothing changed" for up to 15 minutes, so the small picture of a salon just suspended, closed
@@ -1048,11 +1046,11 @@ their language, his own words as typed.
 
 | Call | Who | |
 | --- | --- | --- |
-| `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `PUT /{kind}/phone`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `CARD_LINK` (`details.reason`), `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
+| `GET /api/v1/salon/cards`, `PUT /{kind}`, `PUT /{kind}/on`, `PUT /{kind}/phone`, `DELETE /{kind}`, `POST /link` | the owner (403 `OWNER_ONLY`) | 409 `PLAN_FEATURE`, `CARD_TAKEN_OFF`; 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `PHOTO_NOT_APPROVED`; 404 `NO_CARD` |
 | `GET /api/v1/me/cards/{id}`, `POST /me/cards/seen`, `POST /me/cards/{id}/report` | the person it went to | 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
 | `GET /api/v1/admin/salon-cards?shopId=` or `?shopCode=`, `/waiting?page=`, `/reported` (its first page), `/taken-off`, `POST /{id}/fine`, `/{id}/take-off`, `/{id}/put-back` | support people, super admins (403 `SUPPORT_ONLY`) | never who reported. `fine` puts away what was reported until `lastReportAt`; a later report brings the card back; `lastReportAt` null for a hidden card without any. `taken-off`: by our team in the last 30 days, one a take-off, for undoing it; 409 `PICTURE_LOCKED` on `put-back` |
 
-**On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one) and `link`. A card's
+**On the salon web page:** `card` (with the lasting link of its photo's public copy, never a signed one); `link` is always null. A card's
 photo is always one of the salon's approved ones, so it has its copy already, and loses it when it is taken off the salon.
 Stopped, taken off, on Start or while bookings are paused, the card is out of the answer within half a minute, and off the
 page once the website's own copy runs out (5 minutes at most). A photo said to be made with AI is never `previewPhotoUrl`,
@@ -1154,61 +1152,14 @@ flowchart LR
 | `GET /api/v1/admin/salon-cards/checks`, `/checks/{id}`, `POST /checks/{id}/yes`, `/no`, `/show`, `/lock`, `/checks/allow/{shopId}`, `/{cardId}/lock` | support people, super admins | 404 `CHECK_NOT_FOUND`; 409 `CHECK_OVER`, `SALON_LOCKED` |
 | `POST /api/v1/admin/salon-cards/locked/{pictureId}/unlock` | super admins (403 `SUPER_ADMIN_ONLY`) | 409 `NOT_LOCKED` |
 
-### Ads of salons nearby (V293)
+### "Featured nearby" is gone (V293 to V308)
 
-A third kind of card, `NEW_PEOPLE`: a salon's ad for people near it who haven't booked it on Clozest. On Pro and in the free
-month. It is made, checked, taken off and reported as the other two (`/salon/cards/NEW_PEOPLE`), with designs of its own: 20, the
-salon's photo, and 21, up to three of its services with their prices, or his own picture (0). It goes with no message: people get
-it from `/featured`. Every answer there is an ad, and the apps say so on each.
-
-- **Who gets which** (`SalonAds`): ads of salons within 2 km of the place the person chose, with the list's filters, that take
-  bookings and have somebody to book; not one they booked before (whatever came of it), saved, stopped, hid, work in, or of which
-  they said that a card isn't right to show, also one in their messages. Nothing
-  else about them is used.
-- **Only who agreed** (`AdsConsent`) to a version of the customer app's policy that names ads: `POLICY_ADS_VERSION`. Everybody else gets
-  `ad: null` and an empty list, and nothing is written for them. Empty, as it is by default: nobody. Owners make their ads before that day.
-- **Whose turn it is** (`AdTurn`) is worked out from the person, the salon and India's day, so every server says the same and
-  nothing is counted or locked: the one they saw today stays till midnight; then those they haven't seen, in an order drawn anew
-  each day for each person; then the one seen longest ago. A salon's size, age, plan, distance or a changed ad play no part, and
-  nothing can be paid for. On Home the first two salons of the list below wait until
-  no other ad is there, seen or not, so all this holds among the others first; one without a free time for a week is passed over,
-  however many there are. "See all" has everybody: not seen first, then the last seen.
-- **The salon list knows nothing of it:** nearest first, whatever the plan.
-- **Prices** are never kept: read from the salon's list each time; one that is really lower in an offer comes with that offer
-  and the lowest price of the 30 days before it. A service off his list, or that nobody there does, is off the ad, and he can't
-  choose it; without any price left the opened ad isn't available.
-- **Seen** is told by the phone after three seconds on the screen (`POST /featured/seen`): one row a person and salon
-  (`salon_ad_seen`), written once a day. That the phone was sent the ad isn't checked: it names its own place anyway, and an
-  account counts once a salon. Nobody who owns or works at a salon
-  counts. The numbers can still be made up with many accounts: never use them for an order, a price or a promise.
-- **His number**, when he shows it, comes with the opened ad and the salon's page: of 100 salons a person a day, both together
-  (`OwnerNumbers`); then, or while Redis doesn't answer, they open without it.
-- **What the owner sees:** the totals of his other cards, rounded and up to midnight the same way; `fewPeople` until 100 people saw it in 30 days;
-  `tryAnother` when 100 or more saw it as it looks now and fewer than 5 of them then booked. Never who.
-- **Kept a minute, asked again when shown** (`NearbyAds`): the salons around, by squares of about a kilometre, the same for
-  everybody there. Taken off, stopped, paused or changed, an ad is gone at once all the same, as the few that are shown are read
-  again; a changed plan and a new ad take up to a minute. At most 5 squares are read at once on a
-  server (`app.salon.ads.reads-at-once`), so made-up places can't keep the database busy: beyond that no ad on Home, 503 `SERVICE_BUSY` on
-  the list.
-- **Reports** are rows of `salon_card_sends`, so our team finds them in the same list and nothing is new for it.
-- `SalonCardCleanupJob`: what was seen goes 90 days after the last time, and at once (within the hour) with what was hidden when
-  the salon closed. Both go with an account; hidden ads stay hidden until undone.
-- **Under load**, measured on a small machine (2 cores) with 300,000 people, 2,000 salons and 12 million rows of ads seen: what
-  is the person's own, one statement, 1.8 ms at 4,500 a second; a showing written, 5.4 ms at 5,900 a second, the same when all
-  are of one salon (no key to `shops`: they would lock its row together); an owner's totals 36 ms, for the biggest salon 0.4 to 0.6 s,
-  kept till midnight; a round of the
-  clean-up with nothing to do 21 ms. The rows take 2.3 GB with their indexes.
-  All of it reads the main database. If Home gets heavy, the person's own (`SalonAdStore.hers`), the ads (`SalonOwnCardStore.ads`) and
-  the salons' versions go to the read copy first. While Redis is down each opening of Home waits up to a second for it, and
-  leaves a line in the log.
-
-| Call | Who | |
-| --- | --- | --- |
-| `GET /api/v1/featured?lat=&lng=` (`category`, `level`) | signed in | `{ad, more}`; one ad or null. 60 a minute, apart from the salon reads |
-| `GET /api/v1/featured/all` (also `after`, `asOf`) | signed in | 20 a page; `asOf` and the last salon for the next |
-| `GET /api/v1/featured/{cardId}`, `POST /featured/{cardId}/report` | signed in | `available: false` once it isn't the salon's ad any more; 404 `CARD_NOT_FOUND`; 429 `TOO_MANY_REPORTS` |
-| `POST /api/v1/featured/seen`, `PUT`/`DELETE /featured/hidden/{salonId}` | signed in | safe to repeat; 404 `SALON_NOT_FOUND` |
-| `/api/v1/salon/cards/NEW_PEOPLE` | the owner | `services` for design 21; 409 `PLAN_FEATURE` below Pro |
+Until V308 a third kind of card, `NEW_PEOPLE`, was a salon's ad for people near it. The ads, who saw or hid which, the link and the
+"Call" on cards are deleted, with their pictures (the clean-up job), the plan's third card and `POLICY_ADS_VERSION`. **Installed customer
+apps still ask for them**, and get nothing (`SalonAdController`; nothing is read or kept): `GET /featured` `{ad: null, more: false}`,
+`/featured/all` `{ads: [], asOf, more: false}`, `/featured/{id}` and its report 404 `CARD_NOT_FOUND`, `/featured/seen` 204, hiding and
+undoing `{hidden}`. `GET /salon/cards` has two cards, so an installed partner app shows two; `prices` is an empty list. Delete the
+controller and these fields once the oldest app let in doesn't ask any more. Pro keeps everything else it has.
 
 ## Salon offers
 
@@ -2300,9 +2251,6 @@ app and as a push, opening `/terms`.
   set up (the trials move then): otherwise the notice, the policy pages and the consent prompts disagree. Set the
   three variables in Railway before deploying if the day isn't 2026-12-17. That was the three plans' go-live: a later
   policy date (2026-12-25) moves the two policy versions and both apps' `policiesUpdated`, never `RELEASE_DATE`.
-- **Ads start with the policy that names them.** When that text goes live, `POLICY_ADS_VERSION` gets the same date as
-  `POLICY_CUSTOMER_VERSION`, once: later changes of the policy leave it alone. Not set, or later than the policy in force,
-  nobody sees an ad (a line in the log at start says so).
 
 ## Run it on your laptop
 
@@ -4978,7 +4926,7 @@ still waiting is cancelled). The booking's row is locked before any barber's, as
 minutes (the job marks once a minute), at most 24 hours after its start. Anything else: the walk-in is added and nothing else changes.
 The booking stays `CANCELLED_BY_SALON` / "No-show undone" for installed apps; `appointments.late_booking_id` on the walk-in says why.
 These are left out of the history's counts and our own daily `visits` by status (`NOT_CAME_LATE`), and still count as brought by
-an offer, a card or an ad (`NOT_CANCELLED`): she booked and came. Whatever waited to be sent about the booking is cancelled.
+an offer or a card (`NOT_CANCELLED`): she booked and came. Whatever waited to be sent about the booking is cancelled.
 
 | Call | Now | What the apps should do |
 | --- | --- | --- |
@@ -4996,6 +4944,17 @@ an offer, a card or an ad (`NOT_CANCELLED`): she booked and came. Whatever waite
 | `GET /salon/day` | adds `mayAddWalkIns`, for the caller, also with `since`; tags from before it match nothing | partner app: no need to ask `/salon/walk-ins/prices` for that |
 | a customer's booking | adds `cancelReasonCode` (`NO_SHOW_UNDONE` or null); `cancelReason` stays "No-show undone" | customer app: its own words for the code |
 | messages `SHOP_APPROVED`, `SHOP_NOT_APPROVED` | "Your salon ..." to a salon; the types stay | none |
+
+### API changes without "Featured nearby" and links on cards (V308; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `/featured…` | nothing: `{ad: null, more: false}`, an empty list, 404 `CARD_NOT_FOUND`, 204 | customer app: take it out |
+| `GET /salon/cards` | two cards; no `fewPeople`, `tryAnother`, `pricesOn`, `card.services`; `prices` empty; `openedLink`, `tappedCall`, `card.link` null; never `PAUSED` or `NOT_BOOKABLE` | partner app: take out the third card, the link and Call |
+| `PUT /salon/cards/{kind}` | `link` and `services` are read and left out; `showPhone` left out keeps what it was; `NEW_PEOPLE` 400 | partner app: stop sending them |
+| `POST /salon/cards/link` | always 400 `CARD_LINK` | partner app: take it out |
+| `GET /me/cards/{id}`, `GET /web/salons/{id}` | `link` and `phone` always null | customer app, website: take them out |
+| `POST /admin/salon-cards/{id}/take-off` | reason `LINK` is refused (400) | admin app: take it out |
 
 ### API changes for reports on cards (V294; deploy the backend first)
 
@@ -6157,6 +6116,13 @@ Rolling back with a partner app out that sends `lateBookingId`: that walk-in is 
 **V295** (walk-ins with an invitation): a column with a constant default on `shop_invites` (no rewrite). An older server ignores it:
 invitations accepted while it runs give no walk-in access. **Rolling back** to a server from before V295 with a partner app out that
 sends `walkIns`: every invitation sent with it is refused (400), so the partner app goes back first.
+
+**V308** (no ads, no link or Call on cards): empties `salon_ad_seen` and `salon_ad_hides`, deletes the cards of kind `NEW_PEOPLE` with
+their reports and checks (a refusal goes on counting), empties the links, and narrows the kinds in a check on `salon_cards` (a small
+table). **There is no way back for the data.** An older server, meanwhile or after a rollback, runs on: it finds no ads, and saving one there
+fails (500). The two tables, `salon_cards.link*`, `services` and `salon_card_sends.link_at`, `called_at` stay for it, and are dropped in the release after
+(what an older server wrote into them meanwhile goes then).
+`POLICY_ADS_VERSION` in Railway does nothing any more: take it out.
 
 **V294** (reports on cards): nullable columns and one with a constant default on `salon_card_sends` and `salon_ad_seen` (no rewrite),
 one update of the rows with a report, a column with a constant default on `salon_cards`, indexes on the few hidden cards and the few reports. An older server ignores them.

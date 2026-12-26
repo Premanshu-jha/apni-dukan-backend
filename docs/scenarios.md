@@ -1942,7 +1942,7 @@ Tests: `WPI` = `SalonWebPageIntegrationTest`, `WPT` = `SalonWebPageTest`, `WDT` 
 
 ## 42. Salon cards (V290; `feat/part-c-cards-2026-12` on `feat/part-c-2026-12`)
 
-Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `SLT` = `SocialLinkTest`, `CST` = `CardSalonTest`, `CWT` = `CardWordsTest`, `WPI` = `SalonWebPageIntegrationTest`, `PPI` = `PublicPhotosIntegrationTest`.
+Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `CST` = `CardSalonTest`, `CWT` = `CardWordsTest`, `WPI` = `SalonWebPageIntegrationTest`, `PPI` = `PublicPhotosIntegrationTest`.
 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
@@ -1950,13 +1950,10 @@ Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `SLT` = `SocialLinkTest`, `CST` =
 | 42.2 | A card chosen, the same again (a double tap), changed while on | Kept whole; nothing written; "On since" stays, one card a kind | OCI `aCardIsKeptWhole…` | OK-tested |
 | 42.3 | Words with a phone number (also spelled apart, in Hindi digits, behind a hidden joiner), a link, over 100 characters, two lines | 400 `CARD_WORDS_PHONE`, `CARD_WORDS_LINK`, `VALIDATION_FAILED` | CWT all, OCI `whatDoesntFit…` | OK-tested |
 | 42.4 | Telugu words typed with joiners | Kept as typed | CWT `ordinaryWords…` | OK-tested |
-| 42.5 | A birthday design on the other card, number 0 or an unknown one, a link or his number on a birthday card, line and words together | 400 on that field | OCI `whatDoesntFit…` | OK-tested |
+| 42.5 | A birthday design on the other card, number 0 or an unknown one, his number on a birthday card, line and words together | 400 on that field | OCI `whatDoesntFit…` | OK-tested |
 | 42.6 | A line of another kind of salon; `SERVICES` with one service; `BRIDAL` without; chair or pole for a spa | 400 on `line` or `design` | OCI `theLinesFollow…`, CST `eachKind…` | OK-tested |
 | 42.7 | Another salon's photo, or one our team hasn't approved | 400 `PHOTO_NOT_APPROVED` | OCI `whatDoesntFit…` | OK-tested |
-| 42.8 | A link to each of the ten sites, with tracking, from the phone's site, a name alone | A clean address of the site; says which app it opens | SLT `aKnownPage…`, OCI `theLinkIsRead…` | OK-tested |
-| 42.9 | A site's own redirect page, a login, its home page, `..`, `%`, two ids | `NOT_THIS_PAGE` | SLT `theRightSite…` | OK-tested |
-| 42.10 | `youtube.com@evil.com`, a port, a look-alike or hidden letter, `javascript:`, two lines | `NOT_A_LINK` | SLT `notALink…` | OK-tested |
-| 42.11 | `youtube.com.evil.com`, a site in the query, another subdomain; bit.ly; `http`; WhatsApp | `NOT_SOCIAL`, `SHORT_LINK`, `NOT_HTTPS`, `WHATSAPP` | SLT `anotherWebsite`, `theOtherReasons…` | OK-tested |
+| 42.8 | A card with a link, from an app installed before | None since V308 (44.3) | OCI `whatAppsInstalledBefore…` | OK-tested |
 | 42.12 | A helper, a customer, nobody signed in, another owner | 403, 404, 401; his own salon only | OCI `onlyTheOwner…` | OK-tested |
 | 42.13 | Two phones save at once | One of the two cards, whole | OCI `ofTwoPhones…` | OK-tested |
 | 42.14 | The trial or plan ends; Grow again; Pro | `PLAN`: saved, no reminder; may be stopped, not changed; goes again by itself | OCI `onStart…` | OK-tested |
@@ -1968,22 +1965,21 @@ Tests: `OCI` = `SalonOwnCardsIntegrationTest`, `SLT` = `SocialLinkTest`, `CST` =
 | 42.20 | A service named on it, or its photo, goes before a message is sent | "Time for a fresh look?", the front photo, without "Made with AI" | OCI `whatWasTrue…` | OK-tested |
 | 42.21 | Its photo is taken down after it was sent | The card without a photo | OCI same | OK-tested |
 | 42.22 | Somebody else's card: opened, counted, reported | 404, ignored, 404 | OCI `nobodyElses…` | OK-tested |
-| 42.23 | Seen, opened, link, Call: twice, out of order, from two phones | Each once; the later ones imply the earlier | OCI `eachStep…` | OK-tested |
+| 42.23 | Seen, opened (also "link" and "Call" of an app installed before: counted as opened): twice, out of order, from two phones | Each once; the later ones imply the earlier | OCI `eachStep…` | OK-tested |
 | 42.24 | 4 people, 5, 12; booked, cancelled since, before seeing it, after 14 days; 31 days later | No number, 5, 10; only the bookings that count; no number | OCI same | OK-tested |
 | 42.25 | 51 cards in one call, none, an unknown step, 61 calls a minute | 400, 400, 400, 429 | OCI `aBatch…` | OK-tested |
 | 42.26 | "Tell us" twice at once, then with another reason | One message in her chat; the salon isn't told | OCI `tellUs…` | OK-tested |
 | 42.27 | An 11th card reported in 24 hours | 429 `TOO_MANY_REPORTS`; one already told is fine | OCI `tenReports…` | OK-tested |
 | 42.28 | Our team takes a card off | Gone for everyone at once, in every version with that part, also from a list the app kept; the messages stay; the owner is told once, in Hindi | OCI `ourTeam…` | OK-tested |
-| 42.29 | He chooses the same link again; another; the take-off was a mistake | 409 `CARD_TAKEN_OFF`; fine; seen again | OCI same | OK-tested |
-| 42.30 | Taken off for a link it doesn't have; by the owner, a customer, a field agent | 400; 403 | OCI `aReason…`, `ourTeam…` | OK-tested |
+| 42.29 | He chooses the same words again; another; the take-off was a mistake | 409 `CARD_TAKEN_OFF`; fine; seen again | OCI same | OK-tested |
+| 42.30 | Taken off for a picture or words it doesn't have, or for a link; by the owner, a customer, a field agent | 400; 403 | OCI `aReason…`, `ourTeam…` | OK-tested |
 | 42.31 | The salon is suspended and back | Hidden, then as before | OCI `aSuspended…` | OK-tested |
-| 42.32 | The salon closes | Cards end; words and link in the locked copy only | OCI `aClosed…` | OK-tested |
+| 42.32 | The salon closes | Cards end; words in the locked copy only | OCI `aClosed…` | OK-tested |
 | 42.33 | The salon is handed over; also by an older server | The new owner has none, and no card shows either owner's number | OCI `theNextOwner…`, `aCardAnOlderServer…` | OK-tested |
 | 42.34 | A customer deletes their account | Every card they got goes | OCI `aDeletedAccount…` | OK-tested |
 | 42.35 | 89 days, 91 days | There; gone, also before the clean-up runs; unused versions go | OCI `afterNinety…` | OK-tested |
 | 42.36 | His own words are rude, or name another salon | Refused before anyone sees them (see 43) | OPI `wordsThatName…` | OK-tested |
-| 42.37 | A page behind a link turns private or bad later | We don't open links: only "Tell us" catches it | by reading | N/A-v1 |
-| 42.38 | Someone opens the salon's web page while his card is on; only a birthday card; stopped, Start, paused, taken off | The card and its link; none; none within half a minute, and back by itself | WPI `theCardForTheNextVisit…` | OK-tested |
+| 42.38 | Someone opens the salon's web page while his card is on; only a birthday card; stopped, Start, paused, taken off | The card; none; none within half a minute, and back by itself | WPI `theCardForTheNextVisit…` | OK-tested |
 | 42.39 | The card's photo on the web page: before its copy is up, after, taken away since | No photo; the public copy; the front one | PPI `theCardShows…` | OK-tested |
 | 42.40 | The front photo was ticked "made with AI", on either card, or found by us; it stands in for one taken away | The card says so; WhatsApp's preview takes another photo | PPI same, `aPhotoMadeWithAi…`; OCI `theFrontPhoto…` | OK-tested |
 | 42.41 | A reported card is fine; somebody tells us again; a report came while our team was looking; two people tap | Off the list; back on it; it stays; the first one's name is kept | OCI `aReportedCardThatIsFine…` | OK-tested |
@@ -2022,7 +2018,7 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.22 | A mistake in our code tries to show an unchecked card | The database refuses | OPI `theDatabaseItself…` | OK-tested |
 | 43.23 | "Is this a mistake?", twice, and again after our team's no | Our team's list, once; 409 `NOTHING_REFUSED` | OPI `heAsksOnce…` | OK-tested |
 | 43.24 | Our team says yes, or no with a reason; for a part that wasn't checked; two people at once | On, or refused with it; 400; the first stays, the other 409 `CHECK_OVER` | OPI same, `ofTwoPeople…`; roles: `onlySupportPeople…` | OK-tested |
-| 43.25 | A card of his is taken off, for its picture or its link, while one with the same is being checked; our team says yes to it | Only that card ends, no strike; the same picture elsewhere goes on; put-back ends it; 409 `CARD_TAKEN_OFF` | OPI `whatOurTeamTookOff…`, `aBadLink…`, `ourTeamsYesDoesnt…` | OK-tested |
+| 43.25 | A card of his is taken off, for its picture or its words, while one with the same is being checked; our team says yes to it | Only that card ends, no strike; the same picture elsewhere goes on; put-back ends it; 409 `CARD_TAKEN_OFF` | OPI `whatOurTeamTookOff…`, `wordsTakenOffMeanwhile…`, `ourTeamsYesDoesnt…` | OK-tested |
 | 43.26 | Made with AI: ticked, said by the file, found by the check, added by our team | Every card with that photo says so, also where it was sent; only his own tick can be undone | OPI `madeWithAi…`, `ourTeamAdds…`, AMT | OK-tested |
 | 43.27 | An 11th check in a day, a 41st in 30 days; a ready card then | 429 with `per`; fine | OPI `tenADay…` | OK-tested |
 | 43.28 | Five refusals and take-offs in 30 days; dark photos | Stopped until our team allows it; don't count; after 30 days none counts | OPI `fiveRefusals…`, `refusalsCount…` | OK-tested |
@@ -2063,16 +2059,15 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.63 | A day to share: a short service would fit, the first one doesn't | Not free, as the salon's web page says | `SalonDashboardIntegrationTest.aDayIsFree…` | OK-tested |
 | 43.64 | A customer says a card isn't right to show; "something else" | Gone for that person at once, also when it comes again; nothing changes | OCI `whoeverToldUs…` | OK-tested |
 | 43.65 | Two, then three different customers say so; the same on a ready card | Seen; hidden for everybody within a minute, the reminder goes with words only, `HIDDEN`; never | OCI `threeDifferent…` | OK-tested |
-| 43.66 | He changes the line on a hidden card; takes the link off | Still hidden; seen | OCI `threeDifferent…` | OK-tested |
+| 43.66 | He puts the words of a hidden card on another drawing; chooses a ready line instead | Still hidden; seen | OCI `threeDifferent…` | OK-tested |
 | 43.67 | Our team says "It's fine"; the same three tell us again; three others | Seen again; seen; hidden | OCI `threeDifferent…` | OK-tested |
 | 43.68 | One customer says so of his own picture at night, and nobody looks for an hour; again after "It's fine"; somebody new does | Hidden, its public copy too, no strike; seen; hidden after a new hour | OPI `hisOwnPictureHides…` | OK-tested |
 | 43.69 | "It's fine" and hiding at the same moment | One after the other: the salon's rows are held | by reading | OK-untested |
-| 43.70 | He switches off "Show my number" while a new photo is being checked | Only the number goes, from both; the photo goes on being checked and brings no number back | OCI `onlyTheNumber…` | OK-tested |
+| 43.70 | He switches off "Show my number" while a new photo is being checked | Only the number goes, from the salon's page; the photo goes on being checked and brings no number back | OCI `onlyTheNumber…` | OK-tested |
 | 43.71 | A star on the wall behind the chair, five times | Refused, no strike | CRT `anHonestBad…` | OK-tested |
 | 43.72 | "Only 100 metres from the station", "12 shades" | Fine | PWT `anAppAnApple…` | OK-tested |
-| 43.73 | Our team says "It's fine" to a harmless drawing with the same words, or link, as his own picture that is hidden | The drawing is seen again; the picture stays hidden, on the list, with its report | OPI `whatOurTeamDidnt…` | OK-tested |
+| 43.73 | Our team says "It's fine" to a harmless drawing with the same words as his own picture that is hidden | The drawing is seen again; the picture stays hidden, on the list, with its report | OPI `whatOurTeamDidnt…` | OK-tested |
 | 43.74 | A rival, a rival's helper, somebody found wrong twice, two accounts of this week, and two customers say so; then one of the new ones was served somewhere | Our team hears of all; seen; hidden | OCI `whoseWord…` | OK-tested |
-| 43.75 | Strangers report the ad; his reminder has the same link | Only the ad hides | OCI `reportsOnAnAd…` | OK-tested |
 | 43.76 | A new account reports two own pictures and nobody looks; the owner of another salon does; a helper of another salon does | One hides, the other a day later; none; it hides | OPI `onePersonHides…`, `aHelpersWord…` | OK-tested |
 | 43.77 | Whoever told us deletes the account, or 90 days pass, while the card is hidden | It stays on our team's list; "It's fine" works | OCI `aHiddenCardStays…` | OK-tested |
 | 43.78 | Our team puts a card back that three people had told us of | It isn't hidden again a minute later | OCI `whatWePutBack…` | OK-tested |
@@ -2081,57 +2076,27 @@ Tests: `OPI` = `OwnCardPicturesIntegrationTest`, `CRT` = `CardCheckRulesTest`, `
 | 43.81 | "Something else: a nude of me"; then the right reason; then "is somebody there?" | An email each time; the hour goes on from when she first said it isn't right; 10 a day in all | OPI `ourTeamHears…`, OCI `sheCanTellUsAgain…` | OK-tested |
 | 43.82 | A card hides that four, or five, people got | `HIDDEN` and no notice; one notice in his language, without a number | OCI `theOwnerIsTold…` | OK-tested |
 | 43.83 | Asha is the tenth who booked, today; the fifth cancels today | He sees it tomorrow | OCI `eachStepCounts…` | OK-tested |
-| 43.84 | One person reports his picture; the ad has the same words, or link; his birthday card the same picture; then two more people | An hour later both cards with the picture hide, the ad not; with three, the ad too | OPI `whatOurTeamDidnt…` | OK-tested |
+| 43.84 | One person reports his picture; his birthday card has the same words, an earlier card the same picture; then two more people | An hour later both with the picture hide, the birthday card not; with three, that too | OPI `whatOurTeamDidnt…` | OK-tested |
 | 43.85 | One person reports three reminders with one card; two in one month and one in the next | Seen; seen | OCI `onePersonThree…`, `threeOver…` | OK-tested |
 | 43.86 | She reported two reminders with one card, and it was fine | One mistake: her word counts for other cards | OCI `oneFineIsOne…` | OK-tested |
 | 43.87 | We found his drawing fine that she reported; then her own photo comes with the same words | Her report hides it after an hour | OPI `herWordAbout…` | OK-tested |
 | 43.88 | While his picture is hidden he takes out a copy with a pixel less that passed last week | A person looks; the hidden one itself stays hidden | OPI `aSpareCopy…` | OK-tested |
 | 43.89 | She writes ten times about one card, and once more two days later, then about another | Eleven on one day: 429; later it counts anew | OCI `sheCanTellUsAgain…` | OK-tested |
 
-## 44. Ads of salons nearby (V293; `feat/part-d-2026-12` on `feat/part-c-own-photo-2026-12`)
+## 44. "Featured nearby" is gone (V308)
 
-Tests: `SAI` = `SalonAdsIntegrationTest`, `ATT` = `AdTurnTest`, `CST` = `CardSalonTest`, `OPI` = `OwnCardPicturesIntegrationTest`.
+The ads of V293 and their rows were deleted. What is left is what installed apps still ask.
 
 | # | Scenario | What happens | Test | Verdict |
 | --- | --- | --- | --- | --- |
-| 44.1 | An owner on Pro chooses the salon's photo, a line, his number and page | On; people near him get it; the number is on his page too | SAI `heMakesIt…` | OK-tested |
-| 44.2 | Another card's design or line, a price in his words, services of another salon, one twice, more than three | 400 with the field, or `CARD_WORDS_PRICE` | SAI `whatDoesntFit…`, CST | OK-tested |
-| 44.3 | He shows three prices, then changes one, publishes an offer, switches a service off, switches all three off | The new price at once; both prices with the lowest of 30 days; off the ad; his first services | SAI `thePricesAre…` | OK-tested |
-| 44.4 | The free month ends, he moves to Grow, comes back to Pro | Not shown within a minute, saved, `PLAN`; opened: gone at once; again by itself | SAI `onlyOnPro…` | OK-tested |
-| 44.5 | He stops it | Gone at the next opening of Home | SAI `onlyOnPro…` | OK-tested |
-| 44.6 | He pauses bookings; nobody works there any more; nobody has a free time for a week; suspended | Not shown, `PAUSED`, by itself again after; `NOT_BOOKABLE`; passed over on Home (`more` true), still in the list; gone | SAI `aSalonNobody…` | OK-tested |
-| 44.7 | His own picture | Checked first, as on the other cards; until then nobody sees it, people get the one before | OPI `hisOwnPictureOnTheAd…` | OK-tested |
-| 44.8 | She booked there, also if cancelled; saved, stopped or hid it; works there | Never that ad; undone, it comes back | SAI `neverOneThat…` | OK-tested |
-| 44.9 | She came as a walk-in only | She may get it: the ad says "haven't booked it on Clozest" | by reading | OK-untested |
-| 44.10 | 1.99 km and 2.02 km away; a kind picked in the filter; the ad's salon is one of the first two in the list | In and out; only that kind; another one first, that one if there is no other | SAI `withinTwo…` | OK-tested |
-| 44.11 | An ad or a plan, and the salon list | The same order | SAI `theSalonList…` | OK-tested |
-| 44.12 | 20,000 people, 10 salons | Each salon first for a tenth of them | ATT `everySalon…` | OK-tested |
-| 44.13 | Eight days, four salons; two servers | A new one each day, all four before any again, in the same order; the same all day | SAI `salonsTakeTurns…`, ATT | OK-tested |
-| 44.14 | He keeps changing his ad to be shown more | His turn stays where it was | SAI `changingAnAd…` | OK-tested |
-| 44.15 | She has the ad open or in the list while he changes or stops it | "This card isn't available now", with the salon's name | SAI `changingAnAd…` | OK-tested |
-| 44.16 | 45 ads, seen while she pages | Three pages, each ad once, those seen before last | SAI `everyAdIs…` | OK-tested |
-| 44.17 | A second page after midnight, or a day later | The first page's order; 400 after a day: read again | SAI `everyAdIs…` | OK-tested |
-| 44.18 | One ad only; none | `more: false`; `ad: null` | SAI `heMakesIt…` | OK-tested |
-| 44.19 | The same showing from two phones at once, and again | One row, one count | SAI `salonsTakeTurns…` | OK-tested |
-| 44.20 | Views sent for a card that is no ad, a stopped one, by his own helper | Not counted | SAI `whatIsntAnAd…`, `theOwnerSees…` | OK-tested |
-| 44.21 | 0, 99, 100 people saw it; 4, then 5 of them booked | "fewer than 5", 90, 100; "try another" at 100 with 4; not with 5; another design: its hundred begin anew | SAI `theOwnerSees…` | OK-tested |
-| 44.22 | She tells us about it with two taps; our team takes it off, puts it back; she tells us again with the reason she meant | One message, in our team's list; gone within the kept minute too; back once he turns it on; gone for her | SAI `aReportedAd…` | OK-tested |
-| 44.23 | She deletes her account; a salon closes; 90 days pass | What she saw and hid goes; that salon's rows go within the hour; the rest after 90 days | SAI `aClosedSalons…` | OK-tested |
-| 44.24 | Everybody opens Home at 7 PM | One read a square and minute for each server, a few short ones a person | measured, README | OK-untested in CI |
-| 44.25 | Redis is down | Ads are shown and counted; opened without the number | by reading | OK-untested |
-| 44.26 | She says the ad isn't right to show; three new accounts say so; three that are a week old | Gone for her at once; seen; hidden for everybody, `HIDDEN` | SAI `anAdThatIsnt…` | OK-tested |
-| 44.27 | She agreed to the policy from before the ads, or only in the partner app; then to a later one | No ad, nothing written; ads | SAI `noAdsForWho…` | OK-tested |
-| 44.28 | Seventeen salons near her are full for the week, one isn't | That one on Home | SAI `salonsFull…` | OK-tested |
-| 44.29 | Somebody opens every ad of a city for the numbers | 100 salons' numbers a day, salon pages counted too, then both without | SAI `theNumbers…` | OK-tested |
-| 44.30 | Somebody asks for a thousand made-up places | 5 read at once; no ad beyond that, what is kept is answered | `NearbyAdsTest` | OK-tested |
-| 44.31 | Three people open it again today; a helper of another salon saw it | His totals don't fall; the helper isn't counted | SAI `theOwnerSees…` | OK-tested |
-| 44.32 | She shares "Our prices" | The answer has the day the prices are of | SAI `thePricesAre…` | OK-tested |
-| 44.33 | She came as a walk-in and said that the card in his message isn't right to show | No ad of that salon; an open one isn't available | SAI `whatSheToldUs…` | OK-tested |
-| 44.34 | "Show my number" is off; "Made with AI"; our check takes the photo out of view | No number; said on Home, in the list and opened; the front photo, or none | SAI `hisNumber…`, `madeWithAi…`, `aPhotoTaken…` | OK-tested |
-| 44.35 | He picks a service that nobody there does; his only barber stops while she has "Our prices" open | 400, and it isn't offered to him; not available | SAI `whatNobodyDoes…` | OK-tested |
-| 44.36 | A test salon's ad; an ad of an owner who left | Only for test accounts; for nobody | SAI `aTestSalons…` | OK-tested |
-| 44.37 | Sixty-one times Home in a minute | 429, the list still opens | SAI `sixtyHomes…` | OK-tested |
-| 44.38 | She saw an ad at 23:50; opens Home at 0:10 | The next one | ATT `theDayEnds…` | OK-tested |
+| 44.1 | An installed customer app opens Home, "See all", or an ad it had kept; counts, hides and reports one | Nothing: `ad: null`, an empty list, 404 `CARD_NOT_FOUND`, 204, `{hidden}`; nothing is written | OCI `whatAppsInstalledBefore…` | OK-tested |
+| 44.2 | An installed partner app opens "My own cards", also on Pro | Two cards; no link and no counts of link and Call | OCI `beforeHeChooses…`, `whatAppsInstalledBefore…` | OK-tested |
+| 44.3 | It checks a link, or saves a card with one | 400 `CARD_LINK`; saved without it | OCI `whatAppsInstalledBefore…` | OK-tested |
+| 44.4 | It saves the card for new people | 400; also the database refuses it, from an older server | OCI `whatAppsInstalledBefore…` | OK-tested |
+| 44.5 | The new app saves a card and says nothing of the number | What he had said before stays, on the salon's page | OCI `aCardSavedWithoutSaying…` | OK-tested |
+| 44.6 | A reminder from before with a link and Call | Drawn as before, without the two | OCI `aReminderCarries…` | OK-tested |
+| 44.7 | His own picture was on the ad only | The next clean-up deletes it, as any own picture on no card | by reading; V308 tried on rows of before | OK-untested |
+| 44.8 | A refused picture of an ad; one locked away | The refusal goes on counting; the lock stays | V308 tried on rows of before | OK-untested |
 
 ## 45. After the first real walk through both apps (V295; `fix/real-walk-2026-12`)
 
@@ -2191,7 +2156,7 @@ Tests: `SBI` = `SalonBookingIntegrationTest`, `LOI` = `LoyaltyIntegrationTest`, 
 | 47.11 | The 10 minutes are over, the job hasn't marked it; it is marking it | Came late, no strike; waits, then takes the fresh mark away | SBI `aBookingAboutToBe…`, `aWalkInWaitsForTheJob…` | OK-tested |
 | 47.12 | The owner's numbers; ours; support | One visit at the walk-in's price, no cancellation; "came late, added as a walk-in" | SBI `aWalkInAddedFrom…`, ANI `aBookingSheCameLateTo…` | OK-tested |
 | 47.13 | Loyalty, with her number on the walk-in | Counts once, for the number; not for her account | LOI `cameLateAndAdded…` | OK-tested |
-| 47.14 | An offer, a card or an ad brought the booking she came late to | Still counted as brought, once; one the salon cancelled isn't | `SalonVisitsIntegrationTest`, `SalonOwnCardsIntegrationTest`, `SalonAdsIntegrationTest` | OK-tested |
+| 47.14 | An offer or a card brought the booking she came late to | Still counted as brought, once; one the salon cancelled isn't | `SalonVisitsIntegrationTest`, `SalonOwnCardsIntegrationTest` | OK-tested |
 | 47.15 | Not marked missed yet, with its reminder still waiting to be sent | Everything waiting about the booking is cancelled; only the new message goes | SBI `aBookingAboutToBe…` | OK-tested |
 
 ## 48. What customers praise, from five ratings on (`feat/praise-from-five-2026-12`)
