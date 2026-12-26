@@ -1,0 +1,126 @@
+package in.apnidukan.salon;
+
+import in.apnidukan.salon.service.NumberNotices;
+import in.apnidukan.support.TestData;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** The policy is in force on 28 Dec 2026; a salon live before stops on 10 Jan 2027 without a number. */
+class NumberNoticesIntegrationTest extends SalonPageTestBase {
+
+    private static final String BY_DAY = "SALON_NUMBER_NEEDED|Which number can customers call?|From 10 Jan 2027, a salon without a number takes "
+            + "no new online bookings. Choose yours now, it takes a minute. Bookings already made stay.";
+    private static final String STOPPED = "SALON_NUMBER_NEEDED|Which number can customers call?|Your salon takes no new online bookings until "
+            + "you choose it. Bookings already made stay.";
+    private static final String REMINDER = "SALON_NUMBER_REMINDER|Choose your number for customers|From 10 Jan 2027, your salon takes no new "
+            + "online bookings without it. Bookings already made stay.";
+
+    @DynamicPropertySource
+    static void inForce(DynamicPropertyRegistry registry) {
+        registry.add("app.policy.partner-version", () -> "2026-12-28");
+        registry.add("app.policy.number-needed-from", () -> "2027-01-10");
+    }
+
+    @Autowired NumberNotices notices;
+
+    @BeforeEach
+    void before() {
+        jdbc.update("INSERT INTO salon_number_grace (shop_id) VALUES (?)", salon);
+    }
+
+    private static void at(String india) {
+        CLOCK.set(Instant.parse(india + ":00+05:30"));
+    }
+
+    private UUID another(boolean liveBefore, String status) {
+        UUID who = person();
+        UUID shop = UUID.randomUUID();
+        TestData.salon(jdbc, shop, who);
+        jdbc.update("UPDATE shops SET status = ?, ever_approved = true WHERE id = ?", status, shop);
+        if (liveBefore) {
+            jdbc.update("INSERT INTO salon_number_grace (shop_id) VALUES (?)", shop);
+        }
+        return who;
+    }
+
+    @Test
+    void oneNoticeOnTheDayAndOneReminderTwoDaysBefore() {
+        UUID isNew = another(false, "APPROVED");
+        UUID waiting = another(false, "PENDING_VISIT");
+        UUID settled = another(true, "APPROVED");
+        agree(settled, "2026-12-28");
+        ok(put("/salon/public-number", map("sameAsSignIn", true), settled));
+        UUID landline = another(true, "APPROVED");
+        ok(put("/salon/public-number", map("number", "040 2345 6789", "landline", true), landline));
+
+        at("2026-12-28T08:59");
+        assertThat(notices.runOnce()).as("not before 9").isZero();
+        at("2026-12-28T09:00");
+        assertThat(notices.runOnce()).isEqualTo(2);
+        assertThat(notices.runOnce()).isZero();
+        assertThat(told(owner)).containsExactly(BY_DAY);
+        assertThat(told(isNew)).containsExactly(STOPPED);
+        for (UUID quiet : List.of(waiting, settled, landline)) {
+            assertThat(told(quiet)).isEmpty();
+        }
+        assertThat(count("notification_jobs WHERE channel <> 'PUSH'")).as("no SMS").isZero();
+
+        at("2027-01-07T20:59");
+        assertThat(notices.runOnce()).isZero();
+        at("2027-01-08T21:00");
+        assertThat(notices.runOnce()).as("not from 9 PM").isZero();
+        at("2027-01-08T09:00");
+        UUID late = another(true, "APPROVED");   // was never told
+        assertThat(notices.runOnce()).isEqualTo(2);
+        at("2027-01-09T12:00");
+        assertThat(notices.runOnce()).isZero();
+        assertThat(told(owner)).containsExactly(BY_DAY, REMINDER);
+        assertThat(told(late)).as("only one of the two").containsExactly(REMINDER);
+        at("2027-01-10T09:00");
+        assertThat(notices.runOnce()).isZero();
+    }
+
+    @Test
+    void whoeverChoseMeanwhileIsNotRemindedAndTheNextOwnerIsTold() {
+        at("2026-12-28T10:00");
+        assertThat(notices.runOnce()).isEqualTo(1);
+        agree(owner, "2026-12-28");
+        ok(put("/salon/public-number", map("sameAsSignIn", true), owner));
+        at("2027-01-08T10:00");
+        assertThat(notices.runOnce()).isZero();
+        UUID next = person();
+        jdbc.update("UPDATE shop_members SET user_id = ? WHERE shop_id = ? AND role = 'OWNER'", next, salon);
+        assertThat(notices.runOnce()).isEqualTo(1);
+        assertThat(told(next)).containsExactly(REMINDER);
+    }
+
+    @Test
+    void twoServersAtOnceTellManyOwnersOnceEach() throws Exception {
+        for (int i = 0; i < 230; i++) {   // more than one batch
+            another(true, "APPROVED");
+        }
+        at("2026-12-28T10:00");
+        List<Reply> both = together(() -> new Reply(notices.runOnce(), null, ""), () -> new Reply(notices.runOnce(), null, ""));
+        int first = both.get(0).status() + both.get(1).status();
+        assertThat(first + notices.runOnce()).isEqualTo(231);
+        assertThat(count("notification_jobs WHERE type = 'SALON_NUMBER_NEEDED'")).isEqualTo(231);
+        assertThat(count("(SELECT user_id FROM notification_jobs GROUP BY user_id HAVING count(*) > 1) x")).isZero();
+    }
+
+    @Test
+    void inTheOwnersLanguageAndGoneWithTheSalonsMessages() {
+        jdbc.update("UPDATE users SET language = 'hi' WHERE id = ?", owner);
+        at("2026-12-28T10:00");
+        notices.runOnce();
+        assertThat(told(owner)).hasSize(1).first().asString().startsWith("SALON_NUMBER_NEEDED|ग्राहक किस नंबर पर कॉल करें?|").contains("2027");
+    }
+}

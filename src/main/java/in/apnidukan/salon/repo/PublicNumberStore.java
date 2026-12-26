@@ -1,9 +1,11 @@
 package in.apnidukan.salon.repo;
 
+import in.apnidukan.common.context.NumberNeeded;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -105,6 +107,7 @@ public class PublicNumberStore {
     /** He left the salon, or deleted his account: his number goes with him. */
     public void forgetOwner(UUID shopId, UUID ownerId) {
         jdbc.update("DELETE FROM salon_public_numbers WHERE shop_id = ? AND owner_id = ?", shopId, ownerId);
+        jdbc.update("DELETE FROM salon_number_notices WHERE shop_id = ? AND owner_id = ?", shopId, ownerId);
     }
 
     // ---------- salons live before the rule (NumberNeeded) ----------
@@ -118,8 +121,40 @@ public class PublicNumberStore {
         jdbc.update("INSERT INTO salon_number_grace (shop_id) VALUES (?) ON CONFLICT DO NOTHING", shopId);
     }
 
+    // ---------- telling owners (NumberNotices) ----------
+
+    public enum Told { NOTICE, REMINDER }
+
+    /** @param liveBefore it goes on taking bookings until the day for everybody */
+    public record Untold(UUID shopId, UUID ownerId, boolean liveBefore) {
+    }
+
+    private static final String UNTOLD = "SELECT x.* FROM (SELECT s.id, m.user_id, " + NumberNeeded.LIVE_BEFORE + "s.id) AS live_before FROM "
+            + "shops s JOIN shop_members m ON m.shop_id = s.id AND m.role = 'OWNER' WHERE s.type = 'SALON' AND s.status = 'APPROVED' AND NOT "
+            + "EXISTS (SELECT 1 FROM salon_number_notices n WHERE n.shop_id = s.id AND n.owner_id = m.user_id AND n.kind = ? AND n.about = ?) "
+            + "AND NOT EXISTS (SELECT 1 FROM salon_public_numbers w WHERE w.shop_id = s.id AND w.owner_id = m.user_id AND w.next_landline "
+            + "AND w.next_number IS NOT NULL) AND NOT " + NumberNeeded.HAS + "s.id)) x WHERE x.live_before OR NOT ? ORDER BY x.id LIMIT ?";
+
+    /**
+     * Live salons without a number whose present owner wasn't told this yet. Not one whose landline waits for our own team's call: he
+     * did his part.
+     * @param version    of the policy, as NumberNeeded.HAS wants it
+     * @param onlyBefore only those live before the rule
+     */
+    public List<Untold> untold(Told what, LocalDate about, String version, boolean onlyBefore, int most) {
+        return jdbc.query(UNTOLD, (rs, i) -> new Untold(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getBoolean(3)),
+                what.name(), about, version, onlyBefore, most);
+    }
+
+    /** False: another server was first. */
+    public boolean told(Untold who, Told what, LocalDate about, Instant now) {
+        return jdbc.update("INSERT INTO salon_number_notices (shop_id, owner_id, kind, about, sent_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO "
+                + "NOTHING", who.shopId(), who.ownerId(), what.name(), about, AppointmentStore.at(now)) == 1;
+    }
+
     public void retire(UUID shopId) {
         jdbc.update("DELETE FROM salon_number_grace WHERE shop_id = ?", shopId);
+        jdbc.update("DELETE FROM salon_number_notices WHERE shop_id = ?", shopId);
         jdbc.update("DELETE FROM salon_public_numbers WHERE shop_id = ?", shopId);
     }
 }
