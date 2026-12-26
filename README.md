@@ -2828,18 +2828,23 @@ our team looks at a complaint, as they may have seen it a moment before). It sta
   miss gives no strike (`Appointment.givenOnSalonsWord`), until they tap "Keep it". It doesn't use up the one time in 90 days of "I can't find
   the salon".
 - **A walk-in** is added with whoever is free: that customer stands in the salon.
-- **Another name on her profile** (`PATCH /salon/staff/{id}`; V323). The app asks "Is this still the same person?" when `askSamePerson` says so (she is ticked, or somebody
-  with a coming booking asked for this one by name, woman or not) and sends `samePerson`. True: only the name changes. False, or left out by an older app: her tick ends, and every coming booking of
+- **Another name on her profile** (`PATCH /salon/staff/{id}`; V323). The app asks "Is this still the same person?" when `askSamePerson` says so (she is ticked, somebody
+  with a coming booking asked for this one by name, woman or not, or the profile has a sign-in or a waiting invitation; the owner's own sign-in alone doesn't count) and sends `samePerson`.
+  **The server never guesses:** another name without an answer, when it has to be asked at that moment, is 409 `SAME_PERSON_NEEDED` and saves nothing (a wrong guess signs a real employee out, or leaves whoever left signed in).
+  It also comes when a booking by name or an invitation arrived after the screen was loaded; the new app then reads again and asks, an older one shows the sentence. Nobody to ask about: a corrected name.
+  True: only the name changes. False: her tick ends, and every coming booking of
   those customers counts as given to somebody else (`appointments.asked_name`, `other_person_id`; `Appointment.missNeverCounts`): the usual message, cancelling is free until the start and a miss
   gives no strike, until they tap "Keep it". It goes by the bookings, not by the tick, so taking the tick off first hides nothing. Only other capitals or spaces: the same person.
   What the owner said is in the bookings' history (`SAME_PERSON`, `ANOTHER_PERSON`) with the profile and its numbers; the names are in the profile's own history, which is wiped when the salon closes.
   Two servers: the bookings are locked first, then her row, as everybody who moves one does; a booking, a move or "Give to…" that comes at the same moment looks at the tick again
   under her row's lock, so it is either told of the new person or refused.
-  Said to be somebody else (`samePerson: false`, not when it is left out), the photo and "Best at" leave the profile too; the file stays with the salon, as a replaced photo's does.
-  **Whoever had the profile can't open the salon any more** (Padma): somebody else, said or not, ends the sign-in and a waiting invitation exactly as "Remove" does (`SalonSetupService.unlink`: membership, walk-in access, salon messages, every
-  session at once; no message to him, as with a removal). The new one is invited anew. On the owner's own profile only the link goes: he stays the owner, signed in. If he became the owner that very moment (a hand-over): 409 `SHOP_OWNER`, nothing saved.
-- **Which person a profile is** (`salon_staff.person_no`, V324; `person` in every answer where customers see somebody of the staff). It goes up when the owner says "Somebody else" (left out by an older app: when she is ticked, or a coming
-  booking asked for this one by name); never for a corrected name. **Same id, other number: another human being.** The app sends back the number that stood beside the name:
+  With `false` the photo and "Best at" leave the profile too; the file stays with the salon, as a replaced photo's does.
+  **Whoever had the profile can't open the salon any more** (Padma): `false` ends the sign-in and a waiting invitation exactly as "Remove" does (`SalonSetupService.unlink`: membership, walk-in access, salon messages, every
+  session at once; no message to him, as with a removal). The new one is invited anew. On the owner's own profile only the link goes: he stays the owner, signed in.
+  A new name and "Remove" ask again who the owner is once they hold the salon's calendar lock, which accepting a hand-over takes first (`SalonSetupService.ownerHoldingCalendar`): whoever has just handed the salon over gets 404 `NO_SHOP`, nothing saved.
+  A waiting leave request of the one before becomes `CLOSED`, without a message, and nobody sees another person's requests under `/salon/leave-requests/mine`. "Remove" leaves a waiting request as it is: the owner can say no, or it lapses.
+- **Which person a profile is** (`salon_staff.person_no`, V324; `person` in every answer where customers see somebody of the staff). It goes up when the owner says
+  "Somebody else"; never for a corrected name. **Same id, other number: another human being.** The app sends back the number that stood beside the name:
   - Booking, moving and "Keep it" with another number now: 409 `PERSON_CHANGED` (`staffId`, `person`, `name` of now), and nothing happens. Looked at first, and again under the profile's row lock, which the new name holds too: a booking
     is either there before it, and its customer is told, or it is refused.
   - **Whom she asked for stays the one before**, for everybody who asked by name: `asked_name` and `asked_person` keep her; from then on that profile is nobody's "asked for" (`Appointment.isWhomTheyAsked`): not when moving, giving, offering
@@ -5172,8 +5177,8 @@ runs out. Locking away as evidence exists for work photos and cards' pictures on
 
 | Call | Now | What the apps should do |
 | --- | --- | --- |
-| `GET /salon/staff`, every answer about one of the staff | also `askSamePerson` | partner app: ask before another name is saved |
-| `PATCH /salon/staff/{id}` | also `samePerson`, optional; left out counts as "somebody else"; then `loginPhone` and `invitedPhone` are null in the answer | send the answer; say before the tap that the sign-in ends; offer to invite the new one |
+| `GET /salon/staff`, every answer about one of the staff | also `askSamePerson`, true for nearly everybody with a sign-in or an invitation too | partner app: ask before another name is saved |
+| `PATCH /salon/staff/{id}` | also `samePerson`; left out while it has to be asked: 409 `SAME_PERSON_NEEDED`, nothing saved. `false`: `loginPhone` and `invitedPhone` are null in the answer | on the 409 read again and ask; send the answer; say before the tap that the sign-in ends; offer to invite the new one |
 | a booking on the salon's screens | `requestedStaffId` null once whom they asked for is somebody else | none: `choseWoman` and nobody asked for means ask first |
 | `POST /bookings/{id}/reschedule` | the answer's `unchanged` true: this call changed nothing; `anyone` at the same time ends an open question | customer app: `byName` on every tap on a person; never "Moved" when `unchanged` |
 | a customer's booking | `barber` and `requestedBarber` may have the same id with two names | go by `barberChanged`, never compare the ids |

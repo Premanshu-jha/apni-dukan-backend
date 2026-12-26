@@ -2544,7 +2544,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | # | Scenario | What happens | Test | Verdict |
 | --- | --- | --- | --- | --- |
 | 64.1 | The owner corrects a spelling: Lakshmi becomes Laxmi, "the same person" | "Woman" stays, nobody is told, her bookings show the new name | WCI `theSamePerson…` | OK-tested |
-| 64.2 | Lakshmi becomes Raju, "somebody else"; or an older app that doesn't ask | The tick ends. Whoever chose her for a coming booking reads "You asked for Lakshmi … now with Raju", cancels free until the start, and a miss doesn't count | WCI `somebodyElse…`, `missingIt…` | OK-tested |
+| 64.2 | Lakshmi becomes Raju, "somebody else" | The tick ends. Whoever chose her for a coming booking reads "You asked for Lakshmi … now with Raju", cancels free until the start, and a miss doesn't count | WCI `somebodyElse…`, `missingIt…` | OK-tested |
 | 64.3 | She taps "Keep it"; then the profile becomes Suresh | From "Keep it" on the ordinary rules; of Suresh she is told again | WCI `missingIt…`, `takingTheTick…` | OK-tested |
 | 64.4 | The owner takes the tick off first and writes the other name after it | No way around: it goes by the bookings, and the app is told to ask (`askSamePerson`) | WCI `takingTheTick…` | OK-tested |
 | 64.5 | The salon gives it to Fatima, then back to the profile that is Raju's now; or Fatima's profile becomes Suresh | 409 `ASK_CUSTOMER_FIRST` for Raju; of Suresh the customer is told, and nothing counts | WCI `theSalonAsks…` | OK-tested |
@@ -2578,7 +2578,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 
 ## 66. Which person (Sneha's last check, 27 Dec 2026; V324)
 
-`WCI` as above, `SBI` = `SalonBookingIntegrationTest`.
+`WCI` as above, `SBI` = `SalonBookingIntegrationTest`, `BWIT` = `BarbersWeekIntegrationTest`.
 
 | # | Scenario | What happens | Test | Verdict |
 | --- | --- | --- | --- | --- |
@@ -2589,15 +2589,20 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 66.5 | A man asked for Raju by name; Raju's profile becomes Imran's | He is told, cancels free until the start; a miss counts as always. Who asked for nobody hears nothing | SBI `whoAskedForSomebody…` | OK-tested |
 | 66.6 | "Book again" from a visit of before | The visit shows Lakshmi, number 1, without a photo; the list has Raju, number 2 | WCI `aVisitOfBefore…` | OK-tested |
 | 66.7 | A corrected name | The same number, nothing else | WCI `aPageLeftOpen…`, `theSamePerson…` | OK-tested |
-| 66.8 | The owner renames a man's profile in an older partner app that doesn't ask | Somebody with a coming booking asked for him: he counts as somebody else, they are told. Nobody did: a corrected name | SBI `anOlderPartnerApp…` | OK-tested |
+| 66.8 | The owner renames a profile in an older partner app that doesn't ask | "Woman", a coming booking that asked for this one by name, a sign-in or a waiting invitation: 409 `SAME_PERSON_NEEDED`, nothing saved, "… Update the app to answer and change this name." None of these: a corrected name | SBI `anOlderPartnerApp…`, `whoeverHadTheProfile…`; WCI `somebodyElseUnder…` | OK-tested |
 | 66.9 | Only capitals or spaces changed | The same person, whatever the app sends | WCI `theSamePerson…`, SBI `anOlderPartnerApp…` | OK-tested |
 | 66.10 | Given to Sunil and back; she taps Sunil at the same time | With Sunil, her own choice. The same request again, or an older app's: `unchanged`, never "Moved" | SBI `aTapOnAPerson…` | OK-tested |
 | 66.11 | "Anyone" at the same time while the question is open | The question is over, it stays with whom it is | SBI `aTapOnAPerson…` | OK-tested |
 | 66.12 | The salon closes | No name of its staff stays: profiles, their history, those before, `asked_name`; the bookings' history has numbers only | WCI `aVisitOfBefore…`, SBI `anOlderPartnerApp…` | OK-tested |
 | 66.13 | V324 runs while somebody reads `salon_staff` | It tries again and again for a moment; no booking waits longer than that | WCI `theMigrationNever…` | OK-tested |
 | 66.14 | "Somebody else" tapped by mistake | Can't be undone; the old name back is a third person. The button says so | read | INCONVENIENCE |
-| 66.15 | Priya left; the owner types Kavitha and taps "Somebody else" (or an older app doesn't ask, and somebody asked for Priya) | Priya is signed out at once, no rights, no salon messages, no message to her; Kavitha needs her own invitation | SBI `whoeverHadTheProfile…` | OK-tested |
-| 66.16 | An invitation to Priya still waits | Cancelled; for a corrected name it stays | SBI `aWaitingInvitation…` | OK-tested |
-| 66.17 | It is the owner's own profile | He stays the owner, in the same session, and can have a new profile | SBI `theOwnerNever…` | OK-tested |
-| 66.18 | She leaves by herself at the same moment | Neither a membership nor a link is left | SBI `leavingAndTheNewPerson…` | OK-tested |
-| 66.19 | A spelling corrected in an older partner app, while a coming booking asked for this one by name | Counts as somebody else: signed out too, and has to be invited again | read | INCONVENIENCE (the new app asks; it is urgent at go-live) |
+| 66.15 | Priya left; the owner types Kavitha and taps "Somebody else". Nobody has a booking with her | The app asks because she has a sign-in. Priya is signed out at once, no rights, no salon messages, no message to her; Kavitha needs her own invitation | SBI `whoeverHadTheProfile…` | OK-tested |
+| 66.16 | An invitation to Priya still waits | The app asks because of it. Cancelled; for a corrected name it stays | SBI `aWaitingInvitation…` | OK-tested |
+| 66.17 | It is the owner's own profile | His own sign-in is no reason to ask. He stays the owner, in the same session, and can have a new profile | SBI `theOwnerNever…` | OK-tested |
+| 66.18 | She leaves by herself at the same moment | In each order: neither a membership nor a link is left; the new name alone ends her sign-in | SBI `leavingAndTheNewPerson…` | OK-tested |
+| 66.19 | A spelling corrected in an older partner app, while a coming booking asked for this one by name | 409 `SAME_PERSON_NEEDED`: nobody is signed out, the name waits until the app is updated | SBI `anOlderPartnerApp…` | INCONVENIENCE (the sentence is English in every language) |
+| 66.20 | The screen was loaded, then a customer books Raju by name, then the owner corrects "Raju" to "Rajuu" | 409 `SAME_PERSON_NEEDED`; the new app reads again and asks | SBI `aBookingByNameAfter…` | OK-tested |
+| 66.21 | The invited one accepts at the very moment of the new name | Either the new name is refused, or the invitation is; never a sign-in under the new name | SBI `anInvitationAccepted…` | OK-tested |
+| 66.22 | The owner gives the new owner's profile another name, or removes it, while the new owner accepts the hand-over | 404 `NO_SHOP`, nothing saved | SBI `whoeverHasJustHandedTheSalonOver…` (two) | OK-tested |
+| 66.23 | Priya's leave request waits when her profile becomes Kavitha's; or she asks that very moment | `CLOSED`, no message; a yes from an old screen is 409 `WRONG_STATUS`; Kavitha sees none of hers | BWIT `aWaitingRequestOfTheOneBefore…`, `askingAtTheMoment…` | OK-tested |
+| 66.24 | Somebody is removed while a leave request waits | It stays in Staff week under the old name: a yes is 404 `STAFF_NOT_FOUND`, no works, else it lapses | read | INCONVENIENCE |
