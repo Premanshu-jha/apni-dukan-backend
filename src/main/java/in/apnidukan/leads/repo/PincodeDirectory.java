@@ -76,6 +76,8 @@ public class PincodeDirectory {
 
     private final JdbcTemplate jdbc;
     private volatile Loaded loaded;
+    /** Each pincode's city in list_cities; not kept while the table is still empty. */
+    private volatile Map<String, Integer> listCities = Map.of();
 
     public PincodeDirectory(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -84,6 +86,20 @@ public class PincodeDirectory {
     /** Every pincode, in pincode order. */
     public java.util.Collection<Pin> pins() {
         return data().byPincode().values();
+    }
+
+    /** The pincode's city as the salon list knows it (city_pincodes, V298); empty until R__Salon_city_list filled it. */
+    public Optional<Integer> listCity(String pincode) {
+        Map<String, Integer> all = listCities;
+        if (all.isEmpty()) {
+            Map<String, Integer> read = new java.util.HashMap<>();
+            jdbc.query("SELECT pincode, city_id FROM city_pincodes", rs -> {
+                read.put(rs.getString(1), rs.getInt(2));
+            });
+            all = Map.copyOf(read);
+            listCities = all;
+        }
+        return Optional.ofNullable(all.get(pincode));
     }
 
     public Optional<Pin> pin(String pincode) {

@@ -141,8 +141,14 @@ public interface ShopDirectory {
          */
         public static final double TYPO_SIMILARITY = 0.35;
 
-        /** The lower-cased name columns textMatches may be given: a shop's, and a service's in the two statements. */
-        private static final Set<String> COLUMNS = Set.of("lower(s.name)", "lower(v.name)", "lower(o.name)");
+        /** A salon's name in salon_list.words (its second line; the first is empty), and one line of them, unnested. */
+        public static final String LIST_NAME = "split_part(l.words, chr(10), 2)";
+        public static final String LIST_LINE = "line.name";
+
+        /** The lower-cased name columns textMatches may be given: a shop's, a service's in the two statements, and the city
+         *  list's. */
+        private static final Set<String> COLUMNS = Set.of("lower(s.name)", "lower(v.name)", "lower(o.name)",
+                LIST_NAME, LIST_LINE);
 
         public Search {
             serviceIcons = List.copyOf(serviceIcons);
