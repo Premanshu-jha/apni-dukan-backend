@@ -1198,7 +1198,11 @@ public class BookingService {
                 appointments.keepBarber(a.id(), staffId, now);
                 return view(appointments.find(a.id()).orElseThrow(), now);
             }
-            return view(a, now);   // the last one: this move was made already, and the app didn't hear of it
+            if (unanswered && anyone && staffId == null) {
+                appointments.request(a.id(), null, false, now);   // whoever it is: also the one it is with
+                return view(appointments.find(a.id()).orElseThrow(), now);
+            }
+            return view(a, now).nothingChanged();   // appsOwn: this move was made already, and the app didn't hear of it
         }
         requireChangesLeft(customerId);
         List<BookedService> booked = appointments.services(List.of(a.id())).getOrDefault(a.id(), List.of());
@@ -1753,7 +1757,7 @@ public class BookingService {
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
                     BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null, null,
                     a.isBooking() ? CantFindViews.CantFind.of(a, sent.atThisTime(), now, takesChanges, struck.contains(a.id())) : null, a.womanChosen(),
-                    (a.status() == AppointmentStatus.CONFIRMED || a.status() == AppointmentStatus.NO_SHOW) && a.givenOnSalonsWord(), notTold.contains(a.id()))
+                    (a.status() == AppointmentStatus.CONFIRMED || a.status() == AppointmentStatus.NO_SHOW) && a.givenOnSalonsWord(), notTold.contains(a.id()), false)
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

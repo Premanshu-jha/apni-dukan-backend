@@ -13,7 +13,7 @@ import java.util.function.Supplier;
  * the wait is over for everybody at once, and each later command is refused without waiting, until one gets through again.
  *
  * <p>Also tried again: a command that was on its way when the connection broke, as the client itself did before commands were refused. It may
- * then be carried out twice, which nothing here minds: a count is one too high, and what may happen once only (using up a code) is given to
+ * then be carried out twice, which does little harm: a count is one too high (an alert sent once a day may so be missed that day), and what may happen once only (using up a code) is given to
  * the first and refused to the second. One that got no answer in time on a connection that stands isn't repeated.
  */
 class RedisGap {

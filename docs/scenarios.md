@@ -2589,4 +2589,10 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 66.5 | A man asked for Raju by name; Raju's profile becomes Imran's | He is told, cancels free until the start; a miss counts as always. Who asked for nobody hears nothing | SBI `whoAskedForSomebody…` | OK-tested |
 | 66.6 | "Book again" from a visit of before | The visit shows Lakshmi, number 1, without a photo; the list has Raju, number 2 | WCI `aVisitOfBefore…` | OK-tested |
 | 66.7 | A corrected name | The same number, nothing else | WCI `aPageLeftOpen…`, `theSamePerson…` | OK-tested |
-| 66.8 | The owner renames an ordinary profile in an older partner app, and it is somebody else | We don't hear of it: the same number | read | GAP (the partner app is urgent at go-live) |
+| 66.8 | The owner renames a man's profile in an older partner app that doesn't ask | Somebody with a coming booking asked for him: he counts as somebody else, they are told. Nobody did: a corrected name | SBI `anOlderPartnerApp…` | OK-tested |
+| 66.9 | Only capitals or spaces changed | The same person, whatever the app sends | WCI `theSamePerson…`, SBI `anOlderPartnerApp…` | OK-tested |
+| 66.10 | Given to Sunil and back; she taps Sunil at the same time | With Sunil, her own choice. The same request again, or an older app's: `unchanged`, never "Moved" | SBI `aTapOnAPerson…` | OK-tested |
+| 66.11 | "Anyone" at the same time while the question is open | The question is over, it stays with whom it is | SBI `aTapOnAPerson…` | OK-tested |
+| 66.12 | The salon closes | No name of its staff stays: profiles, their history, those before, `asked_name`; the bookings' history has numbers only | WCI `aVisitOfBefore…`, SBI `anOlderPartnerApp…` | OK-tested |
+| 66.13 | V324 runs while somebody reads `salon_staff` | It tries again and again for a moment; no booking waits longer than that | WCI `theMigrationNever…` | OK-tested |
+| 66.14 | "Somebody else" tapped by mistake | Can't be undone; the old name back is a third person. The button says so | read | INCONVENIENCE |

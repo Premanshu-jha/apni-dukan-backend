@@ -408,7 +408,7 @@ public class SalonSetupService {
         // Barbers' sign-in phones (and the phones invited) are for the owner only, not for other members
         boolean owner = OWNER.equals(salon.role());
         Set<UUID> women = Set.copyOf(page.of(salon.shopId()).women());
-        Set<UUID> chosen = owner ? appointments.chosenAsWoman(salon.shopId(), now()) : Set.of();   // only he changes a name
+        Set<UUID> chosen = owner ? appointments.askedByName(salon.shopId(), now()) : Set.of();   // only he changes a name
         Map<UUID, Person> logins = !owner ? Map.of() : users.find(barbers.stream()
                 .map(SalonStaff::getUserId).filter(Objects::nonNull).toList());
         Map<UUID, String> invited = !owner ? Map.of() : memberships.waitingBarberInvites(salon.shopId());
@@ -667,7 +667,7 @@ public class SalonSetupService {
         appointments.lockSalonCalendar(salon.shopId());   // before the barber's row lock (see joinClosedDays)
         if (in.name() != null) {
             // Before the person's row, as whoever moves or gives away a booking: so a new name and that never wait for each other
-            appointments.lockAskedByName(salon.shopId(), staffId, Boolean.FALSE.equals(in.samePerson()), now());
+            appointments.lockAskedByName(salon.shopId(), staffId, now());
         }
         // Locked: a booking for him takes a shared lock on the same row, so switching him off and a new booking
         // run one after the other (see AppointmentStore.lockActiveBarber)
@@ -686,14 +686,15 @@ public class SalonSetupService {
                         "This person still has upcoming bookings or walk-ins. Give them to someone else or cancel them first.");
             }
             boolean switchedOn = active && !barber.isActive();
-            // Another name may be another person: "Woman" was this one's own yes. Only small and capital letters: the same person
+            // Another name may be another person: "Woman" was this one's own yes. Only capitals or spaces: the same person
             String before = barber.getName();
-            boolean renamed = !name.equalsIgnoreCase(before);
+            boolean renamed = !letters(name).equals(letters(before));
             boolean another = renamed && !Boolean.TRUE.equals(in.samePerson());
             boolean womanEnds = another && page.ticked(salon.shopId(), barber.getId());
             boolean said = another && in.samePerson() != null;
-            // Read again under the person's lock: a booking made a moment ago is among them. Left out: who chose a woman only
-            List<Appointment> theirs = renamed ? appointments.lockAskedByName(salon.shopId(), barber.getId(), said, now()) : List.of();
+            // Read again under the person's lock: a booking made a moment ago is among them. No answer (an older app) counts as
+            // somebody else for whoever asked by name; with nobody who did, as a corrected name
+            List<Appointment> theirs = renamed ? appointments.lockAskedByName(salon.shopId(), barber.getId(), now()) : List.of();
             FormerPersonStore.Former was = new FormerPersonStore.Former(barber.getId(), barber.getPerson(), before, now());
             barber.apply(name, active, now());
             if (said || another && (womanEnds || !theirs.isEmpty())) {
@@ -725,6 +726,10 @@ public class SalonSetupService {
         return staffResponse(barber);
     }
 
+    private static String letters(String name) {
+        return name.replaceAll("[\\s\\p{Z}]+", "").toLowerCase(Locale.ROOT);
+    }
+
     /** Somebody else has this profile now: the photo and "Best at" were the one's before. The file stays with the salon, as a replaced one. */
     private void noFaceOfTheOneBefore(SalonStaff person) {
         person.setPhoto(null, now());
@@ -737,12 +742,14 @@ public class SalonSetupService {
     /**
      * Coming bookings of customers who asked for somebody by name, with a profile that has another name now. Somebody else: as when the salon
      * gives the booking away, whatever became of a "Woman" tick before, so that taking it off first hides nothing; whom they asked for stays the
-     * one before. Either way the bookings' history says what the owner said.
+     * one before. Either way the bookings' history says what the owner said: with
+     * the profile's numbers, not the names (they are in its own history, which goes when the salon closes).
      */
     private void whoAskedByName(List<Appointment> theirs, SalonStaff person, FormerPersonStore.Former was, boolean another, UUID userId) {
         Instant now = now();
         List<UUID> ids = theirs.stream().map(Appointment::id).toList();
-        appointments.eventAll(ids, now, userId, another ? "ANOTHER_PERSON" : "SAME_PERSON", was.name() + " -> " + person.getName());
+        appointments.eventAll(ids, now, userId, another ? "ANOTHER_PERSON" : "SAME_PERSON", person.getId() + ": " + was.person() + " -> "
+                + person.getPerson());
         if (another) {
             appointments.anotherPerson(ids, person.getId(), was, now);
             ids.forEach(notices::withdrawEarlierSlot);   // "with Lakshmi just opened up"
@@ -1210,7 +1217,7 @@ public class SalonSetupService {
                 : memberships.waitingBarberInvites(barber.getShopId()).get(barber.getId());
         boolean woman = page.of(barber.getShopId()).women().contains(barber.getId());
         return StaffResponse.from(barber, serviceIds, week, phone, invited, bestAt, woman,
-                woman || appointments.chosenAsWoman(barber.getShopId(), now()).contains(barber.getId()));
+                woman || appointments.askedByName(barber.getShopId(), now()).contains(barber.getId()));
     }
 
     /** Same order every time, so the app's list doesn't jump around. */

@@ -2829,15 +2829,15 @@ our team looks at a complaint, as they may have seen it a moment before). It sta
   the salon".
 - **A walk-in** is added with whoever is free: that customer stands in the salon.
 - **Another name on her profile** (`PATCH /salon/staff/{id}`; V323). The app asks "Is this still the same person?" when `askSamePerson` says so (she is ticked, or somebody
-  who chose a woman has a coming booking with her) and sends `samePerson`. True: only the name changes. False, or left out by an older app: her tick ends, and every coming booking of
+  with a coming booking asked for this one by name, woman or not) and sends `samePerson`. True: only the name changes. False, or left out by an older app: her tick ends, and every coming booking of
   those customers counts as given to somebody else (`appointments.asked_name`, `other_person_id`; `Appointment.missNeverCounts`): the usual message, cancelling is free until the start and a miss
-  gives no strike, until they tap "Keep it". It goes by the bookings, not by the tick, so taking the tick off first hides nothing. Only other capitals: the same person.
-  What the owner said is in the bookings' history (`SAME_PERSON`, `ANOTHER_PERSON`, "Lakshmi -> Raju").
+  gives no strike, until they tap "Keep it". It goes by the bookings, not by the tick, so taking the tick off first hides nothing. Only other capitals or spaces: the same person.
+  What the owner said is in the bookings' history (`SAME_PERSON`, `ANOTHER_PERSON`) with the profile and its numbers; the names are in the profile's own history, which is wiped when the salon closes.
   Two servers: the bookings are locked first, then her row, as everybody who moves one does; a booking, a move or "Give to…" that comes at the same moment looks at the tick again
   under her row's lock, so it is either told of the new person or refused.
   Said to be somebody else (`samePerson: false`, not when it is left out), the photo and "Best at" leave the profile too; the file stays with the salon, as a replaced photo's does.
-- **Which person a profile is** (`salon_staff.person_no`, V324; `person` in every answer where customers see somebody of the staff). It goes up when the owner says "Somebody else" (left out by an older app: when her tick
-  or a chosen woman's booking makes it count as that); never for a corrected name. **Same id, other number: another human being.** The app sends back the number that stood beside the name:
+- **Which person a profile is** (`salon_staff.person_no`, V324; `person` in every answer where customers see somebody of the staff). It goes up when the owner says "Somebody else" (left out by an older app: when she is ticked, or a coming
+  booking asked for this one by name); never for a corrected name. **Same id, other number: another human being.** The app sends back the number that stood beside the name:
   - Booking, moving and "Keep it" with another number now: 409 `PERSON_CHANGED` (`staffId`, `person`, `name` of now), and nothing happens. Looked at first, and again under the profile's row lock, which the new name holds too: a booking
     is either there before it, and its customer is told, or it is refused.
   - **Whom she asked for stays the one before**, for everybody who asked by name: `asked_name` and `asked_person` keep her; from then on that profile is nobody's "asked for" (`Appointment.isWhomTheyAsked`): not when moving, giving, offering
@@ -5173,6 +5173,7 @@ runs out. Locking away as evidence exists for work photos and cards' pictures on
 | `GET /salon/staff`, every answer about one of the staff | also `askSamePerson` | partner app: ask before another name is saved |
 | `PATCH /salon/staff/{id}` | also `samePerson`, optional; left out counts as "somebody else" | send the answer |
 | a booking on the salon's screens | `requestedStaffId` null once whom they asked for is somebody else | none: `choseWoman` and nobody asked for means ask first |
+| `POST /bookings/{id}/reschedule` | the answer's `unchanged` true: this call changed nothing; `anyone` at the same time ends an open question | customer app: `byName` on every tap on a person; never "Moved" when `unchanged` |
 | a customer's booking | `barber` and `requestedBarber` may have the same id with two names | go by `barberChanged`, never compare the ids |
 | `POST /bookings/{id}/reschedule` | also `byName`; `anyone` counts for every booking the salon changed the person of | customer app: `byName` when they tapped the person, or "Move to … with {name}" |
 | every booking | also `womanNotTold` | customer app: the line under "You chose …" |
@@ -5947,7 +5948,7 @@ Every "Neon" is the live branch. (Its name is `dev`: check that it is the one wi
 | B3 | T | Railway: one copy of the backend, if there are more | One runs, health says `UP` |
 | B4 | T | Neon: a snapshot of the live branch, named with date and time | It is in the list. **It is only for damaged data. Once a booking came in after it, it is no way back: it would wipe that booking.** The way back is part D |
 | B5 | P | Neon, SQL editor: `ALTER ROLE <DB_USER> SET jit = off;` (the name in Railway's `DB_USER`) | `SELECT rolconfig FROM pg_roles WHERE rolname = '<DB_USER>';` shows `jit=off` |
-| B6 | T | Close every SQL window and report that is open on Neon | None is open. (One that reads `appointments` makes V314, V323 and V324 give up, and a booking wait 3 seconds) |
+| B6 | T | Close every SQL window and report that is open on Neon | None is open. (One that reads `appointments` makes V314 or V323 give up, and a booking wait 3 seconds; one that reads `appointments` or `salon_staff` makes V324 try for a quarter of a minute and then give up) |
 | B7 | P | **"Go", or not tonight.** The next line can't be stopped halfway: **merging into `main` starts the Migrate job, and Railway puts the new backend live by itself when it and CI are green** | P's "go" in the chat |
 | B8 | P | Merge the backend's PR into `main`. Nothing else: no app, no website | GitHub, Actions: "Migrate" runs |
 | B9 | T | Watch "Migrate" | Green, and its log says `Database at version 324`. Then B10. Red: the box **"Migrate is red"** |
@@ -6002,6 +6003,8 @@ Instead of D3 a revert on `main` works too: an older version migrates this datab
 - Railway's variables, by eye, because D3 brought old ones back: `GOOGLE_ROUTES_KEY`, the five `POLICY_…` of C8 (only if C8 was done), no `POLICY_ADS_VERSION`, `MIGRATE_ON_START` as before D3.
 - The clean-ups for "going forward again" in "Database changes" (V310 to V313, V320).
 - A lock somebody ended after all: lock it again.
+- Salons closed while the older server ran keep names it didn't know of (V324). P, in Neon: `UPDATE salon_staff_former f SET name = 'Staff' FROM salon_staff s JOIN shops p ON p.id = s.shop_id WHERE s.id = f.staff_id AND p.status = 'CLOSED';` and `UPDATE appointments a SET asked_name = 'Staff' FROM shops p WHERE p.id = a.shop_id AND p.status = 'CLOSED' AND a.asked_name IS NOT NULL;`
+- A customer who moved to somebody else through the older server may read "You asked for Lakshmi" again. Nothing to do: it errs in her favour (free cancel), and "Keep it" ends it.
 - By itself the server puts right which salons were live before the number rule (20 seconds after its start) and the work photos on the web page (within an hour).
 
 **"Did anybody buy Pro?"** Reads only (Neha's four queries). V308 deletes the ads that Pro had, so before the merge.
@@ -6499,7 +6502,7 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 `salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
 a customer: it stays hidden), and removing it there takes it from our team's list.
 
-**V324** (which person a profile is): a new, empty table, a column with a constant default on `salon_staff`, nullable ones on its history and on `appointments`; no rewrite. Rolled back, an older server ignores
+**V324** (which person a profile is): a new, empty table, a column with a constant default on `salon_staff`, nullable ones on its history and on `appointments`; no rewrite. It takes both busy tables at once or neither, a fifth of a second at a time, so an open read holds no booking up. Rolled back, an older server ignores
 them: a name changed there doesn't move the number, so after going forward ask the owners who changed a name meanwhile.
 
 **V323** (somebody else under a chosen woman's profile): two nullable columns on `appointments`, no rewrite; it waits 3 seconds for the table, as V314. Rolled back, an older server

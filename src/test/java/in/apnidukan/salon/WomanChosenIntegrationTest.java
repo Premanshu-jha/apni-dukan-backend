@@ -30,6 +30,7 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
     @Autowired AutoEndJob ends;
     @Autowired EarlierSlotAlerts earlierSlots;
     @Autowired FormerPersonStore formers;
+    @Autowired javax.sql.DataSource database;
 
     private UUID fatima;
     private UUID helper;
@@ -346,9 +347,12 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
         assertThat(field(seen, "barberChanged")).isEqualTo(false);
         assertThat(field(field(seen, "requestedBarber"), "name")).isEqualTo("Laxmi");
         assertThat(jdbc.queryForObject("SELECT detail FROM appointment_events WHERE event = 'SAME_PERSON'", String.class))
-                .isEqualTo("Lakshmi -> Laxmi");
-        // Only other capitals: no question, whatever is sent
+                .isEqualTo(lakshmi + ": 1 -> 1");
+        // Only other capitals or spaces: no question, whatever is sent
         ok(rename(lakshmi, "LAXMI", false));
+        ok(rename(lakshmi, "Lax mi", null));
+        assertThat(person(lakshmi)).isEqualTo(1);
+        assertThat(count("salon_staff_former")).isZero();
         assertThat(field(profile(lakshmi), "woman")).isEqualTo(true);
         assertThat(field(mine(), "barberChanged")).isEqualTo(false);
     }
@@ -608,6 +612,43 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
         assertThat(field(ok(post(keep, map("barberId", lakshmi, "person", 3), asha)), "barberChanged")).isEqualTo(false);
         assertThat(jdbc.queryForList("SELECT person_no || name FROM salon_staff_former ORDER BY person_no", String.class))
                 .containsExactly("1Lakshmi", "2Raju");
+    }
+
+    /** W4: somebody's open read of salon_staff, and then V324 comes. */
+    @Test
+    void theMigrationNeverHoldsABookingUpBehindAnOpenRead() throws Exception {
+        String sql;
+        try (var in = getClass().getResourceAsStream("/db/migration/V324__which_person.sql")) {
+            String file = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            sql = file.substring(file.indexOf("DO $$"), file.indexOf("END $$;") + 7);
+        }
+        try (java.sql.Connection reads = database.getConnection(); java.sql.Connection migrates = database.getConnection()) {
+            reads.setAutoCommit(false);
+            migrates.setAutoCommit(false);
+            try (java.sql.Statement st = reads.createStatement()) {
+                st.execute("SELECT count(*) FROM salon_staff");
+            }
+            java.util.concurrent.CompletableFuture<Void> job = java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try (java.sql.Statement st = migrates.createStatement()) {
+                    st.execute("SET LOCAL statement_timeout = 0");
+                    st.execute(sql);
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            long slowest = 0;
+            long until = System.nanoTime() + Duration.ofMillis(1_800).toNanos();
+            while (System.nanoTime() < until) {
+                long began = System.nanoTime();
+                jdbc.queryForList("SELECT s.id FROM salon_staff s JOIN appointments a ON a.staff_id = s.id");
+                slowest = Math.max(slowest, System.nanoTime() - began);
+            }
+            assertThat(Duration.ofNanos(slowest).toMillis()).as("with one open read it was 2.5 seconds").isLessThan(1_000);
+            assertThat(job).as("it waits for the reader").isNotDone();
+            reads.commit();
+            job.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            migrates.rollback();
+        }
     }
 
     /** "Book again with Lakshmi": the visit was hers, whoever has the profile now. */

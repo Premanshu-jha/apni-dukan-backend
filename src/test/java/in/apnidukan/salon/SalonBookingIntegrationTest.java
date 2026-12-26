@@ -905,6 +905,61 @@ class SalonBookingIntegrationTest {
         assertThat(field(post("/bookings/" + b + "/cancel", Map.of(), customer).body(), "countedAsLate")).isEqualTo(false);
     }
 
+    /** Siddharth's W2: Arjun left, the owner writes the next one's name on his profile, and an older partner app doesn't ask. */
+    @Test
+    void anOlderPartnerAppAndACustomerWhoAskedForAManByName() {
+        assertThat(field(staffRow(raju), "askSamePerson")).isEqualTo(false);
+        assertThat(patch("/salon/staff/" + raju, Map.of("version", field(staffRow(raju), "version"), "name", "Rajesh"), owner).status()).isEqualTo(200);
+        assertThat(count("salon_staff_former")).as("nobody asked for him: a corrected name").isZero();
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        assertThat(field(staffRow(raju), "askSamePerson")).isEqualTo(true);
+        assertThat(field(staffRow(sunil), "askSamePerson")).isEqualTo(false);
+        assertThat(patch("/salon/staff/" + raju, Map.of("version", field(staffRow(raju), "version"), "name", "RAJ ESH"), owner).status()).isEqualTo(200);
+        assertThat(field(get("/bookings/" + b, customer).body(), "barberChanged")).isEqualTo(false);
+        assertThat(patch("/salon/staff/" + raju, Map.of("version", field(staffRow(raju), "version"), "name", "Imran"), owner).status()).isEqualTo(200);
+        Object mine = get("/bookings/" + b, customer).body();
+        assertThat(field(mine, "barberChanged")).isEqualTo(true);
+        assertThat(field(field(mine, "barber"), "person")).isEqualTo(2);
+        assertThat(field(field(mine, "requestedBarber"), "person")).isEqualTo(1);
+        assertThat(jobs(b)).contains("BOOKING_YOUR_BARBER_CHANGED:PENDING");
+        assertThat(jdbc.queryForList("SELECT detail FROM appointment_events WHERE event IN ('SAME_PERSON', 'ANOTHER_PERSON')", String.class))
+                .as("no names where nothing wipes them").containsExactly(raju + ": 1 -> 2");
+    }
+
+    private Object staffRow(UUID who) {
+        return ((List<?>) get("/salon/staff", owner).body()).stream().filter(x -> who.toString().equals(field(x, "id"))).findFirst().orElseThrow();
+    }
+
+    /** Siddharth's W1: given to Sunil and back, no question open; she taps Sunil and keeps her time. */
+    @Test
+    void aTapOnAPersonAtTheSameTimeChangesThePersonAndWhatChangesNothingSaysSo() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        String move = "/bookings/" + b + "/reschedule";
+        give(b, sunil);
+        give(b, raju);
+        Reply old = post(move, Map.of("startAt", at("12:00").toString(), "staffId", sunil.toString()), customer);
+        assertThat(field(old.body(), "unchanged")).as("without byName it may be an old request again").isEqualTo(true);
+        assertThat(staffOf(b)).isEqualTo(raju);
+        Map<String, Object> tap = Map.of("startAt", at("12:00").toString(), "staffId", sunil.toString(), "person", 1, "byName", true);
+        Reply tapped = post(move, tap, customer);
+        assertThat(staffOf(b)).as(tapped.text()).isEqualTo(sunil);
+        assertThat(field(tapped.body(), "unchanged")).isEqualTo(false);
+        assertThat(field(field(tapped.body(), "requestedBarber"), "name")).isEqualTo("Sunil");
+        assertThat(field(post(move, tap, customer).body(), "unchanged")).as("the same again").isEqualTo(true);
+        assertThat(field(get("/bookings/" + b, customer).body(), "unchanged")).isEqualTo(false);
+
+        // "Anyone" at the same time ends the question, and it stays with whom it is
+        give(b, raju);
+        Map<String, Object> anyone = Map.of("startAt", at("12:00").toString(), "anyone", true);
+        Reply said = post(move, anyone, customer);
+        assertThat(field(said.body(), "barberChanged")).as(said.text()).isEqualTo(false);
+        assertThat(field(said.body(), "requestedBarber")).isNull();
+        assertThat(field(said.body(), "unchanged")).isEqualTo(false);
+        assertThat(field(said.body(), "lateCancelFrom")).isEqualTo(at("11:00").toString());
+        assertThat(staffOf(b)).isEqualTo(raju);
+        assertThat(field(post(move, anyone, customer).body(), "unchanged")).isEqualTo(true);
+    }
+
     @Test
     void anyoneOrTheirNameAtTheSameTimeEndsTheQuestionToo() {
         UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));

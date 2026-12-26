@@ -361,23 +361,21 @@ public class AppointmentStore {
                 + "asked_name = NULL, asked_person = NULL, other_person_id = NULL, updated_at = ? WHERE id = ?", requestedStaffId, woman, at(now), id);
     }
 
-    private static final String CHOSE_A_WOMAN = "FROM appointments WHERE shop_id = ? AND woman_chosen AND status = 'CONFIRMED' AND ends_at > ? ";
-
-    /** Whose name somebody goes by who chose a woman and hasn't come yet: whom they asked for, and whom it is with. */
-    public Set<UUID> chosenAsWoman(UUID shopId, Instant now) {
-        return new HashSet<>(jdbc.queryForList("SELECT unnest(ARRAY[staff_id, requested_staff_id]) " + CHOSE_A_WOMAN, UUID.class,
+    /** Whose name somebody goes by who asked by name and hasn't come yet: whom they asked for (while that is still her), and whom it is with. */
+    public Set<UUID> askedByName(UUID shopId, Instant now) {
+        return new HashSet<>(jdbc.queryForList("SELECT unnest(ARRAY[staff_id, CASE WHEN asked_name IS NULL THEN requested_staff_id ELSE staff_id END]) "
+                + "FROM appointments WHERE shop_id = ? AND requested_staff_id IS NOT NULL AND status = 'CONFIRMED' AND ends_at > ?", UUID.class,
                 shopId, at(now)));
     }
 
     /**
      * Coming bookings that asked for somebody by name, and asked for this one or are with this one; locked until the transaction ends. Taken
      * before the person's own row, as whoever moves or gives away a booking does.
-     * @param all false: only those of customers who chose a woman
      */
-    public List<Appointment> lockAskedByName(UUID shopId, UUID staffId, boolean all, Instant now) {
-        return jdbc.query("SELECT " + COLUMNS + " FROM appointments WHERE shop_id = ? AND requested_staff_id IS NOT NULL AND (woman_chosen OR ?) "
-                + "AND status = 'CONFIRMED' AND ends_at > ? AND (staff_id = ? OR requested_staff_id = ?) ORDER BY id FOR UPDATE", ROW, shopId, all,
-                at(now), staffId, staffId);
+    public List<Appointment> lockAskedByName(UUID shopId, UUID staffId, Instant now) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM appointments WHERE shop_id = ? AND requested_staff_id IS NOT NULL "
+                + "AND status = 'CONFIRMED' AND ends_at > ? AND (staff_id = ? OR requested_staff_id = ? AND asked_name IS NULL) ORDER BY id FOR UPDATE",
+                ROW, shopId, at(now), staffId, staffId);
     }
 
     /** Which person this profile is now; under its lock ({@link #lockActiveBarber}) it stays so. 0: no such profile. */
