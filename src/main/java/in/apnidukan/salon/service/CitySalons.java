@@ -20,6 +20,7 @@ import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.salon.api.BookingResponses.PriceLine;
 import in.apnidukan.salon.api.BookingResponses.SalonSummary;
 import in.apnidukan.salon.api.SalonListResponses.FoundIn;
+import in.apnidukan.salon.api.SalonListResponses.KnownFor;
 import in.apnidukan.salon.api.SalonListResponses.ListedSalon;
 import in.apnidukan.salon.api.SalonListResponses.SalonListPage;
 import in.apnidukan.salon.api.SalonListResponses.Scope;
@@ -301,14 +302,21 @@ public class CitySalons {
             SalonSummary s = summaries.get(i);
             SalonSetups.Current current = currents.get(s.id());
             out.add(ListedSalon.of(s, page.get(i), photo == null ? null : small.get(photo),
-                    prices(s, current, matchedBy == MatchedBy.SERVICE), offerFreeToday(s, current, now).orElse(null)));
+                    prices(s, current, matchedBy == MatchedBy.SERVICE), offerFreeToday(s, current, now).orElse(null),
+                    knownFor(current)));
         }
         return out;
     }
 
+    /** What it is known for, from its setup in memory: no read. */
+    static List<KnownFor> knownFor(SalonSetups.Current current) {
+        return current == null ? List.of() : current.setup().knownFor().stream()
+                .map(k -> new KnownFor(k.name(), current.setup().icon(k.serviceId()))).toList();
+    }
+
     /**
-     * The card's two prices: the service that was searched (the summary has those first), then the most common ones for this
-     * kind of salon, then the salon's own order. From its setup in memory.
+     * The card's two prices: the service that was searched (the summary has those first), then the most common one for this
+     * kind of salon, the first it is known for, the next common ones, then the salon's own order. From its setup in memory.
      */
     static List<PriceLine> prices(SalonSummary s, SalonSetups.Current current, boolean searched) {
         Map<String, PriceLine> out = new LinkedHashMap<>();
@@ -318,11 +326,13 @@ public class CitySalons {
         }
         if (current != null) {
             List<BookedService> bookable = current.setup().bookable();
+            List<BookedService> usual = new ArrayList<>();
             for (CommonService common : CommonService.of(s.category())) {
                 bookable.stream().filter(b -> CommonService.recognise(b.name(), b.durationMin(), s.category())
-                        .filter(common::equals).isPresent()).findFirst()
-                        .ifPresent(b -> out.putIfAbsent(b.name(), new PriceLine(b.name(), b.pricePaise(), b.priceIsFrom())));
+                        .filter(common::equals).isPresent()).findFirst().ifPresent(usual::add);
             }
+            current.setup().knownFor().stream().findFirst().ifPresent(k -> usual.add(Math.min(1, usual.size()), k));
+            usual.forEach(b -> out.putIfAbsent(b.name(), new PriceLine(b.name(), b.pricePaise(), b.priceIsFrom())));
         }
         s.topServices().forEach(p -> out.putIfAbsent(p.name(), p));
         return out.values().stream().limit(PRICES).toList();

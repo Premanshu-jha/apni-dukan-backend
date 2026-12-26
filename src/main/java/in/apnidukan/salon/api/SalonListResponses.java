@@ -66,7 +66,7 @@ public final class SalonListResponses {
      *                      null: no offer, or it doesn't run today
      * @param priceGroup    null: none
      * @param brand         a brand our team approved; null: none
-     * @param knownFor      what the salon says it is known for; always empty until salons can say it
+     * @param knownFor      what the salon says it is known for: up to three of its services, in the owner's order
      */
     public record ListedSalon(UUID id, String name, String addressLine, String area, String city, double distanceKm,
                               double distanceMetres, String photoUrl, String photoSmallUrl, RatingSummary rating,
@@ -80,10 +80,10 @@ public final class SalonListResponses {
         }
 
         public static ListedSalon of(SalonSummary s, Listed listed, String photoSmallUrl, List<PriceLine> prices,
-                                     Boolean offerFreeToday) {
+                                     Boolean offerFreeToday, List<KnownFor> knownFor) {
             return new ListedSalon(s.id(), s.name(), s.addressLine(), s.area(), s.city(), s.distanceKm(), s.distanceMetres(),
                     s.photoUrl(), photoSmallUrl, s.rating(), prices, s.serviceCount(), s.today(), s.openNow(),
-                    s.closedToday(), s.offer(), offerFreeToday, s.load(), s.category(), listed.group(), listed.brand(), List.of());
+                    s.closedToday(), s.offer(), offerFreeToday, s.load(), s.category(), listed.group(), listed.brand(), knownFor);
         }
     }
 

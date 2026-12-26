@@ -24,6 +24,7 @@ import in.apnidukan.salon.api.BookingResponses.CancelResult;
 import in.apnidukan.salon.api.BookingResponses.CardFacts;
 import in.apnidukan.salon.api.BookingResponses.DayHours;
 import in.apnidukan.salon.api.BookingResponses.DayBusyView;
+import in.apnidukan.salon.api.BookingResponses.KnownForService;
 import in.apnidukan.salon.api.BookingResponses.LoadView;
 import in.apnidukan.salon.api.BookingResponses.MyRating;
 import in.apnidukan.salon.api.BookingResponses.OfferBadge;
@@ -33,6 +34,7 @@ import in.apnidukan.salon.api.BookingResponses.RewardPriceView;
 import in.apnidukan.salon.api.BookingResponses.RewardShown;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
 import in.apnidukan.salon.api.BookingResponses.SalonDetails;
+import in.apnidukan.salon.api.BookingResponses.Says;
 import in.apnidukan.salon.api.BookingResponses.SalonMessages;
 import in.apnidukan.salon.api.BookingResponses.SalonPreferencesView;
 import in.apnidukan.salon.api.BookingResponses.SalonService;
@@ -43,6 +45,7 @@ import in.apnidukan.salon.api.BookingResponses.Slots;
 import in.apnidukan.salon.api.BookingResponses.TagCount;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
+import in.apnidukan.salon.api.SalonPageViews.SalonAsCustomer;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.AppointmentKind;
@@ -51,7 +54,9 @@ import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.Availability.BarberDay;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.CancelReasonCode;
+import in.apnidukan.salon.domain.GoodToKnow;
 import in.apnidukan.salon.domain.Interval;
+import in.apnidukan.salon.domain.PublicPage;
 import in.apnidukan.salon.domain.RatingTag;
 import in.apnidukan.salon.domain.SalonOffer;
 import in.apnidukan.salon.domain.SalonOpenDay;
@@ -90,6 +95,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -99,6 +105,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static in.apnidukan.common.error.DatabaseErrors.hasSqlState;
 
@@ -425,6 +432,25 @@ public class BookingService {
         requireReadsLeft(customerId);
         ShopCard card = visible(customerId, salonId);
         SalonSetups.Current current = setups.current(salonId);
+        return details(customerId, card, current, current.setup().page(), facesLeft(customerId));
+    }
+
+    /**
+     * The same page for the salon's own owner, as a customer who was never there sees it, whether or not it is live
+     * ("See it as a customer").
+     * @param page what customers see of it, or will once it is approved
+     */
+    @Transactional(readOnly = true)
+    public SalonAsCustomer asCustomer(UUID ownerId, UUID salonId, PublicPage page) {
+        requireReadsLeft(ownerId);
+        ShopCard card = shops.find(salonId).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No such salon."));
+        SalonSetups.Current current = setups.current(salonId);
+        return new SalonAsCustomer(details(null, card, current, page, true), services(current.setup()));
+    }
+
+    /** @param customerId null: somebody new, nothing of whom is read */
+    private SalonDetails details(UUID customerId, ShopCard card, SalonSetups.Current current, PublicPage page, boolean faces) {
+        UUID salonId = card.id();
         Instant now = now();
         List<DayHours> hours = weekHours(openDays.findByShopIdOrderByWeekdayAsc(salonId), current.setup());
         List<LocalDate> closed = closedDates(appointments.closedDays(salonId, now, calendar.window(current.setup(), now).end()));
@@ -432,10 +458,14 @@ public class BookingService {
         List<OfferView> running = current.setup().offersFrom(LocalDate.ofInstant(now, SalonTime.ZONE)).stream()
                 .map(o -> OfferView.of(o, bookable)).toList();
         ShopDirectory.SalonLooks looks = shops.salonLooks(salonId);
-        Map<UUID, String> inside = looks.insidePhotoFileIds().isEmpty() ? Map.of()
-                : files.links(looks.insidePhotoFileIds());
-        SalonStopStore.Stops stopped = stops.of(customerId, salonId);
-        Boolean offerMessages = !offers.visited(customerId, salonId) ? null : !stopped.offers();
+        List<SalonSetups.Barber> people = !faces ? List.of() : current.setup().barbers().stream()
+                .filter(SalonSetups.Barber::bookable).toList();
+        List<UUID> pictures = Stream.concat(looks.insidePhotoFileIds().stream(), people.stream()
+                .map(SalonSetups.Barber::photoFileId)).filter(Objects::nonNull).distinct().toList();
+        Map<UUID, String> inside = pictures.isEmpty() ? Map.of() : files.links(pictures);   // one read for all of them
+        boolean known = customerId != null;
+        SalonStopStore.Stops stopped = known ? stops.of(customerId, salonId) : SalonStopStore.Stops.NONE;
+        Boolean offerMessages = !known || !offers.visited(customerId, salonId) ? null : !stopped.offers();
         return new SalonDetails(card.id(), card.name(), card.addressLine(), card.area(), card.city(), card.pincode(),
                 card.latitude(), card.longitude(), SalonNotices.mapLink(card), hours,
                 current.pausedAt(now) ? current.pausedUntil() : null, photo(card), current.setup().maxDaysAhead(),
@@ -443,13 +473,31 @@ public class BookingService {
                 null,   // licensedUntil: no salon is asked for a licence any more; older apps show no badge
                 current.lapsedAt(now),
                 // Kavya: the customer's earned reward here, before picking services (one read, this page only)
-                loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
+                !known ? null : loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
                         .map(r -> new RewardShown(r.percent())).orElse(null), card.category(), card.level(),
                 looks.brand() == null ? null : new BrandShown(looks.brand().name(),
                         looks.brand().branchName(), looks.brand().branches()),
                 looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList(),
-                saves.saved(customerId, salonId), stopped.all(), salonMessages(customerId, salonId, stopped),
-                registrations.shown(salonId), ownersNumber(customerId, salonId));
+                known && saves.saved(customerId, salonId), stopped.all(),
+                known ? salonMessages(customerId, salonId, stopped) : SalonMessages.NONE,
+                registrations.shown(salonId), known ? ownersNumber(customerId, salonId) : ownCards.phoneShown(salonId),
+                page.priceGroup(), Says.of(page), current.setup().knownFor().stream().map(k -> new KnownForService(k.serviceId(),
+                        k.name(), current.setup().icon(k.serviceId()))).toList(), goodToKnow(page, current.setup(), card.category()),
+                page.landmark(), people.stream().map(b -> person(current.setup(), b, inside, null)).toList());
+    }
+
+    /** What is ticked and fits this kind of salon; "women staff" while one of them can be booked. */
+    private static List<GoodToKnow> goodToKnow(PublicPage page, SalonSetups.Setup setup, SalonCategory kind) {
+        boolean women = setup.barbers().stream().anyMatch(b -> b.bookable() && setup.woman(b));
+        return Arrays.stream(GoodToKnow.values()).filter(g -> g == GoodToKnow.WOMEN_STAFF ? women
+                : page.ticks().contains(g) && g.fits(kind)).toList();
+    }
+
+    /** As customers see somebody of the staff. @param links the photos' links */
+    private static BarberCard person(SalonSetups.Setup setup, SalonSetups.Barber b, Map<UUID, String> links, Boolean free) {
+        return new BarberCard(b.id(), b.name(), b.photoFileId() == null ? null : links.get(b.photoFileId()),
+                setup.services().stream().filter(s -> b.bestAt().contains(s.serviceId()))
+                        .map(s -> new BestAt(s.serviceId(), s.name())).toList(), free, setup.woman(b));
     }
 
     /** Null too past a hundred salons' numbers a day (OwnerNumbers). */
@@ -471,7 +519,10 @@ public class BookingService {
     public List<SalonService> salonServices(UUID customerId, UUID salonId) {
         requireReadsLeft(customerId);
         visible(customerId, salonId);
-        SalonSetups.Setup setup = setups.of(salonId);
+        return services(setups.of(salonId));
+    }
+
+    private List<SalonService> services(SalonSetups.Setup setup) {
         List<SalonOffer> running = setup.offersFrom(LocalDate.ofInstant(now(), SalonTime.ZONE));
         return setup.bookable().stream().map(s -> {
             BookedService cut = SalonOffer.best(s, running);
@@ -496,14 +547,13 @@ public class BookingService {
         List<UUID> chosen = SalonDayService.ids(services);
         List<SalonSetups.Barber> able = calendar.barbersFor(setup, chosen).stream()
                 .filter(SalonSetups.Barber::bookable).toList();
-        boolean choose = setup.barbers().stream().filter(SalonSetups.Barber::bookable).count() > 1;
+        // One alone needs no choosing, but whoever asked for a woman must see that it is one
+        boolean choose = setup.barbers().stream().filter(SalonSetups.Barber::bookable).count() > 1
+                || able.stream().anyMatch(setup::woman);
         List<UUID> photos = able.stream().map(SalonSetups.Barber::photoFileId).filter(Objects::nonNull).toList();
         Map<UUID, String> links = photos.isEmpty() ? Map.of() : files.links(photos);
         Set<UUID> free = date == null ? Set.of() : freeOn(date, current, able, SalonCalendar.length(services));
-        return new BarberChoice(choose, able.stream().map(b -> new BarberCard(b.id(), b.name(),
-                b.photoFileId() == null ? null : links.get(b.photoFileId()),
-                setup.services().stream().filter(s -> b.bestAt().contains(s.serviceId()))
-                        .map(s -> new BestAt(s.serviceId(), s.name())).toList(),
+        return new BarberChoice(choose, able.stream().map(b -> person(setup, b, links,
                 date == null ? null : free.contains(b.id()))).toList());
     }
 
@@ -670,6 +720,16 @@ public class BookingService {
     }
 
     static final int BARBER_LISTS_PER_DAY = 200;
+
+    /** The same for the faces on salons' pages, counted apart; past it the page comes without them. */
+    private boolean facesLeft(UUID customerId) {
+        try {
+            return limits.tryHit("salon-faces:" + customerId, BARBER_LISTS_PER_DAY, Duration.ofDays(1));
+        } catch (DataAccessException redisDown) {
+            log.warn("Redis didn't answer the faces count ({}); letting it through", redisDown.getClass().getSimpleName());
+            return true;
+        }
+    }
 
     /**
      * 429 TOO_MANY_REQUESTS (with Retry-After) after app.salon.searches-per-minute searches of the salon list by one

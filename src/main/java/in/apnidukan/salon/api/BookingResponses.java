@@ -1,5 +1,6 @@
 package in.apnidukan.salon.api;
 
+import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.SalonLevel;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
@@ -9,6 +10,8 @@ import in.apnidukan.salon.domain.AppointmentKind;
 import in.apnidukan.salon.domain.AppointmentStatus;
 import in.apnidukan.salon.domain.BlockType;
 import in.apnidukan.salon.domain.CancelReasonCode;
+import in.apnidukan.salon.domain.GoodToKnow;
+import in.apnidukan.salon.domain.PublicPage;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.domain.BookedService;
@@ -224,6 +227,13 @@ public final class BookingResponses {
      * @param registration      the one line about the business's registration, never null
      * @param phone             the owner's number, while his own card for the next visit goes out with "Show my number";
      *                          else null
+     * @param priceGroup        as on the card; null for none
+     * @param says              what it stands for; null: the owner didn't say
+     * @param knownFor          up to three of the services customers can book there, in the owner's order
+     * @param goodToKnow        what is true there, as its owner says; what isn't in it wasn't told, which is no "no"
+     * @param landmark          what is near its door; null: none
+     * @param people            who works there and can be booked, the oldest first (freeThatDay is null); empty for somebody
+     *                          who opened very many salons today: these are people's names and faces
      */
     public record SalonDetails(UUID id, String name, String addressLine, String area, String city, String pincode,
                                BigDecimal latitude, BigDecimal longitude, String mapLink, List<DayHours> hours,
@@ -233,14 +243,31 @@ public final class BookingResponses {
                                SalonCategory category, SalonLevel level, BrandShown brand,
                                List<String> insidePhotoUrls, boolean saved, boolean messagesStopped,
                                SalonMessages salonMessages,
-                               SalonRegistrationViews.RegistrationShown registration, String phone) {
+                               SalonRegistrationViews.RegistrationShown registration, String phone, PriceGroup priceGroup,
+                               Says says, List<KnownForService> knownFor, List<GoodToKnow> goodToKnow, String landmark,
+                               List<BarberCard> people) {
 
         public SalonDetails {
             insidePhotoUrls = List.copyOf(insidePhotoUrls);
+            knownFor = List.copyOf(knownFor);
+            goodToKnow = List.copyOf(goodToKnow);
+            people = List.copyOf(people);
             hours = List.copyOf(hours);
             closedDates = List.copyOf(closedDates);
             offers = List.copyOf(offers);
         }
+    }
+
+    /** One of the two, never both: a ready line's code (the apps have the words in every language), or the owner's own words. */
+    public record Says(String readyLine, String ownWords) {
+
+        /** null for a salon that says nothing. */
+        public static Says of(PublicPage p) {
+            return p.readyLine() == null && p.ownWords() == null ? null : new Says(p.readyLine(), p.ownWords());
+        }
+    }
+
+    public record KnownForService(UUID serviceId, String name, String icon) {
     }
 
     /** A salon's offers, come-back reminders and birthday wishes, for the customer who asks. */
@@ -273,7 +300,8 @@ public final class BookingResponses {
 
     /**
      * The barbers a customer can choose from for the chosen services.
-     * @param choose  false while the salon has fewer than two barbers who can be booked: the app shows no choice
+     * @param choose  false while the salon has fewer than two barbers who can be booked: the app shows no choice; true for one
+     *                alone who is a woman
      * @param barbers those who do all of the services, oldest in the salon first ("Any barber" is the app's own card)
      */
     public record BarberChoice(boolean choose, List<BarberCard> barbers) {
@@ -287,8 +315,9 @@ public final class BookingResponses {
      * @param photoUrl a link valid for at least 15 more minutes; null if he has no photo
      * @param bestAt   what the owner ticked for him, at most 3 active services, in the salon's order
      * @param freeThatDay whether he has any free time on the day asked; null when no day was asked
+     * @param woman       the salon says she is a woman, with her yes; false says nothing
      */
-    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt, Boolean freeThatDay) {
+    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt, Boolean freeThatDay, boolean woman) {
 
         public BarberCard {
             bestAt = List.copyOf(bestAt);
