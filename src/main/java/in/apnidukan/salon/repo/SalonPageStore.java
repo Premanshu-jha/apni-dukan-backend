@@ -28,8 +28,8 @@ import java.util.UUID;
 @Repository
 public class SalonPageStore {
 
-    private static final String WOMEN = "ARRAY(SELECT w.staff_id FROM salon_women_staff w WHERE w.shop_id = %s ORDER BY w.said_yes_at, "
-            + "w.staff_id)";
+    private static final String WOMEN_OF = "ARRAY(SELECT w.staff_id FROM salon_women_staff w WHERE w.shop_id = ";
+    private static final String OLDEST_FIRST = " ORDER BY w.said_yes_at, w.staff_id)";
 
     private final JdbcTemplate jdbc;
 
@@ -44,7 +44,7 @@ public class SalonPageStore {
         jdbc.query("SELECT a.id, p.ready_line, p.own_words, p.known_for, p.ticks, p.landmark, g.price_group, "
                 + "ARRAY(SELECT concat_ws(',', o.id, o.file_id, o.service_id) FROM salon_work_photos o WHERE o.shop_id = p.shop_id AND "
                 + "o.state = 'ON' AND o.removed_at IS NULL ORDER BY o.place, o.created_at, o.id) AS photos, "
-                + "CASE WHEN p.women_hidden_at IS NULL AND NOT p.women_stopped THEN " + WOMEN.formatted("a.id") + " END AS women "
+                + "CASE WHEN p.women_hidden_at IS NULL AND NOT p.women_stopped THEN " + WOMEN_OF + "a.id" + OLDEST_FIRST + " END AS women "
                 + "FROM unnest(?) AS a(id) LEFT JOIN salon_pages p ON p.shop_id = a.id LEFT JOIN salon_price_groups g "
                 + "ON g.shop_id = a.id WHERE p.shop_id IS NOT NULL OR g.price_group IS NOT NULL",
                 ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())),
@@ -80,7 +80,7 @@ public class SalonPageStore {
         }
     }
 
-    private static final String ROW = "SELECT p.*, " + WOMEN.formatted("p.shop_id") + " AS women FROM salon_pages p ";
+    private static final String ROW = "SELECT p.*, " + WOMEN_OF + "p.shop_id" + OLDEST_FIRST + " AS women FROM salon_pages p ";
 
     public Row of(UUID shopId) {
         return jdbc.query(ROW + "WHERE p.shop_id = ?", (rs, i) -> row(rs), shopId).stream().findFirst()

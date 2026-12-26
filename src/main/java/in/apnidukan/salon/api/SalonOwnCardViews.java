@@ -47,7 +47,7 @@ public final class SalonOwnCardViews {
                           Boolean madeWithAi, Boolean showPhone, @Size(max = 2000) String link, Boolean on,
                           @Size(max = 50) List<UUID> services) {
         public SetCard {
-            services = null;
+            services = services == null ? List.of() : java.util.Collections.unmodifiableList(new java.util.ArrayList<>(services));
         }
     }
 
