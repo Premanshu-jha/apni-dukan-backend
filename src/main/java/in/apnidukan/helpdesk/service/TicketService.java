@@ -2104,6 +2104,19 @@ public class TicketService {
         return attached;
     }
 
+    /** For our team: pictures under links that no browser keeps and that end soon; one may have to be locked a moment later. */
+    private Map<UUID, List<MessageFile>> unkept(Map<UUID, List<MessageFile>> attached) {
+        List<UUID> pictures = attached.values().stream().flatMap(List::stream).filter(f -> !f.removed() && f.contentType().startsWith("image/"))
+                .map(MessageFile::id).toList();
+        if (!pictures.isEmpty()) {
+            Map<UUID, String> open = files.teamLinks(pictures, false);
+            Map<UUID, String> download = files.teamLinks(pictures, true);
+            attached.replaceAll((message, of) -> of.stream().map(f -> open.containsKey(f.id()) ? f.under(open.get(f.id()), download.get(f.id())) : f)
+                    .toList());
+        }
+        return attached;
+    }
+
     /** Links (valid at least 15 minutes) for the files still kept: to open (shown kinds) and to download (all). */
     private FileLinks links(Map<UUID, List<TicketStore.MessageFile>> attached) {
         List<TicketStore.MessageFile> kept = attached.values().stream().flatMap(List::stream)
@@ -2203,6 +2216,9 @@ public class TicketService {
             // lists until they write again. Someone else looking in leaves it for the holder.
             store.seenBySupport(t.id(), messages.get(messages.size() - 1).seq(), adminId);
         }
+        // Only who was signed in when they wrote: an account found by an email's or a phone's number proves nobody's business
+        ProfileFacts.Business shop = t.requesterId() == null || t.source() != TicketSource.CUSTOMER && t.source() != TicketSource.PARTNER ? null
+                : facts.stream().map(f -> f.business(t.requesterId())).filter(Objects::nonNull).findFirst().orElse(null);
         Optional<TicketMessage> first = store.firstIncoming(t.id());
         List<TicketEvent> events = store.events(t.id());
         Set<UUID> people = new HashSet<>();
@@ -2227,7 +2243,7 @@ public class TicketService {
                 (t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
                         && t.requesterId() != null,
                 t.source() == TicketSource.EMAIL_MANUAL && t.requesterPhone() != null ? t.phoneConfirmed() : null,
-                "BY_HAND".equals(via) || t.source() == TicketSource.EMAIL && t.notAcknowledged() ? manualAck(t, first.map(TicketMessage::body).orElse("")) : null, older);
+                "BY_HAND".equals(via) || t.source() == TicketSource.EMAIL && t.notAcknowledged() ? manualAck(t, first.map(TicketMessage::body).orElse("")) : null, older, shop);
     }
 
     /** Messages the ticket screen shows at once: the newest; the older ones a page at a time. */
@@ -2257,7 +2273,7 @@ public class TicketService {
     /** These messages as the ticket screen shows them: one read each for their files and the visits named. */
     private List<Message> shown(Ticket t, List<TicketMessage> messages, Long firstIn, Map<UUID, String> names,
                                 List<WhatsAppStore.Delivery> deliveries) {
-        Map<UUID, List<MessageFile>> attached = withLocks(shownFiles(messages.stream().map(TicketMessage::id).toList()));
+        Map<UUID, List<MessageFile>> attached = unkept(withLocks(shownFiles(messages.stream().map(TicketMessage::id).toList())));
         Map<UUID, List<Delivery>> byMessage = new HashMap<>();
         deliveries.stream().filter(d -> d.messageId() != null).forEach(d -> byMessage
                 .computeIfAbsent(d.messageId(), k -> new ArrayList<>()).add(Delivery.of(d)));
@@ -2868,13 +2884,15 @@ public class TicketService {
      * @param olderMessages  there are messages before the ones here (GET /{id}/messages?before= the first one's seq)
      * @param manualAck      for BY_HAND, and for an email from an address that isn't proven until it is acknowledged: the acknowledgement to copy and send (English first, then their language
      *                       when known); null otherwise
+     * @param requesterShop  the business of who wrote, signed in to an app of ours; null for a customer without one, for an email, WhatsApp
+     *                       or a ticket made by hand. Links and decisions about a salon go by this, never by the profile's text
      */
     public record Detail(Summary ticket, UUID requesterId, String requesterEmail, List<Message> messages,
                          List<Event> events, List<ProfileFacts.Section> profile, long earlierTickets,
                          long emailsWaiting, long emailsFailed, long lastIncomingSeq, long version,
                          boolean senderVerified, String requesterLanguage, String replyVia, WhatsApp whatsapp,
                          boolean matchedByWhatsApp, Boolean phoneConfirmed, List<AckText> manualAck,
-                         boolean olderMessages) {
+                         boolean olderMessages, ProfileFacts.Business requesterShop) {
         public Detail {
             manualAck = manualAck == null ? null : List.copyOf(manualAck);
             messages = List.copyOf(messages);
@@ -2956,6 +2974,10 @@ public class TicketService {
      */
     public record MessageFile(UUID id, String contentType, long sizeBytes, String name, String url, String downloadUrl,
                               boolean removed, Integer durationSeconds, boolean locked) {
+
+        MessageFile under(String link, String download) {
+            return new MessageFile(id, contentType, sizeBytes, name, link, download, removed, durationSeconds, locked);
+        }
 
         MessageFile lockedAway() {
             return new MessageFile(id, contentType, sizeBytes, name, null, null, true, durationSeconds, true);

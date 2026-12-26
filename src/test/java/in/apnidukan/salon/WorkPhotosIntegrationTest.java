@@ -784,6 +784,21 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(count("files WHERE locked OR kept_until IS NOT NULL")).isZero();
     }
 
+    /** Nikhil's S3: seen by us once, a picture must not stay on the phone it was seen on. */
+    @Test
+    void whatOurTeamOpensIsNotKeptByTheBrowserAndTheLinkSoonEnds() throws Exception {
+        UUID one = on(1);
+        String url = field(ofSalon(one), "url").toString();
+        assertThat(url).contains("response-cache-control=no-store").contains("X-Amz-Expires=900");
+        try (java.net.http.HttpClient web = java.net.http.HttpClient.newHttpClient()) {
+            assertThat(web.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(url)).build(),
+                    java.net.http.HttpResponse.BodyHandlers.discarding()).headers().firstValue("Cache-Control")).contains("no-store");
+        }
+        ok(tell(asha, one, "NUDITY_OR_FAKE"));
+        assertThat(field(ok(post("/admin/salon-checks/photos/" + one + "/show", null, support)), "url").toString())
+                .contains("response-cache-control=no-store");
+    }
+
     @Test
     void neitherClosingTheSalonNorLeavingItWipesWhatWeKeep() throws Exception {
         UUID taken = on(1);

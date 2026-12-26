@@ -128,6 +128,7 @@ public class PriceGroupDesk {
     @Transactional
     public TeamPriceGroup correct(UUID adminId, UUID shopId, PriceGroup to, String reasonInput) {
         requireSuperAdmin(adminId);
+        OwnShop.refuse(memberships, adminId, shopId);
         String reason = clean(REASON, reasonInput);
         store.lock(shopId);
         Salon salon = store.salon(shopId).orElseThrow(PriceGroupDesk::noSalon);
@@ -151,6 +152,7 @@ public class PriceGroupDesk {
     public void groupIsRight(UUID adminId, UUID noteId, String reason) {
         requireSuperAdmin(adminId);
         Note note = store.note(noteId).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOTE_NOT_FOUND", "No such note."));
+        OwnShop.refuse(memberships, adminId, note.shopId());
         Instant now = now();
         if (!store.decide(noteId, "RIGHT", clean(REASON, reason), adminId, now)) {
             throw new ApiException(HttpStatus.CONFLICT, "NOTE_OVER", "Someone else decided this.");

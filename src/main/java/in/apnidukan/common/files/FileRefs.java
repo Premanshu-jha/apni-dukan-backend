@@ -61,6 +61,13 @@ public interface FileRefs {
     /** Links for many files with one database read (lists of shops); files that no longer exist are left out. */
     java.util.Map<UUID, String> links(java.util.Collection<UUID> fileIds);
 
+    /**
+     * For pictures our team opens: no browser may keep what comes under these links (Cache-Control: no-store, asked of storage in the link itself),
+     * and they work 10 to 15 minutes. The same for 5 minutes, so a page read again doesn't load them anew. Unknown and locked ones are left out.
+     * @param download saved under its name, never shown
+     */
+    java.util.Map<UUID, String> teamLinks(java.util.Collection<UUID> fileIds, boolean download);
+
     /** As {@link #links}, to the small copies (640 px wide) of those photos that have one; the others are left out. */
     java.util.Map<UUID, String> smallLinks(java.util.Collection<UUID> fileIds);
 

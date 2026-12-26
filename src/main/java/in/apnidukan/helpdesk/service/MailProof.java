@@ -28,8 +28,9 @@ final class MailProof {
     private static final Pattern OURS = Pattern.compile("(?:i=[0-9]{1,2} ?; ?)?" + Pattern.quote(OUR_MX) + " ?;.*");
     private static final Pattern INSTANCE = Pattern.compile("i=[0-9]{1,2}");
     private static final Pattern RESULT = Pattern.compile("([a-z][a-z0-9-]{0,30})=[a-z]+(?: .*)?");
-    /** Its own properties and nothing else: no comment, no space around "=". */
-    private static final Pattern DMARC_PASS = Pattern.compile("dmarc=pass((?: [a-z0-9.-]+=[a-z0-9._:/-]+)+)");
+    private static final String PASS = "dmarc=pass ";
+    /** What may follow it, one by one: no comment, no space around "=". */
+    private static final Pattern PROPERTY = Pattern.compile("[a-z0-9.-]{1,60}=[a-z0-9._:/-]{1,255}");
     private static final Pattern FAIL = Pattern.compile("\\bdmarc ?= ?fail");
 
     private MailProof() {
@@ -94,13 +95,16 @@ final class MailProof {
         if (dmarc < 0 || dmarc > comment) {
             return false;
         }
-        Matcher pass = DMARC_PASS.matcher(parts.get(dmarc));
-        if (!pass.matches()) {
+        String pass = parts.get(dmarc);
+        if (!pass.startsWith(PASS)) {
             return false;
         }
         int named = 0;
         boolean his = false;
-        for (String property : pass.group(1).strip().split(" ")) {
+        for (String property : pass.substring(PASS.length()).split(" ")) {
+            if (!PROPERTY.matcher(property).matches()) {
+                return false;
+            }
             if (property.startsWith("header.from=")) {
                 named++;
                 his = property.substring("header.from=".length()).equals(domain);

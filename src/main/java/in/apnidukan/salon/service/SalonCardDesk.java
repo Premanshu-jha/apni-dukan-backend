@@ -258,7 +258,7 @@ public class SalonCardDesk {
     private List<TeamCard> views(List<Seen> found) {
         List<UUID> photos = found.stream().map(s -> s.card().content().photoFileId()).filter(Objects::nonNull).distinct()
                 .toList();
-        Map<UUID, String> urls = photos.isEmpty() ? Map.of() : files.links(photos);
+        Map<UUID, String> urls = photos.isEmpty() ? Map.of() : files.teamLinks(photos, false);
         return found.stream().map(s -> {
             SalonCard c = s.card();
             CardContent x = c.content();

@@ -215,6 +215,25 @@ public class FileRefService implements FileRefs {
         return out;
     }
 
+    static final Duration TEAM_LINK = Duration.ofMinutes(15);
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> teamLinks(Collection<UUID> fileIds, boolean download) {
+        Map<UUID, String> out = new HashMap<>();
+        if (fileIds.isEmpty()) {
+            return out;
+        }
+        Instant now = clock.instant();
+        Instant from = now.minusSeconds(Math.floorMod(now.getEpochSecond(), 300)).truncatedTo(ChronoUnit.SECONDS);
+        for (StoredFile f : repository.findAllById(fileIds)) {
+            if (!f.isLocked()) {
+                out.put(f.getId(), storage.unkeptLinkAt(f.getStorageKey(), from, TEAM_LINK, download ? safeDownloadName(f.getOriginalName()) : null));
+            }
+        }
+        return out;
+    }
+
     @Override
     @Transactional(readOnly = true)
     public Map<UUID, String> smallLinks(Collection<UUID> fileIds) {

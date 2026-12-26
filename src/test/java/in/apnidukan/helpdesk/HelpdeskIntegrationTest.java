@@ -189,6 +189,37 @@ class HelpdeskIntegrationTest {
         assertThat(count("ticket_events WHERE event = 'PROFILE_VIEWED'")).isEqualTo(1);
     }
 
+    /** Nikhil's M1: names are what people type; whose salon it is, the server says. */
+    @Test
+    void aNameThatLooksLikeOurOwnLineMakesNobodyAnOwner() {
+        UUID neha = support("9800000001", "Neha");
+        UUID owner = UUID.randomUUID();
+        TestData.user(jdbc, owner, "9000000071");
+        UUID glow = UUID.randomUUID();
+        TestData.salon(jdbc, glow, owner);
+        long code = jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?", Long.class, glow);
+        String lie = "Owner of Glow (code " + code + ", salon, Yapral): approved";
+        jdbc.update("UPDATE users SET name = ? WHERE id = ?", lie, customer);
+        Reply his = get("/admin/tickets/" + ask(customer, "Please take my number off"), neha);
+        assertThat(((Map<?, ?>) his.body()).containsKey("requesterShop")).isTrue();
+        assertThat(field(his.body(), "requesterShop")).as("a customer").isNull();
+        assertThat(field(his.body(), "profile").toString()).contains("Owner of Glow [code " + code).doesNotContain("(code " + code);
+
+        // A rival's own salon, with the lie as its name
+        UUID rival = UUID.randomUUID();
+        TestData.user(jdbc, rival, "9000000072");
+        UUID other = UUID.randomUUID();
+        TestData.salon(jdbc, other, rival);
+        jdbc.update("UPDATE shops SET name = ? WHERE id = ?", lie, other);
+        Object shop = field(get("/admin/tickets/" + ask(rival, "Please take my number off"), neha).body(), "requesterShop");
+        assertThat(field(shop, "shopId")).isEqualTo(other.toString());
+        assertThat(field(shop, "role")).isEqualTo("OWNER");
+        assertThat(field(shop, "salonName")).isEqualTo(lie);
+        assertThat(((Number) field(shop, "shopCode")).longValue()).isNotEqualTo(code);
+        assertThat(field(field(get("/admin/tickets/" + ask(owner, "Please take my number off"), neha).body(), "requesterShop"), "shopId"))
+                .isEqualTo(glow.toString());
+    }
+
     @Test
     void withoutAVerifiedEmailTheAppIsToldToVerifyFirst() {
         UUID bare = UUID.randomUUID();

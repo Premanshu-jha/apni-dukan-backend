@@ -62,6 +62,7 @@ public class PriceSuggestions {
     @Transactional
     public TeamPriceGroup suggest(UUID adminId, UUID shopId, UUID serviceId, long paise) {
         groups.requireSuperAdmin(adminId);
+        OwnShop.refuse(memberships, adminId, shopId);
         question(adminId, shopId, serviceId, paise);
         return groups.teamView(shopId);
     }
@@ -77,9 +78,7 @@ public class PriceSuggestions {
     @Transactional
     public TeamPrices ask(UUID adminId, UUID shopId, UUID serviceId, long paise) {
         assignments.requireCanSee(adminId, shopId);
-        if (memberships.find(adminId).filter(m -> m.shopId().equals(shopId)).isPresent()) {
-            throw new ApiException(HttpStatus.FORBIDDEN, "OWN_SHOP", "You can't decide on a shop you belong to. Ask another admin.");
-        }
+        OwnShop.refuse(memberships, adminId, shopId);
         question(adminId, shopId, serviceId, paise);
         return view(shopId);
     }

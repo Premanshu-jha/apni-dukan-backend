@@ -190,7 +190,7 @@ public class SalonChecksDesk {
         List<ShownPhotos.Shown> others = shopPhotos.notShown(shopId);
         List<UUID> all = Stream.concat(shown.stream(), others.stream()).map(ShownPhotos.Shown::fileId).distinct().toList();
         Map<UUID, Away> away = files.away(all);
-        Map<UUID, String> urls = all.isEmpty() ? Map.of() : files.links(all);
+        Map<UUID, String> urls = all.isEmpty() ? Map.of() : files.teamLinks(all, false);
         return Stream.concat(shown.stream().map(p -> view(p, true, away.get(p.fileId()), urls)), others.stream().map(p -> view(p, false,
                 away.get(p.fileId()), urls))).toList();
     }

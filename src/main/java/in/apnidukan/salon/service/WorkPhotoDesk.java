@@ -175,7 +175,7 @@ public class WorkPhotoDesk {
         if (v.locked() || v.keptUntil() != null) {
             throw new ApiException(HttpStatus.CONFLICT, "PHOTO_KEPT", "Nobody can see this photo any more.");
         }
-        return v.uncovered(files.links(List.of(p.fileId())).get(p.fileId()));
+        return v.uncovered(files.teamLinks(List.of(p.fileId()), false).get(p.fileId()));
     }
 
     /**
@@ -381,7 +381,7 @@ public class WorkPhotoDesk {
         Map<UUID, PageCheck> asked = checks.findAll(list.stream().map(Photo::checkId).toList()).stream()
                 .collect(Collectors.toMap(PageCheck::id, Function.identity()));
         List<UUID> fileIds = list.stream().map(Photo::fileId).toList();
-        Map<UUID, String> urls = files.links(fileIds);
+        Map<UUID, String> urls = files.teamLinks(fileIds, false);
         Map<UUID, Away> away = files.away(fileIds);
         List<TeamPhoto> out = new ArrayList<>();
         for (Photo p : list) {

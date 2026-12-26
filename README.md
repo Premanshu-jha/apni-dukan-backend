@@ -2679,6 +2679,10 @@ salon's setup; their links are one read together with the page's other photos, a
 - **Nothing wipes evidence early.** A closing, a hand-over, a deleted account, a clean-up and an older server all meet the database's own rule: a row with `locked`
   isn't deleted, and bytes with a row aren't either. The photo's row in `salon_work_photos` goes with a closed salon; the file and its time stay.
 - One that its owner takes away without anybody having said anything keeps its last link for up to 30 minutes, as before.
+- **What our team opens stays on no phone** (`FileRefs.teamLinks`): stored pictures say "keep for an hour" (`private, max-age=3600`), but the link itself can ask storage for another
+  answer, `response-cache-control=no-store`, signed with the rest; and it ends after 10 to 15 minutes. For work photos, a salon's own photos and card pictures in the checks, and pictures in
+  tickets. Videos, voice messages and documents: as before. R2 must honour that part of the link: tried with the tests' stand-in, not with R2; look once at go-live (the
+  browser's network panel, a work photo on the admin website: `cache-control: no-store`).
 
 ### "Did you pay more?" (V307)
 

@@ -430,6 +430,21 @@ class PriceGroupIntegrationTest {
         assertThat(priceOf(haircut())).isEqualTo(16_000);   // and never a price of his
     }
 
+    /** Nikhil's N4: super admins too. */
+    @Test
+    void aSuperAdminDecidesNothingAboutTheSalonHeOwns() {
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", owner);
+        UUID note = UUID.randomUUID();
+        String base = "/admin/price-groups/";
+        for (Reply r : List.of(put(base + salon, Map.of("group", "MID", "reason", "Because I say so"), owner),
+                post(base + salon + "/price-suggestions", Map.of("serviceId", haircut(), "pricePaise", 200), owner))) {
+            assertThat(r.status()).as(r.text()).isEqualTo(403);
+            assertThat(field(r.body(), "code")).isEqualTo("OWN_SHOP");
+        }
+        assertThat(field(post(base + "notes/" + note + "/right", Map.of("reason", "It is right"), owner).body(), "code")).isEqualTo("NOTE_NOT_FOUND");
+        assertThat(get(base + salon, owner).status()).as("reading goes on").isEqualTo(200);
+    }
+
     @Test
     void aFieldAgentAsksAboutAnyPriceOfTheSalonHeChecks() throws Exception {
         UUID head = UUID.randomUUID();

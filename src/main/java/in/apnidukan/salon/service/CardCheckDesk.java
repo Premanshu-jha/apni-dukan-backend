@@ -97,7 +97,7 @@ public class CardCheckDesk {
         requireSupport(adminId);
         CardCheck check = open(id);
         UUID photo = cards.find(check.cardId()).map(c -> c.content().photoFileId()).orElseThrow(CardCheckDesk::over);
-        return new TeamPicture(files.links(List.of(photo)).get(photo));
+        return new TeamPicture(files.teamLinks(List.of(photo), false).get(photo));
     }
 
     public TeamChecks lock(UUID adminId, UUID id) {
@@ -218,7 +218,7 @@ public class CardCheckDesk {
         Map<UUID, Seen> seen = cards.seen(found.values().stream().map(CardCheck::cardId).toList());
         List<UUID> photos = seen.values().stream().map(s -> s.card().content().photoFileId()).filter(Objects::nonNull)
                 .distinct().toList();
-        Map<UUID, String> urls = photos.isEmpty() ? Map.of() : files.links(photos);
+        Map<UUID, String> urls = photos.isEmpty() ? Map.of() : files.teamLinks(photos, false);
         List<TeamCheck> out = new ArrayList<>();
         for (UUID id : ids) {
             CardCheck c = found.get(id);
