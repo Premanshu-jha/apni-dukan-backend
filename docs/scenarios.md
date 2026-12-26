@@ -2305,6 +2305,7 @@ Tests: `PNI` = `PublicNumberIntegrationTest`, `NNI` = `NumberNeededIntegrationTe
 | 53.14 | A new salon is approved without a number; had "Show my number"; its landline waits for our call | Off from the start; doesn't count; on once we called | NNI `aNewSalon…` | OK-tested |
 | 53.15 | The day is set too early, or not at all; the policy isn't in force | Seven days after the policy; only new salons; nobody | `NumberNeedTest` | OK-tested |
 | 53.16 | Somebody looks at her 101st salon of the day | The chosen number is there all the same | NNI `whoeverBooks…` | OK-tested |
+| 53.18 | Release day; two servers at once; 2 days before; a new salon; one whose landline waits for us; after 9 PM | One notice; still one each; one reminder; "takes no bookings until"; nothing; the next morning | `NumberNoticesIntegrationTest` | OK-tested |
 | 53.17 | An older partner app, which can't ask the question | A new salon can't take bookings before its owner updates the app | — | INCONVENIENCE |
 
 ## 54. Our work: photos (V305, V306)
@@ -2350,3 +2351,54 @@ Tests: `PAI` = `PriceAnswersIntegrationTest`.
 | 55.6 | Asked twice; later; explained, and new answers | 409; back after 30 days; only the new ones count | PAI `askedExplained…` | OK-tested |
 | 55.7 | 31 days; 90 days | Don't count; deleted | PAI `answersGo…` | OK-tested |
 | 55.8 | An older app changes a rating | The answer goes, as for one that was taken off | read in the code | INCONVENIENCE |
+
+## 56. Directions inside the app (V310)
+
+Tests: `DIR` = `DirectionsIntegrationTest`, `GRT` = `GoogleRoutesTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 56.1 | The first tap; yes; taken back; another person | 409 `DIRECTIONS_YES_NEEDED`; the way; asked again; one's yes is nobody else's | DIR `theWay…` | OK-tested |
+| 56.2 | What stays of it | No point, line, time or key in Redis or the log; Google gets no name, number or booking | same | OK-tested |
+| 56.3 | 550 m; 1.4 km | On foot; two-wheeler | same | OK-tested |
+| 56.4 | No way; 200 km; Google refuses, stops, sends nonsense; no such salon; a point in London | 409 `NO_ROUTE` (the second without asking); 503 `DIRECTIONS_UNAVAILABLE` within 4 s; 404; 400 | DIR `whatGoesWrong…`, GRT | OK-tested |
+| 56.5 | An 11th in an hour | 429 with `Retry-After`; others go on | DIR `tenAnHour…` | OK-tested |
+| 56.6 | Ten people for the last four ways of the day | Google is asked four times; the refused lose nothing of their own | DIR `theDaysCap…` | OK-tested |
+| 56.7 | No key; Redis is down | 503 `DIRECTIONS_OFF`; 503 `SERVICE_BUSY`, Google isn't asked | read in the code | OK-untested |
+| 56.8 | A two-wheeler rider who is 900 m away | Gets the walking way | — | INCONVENIENCE |
+| 56.9 | An address searched before by somebody else; what was kept before with Google's text | Only the point is shared; never read, deleted | `AddressLocatorTest`, `ShopGeocodeIntegrationTest` `whatWasKept…` | OK-tested |
+
+## 57. "I can't find the salon" (V311)
+
+Tests: `CFI` = `CantFindIntegrationTest`, `CFM` = `CantFindMessageTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 57.1 | 31 minutes before; 30 minutes before, tapped twice at once | 409 `TOO_EARLY`; one message to the owner, the helper and that barber, no SMS | CFI `fromThirty…` | OK-tested |
+| 57.2 | Seen; a helper answers; the owner a moment later; the helper again | `SEEN`; the customer is told; 409 `ALREADY_ANSWERED` with who; 200 | CFI `seenThen…` | OK-tested |
+| 57.3 | Two answers at the same moment | One is kept, the customer is told once | CFI `ofTwoAnswers…` | OK-tested |
+| 57.4 | Nobody answers and the customer misses it; the next time within 90 days | No strike, told so; a strike, and the booking said so before | CFI `nobodyAnswered…` | OK-tested |
+| 57.5 | Two unanswered bookings of one customer missed in one round of the job | One is let off | CFI `twoBookings…` | OK-tested |
+| 57.6 | Sent 2:59 before the kept time ends; at its end | Counts; 409 `HELD_OVER` | CFI `sentTooLate…`, CFM | OK-tested |
+| 57.7 | An answer after 3 minutes; sent again; a third time | It counts and ends the protection; once more; nothing | CFI `anAnswerAfter…` | OK-tested |
+| 57.8 | A late cancel after 3 minutes; right after sending | Free; late | CFI `aLateCancel…` | OK-tested |
+| 57.9 | An answer and a cancel at the same moment | Late if the answer was first, else the answer is 409 `CHANGED` | CFI `anAnswerAndACancel…` | OK-tested |
+| 57.10 | An answer and the job at the end of the kept time | The answer is refused; no strike | CFI `theEnd…` | OK-tested |
+| 57.11 | Moving under an hour; after 3 minutes, also after the start; to an earlier time; a second time | 409 `TOO_LATE_TO_MOVE`; later times only; 400; no | CFI `afterNoAnswer…` | OK-tested |
+| 57.12 | Another customer, another salon, another barber; a barber's own card | 404, no card; without the number, no "I'll call" | CFI `anotherCustomer…`, `seenThen…` | OK-tested |
+| 57.13 | Today is open while it comes, ends, and nothing happens | In the next poll; `NOBODY_ANSWERED` by time alone; null | CFI `theDaysAnswers…` | OK-tested |
+| 57.14 | The salon undoes the no-show | The customer has the one time back | CFI `aMissTakenBack…` | OK-tested |
+| 57.15 | 90 days; the account goes | Deleted | CFI `itGoes…` | OK-tested |
+| 57.16 | The phones of the salon are silent, or notifications are off | Nobody sees it in time: the number and the address are on the customer's screen | — | INCONVENIENCE |
+| 57.17 | The push arrives late (the phone slept) | The card says how it stands; the message is taken back only while it still waits with us | read in the code | INCONVENIENCE |
+
+## 58. The salon's profile on the web page (V313)
+
+Tests: `WPF` = `WebProfileIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 58.1 | Before the owner agreed; after | `profile` null and no copy of a photo is made; all of it, with the chosen number | WPF `theProfile…` | OK-tested |
+| 58.2 | Who works there, "best at", which of them is a woman | Never | same | OK-tested |
+| 58.3 | A work photo is reported, refused, taken away | Off the page at once here (the website keeps an answer at most 5 minutes), its copy goes within about a minute | WPF `aPhotoHidden…` | OK-tested |
+| 58.4 | Only "Show my number" of before | Not on the web | WPF `theOldShow…` | OK-tested |

@@ -906,7 +906,8 @@ here; a browser never calls it.
 | --- | --- | --- |
 | `name`, `area`, `city`, `category`, `mapLink` | as in the app; never the owner or anyone who works there | `ShopDirectory` |
 | `address` | the street line and PIN code too; no line when there is a phone number in it (`PhoneInText`). **This one, `level`, `brand`, `praise` and `holidays` are null until the salon's owner agreed to a partner policy that names them** (`POLICY_SALON_PAGE_VERSION`; not set: null for all) | `SalonPageConsent` |
-| `level`, `brand` | as in the app | `ShopDirectory` |
+| `level`, `brand` | as in the app; `level` is null once there is a `profile` | `ShopDirectory` |
+| `profile` | `{says: {readyLine, ownWords}, knownFor: [{serviceId, name, icon}], goodToKnow, workPhotos: [{id, url, serviceName}], publicPhone, landmark, priceGroup}`, as on the salon's page in the app. **Null until its owner agreed to `POLICY_PUBLIC_NUMBER_VERSION`**, the policy that says anybody can read it. `publicPhone`: only the number he chose for everybody, never one of "Show my number". **Never who works there, what somebody is best at, or which of them is a woman**; `WOMEN_STAFF` says only that one is | `PublicNumberConsent`, `SalonSetups`, `PublicNumberRule` |
 | `praise` | what customers ticked, with how many; none below 5 ratings | `RatingStore` |
 | `week`, `holidays` | the seven days (none: no hours given) and the closed days as far as it takes bookings: the salon's, not one service's staff | the app's own (`BookingService`) |
 | `today`, `bookableUntil` | the day in India, the last day that can be booked | `SalonCalendar` |
@@ -2653,6 +2654,52 @@ of the rule of before ("Show my number") end at 100 salons a person a day.
 | `POST …/numbers/{shopId}/confirm`, `/not-theirs` | `{number}`: the one that was called. 409 `NUMBER_CHANGED` |
 
 The answer goes when its owner leaves the salon or the salon closes.
+
+**Telling the owners** (`NumberNotices`, V312): once the policy is in force every live salon's owner without a number gets one notice, and
+from 2 days before `POLICY_NUMBER_NEEDED_FROM` counts, those live before get one reminder. In the app and by push, from 9 AM to 9 PM; no
+setting of its own. That he was told is written with the message, under a key, so two servers or a restart send nothing twice; another day
+set later has a reminder of its own, and the salon's next owner is told again. Not told: whoever has a number, and whose landline waits
+for our own team's call.
+
+### Directions inside the app (V310)
+
+`POST /directions` `{fromLat, fromLng, salonId}` → `{mode, metres, seconds, line, warnings, straightMetres, bearing}`. Our server asks
+Google's Routes API (`GoogleRoutes`), so the key never leaves it: on foot under 1 km in a straight line, else by two-wheeler, with a field
+mask of duration, distance, line and warnings. **Where the customer is, the line, the time and the distance are only passed on: in no table,
+cache or log.** Google gets the two points and the language of its warnings; no name, number, account or booking.
+
+| Answer | When |
+| --- | --- |
+| 409 `DIRECTIONS_YES_NEEDED` | the customer hasn't said yes to it (`GET`/`PUT /me/directions` `{allowed}`; `directions_yes` keeps only since when, until it is taken back or the account goes) |
+| 503 `DIRECTIONS_OFF` | no key, or this kind's cap is 0 |
+| 429 `DIRECTIONS_LIMIT` with `Retry-After` | this person's 10 an hour or 30 a day, or everybody's cap of the day for that kind (`DIRECTIONS_WALKS_PER_DAY`, `DIRECTIONS_TWO_WHEELERS_PER_DAY`; Google's day, from midnight Pacific time) |
+| 409 `NO_ROUTE` | Google knows none, or it is over 100 km (then Google isn't asked) |
+| 503 `DIRECTIONS_UNAVAILABLE` | Google fails or takes over 4 seconds, or 20 are being asked at once on this server |
+
+The caps as they are stay inside what Google gives free (7,000 two-wheeler and 70,000 walking routes a month). A question that then fails
+counts, as it may for Google; a refusal of ours counts nothing. Redis down: 503 `SERVICE_BUSY`, Google isn't asked. No transaction is
+open meanwhile. **The key:** `GOOGLE_ROUTES_KEY`, restricted to the Routes API; without it `GOOGLE_GEOCODING_KEY` is used, which today
+allows only the Geocoding API: every try would then be `DIRECTIONS_UNAVAILABLE`, with "Google Routes answered HTTP 403" in the log.
+
+### "I can't find the salon" (V311)
+
+One ready message about a booking, from 30 minutes before it until its kept time ends (10 minutes after the start). `CantFindMessage` has the
+rules, `CantFind` does it.
+
+- **Told:** the owner, the helpers and the booking's barber, in the app and by push (`SALON_CANT_FIND`). The first answer counts: "Coming out"
+  (also the barber), "I'll call you" (owner and helpers, who have the number). An answer takes back what others weren't sent yet.
+- **3 minutes without an answer:** the customer is told (`CANT_FIND_NO_ANSWER`; it waits in the queue from the start and an answer takes it
+  back), can send once more, and can move the booking to a later time once, also after its start: the only exception to
+  `TOO_LATE_TO_MOVE`. An answer may still come until the kept time ends.
+- **It doesn't count:** never answered and sent at least 3 minutes before the kept time ended, a miss gives no strike; nor does a cancel
+  under an hour, once the 3 minutes are over. Once in 90 days for a customer: `salon_cant_find_free` has one row each, and the database
+  decides between two at once. The salon can mark the no-show and free the chair as ever; undone, the customer has the one time back.
+- **At the same moment:** whoever sends, answers, starts, cancels, moves or marks holds the booking's row and looks at the clock after that. So
+  of two answers the second is 409 `ALREADY_ANSWERED`, and an answer after a cancel or the end is refused.
+- **Kept 90 days**, no longer than the account or the salon: when it was sent, seen and answered, by whom, and whether it counted. No place.
+
+`GET /salon/day` has the open ones as `cantFind`; a change moves the salon's counter, and the end of a kept time ends the tag, so a poll
+still costs one read while nothing happens. Paths, fields and codes: "API changes for directions and I can't find the salon".
 
 ### Salon sign-up: level, brands, photos, no licence (V263–V266; round 2026-12)
 
@@ -4924,6 +4971,19 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `GET /salons/{id}`, `GET /bookings/{id}` | `publicPhone`; the booking also `landmark` | customer app: plain text, no call button |
 | `/admin/salon-checks…` | new | admin website: "Salon checks" |
 
+### API changes for directions and "I can't find the salon" (V310 to V313; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /directions`, `GET`/`PUT /me/directions` | new; see "Directions inside the app" | customer app: our own map; the yes once, and a switch to take it back |
+| a customer's booking, everywhere | also `cantFind {state, canSend, sendFrom, sendUntil, sentAt, seenAt, answeredAt, noAnswerAt, canSendAgain, wontCount, canMoveLater}`; null for a walk-in. `lateCancelFrom` is the start while a cancel wouldn't count | customer app: the button and its states |
+| `POST /bookings/{id}/cant-find` | new: the booking. 409 `WRONG_STATUS` with `details.reason` `TOO_EARLY` (`sendFrom`), `HELD_OVER` (`heldUntil`), `CHANGED` | the same |
+| `POST /bookings/{id}/reschedule`, `GET /salons/{id}/availability?moving=` | while `canMoveLater`: also under an hour and after the start, later times only (400 `OUTSIDE_WINDOW`) | "Move to a later time" when `canMove` or `cantFind.canMoveLater` |
+| `GET /salon/day` | also `cantFind`: all open cards; null: as in the answer before; `[]`: none | partner app: the cards on Today |
+| `POST /salon/appointments/{id}/cant-find/seen`, `/answer` `{answer}` | new: 204; the card. 409 `ALREADY_ANSWERED` (`details.answer`, `answeredBy`), 403 `NOT_ALLOWED`, 409 `WRONG_STATUS` (`HELD_OVER`, `CHANGED`, `NOT_ASKED`, `REASSIGNED`) | partner app: "seen" once the card is on the screen |
+| `POST /shops/geocode`, `/me/places/geocode` | an address somebody asked for before comes with `precision` `AREA` and the address as typed | none: the pin is dragged as today |
+| `GET /web/salons/…` | also `profile`; `level` null with it | the website |
+
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
 
 | Call | Now | Who uses it |
@@ -5481,6 +5541,7 @@ accepts but its answer times out, or Redis fails right after a send) one SMS can
 | To the salon: cancelled | `SMS_TEMPLATE_SALON_BOOKING_CANCELLED` | `##CUSTOMER##`, `##WHEN##`, `##BARBER##`, `##BOOKING##` |
 
 In the app only (no SMS): `BOOKING_BARBER_CHANGED`, `BOOKING_YOUR_BARBER_CHANGED`, `BOOKING_NO_SHOW_UNDONE`, `BOOKING_EARLIER_SLOT`,
+`CANT_FIND_ANSWERED`, `CANT_FIND_NO_ANSWER`, `CANT_FIND_NOT_COUNTED`, `SALON_CANT_FIND`, `SALON_NUMBER_NEEDED`, `SALON_NUMBER_REMINDER`,
 `SALON_BOOKING_REASSIGNED`, `SALON_CANCELLED_BY_SALON`, `SALON_WALK_IN_CANCELLED` (to the owner).
 
 Example DLT text for the reminder: "Reminder: {#var#} at {#var#} today, {#var#}. Show code {#var#} at the counter.
@@ -5976,6 +6037,8 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `SALON_LIST_AT_ONCE`, `SALON_LIST_SECONDS` | 10, 1 | `GET /salons/list`: reads at once on one server, and the longest one may take (then 503) |
 | `SALON_LIST_PAGES_PER_MINUTE`, `SALON_LIST_PAGES_PER_DAY` | 60, 400 | Its pages for one person (then 429) |
 | `POLICY_PUBLIC_NUMBER_VERSION` | none | The partner policy's date from which every customer sees the number the owner chose, once he agreed and chose; none: as before. The same date as `POLICY_PARTNER_VERSION` on the day those words go live, and left so afterwards |
+| `GOOGLE_ROUTES_KEY` | (`GOOGLE_GEOCODING_KEY`) | Google's key for directions, restricted to the Routes API |
+| `DIRECTIONS_WALKS_PER_DAY`, `DIRECTIONS_TWO_WHEELERS_PER_DAY` | 2200, 225 | Most ways asked of Google a day, all customers together; 0: that kind is off |
 | `POLICY_NUMBER_NEEDED_FROM` | none | The day (YYYY-MM-DD) from which a salon that was live before needs a number customers can call to take online bookings: at least 7 days after `POLICY_PUBLIC_NUMBER_VERSION`, never later than the day the public can book; none: those go on without |
 | `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. Its free times don't wait for it. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
@@ -6140,6 +6203,12 @@ Rolling back with a partner app out that sends `lateBookingId`: that walk-in is 
 **V295** (walk-ins with an invitation): a column with a constant default on `shop_invites` (no rewrite). An older server ignores it:
 invitations accepted while it runs give no walk-in access. **Rolling back** to a server from before V295 with a partner app out that
 sends `walkIns`: every invitation sent with it is refused (400), so the partner app goes back first.
+
+**V310 to V313** (directions, "I can't find the salon", telling owners about the number, work photos on the web): four new, empty tables, and
+triggers on `salon_work_photos` and `policy_consents` (a moment each). An older server ignores the tables: while it runs, or after a
+rollback, a miss counts though nobody answered, and an account deleted there leaves its rows. After going forward again: `DELETE FROM
+directions_yes d USING users u WHERE u.id = d.user_id AND u.deleted_at IS NOT NULL;` and the same for `salon_cant_find` and
+`salon_cant_find_free` by `customer_id`. The apps go back first.
 
 **V309** (a number for customers): a new table with the salons approved so far, and an index on the few refused work photos. An older server
 ignores both, so while it runs, or after a rollback, a salon without a number takes bookings.
