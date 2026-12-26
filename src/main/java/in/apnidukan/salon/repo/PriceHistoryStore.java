@@ -1,6 +1,8 @@
 package in.apnidukan.salon.repo;
 
 import in.apnidukan.salon.domain.LowestPrice.Span;
+import in.apnidukan.salon.domain.PriceGroupRule.Priced;
+import in.apnidukan.salon.domain.PriceGroupRule.Stood;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -35,6 +37,19 @@ public class PriceHistoryStore {
             JOIN revinfo r ON r.rev = a.rev
             WHERE s.shop_id = ?""";
 
+    /** As SPANS, with each service's time (a massage counts by it). */
+    private static final String STOOD = """
+            SELECT a.id, a.name, COALESCE(a.price_paise, 0) AS price_paise,
+                COALESCE(a.price_is_from, false) AS price_is_from, COALESCE(a.duration_min, 0) AS duration_min,
+                COALESCE(a.active AND a.revtype <> 2 AND a.price_paise IS NOT NULL, false) AS active,
+                COALESCE(a.updated_at, to_timestamp(r.revtstmp / 1000.0)) AS from_at,
+                lead(COALESCE(a.updated_at, to_timestamp(r.revtstmp / 1000.0)))
+                    OVER (PARTITION BY a.id ORDER BY a.rev) AS until_at
+            FROM salon_services s
+            JOIN salon_services_aud a ON a.id = s.id
+            JOIN revinfo r ON r.rev = a.rev
+            WHERE s.shop_id = ?""";
+
     private static final String LIVE_SINCE = """
             SELECT min(COALESCE(a.updated_at, to_timestamp(r.revtstmp / 1000.0))) AS at
             FROM shops_aud a JOIN revinfo r ON r.rev = a.rev
@@ -50,6 +65,13 @@ public class PriceHistoryStore {
     public List<Span> spans(UUID shopId) {
         return jdbc.query(SPANS, (rs, i) -> new Span(rs.getObject("id", UUID.class), rs.getString("name"),
                 rs.getLong("price_paise"), rs.getBoolean("price_is_from"), rs.getBoolean("active"),
+                instant(rs, "from_at"), instant(rs, "until_at")), shopId);
+    }
+
+    /** The same prices, for the price group (PriceGroupRule.stoodSince). */
+    public List<Stood> stood(UUID shopId) {
+        return jdbc.query(STOOD, (rs, i) -> new Stood(new Priced(rs.getObject("id", UUID.class), rs.getString("name"),
+                rs.getLong("price_paise"), rs.getBoolean("price_is_from"), rs.getInt("duration_min")), rs.getBoolean("active"),
                 instant(rs, "from_at"), instant(rs, "until_at")), shopId);
     }
 
