@@ -35,6 +35,9 @@ public interface FileRefs {
     /** Links for many files with one database read (lists of shops); files that no longer exist are left out. */
     java.util.Map<UUID, String> links(java.util.Collection<UUID> fileIds);
 
+    /** As {@link #links}, to the small copies (640 px wide) of those photos that have one; the others are left out. */
+    java.util.Map<UUID, String> smallLinks(java.util.Collection<UUID> fileIds);
+
     /**
      * As {@link #links}, but each downloaded under its file name (Content-Disposition: attachment), never opened in
      * the browser: for a file of a kind we don't show (a Word file, a zip), or to save a PDF.

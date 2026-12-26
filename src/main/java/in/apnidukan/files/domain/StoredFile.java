@@ -56,6 +56,9 @@ public class StoredFile {
     @Column(nullable = false, insertable = false, updatable = false)
     private boolean locked = false;
 
+    @Column(name = "has_small", nullable = false)   // a small copy lies beside it (V301, SmallPhotos)
+    private boolean small;
+
     protected StoredFile() {
         // for JPA
     }
@@ -86,6 +89,12 @@ public class StoredFile {
         return this;
     }
 
+    /** The same file, with a small copy beside it. */
+    public StoredFile hasSmall() {
+        this.small = true;
+        return this;
+    }
+
     public UUID getId() { return id; }
     public UUID getShopId() { return shopId; }
     public FilePurpose getPurpose() { return purpose; }
@@ -99,4 +108,5 @@ public class StoredFile {
     public Integer getDurationSeconds() { return durationSeconds; }
     public boolean isMadeWithAi() { return madeWithAi; }
     public boolean isLocked() { return locked; }
+    public boolean isSmall() { return small; }
 }

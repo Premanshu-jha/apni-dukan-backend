@@ -61,6 +61,10 @@ public class FileRefService implements FileRefs {
     /** The same, for the links that download the file under its name. */
     private final Cache<UUID, Cached> downloads = Caffeine.newBuilder().maximumSize(MAX_CACHED).build();
 
+    /** The small copies' links; an empty one: it has none yet, asked again in the next hour. */
+    private final Cache<UUID, Cached> smalls = Caffeine.newBuilder().maximumSize(MAX_CACHED).build();
+    private static final String NONE = "";
+
     public FileRefService(StoredFileRepository repository, in.apnidukan.files.repo.FileDeletionStore deletions,
                           FileStorage storage, Clock clock,
                           @Value("${app.files.photo-link-minutes:60}") long linkMinutes,
@@ -94,6 +98,7 @@ public class FileRefService implements FileRefs {
     public void lockAway(UUID fileId, boolean locked) {
         deletions.lockAway(fileId, locked);
         cache.invalidate(fileId);
+        smalls.invalidate(fileId);
         downloads.invalidate(fileId);
     }
 
@@ -166,6 +171,33 @@ public class FileRefService implements FileRefs {
             for (StoredFile f : repository.findAllById(missing)) {
                 if (!f.isLocked()) {
                     out.put(f.getId(), sign(f, hour));
+                }
+            }
+        }
+        return out;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, String> smallLinks(Collection<UUID> fileIds) {
+        Map<UUID, String> out = new HashMap<>();
+        Instant hour = hour(clock.instant());
+        Set<UUID> missing = new HashSet<>();
+        for (UUID id : fileIds) {
+            Cached c = smalls.getIfPresent(id);
+            if (c == null || !c.hour().equals(hour)) {
+                missing.add(id);
+            } else if (!c.url().isEmpty()) {
+                out.put(id, c.url());
+            }
+        }
+        if (!missing.isEmpty()) {
+            for (StoredFile f : repository.findAllById(missing)) {
+                String key = f.isSmall() && !f.isLocked() ? SmallPhotos.keyOf(f.getStorageKey()) : null;
+                String url = key == null ? NONE : storage.signedLinkAt(key, hour, linkValidity);
+                smalls.put(f.getId(), new Cached(url, hour));
+                if (key != null) {
+                    out.put(f.getId(), url);
                 }
             }
         }
@@ -283,6 +315,7 @@ public class FileRefService implements FileRefs {
             Instant now = clock.instant();
             deletions.queueRetained(f.getStorageKey(), now, now.plus(Retention.KEEP));
             cache.invalidate(f.getId());
+            smalls.invalidate(f.getId());
             downloads.invalidate(f.getId());
             return f.getStorageKey();
         });

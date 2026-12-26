@@ -187,10 +187,15 @@ public class FileService {
             throw new UncheckedIOException("Could not read the uploaded file", e);
         }
 
+        boolean small = cleaned != null && SmallPhotos.wanted(purpose) && putSmall(key, cleaned);
+
         StoredFile file = new StoredFile(id, user.shopId(), purpose, key, type.contentType(), size,
                 inspection.sha256(), cleanName(upload.getOriginalFilename()), user.userId(), Instant.now(clock));
         if (madeWithAi) {
             file.saysMadeWithAi();
+        }
+        if (small) {
+            file.hasSmall();
         }
         try {
             return new FileUploadResult(repository.saveAndFlush(file), false);
@@ -203,6 +208,19 @@ public class FileService {
         } catch (RuntimeException e) {
             deleteQuietly(key);
             throw e;
+        }
+    }
+
+    /** The small copy for the salon list. Without it the photo is as good: SmallPhotoJob makes it later. */
+    private boolean putSmall(String key, byte[] cleaned) {
+        try {
+            byte[] small = photos.small(cleaned);
+            storage.put(SmallPhotos.keyOf(key), new java.io.ByteArrayInputStream(small), small.length,
+                    FileType.JPEG.contentType());
+            return true;
+        } catch (RuntimeException e) {
+            log.warn("No small copy of {} for now: {}", key, e.getClass().getSimpleName());
+            return false;
         }
     }
 
@@ -330,6 +348,10 @@ public class FileService {
     private void deleteQueued(String key) {
         try {
             storage.delete(key);
+            String small = SmallPhotos.keyOf(key);
+            if (small != null) {
+                storage.delete(small);
+            }
         } catch (RuntimeException e) {
             log.warn("Could not delete {} from storage now; FileDeletionJob tries again", key, e);
             return;
