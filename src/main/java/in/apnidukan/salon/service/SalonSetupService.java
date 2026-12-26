@@ -718,8 +718,12 @@ public class SalonSetupService {
                 noFaceOfTheOneBefore(barber);
             }
             saveStaff(barber);
+            if (somebodyElse || renamed && barber.getUserId() == null) {
+                // The days off were the one's before. Without a sign-in too: whoever asked can't open the salon any more, and nothing was
+                // asked about the new name, so it may be the next person's
+                leaveRequests.closeWaiting(barber.getId(), userId, now());
+            }
             if (somebodyElse) {
-                leaveRequests.closeWaiting(barber.getId(), userId, now());   // the days off were the one's before
                 unlink(salon, barber, userId, Unlink.SOMEBODY_ELSE);   // whoever left can't open the salon under the next one's name
             }
             if (womanEnds) {

@@ -89,7 +89,7 @@ public class LeaveRequestStore {
         jdbc.query("SELECT id FROM leave_requests WHERE staff_id = ? AND status = 'WAITING' FOR UPDATE", rs -> null, staffId);
     }
 
-    /** The profile is somebody else's now: a waiting request of the one before becomes CLOSED. */
+    /** The profile is somebody else's now, or may be (another name, no sign-in): a waiting request of the one before becomes CLOSED. */
     public void closeWaiting(UUID staffId, UUID by, Instant now) {
         jdbc.update("UPDATE leave_requests SET status = 'CLOSED', decided_by = ?, decided_at = ? WHERE staff_id = ? AND status = 'WAITING'",
                 by, at(now), staffId);

@@ -44,8 +44,8 @@ import java.util.UUID;
  * past its last day is answered as LAPSED (approve, decline, take back: 409 WRONG_STATUS; his own: status LAPSED), is
  * not listed on Barbers' week, and lapses at once when he asks again, so it never blocks a new request.
  *
- * <p>When the profile becomes somebody else's (SalonSetupService.updateStaff), a waiting request of the one before is CLOSED
- * and nobody is told; whoever has the profile now never sees it.
+ * <p>When the profile becomes somebody else's, or gets another name while it has no sign-in (SalonSetupService.updateStaff), a
+ * waiting request of the one before is CLOSED and nobody is told; whoever has the profile now never sees it.
  *
  * <p>Each change of status is one UPDATE naming the status it expects (LeaveRequestStore), so an approve and a take-back
  * at the same moment can't both win; approve, decline and take back also lock the row first.

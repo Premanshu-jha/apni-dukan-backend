@@ -613,6 +613,39 @@ class BarbersWeekIntegrationTest {
         assertThat(ask(kavitha, "2027-01-05", "2027-01-06").status()).isEqualTo(201);
     }
 
+    /** Nikhil's B1: he left by himself, or his sign-in was taken away, so nothing is asked about the next name. */
+    @Test
+    void aWaitingRequestOfSomebodyWhoseSignInIsGoneEndsWithTheNextName() {
+        for (boolean leftByHimself : new boolean[] {true, false}) {
+            UUID barber = leftByHimself ? raju : suresh;
+            UUID who = leftByHimself ? rajuLogin : sureshLogin;
+            UUID id = id(ask(who, "2026-12-24", "2026-12-26"));
+            Reply gone = leftByHimself ? post("/shops/me/leave", Map.of(), who) : delete("/salon/staff/" + barber + "/login", owner);
+            assertThat(gone.status()).as(gone.text()).isBetween(200, 204);
+            assertThat(unasked(barber, leftByHimself ? "RAJU" : "SURESH").status()).isEqualTo(200);
+            assertThat(status(id)).as("only capitals: the same name").isEqualTo("WAITING");
+
+            Reply next = unasked(barber, leftByHimself ? "Kavitha" : "Lakshmi");
+            assertThat(next.status()).as(next.text()).isEqualTo(200);
+            assertThat(status(id)).isEqualTo("CLOSED");
+            assertThat(list(map(get("/salon/week", owner).body()).get("requests"))).isEmpty();
+            UUID theirs = login(barber, "Next");
+            assertThat(get("/salon/leave-requests/mine", theirs).text()).isEqualTo("null");
+            Reply asked = ask(theirs, "2027-01-05", "2027-01-06");
+            assertThat(asked.status()).as(asked.text()).isEqualTo(201);
+            assertThat(delete("/salon/leave-requests/" + id(asked), theirs).status()).isEqualTo(204);
+        }
+    }
+
+    private String status(UUID request) {
+        return jdbc.queryForObject("SELECT status FROM leave_requests WHERE id = ?", String.class, request);
+    }
+
+    /** Another name, without samePerson. */
+    private Reply unasked(UUID barber, String name) {
+        return call(HttpMethod.PATCH, "/salon/staff/" + barber, Map.of("version", version(barber), "name", name), owner);
+    }
+
     /** Two servers: he asks at the very moment his profile becomes somebody else's. */
     @Test
     void askingAtTheMomentOfTheNewPersonLeavesNothingWaiting() throws Exception {
