@@ -164,6 +164,12 @@ public class SalonPageStore {
         }
     }
 
+    /** The owner told us she is a woman, with her yes; also while customers don't see it because our team looks at a complaint. */
+    public boolean ticked(UUID shopId, UUID staffId) {
+        return !jdbc.queryForList("SELECT 1 FROM salon_women_staff WHERE staff_id = ? AND shop_id = ?", Integer.class, staffId, shopId)
+                .isEmpty();
+    }
+
     public boolean womenHide(UUID shopId, String complaint, Instant now) {
         return jdbc.update("UPDATE salon_pages SET women_hidden_at = ?, women_complaint = ?, version = version + 1 WHERE shop_id = ? "
                 + "AND women_hidden_at IS NULL AND NOT women_stopped AND EXISTS (SELECT 1 FROM salon_women_staff w WHERE w.shop_id = "

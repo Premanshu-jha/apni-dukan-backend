@@ -99,7 +99,8 @@ public class EarlierSlotAlertStore {
      */
     public List<Candidate> candidates(UUID shopId, Instant after, Instant from, Instant to, UUID except, int limit) {
         return jdbc.query("SELECT a.id, a.customer_id, a.staff_id, a.starts_at, a.ends_at, e.offered_start, "
-                        + "CASE WHEN a.barber_kept_id = a.staff_id THEN a.staff_id ELSE a.requested_staff_id END "
+                        + "CASE WHEN a.barber_kept_id = a.staff_id OR a.woman_chosen AND NOT EXISTS (SELECT 1 FROM salon_staff w WHERE w.id = "
+                        + "a.requested_staff_id AND w.active) THEN a.staff_id ELSE a.requested_staff_id END "
                         + "FROM earlier_slot_alerts e JOIN appointments a ON a.id = e.appointment_id "
                         + "WHERE e.shop_id = ? AND e.starts_at > ? AND e.starts_at >= ? AND e.starts_at < ? "
                         + "AND e.appointment_id <> ? AND a.status = 'CONFIRMED' AND a.kind = 'BOOKING' "

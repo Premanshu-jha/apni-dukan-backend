@@ -289,7 +289,16 @@ public class SalonNotices {
         Who to = barber(moved.staffId());
         Who from = barber(before.staffId());
         Who who = moved.isBooking() ? customer(moved) : guest(moved);
-        if (moved.isBooking() && moved.requestedStaffId() != null
+        if (moved.givenOnSalonsWord()) {
+            // They chose a woman and it goes to somebody else: what the salon says of it, so that who never said it can put it right
+            notifications.queue(new Notice(moved.customerId(), "BOOKING_YOUR_BARBER_CHANGED", moved.id(), now,
+                    "Someone else will serve you",
+                    salon.name() + " says you agreed that " + to.english() + " will serve you on " + DAY_TIME.format(moved.startsAt())
+                            + ". Not right? Cancel free, or tell us in a chat.",
+                    url(moved), Map.of())
+                    .in("BOOKING_WOMAN_CHANGED", Map.of("salon", salon.name(), "to", to.value(), "when",
+                            new DayTime(moved.startsAt()))));
+        } else if (moved.isBooking() && moved.requestedStaffId() != null
                 && !moved.staffId().equals(moved.requestedStaffId())) {
             // It is with someone they didn't choose, each time it is given on (Raju, then Suresh, then Imran): said
             // plainly, with what they can do about it. Given back to the one they asked for: the usual message
@@ -414,6 +423,18 @@ public class SalonNotices {
                     "Nobody at " + salon.name() + " answered your message, so your booking at " + TIME.format(a.startsAt())
                             + " doesn't count as missed.", url(a), Map.of())
                     .in("CANT_FIND_NOT_COUNTED", Map.of("salon", salon.name(), "time", TIME.format(a.startsAt())));
+        }).toList());
+    }
+
+    /** Missed by a customer who chose a woman, after the salon gave it to somebody else (Appointment.givenOnSalonsWord): as above. */
+    public void missedAfterGiven(List<Appointment> bookings, java.util.function.Function<UUID, ShopCard> salonOf, Instant now) {
+        notifications.cancelPendingAll(bookings.stream().map(Appointment::id).toList());
+        notifications.queueAll(bookings.stream().map(a -> {
+            ShopCard salon = salonOf.apply(a.shopId());
+            return new Notice(a.customerId(), "CANT_FIND_NOT_COUNTED", a.id(), now, "This doesn't count as missed",
+                    salon.name() + " had given your booking at " + TIME.format(a.startsAt()) + " to someone else, so it doesn't count as missed.",
+                    url(a), Map.of())
+                    .in("BOOKING_GIVEN_NOT_COUNTED", Map.of("salon", salon.name(), "time", TIME.format(a.startsAt())));
         }).toList());
     }
 

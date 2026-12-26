@@ -471,6 +471,9 @@ public final class BookingResponses {
      * @param priceQuestion    "Did you pay more?", to ask with the rating; null: not asked (a "from" price, a walk-in, not
      *                         completed, too late to rate), and in lists
      * @param cantFind         "I can't find the salon"; null for a walk-in visit
+     * @param choseWoman       this customer chose somebody told to them as a woman
+     * @param salonSaysYes     the salon gave such a booking to somebody else and says the customer agreed; they haven't said "Keep it".
+     *                         Also in one they then missed, which doesn't count
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -481,7 +484,8 @@ public final class BookingResponses {
                               MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
                               String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode,
-                              String publicPhone, String landmark, PriceQuestion priceQuestion, CantFind cantFind) {
+                              String publicPhone, String landmark, PriceQuestion priceQuestion, CantFind cantFind, boolean choseWoman,
+                              boolean salonSaysYes) {
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
@@ -490,7 +494,7 @@ public final class BookingResponses {
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
                     lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark,
-                    priceQuestion, cantFind);
+                    priceQuestion, cantFind, choseWoman, salonSaysYes);
         }
 
         /** How to find and call the salon. */
@@ -499,14 +503,15 @@ public final class BookingResponses {
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
                     createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, itsPhone, itsLandmark,
-                    priceQuestion, cantFind);
+                    priceQuestion, cantFind, choseWoman, salonSaysYes);
         }
 
         public BookingView withPriceQuestion(PriceQuestion q) {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
                     createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
-                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark, q, cantFind);
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark, q, cantFind,
+                    choseWoman, salonSaysYes);
         }
     }
 
@@ -604,6 +609,7 @@ public final class BookingResponses {
      *                     for anything else
      * @param lateBookingId a walk-in added from a missed booking (WalkIn.lateBookingId) that no longer counts as missed: that
      *                     booking; null for anything else
+     * @param choseWoman   the customer chose somebody told to them as a woman: to give it to anybody who isn't, they are asked first
      */
     public record AppointmentView(UUID id, AppointmentKind kind, BlockType blockType, UUID staffId,
                                   AppointmentStatus status, Instant startsAt, Instant endsAt, Instant startedAt,
@@ -612,14 +618,15 @@ public final class BookingResponses {
                                   String cancelReason, UUID closureId, boolean notStarted, Instant noShowFrom,
                                   boolean addedByMe, Instant whatsAppReminderAt, boolean loyaltyKept,
                                   UUID requestedStaffId, String requestedStaffName,
-                                  CancelReasonCode cancelReasonCode, UUID lateBookingId) {
+                                  CancelReasonCode cancelReasonCode, UUID lateBookingId, boolean choseWoman) {
 
         /** The answer of the walk-in just added: the reward's percent on its lines, and whether it was kept. */
         public AppointmentView withLoyalty(Integer percent, boolean kept) {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, ServiceLine.withLoyalty(services, percent), bookingNo, customerName,
                     customerPhone, guestName, cancelReason, closureId, notStarted, noShowFrom, addedByMe,
-                    whatsAppReminderAt, kept, requestedStaffId, requestedStaffName, cancelReasonCode, lateBookingId);
+                    whatsAppReminderAt, kept, requestedStaffId, requestedStaffName, cancelReasonCode, lateBookingId,
+                    choseWoman);
         }
 
         /** With the name of the barber the customer asked for. */
@@ -627,7 +634,7 @@ public final class BookingResponses {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
                     closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
-                    name, cancelReasonCode, lateBookingId);
+                    name, cancelReasonCode, lateBookingId, choseWoman);
         }
 
         /** With the reason's code. */
@@ -635,7 +642,7 @@ public final class BookingResponses {
             return new AppointmentView(id, kind, blockType, staffId, status, startsAt, endsAt, startedAt,
                     startedWithCode, services, bookingNo, customerName, customerPhone, guestName, cancelReason,
                     closureId, notStarted, noShowFrom, addedByMe, whatsAppReminderAt, loyaltyKept, requestedStaffId,
-                    requestedStaffName, code, lateBookingId);
+                    requestedStaffName, code, lateBookingId, choseWoman);
         }
 
         public static AppointmentView of(Appointment a, List<BookedService> services, String customerName,
@@ -652,7 +659,7 @@ public final class BookingResponses {
                     customerName, customerPhone, a.guestName(), a.cancelReason(), a.closureId(),
                     notStarted, a.kind() == AppointmentKind.BLOCK ? null : noShowFrom,
                     viewer != null && viewer.equals(a.createdBy()), whatsAppReminderAt, false,
-                    a.requestedStaffId(), null, null, a.lateBookingId());
+                    a.requestedStaffId(), null, null, a.lateBookingId(), a.womanChosen());
         }
     }
 
@@ -702,8 +709,11 @@ public final class BookingResponses {
                                   List<UUID> removed) {
     }
 
-    /** @param hours his working hours that day, "HH:mm" in India time */
-    public record BarberColumn(UUID staffId, String name, List<HoursBlock> hours, List<AppointmentView> appointments) {
+    /**
+     * @param hours his working hours that day, "HH:mm" in India time
+     * @param woman customers see "Woman" under this name now
+     */
+    public record BarberColumn(UUID staffId, String name, List<HoursBlock> hours, List<AppointmentView> appointments, boolean woman) {
     }
 
     public record HoursBlock(String start, String end) {

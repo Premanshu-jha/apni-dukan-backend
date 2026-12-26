@@ -77,8 +77,10 @@ public final class BookingRequests {
      *                when he is free, else any other
      * @param expectedPricePaise optional: the total the app showed for the new time; when it isn't the price now (an
      *                offer ended meanwhile), 409 PRICE_CHANGED and nothing moves
+     * @param anyone  the customer chose a woman before, and now tapped "Anyone", which may be a man. Without it and without staffId such a
+     *                booking only goes to women, or stays with whom it is
      */
-    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise) {
+    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise, Boolean anyone) {
     }
 
     /**
@@ -130,8 +132,16 @@ public final class BookingRequests {
     public record Start(@Pattern(regexp = "[0-9]{4}") String code, Boolean withoutCode) {
     }
 
-    /** Give the appointment to another barber, same time. */
-    public record Reassign(@NotNull UUID staffId) {
+    /**
+     * Give the appointment to another barber, same time.
+     * @param customerSaidYes the customer chose a woman, was asked, and agreed to this person; needed for anybody customers don't see as a
+     *                        woman (409 ASK_CUSTOMER_FIRST), and ignored for every other booking
+     */
+    public record Reassign(@NotNull UUID staffId, Boolean customerSaidYes) {
+
+        public Reassign(UUID staffId) {
+            this(staffId, null);
+        }
     }
 
     /** The salon cancels a booking or a walk-in; the reason is sent to the customer. */

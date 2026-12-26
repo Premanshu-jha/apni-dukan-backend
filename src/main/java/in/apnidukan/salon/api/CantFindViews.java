@@ -38,7 +38,7 @@ public final class CantFindViews {
                 return new CantFind(State.NONE, open && !now.isBefore(from), from, until, null, null, null, null, false, false, false);
             }
             return new CantFind(open ? state(m, now) : State.ENDED, false, from, until, m.lastSentAt(), m.seenAt(), m.answeredAt(),
-                    m.noAnswerAt(), open && m.canSendAgain(now), m.wontCount(), open && movable && m.canMoveLater(now));
+                    m.noAnswerAt(), open && m.canSendAgain(now), m.wontCount() || a.givenOnSalonsWord(), open && movable && m.canMoveLater(now));
         }
 
         private static State state(CantFindMessage m, Instant now) {

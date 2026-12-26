@@ -139,14 +139,15 @@ public class BookingController {
 
     /**
      * Free start times for these services on this India date; with {@code staffId}, only that barber's (409
-     * BARBER_NOT_AVAILABLE when he can't be booked for them).
+     * BARBER_NOT_AVAILABLE when he can't be booked for them). {@code anyone}: as in Reschedule, for the booking {@code moving}.
      */
     @GetMapping("/api/v1/salons/{id}/availability")
     public Slots availability(@PathVariable UUID id, @RequestParam List<UUID> services,
                               @RequestParam @DateTimeFormat(iso = ISO.DATE) LocalDate date,
                               @RequestParam(required = false) UUID moving,
-                              @RequestParam(required = false) UUID staffId) {
-        return bookings.availability(me(), id, services, date, moving, staffId);
+                              @RequestParam(required = false) UUID staffId,
+                              @RequestParam(defaultValue = "false") boolean anyone) {
+        return bookings.availability(me(), id, services, date, moving, staffId, anyone);
     }
 
     /** Book (Idempotency-Key header required). 201. */
@@ -201,7 +202,7 @@ public class BookingController {
     /** Move to another free start. */
     @PostMapping("/api/v1/bookings/{id}/reschedule")
     public BookingView reschedule(@PathVariable UUID id, @Valid @RequestBody Reschedule body) {
-        return bookings.reschedule(me(), id, body.startAt(), body.staffId(), body.expectedPricePaise());
+        return bookings.reschedule(me(), id, body.startAt(), body.staffId(), body.expectedPricePaise(), Boolean.TRUE.equals(body.anyone()));
     }
 
     /**
