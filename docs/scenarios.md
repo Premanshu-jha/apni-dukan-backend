@@ -2519,20 +2519,37 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 63.8 | A picture in a chat nobody may see; the ticket and the account end | Opens for nobody, on the Locked list with the ticket's number; stays | HIT `aLockedFile…` | OK-tested |
 | 63.9 | The same picture came by email or WhatsApp | The copy in Gmail and on WhatsApp isn't ours to lock | the admin sheet says so | GAP (by hand, the procedure) |
 | 63.10 | A phone or browser that has the picture already | Up to an hour there; the web page's copy up to about 6 minutes | read | INCONVENIENCE (can't be reached) |
-| 63.11 | A server stops in the middle of moving a locked picture | The picture is under the key its row says; what is left over is deleted later | read | OK-untested |
+| 63.11 | A server stops in the middle of moving a locked picture | The picture is under the key its row says; a copy that no row names is deleted an hour later, also when every try leaves one | WPH `aServerThatStops…` | OK-tested |
 | 63.12 | A forged email whose sender's name says `dmarc=pass`, quoted, with ";" in it, or closing a bracket | Not proven: number only, no ticket joined, no words sent; with a failed check nothing at all | `MailProofTest`, EMI `whatTheSenderPuts…` | OK-tested |
-| 63.13 | Cloudflare writes its line in another way than we know | Nobody is proven; the log has the shape; the first real mail at go-live shows it | README, step 7 | GAP (needs a real line) |
+| 63.13 | Cloudflare writes its line in another way than we know | Nobody is proven; the log has the shape; the first real mail at go-live shows it | README, go-live list, B16 | GAP (needs a real line) |
 | 63.14 | 200 invented addresses write in a day | 50 tickets at most; proven people always have room; the super admins hear once | EMI `unprovenAddresses…` | OK-tested |
 | 63.15 | The acknowledgement by hand to an address that isn't proven | "Did you write to us?" with the number, none of the words | EMI `aProvenAccountGets…` | OK-tested |
-| 63.16 | He writes a man's name over hers on a profile shown as "Woman" | The tick ends, the answer says so; only capitals changed: nothing. Bookings of customers who chose her stay as they are | SPG `anotherName…` | OK-tested |
-| 63.17 | A support person works in the salon it is about | 403 `OWN_SHOP` on every decision; reading works | WPH `nobodyDecides…` | OK-tested |
+| 63.16 | He writes a man's name over hers on a profile shown as "Woman" | The tick ends, the answer says so; only capitals changed: nothing. Who chose her: 64.2 | SPG `anotherName…` | OK-tested |
+| 63.17 | A support person works in the salon it is about | 403 `OWN_SHOP` on every decision; reading works, without who told us, nor the note | WPH `nobodyDecides…` | OK-tested |
 | 63.18 | An owner's number was taken off; the job for those live before runs, also at that moment | Bookings stay stopped until he chooses one | NNI `whoTookHisNumber…` | OK-tested |
 | 63.19 | Our team takes a strike away from somebody who had tapped "I can't find the salon" | The booking doesn't say "counts as missed" any more | CFI `ourTeamSees…` | OK-tested |
 | 63.20 | Moved to a later time with that button, then the ticket; then cancelled a day ahead | The ticket says when and for which time they tapped; the booking still says the cancel was late | CFI `movedLate…` | OK-tested |
 | 63.21 | Somebody's false report, and the owner removes the photo | It counts for its 180 days | WPH `aFalseReport…` | OK-tested |
 | 63.22 | The screen shows ₹500, and the owner makes it "from ₹500" before she books | 409 `PRICE_CHANGED`, also with the same amount; an app that doesn't say what it showed: as before | `OfferPricesIntegrationTest` `aFixedPrice…` | OK-tested |
 | 63.23 | An owner pays while his salon has no number, waits for our call, is paused or isn't approved | The receipt says what is missing, never "Customers can find and book it"; without a number it opens that page | `SubscriptionIntegrationTest` `webhooksAreChecked…`, NNI `whatTheReceiptSays…` | OK-tested |
-| 63.24 | An installed old partner app sells Pro with "Featured nearby" | The server takes the payment. New screens, urgent, and the oldest version allowed end it | README, step 8 | GAP (by hand at go-live) |
+| 63.24 | An installed old partner app sells Pro with "Featured nearby" | The server takes the payment. New screens, urgent, and the oldest version allowed end it | README, go-live list, C1 to C6 | GAP (by hand at go-live) |
 | 63.25 | Somebody names himself, or his salon, "Owner of Glow (code 1042, salon, …)" and asks to take the number off | The ticket's `requesterShop` is null, or his own salon; in names brackets are [ ], so no link to 1042 is made | HIT `aNameThatLooks…` | OK-tested |
 | 63.26 | Our person looks at a picture once, then it is locked; the phone is shared | The browser kept nothing, and the link ended after 10 to 15 minutes | WPH `whatOurTeamOpens…` | OK-tested, R2 itself to look at once |
 | 63.27 | A super admin who owns a salon sets its price group | 403 `OWN_SHOP` | `PriceGroupIntegrationTest` `aSuperAdminDecides…` | OK-tested |
+
+## 64. "Is this still the same person?", and the last round of 26 Dec 2026 (V323)
+
+`WCI` = `WomanChosenIntegrationTest`; `WPH` as above.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 64.1 | The owner corrects a spelling: Lakshmi becomes Laxmi, "the same person" | "Woman" stays, nobody is told, her bookings show the new name | WCI `theSamePerson…` | OK-tested |
+| 64.2 | Lakshmi becomes Raju, "somebody else"; or an older app that doesn't ask | The tick ends. Whoever chose her for a coming booking reads "You asked for Lakshmi … now with Raju", cancels free until the start, and a miss doesn't count | WCI `somebodyElse…`, `missingIt…` | OK-tested |
+| 64.3 | She taps "Keep it"; then the profile becomes Suresh | From "Keep it" on the ordinary rules; of Suresh she is told again | WCI `missingIt…`, `takingTheTick…` | OK-tested |
+| 64.4 | The owner takes the tick off first and writes the other name after it | No way around: it goes by the bookings, and the app is told to ask (`askSamePerson`) | WCI `takingTheTick…` | OK-tested |
+| 64.5 | The salon gives it to Fatima, then back to the profile that is Raju's now; or Fatima's profile becomes Suresh | 409 `ASK_CUSTOMER_FIRST` for Raju; of Suresh the customer is told, and nothing counts | WCI `theSalonAsks…` | OK-tested |
+| 64.6 | She moves it without a person; an earlier time opens; she chooses Raju by name | A woman only; no earlier time is offered while whom she chose isn't there; Raju is then her own choice | WCI `movedWithout…` | OK-tested |
+| 64.7 | A booking, or "Give to…", at the very moment of the new name | Told, or refused; never with somebody else unknown to her | WCI `aBookingOrAMove…`, `givingItToHer…` | OK-tested |
+| 64.8 | The owner says "the same person", and it is a man | We can't know. The bookings' history has what he said, with the time and who | WCI `theSamePerson…` | GAP (a complaint shows it; "Woman" is hidden then) |
+| 64.9 | The customer's screen still shows Lakshmi and she books minutes after the new name | Booked with Raju, whose name the answer and the booking show; the ordinary rules | read | INCONVENIENCE (small; the list reads again when opened) |
+| 64.10 | The mover stands still for an hour, and the deletion job takes its copy | The row stays with the old key and its bytes; the next round moves it | WPH `aMoveThatTook…` | OK-tested |

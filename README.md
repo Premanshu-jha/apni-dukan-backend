@@ -2612,7 +2612,7 @@ On a Neon branch with 20,000 salons and 200,000 appointments, bookings running b
 - **A, single searches:** also "threading facial", "facial salon" and "haircut threading waxing". Pass: each under 250 ms alone. Once with `jit` on and once off; keep both numbers.
 - **B, list pages beside bookings:** a page keeps its place until its cards are made. When 503s pass 0.1%, look at how long that is before raising the 10 at once.
 - **D, 20 two-service searches a second:** at least 95% answered, the rest 503 with `Retry-After`; bookings as in B.
-- **E, V298 to V322** with one 6-second read of `appointments` in the middle: the job may fail once, and no write waits over 3.5 s.
+- **E, V298 to V323** with one 6-second read of `appointments` in the middle: the job may fail once, and no write waits over 3.5 s.
 - **G, 15 minutes, two backends on one database:** 500 salons removed from the list of those live before, 100 public copies deleted. Pass: each put right once, no message twice,
   and nobody who took his number back is on the list.
 
@@ -2674,15 +2674,16 @@ salon's setup; their links are one read together with the page's other photos, a
 - **Locked** (`salon_card_locks`, `files.locked` without an end): every photo our team can see, in any state, and any file in a ticket (`PictureLocks`). Only a
   super admin ends it. One that was up then goes back to being kept, until its 180 days are over.
 - **Links given before are dead within about 20 seconds.** Storage honours a link until it runs out, whatever we do, so the bytes move to a new key
-  (`LockedFileMover`: copy, then the row, then the old object goes; a server that stops anywhere loses nothing). A picture a phone or browser already has can't be
+  (`LockedFileMover`: the new key into the deletion queue, due in an hour; the copy; the row, which takes that key off the queue again; then the old object goes. A server that stops anywhere
+  loses nothing and leaves no copy behind). A picture a phone or browser already has can't be
   reached: up to an hour there. The public copy goes with the next minute's round, and Cloudflare and browsers keep theirs 5 minutes more.
 - **Nothing wipes evidence early.** A closing, a hand-over, a deleted account, a clean-up and an older server all meet the database's own rule: a row with `locked`
   isn't deleted, and bytes with a row aren't either. The photo's row in `salon_work_photos` goes with a closed salon; the file and its time stay.
 - One that its owner takes away without anybody having said anything keeps its last link for up to 30 minutes, as before.
 - **What our team opens stays on no phone** (`FileRefs.teamLinks`): stored pictures say "keep for an hour" (`private, max-age=3600`), but the link itself can ask storage for another
   answer, `response-cache-control=no-store`, signed with the rest; and it ends after 10 to 15 minutes. For work photos, a salon's own photos and card pictures in the checks, and pictures in
-  tickets. Videos, voice messages and documents: as before. R2 must honour that part of the link: tried with the tests' stand-in, not with R2; look once at go-live (the
-  browser's network panel, a work photo on the admin website: `cache-control: no-store`).
+  tickets. Videos, voice messages and documents: as before. R2 must honour that part of the link: tried with the tests' stand-in, not with R2; look once at go-live (line
+  B18 of its list).
 
 ### "Did you pay more?" (V307)
 
@@ -2821,10 +2822,17 @@ our team looks at a complaint, as they may have seen it a moment before). It sta
 - **Every other way leads there.** A break, leave, a closed day, switching somebody off or removing them refuse while bookings are in the way.
 - **What only the app chooses** (`BookingService.mayServe`): moving it without `staffId` offers and takes only women, the one asked for and the one
   it is with, unless the customer tapped "Anyone" (`anyone: true`). An earlier time is offered with her alone.
-- **The customer** reads what the salon says ("… says you agreed that Ravi will serve you. Not right? …"), can cancel free until the start, and a
+- **The customer** reads what the salon says ("… says you agreed that Ravi will serve you. If you didn't agree, cancel free …"), can cancel free until the start, and a
   miss gives no strike (`Appointment.givenOnSalonsWord`), until they tap "Keep it". It doesn't use up the one time in 90 days of "I can't find
   the salon".
 - **A walk-in** is added with whoever is free: that customer stands in the salon.
+- **Another name on her profile** (`PATCH /salon/staff/{id}`; V323). The app asks "Is this still the same person?" when `askSamePerson` says so (she is ticked, or somebody
+  who chose a woman has a coming booking with her) and sends `samePerson`. True: only the name changes. False, or left out by an older app: her tick ends, and every coming booking of
+  those customers counts as given to somebody else (`appointments.asked_name`, `other_person_id`; `Appointment.missNeverCounts`): the usual message, cancelling is free until the start and a miss
+  gives no strike, until they tap "Keep it". It goes by the bookings, not by the tick, so taking the tick off first hides nothing. Only other capitals: the same person.
+  What the owner said is in the bookings' history (`SAME_PERSON`, `ANOTHER_PERSON`, "Lakshmi -> Raju").
+  Two servers: the bookings are locked first, then her row, as everybody who moves one does; a booking, a move or "Give to…" that comes at the same moment looks at the tick again
+  under her row's lock, so it is either told of the new person or refused.
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 
@@ -5140,6 +5148,16 @@ ring; they wait in "Salon checks", counted beside its name.
 **A salon's own photos.** Taken off, one is gone from the app at once and from the web page within about a minute; a link somebody opened before works until it
 runs out. Locking away as evidence exists for work photos and cards' pictures only: for a salon's own photo, keep the ticket and tell the super admins.
 
+### API changes of the last round of 26 Dec 2026 (V321 to V323; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/staff`, every answer about one of the staff | also `askSamePerson` | partner app: ask before another name is saved |
+| `PATCH /salon/staff/{id}` | also `samePerson`, optional; left out counts as "somebody else" | send the answer |
+| a booking on the salon's screens | `requestedStaffId` null once whom they asked for is somebody else | none: `choseWoman` and nobody asked for means ask first |
+| a customer's booking | `barber` and `requestedBarber` may have the same id with two names | go by `barberChanged`, never compare the ids |
+| `TeamPhoto` | also `ownSalon`; then `userId`, `name` and `note` of its reports are null | the admin website: "You belong to this salon" |
+
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
 
 | Call | Now | Who uses it |
@@ -5877,59 +5895,114 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the
   website is unaffected and the apps can't turn notifications on.
 
-### The city-and-profile round (V298 to V322): in this order
+### The city-and-profile round (V298 to V323): the go-live list
 
-1. A Neon snapshot or branch, a quiet hour, one server.
-2. Looks at the database, reading only, **before the Migrate job** (V308 deletes the ads that Pro had). **Did a salon pay for Pro, or will it be charged for it?** (Neha's
-   four queries, on the live branch):
+One line, one action. Tick it, then the next. **P** = Premanshu. **T** = the team (whoever runs the release; tonight one person, all night). "See" is what must be there before the next line.
+**At the first "See" that isn't there: stop, write down the line's number and what you see.** T stops, nobody else is needed for that. P decides: go on, or "Going back" below.
+Every "Neon" is the live branch. (Its name is `dev`: check that it is the one with today's bookings.)
 
-   ```sql
-   BEGIN READ ONLY;
-   -- 1. Every charge, with what was given back. Look at PRO and at an empty plan; test = true is not real money
-   SELECT s.shop_code, p.shop_id, p.source, p.plan, p.purpose, p.external_id, p.amount_paise, p.paid_at, p.period_end, p.test,
-          (SELECT COALESCE(sum(r.amount_paise), 0) FROM subscription_payments r
-            WHERE r.kind = 'REFUND' AND r.charge_id = p.external_id) AS given_back_paise
-     FROM subscription_payments p JOIN shops s ON s.id = p.shop_id
-    WHERE p.kind = 'CHARGE' ORDER BY p.paid_at;
-   -- 2. Who has Pro, or will be charged for it (also in a trial, with nothing paid yet)
-   SELECT shop_id, trial_ends_at, paid_until, plan, paid_plan, razorpay_status, play_plan, play_next_plan, play_state, play_auto_renewing
-     FROM salon_subscriptions WHERE 'PRO' IN (plan, paid_plan, play_plan, play_next_plan);
-   -- 3. A change to Pro on its way
-   SELECT shop_id, status, amount_paise, paid_at, period_end FROM salon_plan_changes
-    WHERE to_plan = 'PRO' AND status IN ('OPEN', 'PAID', 'APPROVED');
-   -- 4. Who made an ad or put a link on a card: V308 deletes this
-   SELECT shop_id, kind, is_on, on_since FROM salon_cards WHERE is_current AND (kind = 'NEW_PEOPLE' OR link IS NOT NULL);
-   ROLLBACK;
-   ```
+**A. In the days before. Without all of these there is no go-live night.**
 
-   "Nobody has paid" is proven when 1 has no row with `test = false`, and 2 and 3 are empty. **Then compare once with the Payments page in Razorpay and the orders in Play
-   Console:** a payment whose webhook never came isn't in our tables. Anybody found in 1, 2 or 3: stop, and ask Premanshu first (they bought something that goes). Keep the
-   answer of 4: the partner app can't tell those owners any more, so our team does.
+| # | Who | Do | See |
+| --- | --- | --- | --- |
+| A1 | T | The load test on a Neon copy ("The load test on Neon before launch") | Every "Pass" met, written down |
+| A2 | T | CI on the very commit that will be merged, joined with everything else | Green; write down its first 8 letters |
+| A3 | T | In Neon: the four queries **"Did anybody buy Pro?"** below | 1 has no row with `test = false`; 2 and 3 are empty. **A row: stop. P talks to that owner first** (he bought something that goes away) |
+| A4 | P | Razorpay, Payments; Play Console, Orders | No payment that query 1 doesn't have. One more: stop, as A3 |
+| A5 | T | Keep the answer of query 4 | The list of owners to tell by hand (their ad or link is deleted; the app can't tell them) |
+| A6 | T | In Neon: `SELECT shop_code, name, status, latitude, longitude FROM shops WHERE type = 'SALON' AND status <> 'CLOSED' ORDER BY shop_code;` Open each on a map, ask the owner if the pin isn't the door, move it on the admin website | Each pin is at its door |
+| A7 | P | Google Cloud: a new key only for the **Routes API**, with a daily quota like our own caps | The key is there, limited to one API |
+| A8 | P | Railway, backend, Variables: `GOOGLE_ROUTES_KEY`. Deploy (the server of today doesn't read it) | The deploy is green; https://api.clozest.in/actuator/health says `UP` |
+| A9 | T | Railway, backend: write down the number of the deployment that runs now, and how many copies ("replicas") | Both on paper: this is where "Going back" goes |
 
-   And whose pin may have come unmoved from
-   Google's search: `SELECT shop_code, name, status, latitude, longitude FROM shops WHERE type = 'SALON' AND status <> 'CLOSED' ORDER BY
-   shop_code;`: our team opens each on a map, asks the owner, and moves it on the admin website where it isn't the door. One live salon today.
-3. Google: `GOOGLE_ROUTES_KEY`, a key of its own, restricted to the Routes API, with the same caps as daily quotas in Google's console.
-4. In Neon's SQL editor, beside the `statement_timeout` of the backend's role: `ALTER ROLE <DB_USER> SET jit = off;`. **Before the new backend starts:** it counts
-   only for connections opened later. Compiling a statement took a second in a search over 20,000 salons that itself takes 77 ms.
-5. The Migrate job. **No long report and no open SQL window on `appointments` meanwhile** (V314 waits 3 seconds for it, and a booking waits with it). On "lock timeout" or
-   "deadlock detected" run it again: nothing of the file that failed is left. V322 builds two indexes without a transaction; if it fails, run it again too.
-6. The new backend. Wait for the first round of the price groups (45 s) and look for "The city list was wrong" in the log.
-7. **Email, at once:** write to support@ from an address outside whose domain has DMARC (Gmail). One reply comes, with the number **and your words**. With the number only,
-   Cloudflare writes its line in another way than `MailProof` knows: nothing unsafe happens, but no reply by email goes onto its ticket. The log has "Support email not
-   proven … Shape: …"; open that email in the support Gmail, "Show original", take the line `ARC-Authentication-Results: i=1; mx.cloudflare.net; …`, put it into
-   `MailProofTest` and let the parser learn it. Then answer that reply once: it must land on the ticket.
-8. The partner app's screens **right after the backend: an installed old one still sells "Featured nearby" with Pro**, and the server takes that payment; nothing here refuses a sale by
-   an app's version. What there is ("App updates", V92, V95): the new screens reach a phone at its next start by themselves (`LIVE` screen update), when its native part is new
-   enough; marked **urgent** the app asks its user to load them; and `minVersionCode` on the admin website (App releases) makes a Play Store app older than that show only "Please
-   update to continue". So: publish the new partner screens as urgent, then set `minVersionCode` to the first build that has them once Google has approved it. A phone that
-   stays open, or a test APK, keeps its old screens until its next start.
-   Then the customer app and the websites' policy pages, then the policy versions, all with the same date: `POLICY_CUSTOMER_VERSION`,
-   `POLICY_PARTNER_VERSION`, `POLICY_PUBLIC_NUMBER_VERSION` (and `POLICY_SALON_PAGE_VERSION` if it is empty). `POLICY_NUMBER_NEEDED_FROM`: at least 7
-   days later, and not after the day the public can book.
-9. Going back. First: does a live salon have no outside photo because we took it off (the query at V320)? Approve its next photo, or put the safety net there (V320). Then the apps first, then Railway's rollback to the image before with `MIGRATE_ON_START=false`. A revert on `main` works too: an older
-   version migrates this database (proven in CI). After going forward again the server puts right by itself which salons were live before the
-   number rule (20 seconds after its start) and the work photos on the web page (within an hour).
+**B. The night. Start only in a quiet hour (after 11 PM), with two hours ahead of you.**
+
+| # | Who | Do | See |
+| --- | --- | --- | --- |
+| B1 | T | The salons' day boards: is anybody being served, or a booking in the next hour? | No. Else wait |
+| B2 | T | A3's queries 1 to 3 once more | The same answer as in A3. Else stop |
+| B3 | T | Railway: one copy of the backend, if there are more | One runs, health says `UP` |
+| B4 | T | Neon: a snapshot of the live branch, named with date and time | It is in the list. **It is only for damaged data. Once a booking came in after it, it is no way back: it would wipe that booking.** The way back is part D |
+| B5 | P | Neon, SQL editor: `ALTER ROLE <DB_USER> SET jit = off;` (the name in Railway's `DB_USER`) | `SELECT rolconfig FROM pg_roles WHERE rolname = '<DB_USER>';` shows `jit=off` |
+| B6 | T | Close every SQL window and report that is open on Neon | None is open. (One that reads `appointments` makes V314 and V323 give up, and a booking wait 3 seconds) |
+| B7 | P | **"Go", or not tonight.** The next line can't be stopped halfway: **merging into `main` starts the Migrate job, and Railway puts the new backend live by itself when it and CI are green** | P's "go" in the chat |
+| B8 | P | Merge the backend's PR into `main`. Nothing else: no app, no website | GitHub, Actions: "Migrate" runs |
+| B9 | T | Watch "Migrate" | Green, and its log says `Database at version 323`. Then B10. Red: the box **"Migrate is red"** |
+| B10 | T | Watch Railway's new deployment | "Active". No deployment 5 minutes after both are green: P starts "Deploy latest commit". It fails: the server before goes on running; stop |
+| B11 | T | https://api.clozest.in/actuator/health and https://api.clozest.in/api/v1/auth/me | `UP`, and 401 |
+| B12 | T | Wait 2 minutes, then the log | No `ERROR`. "The city list was wrong" isn't there. A price-group line may be |
+| B13 | T | Neon: `SELECT s.shop_code FROM shops s WHERE s.type = 'SALON' AND s.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM salon_list l WHERE l.shop_id = s.id);` | No row: every live salon is in the new list |
+| B14 | T | The customer app of today, on a phone: the live salon is in the list, its page opens with services and free times | Yes |
+| B15 | T | With a test account: a booking at the review salon, then cancel it | Booked, on the salon's day board, cancelled |
+| B16 | T | **One real email** to support@ from a Gmail address that isn't ours | A reply within 2 minutes, with a number **and the words of the email**. Number only: the box **"The reply has no words"**, and go on |
+| B17 | T | Answer that reply | It is on the same ticket |
+| B18 | T | Send a picture from the customer app into a chat with support. Admin website, F12, Network: open the picture | The picture's answer has `cache-control: no-store`. Else write it down and go on: R2 doesn't follow the link's wish, tell Arjun |
+| B19 | P | Railway, Variables: take out `POLICY_ADS_VERSION`. Deploy | Green, health `UP` |
+| B20 | T | Railway: as many copies as before (A9) | All run |
+
+**C. The apps. C1 to C3 the same night, right after B: an installed old partner app still sells "Featured nearby" with Pro, and the server takes that money.**
+
+| # | Who | Do | See |
+| --- | --- | --- | --- |
+| C1 | T | Merge the partner app into its `main`, the PR's title beginning with `[urgent]` | Its CI is green; admin website, App releases: the new one is `LIVE` and urgent |
+| C2 | T | Open the partner app on a phone, close it, open it again | "Featured nearby" is gone; the salon's own page is there |
+| C3 | T | Merge the admin website | It opens; "Salon checks" and "Salon cards" show lists |
+| C4 | P | Play Console: send the partner app's new version to Google | "In review" |
+| | | **The night ends here. That is fine.** Google can take days. Until C6 an old phone that wasn't opened since can still buy Pro: T looks at Razorpay and Play each morning, and we give the money back | |
+| C5 | T | Google has approved. Admin website, App releases, partner: the approved version | Saved |
+| C6 | T | The same page: the oldest version allowed (`minVersionCode`) = the first one with the new screens, not higher than C5 | An old Play Store app says "Please update to continue" |
+| C7 | T | The customer app into its `main`, then the websites with their policy pages | CI green; the list of salons, a salon's page and the policy pages with the new date open |
+| C8 | P | Railway, all in one Deploy, all with the policy pages' date (never a later day): `POLICY_CUSTOMER_VERSION`, `POLICY_PARTNER_VERSION`, `POLICY_PUBLIC_NUMBER_VERSION`, `POLICY_SALON_PAGE_VERSION` if it is empty; and `POLICY_NUMBER_NEEDED_FROM`: at least 7 days later, not after the day the public can book | Green, health `UP`, no warning about `POLICY_NUMBER_NEEDED_FROM` in the log |
+| C9 | T | Both apps: open them | Each asks once to agree to the new policy; the owner is asked for the number customers can call |
+
+**Migrate is red (B9).** The backend of before goes on, nothing is lost. Look at the last lines of its log:
+- `lock timeout` or `deadlock detected`: Actions, this run, "Re-run failed jobs". Nothing of that file is left.
+- **`Detected failed migration`**, or it stopped in V302, V306, V317 or V322 (they build indexes, and the next run is refused): P, in Neon's SQL editor: `DELETE FROM flyway_schema_history WHERE success = false;`. Then "Re-run failed jobs".
+- Red a third time, or anything else: stop. The old backend works with a database that is halfway: do B14 and B15, and when they work, go to bed and send the log to Arjun.
+
+**The reply has no words (B16).** Nothing unsafe: our reader doesn't know how Cloudflare writes its line, so replies by email don't join their tickets yet. In the support Gmail open that email, "Show original", copy the line `ARC-Authentication-Results: i=1; mx.cloudflare.net; …` and send it to Arjun with the log's "Support email not proven … Shape: …" (`MailProofTest`, `MailProof`).
+
+**D. Going back.** When customers can't book, or data goes wrong. P decides. **Not the snapshot.**
+
+| # | Who | Do | See |
+| --- | --- | --- | --- |
+| D1 | T | Neon: `SELECT shop_code FROM shops WHERE shown_photo_file_id = '00000000-0000-0000-0000-000000000000';` | No row. A row: approve that salon's next outside photo, or put the safety net there ("Database changes", V320) |
+| D1a | T | Neon: `SELECT booking_no FROM appointments WHERE other_person_id = staff_id AND status = 'CONFIRMED';` | Write them down: the older server would count a miss or a late cancel of these; take that strike away by hand |
+| D2 | T | The apps first: admin website, App releases, pull back the new screens of both apps (was C6 done: first the oldest version allowed back to what it was). The websites and the admin website: their deployment of before | The old screens are there after opening the app twice |
+| D3 | P | Railway: roll back to the deployment of A9, with `MIGRATE_ON_START=false` | Active, health `UP`. **Railway brings the variables of that day back with it** |
+| D4 | T | B14 and B15 | They work |
+| D5 | T | Tell everybody in the team: **end no lock** ("Unlock") while the older server runs. It would give a kept picture its links back, and it could then be deleted | Everybody answered |
+
+Instead of D3 a revert on `main` works too: an older version migrates this database (proven in CI).
+
+**Going forward again.** From B7 on, and before it:
+- Railway's variables, by eye, because D3 brought old ones back: `GOOGLE_ROUTES_KEY`, the five `POLICY_…` of C8 (only if C8 was done), no `POLICY_ADS_VERSION`, `MIGRATE_ON_START` as before D3.
+- The clean-ups for "going forward again" in "Database changes" (V310 to V313, V320).
+- A lock somebody ended after all: lock it again.
+- By itself the server puts right which salons were live before the number rule (20 seconds after its start) and the work photos on the web page (within an hour).
+
+**"Did anybody buy Pro?"** Reads only (Neha's four queries). V308 deletes the ads that Pro had, so before the merge.
+
+```sql
+BEGIN READ ONLY;
+-- 1. Every charge, with what was given back. Look at PRO and at an empty plan; test = true is not real money
+SELECT s.shop_code, p.shop_id, p.source, p.plan, p.purpose, p.external_id, p.amount_paise, p.paid_at, p.period_end, p.test,
+       (SELECT COALESCE(sum(r.amount_paise), 0) FROM subscription_payments r
+         WHERE r.kind = 'REFUND' AND r.charge_id = p.external_id) AS given_back_paise
+  FROM subscription_payments p JOIN shops s ON s.id = p.shop_id
+ WHERE p.kind = 'CHARGE' ORDER BY p.paid_at;
+-- 2. Who has Pro, or will be charged for it (also in a trial, with nothing paid yet)
+SELECT shop_id, trial_ends_at, paid_until, plan, paid_plan, razorpay_status, play_plan, play_next_plan, play_state, play_auto_renewing
+  FROM salon_subscriptions WHERE 'PRO' IN (plan, paid_plan, play_plan, play_next_plan);
+-- 3. A change to Pro on its way
+SELECT shop_id, status, amount_paise, paid_at, period_end FROM salon_plan_changes
+ WHERE to_plan = 'PRO' AND status IN ('OPEN', 'PAID', 'APPROVED');
+-- 4. Who made an ad or put a link on a card: V308 deletes this
+SELECT shop_id, kind, is_on, on_since FROM salon_cards WHERE is_current AND (kind = 'NEW_PEOPLE' OR link IS NOT NULL);
+ROLLBACK;
+```
+
+A payment whose message from Razorpay or Google never came isn't in our tables: that is why A4 is there.
 
 ## Uploads: limits and photos
 
@@ -6386,9 +6459,14 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 `salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
 a customer: it stays hidden), and removing it there takes it from our team's list.
 
+**V323** (somebody else under a chosen woman's profile): two nullable columns on `appointments`, no rewrite; it waits 3 seconds for the table, as V314. Rolled back, an older server
+ignores them: such a booking then looks as if it were with the one they asked for, and a miss or a late cancel counts. Look before a rollback:
+`SELECT booking_no FROM appointments WHERE other_person_id = staff_id AND status = 'CONFIRMED';` and take such a strike away by hand.
+
 **V321, V322** (kept out of use; locks for every picture): two columns on `files` with constant defaults, three on `salon_card_locks`, three on the still empty
 `salon_work_photos`, and two partial indexes on `files` CONCURRENTLY (as V24). Rolled back, an older server treats a kept picture as locked: no link, no deleting, and
-nothing erases it until the new one runs again. Two things fail there: the field team's page of a salon whose locked or kept photo it compares with an older one, and putting back
+nothing erases it until the new one runs again. **End no lock there:** it only sets `locked = false`, so a picture that was up gets its links back and loses its 180 days; lock it again
+after going forward. Locks of files in tickets don't appear in its "Locked" list; they hold all the same. Two things fail there: the field team's page of a salon whose locked or kept photo it compares with an older one, and putting back
 a card we took off (409 `PICTURE_LOCKED`).
 
 **V320** (a work photo told of by email, phone or chat): a new key, three columns and a check on the reports of work photos, still empty at go-live. No column for a
