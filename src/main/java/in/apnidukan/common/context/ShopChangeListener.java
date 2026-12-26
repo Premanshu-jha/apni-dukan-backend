@@ -15,6 +15,17 @@ public interface ShopChangeListener {
     void locationChanged(UUID shopId);
 
     /**
+     * The field team approved the shop (its row is saved): for the first time, after a suspension, or a live one's re-check. The
+     * salon module works out its price group.
+     */
+    default void approved(UUID shopId) {
+    }
+
+    /** The owner said something else of his salon: which kind it is (saved). The salon module looks at its price group again. */
+    default void described(UUID shopId) {
+    }
+
+    /**
      * Apni Dukan suspended the shop: customers can't find it any more. The salon module cancels its upcoming online
      * bookings and tells each customer. Called after the shop's row is saved (and locked) as SUSPENDED, so a booking
      * in progress has finished and new ones see the status.

@@ -62,6 +62,8 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.SalonRegistrationStore registrations;
     private final in.apnidukan.salon.repo.SalonOwnCardStore cards;
     private final OwnPictures pictures;
+    private final SalonPriceGroups priceGroups;
+    private final in.apnidukan.salon.repo.PriceGroupStore priceGroupStore;
     private final Clock clock;
     /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
     private final in.apnidukan.common.context.WhatsAppNumbers numbers;
@@ -73,9 +75,12 @@ class SalonShopChanges implements ShopChangeListener {
                      in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
                      in.apnidukan.salon.repo.LoyaltyStore loyalty,
                      in.apnidukan.salon.repo.SalonRegistrationStore registrations,
-                     in.apnidukan.salon.repo.SalonOwnCardStore cards, OwnPictures pictures, Clock clock,
+                     in.apnidukan.salon.repo.SalonOwnCardStore cards, OwnPictures pictures, SalonPriceGroups priceGroups,
+                     in.apnidukan.salon.repo.PriceGroupStore priceGroupStore, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.numbers = numbers;
+        this.priceGroups = priceGroups;
+        this.priceGroupStore = priceGroupStore;
         this.registrations = registrations;
         this.cards = cards;
         this.pictures = pictures;
@@ -91,6 +96,18 @@ class SalonShopChanges implements ShopChangeListener {
         this.access = access;
         this.staff = staff;
         this.clock = clock;
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void approved(UUID shopId) {
+        priceGroups.changed(shopId);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void described(UUID shopId) {
+        priceGroups.changed(shopId);
     }
 
     @Override
@@ -203,6 +220,7 @@ class SalonShopChanges implements ShopChangeListener {
     public void locationChanged(UUID shopId) {
         shops.find(shopId).ifPresent(card -> appointments.rewriteReminders(shopId, clock.instant(),
                 SalonDayService.LATE_ALLOWANCE, notices.reminderTexts(card)));
+        priceGroups.changed(shopId);   // another city may have other price ranges
     }
 
     /**
@@ -256,6 +274,7 @@ class SalonShopChanges implements ShopChangeListener {
         walkInBirthdays.forEach(b -> phones.add((String) b.get("phone")));
         whatsApp.retire(shopId, phones, now);
         numbers.forgetIfHeldNowhere(phones);   // MSG91's words and user ids of those no other salon holds
+        priceGroupStore.forgetWords(shopId);   // what the owner wrote to us about his price group
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
         registrations.retire(shopId).ifPresent(r -> {

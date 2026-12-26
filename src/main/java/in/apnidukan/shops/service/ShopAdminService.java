@@ -464,6 +464,7 @@ public class ShopAdminService {
         photos.approve(shop, now());
         shop.approve(now());
         save(shop);   // the row is locked from here: the owner's request can't change under us
+        listeners.forEach(l -> l.approved(shopId));
         // A salon's first approval: its free trial starts (later ones keep the trial it had)
         java.util.Optional<java.time.Instant> trialEnds = subscriptions.startTrial(shop);
         review.addEvent(shopId, now(), adminId, true, ShopEventType.APPROVED, null, note, List.of(), List.of(),

@@ -124,6 +124,8 @@ public class SalonSetupService {
     private final SalonOpenDayRepository openDays;
     private final PriceHistoryStore priceHistory;
     private final ShopDirectory shops;
+    /** Each change of a service may move the salon's price group. */
+    private final SalonPriceGroups priceGroups;
     private final Clock clock;
 
     public SalonSetupService(SalonServiceItemRepository services, SalonStaffRepository staff,
@@ -131,7 +133,9 @@ public class SalonSetupService {
                              SalonSettingsRepository settings, ShopMemberships memberships, UserDirectory users,
                              SessionRevocations sessions, SalonAccessStore salonAccess, FileRefs files,
                              AppointmentStore appointments, SalonNotices notices, SalonOpenDayRepository openDays,
-                             PriceHistoryStore priceHistory, ShopDirectory shops, Clock clock) {
+                             PriceHistoryStore priceHistory, ShopDirectory shops, SalonPriceGroups priceGroups,
+                             Clock clock) {
+        this.priceGroups = priceGroups;
         this.shops = shops;
         this.priceHistory = priceHistory;
         this.openDays = openDays;
@@ -170,6 +174,7 @@ public class SalonSetupService {
                 null, now);
         SalonServiceItem item = new SalonServiceItem(salon.shopId(), details, now);
         saveService(item);
+        priceGroups.changed(salon.shopId());
         return ServiceResponse.from(item, underHalf);
     }
 
@@ -238,6 +243,7 @@ public class SalonSetupService {
             saveService(item);
             out.add(ServiceResponse.from(item, underHalf));
         }
+        priceGroups.changed(salon.shopId());
         return out;
     }
 
@@ -330,6 +336,7 @@ public class SalonSetupService {
                 skills.notBestAt(barbers, item.getId());
             }
         }
+        priceGroups.changed(salon.shopId());
         return ServiceResponse.from(item, underHalf);
     }
 
