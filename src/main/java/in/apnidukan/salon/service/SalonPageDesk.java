@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.NumberNeeded;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.UserDirectory;
@@ -7,6 +8,7 @@ import in.apnidukan.common.context.UserDirectory.Person;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
+import in.apnidukan.salon.api.PublicNumberViews.Bookings;
 import in.apnidukan.salon.api.PublicNumberViews.NumberToCall;
 import in.apnidukan.salon.api.SalonPageViews.Decided;
 import in.apnidukan.salon.api.SalonPageViews.TeamWomen;
@@ -32,6 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +62,7 @@ public class SalonPageDesk {
     private final PageVerdicts verdicts;
     private final SalonOwnCardStore owners;
     private final PublicNumberStore numbers;
+    private final NumberNeeded needed;
     private final WorkPhotoStore photos;
     private final PriceAnswerStore prices;
     private final Notifications notifications;
@@ -66,7 +70,8 @@ public class SalonPageDesk {
 
     SalonPageDesk(UserDirectory users, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments,
                   SalonPageStore pages, PageCheckStore checks, PageVerdicts verdicts, SalonOwnCardStore owners,
-                  PublicNumberStore numbers, WorkPhotoStore photos, PriceAnswerStore prices, Notifications notifications, Clock clock) {
+                  PublicNumberStore numbers, NumberNeeded needed, WorkPhotoStore photos, PriceAnswerStore prices,
+                  Notifications notifications, Clock clock) {
         this.users = users;
         this.shops = shops;
         this.memberships = memberships;
@@ -76,6 +81,7 @@ public class SalonPageDesk {
         this.verdicts = verdicts;
         this.owners = owners;
         this.numbers = numbers;
+        this.needed = needed;
         this.photos = photos;
         this.prices = prices;
         this.notifications = notifications;
@@ -188,11 +194,15 @@ public class SalonPageDesk {
 
     // ---------- landlines ----------
 
-    /** Landlines an owner wants customers to call, which can't get a code: called once by us. The longest waiting first. */
+    /** Landlines an owner wants customers to call, which can't get a code: called once by us. Who loses bookings soonest comes first. */
     public List<NumberToCall> numbers(UUID adminId) {
         requireSupport(adminId);
-        return numbers.toCall(LISTED).stream().map(n -> new NumberToCall(n.shopId(), n.salonName(), n.shopCode(), n.number(), n.since()))
-                .toList();
+        LocalDate day = needed.everybodyFrom().orElse(null);
+        return numbers.toCall(needed, LISTED).stream().map(n -> {
+            boolean ahead = n.urgency() == PublicNumberStore.Urgency.UNTIL_THE_DAY && day != null;
+            return new NumberToCall(n.shopId(), n.salonName(), n.shopCode(), n.number(), n.since(), ahead ? Bookings.STOP_ON_A_DAY
+                    : n.urgency() == PublicNumberStore.Urgency.STOPPED ? Bookings.STOPPED : Bookings.ON, ahead ? day : null);
+        }).toList();
     }
 
     /** We called it. @param his it is the salon's: customers see it from now on; else he chooses again */

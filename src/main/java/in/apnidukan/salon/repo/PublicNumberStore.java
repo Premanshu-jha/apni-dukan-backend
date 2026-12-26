@@ -87,15 +87,30 @@ public class PublicNumberStore {
                 + "WHERE shop_id = ? AND next_number = ? AND next_landline", shopId, number) == 1;
     }
 
-    public record ToCall(UUID shopId, String salonName, long shopCode, String number, Instant since) {
+    /** What waiting for our call means for the salon. */
+    public enum Urgency {
+        /** It takes no online bookings until we called. */
+        STOPPED,
+        /** It was live before the rule: the same from the day for everybody. */
+        UNTIL_THE_DAY,
+        /** Customers see another number meanwhile, it isn't live, or nobody needs one yet. */
+        NONE
     }
 
-    /** The longest waiting first. */
-    public List<ToCall> toCall(int most) {
-        return jdbc.query("SELECT n.shop_id, s.name, s.shop_code, n.next_number, n.next_at FROM salon_public_numbers n JOIN shops s ON s.id "
-                + "= n.shop_id WHERE n.next_landline AND n.next_number IS NOT NULL ORDER BY n.next_at, n.shop_id LIMIT ?",
+    public record ToCall(UUID shopId, String salonName, long shopCode, String number, Instant since, Urgency urgency) {
+    }
+
+    /** Whose bookings have stopped first, then those with a day ahead, then the rest; the longest waiting first in each. */
+    public List<ToCall> toCall(NumberNeeded needed, int most) {
+        String who = needed.who().name();
+        return jdbc.query("SELECT x.* FROM (SELECT n.shop_id, s.name, s.shop_code, n.next_number, n.next_at, CASE WHEN ? = 'NOBODY' OR s.status "
+                + "<> 'APPROVED' OR " + NumberNeeded.HAS + "s.id) THEN 'NONE' WHEN ? = 'NEW_SALONS' AND " + NumberNeeded.LIVE_BEFORE
+                + "s.id) THEN 'UNTIL_THE_DAY' ELSE 'STOPPED' END AS urgency FROM salon_public_numbers n JOIN shops s ON s.id = n.shop_id "
+                + "WHERE n.next_landline AND n.next_number IS NOT NULL) x ORDER BY CASE x.urgency WHEN 'STOPPED' THEN 0 WHEN 'UNTIL_THE_DAY' "
+                + "THEN 1 ELSE 2 END, x.next_at, x.shop_id LIMIT ?",
                 (rs, i) -> new ToCall(rs.getObject("shop_id", UUID.class), rs.getString("name"), rs.getLong("shop_code"),
-                        rs.getString("next_number"), SalonOwnCardStore.instant(rs, "next_at")), most);
+                        rs.getString("next_number"), SalonOwnCardStore.instant(rs, "next_at"),
+                        Urgency.valueOf(rs.getString("urgency"))), who, needed.version(), who, most);
     }
 
     public int waiting() {
@@ -125,25 +140,29 @@ public class PublicNumberStore {
 
     public enum Told { NOTICE, REMINDER }
 
-    /** @param liveBefore it goes on taking bookings until the day for everybody */
-    public record Untold(UUID shopId, UUID ownerId, boolean liveBefore) {
+    /**
+     * @param liveBefore it goes on taking bookings until the day for everybody
+     * @param waiting    he chose a landline that our team hasn't called yet
+     */
+    public record Untold(UUID shopId, UUID ownerId, boolean liveBefore, boolean waiting) {
     }
 
-    private static final String UNTOLD = "SELECT x.* FROM (SELECT s.id, m.user_id, " + NumberNeeded.LIVE_BEFORE + "s.id) AS live_before FROM "
+    private static final String UNTOLD = "SELECT x.* FROM (SELECT s.id, m.user_id, " + NumberNeeded.LIVE_BEFORE + "s.id) AS live_before, EXISTS (SELECT 1 FROM "
+            + "salon_public_numbers w WHERE w.shop_id = s.id AND w.owner_id = m.user_id AND w.next_landline AND w.next_number IS NOT NULL) AS "
+            + "waiting FROM "
             + "shops s JOIN shop_members m ON m.shop_id = s.id AND m.role = 'OWNER' WHERE s.type = 'SALON' AND s.status = 'APPROVED' AND NOT "
             + "EXISTS (SELECT 1 FROM salon_number_notices n WHERE n.shop_id = s.id AND n.owner_id = m.user_id AND n.kind = ? AND n.about = ?) "
-            + "AND NOT EXISTS (SELECT 1 FROM salon_public_numbers w WHERE w.shop_id = s.id AND w.owner_id = m.user_id AND w.next_landline "
-            + "AND w.next_number IS NOT NULL) AND NOT " + NumberNeeded.HAS + "s.id)) x WHERE x.live_before OR NOT ? ORDER BY x.id LIMIT ?";
+            + "AND NOT " + NumberNeeded.HAS + "s.id)) x WHERE (x.live_before OR NOT ?) AND (NOT x.waiting OR ?) ORDER BY x.id LIMIT ?";
 
     /**
-     * Live salons without a number whose present owner wasn't told this yet. Not one whose landline waits for our own team's call: he
-     * did his part.
+     * Live salons without a number whose present owner wasn't told this yet. One whose landline waits for our own team's call did his part:
+     * he gets only the reminder, before he would lose bookings because of us.
      * @param version    of the policy, as NumberNeeded.HAS wants it
      * @param onlyBefore only those live before the rule
      */
     public List<Untold> untold(Told what, LocalDate about, String version, boolean onlyBefore, int most) {
-        return jdbc.query(UNTOLD, (rs, i) -> new Untold(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getBoolean(3)),
-                what.name(), about, version, onlyBefore, most);
+        return jdbc.query(UNTOLD, (rs, i) -> new Untold(rs.getObject(1, UUID.class), rs.getObject(2, UUID.class), rs.getBoolean(3),
+                rs.getBoolean(4)), what.name(), about, version, onlyBefore, what == Told.REMINDER, most);
     }
 
     /** False: another server was first. */

@@ -31,6 +31,7 @@ import java.util.Map;
  * Tells owners whose live salon has no number customers can call, in the app and by push: once when the policy that asks for one is
  * in force, and once more from {@value #DAYS_BEFORE} days before their salon would stop taking bookings (NumberNeeded; no setting of its
  * own). In the reminder's days one who was never told gets the reminder only.
+ * Whose landline waits for our own team's call gets no notice, but the reminder, which says so.
  *
  * <p>Every 10 minutes, on one server, from 9 AM to 9 PM in India, {@value #BATCH} salons a transaction. That an owner was told is
  * written with the message, under a key: two servers at once, or a restart, send nothing twice.
@@ -121,6 +122,11 @@ public class NumberNotices {
     }
 
     private static Notice reminder(Untold u, LocalDate stops, Instant now) {
+        if (u.waiting()) {
+            return message(u, "SALON_NUMBER_REMINDER", now, "Your landline is waiting for our call", "We still have to call it once. If we don't "
+                    + "reach you before " + DAY.format(stops) + ", new online bookings stop. To be safe, use the mobile number you sign in with for "
+                    + "now. You can change it later.", "SALON_NUMBER_WAITING", stops);
+        }
         return message(u, "SALON_NUMBER_REMINDER", now, "Choose your number for customers", "From " + DAY.format(stops)
                 + ", your salon takes no new online bookings without it. Bookings already made stay.", "SALON_NUMBER_REMINDER", stops);
     }

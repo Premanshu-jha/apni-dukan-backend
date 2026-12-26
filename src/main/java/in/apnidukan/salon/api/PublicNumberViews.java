@@ -52,8 +52,13 @@ public final class PublicNumberViews {
 
     // ---------- our team ----------
 
-    /** A landline to call once. */
-    public record NumberToCall(UUID shopId, String salonName, long shopCode, String number, Instant since) {
+    /**
+     * A landline to call once.
+     * @param bookings STOPPED: it takes no online bookings until we called; STOP_ON_A_DAY: so from {@code stopsOn}
+     * @param stopsOn  null: any other
+     */
+    public record NumberToCall(UUID shopId, String salonName, long shopCode, String number, Instant since, Bookings bookings,
+                               LocalDate stopsOn) {
     }
 
     /** @param number the one that was called: 409 NUMBER_CHANGED when the owner chose another one meanwhile */

@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.NumberNeeded;
 import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.notify.LockScreenName;
 import in.apnidukan.common.notify.TeamWork;
@@ -32,12 +33,15 @@ public class SalonPageTeamWork implements TeamWork {
 
     private final PageCheckStore checks;
     private final PublicNumberStore numbers;
+    private final NumberNeeded needed;
     private final WorkPhotoStore photos;
     private final UserDirectory users;
 
-    SalonPageTeamWork(PageCheckStore checks, PublicNumberStore numbers, WorkPhotoStore photos, UserDirectory users) {
+    SalonPageTeamWork(PageCheckStore checks, PublicNumberStore numbers, NumberNeeded needed, WorkPhotoStore photos,
+                      UserDirectory users) {
         this.checks = checks;
         this.numbers = numbers;
+        this.needed = needed;
         this.photos = photos;
         this.users = users;
     }
@@ -60,7 +64,7 @@ public class SalonPageTeamWork implements TeamWork {
             add(out, people, CHECK, w.checkId(), w.since(), "A salon's page to decide",
                     LockScreenName.of(w.salonName(), NAME, "A salon") + " waits for a person to look at its page.");
         }
-        for (PublicNumberStore.ToCall n : numbers.toCall(SalonPageDesk.LISTED)) {
+        for (PublicNumberStore.ToCall n : numbers.toCall(needed, SalonPageDesk.LISTED)) {
             add(out, people, NUMBER, n.shopId(), n.since(), "A landline to call",
                     LockScreenName.of(n.salonName(), NAME, "A salon") + " wants customers to call its landline. Call it once.");
         }

@@ -80,13 +80,37 @@ class NumberNoticesIntegrationTest extends SalonPageTestBase {
         assertThat(notices.runOnce()).as("not from 9 PM").isZero();
         at("2027-01-08T09:00");
         UUID late = another(true, "APPROVED");   // was never told
-        assertThat(notices.runOnce()).isEqualTo(2);
+        assertThat(notices.runOnce()).isEqualTo(3);
+        assertThat(told(landline)).containsExactly("SALON_NUMBER_REMINDER|Your landline is waiting for our call|We still have to call it once. "
+                + "If we don't reach you before 10 Jan 2027, new online bookings stop. To be safe, use the mobile number you sign in with for now. "
+                + "You can change it later.");
         at("2027-01-09T12:00");
         assertThat(notices.runOnce()).isZero();
         assertThat(told(owner)).containsExactly(BY_DAY, REMINDER);
         assertThat(told(late)).as("only one of the two").containsExactly(REMINDER);
         at("2027-01-10T09:00");
         assertThat(notices.runOnce()).isZero();
+    }
+
+    @Test
+    void ourTeamSeesFirstWhoLosesBookingsSoonest() {
+        UUID noHurry = another(true, "APPROVED");   // customers see his sign-in number meanwhile
+        agree(noHurry, "2026-12-28");
+        ok(put("/salon/public-number", map("sameAsSignIn", true), noHurry));
+        UUID stopped = another(false, "APPROVED");
+        for (UUID who : List.of(noHurry, owner, stopped)) {
+            CLOCK.set(CLOCK.instant().plusSeconds(60));
+            ok(put("/salon/public-number", map("number", "040 2345 6789", "landline", true), who));
+        }
+        assertThat(toCall()).containsExactly("STOPPED null", "STOP_ON_A_DAY 2027-01-10", "ON null");
+        at("2027-01-10T00:00");
+        assertThat(toCall()).as("on the day; the longest waiting first").containsExactly("STOPPED null", "STOPPED null", "ON null");
+        assertThat(field(((List<?>) ok(get("/admin/salon-checks/numbers", support))).get(0), "shopId")).isEqualTo(salon.toString());
+    }
+
+    private List<String> toCall() {
+        return ((List<?>) ok(get("/admin/salon-checks/numbers", support))).stream().map(n -> field(n, "bookings") + " " + field(n, "stopsOn"))
+                .toList();
     }
 
     @Test

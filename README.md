@@ -2650,7 +2650,7 @@ of the rule of before ("Show my number") end at 100 salons a person a day.
 | `GET /salon/public-number` | `{needsAnswer, sameAsSignIn, number, landline, waiting: {number, landline} or null, refused, signInNumber, shown, bookings, stopsOn}`. `bookings`: `ON`, `STOP_ON_A_DAY` (from `stopsOn`, a date, not without a number) or `STOPPED` (off until one shows). `needsAnswer`: the card on Today; `shown`: customers see it (he answered and agreed) |
 | `PUT /salon/public-number` | `{sameAsSignIn: true}`: at once. `{number}`: a code by SMS, again when sent again. `{number, landline: true}`: our team calls once. What customers see stays until it is confirmed. 400 `INVALID_PHONE`; 429 `TOO_MANY_CODES` with `Retry-After` (5 a day for an account, and the codes' own limits) |
 | `POST /salon/public-number/confirm` | `{code}`. 400 `WRONG_CODE`, `CODE_EXPIRED`; 409 `NOTHING_TO_CONFIRM`; 429 `TOO_MANY_ATTEMPTS` |
-| `GET /admin/salon-checks/numbers` | our team: landlines to call, `[{shopId, salonName, shopCode, number, since}]` |
+| `GET /admin/salon-checks/numbers` | our team: landlines to call, `[{shopId, salonName, shopCode, number, since, bookings, stopsOn}]`: first `STOPPED` (no online bookings until we called), then `STOP_ON_A_DAY` (so from `stopsOn`), then the rest; the longest waiting first in each |
 | `POST …/numbers/{shopId}/confirm`, `/not-theirs` | `{number}`: the one that was called. 409 `NUMBER_CHANGED` |
 
 The answer goes when its owner leaves the salon or the salon closes.
@@ -2658,8 +2658,9 @@ The answer goes when its owner leaves the salon or the salon closes.
 **Telling the owners** (`NumberNotices`, V312): once the policy is in force every live salon's owner without a number gets one notice, and
 from 2 days before `POLICY_NUMBER_NEEDED_FROM` counts, those live before get one reminder. In the app and by push, from 9 AM to 9 PM; no
 setting of its own. That he was told is written with the message, under a key, so two servers or a restart send nothing twice; another day
-set later has a reminder of its own, and the salon's next owner is told again. Not told: whoever has a number, and whose landline waits
-for our own team's call.
+set later has a reminder of its own, and the salon's next owner is told again. Whose landline waits for our
+own team's call gets no notice, but the reminder: that it waits for us, and that the number he signs in with will do for now (choosing it
+takes the landline off our list; he can choose it again later, and the first one shows until we called).
 
 ### Directions inside the app (V310)
 

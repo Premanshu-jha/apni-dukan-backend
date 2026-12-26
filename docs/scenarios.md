@@ -2305,7 +2305,8 @@ Tests: `PNI` = `PublicNumberIntegrationTest`, `NNI` = `NumberNeededIntegrationTe
 | 53.14 | A new salon is approved without a number; had "Show my number"; its landline waits for our call | Off from the start; doesn't count; on once we called | NNI `aNewSalon…` | OK-tested |
 | 53.15 | The day is set too early, or not at all; the policy isn't in force | Seven days after the policy; only new salons; nobody | `NumberNeedTest` | OK-tested |
 | 53.16 | Somebody looks at her 101st salon of the day | The chosen number is there all the same | NNI `whoeverBooks…` | OK-tested |
-| 53.18 | Release day; two servers at once; 2 days before; a new salon; one whose landline waits for us; after 9 PM | One notice; still one each; one reminder; "takes no bookings until"; nothing; the next morning | `NumberNoticesIntegrationTest` | OK-tested |
+| 53.18 | Release day; two servers at once; 2 days before; a new salon; after 9 PM | One notice; still one each; one reminder; "takes no bookings until"; the next morning | `NumberNoticesIntegrationTest` | OK-tested |
+| 53.19 | A landline our team hasn't called 2 days before its day | He is told that it waits for us and what to do meanwhile; our list has first whose bookings stopped, then who has a day | same `oneNotice…`, `ourTeam…` | OK-tested |
 | 53.17 | An older partner app, which can't ask the question | A new salon can't take bookings before its owner updates the app | — | INCONVENIENCE |
 
 ## 54. Our work: photos (V305, V306)
