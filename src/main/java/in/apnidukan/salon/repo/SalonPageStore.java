@@ -221,6 +221,11 @@ public class SalonPageStore {
                 shopId, d.about(), d.item(), d.decision(), d.by(), d.note(), AppointmentStore.at(d.at()));
     }
 
+    /** One decision about a salon at a time, until the transaction ends. */
+    public void lockDecisions(UUID shopId) {
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?::text, 303))", rs -> { }, shopId.toString());
+    }
+
     /** The latest first. */
     public List<Decision> decisions(UUID shopId, int most) {
         return jdbc.query("SELECT about, item, decision, by_user, note, at FROM salon_page_decisions WHERE shop_id = ? ORDER BY id DESC "
