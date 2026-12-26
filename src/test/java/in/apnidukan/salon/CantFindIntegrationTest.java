@@ -271,7 +271,8 @@ class CantFindIntegrationTest extends SalonPageTestBase {
     void aLateCancelIsFreeOnlyAfterThreeMinutesWithoutAnAnswer() {
         at(Duration.ofMinutes(-20));
         ok(send());
-        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).isEqualTo("2026-12-30T06:40:00Z");
+        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).as("an hour before; the ten minutes for being new are over")
+                .isEqualTo("2026-12-30T06:30:00Z");
         at(Duration.ofMinutes(-17));
         assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).isEqualTo("2026-12-30T07:30:00Z");
         Object cancelled = ok(post("/bookings/" + booking + "/cancel", null, asha));
@@ -322,6 +323,7 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         at(Duration.ofMinutes(-22));
         ok(move(tomorrow));
         assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).as("nobody answered: free").isEqualTo(tomorrow.toString());
+        at(Duration.ofMinutes(-20));
         assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(false);
         assertThat(count("salon_cant_find_free")).as("that was the one").isEqualTo(1);
 
