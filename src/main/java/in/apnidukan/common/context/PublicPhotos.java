@@ -14,7 +14,7 @@ public interface PublicPhotos {
      * @param front  its front photo; null: none, or its copy isn't there yet
      * @param inside those from inside, in order
      * @param byFile all of them, by the photo's file: for its card, which shows one of them
-     *               or the owner's own picture (only here, never among the salon's photos)
+     *               or the owner's own picture, and the photos of its work (both only here, never among the salon's photos)
      */
     record Links(String front, List<String> inside, Map<UUID, String> byFile) {
         public static final Links NONE = new Links(null, List.of(), Map.of());

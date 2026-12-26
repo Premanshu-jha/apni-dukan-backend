@@ -507,7 +507,7 @@ public class BookingService {
     }
 
     /** What is ticked and fits this kind of salon; "women staff" while one of them can be booked. */
-    private static List<GoodToKnow> goodToKnow(PublicPage page, SalonSetups.Setup setup, SalonCategory kind) {
+    static List<GoodToKnow> goodToKnow(PublicPage page, SalonSetups.Setup setup, SalonCategory kind) {
         boolean women = setup.barbers().stream().anyMatch(b -> b.bookable() && setup.woman(b));
         return Arrays.stream(GoodToKnow.values()).filter(g -> g == GoodToKnow.WOMEN_STAFF ? women
                 : page.ticks().contains(g) && g.fits(kind)).toList();

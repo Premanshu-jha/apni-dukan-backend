@@ -183,9 +183,9 @@ class SalonWebPageIntegrationTest {
         assertThat(keys(page)).containsExactlyInAnyOrder("id", "name", "area", "city", "category", "rating", "hours",
                 "takingBookings", "pausedUntil", "mapLink", "services", "registration", "frontPhotoUrl",
                 "insidePhotoUrls", "previewPhotoUrl", "card", "link", "shopNumber", "day", "keepSeconds", "address", "level",
-                "brand", "praise", "week", "holidays", "today", "bookableUntil", "timesBusy");
+                "brand", "praise", "week", "holidays", "today", "bookableUntil", "timesBusy", "profile");
         assertThat(field(page, "timesBusy")).isEqualTo(false);
-        for (String later : List.of("address", "level", "brand", "praise", "holidays")) {
+        for (String later : List.of("address", "level", "brand", "praise", "holidays", "profile")) {
             assertThat(field(page, later)).as(later + ": its owner hasn't agreed to that").isNull();
         }
         assertThat(field(page, "card")).isNull();
