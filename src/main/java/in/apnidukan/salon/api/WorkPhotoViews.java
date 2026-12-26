@@ -29,10 +29,11 @@ public final class WorkPhotoViews {
     }
 
     /**
-     * @param url       null for one that is locked away
+     * @param url       null for one that is locked away, or that we took off after it was up: kept out of use
+     * @param state     CHECKING also while our team knows something about it that he isn't told yet
      * @param smallUrl  640 px wide; null: use url
      * @param reason    of REFUSED, also when our team took it off
-     * @param hiddenFor of HIDDEN: what we were told, never by whom
+     * @param hiddenFor of HIDDEN: what he was told, never by whom
      * @param canReply  he can write to us about it: a refusal once, a hidden one as often as he likes
      */
     public record OwnPhoto(UUID id, String url, String smallUrl, UUID serviceId, State state, CardRefusal reason, Why hiddenFor,
@@ -95,12 +96,22 @@ public final class WorkPhotoViews {
      * @param reports  who told us what; for our team only, never for the owner
      * @param dueBy    when we must have decided
      * @param removedByOwner he took it away meanwhile; it stays here until we decided
+     * @param version   moves with each decision; sent back with the next one, which is refused when somebody decided since
+     * @param locked    nobody gets it any more
+     * @param keptUntil it was up and we took it off: no link for anybody, and it erases itself then; null: neither
+     * @param ownerTold false: he doesn't know yet what we were told, or decided
      */
     public record TeamPhoto(UUID id, UUID shopId, String salonName, long shopCode, String serviceName, String url, boolean covered, State state,
                             WhyPerson check, CardRefusal refusal, List<PhotoReportView> reports, String reply, Instant repliedAt,
-                            Instant since, Instant dueBy, boolean removedByOwner) {
+                            Instant since, Instant dueBy, boolean removedByOwner, long version, boolean locked, Instant keptUntil,
+                            boolean ownerTold) {
         public TeamPhoto {
             reports = List.copyOf(reports);
+        }
+
+        public TeamPhoto uncovered(String link) {
+            return new TeamPhoto(id, shopId, salonName, shopCode, serviceName, link, false, state, check, refusal, reports, reply, repliedAt, since,
+                    dueBy, removedByOwner, version, locked, keptUntil, ownerTold);
         }
     }
 
@@ -131,7 +142,10 @@ public final class WorkPhotoViews {
     /**
      * @param reason         needed for OFF only
      * @param falseReportsOf for FALSE_REPORT: whose reports were false ({@code reports[].userId}); needed when more than one person told us
+     * @param version        TeamPhoto.version as the screen has it; null: from before there was one
+     * @param tellOwner      for OFF and CANT_TELL; null: yes
      */
-    public record DecidePhoto(@NotNull PhotoDecision decision, CardRefusal reason, @Size(max = 50) List<@NotNull UUID> falseReportsOf) {
+    public record DecidePhoto(@NotNull PhotoDecision decision, CardRefusal reason, @Size(max = 50) List<@NotNull UUID> falseReportsOf, Long version,
+                              Boolean tellOwner) {
     }
 }

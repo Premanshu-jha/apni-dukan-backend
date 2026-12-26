@@ -30,7 +30,7 @@ final class TicketEmails {
             "signature", "signedBy", "resolved", "replyMore", "youWrote", "yourRequest", "files.one", "files.other",
             "manualAck", "manualAckCall", "addedSubject", "added", "movedSubject", "moved", "reopenedSubject",
             "reopened", "repliesApp", "repliesEmail", "appCustomer", "appPartner",
-            "wroteDown", "autoAck");
+            "wroteDown", "autoAck", "manualAckUnproven");
 
     private TicketEmails() {
     }
@@ -46,6 +46,16 @@ final class TicketEmails {
                 .format(dueBy);
         return text(l, "manualAck", Map.of("ticket", t.label(), "due", due))
                 + copy(text(l, "yourMessage", Map.of()), message);
+    }
+
+    /**
+     * The same to an address that isn't proven: whoever has it may never have written to us. So the number and the day, and "Did you write to
+     * us?", but not a word of what came: else anybody could have us send his words, with our name under them, to a stranger. The copy goes
+     * once they said yes.
+     */
+    static String manualAckUnproven(Ticket t, Instant dueBy, Language language) {
+        Language l = usable(language);
+        return text(l, "manualAckUnproven", Map.of("ticket", t.label(), "due", day(dueBy, l)));
     }
 
     /**

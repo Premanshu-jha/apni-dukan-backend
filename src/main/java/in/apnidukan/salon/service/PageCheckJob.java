@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.salon.domain.CardCheck.By;
+import in.apnidukan.salon.domain.CardCheck.LockedKind;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardCheckRules;
@@ -230,7 +231,7 @@ public class PageCheckJob {
     /** Refused like any other for the owner; nobody gets a link to it any more, and the super admins get an email. */
     private void lock(Taken t, By by, CardRefusal reason, WhyLocked why) {
         if (verdicts.locked(t, by, reason, why)) {
-            budget.lockedEmail(why, t.file());
+            budget.lockedEmail(LockedKind.WORK, why, t.file());
         }
     }
 

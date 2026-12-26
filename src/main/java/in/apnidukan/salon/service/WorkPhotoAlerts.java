@@ -78,7 +78,7 @@ public class WorkPhotoAlerts {
                             : "Clozest: a customer told us about a salon's photo",
                     (fresh.size() == 1 ? "One new report" : fresh.size() + " new reports") + ", " + urgent + " of them of nudity or a faked "
                             + "picture: those must be decided on within 2 hours. Look on the admin website, Salon checks, Photos. If it may "
-                            + "show a child, lock it: don't open, send or delete it, and follow the written procedure.").done();
+                            + "show a child in a sexual way, lock it: don't open, send or delete it, and follow the written procedure.").done();
         } catch (RuntimeException e) {
             log.warn("Photo report email not sent: {}", e.getClass().getSimpleName());
         }

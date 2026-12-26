@@ -47,6 +47,18 @@ public record CardCheck(UUID id, UUID cardId, UUID shopId, UUID ownerId, CardKin
         CHILD_SEEN
     }
 
+    /** What kind of picture is locked away; stored by name (salon_card_locks.kind). */
+    public enum LockedKind {
+        /** An owner's own picture on a card. */
+        CARD,
+        /** One of the salon's work, on its page. */
+        WORK,
+        /** The salon from outside or inside. */
+        SHOP,
+        /** A file in a support ticket, of whoever sent it. */
+        CHAT
+    }
+
     /** Why a picture is locked away; stored by name (salon_card_locks.why). */
     public enum WhyLocked {
         /** Perhaps a sexual picture of a child. */

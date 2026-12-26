@@ -160,8 +160,17 @@ public final class SalonPageViews {
     public record ShownAsWoman(boolean shown, String salonName) {
     }
 
-    /** @param kind FRONT or INSIDE; url: null for a moment, when the file just went */
-    public record ShopPhoto(UUID id, String kind, String url) {
+    /**
+     * @param kind      FRONT or INSIDE
+     * @param url       null for one that is locked or kept out of use, or for a moment, when the file just went
+     * @param shown     customers see it now; false: it waits for us, was sent back, or we took it off
+     * @param locked    nobody gets it any more
+     * @param keptUntil we took it off after it was up: out of everybody's reach until then; null: neither
+     */
+    public record ShopPhoto(UUID id, String kind, String url, boolean shown, boolean locked, Instant keptUntil) {
+    }
+
+    public record LockShopPhoto(@NotBlank @Size(max = 300) String note) {
     }
 
     public record TakeShopPhotoOff(@NotNull ShownPhotos.Why reason, @NotBlank @Size(max = 300) String note) {

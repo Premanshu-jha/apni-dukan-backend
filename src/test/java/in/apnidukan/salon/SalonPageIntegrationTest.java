@@ -354,6 +354,22 @@ class SalonPageIntegrationTest extends SalonPageTestBase {
         assertThat(field(page(), "goodToKnow")).isEqualTo(List.of());
     }
 
+    /** Nikhil's S3: he doesn't use "Give to", he writes another name over hers. */
+    @Test
+    void anotherNameOnHerProfileEndsTheTick() {
+        ok(women(0, lakshmi));
+        org.springframework.http.HttpMethod patch = org.springframework.http.HttpMethod.PATCH;
+        Object same = ok(call(patch, "/salon/staff/" + lakshmi, map("version", version(lakshmi), "name", "LAKSHMI"), owner));
+        assertThat(field(same, "womanTickEnded")).as("the same name").isEqualTo(false);
+        assertThat(filtered()).isEqualTo(1);
+        Object raju = ok(call(patch, "/salon/staff/" + lakshmi, map("version", version(lakshmi), "name", "Raju"), owner));
+        assertThat(field(raju, "womanTickEnded")).isEqualTo(true);
+        assertThat(field(raju, "woman")).isEqualTo(false);
+        nobodyIsAWoman();
+        Object once = ok(call(patch, "/salon/staff/" + lakshmi, map("version", version(lakshmi), "name", "Raju K"), owner));
+        assertThat(field(once, "womanTickEnded")).isEqualTo(false);
+    }
+
     /** Nikhil's M2: the word the owner gave for her ends when she leaves. */
     @Test
     void whenSheLeavesNobodyReadsWomanUnderHerNameAnyMore() {

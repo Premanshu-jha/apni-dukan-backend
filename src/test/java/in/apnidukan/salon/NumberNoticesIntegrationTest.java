@@ -67,6 +67,33 @@ class NumberNoticesIntegrationTest extends SalonPageTestBase {
         assertThat(notices.keepWhoWasLive()).isZero();
     }
 
+    /** Siddharth's R1: the job that keeps the list of those live before puts back nobody who took his number back. */
+    @Test
+    void whoTookHisNumberBackStaysStoppedAlsoWithTheJobAtTheSameMoment() throws Exception {
+        UUID who = another(true, "APPROVED");
+        UUID shop = jdbc.queryForObject("SELECT shop_id FROM shop_members WHERE user_id = ?", UUID.class, who);
+        approvedAt(who, "2026-12-20T10:00:00+05:30");
+        at("2026-12-28T09:00");
+        for (int i = 0; i < 10; i++) {
+            jdbc.update("DELETE FROM salon_public_numbers");
+            jdbc.update("DELETE FROM salon_number_grace WHERE shop_id = ?", shop);   // as an older server leaves it
+            List<Reply> both = together(() -> {
+                new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(s ->
+                        numbers.takeBack(shop, who, CLOCK.instant()));
+                return new Reply(200, null, "");
+            }, () -> new Reply(notices.keepWhoWasLive() >= 0 ? 200 : 500, null, ""));
+            assertThat(both).extracting(Reply::status).containsExactly(200, 200);
+            notices.keepWhoWasLive();
+            assertThat(numbers.liveBefore(shop)).as("bookings stay stopped").isFalse();
+        }
+        numbers.same(shop, who, CLOCK.instant());
+        notices.keepWhoWasLive();
+        assertThat(numbers.liveBefore(shop)).as("he chose one again").isTrue();
+    }
+
+    @Autowired in.apnidukan.salon.repo.PublicNumberStore numbers;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
+
     private void approvedAt(UUID who, String at) {
         jdbc.update("INSERT INTO shop_events (id, shop_id, at, by_admin, event) SELECT gen_random_uuid(), shop_id, ?::timestamptz, true, 'APPROVED' "
                 + "FROM shop_members WHERE user_id = ?", at, who);

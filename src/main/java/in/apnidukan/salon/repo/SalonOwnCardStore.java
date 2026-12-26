@@ -456,15 +456,15 @@ public class SalonOwnCardStore {
                         + "r.reports, r.last_report FROM salon_cards c JOIN shops s ON s.id = c.shop_id CROSS JOIN LATERAL "
                         + "(SELECT count(d.reported_at)::int AS reports, max(d.reported_at) AS last_report "
                         + "FROM salon_card_sends d WHERE d.card_id = c.id) r WHERE c.taken_off_by IS NOT NULL "
-                        + "AND c.taken_off_at >= ? AND c.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM files f "
-                        + "WHERE f.id = c.photo_file_id AND f.locked) ORDER BY c.taken_off_at DESC, c.shop_id, "
+                        + "AND c.taken_off_at >= ? AND c.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM salon_card_locks "
+                        + "l WHERE l.picture = c.photo_file_id AND l.unlocked_at IS NULL) ORDER BY c.taken_off_at DESC, c.shop_id, "
                         + "c.is_current DESC, c.created_at DESC, c.id) x ORDER BY x.taken_off_at DESC, x.id LIMIT ?",
                 (rs, i) -> seen(rs), at(since), most);
     }
 
-    /** Whether nobody may see its picture. */
+    /** Whether its picture is locked away: not one only kept out of use since we took it off. */
     public boolean lockedPicture(UUID fileId) {
-        return exists("SELECT EXISTS (SELECT 1 FROM files WHERE id = ? AND locked)", fileId);
+        return exists("SELECT EXISTS (SELECT 1 FROM salon_card_locks WHERE picture = ? AND unlocked_at IS NULL)", fileId);
     }
 
     private static Seen seen(ResultSet rs) throws SQLException {

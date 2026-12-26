@@ -49,8 +49,10 @@ public interface SupportVisits {
      * @param answeredBy     a name; may be null
      * @param nobodyAnswered it was sent, and nobody answered within 3 minutes
      * @param counted        a strike stands for this booking
+     * @param tappedFor      the booking's time when they sent it; null: they didn't. Another one than now: they moved it since
+     * @param movedAt        when they moved it to a later time from there; null: they didn't
      */
     record NotFound(Instant sentAt, Instant seenAt, String answer, Instant answeredAt, String answeredBy, boolean nobodyAnswered,
-                    boolean counted) {
+                    boolean counted, Instant tappedFor, Instant movedAt) {
     }
 }

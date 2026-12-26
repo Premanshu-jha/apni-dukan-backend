@@ -23,14 +23,22 @@ public final class CantFindViews {
      * @param sentAt       the last time
      * @param noAnswerAt   when we say that nobody answered; null: nothing was sent
      * @param canSendAgain once
-     * @param wontCount    missing it won't count, or didn't; also with nothing sent, while the salon says the customer agreed to somebody else
+     * @param wontCount    missing it won't count, or didn't; also with nothing sent, while the salon says the customer agreed to somebody else,
+     *                     and once it was missed without a strike: our team, or the salon, took it away
      * @param canMoveLater it may be moved to a later time although it is too late for that; once a booking
      */
     public record CantFind(State state, boolean canSend, Instant sendFrom, Instant sendUntil, Instant sentAt, Instant seenAt, Instant answeredAt,
                            Instant noAnswerAt, boolean canSendAgain, boolean wontCount, boolean canMoveLater) {
 
-        /** @param m null: nothing was sent; {@code movable}: the salon takes changes now */
-        public static CantFind of(Appointment a, CantFindMessage m, Instant now, boolean movable) {
+        /** @param m null: nothing was sent; {@code movable}: the salon takes changes now; {@code struck}: a strike stands for it now */
+        public static CantFind of(Appointment a, CantFindMessage m, Instant now, boolean movable, boolean struck) {
+            CantFind c = of(a, m, now, movable);
+            // What stands is what counts, whatever the rules said of it then
+            return a.status() != AppointmentStatus.NO_SHOW || c.wontCount() != struck ? c : new CantFind(c.state(), c.canSend(), c.sendFrom(),
+                    c.sendUntil(), c.sentAt(), c.seenAt(), c.answeredAt(), c.noAnswerAt(), c.canSendAgain(), !struck, c.canMoveLater());
+        }
+
+        private static CantFind of(Appointment a, CantFindMessage m, Instant now, boolean movable) {
             Instant from = a.startsAt().minus(CantFindMessage.FROM);
             Instant until = a.startsAt().plus(CantFindMessage.KEPT);
             boolean open = a.status() == AppointmentStatus.CONFIRMED && now.isBefore(until);

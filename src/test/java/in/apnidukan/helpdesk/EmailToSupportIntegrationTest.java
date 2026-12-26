@@ -155,7 +155,8 @@ class EmailToSupportIntegrationTest {
         // Our team sends that one its copy, with the text to copy, and says so
         assertThat(jdbc.queryForList("SELECT not_acknowledged FROM tickets ORDER BY number", Boolean.class)).containsExactly(false, true);
         UUID id = jdbc.queryForObject("SELECT id FROM tickets WHERE number = 1002", UUID.class);
-        assertThat(admin("GET", "/admin/tickets/" + id)).contains("\"notAcknowledged\":true").contains("> My refund hasn't come");
+        assertThat(admin("GET", "/admin/tickets/" + id)).contains("\"notAcknowledged\":true").contains("Did you write to us?")
+                .contains("CLZ-1002").doesNotContain("> My refund hasn't come");   // our own person mustn't send a stranger's words either
         assertThat(admin("POST", "/admin/tickets/" + id + "/acknowledged")).contains("\"notAcknowledged\":false")
                 .contains("\"manualAck\":null");
     }
@@ -248,6 +249,19 @@ class EmailToSupportIntegrationTest {
         assertThat(atOnce(many)).filteredOn("CREATED"::equals).hasSize(8);
         assertThat(count("tickets")).isEqualTo(8);
         assertThat(count("ticket_emails")).isEqualTo(8);
+    }
+
+    /** Nikhil's S2: invented addresses fill their own limit, never everybody's, and the super admins hear of it once. */
+    @Test
+    void unprovenAddressesHaveALimitOfTheirOwnAndTheSuperAdminsHearOnce() {
+        jdbc.update("UPDATE users SET email = 'boss@clozest.in', email_verified_at = now() WHERE id = ?", boss);
+        for (int i = 0; i < 10; i++) {
+            assertThat(send(unproven("forged" + i + "@old.example", "Hello", "", "Text"))).isEqualTo(i < 8 ? "CREATED" : "IGNORED");
+        }
+        assertThat(send(proven("real@gmail.com", "real@gmail.com", "Hello", "", "Text"))).as("there is room for her").isEqualTo("CREATED");
+        String told = "support-email-limit:unproven";
+        assertThat(redis.keys("*" + told + "*")).as("told once a day").hasSize(1);
+        assertThat(redis.keys("*support-email-limit:proven*")).isEmpty();
     }
 
     // ---------- helpers ----------

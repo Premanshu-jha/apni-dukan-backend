@@ -46,18 +46,50 @@ class ShownShopPhotos implements ShownPhotos {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public List<Shown> notShown(UUID shopId) {
+        List<Shown> out = new ArrayList<>();
+        Shop shop = shops.findById(shopId).orElse(null);
+        if (shop == null) {
+            return out;
+        }
+        if (shop.getShopPhotoFileId() != null && !shop.getShopPhotoFileId().equals(shop.customerPhotoFileId())) {
+            out.add(new Shown(shop.getShopPhotoFileId(), true));
+        }
+        photos.of(shopId).stream().filter(p -> p.kind() == PhotoKind.INSIDE && p.inUse() && !p.shown()).forEach(p -> out.add(new Shown(p.fileId(),
+                false)));
+        return out;
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean takeOff(UUID shopId, UUID fileId, Why why, UUID by, String note, Instant now) {
+        return away(shopId, fileId, false, why, by, " photo taken off (" + why + "): " + note, now);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockedAway(UUID shopId, UUID fileId, UUID by, String note, Instant now) {
+        return away(shopId, fileId, true, Why.NOT_ALLOWED, by, " photo locked: " + note, now);
+    }
+
+    /** @param any also one customers don't see */
+    private boolean away(UUID shopId, UUID fileId, boolean any, Why why, UUID by, String note, Instant now) {
         Shop shop = shops.lockById(shopId).orElseThrow();
         List<Photo> rows = photos.of(shopId);
-        boolean front = fileId.equals(shop.customerPhotoFileId());
-        List<Photo> inside = rows.stream().filter(p -> p.kind() == PhotoKind.INSIDE && p.shown() && p.fileId().equals(fileId)).toList();
+        boolean seen = fileId.equals(shop.customerPhotoFileId());
+        boolean his = fileId.equals(shop.getShopPhotoFileId());
+        boolean front = seen || any && his;
+        List<Photo> inside = rows.stream().filter(p -> p.kind() == PhotoKind.INSIDE && p.fileId().equals(fileId) && (p.shown() || any && p.inUse()))
+                .toList();
         if (!front && inside.isEmpty()) {
             return false;
         }
-        if (front) {
+        if (seen) {
             shop.showNoPhoto();
-            if (fileId.equals(shop.getShopPhotoFileId())) {
+        }
+        if (front) {
+            if (his) {
                 sendBack(shopId, PhotoKind.FRONT, fileId, 0, why, now);
             } else {
                 photos.hidden(shopId, PhotoKind.FRONT, fileId);
@@ -72,9 +104,23 @@ class ShownShopPhotos implements ShownPhotos {
         }
         shop.touch(now);   // whoever decides on it now must see this first
         shops.saveAndFlush(shop);
-        review.addEvent(shopId, now, by, true, ShopEventType.NOTE, null, (front ? "Outside" : "Inside") + " photo taken off (" + why + "): " + note,
-                List.of());
+        review.addEvent(shopId, now, by, true, ShopEventType.NOTE, null, (front ? "Outside" : "Inside") + note, List.of());
         return true;
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void forget(UUID shopId, UUID fileId, Instant now) {
+        shops.lockById(shopId).ifPresent(shop -> {
+            if (fileId.equals(shop.customerPhotoFileId())) {
+                shop.showNoPhoto();
+            }
+            if (fileId.equals(shop.getShopPhotoFileId())) {
+                shop.setPhotos(shop.getOwnerPhotoFileId(), null, now);
+            }
+            shops.saveAndFlush(shop);
+            photos.forgetFile(shopId, fileId);
+        });
     }
 
     /** A photo of before photos were kept one by one has no row yet. */

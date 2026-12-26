@@ -1326,8 +1326,9 @@ public class TicketStore {
     }
 
     /** Tickets that emails made since then: everybody's (ix_tickets_by_email). */
-    public int byEmailSince(Instant since) {
-        Integer n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE source = 'EMAIL' AND created_at > ?", Integer.class, ts(since));
+    public int byEmailSince(Instant since, boolean proven) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM tickets WHERE source = 'EMAIL' AND created_at > ? AND sender_verified = ?", Integer.class,
+                ts(since), proven);
         return n == null ? 0 : n;
     }
 

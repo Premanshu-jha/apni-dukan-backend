@@ -25,17 +25,22 @@ public final class SalonResponses {
      */
     public record ServiceResponse(UUID id, String name, int durationMinutes, long pricePaise, boolean priceIsFrom,
                                   boolean active, int sortOrder, int returnAfterDays, long version, Instant createdAt,
-                                  Instant updatedAt, String icon, boolean priceUnderHalf) {
+                                  Instant updatedAt, String icon, boolean priceUnderHalf, int photosTakenOff) {
 
         public static ServiceResponse from(SalonServiceItem item) {
             return from(item, false);
         }
 
         public static ServiceResponse from(SalonServiceItem item, boolean priceUnderHalf) {
+            return from(item, priceUnderHalf, 0);
+        }
+
+        /** @param photosTakenOff it is a service for children since this save: so many photos of it left the page */
+        public static ServiceResponse from(SalonServiceItem item, boolean priceUnderHalf, int photosTakenOff) {
             ServiceDetails d = item.details();
             return new ServiceResponse(item.getId(), d.name(), d.durationMin(), d.pricePaise(), d.priceIsFrom(),
                     d.active(), d.sortOrder(), d.returnAfterDays(), item.getVersion(), item.getCreatedAt(),
-                    item.getUpdatedAt(), d.icon() == null ? null : d.icon().name(), priceUnderHalf);
+                    item.getUpdatedAt(), d.icon() == null ? null : d.icon().name(), priceUnderHalf, photosTakenOff);
         }
     }
 
@@ -47,13 +52,19 @@ public final class SalonResponses {
      * @param invitedPhone the phone invited to sign in as him, while that invitation waits (owner only), else null
      * @param bestAt the services customers see as "Best at" (at most 3, each one of serviceIds)
      * @param woman  the owner told customers she is a woman, with her yes ("Your salon's page"); false says nothing
+     * @param womanTickEnded this save gave the profile another name, so that tick is gone: the owner asks again
      */
     public record StaffResponse(UUID id, String name, boolean active, List<UUID> serviceIds, List<ShiftOut> hours,
                                 String loginPhone, UUID photoFileId, long version, Instant createdAt,
-                                Instant updatedAt, String invitedPhone, List<UUID> bestAt, boolean woman) {
+                                Instant updatedAt, String invitedPhone, List<UUID> bestAt, boolean woman, boolean womanTickEnded) {
 
         public StaffResponse {
             bestAt = List.copyOf(bestAt);
+        }
+
+        public StaffResponse womanTickEnds() {
+            return new StaffResponse(id, name, active, serviceIds, hours, loginPhone, photoFileId, version, createdAt, updatedAt, invitedPhone, bestAt,
+                    woman, true);
         }
 
         public static StaffResponse from(SalonStaff staff, List<UUID> serviceIds, List<Shift> shifts,
@@ -64,7 +75,7 @@ public final class SalonResponses {
                     .toList();
             return new StaffResponse(staff.getId(), staff.getName(), staff.isActive(), serviceIds, hours, loginPhone,
                     staff.getPhotoFileId(), staff.getVersion(), staff.getCreatedAt(), staff.getUpdatedAt(),
-                    invitedPhone, bestAt, woman);
+                    invitedPhone, bestAt, woman, false);
         }
     }
 

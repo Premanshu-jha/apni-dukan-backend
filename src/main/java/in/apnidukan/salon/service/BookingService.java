@@ -1624,6 +1624,9 @@ public class BookingService {
         Map<UUID, Integer> rewarded = loyalty.percents(booked);
         // Kavya: when a held reward stops being valid (read only for visits priced with one)
         Map<UUID, Instant> rewardEnds = loyalty.heldEnds(rewarded.keySet());
+        Set<UUID> missed = list.stream().filter(a -> a.status() == AppointmentStatus.NO_SHOW
+                || a.status() == AppointmentStatus.CANCELLED_BY_CUSTOMER).map(Appointment::id).collect(Collectors.toSet());
+        Set<UUID> struck = missed.isEmpty() ? Set.of() : strikes.struck(missed);
         Map<UUID, CantFind.Sent> lost = cantFind.sent(list, now);   // one read, none when all are over long ago
         return list.stream().map(a -> {
             ShopCard s = salons.get(a.shopId());
@@ -1642,7 +1645,8 @@ public class BookingService {
                     a.startsAt().plus(SalonDayService.LATE_ALLOWANCE), a.status(),
                     a.status() == AppointmentStatus.CONFIRMED ? a.startCode() : null,
                     a.cancelReason(), changeable, movable, a.createdAt(),
-                    sent.cancelWontCount(now) ? a.startsAt() : lateCancelFrom(a, sent),
+                    sent.cancelWontCount(now) || a.status() == AppointmentStatus.CANCELLED_BY_CUSTOMER && !struck.contains(a.id())
+                            && lateCancelFrom(a, sent).isBefore(now) ? a.startsAt() : lateCancelFrom(a, sent),
                     a.status() == AppointmentStatus.CONFIRMED && alertOn.contains(a.id()),
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
@@ -1653,7 +1657,7 @@ public class BookingService {
                     ahead(a) && a.barberChanged(),
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
                     BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null, null,
-                    a.isBooking() ? CantFindViews.CantFind.of(a, sent.atThisTime(), now, takesChanges) : null, a.womanChosen(),
+                    a.isBooking() ? CantFindViews.CantFind.of(a, sent.atThisTime(), now, takesChanges, struck.contains(a.id())) : null, a.womanChosen(),
                     (a.status() == AppointmentStatus.CONFIRMED || a.status() == AppointmentStatus.NO_SHOW) && a.givenOnSalonsWord())
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();

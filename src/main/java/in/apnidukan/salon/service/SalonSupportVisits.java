@@ -96,14 +96,25 @@ public class SalonSupportVisits implements SupportVisits {
         return out;
     }
 
-    /** For bookings for which it could be sent: from 30 minutes before the visit on. */
+    /**
+     * For bookings for which it could be sent (from 30 minutes before the visit on), or was, for the time they have now or, moved since, for
+     * the one before: a new time may be days ahead.
+     */
     private Map<UUID, NotFound> lost(List<Appointment> list) {
         Instant now = clock.instant();
-        List<Appointment> could = list.stream().filter(a -> a.isBooking() && !now.isBefore(a.startsAt().minus(CantFindMessage.FROM))).toList();
+        List<Appointment> bookings = list.stream().filter(Appointment::isBooking).toList();
+        if (bookings.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, CantFind.Sent> all = messages.sentEver(bookings);
+        Map<UUID, CantFindMessage> sent = new HashMap<>();
+        all.forEach((id, s) -> sent.put(id, s.atThisTime() != null ? s.atThisTime() : s.movedFrom()));
+        sent.values().removeIf(Objects::isNull);
+        List<Appointment> could = bookings.stream().filter(a -> sent.containsKey(a.id()) || !now.isBefore(a.startsAt().minus(CantFindMessage.FROM)))
+                .toList();
         if (could.isEmpty()) {
             return Map.of();
         }
-        Map<UUID, CantFindMessage> sent = messages.of(could, now);
         Set<UUID> counted = strikes.struck(could.stream().map(Appointment::id).toList());
         Set<UUID> who = sent.values().stream().map(CantFindMessage::answeredBy).filter(Objects::nonNull).collect(Collectors.toSet());
         Map<UUID, UserDirectory.Person> people = who.isEmpty() ? Map.of() : users.find(who);
@@ -112,9 +123,9 @@ public class SalonSupportVisits implements SupportVisits {
             CantFindMessage m = sent.get(a.id());
             boolean strike = counted.contains(a.id());
             UserDirectory.Person by = m == null || m.answeredBy() == null ? null : people.get(m.answeredBy());
-            out.put(a.id(), m == null ? new NotFound(null, null, null, null, null, false, strike)
+            out.put(a.id(), m == null ? new NotFound(null, null, null, null, null, false, strike, null, null)
                     : new NotFound(m.sentAt(), m.seenAt(), m.answer() == null ? null : m.answer().name(), m.answeredAt(),
-                            by == null ? null : by.name(), m.noAnswer(now), strike));
+                            by == null ? null : by.name(), m.noAnswer(now), strike, m.startsAt(), all.get(a.id()).movedAt()));
         }
         return out;
     }

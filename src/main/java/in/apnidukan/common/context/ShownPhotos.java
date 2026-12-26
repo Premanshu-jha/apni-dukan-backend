@@ -22,6 +22,15 @@ public interface ShownPhotos {
     /** The outside one first, then the inside ones in order. */
     List<Shown> of(UUID shopId);
 
+    /** Those the salon has and customers don't see: they wait for our team, or were sent back or taken off. */
+    List<Shown> notShown(UUID shopId);
+
+    /** As {@link #takeOff}, also for one of {@link #notShown}: nobody may see it any more. False: it isn't one of the salon's any more. */
+    boolean lockedAway(UUID shopId, UUID fileId, UUID by, String note, Instant now);
+
+    /** Its file goes for good: the salon has it no more, and is asked for another if it had none since. In the caller's transaction. */
+    void forget(UUID shopId, UUID fileId, Instant now);
+
     /**
      * Customers don't see it from now on, and the owner is asked for another; the salon stays as it is. In the caller's transaction, the shop's
      * row held. False: customers don't see it (any more).

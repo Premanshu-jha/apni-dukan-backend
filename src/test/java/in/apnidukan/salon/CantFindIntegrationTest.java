@@ -176,7 +176,7 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         assertThat(visits.findForTeam(List.of(id)).get(id).cantFind()).as("too early for it").isNull();
         at(Duration.ofMinutes(-5));
         assertThat(visits.findForTeam(List.of(id)).get(id).cantFind()).isEqualTo(new SupportVisits.NotFound(null, null, null, null, null,
-                false, false));
+                false, false, null, null));
         ok(send());
         Instant sent = CLOCK.instant();
         CLOCK.advance(Duration.ofMinutes(3));
@@ -198,6 +198,7 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', admin_designation = NULL WHERE id = ?", support);
         ok(post("/admin/salon/strikes/" + booking + "/remove", map("reason", "They answered and nobody came out"), support));
         assertThat(visits.findForTeam(List.of(id)).get(id).cantFind().counted()).isFalse();
+        assertThat(field(lost(), "wontCount")).as("so the booking doesn't say it counts, though it was answered").isEqualTo(true);
         assertThat(told(asha)).contains("STRIKE_REMOVED|It doesn't count any more|We looked at your booking at New Look on Wed 30 Dec, 1:00 PM. "
                 + "It doesn't count as missed or cancelled late.");
         assertThat(post("/admin/salon/strikes/" + booking + "/remove", map("reason", "Again"), support).status()).isEqualTo(404);
@@ -278,6 +279,7 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         assertThat(strikes()).isEqualTo(1);
         assertThat(field(answer("COMING_OUT", owner).details(), "reason")).isEqualTo("CHANGED");
         assertThat(field(send().details(), "reason")).isEqualTo("CHANGED");
+        assertThat(field(lost(), "wontCount")).as("a strike stands").isEqualTo(false);
     }
 
     @Test
@@ -362,6 +364,7 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).as("nobody answered: free").isEqualTo(tomorrow.toString());
         at(Duration.ofMinutes(-20));
         assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(false);
+        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).as("and says so afterwards").isEqualTo(tomorrow.toString());
         assertThat(count("salon_cant_find_free")).as("that was the one").isEqualTo(1);
 
         booking = book(START.plus(Duration.ofHours(3)), asha);
@@ -371,8 +374,19 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         ok(move(tomorrow));
         assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).isEqualTo(START.plus(Duration.ofMinutes(163)).toString());
         CLOCK.set(START.plus(Duration.ofMinutes(170)));
+        // Our team, a day ahead of the new time: they did tap it, for the earlier one (Deepak's R2)
+        UUID id = UUID.fromString(booking);
+        SupportVisits.NotFound now = visits.findForTeam(List.of(id)).get(id).cantFind();
+        assertThat(now.tappedFor()).isEqualTo(START.plus(Duration.ofHours(3)));
+        assertThat(now.sentAt()).isEqualTo(START.plus(Duration.ofMinutes(160)));
+        assertThat(now.movedAt()).isEqualTo(START.plus(Duration.ofMinutes(163)));
         assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(true);
         assertThat(strikes()).isEqualTo(1);
+        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).as("it was late, and the booking still says so, a day ahead")
+                .isEqualTo(START.plus(Duration.ofMinutes(163)).toString());
+        assertThat(visits.findForTeam(List.of(id)).get(id).cantFind().counted()).isTrue();
+        jdbc.update("DELETE FROM customer_strikes");
+        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).as("until our team takes it away").isEqualTo(tomorrow.toString());
     }
 
     @Test

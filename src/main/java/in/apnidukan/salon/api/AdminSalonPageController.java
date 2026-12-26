@@ -9,6 +9,7 @@ import in.apnidukan.salon.api.PublicNumberViews.TakeNumberOff;
 import in.apnidukan.salon.api.SalonPageViews.Decided;
 import in.apnidukan.salon.api.SalonPageViews.FoundSalon;
 import in.apnidukan.salon.api.SalonPageViews.HideWomen;
+import in.apnidukan.salon.api.SalonPageViews.LockShopPhoto;
 import in.apnidukan.salon.api.SalonPageViews.NoWords;
 import in.apnidukan.salon.api.SalonPageViews.Note;
 import in.apnidukan.salon.api.SalonPageViews.ShopPhoto;
@@ -95,7 +96,13 @@ public class AdminSalonPageController {
     /** 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: somebody else decided this; 400 for OFF without a reason, or FALSE_REPORT without whose. */
     @PostMapping("/photos/{id}/decide")
     public TeamPhotos decide(@PathVariable UUID id, @Valid @RequestBody DecidePhoto body) {
-        return photos.decide(me(), id, body.decision(), body.reason(), body.falseReportsOf());
+        return photos.decide(me(), id, body);
+    }
+
+    /** Its owner hears now what he wasn't told when we decided. 409 NOTHING_TO_TELL. */
+    @PostMapping("/photos/{id}/tell-owner")
+    public TeamPhotos tellOwner(@PathVariable UUID id) {
+        return photos.tellOwner(me(), id);
     }
 
     /** We were told of it by email, phone or chat. 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: it isn't on the page. */
@@ -104,7 +111,7 @@ public class AdminSalonPageController {
         return photos.told(me(), id, body.reason(), body.how(), body.at(), body.note());
     }
 
-    /** The salon's outside and inside photos as customers see them now. 404 SALON_NOT_FOUND. */
+    /** The salon's outside and inside photos: those customers see now first, then the others it has. 404 SALON_NOT_FOUND. */
     @GetMapping("/salons/{shopId}/shop-photos")
     public List<ShopPhoto> shopPhotos(@PathVariable UUID shopId) {
         return salons.shopPhotos(me(), shopId);
@@ -114,6 +121,12 @@ public class AdminSalonPageController {
     @PostMapping("/salons/{shopId}/shop-photos/{photoId}/take-off")
     public List<ShopPhoto> takeShopPhotoOff(@PathVariable UUID shopId, @PathVariable UUID photoId, @Valid @RequestBody TakeShopPhotoOff body) {
         return salons.takeShopPhotoOff(me(), shopId, photoId, body.reason(), body.note());
+    }
+
+    /** Nobody may see it any more: off, if it was shown, and locked away, by the written procedure. 409 PHOTO_OVER: gone, or locked already. */
+    @PostMapping("/salons/{shopId}/shop-photos/{photoId}/lock")
+    public List<ShopPhoto> lockShopPhoto(@PathVariable UUID shopId, @PathVariable UUID photoId, @Valid @RequestBody LockShopPhoto body) {
+        return salons.lockShopPhoto(me(), shopId, photoId, body.note());
     }
 
     /** Nobody may see it any more: off and locked away, by the written procedure. */

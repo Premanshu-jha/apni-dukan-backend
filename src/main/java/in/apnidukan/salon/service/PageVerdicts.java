@@ -4,6 +4,7 @@ import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.domain.CardCheck.By;
+import in.apnidukan.salon.domain.CardCheck.LockedKind;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardRefusal;
@@ -90,7 +91,7 @@ class PageVerdicts {
         if (hold(c)) {
             refuse(c, why, () -> checks.refused(t, by, why, now()));
         }
-        return cards.lock(t.file(), c.shopId(), c.ownerId(), lock, null);
+        return cards.lock(LockedKind.WORK, t.file(), c.shopId(), c.ownerId(), lock, null, null);
     }
 
     /** False: decided already, or he chose something else. */

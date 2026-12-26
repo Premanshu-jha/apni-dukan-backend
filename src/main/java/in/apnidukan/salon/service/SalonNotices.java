@@ -438,6 +438,13 @@ public class SalonNotices {
         }).toList());
     }
 
+    /** He gave a service a name for children: its photos left his page. */
+    public void photosOfChildren(UUID owner, UUID serviceId, String service, Instant now) {
+        notifications.queue(new Notice(owner, "SALON_WORK_PHOTO_KIDS", serviceId, now, "Photos left your page", "Photos of anyone under 18 can't be "
+                + "shown, so we took the photos of \"" + service + "\" off your page.", PageVerdicts.PAGE, Map.of())
+                .in("SALON_WORK_PHOTO_KIDS", Map.of("service", service)));
+    }
+
     /** Our team took a strike away; why is between us and them. */
     public void strikeRemoved(Appointment a, ShopCard salon, Instant now) {
         notifications.queue(new Notice(a.customerId(), "STRIKE_REMOVED", a.id(), now, "It doesn't count any more", "We looked at your booking at "

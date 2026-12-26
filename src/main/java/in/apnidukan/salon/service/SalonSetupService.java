@@ -129,6 +129,7 @@ public class SalonSetupService {
     private final SalonPriceGroups priceGroups;
     /** What is switched off leaves the salon's page too. */
     private final SalonPageStore page;
+    private final WorkPictures workPictures;
     private final Clock clock;
 
     public SalonSetupService(SalonServiceItemRepository services, SalonStaffRepository staff,
@@ -137,7 +138,8 @@ public class SalonSetupService {
                              SessionRevocations sessions, SalonAccessStore salonAccess, FileRefs files,
                              AppointmentStore appointments, SalonNotices notices, SalonOpenDayRepository openDays,
                              PriceHistoryStore priceHistory, ShopDirectory shops, SalonPriceGroups priceGroups,
-                             SalonPageStore page, Clock clock) {
+                             SalonPageStore page, WorkPictures workPictures, Clock clock) {
+        this.workPictures = workPictures;
         this.page = page;
         this.priceGroups = priceGroups;
         this.shops = shops;
@@ -327,7 +329,8 @@ public class SalonSetupService {
             requireRoomForService(salon, 1);   // switching one back on counts like adding it
         }
         boolean switchedOff = old.active() && !updated.active();
-        if (switchedOff) {
+        boolean forChildren = WorkPhotos.forChildren(updated.name()) && !WorkPhotos.forChildren(old.name());
+        if (switchedOff || forChildren) {
             appointments.lockSalonCalendar(salon.shopId());   // as setBestAt: one of the two sees the other
         }
         item.apply(updated, now());
@@ -341,8 +344,15 @@ public class SalonSetupService {
             }
             page.forgetService(salon.shopId(), item.getId());
         }
+        int photosGone = 0;
+        if (forChildren) {
+            photosGone = workPictures.serviceForChildren(salon.shopId(), item.getId(), now());
+            if (photosGone > 0) {
+                notices.photosOfChildren(userId, item.getId(), updated.name(), now());
+            }
+        }
         priceGroups.changed(salon.shopId());
-        return ServiceResponse.from(item, underHalf);
+        return ServiceResponse.from(item, underHalf, photosGone);
     }
 
     /**
@@ -667,8 +677,13 @@ public class SalonSetupService {
                         "This person still has upcoming bookings or walk-ins. Give them to someone else or cancel them first.");
             }
             boolean switchedOn = active && !barber.isActive();
+            // Another name may be another person: "Woman" was this one's own yes. Only small and capital letters: the same person
+            boolean womanEnds = !name.equalsIgnoreCase(barber.getName()) && page.ticked(salon.shopId(), barber.getId());
             barber.apply(name, active, now());
             saveStaff(barber);
+            if (womanEnds) {
+                page.notAWoman(salon.shopId(), barber.getId());
+            }
             if (!active) {
                 page.womanOff(salon.shopId(), barber.getId());
                 unlink(salon, barber, userId, Unlink.SWITCHED_OFF);   // a barber who left can't sign in to the salon any more
@@ -676,6 +691,9 @@ public class SalonSetupService {
             if (switchedOn) {
                 joinClosedDays(salon, barber, userId);
                 fitToSalonHours(salon, barber);
+            }
+            if (womanEnds) {
+                return staffResponse(barber).womanTickEnds();
             }
         }
         return staffResponse(barber);

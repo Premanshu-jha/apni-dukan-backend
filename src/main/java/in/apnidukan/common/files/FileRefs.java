@@ -15,10 +15,36 @@ public interface FileRefs {
     boolean saysMadeWithAi(UUID fileId);
 
     /**
-     * Locks a card's own picture away, or ends that: while it is locked nobody gets a link to it, whoever asks, and no
-     * closing, hand-over or clean-up deletes it. A link given before works until it runs out (30 minutes at most).
+     * Locks a picture away, or ends that: while it is locked nobody gets a link to it, whoever asks, and no
+     * closing, hand-over or clean-up deletes it. A link given before is dead within about half a minute: its bytes move to another key
+     * (LockedFileMover).
      */
     void lockAway(UUID fileId, boolean locked);
+
+    /**
+     * The same until then, for a picture that was up and that we took off ({@link in.apnidukan.common.privacy.Retention#EVIDENCE}). Kept
+     * already: the later time counts. One that is locked away stays so.
+     */
+    void keepAway(UUID fileId, java.time.Instant until);
+
+    /** Our team was wrong: a kept one is as any other again. Nothing for one that is locked away. */
+    void useAgain(UUID fileId);
+
+    /** @param until it is kept out of use until then; null: locked away */
+    record Away(java.time.Instant until) {
+        public boolean lockedAway() {
+            return until == null;
+        }
+    }
+
+    /** Those of these files that nobody gets a link to. Read from the database now, not from what this transaction read before. */
+    java.util.Map<UUID, Away> away(java.util.Collection<UUID> fileIds);
+
+    /** A link to a kept one, for our team while its owner's question about it is open; empty for one locked away. */
+    Optional<String> keptLink(UUID fileId);
+
+    /** The time of a kept one is over: its row goes, and its bytes with the next round. False: it isn't, or it is locked away. */
+    boolean erase(UUID fileId, java.time.Instant now);
 
     /** The same for the bytes of one whose file is gone already: never deleted, or (false) a year from now as others are. */
     void holdBytes(String storageKey, boolean held);
@@ -29,7 +55,10 @@ public interface FileRefs {
     /** Several files by id, in one read; unknown ones are left out. */
     java.util.Map<UUID, FileRef> findAll(java.util.Collection<UUID> fileIds);
 
-    /** A link that opens the file for at least 15 more minutes (signed R2 URL; FileRefService); a card's own picture 30 at most. */
+    /**
+     * A link that opens the file for at least 15 more minutes (signed R2 URL; FileRefService); a card's own picture 30 at most. Null for one
+     * that is locked or kept out of use.
+     */
     String link(UUID fileId);
 
     /** Links for many files with one database read (lists of shops); files that no longer exist are left out. */
@@ -102,7 +131,7 @@ public interface FileRefs {
     /**
      * The file's bytes (for reading a registration document), if it exists and is at most {@code maxBytes} long;
      * empty if there is no such file. IllegalStateException if it is longer. Call it outside a transaction: it
-     * downloads from storage.
+     * downloads from storage. Empty too for one that is locked or kept out of use.
      */
     Optional<byte[]> read(UUID fileId, long maxBytes);
 

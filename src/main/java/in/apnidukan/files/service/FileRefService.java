@@ -84,7 +84,7 @@ public class FileRefService implements FileRefs {
     @Override
     public Optional<byte[]> read(UUID fileId, long maxBytes) {
         // One short read of the row (no transaction kept open while the bytes download)
-        return repository.findById(fileId).map(f -> storage.read(f.getStorageKey(), maxBytes));
+        return repository.findById(fileId).filter(f -> !f.isLocked()).map(f -> storage.read(f.getStorageKey(), maxBytes));
     }
 
     @Override
@@ -97,6 +97,52 @@ public class FileRefService implements FileRefs {
     @Transactional
     public void lockAway(UUID fileId, boolean locked) {
         deletions.lockAway(fileId, locked);
+        forgetLinks(fileId);
+    }
+
+    @Override
+    @Transactional
+    public void keepAway(UUID fileId, Instant until) {
+        deletions.keepAway(fileId, until);
+        forgetLinks(fileId);
+    }
+
+    @Override
+    @Transactional
+    public void useAgain(UUID fileId) {
+        deletions.useAgain(fileId);
+        forgetLinks(fileId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, Away> away(Collection<UUID> fileIds) {
+        Map<UUID, Away> out = new HashMap<>();
+        if (!fileIds.isEmpty()) {
+            deletions.locked(fileIds).forEach((id, until) -> out.put(id, new Away(until)));
+        }
+        return out;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<String> keptLink(UUID fileId) {
+        Away away = away(java.util.List.of(fileId)).get(fileId);
+        return away == null || away.lockedAway() ? Optional.empty()
+                : deletions.storageKey(fileId).map(key -> storage.signedLinkAt(key, quarter(), OWN_PICTURE));
+    }
+
+    @Override
+    @Transactional
+    public boolean erase(UUID fileId, Instant now) {
+        Optional<String> key = deletions.endKept(fileId, now);
+        key.ifPresent(k -> deletions.queueRetained(k, now, now));
+        forgetLinks(fileId);
+        return key.isPresent();
+    }
+
+    /** On this server. Another one may give a link of a salon's own photo for the rest of the hour: a dead one, once its bytes moved. */
+    private void forgetLinks(UUID fileId) {
         cache.invalidate(fileId);
         smalls.invalidate(fileId);
         downloads.invalidate(fileId);
@@ -116,7 +162,7 @@ public class FileRefService implements FileRefs {
     @Override
     @Transactional(readOnly = true)
     public Optional<String> storageKey(UUID fileId) {
-        return repository.findById(fileId).map(StoredFile::getStorageKey);
+        return deletions.storageKey(fileId);   // not through JPA: what is read there stays as it was for the rest of the transaction
     }
 
     @Override
@@ -148,8 +194,8 @@ public class FileRefService implements FileRefs {
         if (cached != null) {
             return cached;
         }
-        StoredFile file = repository.findById(fileId).filter(f -> !f.isLocked()).orElseThrow();
-        return sign(file, hour);
+        StoredFile file = repository.findById(fileId).orElseThrow();
+        return file.isLocked() ? null : sign(file, hour);
     }
 
     @Override
@@ -376,7 +422,7 @@ public class FileRefService implements FileRefs {
 
     private String sign(StoredFile file, Instant hour) {
         if (brief(file)) {
-            // Only these kinds can be locked away: always read again, so no server goes on giving its link
+            // Most of those that are locked away are of these kinds: always read again, so no server goes on giving its link
             return storage.signedLinkAt(file.getStorageKey(), quarter(), OWN_PICTURE);
         }
         String url = storage.signedLinkAt(file.getStorageKey(), hour, linkValidity);

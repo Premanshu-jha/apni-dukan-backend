@@ -1423,6 +1423,36 @@ class HelpdeskIntegrationTest {
         assertThat(get("/helpdesk/tickets/" + id, customer).text()).contains("\"removed\":true");
     }
 
+    /** A picture nobody may see (Pooja's procedure): the end of the ticket and of the account leave it where it is. */
+    @Test
+    void aLockedFileOpensForNobodyAndOutlivesTheTicketAndTheAccount() throws Exception {
+        UUID neha = support("9800000001", "Neha");
+        String file = (String) field(upload(jpeg(), "a.jpg", customer).body(), "id");
+        Map<String, Object> ask = new HashMap<>();
+        ask.put("app", "CUSTOMER");
+        ask.put("message", "Somebody put this picture of me online");
+        ask.put("fileIds", List.of(file));
+        String id = (String) field(post("/helpdesk/tickets", ask, customer).body(), "id");
+        String lock = "/admin/tickets/" + id + "/files/" + file + "/lock";
+        assertThat(post(lock, null, customer).status()).isEqualTo(403);
+        assertThat(post("/admin/tickets/" + id + "/files/" + UUID.randomUUID() + "/lock", null, neha).status()).isEqualTo(404);
+        Reply locked = post(lock, null, neha);
+        assertThat(locked.status()).as(locked.text()).isEqualTo(200);
+        assertThat(locked.text()).contains("\"locked\":true").contains("\"removed\":true").doesNotContain(".jpg?");
+        assertThat(post(lock, null, neha).status()).as("twice").isEqualTo(200);
+        assertThat(count("salon_card_locks WHERE kind = 'CHAT' AND shop_id IS NULL AND ticket_number = 1001")).isEqualTo(1);
+        assertThat(get("/helpdesk/tickets/" + id, customer).text()).contains("\"removed\":true").contains("\"locked\":false");
+        assertThat(get("/admin/salon-cards/checks", boss).text()).contains("\"kind\":\"CHAT\"").contains("\"ticketNumber\":1001");
+
+        post("/admin/tickets/" + id + "/close", Map.of("seenSeq", 999_999), neha);
+        jdbc.update("UPDATE tickets SET resolved_at = ? WHERE id = ?::uuid",
+                java.sql.Timestamp.from(CLOCK.instant().minus(java.time.Duration.ofDays(183))), id);
+        retention.runOnce();
+        deletion.accountDeleted(customer, CLOCK.instant());
+        assertThat(count("files WHERE id = '" + file + "' AND locked")).isEqualTo(1);
+        assertThat(count("file_deletions")).isZero();
+    }
+
     @Test
     void closingATicketThatChangedMeanwhileAsksToLookAgain() {
         UUID neha = support("9800000001", "Neha");

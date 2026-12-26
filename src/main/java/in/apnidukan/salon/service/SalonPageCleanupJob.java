@@ -2,6 +2,7 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.salon.repo.CantFindStore;
+import in.apnidukan.salon.repo.KeptPictureStore;
 import in.apnidukan.salon.repo.PageCheckStore;
 import in.apnidukan.salon.repo.PriceAnswerStore;
 import in.apnidukan.salon.repo.WorkPhotoStore.Photo;
@@ -41,18 +42,20 @@ public class SalonPageCleanupJob {
     private final PageCheckStore checks;
     private final WorkPhotoStore photos;
     private final WorkPictures pictures;
+    private final KeptPictures kept;
     private final PriceAnswerStore prices;
     private final CantFindStore cantFind;
     private final JobLeases leases;
     private final Clock clock;
     private final boolean jobs;
 
-    public SalonPageCleanupJob(PageCheckStore checks, WorkPhotoStore photos, WorkPictures pictures, PriceAnswerStore prices, CantFindStore cantFind,
+    public SalonPageCleanupJob(PageCheckStore checks, WorkPhotoStore photos, WorkPictures pictures, KeptPictures kept, PriceAnswerStore prices, CantFindStore cantFind,
                                JobLeases leases, Clock clock,
                                @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.checks = checks;
         this.photos = photos;
         this.pictures = pictures;
+        this.kept = kept;
         this.prices = prices;
         this.cantFind = cantFind;
         this.leases = leases;
@@ -78,6 +81,7 @@ public class SalonPageCleanupJob {
         gone += all(() -> cantFind.purgeFree(now.minus(CantFind.KEEP), BATCH));
         gone += unusedFiles(now.minus(NEVER_SENT));
         gone += refused(now);
+        gone += kept(now);
         if (gone > 0) {
             log.info("Salons' pages: {} rows past their time deleted", gone);
         }
@@ -107,6 +111,19 @@ public class SalonPageCleanupJob {
             erased = (int) old.stream().filter(p -> pictures.eraseRefused(p, now)).count();
             gone += erased;
         } while (old.size() == WorkPictures.SLICE && erased > 0);
+        return gone;
+    }
+
+    /** Pictures we took off 180 days ago, each in a transaction of its own; one that can't go stops none of the others. */
+    private int kept(Instant now) {
+        int gone = 0;
+        for (KeptPictureStore.Kept k : kept.over(now)) {
+            try {
+                gone += kept.erase(k, now) ? 1 : 0;
+            } catch (RuntimeException e) {
+                log.error("Picture {} is past its time and can't be erased: {}", k.fileId(), e.getClass().getSimpleName());
+            }
+        }
         return gone;
     }
 

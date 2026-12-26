@@ -1,5 +1,6 @@
 package in.apnidukan.helpdesk.service;
 
+import in.apnidukan.common.context.PictureLocks;
 import in.apnidukan.common.context.ProfileFacts;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.SupportVisits;
@@ -41,6 +42,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * Support tickets: made from "Need help" in the apps, from an email to the support address (the Email Worker posts it
@@ -114,6 +116,8 @@ public class TicketService {
     /** The visits people name in the support chat. */
     private final SupportVisits visits;
     private final SupportChatStore chats;
+    private final EmailLimitAlert emailLimits;
+    private final PictureLocks locks;
 
     public TicketService(TicketStore store, TicketAssigner assigner, UserDirectory users, List<ProfileFacts> facts,
                          Notifications notifications, FileRefs files,
@@ -124,7 +128,10 @@ public class TicketService {
                          List<in.apnidukan.common.context.ProSalons> proSalons, SupportVisits visits,
                          SupportChatStore chats,
                          @Value("${app.helpdesk.email-tickets-per-day}") int emailTicketsPerDay,
-                         @Value("${app.helpdesk.own-addresses}") List<String> ownAddresses) {
+                         @Value("${app.helpdesk.own-addresses}") List<String> ownAddresses, EmailLimitAlert emailLimits,
+                         PictureLocks locks) {
+        this.emailLimits = emailLimits;
+        this.locks = locks;
         if (emailTicketsPerDay < 0) {
             throw new IllegalStateException("app.helpdesk.email-tickets-per-day must be 0 (off) or more");
         }
@@ -258,7 +265,8 @@ public class TicketService {
      * acknowledged" with the text to copy, until our team has sent it. Its files stay in the support Gmail; the ticket says how many.
      * <p>Not for what InboundEmail.answerable leaves out, our own addresses, or an unproven reply to a ticket of ours (else two robots could go
      * on for ever). Limits, over a day: {@value #PROVEN_A_DAY} from one address, {@value #UNPROVEN_A_DAY} when it isn't proven, and
-     * app.helpdesk.email-tickets-per-day from everybody. Counted under the helpdesk lock, so emails that arrive together can't pass them; past
+     * app.helpdesk.email-tickets-per-day from everybody proven, {@value #UNPROVEN_FROM_ALL_A_DAY} from all the others together (the super
+     * admins hear once a day when one of the two is reached). Counted under the helpdesk lock, so emails that arrive together can't pass them; past
      * them an email stays in the support Gmail only.
      */
     private Received openByEmail(InboundEmail e, Instant now) {
@@ -288,8 +296,9 @@ public class TicketService {
                 t.dueFrom().plus(Duration.ofDays(DUE_DAYS)), e.senderVerified() ? e.text() : null, language), true, now);
         if (!e.senderVerified()) {
             store.notAcknowledged(t.id());
-            store.addEvent(t.id(), null, "ACK_BY_HAND", "Their address isn't proven, so our automatic reply has the number only: send them the "
-                    + "copy of what they wrote within 24 hours, if this looks like a real person", now);
+            store.addEvent(t.id(), null, "ACK_BY_HAND", "Their address isn't proven, so our automatic reply has the number only: ask them within "
+                    + "24 hours whether they wrote to us (the text is below), if this looks like a real person. The copy of what they wrote goes "
+                    + "only once they said yes", now);
         }
         return Received.CREATED;
     }
@@ -299,11 +308,13 @@ public class TicketService {
         if (store.byEmailSince(e.fromAddress(), since) >= (e.senderVerified() ? PROVEN_A_DAY : UNPROVEN_A_DAY)) {
             return true;
         }
-        if (store.byEmailSince(since) < emailTicketsPerDay) {
+        // Anybody can invent addresses: those that aren't proven have a small limit of their own, and take nobody else's place
+        int most = e.senderVerified() ? emailTicketsPerDay : Math.min(emailTicketsPerDay, UNPROVEN_FROM_ALL_A_DAY);
+        if (store.byEmailSince(since, e.senderVerified()) < most) {
             return false;
         }
-        if (emailTicketsPerDay > 0) {
-            log.warn("Emails made {} tickets in a day, the most there may be: new ones stay in the support inbox", emailTicketsPerDay);
+        if (most > 0) {
+            emailLimits.reached(e.senderVerified(), most);
         }
         return true;
     }
@@ -311,6 +322,8 @@ public class TicketService {
     /** Tickets one address can make by email in a day, each with one automatic reply. */
     static final int PROVEN_A_DAY = 5;
     static final int UNPROVEN_A_DAY = 2;
+    /** And all addresses that aren't proven together. */
+    static final int UNPROVEN_FROM_ALL_A_DAY = 50;
 
     /**
      * Whether this email is a reply that goes into a ticket (see {@link #receive}); the files of any other are never stored: they stay in the
@@ -757,6 +770,32 @@ public class TicketService {
             store.acknowledged(t.id());
             store.addEvent(t.id(), adminId, "ACK_SENT_BY_HAND", "Acknowledgement sent by " + name(adminId), now);
             store.update(t.id(), t.status(), t.assigneeId(), t.lastMessageAt(), t.resolvedAt(), now);
+        }
+        return get(adminId, ticketId);
+    }
+
+    /**
+     * A file somebody sent that nobody may see any more (the written procedure for serious photos): no link to it for us or for them, and
+     * nothing deletes it, neither the end of the ticket nor of the account. For them it is gone. Again: nothing changes. Whoever may open the
+     * ticket; 404 for a file that isn't in it; 409 FILE_REMOVED.
+     */
+    @Transactional
+    public Detail lockFile(UUID adminId, UUID ticketId, UUID fileId) {
+        TeamRole role = requireHandles(adminId);
+        Ticket t = store.lock(ticketId).orElseThrow(() -> ApiException.notFound("Ticket"));
+        if (role == TeamRole.SUPPORT && !adminId.equals(t.assigneeId())) {
+            throw ApiException.notFound("Ticket");
+        }
+        if (store.sentWith(fileId).filter(s -> s.ticketId().equals(ticketId)).isEmpty()) {
+            throw ApiException.notFound("File");
+        }
+        if (locks.locked(Set.of(fileId)).isEmpty()) {
+            Instant now = clock.instant();
+            if (!locks.lockTicketFile(fileId, t.number(), adminId)) {
+                throw new ApiException(HttpStatus.CONFLICT, "FILE_REMOVED", "This file was removed before.");
+            }
+            store.fileRemoved(fileId, now);
+            store.addEvent(t.id(), adminId, "FILE_LOCKED", null, now);
         }
         return get(adminId, ticketId);
     }
@@ -2055,6 +2094,16 @@ public class TicketService {
         return out;
     }
 
+    /** For our team: which of the removed ones are locked away. */
+    private Map<UUID, List<MessageFile>> withLocks(Map<UUID, List<MessageFile>> attached) {
+        List<UUID> removed = attached.values().stream().flatMap(List::stream).filter(MessageFile::removed).map(MessageFile::id).toList();
+        Set<UUID> locked = removed.isEmpty() ? Set.of() : locks.locked(removed);
+        if (!locked.isEmpty()) {
+            attached.replaceAll((message, files) -> files.stream().map(f -> locked.contains(f.id()) ? f.lockedAway() : f).toList());
+        }
+        return attached;
+    }
+
     /** Links (valid at least 15 minutes) for the files still kept: to open (shown kinds) and to download (all). */
     private FileLinks links(Map<UUID, List<TicketStore.MessageFile>> attached) {
         List<TicketStore.MessageFile> kept = attached.values().stream().flatMap(List::stream)
@@ -2082,7 +2131,7 @@ public class TicketService {
             String download = links.download().get(f.fileId());
             String open = DOWNLOAD_ONLY.equals(f.contentType()) ? download : links.open().get(f.fileId());
             return new MessageFile(f.fileId(), f.contentType(), f.sizeBytes(), f.name(), open, download,
-                    f.removedAt() != null || download == null, f.durationSeconds());
+                    f.removedAt() != null || download == null, f.durationSeconds(), false);
         }).toList();
     }
 
@@ -2208,7 +2257,7 @@ public class TicketService {
     /** These messages as the ticket screen shows them: one read each for their files and the visits named. */
     private List<Message> shown(Ticket t, List<TicketMessage> messages, Long firstIn, Map<UUID, String> names,
                                 List<WhatsAppStore.Delivery> deliveries) {
-        Map<UUID, List<MessageFile>> attached = shownFiles(messages.stream().map(TicketMessage::id).toList());
+        Map<UUID, List<MessageFile>> attached = withLocks(shownFiles(messages.stream().map(TicketMessage::id).toList()));
         Map<UUID, List<Delivery>> byMessage = new HashMap<>();
         deliveries.stream().filter(d -> d.messageId() != null).forEach(d -> byMessage
                 .computeIfAbsent(d.messageId(), k -> new ArrayList<>()).add(Delivery.of(d)));
@@ -2231,13 +2280,20 @@ public class TicketService {
     /**
      * The acknowledgement support copies and sends themselves (BY_HAND): in English, and in their language too when it
      * is known (their account's, or the Indian script their first message is written in). With the whole complaint: what they
-     * wrote, or, for a call, what we wrote down.
+     * wrote, or, for a call, what we wrote down; to an address that isn't proven only the question whether they wrote it.
      */
     private List<AckText> manualAck(Ticket t, String firstWords) {
         Instant dueBy = t.dueFrom().plus(Duration.ofDays(DUE_DAYS));
         Language theirs = t.requesterId() != null ? Language.orEnglish(users.language(t.requesterId()))
                 : WhatsAppTexts.fromScript(firstWords);
         List<AckText> texts = new ArrayList<>();
+        if (t.source() == TicketSource.EMAIL && !t.senderVerified()) {
+            for (Language l : Stream.of(Language.EN, TicketEmails.usable(theirs)).distinct().toList()) {
+                String text = TicketEmails.manualAckUnproven(t, dueBy, l);
+                texts.add(new AckText(l.code(), text, text));
+            }
+            return texts;
+        }
         texts.add(new AckText(Language.EN.code(), TicketEmails.manualAck(t, dueBy, firstWords, Language.EN),
                 TicketEmails.manualAckCall(t, dueBy, firstWords, Language.EN)));
         Language usable = TicketEmails.usable(theirs);
@@ -2896,9 +2952,14 @@ public class TicketService {
      * @param downloadUrl a link that saves it under its name; null once removed
      * @param removed     deleted (6 months after the ticket was resolved or last written on, or the account deleted)
      * @param durationSeconds how long a voice message plays; null for every other file
+     * @param locked      for our team only: removed because nobody may see it any more, and kept
      */
     public record MessageFile(UUID id, String contentType, long sizeBytes, String name, String url, String downloadUrl,
-                              boolean removed, Integer durationSeconds) {
+                              boolean removed, Integer durationSeconds, boolean locked) {
+
+        MessageFile lockedAway() {
+            return new MessageFile(id, contentType, sizeBytes, name, null, null, true, durationSeconds, true);
+        }
     }
 
     /** @param actor null for the system */

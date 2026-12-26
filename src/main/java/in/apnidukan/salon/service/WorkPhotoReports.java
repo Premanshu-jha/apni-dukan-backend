@@ -34,7 +34,9 @@ import java.util.UUID;
  * for that, the word of somebody with an earlier false report, or who never booked there, doesn't by itself: it is the first on our team's
  * list, and when nobody decided within the law's two hours, the photo hides itself ({@link #hideUndecided}). "This is me" and "under 18"
  * hide it too, unless our team put this photo back after the same was said of it, or found an earlier report of this person false: then our
- * team looks first. The other two never do. One report a person and photo; a worse one takes its place. The owner is told what was said, never by whom.
+ * team looks first. The other two never do. One report a person and photo; a worse one takes its place. The owner is told of "This is me",
+ * never by whom; that it is said to be nude, faked or of somebody under 18 he doesn't hear until our team decided to tell him: the police may
+ * have to come first.
  */
 @Service
 public class WorkPhotoReports {
@@ -89,7 +91,7 @@ public class WorkPhotoReports {
         if (hid) {
             hide(photoId, salonId, why, now);
         } else if (hides && p.hiddenFor().compareTo(why) > 0) {
-            photos.hide(photoId, why, p.hiddenAt());   // hidden for something less urgent before
+            photos.hide(photoId, why, p.hiddenAt(), false);   // hidden for something less urgent before
         }
         return new Reported(hides || p.state() == State.HIDDEN, before != null);
     }
@@ -108,13 +110,17 @@ public class WorkPhotoReports {
             return true;
         }
         if (p.hiddenFor().compareTo(why) > 0) {
-            photos.hide(p.id(), why, p.hiddenAt());
+            photos.hide(p.id(), why, p.hiddenAt(), false);
         }
         return false;
     }
 
     private void hide(UUID photoId, UUID salonId, PhotoReport why, Instant now) {
-        photos.hide(photoId, why, now);
+        boolean tell = !why.staysUntilDecided();
+        photos.hide(photoId, why, now, tell);
+        if (!tell) {
+            return;
+        }
         owners.ownerOf(salonId).ifPresent(owner -> notifications.queue(new Notice(owner, HIDDEN, photoId, now, "A photo is hidden",
                 WorkPhotos.told(why), PageVerdicts.PAGE, Map.of()).in(HIDDEN, Map.of("why", Text.of("workPhoto." + why.name())))));
     }

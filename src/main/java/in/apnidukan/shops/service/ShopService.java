@@ -51,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static in.apnidukan.common.error.DatabaseErrors.violated;
@@ -280,6 +281,7 @@ public class ShopService implements ShopMemberships {
         UUID front = in.shopPhotoFileId() == null ? shop.getShopPhotoFileId()
                 : photo("shopPhotoFileId", in.shopPhotoFileId(), shop, "SHOP_PHOTO");
         List<UUID> inside = in.insidePhotoFileIds() == null ? null : insidePhotos(in.insidePhotoFileIds(), front, shop);
+        requireNotTakenOff(shop, in.shopPhotoFileId(), inside);
         java.util.Set<UUID> camera = in.fromCamera() == null ? java.util.Set.of() : java.util.Set.copyOf(in.fromCamera());
         boolean newOwner = !java.util.Objects.equals(owner, shop.getOwnerPhotoFileId());
         boolean newFront = !java.util.Objects.equals(front, shop.getShopPhotoFileId());
@@ -753,6 +755,21 @@ public class ShopService implements ShopMemberships {
     }
 
     /** The file, if it is a photo this shop uploaded for this purpose; 400 naming the field otherwise. */
+    /** One our team took off can't come back, neither where it was nor in another place; the app sends it along as long as he has it. */
+    private void requireNotTakenOff(Shop shop, UUID front, List<UUID> inside) {
+        Set<UUID> fresh = new java.util.LinkedHashSet<>(inside == null ? List.of() : inside);
+        fresh.removeAll(photos.inside(shop.getId()));
+        boolean newFront = front != null && !front.equals(shop.getShopPhotoFileId());
+        if (newFront) {
+            fresh.add(front);
+        }
+        Set<UUID> away = fresh.isEmpty() ? Set.of() : files.away(fresh).keySet();
+        if (!away.isEmpty()) {
+            throw invalid(newFront && away.contains(front) ? "shopPhotoFileId" : "insidePhotoFileIds",
+                    "Our team took this photo off. Take another one.");
+        }
+    }
+
     private UUID photo(String field, UUID fileId, Shop shop, String purpose) {
         FileRef f = files.find(fileId)
                 .filter(x -> shop.getId().equals(x.shopId()) && purpose.equals(x.purpose()) && x.isPhoto())

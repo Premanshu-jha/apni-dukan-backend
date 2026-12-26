@@ -115,7 +115,7 @@ public class SalonPageDesk {
     /** 404 CHECK_NOT_FOUND; 409 CHECK_OVER: decided, or he wrote something else. */
     public List<TeamWords> wordsYes(UUID adminId, UUID id) {
         requireSupport(adminId);
-        if (!verdicts.teamPassed(open(id), adminId)) {
+        if (!verdicts.teamPassed(mine(adminId, id), adminId)) {
             throw over();
         }
         return words(adminId, 1);
@@ -126,10 +126,16 @@ public class SalonPageDesk {
         if (!why.of(CardPart.WORDS)) {
             throw SalonCalendar.invalid("reason", "isn't one for words");
         }
-        if (!verdicts.teamRefused(open(id), adminId, why)) {
+        if (!verdicts.teamRefused(mine(adminId, id), adminId, why)) {
             throw over();
         }
         return words(adminId, 1);
+    }
+
+    private PageCheck mine(UUID adminId, UUID id) {
+        PageCheck c = open(id);
+        OwnShop.refuse(memberships, adminId, c.shopId());
+        return c;
     }
 
     private PageCheck open(UUID id) {
@@ -184,7 +190,7 @@ public class SalonPageDesk {
 
     private TeamWomen decide(UUID adminId, UUID shopId, String what, String note, BooleanSupplier change, String type, String title,
                              String body) {
-        requireSupport(adminId);
+        requireMayDecide(adminId, shopId);
         ShopDirectory.ShopCard salon = salon(shopId);
         appointments.lockSalonCalendar(shopId);
         if (!change.getAsBoolean()) {
@@ -223,7 +229,7 @@ public class SalonPageDesk {
     /** We called it. @param his it is the salon's: customers see it from now on; else he chooses again */
     @Transactional
     public List<NumberToCall> called(UUID adminId, UUID shopId, String number, boolean his) {
-        requireSupport(adminId);
+        requireMayDecide(adminId, shopId);
         if (!(his ? numbers.confirmedLandline(shopId, number, adminId, now()) : numbers.refused(shopId, number))) {
             throw new ApiException(HttpStatus.CONFLICT, "NUMBER_CHANGED", "Someone else decided this, or the owner chose another number.");
         }
@@ -258,6 +264,12 @@ public class SalonPageDesk {
     ShopDirectory.ShopCard salon(UUID shopId) {
         return shops.find(shopId).filter(s -> "SALON".equals(s.type())).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
                 "SALON_NOT_FOUND", "No such salon."));
+    }
+
+    /** 403 SUPPORT_ONLY; OWN_SHOP: nobody decides about the salon they own or work in. */
+    void requireMayDecide(UUID adminId, UUID shopId) {
+        requireSupport(adminId);
+        OwnShop.refuse(memberships, adminId, shopId);
     }
 
     void requireSupport(UUID adminId) {

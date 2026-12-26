@@ -106,6 +106,11 @@ public class ShopPhotoStore {
                 Boolean.class, fileId));
     }
 
+    /** Its file goes. */
+    public void forgetFile(UUID shopId, UUID fileId) {
+        jdbc.update("DELETE FROM shop_photos WHERE shop_id = ? AND file_id = ?", shopId, fileId);
+    }
+
     /** The shop closed for good, or is no salon any more ({@code kind}: only these; null: all). */
     public void forget(UUID shopId, PhotoKind kind) {
         String only = kind == null ? null : kind.name();

@@ -280,9 +280,11 @@ public final class SalonOwnCardViews {
     /**
      * @param why        CHILD, NO_LOOK or TEAM (CardCheck.WhyLocked)
      * @param storageKey where its bytes lie, for whoever the written procedure names
+     * @param shopId     null, as the name, for one of a ticket ({@code ticketNumber})
+     * @param keptUntil  it stays out of use until then, also when it is unlocked before; null: nobody ever saw it
      */
     public record LockedPicture(UUID pictureId, UUID shopId, String salonName, long shopCode, CardCheck.WhyLocked why,
-                                Instant lockedAt, String storageKey) {
+                                Instant lockedAt, String storageKey, CardCheck.LockedKind kind, Long ticketNumber, Instant keptUntil) {
     }
 
     /** @param why what was decided, and by whom: kept with the lock */

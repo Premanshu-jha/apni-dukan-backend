@@ -125,7 +125,7 @@ public class WorkPhotos {
             CardRefusal known = files.saysMadeWithAi(p.fileId()) ? CardRefusal.MADE_WITH_AI : null;
             UUID check = checks.start(shopId, userId, id, null, known, at);
             photos.add(new Photo(id, shopId, userId, p.fileId(), p.serviceId(), known == null ? State.CHECKING : State.REFUSED, known, null,
-                    null, false, false, null, null, check, false, false, false), print, at);
+                    null, false, false, null, null, check, false, false, false, 0, null, false), print, at);
         }
         return view(shopId);
     }
@@ -173,6 +173,9 @@ public class WorkPhotos {
     public OwnPhotos reply(UUID userId, UUID photoId, String words) {
         Photo p = his(userId, photoId);
         String said = words.strip();
+        if (p.untold()) {
+            throw nothing();   // for him it is being checked
+        }
         switch (p.state()) {
             case HIDDEN -> photos.reply(photoId, said, now());
             case REFUSED -> {
@@ -237,9 +240,14 @@ public class WorkPhotos {
         Set<UUID> askable = checkStore.canAsk(all.stream().filter(p -> p.state() == State.REFUSED).map(Photo::checkId).toList());
         List<OwnPhoto> out = new ArrayList<>();
         for (Photo p : all) {
+            if (p.untold()) {
+                out.add(new OwnPhoto(p.id(), urls.get(p.fileId()), small.get(p.fileId()), p.serviceId(), State.CHECKING, null, null, false, null,
+                        null));
+                continue;
+            }
             boolean refused = p.state() == State.REFUSED;
             out.add(new OwnPhoto(p.id(), urls.get(p.fileId()), small.get(p.fileId()), p.serviceId(), p.state(), p.reason(),
-                    p.hiddenFor() == null ? null : OwnPhoto.Why.of(p.hiddenFor()), p.state() == State.HIDDEN || refused
+                    p.state() == State.HIDDEN ? OwnPhoto.Why.of(p.toldFor()) : null, p.state() == State.HIDDEN || refused
                     && askable.contains(p.checkId()) && urls.containsKey(p.fileId()), p.reply(), p.repliedAt()));
         }
         return new OwnPhotos(MOST, out);

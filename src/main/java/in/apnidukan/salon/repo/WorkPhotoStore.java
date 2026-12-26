@@ -27,10 +27,19 @@ public class WorkPhotoStore {
      * @param fineMe    our team put it back once: "This is me" can't hide it by itself any more; fineMinor: nor "under 18"; fineNude: "nude
      *                  or faked" only from somebody who came there and was never wrong
      * @param taken     its owner took it away while something serious about it was open: it is here for our team only
+     * @param version   moves with each decision of our team
+     * @param toldFor   what its owner was told it is hidden for; null: he wasn't told
+     * @param quiet     our team decided, or locked it, and its owner doesn't know yet
      */
     public record Photo(UUID id, UUID shopId, UUID ownerId, UUID fileId, UUID serviceId, State state, CardRefusal reason,
                         PhotoReport hiddenFor, Instant hiddenAt, boolean fineMe, boolean fineMinor, String reply, Instant repliedAt,
-                        UUID checkId, boolean removed, boolean fineNude, boolean taken) {
+                        UUID checkId, boolean removed, boolean fineNude, boolean taken, long version,
+                        PhotoReport toldFor, boolean quiet) {
+
+        /** He reads "We're checking it": what we were told, or decided, is ours until our team tells him. */
+        public boolean untold() {
+            return quiet || state == State.HIDDEN && toldFor == null;
+        }
 
         /** A guard our team's look put on it. */
         public boolean fine(PhotoReport why) {
@@ -39,7 +48,8 @@ public class WorkPhotoStore {
     }
 
     private static final String COLUMNS = "p.id, p.shop_id, p.owner_id, p.file_id, p.service_id, p.state, p.reason, p.hidden_for, p.hidden_at, "
-            + "p.fine_me, p.fine_minor, p.reply, p.replied_at, p.check_id, p.removed_at IS NOT NULL AS removed, p.fine_nude, p.taken_at IS NOT NULL AS taken";
+            + "p.fine_me, p.fine_minor, p.reply, p.replied_at, p.check_id, p.removed_at IS NOT NULL AS removed, p.fine_nude, p.taken_at IS NOT NULL AS taken, "
+            + "p.version, p.told_for, p.quiet";
 
     private final JdbcTemplate jdbc;
 
@@ -66,6 +76,17 @@ public class WorkPhotoStore {
     public Optional<Photo> lock(UUID id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p WHERE p.id = ? FOR UPDATE", (rs, i) -> photo(rs), id).stream()
                 .findFirst();
+    }
+
+    /** The photo with this file, unless it is gone from its salon. */
+    public Optional<UUID> withFile(UUID fileId) {
+        return jdbc.queryForList("SELECT id FROM salon_work_photos WHERE file_id = ? AND removed_at IS NULL", UUID.class, fileId).stream().findFirst();
+    }
+
+    /** Those of one service, but for those that were refused or taken off. */
+    public List<UUID> ofService(UUID shopId, UUID serviceId) {
+        return jdbc.queryForList("SELECT id FROM salon_work_photos WHERE shop_id = ? AND service_id = ? AND removed_at IS NULL AND taken_at IS NULL "
+                + "AND state <> 'REFUSED' ORDER BY id", UUID.class, shopId, serviceId);
     }
 
     /** The fingerprint of a work photo this owner uploaded for this salon; empty for any other file. */
@@ -115,7 +136,7 @@ public class WorkPhotoStore {
 
     public void on(UUID id) {
         jdbc.update("UPDATE salon_work_photos SET state = 'ON', reason = NULL, hidden_for = NULL, hidden_at = NULL, reply = NULL, "
-                + "replied_at = NULL WHERE id = ?", id);
+                + "replied_at = NULL, told_for = NULL, quiet = false WHERE id = ?", id);
     }
 
     /** Its owner took it away, and nothing was wrong with it: gone, and the same picture may come again. */
@@ -126,7 +147,7 @@ public class WorkPhotoStore {
 
     /** Being checked again: the owner says a refusal is a mistake. */
     public void checking(UUID id) {
-        jdbc.update("UPDATE salon_work_photos SET state = 'CHECKING', reason = NULL WHERE id = ?", id);
+        jdbc.update("UPDATE salon_work_photos SET state = 'CHECKING', reason = NULL, quiet = false WHERE id = ?", id);
     }
 
     public void refused(UUID id, CardRefusal why) {
@@ -134,9 +155,19 @@ public class WorkPhotoStore {
                 id);
     }
 
-    public void hide(UUID id, PhotoReport why, Instant now) {
-        jdbc.update("UPDATE salon_work_photos SET state = 'HIDDEN', reason = NULL, hidden_for = ?, hidden_at = ? WHERE id = ?", why.name(),
-                AppointmentStore.at(now), id);
+    /** @param told its owner is told that it is hidden for this; else what he was told before, if anything, stays */
+    public void hide(UUID id, PhotoReport why, Instant now, boolean told) {
+        jdbc.update("UPDATE salon_work_photos SET state = 'HIDDEN', reason = NULL, hidden_for = ?, hidden_at = ?, told_for = COALESCE(?, told_for) "
+                + "WHERE id = ?", why.name(), AppointmentStore.at(now), told ? why.name() : null, id);
+    }
+
+    /** Our team decided something about it: a screen opened before can't decide again. @param quiet its owner isn't told yet */
+    public void decided(UUID id, boolean quiet) {
+        jdbc.update("UPDATE salon_work_photos SET version = version + 1, quiet = ? WHERE id = ?", quiet, id);
+    }
+
+    public void toldNow(UUID id) {
+        jdbc.update("UPDATE salon_work_photos SET quiet = false WHERE id = ?", id);
     }
 
     /** Our team looked and it is fine: what was said of it can't hide it by itself again. */
@@ -368,10 +399,14 @@ public class WorkPhotoStore {
                 + "state = 'HIDDEN'", UUID.class, shopId);
     }
 
-    /** Taken away by their owners: before {@code before}, and before {@code badBefore} when something was wrong with it. */
+    /**
+     * Taken away by their owners: before {@code before}, and before {@code badBefore} when something was wrong with it. One about which
+     * somebody told us something false stays as long as that counts ({@link #purgeReports}).
+     */
     public int purge(Instant before, Instant badBefore, int most) {
         return jdbc.update("DELETE FROM salon_work_photos WHERE id IN (SELECT id FROM salon_work_photos WHERE removed_at < ? AND (state IN "
-                + "('ON', 'CHECKING') OR removed_at < ?) LIMIT ? FOR UPDATE SKIP LOCKED)", AppointmentStore.at(before),
+                + "('ON', 'CHECKING') OR removed_at < ?) AND NOT EXISTS (SELECT 1 FROM salon_work_photo_reports r WHERE r.photo_id = "
+                + "salon_work_photos.id AND r.was_false) LIMIT ? FOR UPDATE SKIP LOCKED)", AppointmentStore.at(before),
                 AppointmentStore.at(badBefore), most);
     }
 
@@ -385,12 +420,14 @@ public class WorkPhotoStore {
     private static Photo photo(ResultSet rs) throws SQLException {
         String reason = rs.getString("reason");
         String hiddenFor = rs.getString("hidden_for");
+        String toldFor = rs.getString("told_for");
         return new Photo(rs.getObject("id", UUID.class), rs.getObject("shop_id", UUID.class), rs.getObject("owner_id", UUID.class),
                 rs.getObject("file_id", UUID.class), rs.getObject("service_id", UUID.class), State.valueOf(rs.getString("state")),
                 reason == null ? null : CardRefusal.valueOf(reason), hiddenFor == null ? null : PhotoReport.valueOf(hiddenFor),
                 SalonOwnCardStore.instant(rs, "hidden_at"), rs.getBoolean("fine_me"), rs.getBoolean("fine_minor"), rs.getString("reply"),
                 SalonOwnCardStore.instant(rs, "replied_at"), rs.getObject("check_id", UUID.class), rs.getBoolean("removed"),
-                rs.getBoolean("fine_nude"), rs.getBoolean("taken"));
+                rs.getBoolean("fine_nude"), rs.getBoolean("taken"), rs.getLong("version"), toldFor == null ? null : PhotoReport.valueOf(toldFor),
+                rs.getBoolean("quiet"));
     }
 
     private static Report report(ResultSet rs) throws SQLException {

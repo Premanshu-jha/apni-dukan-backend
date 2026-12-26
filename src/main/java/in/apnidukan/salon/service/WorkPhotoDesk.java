@@ -7,14 +7,18 @@ import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.context.UserDirectory.Person;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.files.FileRefs;
+import in.apnidukan.common.files.FileRefs.Away;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
+import in.apnidukan.common.privacy.Retention;
 import in.apnidukan.salon.api.SalonPageViews.Decided;
+import in.apnidukan.salon.api.WorkPhotoViews.DecidePhoto;
 import in.apnidukan.salon.api.WorkPhotoViews.PhotoDecision;
 import in.apnidukan.salon.api.WorkPhotoViews.PhotoReportView;
 import in.apnidukan.salon.api.WorkPhotoViews.TeamPhoto;
 import in.apnidukan.salon.api.WorkPhotoViews.TeamPhotos;
 import in.apnidukan.salon.domain.CardCheck;
+import in.apnidukan.salon.domain.CardCheck.LockedKind;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardRefusal;
@@ -45,6 +49,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -160,73 +165,117 @@ public class WorkPhotoDesk {
         return desk.decided(pages.decisions(shopId, SalonPageDesk.skip(page), LISTED));
     }
 
-    /** A covered one, on a tap of its own (in the security log). */
+    /**
+     * A covered one, on a tap of its own (in the security log). 409 PHOTO_KEPT for one that is locked, or that we took off after it was up:
+     * nobody sees that again, but for our team while its owner's question about it is open.
+     */
     public TeamPhoto show(UUID adminId, UUID id) {
         desk.requireSupport(adminId);
         Photo p = photos.find(id).filter(x -> !x.removed()).orElseThrow(WorkPhotos::noPhoto);
         TeamPhoto v = view(p);
-        return new TeamPhoto(v.id(), v.shopId(), v.salonName(), v.shopCode(), v.serviceName(), files.links(List.of(p.fileId())).get(p.fileId()),
-                false, v.state(), v.check(), v.refusal(), v.reports(), v.reply(), v.repliedAt(), v.since(), v.dueBy(), v.removedByOwner());
+        if (!v.locked() && v.keptUntil() == null) {
+            return v.uncovered(files.links(List.of(p.fileId())).get(p.fileId()));
+        }
+        return v.uncovered(Optional.of(p).filter(x -> !v.locked() && x.state() == State.CHECKING).flatMap(x -> files.keptLink(x.fileId()))
+                .orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "PHOTO_KEPT", "Nobody can see this photo any more.")));
     }
 
     /**
-     * 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: somebody else decided, or there was nothing to decide. BACK also undoes a take-off of the last
-     * 30 days, and OFF takes down any photo that is on the page, whether or not anybody told us in the app.
-     *
-     * @param liars for FALSE_REPORT: whose reports were false, of those open; only theirs count so. May be left out while only one person told us
+     * 404 PHOTO_NOT_FOUND; 403 OWN_SHOP; 409 PHOTO_OVER: somebody else decided, or there was nothing to decide. BACK also undoes a take-off of
+     * the last 30 days, and OFF takes down any photo that is on the page, whether or not anybody told us in the app.
      */
     @Transactional
-    public TeamPhotos decide(UUID adminId, UUID id, PhotoDecision what, CardRefusal why, List<UUID> liars) {
+    public TeamPhotos decide(UUID adminId, UUID id, DecidePhoto d) {
         desk.requireSupport(adminId);
+        PhotoDecision what = d.decision();
+        CardRefusal why = d.reason();
         if (what == PhotoDecision.OFF && (why == null || !why.ofWorkPhoto())) {
             throw SalonCalendar.invalid("reason", "choose why, one for a photo");
         }
-        Photo p = held(id);
+        Photo p = held(adminId, id);
+        if (d.version() != null && d.version() != p.version()) {
+            throw over();   // his screen is from before somebody else's decision
+        }
         Instant now = now();
         PageCheck check = checks.find(p.checkId()).orElse(null);
         boolean asked = check != null && check.state() == CardCheck.State.PERSON;
         List<Report> open = photos.open(List.of(id));
         boolean told = !open.isEmpty() || p.state() == State.HIDDEN;
+        Away away = files.away(List.of(p.fileId())).get(p.fileId());
+        boolean locked = away != null && away.lockedAway();
         boolean undo = what == PhotoDecision.BACK && p.state() == State.REFUSED && check != null && check.state() == CardCheck.State.REFUSED
-                && check.decidedAt() != null && check.decidedAt().isAfter(now.minus(UNDO_FOR))
-                && !files.links(List.of(p.fileId())).isEmpty();   // never one that is locked away
+                && check.decidedAt() != null && check.decidedAt().isAfter(now.minus(UNDO_FOR)) && files.storageKey(p.fileId()).isPresent();
         boolean down = what == PhotoDecision.OFF && p.state() == State.ON;
-        if (!asked && !told && !undo && !down) {
+        boolean up = what == PhotoDecision.BACK || what == PhotoDecision.FALSE_REPORT;
+        if (!asked && !told && !undo && !down || locked && up) {
             throw over();
         }
-        boolean shown = p.state() == State.ON;
+        boolean quiet = !up && Boolean.FALSE.equals(d.tellOwner());
         switch (what) {
             case BACK, FALSE_REPORT -> {
                 if (what == PhotoDecision.FALSE_REPORT) {
-                    photos.decideFalse(id, chosen(open, liars), now);
+                    photos.decideFalse(id, chosen(open, d.falseReportsOf()), now);
                 }
-                photos.fine(id);
-                photos.decide(id, "FINE", now);
-                checks.putBack(p.checkId(), adminId, now);
-                if (p.taken()) {
-                    pictures.fineAfterAll(p, now);
-                } else if (!shown) {
-                    photos.on(id);
-                }
-                // One that only waited for its first check was never away
-                if (!shown && !p.taken() && (p.state() != State.CHECKING || check != null && check.reason() != null)) {
-                    tell(p, "SALON_WORK_PHOTO_BACK", "Your photo is back on your page", "We looked, and it's fine.", now);
-                }
+                back(p, check, adminId, now);
             }
             case OFF, CANT_TELL -> {
                 boolean off = what == PhotoDecision.OFF;
                 CardRefusal reason = off ? why : CardRefusal.UNSURE;
                 photos.decide(id, off ? "RIGHT" : "FINE", now);
                 checks.takenOff(p.checkId(), adminId, reason, off && reason.counts(), now);
+                pictures.takenOff(p, now);
                 photos.refused(id, reason);
-                if (!p.taken()) {
-                    tell(p, PageVerdicts.PHOTO_REFUSED, "We couldn't use a photo", "See why, or choose another one.", now);
-                } else if (off) {   // it isn't on his page any more, and it counts
-                    tell(p, "SALON_WORK_PHOTO_GONE_BAD", "A photo you removed", "Our team looked at it. It isn't allowed on Clozest.", now);
+                if (!quiet) {
+                    tellOff(p, off, now);
                 }
             }
         }
+        photos.decided(id, quiet);
         pages.decided(p.shopId(), new Decision(PHOTO, id, what.name(), adminId, what == PhotoDecision.OFF ? why.name() : null, now));
+        return waiting(adminId, 1);
+    }
+
+    /** It is fine: on, or gone when its owner took it away meanwhile. He is told only when he knew that something was wrong. */
+    private void back(Photo p, PageCheck check, UUID adminId, Instant now) {
+        photos.fine(p.id());
+        photos.decide(p.id(), "FINE", now);
+        checks.putBack(p.checkId(), adminId, now);
+        if (p.taken()) {
+            pictures.fineAfterAll(p, now);
+            return;
+        }
+        files.useAgain(p.fileId());
+        if (p.state() == State.ON) {
+            return;
+        }
+        photos.on(p.id());
+        // One that only waited for its first check was never away
+        if (!p.untold() && (p.state() != State.CHECKING || check != null && check.reason() != null)) {
+            tell(p, "SALON_WORK_PHOTO_BACK", "Your photo is back on your page", "We looked, and it's fine.", now);
+        }
+    }
+
+    /** @param counts false: we couldn't tell; of one that isn't on his page any more he hears nothing then */
+    private void tellOff(Photo p, boolean counts, Instant now) {
+        if (!p.taken()) {
+            tell(p, PageVerdicts.PHOTO_REFUSED, "We couldn't use a photo", "See why, or choose another one.", now);
+        } else if (counts) {
+            tell(p, "SALON_WORK_PHOTO_GONE_BAD", "A photo you removed", "Our team looked at it. It isn't allowed on Clozest.", now);
+        }
+    }
+
+    /** What he wasn't told when we decided: now. 409 NOTHING_TO_TELL. */
+    @Transactional
+    public TeamPhotos tellOwner(UUID adminId, UUID id) {
+        desk.requireSupport(adminId);
+        Photo p = held(adminId, id);
+        if (!p.quiet()) {
+            throw new ApiException(HttpStatus.CONFLICT, "NOTHING_TO_TELL", "There is nothing to tell the salon about this photo now.");
+        }
+        Instant now = now();
+        photos.toldNow(id);
+        tellOff(p, p.reason() != CardRefusal.UNSURE, now);
+        pages.decided(p.shopId(), new Decision(PHOTO, id, "OWNER_TOLD", adminId, null, now));
         return waiting(adminId, 1);
     }
 
@@ -250,7 +299,7 @@ public class WorkPhotoDesk {
         if (when.isAfter(now) || when.isBefore(now.minus(TOLD_AT_MOST))) {
             throw SalonCalendar.invalid("at", "must be within the last 7 days");
         }
-        Photo p = held(id);
+        Photo p = held(adminId, id);
         if (p.state() != State.ON && p.state() != State.HIDDEN) {
             throw over();
         }
@@ -270,24 +319,34 @@ public class WorkPhotoDesk {
         return said ? liars : all;
     }
 
-    /** Nobody may see it any more, by the written procedure: off, locked away, and the super admins are told. */
+    /**
+     * Nobody may see it any more, by the written procedure: off, locked away, and the super admins are told; the owner isn't, until our team
+     * tells him ({@link #tellOwner}). For every one our team can see, whatever its state. Again: nothing changes.
+     */
     @Transactional
     public TeamPhotos lock(UUID adminId, UUID id) {
         desk.requireSupport(adminId);
-        Photo p = held(id);
+        Photo p = held(adminId, id);
+        Away away = files.away(List.of(p.fileId())).get(p.fileId());
+        if (away != null && away.lockedAway()) {
+            return waiting(adminId, 1);
+        }
         Instant now = now();
+        Instant keptUntil = pictures.wasUp(p) ? now.plus(Retention.EVIDENCE) : null;
         photos.decide(id, "RIGHT", now);
         checks.takenOff(p.checkId(), adminId, CardRefusal.OTHER, true, now);
         photos.refused(id, CardRefusal.OTHER);
-        cards.lock(p.fileId(), p.shopId(), p.ownerId(), WhyLocked.TEAM, adminId);
+        photos.decided(id, p.untold() || p.state() != State.REFUSED);
+        cards.lock(LockedKind.WORK, p.fileId(), p.shopId(), p.ownerId(), WhyLocked.TEAM, adminId, keptUntil);
         pages.decided(p.shopId(), new Decision(PHOTO, id, "LOCKED", adminId, null, now));
-        budget.lockedEmail(WhyLocked.TEAM, p.fileId());
+        budget.lockedEmail(LockedKind.WORK, WhyLocked.TEAM, p.fileId());
         return waiting(adminId, 1);
     }
 
-    /** The salon and its owner first, as every change of the salon's page, then the photo. */
-    private Photo held(UUID id) {
+    /** The salon and its owner first, as every change of the salon's page, then the photo. 403 OWN_SHOP. */
+    private Photo held(UUID adminId, UUID id) {
         Photo p = photos.find(id).filter(x -> !x.removed()).orElseThrow(WorkPhotos::noPhoto);
+        OwnShop.refuse(memberships, adminId, p.shopId());
         appointments.lockSalonCalendar(p.shopId());
         memberships.lockOwner(p.shopId(), p.ownerId());
         return photos.lock(id).filter(x -> !x.removed()).orElseThrow(WorkPhotos::noPhoto);
@@ -323,7 +382,9 @@ public class WorkPhotoDesk {
                 .collect(Collectors.toMap(SalonServiceItem::getId, s -> s.details().name()));
         Map<UUID, PageCheck> asked = checks.findAll(list.stream().map(Photo::checkId).toList()).stream()
                 .collect(Collectors.toMap(PageCheck::id, Function.identity()));
-        Map<UUID, String> urls = files.links(list.stream().map(Photo::fileId).toList());
+        List<UUID> fileIds = list.stream().map(Photo::fileId).toList();
+        Map<UUID, String> urls = files.links(fileIds);
+        Map<UUID, Away> away = files.away(fileIds);
         List<TeamPhoto> out = new ArrayList<>();
         for (Photo p : list) {
             ShopCard salon = salons.get(p.shopId());
@@ -333,13 +394,16 @@ public class WorkPhotoDesk {
             List<Report> of = told.getOrDefault(p.id(), List.of());
             PageCheck check = asked.get(p.checkId());
             boolean person = check != null && check.state() == CardCheck.State.PERSON;
-            boolean covered = covered(p, of, check);
+            Away gone = away.get(p.fileId());
+            // Out of everybody's reach there is nothing to uncover, but for one its owner asks about
+            boolean covered = gone == null ? covered(p, of, check) : !gone.lockedAway() && p.state() == State.CHECKING;
             out.add(new TeamPhoto(p.id(), p.shopId(), salon.name(), codes.getOrDefault(p.shopId(), 0L), names.get(p.serviceId()),
-                    covered ? null : urls.get(p.fileId()), covered, p.state(), person ? check.whyPerson() : null,
+                    covered || gone != null ? null : urls.get(p.fileId()), covered, p.state(), person ? check.whyPerson() : null,
                     p.reason() != null ? p.reason() : person ? check.reason() : null, of.stream().map(r -> new PhotoReportView(r.userId(),
                     r.userId() != null && people.containsKey(r.userId()) ? people.get(r.userId()).name() : null, r.reason(), r.at(), r.hid(), r.falseBefore(),
                     r.how(), r.note()))
-                    .toList(), p.reply(), p.repliedAt(), since(p, of, check), due(p, of, check), p.taken()));
+                    .toList(), p.reply(), p.repliedAt(), since(p, of, check), due(p, of, check), p.taken(), p.version(),
+                    gone != null && gone.lockedAway(), gone == null ? null : gone.until(), !p.untold()));
         }
         return out;
     }

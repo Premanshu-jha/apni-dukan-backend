@@ -59,7 +59,7 @@ public class PriceAnswerDesk {
     /** 409 PRICES_OVER: somebody else decided, or it isn't on the list any more. */
     @Transactional
     public List<PriceSalon> step(UUID adminId, UUID shopId, PriceCheckStep what, String note) {
-        desk.requireSupport(adminId);
+        desk.requireMayDecide(adminId, shopId);
         Instant now = now();
         pages.lockDecisions(shopId);
         PriceAnswerStore.Salon waits = answers.forTeam(now.minus(WITHIN), 0, Integer.MAX_VALUE).stream().filter(s -> s.shopId().equals(shopId)

@@ -2,6 +2,7 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.files.AttachedFiles;
 import in.apnidukan.common.files.FileRefs;
+import in.apnidukan.common.privacy.Retention;
 import in.apnidukan.salon.domain.PageCheck;
 import in.apnidukan.salon.domain.PhotoReport;
 import in.apnidukan.salon.repo.AppointmentStore;
@@ -24,8 +25,8 @@ import java.util.stream.Stream;
 /**
  * The files of work photos: one goes the moment its owner takes the photo away or leaves the salon, and a day after an upload that
  * was never sent. As with every file taken out of use, nobody can open it from then on, and its bytes follow a year later; those of one that
- * was refused or taken off 30 days after that decision, wherever it was by then, and of one hidden for "This is me" 30 days after he took it
- * away.
+ * was refused before anybody saw it 30 days after that decision, wherever it was by then. One that was up and that we took off, or that he took
+ * away while it was hidden, is kept out of everybody's reach for 180 days (Retention.EVIDENCE), whoever leaves or closes meanwhile.
  */
 @Component
 class WorkPictures implements AttachedFiles {
@@ -72,7 +73,38 @@ class WorkPictures implements AttachedFiles {
     @Transactional(propagation = Propagation.MANDATORY)
     public void fineAfterAll(Photo p, Instant now) {
         photos.fineAndGone(p.id(), now);
+        files.useAgain(p.fileId());
         files.release(p.fileId());
+    }
+
+    /** Our team takes it off, or keeps it off. One that was up is nobody's to see from now on, and stays for the police or a court. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void takenOff(Photo p, Instant now) {
+        if (wasUp(p)) {
+            files.keepAway(p.fileId(), now.plus(Retention.EVIDENCE));
+        }
+    }
+
+    /** Customers saw it once: it is on or hidden now, or was taken off after that. */
+    boolean wasUp(Photo p) {
+        return p.state() == State.ON || p.state() == State.HIDDEN || files.away(List.of(p.fileId())).containsKey(p.fileId());
+    }
+
+    /**
+     * Its service is one for children now: its photos leave the page as if he had taken them away. The salon's calendar is held, so one being
+     * added at this moment is seen here, or sees the new name. Returns how many.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public int serviceForChildren(UUID shopId, UUID serviceId, Instant now) {
+        int gone = 0;
+        for (UUID id : photos.ofService(shopId, serviceId)) {
+            Photo p = photos.lock(id).filter(x -> !x.removed() && !x.taken()).orElse(null);
+            if (p != null) {
+                takeAway(p, now);
+                gone++;
+            }
+        }
+        return gone;
     }
 
     /** The worst that somebody said of it and we haven't decided on, when it is one of the two that our team must see. */
@@ -82,8 +114,8 @@ class WorkPictures implements AttachedFiles {
     }
 
     private void letGo(Photo p, Instant now) {
-        if (p.state() == State.HIDDEN) {   // somebody in it may not want it: not a year
-            files.releaseUntil(p.fileId(), now.plus(KEEP_REFUSED));
+        if (p.state() == State.HIDDEN) {   // somebody in it may not want it: not a year, but as long as one we took off
+            files.releaseUntil(p.fileId(), now.plus(Retention.EVIDENCE));
             return;
         }
         if (p.state() != State.REFUSED) {

@@ -13,6 +13,8 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -26,7 +28,9 @@ import java.util.UUID;
  * Never who told us something, nor any words.
  *
  * <p>A photo said to be nude, faked or of somebody under 18 has a kind and words of its own, so that it is told apart from the rest, and is
- * told again after 30, 60, 90 and 120 minutes, then every 2 hours, until somebody decided. At night too: the law's two hours have no night.
+ * told again after 30, 60, 90 and 120 minutes, then every 2 hours, until somebody decided. At night too, for a nude or faked one: the law's two hours have no night. One of
+ * somebody under 18 has a day: at night it is told once, when it comes, and again at 8 (an ordinary haircut of a child must not teach anybody
+ * to silence the phone).
  */
 @Component
 public class SalonPageTeamWork implements TeamWork {
@@ -83,9 +87,9 @@ public class SalonPageTeamWork implements TeamWork {
             if (r.nude() != null) {
                 String by = TIME.format(r.nude().plus(PhotoReport.NUDITY_OR_FAKE.within()));
                 boolean late = !now.isBefore(r.nude().plus(PhotoReport.NUDITY_OR_FAKE.within()));
-                again(out, people, r.photoId(), r.nude(), now, "Nude or faked: " + (late ? "late since " : "decide by ") + by, salon);
+                again(out, people, r.photoId(), r.nude().plus(latestRing(Duration.between(r.nude(), now))), "Nude or faked: " + (late ? "late since " : "decide by ") + by, salon);
             } else if (r.child() != null) {
-                again(out, people, r.photoId(), r.child(), now, "Someone under 18 in a photo? Look now", salon);
+                again(out, people, r.photoId(), latestByDay(r.child(), now), "Someone under 18 in a photo? Look now", salon);
             } else {
                 add(out, people, PHOTO, r.photoId(), r.since(), "A customer told us about a photo", "It is a photo of " + salon
                         + ". Look at it now.");
@@ -101,10 +105,10 @@ public class SalonPageTeamWork implements TeamWork {
     }
 
     /** Its mark is the time of its latest ring, so each ring is told once. */
-    private static void again(List<Item> out, Set<UUID> people, UUID photo, Instant since, Instant now, String title, String salon) {
-        long mark = since.plus(latestRing(Duration.between(since, now))).toEpochMilli();
+    private static void again(List<Item> out, Set<UUID> people, UUID photo, Instant ring, String title, String salon) {
+        long mark = ring.toEpochMilli();
         people.forEach(p -> out.add(new Item(p, URGENT, photo.toString(), mark, mark - 1, false, title, "A photo of " + salon + ". If it may show a "
-                + "child, don't open it: lock it.", PAGE)));
+                + "child in a sexual way, don't open it: lock it.", PAGE)));
     }
 
     /** How long after it came we last rang: each half an hour in the first two hours, then every 2 hours. */
@@ -114,11 +118,29 @@ public class SalonPageTeamWork implements TeamWork {
         return Duration.ofMinutes(minutes / every * every);
     }
 
+    static final LocalTime NIGHT = LocalTime.of(22, 0);
+    static final LocalTime MORNING = LocalTime.of(8, 0);
+
+    /** When we last rang for one that waits for the day: as {@link #latestRing}, but nothing after 10 PM, and once at 8 what came before. */
+    static Instant latestByDay(Instant since, Instant now) {
+        ZonedDateTime at = now.atZone(SalonTime.ZONE);
+        ZonedDateTime morning = at.with(MORNING);
+        if (at.isBefore(morning)) {
+            morning = morning.minusDays(1);
+        }
+        Instant night = morning.with(NIGHT).toInstant();   // the first night after that morning
+        Instant until = now.isBefore(night) ? now : night;
+        Instant ring = since.isBefore(until) ? since.plus(latestRing(Duration.between(since, until))) : since;
+        Instant eight = morning.toInstant();
+        return since.isBefore(eight) && ring.isBefore(eight) ? eight : ring;
+    }
+
     @Override
     public Summary summary(String kind, int many) {
         return switch (kind) {
             case NUMBER -> new Summary("Landlines to call", many + " salons wait for our call.", PAGE);
-            case URGENT -> new Summary("Nude, faked or a child: decide now", many + " photos. If one may show a child, don't open it: lock it.",
+            case URGENT -> new Summary("Nude, faked or a child: decide now", many + " photos. If one may show a child in a sexual way, don't "
+                    + "open it: lock it.",
                     PAGE);
             case PHOTO -> new Summary("Customers told us about photos", many + " photos to look at now.", PAGE);
             default -> new Summary("Salons' pages to decide", many + " wait for a person.", PAGE);

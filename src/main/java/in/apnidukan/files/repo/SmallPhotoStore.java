@@ -24,7 +24,7 @@ public class SmallPhotoStore {
 
     /** Shop photos still without one, those tried least first (ix_files_small_due). */
     public List<Photo> due(int most) {
-        return jdbc.query("SELECT id, storage_key FROM files WHERE purpose = 'SHOP_PHOTO' AND NOT has_small "
+        return jdbc.query("SELECT id, storage_key FROM files WHERE purpose = 'SHOP_PHOTO' AND NOT has_small AND NOT locked "
                 + "AND small_tries < " + MOST_TRIES + " ORDER BY small_tries, id LIMIT ?", (rs, i) ->
                 new Photo(rs.getObject(1, UUID.class), rs.getString(2)), most);
     }

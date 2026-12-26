@@ -6,6 +6,8 @@ import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.context.ShownPhotos;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.files.FileRefs;
+import in.apnidukan.common.files.FileRefs.Away;
+import in.apnidukan.common.privacy.Retention;
 import in.apnidukan.salon.api.PublicNumberViews.Bookings;
 import in.apnidukan.salon.api.PublicNumberViews.TeamNumber;
 import in.apnidukan.salon.api.PublicNumberViews.WaitingNumber;
@@ -13,6 +15,8 @@ import in.apnidukan.salon.api.SalonPageViews.FoundSalon;
 import in.apnidukan.salon.api.SalonPageViews.NewWords;
 import in.apnidukan.salon.api.SalonPageViews.ShopPhoto;
 import in.apnidukan.salon.api.SalonPageViews.TeamPage;
+import in.apnidukan.salon.domain.CardCheck.LockedKind;
+import in.apnidukan.salon.domain.CardCheck.WhyLocked;
 import in.apnidukan.salon.domain.SalonServiceItem;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.PublicNumberStore;
@@ -35,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * One salon for "Salon checks" (403 SUPPORT_ONLY): found by its number, what its page says, and its number for customers taken off when
@@ -54,12 +59,16 @@ public class SalonChecksDesk {
     private final SalonServiceItemRepository services;
     private final WorkPhotoStore codes;
     private final ShownPhotos shopPhotos;
+    private final CardVerdicts locks;
+    private final CardCheckBudget emails;
     private final FileRefs files;
     private final Clock clock;
 
     SalonChecksDesk(SalonPageDesk desk, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments, SalonPageStore pages,
                     PublicNumberStore numbers, PublicNumberRule rule, SalonOwnCardStore owners, SalonServiceItemRepository services, WorkPhotoStore codes,
-                    ShownPhotos shopPhotos, FileRefs files, Clock clock) {
+                    ShownPhotos shopPhotos, CardVerdicts locks, CardCheckBudget emails, FileRefs files, Clock clock) {
+        this.locks = locks;
+        this.emails = emails;
         this.desk = desk;
         this.shops = shops;
         this.memberships = memberships;
@@ -100,7 +109,7 @@ public class SalonChecksDesk {
      */
     @Transactional
     public TeamPage takeNumberOff(UUID adminId, UUID shopId, String number, String note) {
-        desk.requireSupport(adminId);
+        desk.requireMayDecide(adminId, shopId);
         ShopCard salon = desk.salon(shopId);
         // Held as when he answers himself, so his new answer and this are one after the other
         UUID owner = owners.ownerOf(shopId).filter(o -> memberships.lockOwner(shopId, o)).orElseThrow(SalonChecksDesk::changed);
@@ -122,7 +131,7 @@ public class SalonChecksDesk {
     /** Off his page, and the same words can't come back. He is told. 409 LANDMARK_CHANGED: it says something else now. */
     @Transactional
     public TeamPage takeLandmarkOff(UUID adminId, UUID shopId, String landmark, String note) {
-        desk.requireSupport(adminId);
+        desk.requireMayDecide(adminId, shopId);
         ShopCard salon = desk.salon(shopId);
         appointments.lockSalonCalendar(shopId);   // as his own save
         if (!pages.landmarkOff(shopId, landmark.strip())) {
@@ -145,22 +154,50 @@ public class SalonChecksDesk {
     /** At once: until now only a re-check that waited, or suspending the salon, could take one of these away. The owner is told, never by whom. */
     @Transactional
     public List<ShopPhoto> takeShopPhotoOff(UUID adminId, UUID shopId, UUID photoId, ShownPhotos.Why why, String note) {
-        desk.requireSupport(adminId);
+        desk.requireMayDecide(adminId, shopId);
         desk.salon(shopId);
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         if (!shopPhotos.takeOff(shopId, photoId, why, adminId, note.strip(), now)) {
             throw new ApiException(HttpStatus.CONFLICT, "PHOTO_OVER", "Customers don't see this photo any more.");
         }
+        files.keepAway(photoId, now.plus(Retention.EVIDENCE));
         pages.decided(shopId, new Decision("SHOP_PHOTO", photoId, "OFF", adminId, why.name() + ": " + note.strip(), now));
         desk.tellOwner(shopId, "SALON_PHOTO_TAKEN_OFF", "We took a photo of your salon down", "Take another one, and we look at it soon. Your salon "
                 + "stays open for bookings.", "SALON_PHOTO_TAKEN_OFF", "/setup/photos");
         return photosNow(shopId);
     }
 
+    /** Nobody may see it any more, by the written procedure: also one that waits for us or that we took off. The owner isn't told why. */
+    @Transactional
+    public List<ShopPhoto> lockShopPhoto(UUID adminId, UUID shopId, UUID photoId, String note) {
+        desk.requireMayDecide(adminId, shopId);
+        desk.salon(shopId);
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        Away away = files.away(List.of(photoId)).get(photoId);
+        boolean wasUp = away != null || shopPhotos.of(shopId).stream().anyMatch(p -> p.fileId().equals(photoId));
+        if (away != null && away.lockedAway() || !shopPhotos.lockedAway(shopId, photoId, adminId, note.strip(), now)) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHOTO_OVER", "This photo isn't the salon's any more, or is locked already.");
+        }
+        UUID owner = owners.ownerOf(shopId).or(() -> files.find(photoId).map(FileRefs.FileRef::uploadedBy)).orElseThrow();
+        locks.lock(LockedKind.SHOP, photoId, shopId, owner, WhyLocked.TEAM, adminId, wasUp ? now.plus(Retention.EVIDENCE) : null);
+        pages.decided(shopId, new Decision("SHOP_PHOTO", photoId, "LOCKED", adminId, note.strip(), now));
+        emails.lockedEmail(LockedKind.SHOP, WhyLocked.TEAM, photoId);
+        return photosNow(shopId);
+    }
+
     private List<ShopPhoto> photosNow(UUID shopId) {
         List<ShownPhotos.Shown> shown = shopPhotos.of(shopId);
-        Map<UUID, String> urls = shown.isEmpty() ? Map.of() : files.links(shown.stream().map(ShownPhotos.Shown::fileId).toList());
-        return shown.stream().map(p -> new ShopPhoto(p.fileId(), p.front() ? "FRONT" : "INSIDE", urls.get(p.fileId()))).toList();
+        List<ShownPhotos.Shown> others = shopPhotos.notShown(shopId);
+        List<UUID> all = Stream.concat(shown.stream(), others.stream()).map(ShownPhotos.Shown::fileId).distinct().toList();
+        Map<UUID, Away> away = files.away(all);
+        Map<UUID, String> urls = all.isEmpty() ? Map.of() : files.links(all);
+        return Stream.concat(shown.stream().map(p -> view(p, true, away.get(p.fileId()), urls)), others.stream().map(p -> view(p, false,
+                away.get(p.fileId()), urls))).toList();
+    }
+
+    private static ShopPhoto view(ShownPhotos.Shown p, boolean shown, Away away, Map<UUID, String> urls) {
+        return new ShopPhoto(p.fileId(), p.front() ? "FRONT" : "INSIDE", away == null ? urls.get(p.fileId()) : null, shown,
+                away != null && away.lockedAway(), away == null ? null : away.until());
     }
 
     private static ApiException changed() {

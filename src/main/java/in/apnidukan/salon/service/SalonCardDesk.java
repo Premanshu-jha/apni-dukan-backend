@@ -6,6 +6,7 @@ import in.apnidukan.common.context.UserDirectory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.notify.Notifications;
+import in.apnidukan.common.privacy.Retention;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.salon.api.SalonOwnCardViews.TakenOff;
@@ -99,8 +100,7 @@ public class SalonCardDesk {
      */
     @Transactional
     public TeamCard fine(UUID adminId, UUID cardId, Instant lastReport) {
-        requireSupport(adminId);
-        SalonCard card = find(cardId);
+        SalonCard card = mine(adminId, cardId);
         memberships.lockOwner(card.shopId(), card.ownerId());   // one after the other with hiding it
         Seen seen = store.seen(cardId).orElseThrow(SalonCardDesk::notFound);
         if (lastReport == null && seen.lastReport() != null) {
@@ -135,8 +135,7 @@ public class SalonCardDesk {
      */
     @Transactional
     public TeamCard takeOff(UUID adminId, UUID cardId, CardOffReason reason) {
-        requireSupport(adminId);
-        SalonCard card = find(cardId);
+        SalonCard card = mine(adminId, cardId);
         CardContent c = card.content();
         if (reason == CardOffReason.PICTURE && c.photoFileId() == null || reason == CardOffReason.WORDS && c.words() == null
                 || reason == CardOffReason.LINK) {
@@ -146,6 +145,9 @@ public class SalonCardDesk {
         if (find(cardId).takenOff() == null) {
             Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
             List<SalonCard> off = store.takeOff(card, reason, adminId, now);
+            if (reason == CardOffReason.PICTURE && c.own()) {
+                files.keepAway(c.photoFileId(), now.plus(Retention.EVIDENCE));
+            }
             notifications.listsChanged(sends.peopleWith(off.stream().map(SalonCard::id).toList()));
             // He is told of a card he has now; one he had already changed himself needs nothing from him
             List<Notice> told = off.stream().filter(SalonCard::current).map(o -> notice(o, reason, now)).toList();
@@ -159,14 +161,14 @@ public class SalonCardDesk {
     /** Off everywhere, and nobody gets a link to its picture any more. Own pictures only. Returns the picture. */
     @Transactional
     public UUID lock(UUID adminId, UUID cardId) {
-        requireSupport(adminId);
-        SalonCard card = find(cardId);
+        SalonCard card = mine(adminId, cardId);
         if (!card.content().own()) {
-            throw SalonCalendar.invalid("cardId", "isn't an own picture; for one of the salon's photos, take the card off "
-                    + "and suspend the salon");
+            throw SalonCalendar.invalid("cardId", "isn't an own picture; one of the salon's own photos is locked in Salon checks, on the "
+                    + "salon's page");
         }
         takeOff(adminId, cardId, CardOffReason.PICTURE);
-        verdicts.lock(card.content().photoFileId(), card.shopId(), card.ownerId(), CardCheck.WhyLocked.TEAM, adminId);
+        verdicts.lock(CardCheck.LockedKind.CARD, card.content().photoFileId(), card.shopId(), card.ownerId(), CardCheck.WhyLocked.TEAM, adminId,
+                clock.instant().plus(Retention.EVIDENCE));
         return card.content().photoFileId();
     }
 
@@ -179,8 +181,7 @@ public class SalonCardDesk {
     /** Its photo was made with AI, somebody told us: every card of the salon with it says so from now on. */
     @Transactional
     public TeamCard madeWithAi(UUID adminId, UUID cardId) {
-        requireSupport(adminId);
-        SalonCard card = find(cardId);
+        SalonCard card = mine(adminId, cardId);
         if (card.content().photoFileId() == null) {
             throw SalonCalendar.invalid("cardId", "this card has no photo");
         }
@@ -192,14 +193,16 @@ public class SalonCardDesk {
     /** Undoes a wrong take-off, and all that went with it; what was told us of it was wrong too. The owner turns the card on again himself. */
     @Transactional
     public TeamCard putBack(UUID adminId, UUID cardId) {
-        requireSupport(adminId);
-        SalonCard card = find(cardId);
+        SalonCard card = mine(adminId, cardId);
         memberships.lockOwner(card.shopId(), card.ownerId());
         SalonCard now = find(cardId);
         if (now.takenOff() != null) {
             if (now.content().photoFileId() != null && store.lockedPicture(now.content().photoFileId())) {
                 throw new ApiException(HttpStatus.CONFLICT, "PICTURE_LOCKED",
                         "Its picture is locked. Only a super admin can end that, by the written procedure.");
+            }
+            if (now.content().own()) {
+                files.useAgain(now.content().photoFileId());
             }
             hides.putBack(store.putBack(now), adminId, clock.instant().truncatedTo(ChronoUnit.MICROS));
         }
@@ -230,6 +233,14 @@ public class SalonCardDesk {
         if (!users.teamRole(adminId).handlesTickets()) {
             throw new ApiException(HttpStatus.FORBIDDEN, "SUPPORT_ONLY", "Only support can do this.");
         }
+    }
+
+    /** For a decision: 403 SUPPORT_ONLY; OWN_SHOP for a card of the salon they belong to. */
+    private SalonCard mine(UUID adminId, UUID cardId) {
+        requireSupport(adminId);
+        SalonCard card = find(cardId);
+        OwnShop.refuse(memberships, adminId, card.shopId());
+        return card;
     }
 
     private SalonCard find(UUID cardId) {

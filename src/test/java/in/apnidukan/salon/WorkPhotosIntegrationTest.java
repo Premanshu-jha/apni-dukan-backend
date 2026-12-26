@@ -257,8 +257,8 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
             decide(one, "BACK", null);
             CLOCK.advance(Duration.ofMinutes(1));
         }
-        assertThat(told(owner)).extracting(t -> t.substring(0, t.indexOf('|'))).as("not told when nothing changed for him")
-                .containsExactly("SALON_WORK_PHOTO_BACK", "SALON_WORK_PHOTO_HIDDEN", "SALON_WORK_PHOTO_BACK", "SALON_WORK_PHOTO_HIDDEN");
+        assertThat(told(owner)).extracting(t -> t.substring(0, t.indexOf('|'))).as("of ME only: not of 'under 18', nor when nothing changed "
+                + "for him").containsExactly("SALON_WORK_PHOTO_BACK", "SALON_WORK_PHOTO_HIDDEN");
         assertThat(field(ok(tell(asha, one, "NUDITY_OR_FAKE")), "hidden")).isEqualTo(true);
         assertThat(shown()).isEmpty();
         Object forTeam = team().get(0);
@@ -317,7 +317,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(both).extracting(Reply::status).containsExactly(200, 200);
         assertThat(both).allSatisfy(r -> assertThat(field(r.body(), "hidden")).isEqualTo(true));
         assertThat(count("salon_work_photo_reports")).isEqualTo(2);
-        assertThat(told(owner)).hasSize(1);
+        assertThat(told(owner)).as("of ME, when it came first").hasSizeLessThanOrEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT hidden_for FROM salon_work_photos", String.class)).as("the more urgent").isEqualTo("UNDER_18");
     }
 
@@ -365,7 +365,10 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         ok(add(uploaded(TestPictures.jpeg(2)), haircut));
         checks.runOnce();
         assertThat(field(team().get(0), "check")).as("a person looks at his next one").isEqualTo("TAKEN_OFF");
-        CLOCK.advance(Duration.ofDays(31));
+        CLOCK.advance(Duration.ofDays(179));
+        cleanup.runOnce();
+        assertThat(count("salon_work_photos WHERE id = '" + one + "' AND removed_at IS NOT NULL")).isZero();
+        CLOCK.advance(Duration.ofDays(1));
         cleanup.runOnce();
         assertThat(count("salon_work_photos WHERE id = '" + one + "' AND removed_at IS NOT NULL")).isEqualTo(1);
     }
@@ -441,7 +444,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         ok(tell(asha, one, "ME"));
         ok(remove(one));
         assertThat(jdbc.queryForObject("SELECT max(next_try_at) FROM file_deletions", java.sql.Timestamp.class).toInstant())
-                .isEqualTo(NOW.plus(Duration.ofDays(30)));
+                .isEqualTo(NOW.plus(Duration.ofDays(180)));
     }
 
     // ---------- "nude or faked" said again and again (Nikhil's S2) ----------
@@ -462,7 +465,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(alerts.hideUndecided()).isEqualTo(1);
         assertThat(alerts.hideUndecided()).isZero();
         assertThat(shown()).isEmpty();
-        assertThat(told(owner)).filteredOn(t -> t.startsWith("SALON_WORK_PHOTO_HIDDEN")).hasSize(2);
+        assertThat(told(owner)).as("he hears nothing of it before we decided").isEmpty();
         decide(one, "BACK", null);
 
         // Decided in time: nothing hides
@@ -592,7 +595,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(field(report, "note")).isEqualTo("CLZ-1042");
         assertThat(field(report, "userId")).isNull();
         assertThat(field(report, "name")).isNull();
-        assertThat(told(owner)).filteredOn(t -> t.startsWith("SALON_WORK_PHOTO_HIDDEN|")).hasSize(1);
+        assertThat(told(owner)).as("nor from us, until we decide").isEmpty();
 
         ok(post(path, mail, support));   // twice: once
         assertThat(count("salon_work_photo_reports")).isEqualTo(1);
@@ -696,6 +699,8 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
 
         assertThat(shopPhotos(ok(post(path + "/" + front + "/take-off", why, support)))).containsExactly("INSIDE " + files.get(1),
                 "INSIDE " + files.get(2));
+        assertThat(field(notShown(ok(get(path, support))).get(0), "keptUntil")).isEqualTo(NOW.plus(Duration.ofDays(180)).toString());
+        assertThat(notShown(ok(get(path, support))).get(0)).asString().doesNotContain("http");
         assertThat(shopPhotos(ok(post(path + "/" + files.get(1) + "/take-off", why, support)))).containsExactly("INSIDE " + files.get(2));
         assertThat(post(path + "/" + front + "/take-off", why, support).code()).isEqualTo("PHOTO_OVER");
         Object page = ok(get("/salons/" + salon, asha));
@@ -717,7 +722,317 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
     }
 
     private static List<String> shopPhotos(Object list) {
-        return ((List<?>) list).stream().map(p -> field(p, "kind") + " " + field(p, "id")).toList();
+        return ((List<?>) list).stream().filter(p -> Boolean.TRUE.equals(field(p, "shown"))).map(p -> field(p, "kind") + " " + field(p, "id"))
+                .toList();
+    }
+
+    private static List<?> notShown(Object list) {
+        return ((List<?>) list).stream().filter(p -> Boolean.FALSE.equals(field(p, "shown"))).toList();
+    }
+
+    // ---------- kept out of use, and locked (Pooja's P1, P2, P5) ----------
+
+    @Autowired in.apnidukan.files.service.LockedFileMover mover;
+
+    /** What this link opens now: the status storage answers. */
+    private static int opened(Object url) throws Exception {
+        try (java.net.http.HttpClient web = java.net.http.HttpClient.newHttpClient()) {
+            return web.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(url.toString())).build(),
+                    java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode();
+        }
+    }
+
+    private Object ofSalon(UUID photo) {
+        return ((List<?>) field(ok(get("/admin/salon-checks/salons/" + salon + "/photos", support)), "photos")).stream()
+                .filter(p -> field(p, "id").equals(photo.toString())).findFirst().orElseThrow();
+    }
+
+    private UUID fileOf(UUID photo) {
+        return jdbc.queryForObject("SELECT file_id FROM salon_work_photos WHERE id = ?", UUID.class, photo);
+    }
+
+    @Test
+    void oneWeTookOffHasNoLinkForAnybodyAndTheOldOnesAreDead() throws Exception {
+        UUID one = on(1);
+        Object seen = shown().get(0);
+        assertThat(opened(field(seen, "url"))).isEqualTo(200);
+        assertThat(opened(field(seen, "smallUrl"))).isEqualTo(200);
+        ok(tell(asha, one, "NOT_THEIRS"));
+        decide(one, "OFF", "COPIED");
+        assertThat(mover.runOnce()).isEqualTo(1);
+        assertThat(mover.runOnce()).as("once").isZero();
+        assertThat(opened(field(seen, "url"))).as("the link of before").isEqualTo(404);
+        assertThat(opened(field(seen, "smallUrl"))).isEqualTo(404);
+        assertThat(count("file_deletions")).isZero();
+
+        Object his = photo(mine(), 0);
+        assertThat(field(his, "state")).isEqualTo("REFUSED");
+        assertThat(field(his, "url")).isNull();
+        assertThat(field(his, "smallUrl")).isNull();
+        assertThat(get("/files/" + fileOf(one) + "/link", owner).status()).isEqualTo(404);
+        Object ours = ofSalon(one);
+        assertThat(field(ours, "url")).isNull();
+        assertThat(field(ours, "covered")).isEqualTo(false);
+        assertThat(field(ours, "locked")).isEqualTo(false);
+        assertThat(field(ours, "keptUntil")).isEqualTo(NOW.plus(Duration.ofDays(180)).toString());
+        assertThat(post("/admin/salon-checks/photos/" + one + "/show", null, support).code()).isEqualTo("PHOTO_KEPT");
+        assertThat(ok(get("/admin/salon-checks/photos/taken-off", support)).toString()).doesNotContain("http");
+
+        // He asks: a person has to look, and only then
+        ok(post(PHOTOS + "/" + one + "/reply", map("words", "I took it myself"), owner));
+        assertThat(field(team().get(0), "covered")).isEqualTo(true);
+        Object link = field(ok(post("/admin/salon-checks/photos/" + one + "/show", null, support)), "url");
+        assertThat(opened(link)).isEqualTo(200);
+        decide(one, "OFF", "COPIED");
+        assertThat(mover.runOnce()).as("our own look ends too").isEqualTo(1);
+        assertThat(opened(link)).isEqualTo(404);
+
+        // A mistake of ours: it is there again, whole
+        decide(one, "BACK", null);
+        assertThat(opened(field(shown().get(0), "url"))).isEqualTo(200);
+        assertThat(count("files WHERE locked OR kept_until IS NOT NULL")).isZero();
+    }
+
+    @Test
+    void neitherClosingTheSalonNorLeavingItWipesWhatWeKeep() throws Exception {
+        UUID taken = on(1);
+        UUID locked = on(2);
+        decide(taken, "OFF", "SEXUAL");
+        ok(post("/admin/salon-checks/photos/" + locked + "/lock", null, support));
+        UUID takenFile = fileOf(taken);
+        UUID lockedFile = fileOf(locked);
+        TestData.unlockEditing(jdbc, redis);
+        ok(post("/shops/me/close", map("version", jdbc.queryForObject("SELECT version FROM shops WHERE id = ?", Integer.class, salon)), owner));
+        assertThat(count("salon_work_photos")).isZero();
+        CLOCK.set(NOW.plus(Duration.ofDays(179)));
+        cleanup.runOnce();
+        assertThat(count("files WHERE purpose = 'WORK_PHOTO'")).isEqualTo(2);
+        CLOCK.set(NOW.plus(Duration.ofDays(181)));
+        cleanup.runOnce();
+        assertThat(count("files WHERE id = '" + takenFile + "'")).as("its time is over").isZero();
+        assertThat(count("file_deletions")).isEqualTo(1);
+        assertThat(count("files WHERE id = '" + lockedFile + "'")).as("a lock has no end but ours").isEqualTo(1);
+
+        UUID boss = boss();
+        ok(post("/admin/salon-cards/locked/" + lockedFile + "/unlock", map("why", "180 days over"), boss));
+        cleanup.runOnce();
+        assertThat(count("files WHERE id = '" + lockedFile + "'")).isZero();
+    }
+
+    private UUID boss() {
+        UUID boss = person();
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', name = 'Boss' WHERE id = ?", boss);
+        return boss;
+    }
+
+    @Test
+    void theLockWorksWhateverTheStateAndEndsInKeeping() throws Exception {
+        UUID off = on(1);
+        UUID hidden = on(2);
+        decide(off, "OFF", "SEXUAL");
+        ok(tell(asha, hidden, "NUDITY_OR_FAKE"));
+        ai = asked -> found(CardPart.PICTURE, CardRefusal.COPIED, Level.YES);
+        ok(add(uploaded(TestPictures.jpeg(3)), haircut));
+        checks.runOnce();
+        UUID refused = jdbc.queryForObject("SELECT id FROM salon_work_photos WHERE reason = 'COPIED'", UUID.class);
+        for (UUID photo : List.of(off, hidden, refused)) {
+            ok(post("/admin/salon-checks/photos/" + photo + "/lock", null, support));
+            ok(post("/admin/salon-checks/photos/" + photo + "/lock", null, support));   // twice
+            Object ours = ofSalon(photo);
+            assertThat(field(ours, "locked")).isEqualTo(true);
+            assertThat(field(ours, "url")).isNull();
+            assertThat(post("/admin/salon-checks/photos/" + photo + "/show", null, support).code()).isEqualTo("PHOTO_KEPT");
+            assertThat(post("/admin/salon-checks/photos/" + photo + "/decide", map("decision", "BACK"), support).code()).isEqualTo("PHOTO_OVER");
+        }
+        assertThat(count("salon_card_locks WHERE kind = 'WORK' AND unlocked_at IS NULL")).isEqualTo(3);
+        assertThat(count("salon_page_decisions WHERE decision = 'LOCKED'")).isEqualTo(3);
+        assertThat(count("salon_card_locks WHERE kept_until IS NULL AND picture = '" + fileOf(refused) + "'")).as("nobody saw it").isEqualTo(1);
+        assertThat(mover.runOnce()).isEqualTo(3);
+
+        // Unlocked too early: out of use all the same until its 180 days are over
+        UUID boss = boss();
+        Object list = ok(get("/admin/salon-cards/checks", boss));
+        assertThat((List<?>) field(list, "locked")).allSatisfy(l -> assertThat(field(l, "kind")).isEqualTo("WORK"));
+        ok(post("/admin/salon-cards/locked/" + fileOf(hidden) + "/unlock", map("why", "A mistake"), boss));
+        assertThat(field(ofSalon(hidden), "locked")).isEqualTo(false);
+        assertThat(field(ofSalon(hidden), "url")).isNull();
+        assertThat(field(ofSalon(hidden), "keptUntil")).isEqualTo(NOW.plus(Duration.ofDays(180)).toString());
+        CLOCK.set(NOW.plus(Duration.ofDays(181)));
+        cleanup.runOnce();
+        assertThat(count("salon_work_photos WHERE removed_at IS NULL")).as("the other two are locked").isEqualTo(2);
+    }
+
+    @Test
+    void ofNudityAndUnder18TheOwnerHearsOnlyWhenWeSaySo() throws IOException {
+        UUID one = on(1);
+        UUID two = on(2);   // before: after we took one off, a person looks at his next ones
+        UUID three = on(3);
+        ok(tell(asha, one, "UNDER_18"));
+        Object his = photo(mine(), 0);
+        assertThat(field(his, "state")).isEqualTo("CHECKING");
+        assertThat(field(his, "hiddenFor")).isNull();
+        assertThat(field(his, "canReply")).isEqualTo(false);
+        assertThat(post(PHOTOS + "/" + one + "/reply", map("words", "Why?"), owner).code()).isEqualTo("NOTHING_TO_ANSWER");
+        assertThat(field(team().get(0), "ownerTold")).isEqualTo(false);
+        String path = "/admin/salon-checks/photos/" + one;
+        assertThat(post(path + "/tell-owner", null, support).code()).as("nothing is decided").isEqualTo("NOTHING_TO_TELL");
+
+        ok(post(path + "/decide", map("decision", "OFF", "reason", "UNDER_18", "tellOwner", false), support));
+        assertThat(field(photo(mine(), 0), "state")).isEqualTo("CHECKING");
+        assertThat(told(owner)).isEmpty();
+        assertThat(field(ofSalon(one), "ownerTold")).isEqualTo(false);
+        ok(post(path + "/tell-owner", null, support));
+        assertThat(told(owner)).containsExactly("SALON_WORK_PHOTO_REFUSED|We couldn't use a photo|See why, or choose another one.");
+        assertThat(field(photo(mine(), 0), "state")).isEqualTo("REFUSED");
+        assertThat(field(photo(mine(), 0), "reason")).isEqualTo("UNDER_18");
+        assertThat(field(ofSalon(one), "ownerTold")).isEqualTo(true);
+        assertThat(post(path + "/tell-owner", null, support).code()).isEqualTo("NOTHING_TO_TELL");
+
+        // Fine after all: he never knew, so there is nothing to tell
+        ok(tell(asha, two, "NUDITY_OR_FAKE"));
+        decide(two, "BACK", null);
+        ok(tell(person(), two, "UNDER_18"));
+        ok(post("/admin/salon-checks/photos/" + two + "/lock", null, support));
+        assertThat(told(owner)).hasSize(1);
+        assertThat(field(photo(mine(), 1), "state")).as("the police may have to come first").isEqualTo("CHECKING");
+        assertThat(field(photo(mine(), 1), "url")).isNull();
+
+        // "This is me", and then something worse: he keeps what he was told
+        ok(tell(asha, three, "ME"));
+        ok(tell(person(), three, "NUDITY_OR_FAKE"));
+        assertThat(field(photo(mine(), 2), "hiddenFor")).isEqualTo("PERSON");
+    }
+
+    /** Kavya's K1: a colleague marked it fine while "Take it off" was open on another screen. */
+    @Test
+    void aScreenFromBeforeSomebodyDecidedDecidesNothing() throws Exception {
+        UUID one = on(1);
+        ok(tell(asha, one, "NOT_THEIRS"));
+        Object version = field(team().get(0), "version");
+        decide(one, "BACK", null);
+        Map<String, Object> late = map("decision", "OFF", "reason", "COPIED", "version", version);
+        assertThat(post("/admin/salon-checks/photos/" + one + "/decide", late, support).code()).isEqualTo("PHOTO_OVER");
+        assertThat(ids(shown())).containsExactly(one);
+
+        // Two at the same moment, from the same screen: one of them
+        ok(tell(person(), one, "OTHER"));
+        Object now = field(team().get(0), "version");
+        List<Reply> both = together(() -> post("/admin/salon-checks/photos/" + one + "/decide", map("decision", "BACK", "version", now), support),
+                () -> post("/admin/salon-checks/photos/" + one + "/decide", map("decision", "OFF", "reason", "COPIED", "version", now), support));
+        assertThat(both).extracting(Reply::status).containsExactlyInAnyOrder(200, 409);
+        assertThat(shown()).hasSize(both.get(0).status() == 200 ? 1 : 0);
+    }
+
+    @Test
+    void anOutsidePhotoIsLockedAlsoWhileItWaitsAndCantComeBack() throws Exception {
+        UUID front = UUID.fromString((String) field(ok(upload("SHOP_PHOTO", owner, TestPictures.jpeg(1))), "id"));
+        UUID waiting = UUID.fromString((String) field(ok(upload("SHOP_PHOTO", owner, TestPictures.jpeg(2))), "id"));
+        jdbc.update("UPDATE shops SET shop_photo_file_id = ?, shown_photo_file_id = ? WHERE id = ?", waiting, front, salon);
+        Object old = field(ok(get("/salons/" + salon, asha)), "photoUrl");
+        assertThat(opened(old)).isEqualTo(200);
+        String path = "/admin/salon-checks/salons/" + salon + "/shop-photos";
+        assertThat(post(path + "/" + front + "/lock", map("note", " "), support).status()).isEqualTo(400);
+        assertThat(notShown(ok(post(path + "/" + front + "/lock", map("note", "Mail, CLZ-1042"), support)))).extracting(p -> field(p, "id"))
+                .containsExactly(waiting.toString());
+        assertThat(field(ok(get("/salons/" + salon, asha)), "photoUrl")).isNull();
+        assertThat(mover.runOnce()).isEqualTo(1);
+        assertThat(opened(old)).as("also the link of up to two hours").isEqualTo(404);
+        Object locked = notShown(ok(post(path + "/" + waiting + "/lock", map("note", "The same"), support))).get(0);
+        assertThat(field(locked, "locked")).isEqualTo(true);
+        assertThat(field(locked, "url")).isNull();
+        assertThat(post(path + "/" + waiting + "/lock", map("note", "Again"), support).code()).isEqualTo("PHOTO_OVER");
+        assertThat(told(owner)).noneMatch(t -> t.startsWith("SALON_PHOTO_TAKEN_OFF"));
+        assertThat(count("salon_card_locks WHERE kind = 'SHOP'")).isEqualTo(2);
+        assertThat(count("shop_photos WHERE file_id = '" + waiting + "' AND state = 'SENT_BACK'")).isEqualTo(1);
+        // His own screens go on, without it, and he can't choose it again
+        ok(get("/shops/me", owner));
+        TestData.unlockEditing(jdbc, redis);
+        Reply again = put("/shops/me/photos", map("version", jdbc.queryForObject("SELECT version FROM shops WHERE id = ?", Long.class, salon),
+                "shopPhotoFileId", front), owner);
+        assertThat(again.status()).isEqualTo(400);
+        assertThat(((Map<?, ?>) again.details()).containsKey("shopPhotoFileId")).isTrue();
+    }
+
+    @Test
+    void anOutsidePhotoWeTookOffGoesAfterItsTimeAndTheSalonIsAskedForAnother() throws IOException {
+        UUID front = UUID.fromString((String) field(ok(upload("SHOP_PHOTO", owner, TestPictures.jpeg(1))), "id"));
+        jdbc.update("UPDATE shops SET shop_photo_file_id = ?, shown_photo_file_id = ? WHERE id = ?", front, front, salon);
+        ok(post("/admin/salon-checks/salons/" + salon + "/shop-photos/" + front + "/take-off", map("reason", "NOT_ALLOWED", "note", "x"), support));
+        CLOCK.set(NOW.plus(Duration.ofDays(180)));
+        cleanup.runOnce();
+        assertThat(count("files WHERE id = '" + front + "'")).isZero();
+        assertThat(count("shops WHERE id = '" + salon + "' AND shop_photo_file_id IS NULL")).isEqualTo(1);
+        ok(get("/shops/me", owner));
+        ok(get("/salons/" + salon, asha));
+    }
+
+    /** Nikhil's S4: also support people. */
+    @Test
+    void nobodyDecidesAboutTheSalonTheyWorkIn() throws IOException {
+        UUID one = on(1);
+        ok(tell(asha, one, "NUDITY_OR_FAKE"));
+        TestData.member(jdbc, salon, support, "HELPER");
+        ok(get("/admin/salon-checks/photos", support));
+        String base = "/admin/salon-checks/";
+        Map<String, Object> calls = map("photos/" + one + "/decide", map("decision", "BACK"), "photos/" + one + "/lock", null,
+                "photos/" + one + "/tell-owner", null, "photos/" + one + "/told", map("reason", "ME", "how", "EMAIL"),
+                "salons/" + salon + "/landmark/take-off", map("landmark", "x", "note", "x"),
+                "salons/" + salon + "/shop-photos/" + one + "/take-off", map("reason", "NOT_ALLOWED", "note", "x"),
+                "salons/" + salon + "/shop-photos/" + one + "/lock", map("note", "x"),
+                "women-staff/" + salon + "/hide", map("words", "x"), "prices/" + salon, map("step", "ASKED"));
+        calls.forEach((path, body) -> {
+            Reply r = post(base + path, body, support);
+            assertThat(r.status()).as(path + r.text()).isEqualTo(403);
+            assertThat(r.code()).as(path).isEqualTo("OWN_SHOP");
+        });
+        assertThat(jdbc.queryForObject("SELECT state FROM salon_work_photos", String.class)).isEqualTo("HIDDEN");
+    }
+
+    /** A service renamed after its photo was shown. */
+    @Test
+    void aServiceThatIsForChildrenNowTakesItsPhotosAlong() throws Exception {
+        UUID one = on(1);
+        UUID two = on(2);
+        ok(put(PHOTOS + "/" + two + "/service", map("serviceId", facial), owner));
+        Object renamed = ok(call(HttpMethod.PATCH, "/salon/services/" + haircut, map("version", 0, "name", "Kids haircut"), owner));
+        assertThat(field(renamed, "photosTakenOff")).isEqualTo(1);
+        assertThat(ids(shown())).containsExactly(two);
+        assertThat(told(owner)).containsExactly("SALON_WORK_PHOTO_KIDS|Photos left your page|Photos of anyone under 18 can't be shown, so we took "
+                + "the photos of \"Kids haircut\" off your page.");
+        assertThat(count("salon_work_photos WHERE id = '" + one + "' AND removed_at IS NOT NULL")).isEqualTo(1);
+        // Another name for children, another price: nothing more to take
+        Object again = ok(call(HttpMethod.PATCH, "/salon/services/" + haircut, map("version", field(renamed, "version"), "name", "Haircut for "
+                + "children"), owner));
+        assertThat(field(again, "photosTakenOff")).isEqualTo(0);
+        ok(add(uploaded(TestPictures.jpeg(1)), facial));   // nothing was wrong with the photo
+
+        // Sent at the very moment of the renaming: seen by one of the two
+        for (int i = 3; i <= 6; i++) {
+            UUID beard = service(salon, "Beard " + i, 10_000, i);
+            UUID file = uploaded(TestPictures.jpeg(i));
+            List<Reply> both = together(() -> call(HttpMethod.PATCH, "/salon/services/" + beard, map("version", 0, "name", "Child cut "
+                    + beard.toString().substring(0, 4)), owner), () -> add(file, beard));
+            ok(both.get(0));
+            assertThat(count("salon_work_photos WHERE service_id = '" + beard + "' AND removed_at IS NULL")).isZero();
+        }
+    }
+
+    /** Siddharth's N8: the photo is long gone, and that somebody told us something false of it still counts. */
+    @Test
+    void aFalseReportOutlivesThePhotoItWasAbout() throws IOException {
+        UUID one = on(1);
+        ok(tell(asha, one, "ME"));
+        decide(one, "FALSE_REPORT", null);
+        ok(remove(one));
+        CLOCK.advance(Duration.ofDays(60));
+        cleanup.runOnce();
+        UUID two = on(2);
+        assertThat(field(ok(tell(asha, two, "ME")), "hidden")).as("looked at first").isEqualTo(false);
+        CLOCK.advance(Duration.ofDays(121));
+        cleanup.runOnce();
+        cleanup.runOnce();
+        assertThat(count("salon_work_photos WHERE id = '" + one + "'")).isZero();
+        assertThat(count("salon_work_photo_reports WHERE was_false")).isZero();
     }
 
     // ---------- the end ----------
@@ -749,7 +1064,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
 
     /** From storage too. What is still open stays, however long that takes. */
     @Test
-    void refusedAndTakenOffOnesGoThirtyDaysAfterTheDecision() throws IOException {
+    void refusedOnesGoAfterThirtyDaysAndTakenOffOnesAfterAHundredAndEighty() throws IOException {
         UUID off = on(1);
         ok(tell(asha, off, "NOT_THEIRS"));
         decide(off, "OFF", "COPIED");
@@ -778,8 +1093,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
 
         CLOCK.set(NOW.plus(Duration.ofDays(30)));
         cleanup.runOnce();
-        assertThat(erasedOn(keys.get(off))).as("due now").isEqualTo(CLOCK.instant());
-        assertThat(count("salon_work_photos WHERE id = '" + off + "' AND removed_at IS NOT NULL")).isEqualTo(1);
+        assertThat(count("salon_work_photos WHERE id = '" + off + "' AND removed_at IS NOT NULL")).as("customers saw it").isZero();
         assertThat(count("files WHERE storage_key = '" + keys.get(asked) + "'")).as("still open").isEqualTo(1);
         assertThat(count("files WHERE storage_key = '" + keys.get(his) + "'")).isEqualTo(1);
         assertThat(add(uploaded(TestPictures.jpeg(1)), haircut).code()).as("the same one can't come back").isEqualTo("CARD_REFUSED");
@@ -791,6 +1105,14 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         CLOCK.set(NOW.plus(Duration.ofDays(60)));
         cleanup.runOnce();
         assertThat(count("files WHERE storage_key = '" + keys.get(asked) + "'")).as("30 days from the second decision").isZero();
+
+        CLOCK.set(NOW.plus(Duration.ofDays(180)).minusSeconds(1));
+        cleanup.runOnce();
+        assertThat(count("files WHERE storage_key = '" + keys.get(off) + "'")).isEqualTo(1);
+        CLOCK.set(NOW.plus(Duration.ofDays(180)));
+        cleanup.runOnce();
+        assertThat(erasedOn(keys.get(off))).as("due now").isEqualTo(CLOCK.instant());
+        assertThat(count("salon_work_photos WHERE id = '" + off + "' AND removed_at IS NOT NULL")).isEqualTo(1);
     }
 
     private UUID refusedOne() {

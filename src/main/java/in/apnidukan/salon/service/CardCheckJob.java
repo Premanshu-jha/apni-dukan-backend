@@ -254,7 +254,7 @@ public class CardCheckJob {
 
     private void lock(Taken t, By by, CardRefusal reason, WhyLocked why) {
         if (verdicts.locked(t, by, reason, why)) {
-            budget.lockedEmail(why, t.check().picture());
+            budget.lockedEmail(CardCheck.LockedKind.CARD, why, t.check().picture());
         }
     }
 

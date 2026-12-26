@@ -61,7 +61,7 @@ public record CantFindMessage(UUID appointmentId, Instant startsAt, UUID shopId,
      * once in 90 days. Otherwise it counts as late, however far ahead it is now: moving first would dodge the strike.
      */
     public boolean cancelAfterMoveWontCount() {
-        return movedAt != null && answer == null && free();
+        return movedAt != null && (notCounted || answer == null && free());
     }
 
     /** The same for a late cancel, once the salon had its 3 minutes: else sending and cancelling at once would always be free. */

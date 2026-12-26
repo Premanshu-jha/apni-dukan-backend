@@ -70,6 +70,11 @@ class CantFind {
             return letOff(now).isPresent();
         }
 
+        /** When it was moved from an earlier time although it was too late for that; null: it wasn't. */
+        Instant movedAt() {
+            return movedFrom == null ? null : movedFrom.movedAt();
+        }
+
         private Optional<CantFindMessage> letOff(Instant now) {
             return Optional.ofNullable(atThisTime).filter(m -> m.cancelWontCount(now))
                     .or(() -> Optional.ofNullable(movedFrom).filter(CantFindMessage::cancelAfterMoveWontCount));
@@ -78,8 +83,15 @@ class CantFind {
 
     /** One read for all: for a customer's screens and what they do. {@link Sent#NOTHING} for the others. */
     Map<UUID, Sent> sent(Collection<Appointment> bookings, Instant now) {
-        Map<UUID, Instant> starts = bookings.stream().filter(a -> a.isBooking() && a.startsAt().isAfter(now.minus(CantFindMessage.FREE_AGAIN))
-                        && (a.status() == AppointmentStatus.CONFIRMED || !now.isBefore(a.startsAt().minus(CantFindMessage.FROM))))
+        // One cancelled long before its time too: moved there from a time that was too late, the cancel counted
+        return sentEver(bookings.stream().filter(a -> a.isBooking() && a.startsAt().isAfter(now.minus(CantFindMessage.FREE_AGAIN))
+                && (a.status() == AppointmentStatus.CONFIRMED || a.status() == AppointmentStatus.CANCELLED_BY_CUSTOMER
+                || !now.isBefore(a.startsAt().minus(CantFindMessage.FROM)))).toList());
+    }
+
+    /** The same for our team, whenever they are. */
+    Map<UUID, Sent> sentEver(Collection<Appointment> bookings) {
+        Map<UUID, Instant> starts = bookings.stream().filter(Appointment::isBooking)
                 .collect(Collectors.toMap(Appointment::id, Appointment::startsAt, (one, same) -> one));
         if (starts.isEmpty()) {
             return Map.of();
