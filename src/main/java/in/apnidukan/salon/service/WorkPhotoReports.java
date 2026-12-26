@@ -62,9 +62,10 @@ public class WorkPhotoReports {
     /** 404 SALON_NOT_FOUND, PHOTO_NOT_FOUND (also one that isn't shown and they never told us of); 429 TOO_MANY_REQUESTS. */
     @Transactional
     public Reported report(UUID userId, UUID salonId, UUID photoId, PhotoReport why) {
-        shops.find(salonId).filter(s -> "SALON".equals(s.type()) && "APPROVED".equals(s.status())
-                && !reviewAccounts.hiddenFrom(userId, salonId)).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND",
-                "No such salon."));
+        if (shops.find(salonId).filter(s -> "SALON".equals(s.type()) && "APPROVED".equals(s.status())
+                && !reviewAccounts.hiddenFrom(userId, salonId)).isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No such salon.");
+        }
         requireLeft(userId);
         Photo p = photos.lock(photoId).filter(x -> x.shopId().equals(salonId) && !x.removed()).orElseThrow(WorkPhotos::noPhoto);
         Report before = photos.report(photoId, userId).orElse(null);
