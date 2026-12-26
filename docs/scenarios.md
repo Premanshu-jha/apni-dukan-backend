@@ -2571,7 +2571,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 65.2 | Somebody asks for a code or for directions meanwhile | 503 `SERVICE_BUSY` at once, no SMS, Google isn't asked | ROI `withoutRedis…`, `GlobalExceptionHandlerTest` | OK-tested |
 | 65.3 | It is back, without its data | Codes and directions within seconds, limits count again from 0 | ROI `withoutRedis…` | OK-tested |
 | 65.4 | The connection breaks ten times while people ask | Nobody gets an error | ROI `aBrokenConnection…`, `RedisGapTest` | OK-tested |
-| 65.5 | A command was sent and Redis went before it answered | We don't send it again: a code is used up at most once, a count is at most too high | `RedisGapTest` `whatWasSent…` | OK-tested |
+| 65.5 | The connection breaks while a command is on its way | Sent again for half a second: a count is at most one too high, a code is used up once | `RedisGapTest` `onlyABroken…`, ROI `aBrokenConnection…` | OK-tested |
 | 65.6 | Redis goes right after a booking SMS was sent | It isn't sent again | ROI `anSmsSent…` | OK-tested |
 | 65.7 | SMS and push wait together while Redis is gone for an hour | Push goes out; the SMS waits without losing a try, and goes when Redis is back | ROI `anSmsSent…` | OK-tested |
 | 65.8 | Redis is there but hangs | Each command waits its 500 ms; an answer takes seconds | read | INCONVENIENCE (known) |

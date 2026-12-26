@@ -22,7 +22,9 @@ import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
@@ -78,6 +80,14 @@ class RedisOutageIntegrationTest extends SalonPageTestBase {
         registry.add("app.directions.google-key", () -> "fake-routes-key");
         registry.add("app.directions.google-url", () -> "http://127.0.0.1:1/");
         registry.add("app.sms.template.booking-cancelled-by-salon", () -> "a-template");
+    }
+
+    /** Making a token asks Redis; the app has its own already. */
+    private final Map<UUID, String> tokens = new HashMap<>();
+
+    @Override
+    String token(UUID who) {
+        return tokens.computeIfAbsent(who, super::token);
     }
 
     @Autowired RateLimiter limits;
@@ -156,8 +166,6 @@ class RedisOutageIntegrationTest extends SalonPageTestBase {
     @Test
     void withoutRedisNobodyWaitsAndOnlyWhatNeedsItSaysSo() {
         ok(put("/me/directions", map("allowed", true), asha));
-        String token = token(asha);   // signs with Redis' number
-        assertThat(token).isNotBlank();
         CapturingSenders.LAST_SMS.clear();
         stopRedis();
         ok(get("/salons/" + salon, asha));   // the half second of a possible reconnect is for the first one only

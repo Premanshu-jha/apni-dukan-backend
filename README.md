@@ -6309,8 +6309,8 @@ A command without a connection is refused **at once** (`REJECT_COMMANDS`), not a
 | Booking SMS (`NotificationSendJob`) | wait, no try counted, and go out when it is back; push messages go on. **One already sent is never sent again** because it couldn't be counted |
 | Jobs and their locks | not touched: they are in Postgres (`JobLeases`) |
 
-- **A moment's break is no error.** A command that was refused, so never left, is tried again for half a second after the first refusal (`RedisGap`). After that everybody is refused at once, until one gets through. One that was sent
-  and got no answer is never repeated by us: it may have counted, or used up a code.
+- **A moment's break is no error.** A command that finds no connection, or whose connection breaks on the way, is tried again for half a second after the first refusal (`RedisGap`). After that everybody is refused at once, until
+  one gets through. One on its way may so be carried out twice (the client did that by itself before): a count is then one too high, and a code is still used up only once, the second is refused. One that got no answer in time isn't repeated.
 - After an outage the client is connected again within about 2 seconds of Redis being there (by itself it would wait up to 30).
 - Redis there but hanging: each command still waits its 500 ms.
 - After a restart without its data (as in the test): codes sent before are gone (ask for a new one), limits start from 0, sign-outs of the last 15 minutes may be forgotten.

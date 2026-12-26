@@ -12,8 +12,9 @@ import java.util.function.Supplier;
  * (RedisSettings), so they are tried again here until {@link #BRIDGED} after the first refusal: nobody notices. When Redis is really gone
  * the wait is over for everybody at once, and each later command is refused without waiting, until one gets through again.
  *
- * <p><b>Only a command that never left is tried again</b>, as the client says so of it. One that was sent and got no answer may have been
- * carried out (a count, a code used up), so it isn't repeated here.
+ * <p>Also tried again: a command that was on its way when the connection broke, as the client itself did before commands were refused. It may
+ * then be carried out twice, which nothing here minds: a count is one too high, and what may happen once only (using up a code) is given to
+ * the first and refused to the second. One that got no answer in time on a connection that stands isn't repeated.
  */
 class RedisGap {
 
@@ -46,7 +47,7 @@ class RedisGap {
                 }
                 return answer;
             } catch (RedisSystemException e) {
-                if (!neverSent(e) || !worthWaiting()) {
+                if (!cutOff(e) || !worthWaiting()) {
                     throw e;
                 }
             }
@@ -74,10 +75,10 @@ class RedisGap {
         }
     }
 
-    /** The client's own refusal ("Currently not connected. Commands are rejected."); it has no type of its own. */
-    static boolean neverSent(RedisSystemException e) {
+    /** The client's own two answers for a connection that isn't there, before and after sending; they have no type of their own. */
+    static boolean cutOff(RedisSystemException e) {
         Throwable cause = e.getCause();
         return cause != null && cause.getClass() == RedisException.class && cause.getMessage() != null
-                && cause.getMessage().contains("Commands are rejected");
+                && (cause.getMessage().contains("Commands are rejected") || cause.getMessage().equals("Connection disconnected"));
     }
 }

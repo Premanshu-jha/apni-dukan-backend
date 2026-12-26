@@ -53,9 +53,16 @@ class RedisGapTest {
         assertThat(after(2)).isEqualTo("yes");
     }
 
-    /** It may have been carried out: a count, or a code used up. */
+    /** One that was on its way when the connection broke is sent again; whatever else went wrong isn't. */
     @Test
-    void whatWasSentIsNeverSentAgain() {
+    void onlyABrokenConnectionIsTriedAgain() {
+        asked.set(0);
+        assertThat(gap.over(() -> {
+            if (asked.incrementAndGet() == 1) {
+                throw new RedisSystemException("x", new RedisException("Connection disconnected"));
+            }
+            return "yes";
+        })).isEqualTo("yes");
         for (RuntimeException e : new RuntimeException[] {new QueryTimeoutException("no answer"), new RedisSystemException("x", null),
                 new RedisSystemException("x", new io.lettuce.core.RedisCommandExecutionException("LOADING")),
                 new RedisSystemException("x", new RedisException("Connection closed"))}) {
