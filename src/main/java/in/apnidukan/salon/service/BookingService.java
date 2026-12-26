@@ -479,7 +479,7 @@ public class BookingService {
                 current.pausedAt(now) ? current.pausedUntil() : null, photo(card), current.setup().maxDaysAhead(),
                 closed, ratingSummary(ratings.totals(salonId), true), running, offerMessages,
                 null,   // licensedUntil: no salon is asked for a licence any more; older apps show no badge
-                current.lapsedAt(now),
+                current.stoppedAt(now),
                 // Kavya: the customer's earned reward here, before picking services (one read, this page only)
                 !known ? null : loyalty.rewardToShow(salonId, Loyalty.online(customerId), now)
                         .map(r -> new RewardShown(r.percent())).orElse(null), card.category(), card.level(),
@@ -516,10 +516,13 @@ public class BookingService {
                         .map(s -> new BestAt(s.serviceId(), s.name())).toList(), free, setup.woman(b));
     }
 
-    /** Null too past a hundred salons' numbers a day (OwnerNumbers): nobody choosing a salon needs that many. */
+    /**
+     * The number the owner chose for everybody, always: whoever books must see it before. One he only switched on ("Show my number",
+     * the rule of before) is null past a hundred salons a day (OwnerNumbers): nobody choosing a salon needs that many.
+     */
     private String publicNumber(UUID customerId, UUID salonId) {
-        String phone = publicNumbers.shown(salonId);
-        return phone != null && ownerNumbers.allowed(customerId, salonId) ? phone : null;
+        PublicNumberRule.Shown shown = publicNumbers.of(salonId);
+        return shown.number() != null && (shown.chosen() || ownerNumbers.allowed(customerId, salonId)) ? shown.number() : null;
     }
 
     /** Whether this salon can write to the customer; one that they stopped needs no read. */
@@ -1069,7 +1072,7 @@ public class BookingService {
                     "Less than 1 hour to go: this booking can't be moved any more. You can still cancel it.");
         }
         SalonSetups.Current current = setups.current(a.shopId());
-        // A lapsed subscription stops new bookings only: one already made may still move
+        // A lapsed subscription, or no number for customers, stops new bookings only: one already made may still move
         if (!"APPROVED".equals(salon.status()) || current.pausedAt(now)) {
             throw new ApiException(HttpStatus.CONFLICT, "SALON_NOT_BOOKABLE",
                     "The salon isn't taking online changes right now (paused, or its details are being checked "
@@ -1303,14 +1306,14 @@ public class BookingService {
     }
 
     /**
-     * 409 SALON_NOT_BOOKABLE while the salon has paused online bookings, or its subscription lapsed (read with its
-     * counters: SalonSetups).
+     * 409 SALON_NOT_BOOKABLE while the salon has paused online bookings, its subscription lapsed, or it has no number
+     * customers can call (read with its counters: SalonSetups).
      */
     private static void requireNotPaused(SalonSetups.Current current, Instant now) {
         requireNotPaused(current, now, false);
     }
 
-    /** As above; {@code moving} a booking already made: only the pause counts (a lapsed subscription doesn't). */
+    /** As above; {@code moving} a booking already made: only the pause counts. */
     private static void requireNotPaused(SalonSetups.Current current, Instant now, boolean moving) {
         if (moving ? current.pausedAt(now) : current.closedAt(now)) {
             throw new ApiException(HttpStatus.CONFLICT, "SALON_NOT_BOOKABLE",

@@ -309,15 +309,25 @@ public class FileRefService implements FileRefs {
 
     @Override
     @Transactional
+    public void releaseUntil(UUID fileId, Instant dueAt) {
+        retire(fileId, clock.instant(), dueAt);
+    }
+
+    @Override
+    @Transactional
     public Optional<String> retire(UUID fileId) {
+        Instant now = clock.instant();
+        return retire(fileId, now, now.plus(Retention.KEEP));
+    }
+
+    private Optional<String> retire(UUID fileId, Instant now, Instant dueAt) {
         return repository.findById(fileId).filter(f -> !f.isLocked()).map(f -> {
             if (f.getShopId() == null) {
                 repository.deleteById(f.getId());   // a ticket file: a person's, no shop
             } else {
                 repository.deleteByIdAndShopId(f.getId(), f.getShopId());
             }
-            Instant now = clock.instant();
-            deletions.queueRetained(f.getStorageKey(), now, now.plus(Retention.KEEP));
+            deletions.queueRetained(f.getStorageKey(), now, dueAt);
             cache.invalidate(f.getId());
             smalls.invalidate(f.getId());
             downloads.invalidate(f.getId());

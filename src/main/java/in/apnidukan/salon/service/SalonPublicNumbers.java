@@ -4,6 +4,7 @@ import in.apnidukan.common.context.NumberCodes;
 import in.apnidukan.common.context.PublicNumberConsent;
 import in.apnidukan.common.context.ShopMemberships;
 import in.apnidukan.common.error.ApiException;
+import in.apnidukan.salon.api.PublicNumberViews.Bookings;
 import in.apnidukan.salon.api.PublicNumberViews.PublicNumber;
 import in.apnidukan.salon.api.PublicNumberViews.WaitingNumber;
 import in.apnidukan.salon.repo.PublicNumberStore;
@@ -14,6 +15,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.UUID;
@@ -126,10 +128,13 @@ public class SalonPublicNumbers {
     private PublicNumber view(UUID shopId, UUID userId) {
         Optional<Answer> a = store.of(shopId).filter(x -> x.ownerId().equals(userId));
         boolean settled = a.filter(Answer::settled).isPresent();
+        boolean shown = settled && consent.numberShown(shopId);
+        boolean stopped = !shown && rule.missing(shopId);
+        LocalDate stopsOn = shown || stopped ? null : rule.stopsOn();
         return new PublicNumber(!settled, a.map(Answer::same).orElse(false), settled ? rule.number(a.get()) : null,
                 a.map(Answer::landline).orElse(false), a.filter(x -> x.next() != null).map(x -> new WaitingNumber(x.next(),
                 x.nextLandline())).orElse(null), a.map(Answer::refused).orElse(false), rule.phoneOf(userId),
-                settled && consent.numberShown(shopId));
+                shown, stopped ? Bookings.STOPPED : stopsOn != null ? Bookings.STOP_ON_A_DAY : Bookings.ON, stopsOn);
     }
 
     private Instant now() {

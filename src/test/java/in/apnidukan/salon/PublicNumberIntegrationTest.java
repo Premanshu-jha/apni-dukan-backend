@@ -18,6 +18,11 @@ class PublicNumberIntegrationTest extends SalonPageTestBase {
 
     private static final String OTHER = "9848099999";
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private List<in.apnidukan.common.context.ShopChangeListener> listeners;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactions;
+
     @Test
     void withoutAnAnswerNothingChangesAndTheSalonTakesBookings() {
         agree(owner, "2026-12-28");
@@ -27,6 +32,12 @@ class PublicNumberIntegrationTest extends SalonPageTestBase {
         assertThat(field(mine, "shown")).isEqualTo(false);
         assertThat(seen()).isNull();
         assertThat(field(ok(book()), "status")).isEqualTo("CONFIRMED");
+        // The policy that says so isn't in force here: nothing is asked of anybody yet (NumberNeededIntegrationTest)
+        assertThat(field(mine, "bookings")).isEqualTo("ON");
+        assertThat(field(mine, "stopsOn")).isNull();
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(s -> listeners.forEach(l ->
+                l.approved(salon)));
+        assertThat(count("salon_number_grace WHERE shop_id = '" + salon + "'")).as("live before the rule").isEqualTo(1);
     }
 
     @Test

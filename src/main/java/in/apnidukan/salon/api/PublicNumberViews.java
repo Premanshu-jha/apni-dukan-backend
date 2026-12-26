@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.UUID;
 
 /** "Which number can customers call?" */
@@ -21,9 +22,21 @@ public final class PublicNumberViews {
      * @param refused      our team called his landline and it wasn't the salon's: he chooses again
      * @param signInNumber for the first of the two choices
      * @param shown        customers see it: he agreed to the policy that says so too
+     * @param bookings     what comes of it for new online bookings
+     * @param stopsOn      the first day without them, India's; only with STOP_ON_A_DAY
      */
     public record PublicNumber(boolean needsAnswer, boolean sameAsSignIn, String number, boolean landline, WaitingNumber waiting,
-                               boolean refused, String signInNumber, boolean shown) {
+                               boolean refused, String signInNumber, boolean shown,
+                               Bookings bookings, LocalDate stopsOn) {
+    }
+
+    /** Whether the salon takes new online bookings, as far as its number goes; a pause or a lapsed plan is said elsewhere. */
+    public enum Bookings {
+        ON,
+        /** On, but from {@code stopsOn} not without a number. */
+        STOP_ON_A_DAY,
+        /** Off until customers see a number: not in the list; its page, walk-ins and bookings already made go on. */
+        STOPPED
     }
 
     /** @param landline our team calls it; false: a code was sent there */

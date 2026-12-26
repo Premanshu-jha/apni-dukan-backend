@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.salon.repo.PageCheckStore;
 import in.apnidukan.salon.repo.PriceAnswerStore;
+import in.apnidukan.salon.repo.WorkPhotoStore.Photo;
 import in.apnidukan.salon.repo.WorkPhotoStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -70,6 +71,7 @@ public class SalonPageCleanupJob {
         gone += all(() -> photos.purgeReports(now.minus(KEEP_REPORTS), BATCH));
         gone += all(() -> prices.purge(now.minus(KEEP_PRICE_ANSWERS), BATCH));
         gone += unusedFiles(now.minus(NEVER_SENT));
+        gone += refused(now);
         if (gone > 0) {
             log.info("Salons' pages: {} rows past their time deleted", gone);
         }
@@ -86,6 +88,19 @@ public class SalonPageCleanupJob {
             released = (int) unused.stream().filter(pictures::releaseUnused).count();
             gone += released;
         } while (unused.size() == WorkPictures.SLICE && released > 0);
+        return gone;
+    }
+
+    /** Work photos refused or taken off 30 days ago, each in a transaction of its own. */
+    private int refused(Instant now) {
+        int gone = 0;
+        List<Photo> old;
+        int erased;
+        do {
+            old = pictures.refusedLongAgo(now);
+            erased = (int) old.stream().filter(p -> pictures.eraseRefused(p, now)).count();
+            gone += erased;
+        } while (old.size() == WorkPictures.SLICE && erased > 0);
         return gone;
     }
 

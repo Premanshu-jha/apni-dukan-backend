@@ -149,7 +149,7 @@ public class SalonWebPageReads {
         WebPage page = new WebPage(card.id(), card.name(), card.area(), card.city(), card.category(),
                 rating(shown.rating()), hours(shown, stored, minute), !current.closedAt(now),
                 // A salon that takes none for another reason has no end to name
-                paused && !current.lapsedAt(now) ? current.pausedUntil() : null, SalonNotices.mapLink(card), services,
+                paused && !current.stoppedAt(now) ? current.pausedUntil() : null, SalonNotices.mapLink(card), services,
                 new WebRegistration(registrations.shown(salonId).paper()),
                 shownPhotos.front(), shownPhotos.inside(), shownPhotos.front(),
                 card(own, pictures), null,

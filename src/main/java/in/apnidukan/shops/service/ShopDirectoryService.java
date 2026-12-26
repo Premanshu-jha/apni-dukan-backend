@@ -3,6 +3,7 @@ package in.apnidukan.shops.service;
 import in.apnidukan.shops.repo.ShopPhotoStore;
 import in.apnidukan.shops.repo.BrandStore;
 import in.apnidukan.common.context.SalonLevel;
+import in.apnidukan.common.context.NumberNeeded;
 import in.apnidukan.common.context.PaymentsReady;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
@@ -71,6 +72,10 @@ public class ShopDirectoryService implements ShopDirectory {
     private static final String NOT_LAPSED = " AND NOT EXISTS (SELECT 1 FROM salon_subscriptions ss "
             + "WHERE ss.shop_id = s.id AND ss.bookable_until <= ?)";
 
+    /** Those that need a number for customers and have none. */
+    private static final String NUMBER = " AND (" + NumberNeeded.HAS + "s.id)";
+    private static final String LIVE_BEFORE = " OR " + NumberNeeded.LIVE_BEFORE + "s.id)";
+
     private static final String AFTER = " AND (ST_Distance(s.location, p.g, false), s.id) > (?, ?)";
 
     /**
@@ -99,14 +104,16 @@ public class ShopDirectoryService implements ShopDirectory {
     private final ReadCopy listReads;
     private final Clock clock;
     private final PaymentsReady payments;
+    private final NumberNeeded numbers;
     private final ShopPhotoStore photos;
     private final BrandStore brands;
 
     public ShopDirectoryService(ShopRepository shops, JdbcTemplate jdbc, ReadCopy readCopy, Clock clock,
-                                PaymentsReady payments, ShopPhotoStore photos, BrandStore brands) {
+                                PaymentsReady payments, NumberNeeded numbers, ShopPhotoStore photos, BrandStore brands) {
         this.photos = photos;
         this.brands = brands;
         this.payments = payments;
+        this.numbers = numbers;
         this.shops = shops;
         this.jdbc = jdbc;
         this.listReads = readCopy;
@@ -266,7 +273,7 @@ public class ShopDirectoryService implements ShopDirectory {
         return (counted ? sql.append(") counted") : sql).toString();
     }
 
-    /** What both parts leave out: paused and lapsed salons, test salons, and other categories than those asked for. */
+    /** What both parts leave out: salons paused, lapsed or without a number for customers, test salons, and other categories than those asked for. */
     private void narrow(StringBuilder sql, List<Object> args, boolean skipPausedSalons, boolean withTestSalons,
                         Reach reach) {
         if (skipPausedSalons) {
@@ -275,6 +282,12 @@ public class ShopDirectoryService implements ShopDirectory {
             if (payments.ready()) {
                 sql.append(NOT_LAPSED);
                 args.add(Timestamp.from(Instant.now(clock)));
+            }
+            NumberNeeded.Who who = numbers.who();
+            if (who == NumberNeeded.Who.NEW_SALONS || who == NumberNeeded.Who.EVERYBODY) {
+                sql.append(NUMBER);
+                args.add(numbers.version());
+                sql.append(who == NumberNeeded.Who.NEW_SALONS ? LIVE_BEFORE : "").append(')');
             }
         }
         if (!withTestSalons) {

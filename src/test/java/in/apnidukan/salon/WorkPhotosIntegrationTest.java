@@ -388,6 +388,60 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(count("salon_work_photos")).isEqualTo(1);
     }
 
+    /** From storage too. What is still open stays, however long that takes. */
+    @Test
+    void refusedAndTakenOffOnesGoThirtyDaysAfterTheDecision() throws IOException {
+        UUID off = on(1);
+        ok(tell(asha, off, "NOT_THEIRS"));
+        decide(off, "OFF", "COPIED");
+        UUID his = on(5);   // looked at by a person, after a take-off
+        ai = asked -> found(CardPart.PICTURE, CardRefusal.COPIED, Level.YES);
+        ok(add(uploaded(TestPictures.jpeg(2)), haircut));
+        checks.runOnce();
+        UUID refused = refusedOne();
+        ok(add(uploaded(TestPictures.jpeg(3)), haircut));
+        checks.runOnce();
+        UUID asked = jdbc.queryForObject("SELECT id FROM salon_work_photos WHERE state = 'REFUSED' AND id NOT IN (?, ?)", UUID.class, off,
+                refused);
+        ok(post(PHOTOS + "/" + asked + "/reply", map("words", "I took it myself"), owner));
+        Map<UUID, String> keys = new java.util.HashMap<>();
+        for (UUID photo : List.of(off, refused, asked, his)) {
+            keys.put(photo, jdbc.queryForObject("SELECT f.storage_key FROM files f JOIN salon_work_photos p ON p.file_id = f.id WHERE p.id = ?",
+                    String.class, photo));
+        }
+
+        CLOCK.set(NOW.plus(Duration.ofDays(29)));
+        cleanup.runOnce();
+        assertThat(count("salon_work_photos WHERE removed_at IS NOT NULL")).isZero();
+        // He takes one away himself: its bytes don't stay a year either
+        ok(call(HttpMethod.DELETE, PHOTOS + "/" + refused, null, owner));
+        assertThat(erasedOn(keys.get(refused))).isEqualTo(NOW.plus(Duration.ofDays(30)));
+
+        CLOCK.set(NOW.plus(Duration.ofDays(30)));
+        cleanup.runOnce();
+        assertThat(erasedOn(keys.get(off))).as("due now").isEqualTo(CLOCK.instant());
+        assertThat(count("salon_work_photos WHERE id = '" + off + "' AND removed_at IS NOT NULL")).isEqualTo(1);
+        assertThat(count("files WHERE storage_key = '" + keys.get(asked) + "'")).as("still open").isEqualTo(1);
+        assertThat(count("files WHERE storage_key = '" + keys.get(his) + "'")).isEqualTo(1);
+        assertThat(add(uploaded(TestPictures.jpeg(1)), haircut).code()).as("the same one can't come back").isEqualTo("CARD_REFUSED");
+
+        decide(asked, "OFF", "COPIED");
+        CLOCK.set(NOW.plus(Duration.ofDays(59)));
+        cleanup.runOnce();
+        assertThat(count("files WHERE storage_key = '" + keys.get(asked) + "'")).isEqualTo(1);
+        CLOCK.set(NOW.plus(Duration.ofDays(60)));
+        cleanup.runOnce();
+        assertThat(count("files WHERE storage_key = '" + keys.get(asked) + "'")).as("30 days from the second decision").isZero();
+    }
+
+    private UUID refusedOne() {
+        return jdbc.queryForObject("SELECT id FROM salon_work_photos WHERE state = 'REFUSED' ORDER BY place DESC LIMIT 1", UUID.class);
+    }
+
+    private java.time.Instant erasedOn(String key) {
+        return jdbc.queryForObject("SELECT next_try_at FROM file_deletions WHERE storage_key = ?", java.sql.Timestamp.class, key).toInstant();
+    }
+
     @Test
     void aLeavingOwnerTakesHisPhotosAlong() throws IOException {
         on(1);

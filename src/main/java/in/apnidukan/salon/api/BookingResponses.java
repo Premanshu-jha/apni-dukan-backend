@@ -116,7 +116,7 @@ public final class BookingResponses {
      * A salon card's busy label: "Many free times · Next free 11:30 AM", "Filling fast", "Full today".
      * @param date     the day the level is about: today while it still has bookable time, else the next day the
      *                 salon works (the app then names that day: "Tomorrow: Many free times")
-     * @param level    MANY (less than half of that day's bookable working time taken), FILLING (half or more),
+     * @param level    MANY (less than three quarters of that day's bookable working time taken), FILLING (three quarters or more),
      *                 FULL (no start free for even the shortest service)
      * @param nextFree the first free start from now on, within 7 days and the salon's booking window; null if none
      * @param nextFreeTime nextFree as "HH:mm" in India time (null with it)
@@ -219,7 +219,7 @@ public final class BookingResponses {
      * @param level         as on the card
      * @param brand         the brand our team linked it to; null for none
      * @param insidePhotoUrls its inside photos a person approved, in order, links valid for at least 15 minutes
-     * @param notTakingBookings the salon isn't taking new online bookings for now (its Clozest subscription lapsed);
+     * @param notTakingBookings the salon isn't taking new online bookings for now (its Clozest subscription lapsed, or it has no number customers can call);
      *                          the page says so instead of offering times. Bookings already made stay
      * @param saved             this customer saved it
      * @param messagesStopped   this customer stopped its reminders, wishes and offers (offerMessages is then false)

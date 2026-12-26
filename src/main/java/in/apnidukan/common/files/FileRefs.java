@@ -79,6 +79,12 @@ public interface FileRefs {
     void release(UUID fileId);
 
     /**
+     * As {@link #release}, but its bytes go from {@code dueAt} on, not a year later: a picture that was refused or taken off, which nobody
+     * may keep for long. Nothing for one that is locked away.
+     */
+    void releaseUntil(UUID fileId, java.time.Instant dueAt);
+
+    /**
      * As {@link #release}, and says where the bytes are kept until then (the storage key), for the locked copy of
      * whoever the file was about; empty if there was no such file.
      */

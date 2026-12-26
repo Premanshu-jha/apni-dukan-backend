@@ -147,8 +147,9 @@ public class SalonSetups {
      * @param version       the salon's change counter when this was read (salon_versions.version): the barbers' busy
      *                      time kept in memory (SalonCalendar) is used only while it is the same
      * @param bookableUntil when its subscription lapses; null without a subscription row
+     * @param noNumber      it needs a number customers can call, and has none (NumberNeeded)
      */
-    public record Current(Setup setup, Instant pausedUntil, UUID shopId, long version, Instant bookableUntil) {
+    public record Current(Setup setup, Instant pausedUntil, UUID shopId, long version, Instant bookableUntil, boolean noNumber) {
 
         public boolean pausedAt(Instant now) {
             return pausedUntil != null && pausedUntil.isAfter(now);
@@ -159,9 +160,14 @@ public class SalonSetups {
             return bookableUntil != null && !bookableUntil.isAfter(now);
         }
 
-        /** No new online bookings now: paused by the salon, or its subscription lapsed (moves: only the pause). */
+        /** No new online bookings, with no end to name: it lapsed, or there is no number customers can call. */
+        public boolean stoppedAt(Instant now) {
+            return noNumber || lapsedAt(now);
+        }
+
+        /** No new online bookings now: paused by the salon, or stopped (moves: only the pause). */
         public boolean closedAt(Instant now) {
-            return pausedAt(now) || lapsedAt(now);
+            return pausedAt(now) || stoppedAt(now);
         }
     }
 
@@ -269,7 +275,7 @@ public class SalonSetups {
             kept = load(shopId, version);
             cache.put(shopId, kept);
         }
-        return new Current(kept, now.pausedUntil(), shopId, now.versions().version(), now.bookableUntil());
+        return new Current(kept, now.pausedUntil(), shopId, now.versions().version(), now.bookableUntil(), now.noNumber());
     }
 
     /** The offers that still cover some active service (one whose services were all switched off offers none). */

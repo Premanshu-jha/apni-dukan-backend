@@ -159,9 +159,9 @@ public class MySalons {
         return current == null ? null : current.setup().page().priceGroup();
     }
 
-    /** Whether a live salon takes bookings; a lapsed one says so also while it is paused (it can't end that itself). */
+    /** Whether a live salon takes bookings; a stopped one says so also while it is paused (the pause's end changes nothing). */
     static SavedState state(SalonSetups.Current current, Instant now) {
-        if (current != null && current.lapsedAt(now)) {
+        if (current != null && current.stoppedAt(now)) {
             return SavedState.NOT_TAKING_BOOKINGS;
         }
         return current != null && current.pausedAt(now) ? SavedState.PAUSED : SavedState.BOOKABLE;

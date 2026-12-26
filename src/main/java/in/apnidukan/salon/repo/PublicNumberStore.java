@@ -107,7 +107,19 @@ public class PublicNumberStore {
         jdbc.update("DELETE FROM salon_public_numbers WHERE shop_id = ? AND owner_id = ?", shopId, ownerId);
     }
 
+    // ---------- salons live before the rule (NumberNeeded) ----------
+
+    public boolean liveBefore(UUID shopId) {
+        return !jdbc.queryForList("SELECT 1 FROM salon_number_grace WHERE shop_id = ?", Integer.class, shopId).isEmpty();
+    }
+
+    /** Approved before anybody could answer. */
+    public void wasLiveBefore(UUID shopId) {
+        jdbc.update("INSERT INTO salon_number_grace (shop_id) VALUES (?) ON CONFLICT DO NOTHING", shopId);
+    }
+
     public void retire(UUID shopId) {
+        jdbc.update("DELETE FROM salon_number_grace WHERE shop_id = ?", shopId);
         jdbc.update("DELETE FROM salon_public_numbers WHERE shop_id = ?", shopId);
     }
 }

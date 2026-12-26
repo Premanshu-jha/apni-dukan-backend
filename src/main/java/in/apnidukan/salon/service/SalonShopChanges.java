@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.NumberNeeded;
 import in.apnidukan.common.context.ShopChangeListener;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.error.ApiException;
@@ -67,6 +68,7 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.SalonPageStore pages;
     private final in.apnidukan.salon.repo.PageCheckStore pageChecks;
     private final in.apnidukan.salon.repo.PublicNumberStore publicNumbers;
+    private final NumberNeeded numberNeeded;
     private final in.apnidukan.salon.repo.PriceAnswerStore priceAnswers;
     private final WorkPictures workPictures;
     private final in.apnidukan.salon.repo.WorkPhotoStore workPhotoStore;
@@ -84,7 +86,7 @@ class SalonShopChanges implements ShopChangeListener {
                      in.apnidukan.salon.repo.SalonOwnCardStore cards, OwnPictures pictures, SalonPriceGroups priceGroups,
                      in.apnidukan.salon.repo.PriceGroupStore priceGroupStore,
                      in.apnidukan.salon.repo.SalonPageStore pages, in.apnidukan.salon.repo.PageCheckStore pageChecks,
-                     in.apnidukan.salon.repo.PublicNumberStore publicNumbers,
+                     in.apnidukan.salon.repo.PublicNumberStore publicNumbers, NumberNeeded numberNeeded,
                      in.apnidukan.salon.repo.PriceAnswerStore priceAnswers, WorkPictures workPictures,
                      in.apnidukan.salon.repo.WorkPhotoStore workPhotoStore, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
@@ -94,6 +96,7 @@ class SalonShopChanges implements ShopChangeListener {
         this.pages = pages;
         this.pageChecks = pageChecks;
         this.publicNumbers = publicNumbers;
+        this.numberNeeded = numberNeeded;
         this.priceAnswers = priceAnswers;
         this.workPictures = workPictures;
         this.workPhotoStore = workPhotoStore;
@@ -118,6 +121,9 @@ class SalonShopChanges implements ShopChangeListener {
     @Transactional(propagation = Propagation.MANDATORY)
     public void approved(UUID shopId) {
         priceGroups.changed(shopId);
+        if (numberNeeded.who() == NumberNeeded.Who.NOBODY) {
+            publicNumbers.wasLiveBefore(shopId);
+        }
     }
 
     @Override
@@ -294,6 +300,7 @@ class SalonShopChanges implements ShopChangeListener {
         numbers.forgetIfHeldNowhere(phones);   // MSG91's words and user ids of those no other salon holds
         priceGroupStore.forgetWords(shopId);   // what the owner wrote to us about his price group
         pages.retire(shopId);   // the salon's page, and which of the staff is a woman
+        workPictures.closing(shopId, now);
         pageChecks.retire(shopId);
         publicNumbers.retire(shopId);
         priceAnswers.retire(shopId);

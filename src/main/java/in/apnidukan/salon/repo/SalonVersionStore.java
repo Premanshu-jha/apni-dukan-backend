@@ -1,5 +1,6 @@
 package in.apnidukan.salon.repo;
 
+import in.apnidukan.common.context.NumberNeeded;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -28,16 +29,22 @@ public class SalonVersionStore {
     /**
      * @param bookableUntil when the salon's subscription lapses (salon_subscriptions, V65; no new online bookings from
      *                      then on); null without a subscription row, or while payments aren't set up (PaymentsReady)
+     * @param noNumber      it needs a number customers can call, and has none (NumberNeeded)
      */
-    public record Now(Versions versions, java.time.Instant pausedUntil, java.time.Instant bookableUntil) {
+    public record Now(Versions versions, java.time.Instant pausedUntil, java.time.Instant bookableUntil, boolean noNumber) {
     }
 
     private final JdbcTemplate jdbc;
     /** Unpaid salons take no new online bookings only while payments are set up (a safety guard, not a switch). */
     private final in.apnidukan.common.context.PaymentsReady payments;
 
-    public SalonVersionStore(JdbcTemplate jdbc, in.apnidukan.common.context.PaymentsReady payments) {
+    private static final String NO_NUMBER = "? <> 'NOBODY' AND NOT " + NumberNeeded.HAS + "s.id) AND NOT (? = 'NEW_SALONS' AND "
+            + NumberNeeded.LIVE_BEFORE + "s.id)) AS no_number";
+    private final NumberNeeded numbers;
+
+    public SalonVersionStore(JdbcTemplate jdbc, in.apnidukan.common.context.PaymentsReady payments, NumberNeeded numbers) {
         this.jdbc = jdbc;
+        this.numbers = numbers;
         this.payments = payments;
     }
 
@@ -49,13 +56,14 @@ public class SalonVersionStore {
     }
 
     /**
-     * find(), the salon's pause (salon_pauses) and its subscription's end (salon_subscriptions) in one query: a
+     * find(), the salon's pause (salon_pauses), its subscription's end (salon_subscriptions) and whether it lacks a number in one query: a
      * customer's free-time check needs them all, and the setup kept in memory under setup_version (SalonSetups) needs
      * nothing else.
      */
     public Now findWithPause(UUID shopId) {
-        return jdbc.queryForObject("SELECT v.version, v.setup_version, p.paused_until, ss.bookable_until "
-                        + "FROM (SELECT ?::uuid AS id) s "
+        String who = numbers.who().name();
+        return jdbc.queryForObject("SELECT v.version, v.setup_version, p.paused_until, ss.bookable_until, " + NO_NUMBER
+                        + " FROM (SELECT ?::uuid AS id) s "
                         + "LEFT JOIN salon_versions v ON v.shop_id = s.id LEFT JOIN salon_pauses p ON p.shop_id = s.id "
                         + "LEFT JOIN salon_subscriptions ss ON ss.shop_id = s.id",
                 (rs, i) -> {
@@ -63,8 +71,8 @@ public class SalonVersionStore {
                     java.sql.Timestamp bookable = rs.getTimestamp(4);
                     return new Now(new Versions(rs.getLong(1), rs.getLong(2)),
                             paused == null ? null : paused.toInstant(),
-                            bookable == null || !payments.ready() ? null : bookable.toInstant());
-                }, shopId);
+                            bookable == null || !payments.ready() ? null : bookable.toInstant(), rs.getBoolean(5));
+                }, who, numbers.version(), who, shopId);
     }
 
     /** findWithPause() for several salons in one statement (a page of salon cards), each by its id. */
@@ -73,17 +81,23 @@ public class SalonVersionStore {
         if (shopIds.isEmpty()) {
             return out;
         }
-        jdbc.query("SELECT s.id, v.version, v.setup_version, p.paused_until, ss.bookable_until "
-                        + "FROM unnest(?::uuid[]) AS s(id) "
+        String who = numbers.who().name();
+        jdbc.query("SELECT s.id, v.version, v.setup_version, p.paused_until, ss.bookable_until, " + NO_NUMBER
+                        + " FROM unnest(?::uuid[]) AS s(id) "
                         + "LEFT JOIN salon_versions v ON v.shop_id = s.id LEFT JOIN salon_pauses p ON p.shop_id = s.id "
                         + "LEFT JOIN salon_subscriptions ss ON ss.shop_id = s.id",
-                ps -> ps.setArray(1, ps.getConnection().createArrayOf("uuid", shopIds.toArray())),
+                ps -> {
+                    ps.setString(1, who);
+                    ps.setString(2, numbers.version());
+                    ps.setString(3, who);
+                    ps.setArray(4, ps.getConnection().createArrayOf("uuid", shopIds.toArray()));
+                },
                 (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
                     java.sql.Timestamp paused = rs.getTimestamp(4);
                     java.sql.Timestamp bookable = rs.getTimestamp(5);
                     out.put(rs.getObject(1, UUID.class), new Now(new Versions(rs.getLong(2), rs.getLong(3)),
                             paused == null ? null : paused.toInstant(),
-                            bookable == null || !payments.ready() ? null : bookable.toInstant()));
+                            bookable == null || !payments.ready() ? null : bookable.toInstant(), rs.getBoolean(6)));
                 });
         return out;
     }

@@ -246,6 +246,30 @@ public class WorkPhotoStore {
         return !jdbc.queryForList("SELECT 1 FROM files f WHERE f.id = ? AND " + UNUSED, Integer.class, fileId).isEmpty();
     }
 
+    /**
+     * Refused, or taken off by our team, and decided before then ({@code k.decided_at}). Not while anything about it is open: the owner
+     * wrote to us, or a customer did; nor one that is locked away.
+     */
+    private static final String REFUSED = " FROM salon_work_photos p LEFT JOIN salon_page_checks k ON k.id = p.check_id WHERE p.state = "
+            + "'REFUSED' AND p.removed_at IS NULL AND COALESCE(k.decided_at, p.created_at) <= ? AND COALESCE(k.state, 'REFUSED') NOT IN "
+            + "('WAITING', 'PERSON') AND NOT EXISTS (SELECT 1 FROM salon_work_photo_reports r WHERE r.photo_id = p.id AND r.verdict IS NULL) "
+            + "AND NOT EXISTS (SELECT 1 FROM files f WHERE f.id = p.file_id AND f.locked)";
+
+    public List<Photo> refusedUntil(Instant then, int most) {
+        return jdbc.query("SELECT " + COLUMNS + REFUSED + " ORDER BY p.id LIMIT ?", (rs, i) -> photo(rs), AppointmentStore.at(then), most);
+    }
+
+    /** Still so; the caller holds its row. */
+    public boolean refusedUntil(Instant then, UUID id) {
+        return !jdbc.queryForList("SELECT 1" + REFUSED + " AND p.id = ?", Integer.class, AppointmentStore.at(then), id).isEmpty();
+    }
+
+    /** All that are refused now, of a salon that closes. */
+    public List<Photo> refused(UUID shopId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p WHERE p.shop_id = ? AND p.state = 'REFUSED' AND p.removed_at IS NULL",
+                (rs, i) -> photo(rs), shopId);
+    }
+
     /** This owner's photos for this salon. Not of a closed one: those go with the rest of its files (ShopRetirement). */
     public List<Photo> ofOwner(UUID shopId, UUID ownerId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p JOIN shops s ON s.id = p.shop_id WHERE p.shop_id = ? AND p.owner_id = ? "

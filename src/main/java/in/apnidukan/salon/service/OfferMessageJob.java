@@ -180,7 +180,7 @@ public class OfferMessageJob {
             return 0;
         }
         List<BookedService> lower = lower(offer, current.setup());
-        if (current.lapsedAt(now) || lower.isEmpty() || !timeFree(offer, lower, current, now)) {
+        if (current.stoppedAt(now) || lower.isEmpty() || !timeFree(offer, lower, current, now)) {
             return finish(offer.id());
         }
         List<UUID> claimed = messages.claim(d.shopId(), day(now), most);

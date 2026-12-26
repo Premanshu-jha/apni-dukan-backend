@@ -2,6 +2,7 @@ package in.apnidukan.shops.service;
 
 import in.apnidukan.common.config.ReadCopy;
 import in.apnidukan.common.context.CityList;
+import in.apnidukan.common.context.NumberNeeded;
 import in.apnidukan.common.context.PaymentsReady;
 import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.SalonCategory;
@@ -48,6 +49,8 @@ public class CityListReads implements CityList {
     /** As ShopDirectoryService: only while payments are set up. */
     private static final String NOT_LAPSED = " AND NOT EXISTS (SELECT 1 FROM salon_subscriptions ss "
             + "WHERE ss.shop_id = l.shop_id AND ss.bookable_until <= ?)";
+    private static final String NUMBER = " AND (" + NumberNeeded.HAS + "l.shop_id)";
+    private static final String LIVE_BEFORE = " OR " + NumberNeeded.LIVE_BEFORE + "l.shop_id)";
     private static final String NOT_TEST_SALON = " AND NOT EXISTS (SELECT 1 FROM shop_members o JOIN users ou "
             + "ON ou.id = o.user_id WHERE o.shop_id = l.shop_id AND o.role = 'OWNER' AND ou.test_account)";
 
@@ -79,13 +82,15 @@ public class CityListReads implements CityList {
     private final ReadCopy reads;
     private final Clock clock;
     private final PaymentsReady payments;
+    private final NumberNeeded numbers;
     private final int seconds;
 
-    public CityListReads(ReadCopy reads, Clock clock, PaymentsReady payments,
+    public CityListReads(ReadCopy reads, Clock clock, PaymentsReady payments, NumberNeeded numbers,
                          @Value("${app.salon.list.seconds:1}") int seconds) {
         this.reads = reads;
         this.clock = clock;
         this.payments = payments;
+        this.numbers = numbers;
         this.seconds = Math.max(1, seconds);
     }
 
@@ -228,12 +233,16 @@ public class CityListReads implements CityList {
         sql.add(")");
     }
 
-    /** What is read live, so that a pause works at once: paused, lapsed and test salons are left out. */
+    /** What is read live, so that a pause works at once: salons paused, lapsed or without a number for customers, and test salons are left out. */
     private void live(Sql sql, Ask ask) {
         Timestamp now = Timestamp.from(Instant.now(clock));
         sql.add(NOT_PAUSED, now);
         if (payments.ready()) {
             sql.add(NOT_LAPSED, now);
+        }
+        NumberNeeded.Who who = numbers.who();
+        if (who == NumberNeeded.Who.NEW_SALONS || who == NumberNeeded.Who.EVERYBODY) {
+            sql.add(NUMBER, numbers.version()).add(who == NumberNeeded.Who.NEW_SALONS ? LIVE_BEFORE : "").add(")");
         }
         if (!ask.withTestSalons()) {
             sql.add(NOT_TEST_SALON);
