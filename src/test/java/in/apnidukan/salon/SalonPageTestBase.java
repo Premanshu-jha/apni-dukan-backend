@@ -96,6 +96,7 @@ abstract class SalonPageTestBase {
         TestContainers.register(registry);
         registry.add("app.card-check.on", () -> "true");
         registry.add("app.card-check.usd-per-day", () -> "5");
+        registry.add("app.policy.public-number-version", () -> "2026-12-28");
     }
 
     @Autowired Environment environment;
@@ -176,6 +177,16 @@ abstract class SalonPageTestBase {
                     UUID.randomUUID(), id, day);
         }
         return id;
+    }
+
+    /** This person agreed to this version of the partner app's policy. */
+    void agree(UUID who, String version) {
+        jdbc.update("INSERT INTO policy_consents (user_id, side, version, adult, accepted_at, ip) VALUES (?, 'PARTNER', ?, true, now(), "
+                + "'1.2.3.4') ON CONFLICT DO NOTHING", who, version);
+    }
+
+    String phone(UUID who) {
+        return jdbc.queryForObject("SELECT phone FROM users WHERE id = ?", String.class, who);
     }
 
     // ---------- the AI's answers ----------
@@ -286,7 +297,7 @@ abstract class SalonPageTestBase {
                 sessions.currentGeneration(who)).token();
     }
 
-    private static Reply read(org.springframework.http.client.ClientHttpResponse res) throws IOException {
+    static Reply read(org.springframework.http.client.ClientHttpResponse res) throws IOException {
         int status = res.getStatusCode().value();
         String text = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
         return new Reply(status, text.isBlank() ? Map.of() : JSON.readValue(text, Object.class), text);
