@@ -46,6 +46,7 @@ import in.apnidukan.salon.api.BookingResponses.TagCount;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.api.SalonPageViews.SalonAsCustomer;
+import in.apnidukan.salon.api.WorkPhotoViews.WorkPhoto;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.AppointmentCursor;
 import in.apnidukan.salon.domain.AppointmentKind;
@@ -460,8 +461,9 @@ public class BookingService {
         ShopDirectory.SalonLooks looks = shops.salonLooks(salonId);
         List<SalonSetups.Barber> people = !faces ? List.of() : current.setup().barbers().stream()
                 .filter(SalonSetups.Barber::bookable).toList();
-        List<UUID> pictures = Stream.concat(looks.insidePhotoFileIds().stream(), people.stream()
-                .map(SalonSetups.Barber::photoFileId)).filter(Objects::nonNull).distinct().toList();
+        List<UUID> work = page.photos().stream().map(PublicPage.Photo::fileId).toList();
+        List<UUID> pictures = Stream.of(looks.insidePhotoFileIds().stream(), people.stream().map(SalonSetups.Barber::photoFileId),
+                work.stream()).flatMap(x -> x).filter(Objects::nonNull).distinct().toList();
         Map<UUID, String> inside = pictures.isEmpty() ? Map.of() : files.links(pictures);   // one read for all of them
         boolean known = customerId != null;
         String phone = known ? publicNumber(customerId, salonId) : publicNumbers.shown(salonId);
@@ -484,7 +486,8 @@ public class BookingService {
                 registrations.shown(salonId), phone, phone,
                 page.priceGroup(), Says.of(page), current.setup().knownFor().stream().map(k -> new KnownForService(k.serviceId(),
                         k.name(), current.setup().icon(k.serviceId()))).toList(), goodToKnow(page, current.setup(), card.category()),
-                page.landmark(), people.stream().map(b -> person(current.setup(), b, inside, null)).toList());
+                page.landmark(), people.stream().map(b -> person(current.setup(), b, inside, null)).toList(),
+                workPhotos(page, current.setup(), inside, work.isEmpty() ? Map.of() : files.smallLinks(work)));
     }
 
     /** What is ticked and fits this kind of salon; "women staff" while one of them can be booked. */
@@ -492,6 +495,13 @@ public class BookingService {
         boolean women = setup.barbers().stream().anyMatch(b -> b.bookable() && setup.woman(b));
         return Arrays.stream(GoodToKnow.values()).filter(g -> g == GoodToKnow.WOMEN_STAFF ? women
                 : page.ticks().contains(g) && g.fits(kind)).toList();
+    }
+
+    /** One whose file went a moment ago is left out. */
+    private static List<WorkPhoto> workPhotos(PublicPage page, SalonSetups.Setup setup, Map<UUID, String> links, Map<UUID, String> small) {
+        Map<UUID, String> names = setup.services().stream().collect(Collectors.toMap(BookedService::serviceId, BookedService::name));
+        return page.photos().stream().filter(p -> links.containsKey(p.fileId())).map(p -> new WorkPhoto(p.id(), links.get(p.fileId()),
+                small.get(p.fileId()), names.get(p.serviceId()))).toList();
     }
 
     /** As customers see somebody of the staff. @param links the photos' links */

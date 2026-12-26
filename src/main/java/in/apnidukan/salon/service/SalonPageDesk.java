@@ -24,6 +24,7 @@ import in.apnidukan.salon.repo.SalonOwnCardStore;
 import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.repo.SalonPageStore.Decision;
 import in.apnidukan.salon.repo.SalonPageStore.Row;
+import in.apnidukan.salon.repo.WorkPhotoStore;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -57,12 +58,13 @@ public class SalonPageDesk {
     private final PageVerdicts verdicts;
     private final SalonOwnCardStore owners;
     private final PublicNumberStore numbers;
+    private final WorkPhotoStore photos;
     private final Notifications notifications;
     private final Clock clock;
 
     SalonPageDesk(UserDirectory users, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments,
                   SalonPageStore pages, PageCheckStore checks, PageVerdicts verdicts, SalonOwnCardStore owners,
-                  PublicNumberStore numbers, Notifications notifications, Clock clock) {
+                  PublicNumberStore numbers, WorkPhotoStore photos, Notifications notifications, Clock clock) {
         this.users = users;
         this.shops = shops;
         this.memberships = memberships;
@@ -72,13 +74,15 @@ public class SalonPageDesk {
         this.verdicts = verdicts;
         this.owners = owners;
         this.numbers = numbers;
+        this.photos = photos;
         this.notifications = notifications;
         this.clock = clock;
     }
 
     public WaitingCounts counts(UUID adminId) {
         requireSupport(adminId);
-        return new WaitingCounts(checks.openWords(), pages.womenHidden(), numbers.waiting());
+        WorkPhotoStore.Counts photo = photos.waiting();
+        return new WaitingCounts(photo.reported() + photo.checks(), checks.openWords(), pages.womenHidden(), numbers.waiting());
     }
 
     // ---------- own words ----------

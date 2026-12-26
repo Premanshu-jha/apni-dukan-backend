@@ -67,6 +67,8 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.SalonPageStore pages;
     private final in.apnidukan.salon.repo.PageCheckStore pageChecks;
     private final in.apnidukan.salon.repo.PublicNumberStore publicNumbers;
+    private final WorkPictures workPictures;
+    private final in.apnidukan.salon.repo.WorkPhotoStore workPhotoStore;
     private final Clock clock;
     /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
     private final in.apnidukan.common.context.WhatsAppNumbers numbers;
@@ -81,7 +83,8 @@ class SalonShopChanges implements ShopChangeListener {
                      in.apnidukan.salon.repo.SalonOwnCardStore cards, OwnPictures pictures, SalonPriceGroups priceGroups,
                      in.apnidukan.salon.repo.PriceGroupStore priceGroupStore,
                      in.apnidukan.salon.repo.SalonPageStore pages, in.apnidukan.salon.repo.PageCheckStore pageChecks,
-                     in.apnidukan.salon.repo.PublicNumberStore publicNumbers, Clock clock,
+                     in.apnidukan.salon.repo.PublicNumberStore publicNumbers, WorkPictures workPictures,
+                     in.apnidukan.salon.repo.WorkPhotoStore workPhotoStore, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.numbers = numbers;
         this.priceGroups = priceGroups;
@@ -89,6 +92,8 @@ class SalonShopChanges implements ShopChangeListener {
         this.pages = pages;
         this.pageChecks = pageChecks;
         this.publicNumbers = publicNumbers;
+        this.workPictures = workPictures;
+        this.workPhotoStore = workPhotoStore;
         this.registrations = registrations;
         this.cards = cards;
         this.pictures = pictures;
@@ -128,6 +133,7 @@ class SalonShopChanges implements ShopChangeListener {
         cards.forgetOwner(shopId, userId, clock.instant());
         pictures.forgetOwner(shopId, userId);
         publicNumbers.forgetOwner(shopId, userId);
+        workPictures.forgetOwner(shopId, userId, clock.instant());
     }
 
     /**
@@ -287,6 +293,7 @@ class SalonShopChanges implements ShopChangeListener {
         pages.retire(shopId);   // the salon's page, and which of the staff is a woman
         pageChecks.retire(shopId);
         publicNumbers.retire(shopId);
+        workPhotoStore.retire(shopId);   // their files go with the salon's others (retireProfileFiles)
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
         registrations.retire(shopId).ifPresent(r -> {

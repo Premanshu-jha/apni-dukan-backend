@@ -71,6 +71,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final SalonStopStore stops;
     private final SalonSaveStore saves;
     private final CardSendStore cardSends;
+    private final in.apnidukan.salon.repo.WorkPhotoStore workPhotos;
     private final SalonAdStore ads;
     private final OfferMessageStore offerMessages;
     private final SalonSummaryStore summaries;
@@ -87,7 +88,8 @@ class SalonAccountDeletion implements AccountDeletionListener {
     SalonAccountDeletion(AppointmentStore appointments, SalonStaffRepository staff, SalonAccessStore access,
                          ShopMemberships memberships, SalonNotices notices, StrikeStore strikes,
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
-                         SalonStopStore stops, SalonSaveStore saves, CardSendStore cardSends, SalonAdStore ads,
+                         SalonStopStore stops, SalonSaveStore saves, CardSendStore cardSends,
+                         in.apnidukan.salon.repo.WorkPhotoStore workPhotos, SalonAdStore ads,
                          OfferMessageStore offerMessages,
                          SalonSummaryStore summaries, PrivacyVault vault,
                          in.apnidukan.salon.repo.BirthdayStore birthdays,
@@ -100,6 +102,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         this.stops = stops;
         this.saves = saves;
         this.cardSends = cardSends;
+        this.workPhotos = workPhotos;
         this.ads = ads;
         this.offerMessages = offerMessages;
         this.summaries = summaries;
@@ -173,6 +176,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         stops.forget(userId);   // which salons' messages, or only offers, they stopped
         saves.forget(userId);
         cardSends.forget(userId);
+        workPhotos.forgetReporter(userId);
         ads.forget(userId);
         offerMessages.forget(userId);   // which salons wrote to it this week
         // The number's WhatsApp day count (read before AuthService wipes the phone)

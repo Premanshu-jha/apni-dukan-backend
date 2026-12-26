@@ -5,6 +5,7 @@ import in.apnidukan.common.notify.LockScreenName;
 import in.apnidukan.common.notify.TeamWork;
 import in.apnidukan.salon.repo.PageCheckStore;
 import in.apnidukan.salon.repo.PublicNumberStore;
+import in.apnidukan.salon.repo.WorkPhotoStore;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -23,22 +24,27 @@ public class SalonPageTeamWork implements TeamWork {
 
     static final String CHECK = "TEAM_PAGE_CHECK";
     static final String NUMBER = "TEAM_NUMBER_TO_CALL";
+    static final String PHOTO = "TEAM_PHOTO_REPORTED";
     private static final int NAME = 40;
+    /** Far more than there ever are: no flood of reports may push one out. */
+    private static final int MOST = 5_000;
     private static final String PAGE = "/salon-checks";
 
     private final PageCheckStore checks;
     private final PublicNumberStore numbers;
+    private final WorkPhotoStore photos;
     private final UserDirectory users;
 
-    SalonPageTeamWork(PageCheckStore checks, PublicNumberStore numbers, UserDirectory users) {
+    SalonPageTeamWork(PageCheckStore checks, PublicNumberStore numbers, WorkPhotoStore photos, UserDirectory users) {
         this.checks = checks;
         this.numbers = numbers;
+        this.photos = photos;
         this.users = users;
     }
 
     @Override
     public Set<String> kinds() {
-        return Set.of(CHECK, NUMBER);
+        return Set.of(CHECK, NUMBER, PHOTO);
     }
 
     @Override
@@ -58,6 +64,10 @@ public class SalonPageTeamWork implements TeamWork {
             add(out, people, NUMBER, n.shopId(), n.since(), "A landline to call",
                     LockScreenName.of(n.salonName(), NAME, "A salon") + " wants customers to call its landline. Call it once.");
         }
+        for (WorkPhotoStore.Waiting r : photos.reported(MOST)) {
+            add(out, people, PHOTO, r.photoId(), r.since(), "A customer told us about a photo",
+                    "It is a photo of " + LockScreenName.of(r.salonName(), NAME, "a salon") + ". Look at it now.");
+        }
         return out;
     }
 
@@ -69,7 +79,10 @@ public class SalonPageTeamWork implements TeamWork {
 
     @Override
     public Summary summary(String kind, int many) {
-        return NUMBER.equals(kind) ? new Summary("Landlines to call", many + " salons wait for our call.", PAGE)
-                : new Summary("Salons' pages to decide", many + " wait for a person.", PAGE);
+        return switch (kind) {
+            case NUMBER -> new Summary("Landlines to call", many + " salons wait for our call.", PAGE);
+            case PHOTO -> new Summary("Customers told us about photos", many + " photos to look at now.", PAGE);
+            default -> new Summary("Salons' pages to decide", many + " wait for a person.", PAGE);
+        };
     }
 }

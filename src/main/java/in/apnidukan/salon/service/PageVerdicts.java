@@ -5,6 +5,7 @@ import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.salon.domain.CardCheck.By;
 import in.apnidukan.salon.domain.CardCheck.WhyLocked;
+import in.apnidukan.salon.domain.CardCheck.WhyPerson;
 import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.PageCheck;
 import in.apnidukan.salon.repo.AppointmentStore;
@@ -12,6 +13,7 @@ import in.apnidukan.salon.repo.PageCheckStore;
 import in.apnidukan.salon.repo.PageCheckStore.Taken;
 import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.repo.SalonPageStore.Decision;
+import in.apnidukan.salon.repo.WorkPhotoStore;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,21 +33,24 @@ import java.util.function.BooleanSupplier;
 class PageVerdicts {
 
     static final String PAGE = "/setup/page";
+    static final String PHOTO_REFUSED = "SALON_WORK_PHOTO_REFUSED";
 
     private final AppointmentStore appointments;
     private final ShopMemberships memberships;
     private final PageCheckStore checks;
     private final SalonPageStore pages;
+    private final WorkPhotoStore photos;
     private final CardVerdicts cards;
     private final Notifications notifications;
     private final Clock clock;
 
     PageVerdicts(AppointmentStore appointments, ShopMemberships memberships, PageCheckStore checks, SalonPageStore pages,
-                 CardVerdicts cards, Notifications notifications, Clock clock) {
+                 WorkPhotoStore photos, CardVerdicts cards, Notifications notifications, Clock clock) {
         this.appointments = appointments;
         this.memberships = memberships;
         this.checks = checks;
         this.pages = pages;
+        this.photos = photos;
         this.cards = cards;
         this.notifications = notifications;
         this.clock = clock;
@@ -57,9 +62,17 @@ class PageVerdicts {
         return hold(c);
     }
 
+    /** The AI found nothing wrong. After our team took a photo of his off lately a person looks too: one cut pixel makes it another. */
     @Transactional
     public boolean passed(Taken t, By by) {
-        return hold(t.check()) && pass(t.check(), () -> checks.passed(t, by, now()));
+        PageCheck c = t.check();
+        if (!hold(c)) {
+            return false;
+        }
+        if (!c.words() && checks.takenOffSince(c.shopId(), c.ownerId(), now().minus(CardChecks.MONTH))) {
+            return checks.toPerson(t, WhyPerson.TAKEN_OFF, now());
+        }
+        return pass(c, () -> checks.passed(t, by, now()));
     }
 
     @Transactional
@@ -92,13 +105,14 @@ class PageVerdicts {
     }
 
     private boolean decided(PageCheck c, String what, UUID by, String note) {
-        pages.decided(c.shopId(), new Decision("WORDS", c.id(), what, by, note, now()));
+        pages.decided(c.shopId(), new Decision(c.words() ? "WORDS" : "PHOTO", c.words() ? c.id() : c.photo(), what, by, note, now()));
         return true;
     }
 
     private boolean hold(PageCheck c) {
         appointments.lockSalonCalendar(c.shopId());
-        boolean his = memberships.lockOwner(c.shopId(), c.ownerId()) && c.id().equals(pages.of(c.shopId()).nextCheck());
+        boolean his = memberships.lockOwner(c.shopId(), c.ownerId()) && (c.words() ? c.id().equals(pages.of(c.shopId()).nextCheck())
+                : photos.lock(c.photo()).filter(p -> !p.removed() && p.checkId().equals(c.id())).isPresent());
         if (!his) {
             checks.drop(c.id());
         }
@@ -109,6 +123,10 @@ class PageVerdicts {
         if (!write.getAsBoolean()) {
             return false;
         }
+        if (!c.words()) {
+            photos.on(c.photo());   // no message for each: he sees them on his page
+            return true;
+        }
         pages.wordsFine(c.shopId(), c.id());
         tell(c, "SALON_PAGE_WORDS_ON", "Your words are on your page", "Customers read them from now on.");
         return true;
@@ -117,6 +135,11 @@ class PageVerdicts {
     private boolean refuse(PageCheck c, CardRefusal why, BooleanSupplier write) {
         if (!write.getAsBoolean()) {
             return false;
+        }
+        if (!c.words()) {
+            photos.refused(c.photo(), why);
+            tell(c, PHOTO_REFUSED, "We couldn't use a photo", "See why, or choose another one.");
+            return true;
         }
         pages.wordsRefused(c.shopId(), c.id(), why);
         tell(c, "SALON_PAGE_WORDS_NO", "We couldn't use your words", "Your page stays as it was. See why, and write others.");

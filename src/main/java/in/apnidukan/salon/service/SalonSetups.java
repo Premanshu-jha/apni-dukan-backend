@@ -203,7 +203,7 @@ public class SalonSetups {
      * server.
      */
     static int weight(UUID shopId, Setup setup) {
-        long units = 1L + setup.services().size();
+        long units = 1L + setup.services().size() + setup.page().photos().size();
         for (SalonOffer o : setup.offers()) {
             units += 1L + o.prices().size();
         }

@@ -203,6 +203,8 @@ public class PageCheckJob {
             case PASS -> {
                 if (marks) {
                     checks.toPerson(t, WhyPerson.QR_CODE, now());
+                } else if (o.madeWithAi()) {
+                    verdicts.refused(t, by, CardRefusal.MADE_WITH_AI);
                 } else {
                     verdicts.passed(t, by);
                 }

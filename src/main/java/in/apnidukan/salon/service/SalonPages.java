@@ -19,6 +19,7 @@ import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.repo.SalonPageStore.Row;
 import in.apnidukan.salon.repo.SalonServiceItemRepository;
 import in.apnidukan.salon.repo.SalonStaffRepository;
+import in.apnidukan.salon.repo.WorkPhotoStore;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,6 +53,7 @@ public class SalonPages {
     private final ShopMemberships memberships;
     private final AppointmentStore appointments;
     private final SalonPageStore pages;
+    private final WorkPhotoStore photos;
     private final PageChecks checks;
     private final PageCheckStore checkStore;
     private final SalonServiceItemRepository services;
@@ -61,12 +63,13 @@ public class SalonPages {
     private final Clock clock;
 
     public SalonPages(SalonAccess access, ShopMemberships memberships, AppointmentStore appointments, SalonPageStore pages,
-                      PageChecks checks, PageCheckStore checkStore, SalonServiceItemRepository services, SalonStaffRepository staff,
+                      WorkPhotoStore photos, PageChecks checks, PageCheckStore checkStore, SalonServiceItemRepository services, SalonStaffRepository staff,
                       ShopDirectory shops, BookingService bookings, Clock clock) {
         this.access = access;
         this.memberships = memberships;
         this.appointments = appointments;
         this.pages = pages;
+        this.photos = photos;
         this.checks = checks;
         this.checkStore = checkStore;
         this.services = services;
@@ -103,7 +106,7 @@ public class SalonPages {
             checks.requireAllowed(shopId, userId, 1, now);
             drop(row);
             pages.begin(shopId, userId, now);
-            pages.wordsWait(shopId, words, checks.start(shopId, userId, null, words, now), userId, now);
+            pages.wordsWait(shopId, words, checks.start(shopId, userId, null, words, null, now), userId, now);
         } else if (!Objects.equals(readyLine, row.readyLine()) || !Objects.equals(words, row.ownWords()) || row.nextWords() != null) {
             drop(row);
             pages.begin(shopId, userId, now);
@@ -216,7 +219,7 @@ public class SalonPages {
     }
 
     /**
-     * "See it as a customer". Before the salon's first approval with what still waits for its check: nobody else can see it, and he
+     * "See it as a customer". Before the salon's first approval with the words and photos that still wait for their check: nobody else can see it, and he
      * wants to know how it will look.
      */
     public SalonAsCustomer asCustomer(UUID userId) {
@@ -225,6 +228,8 @@ public class SalonPages {
         if (!shops.needsEditCode(shopId)) {
             Row row = pages.of(shopId);
             page = row.nextWords() == null || row.nextRefused() != null ? page : page.withOwnWords(row.nextWords());
+            page = page.withPhotos(photos.of(shopId).stream().filter(p -> p.state() == WorkPhotoStore.State.ON
+                    || p.state() == WorkPhotoStore.State.CHECKING).map(p -> new PublicPage.Photo(p.id(), p.fileId(), p.serviceId())).toList());
         }
         return bookings.asCustomer(userId, shopId, page);
     }

@@ -235,6 +235,7 @@ public final class BookingResponses {
      * @param landmark          what is near its door; null: none
      * @param people            who works there and can be booked, the oldest first (freeThatDay is null); empty for somebody
      *                          who opened very many salons today: these are people's names and faces
+     * @param workPhotos        photos of its work, at most 12, checked, in the owner's order
      */
     public record SalonDetails(UUID id, String name, String addressLine, String area, String city, String pincode,
                                BigDecimal latitude, BigDecimal longitude, String mapLink, List<DayHours> hours,
@@ -246,13 +247,14 @@ public final class BookingResponses {
                                SalonMessages salonMessages,
                                SalonRegistrationViews.RegistrationShown registration, String phone, String publicPhone, PriceGroup priceGroup,
                                Says says, List<KnownForService> knownFor, List<GoodToKnow> goodToKnow, String landmark,
-                               List<BarberCard> people) {
+                               List<BarberCard> people, List<WorkPhotoViews.WorkPhoto> workPhotos) {
 
         public SalonDetails {
             insidePhotoUrls = List.copyOf(insidePhotoUrls);
             knownFor = List.copyOf(knownFor);
             goodToKnow = List.copyOf(goodToKnow);
             people = List.copyOf(people);
+            workPhotos = List.copyOf(workPhotos);
             hours = List.copyOf(hours);
             closedDates = List.copyOf(closedDates);
             offers = List.copyOf(offers);

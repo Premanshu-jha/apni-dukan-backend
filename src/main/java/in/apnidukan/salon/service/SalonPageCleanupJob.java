@@ -2,6 +2,7 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.salon.repo.PageCheckStore;
+import in.apnidukan.salon.repo.WorkPhotoStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -11,6 +12,8 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
 import java.util.function.IntSupplier;
 
 /** What of salons' pages is past its time goes, every hour, on one server: slices, each a short statement of its own. */
@@ -20,16 +23,28 @@ public class SalonPageCleanupJob {
     static final int BATCH = 5_000;
     /** The checks, which hold no picture and no words: a little longer than the limits look back, as the cards'. */
     static final Duration KEEP_CHECKS = SalonCardCleanupJob.KEEP_CHECKS;
+    /** A photo its owner took away: the row, which has no picture. */
+    static final Duration KEEP_REMOVED = Duration.ofDays(40);
+    /** The same when it was refused, hidden or taken off: the same picture can't come back for so long. */
+    static final Duration KEEP_BAD = Duration.ofDays(365);
+    /** What a customer told us of a photo, once we decided: so long an earlier false report counts. */
+    static final Duration KEEP_REPORTS = Duration.ofDays(180);
+    static final Duration NEVER_SENT = Duration.ofDays(1);
     private static final Duration MAX_ROUND = Duration.ofMinutes(10);
     private static final Logger log = LoggerFactory.getLogger(SalonPageCleanupJob.class);
 
     private final PageCheckStore checks;
+    private final WorkPhotoStore photos;
+    private final WorkPictures pictures;
     private final JobLeases leases;
     private final Clock clock;
     private final boolean jobs;
 
-    public SalonPageCleanupJob(PageCheckStore checks, JobLeases leases, Clock clock, @Value("${app.jobs.enabled:true}") boolean jobs) {
+    public SalonPageCleanupJob(PageCheckStore checks, WorkPhotoStore photos, WorkPictures pictures, JobLeases leases, Clock clock,
+                               @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.checks = checks;
+        this.photos = photos;
+        this.pictures = pictures;
         this.leases = leases;
         this.clock = clock;
         this.jobs = jobs;
@@ -46,9 +61,25 @@ public class SalonPageCleanupJob {
     public int runOnce() {
         Instant now = clock.instant();
         int gone = all(() -> checks.purge(now.minus(KEEP_CHECKS), BATCH));
+        gone += all(() -> photos.purge(now.minus(KEEP_REMOVED), now.minus(KEEP_BAD), BATCH));
+        gone += all(() -> photos.purgeReports(now.minus(KEEP_REPORTS), BATCH));
+        gone += unusedFiles(now.minus(NEVER_SENT));
         if (gone > 0) {
             log.info("Salons' pages: {} rows past their time deleted", gone);
         }
+        return gone;
+    }
+
+    /** Uploads that were never sent, each in a transaction of its own. */
+    private int unusedFiles(Instant before) {
+        int gone = 0;
+        List<UUID> unused;
+        int released;
+        do {
+            unused = pictures.unused(before);
+            released = (int) unused.stream().filter(pictures::releaseUnused).count();
+            gone += released;
+        } while (unused.size() == WorkPictures.SLICE && released > 0);
         return gone;
     }
 

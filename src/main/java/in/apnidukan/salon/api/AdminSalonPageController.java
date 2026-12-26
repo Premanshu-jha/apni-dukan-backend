@@ -3,13 +3,18 @@ package in.apnidukan.salon.api;
 import in.apnidukan.common.context.CurrentUserProvider;
 import in.apnidukan.salon.api.PublicNumberViews.CalledNumber;
 import in.apnidukan.salon.api.PublicNumberViews.NumberToCall;
+import in.apnidukan.salon.api.SalonPageViews.Decided;
 import in.apnidukan.salon.api.SalonPageViews.HideWomen;
 import in.apnidukan.salon.api.SalonPageViews.NoWords;
 import in.apnidukan.salon.api.SalonPageViews.Note;
 import in.apnidukan.salon.api.SalonPageViews.TeamWomen;
 import in.apnidukan.salon.api.SalonPageViews.TeamWords;
 import in.apnidukan.salon.api.SalonPageViews.WaitingCounts;
+import in.apnidukan.salon.api.WorkPhotoViews.DecidePhoto;
+import in.apnidukan.salon.api.WorkPhotoViews.TeamPhoto;
+import in.apnidukan.salon.api.WorkPhotoViews.TeamPhotos;
 import in.apnidukan.salon.service.SalonPageDesk;
+import in.apnidukan.salon.service.WorkPhotoDesk;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -27,16 +32,59 @@ import java.util.UUID;
 public class AdminSalonPageController {
 
     private final SalonPageDesk desk;
+    private final WorkPhotoDesk photos;
     private final CurrentUserProvider currentUser;
 
-    public AdminSalonPageController(SalonPageDesk desk, CurrentUserProvider currentUser) {
+    public AdminSalonPageController(SalonPageDesk desk, WorkPhotoDesk photos, CurrentUserProvider currentUser) {
         this.desk = desk;
+        this.photos = photos;
         this.currentUser = currentUser;
     }
 
     @GetMapping("/counts")
     public WaitingCounts counts() {
         return desk.counts(me());
+    }
+
+    /** Work photos to decide on, the soonest due first, at most 50. */
+    @GetMapping("/photos")
+    public TeamPhotos photos() {
+        return photos.waiting(me());
+    }
+
+    /** What we took or kept off in the last 30 days: BACK undoes it. */
+    @GetMapping("/photos/taken-off")
+    public TeamPhotos takenOff() {
+        return photos.takenOff(me());
+    }
+
+    @GetMapping("/salons/{shopId}/photos")
+    public TeamPhotos photosOf(@PathVariable UUID shopId) {
+        return photos.ofSalon(me(), shopId);
+    }
+
+    /** Everything our team decided about this salon's page. */
+    @GetMapping("/salons/{shopId}/decisions")
+    public List<Decided> decisions(@PathVariable UUID shopId) {
+        return photos.decisions(me(), shopId);
+    }
+
+    /** One the list doesn't show, after a warning. */
+    @PostMapping("/photos/{id}/show")
+    public TeamPhoto show(@PathVariable UUID id) {
+        return photos.show(me(), id);
+    }
+
+    /** 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: somebody else decided this; 400 for OFF without a reason. */
+    @PostMapping("/photos/{id}/decide")
+    public TeamPhotos decide(@PathVariable UUID id, @Valid @RequestBody DecidePhoto body) {
+        return photos.decide(me(), id, body.decision(), body.reason());
+    }
+
+    /** Nobody may see it any more: off and locked away, by the written procedure. */
+    @PostMapping("/photos/{id}/lock")
+    public TeamPhotos lock(@PathVariable UUID id) {
+        return photos.lock(me(), id);
     }
 
     /** Owners' own words a person must decide on. */

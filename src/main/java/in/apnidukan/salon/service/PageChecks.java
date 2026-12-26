@@ -3,6 +3,7 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.salon.domain.CardCheck;
+import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.PageCheck;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.CardCheckStore;
@@ -81,10 +82,11 @@ class PageChecks {
      * Before the salon's first approval it only waits: nobody could see it yet, and made-up salons don't use up the day's money.
      *
      * @param photo null: his own words, then {@code words} says which
+     * @param known why it can't be used, when that is plain without looking; he can still ask our team
      */
-    UUID start(UUID shopId, UUID ownerId, UUID photo, String words, Instant now) {
-        PageCheck check = new PageCheck(UUID.randomUUID(), shopId, ownerId, photo, CardCheck.State.WAITING, null, null, now, null, null,
-                null, null);
+    UUID start(UUID shopId, UUID ownerId, UUID photo, String words, CardRefusal known, Instant now) {
+        PageCheck check = new PageCheck(UUID.randomUUID(), shopId, ownerId, photo, known == null ? CardCheck.State.WAITING
+                : CardCheck.State.REFUSED, null, known, now, null, null, null, known == null ? null : now);
         checks.add(check, CardChecks.print(words), shops.needsEditCode(shopId) ? now : null);
         return check.id();
     }
