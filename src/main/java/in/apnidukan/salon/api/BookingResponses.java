@@ -13,6 +13,8 @@ import in.apnidukan.salon.domain.CancelReasonCode;
 import in.apnidukan.salon.domain.GoodToKnow;
 import in.apnidukan.salon.domain.PaidMore;
 import in.apnidukan.salon.domain.PublicPage;
+import in.apnidukan.salon.api.CantFindViews.CantFind;
+import in.apnidukan.salon.api.CantFindViews.CantFindCard;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.domain.BookedService;
@@ -468,6 +470,7 @@ public final class BookingResponses {
      * @param landmark         what is near its door, the same way
      * @param priceQuestion    "Did you pay more?", to ask with the rating; null: not asked (a "from" price, a walk-in, not
      *                         completed, too late to rate), and in lists
+     * @param cantFind         "I can't find the salon"; null for a walk-in visit
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -478,7 +481,7 @@ public final class BookingResponses {
                               MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
                               String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode,
-                              String publicPhone, String landmark, PriceQuestion priceQuestion) {
+                              String publicPhone, String landmark, PriceQuestion priceQuestion, CantFind cantFind) {
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
@@ -487,7 +490,7 @@ public final class BookingResponses {
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
                     lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark,
-                    priceQuestion);
+                    priceQuestion, cantFind);
         }
 
         /** How to find and call the salon. */
@@ -496,14 +499,14 @@ public final class BookingResponses {
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
                     createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, itsPhone, itsLandmark,
-                    priceQuestion);
+                    priceQuestion, cantFind);
         }
 
         public BookingView withPriceQuestion(PriceQuestion q) {
             return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
                     createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
-                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark, q);
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark, q, cantFind);
         }
     }
 
@@ -681,9 +684,12 @@ public final class BookingResponses {
      * @param removed      a delta's appointment ids that are no longer on this board (moved to another day or barber,
      *                     a removed block): drop them if shown; null in full answers
      * @param mayAddWalkIns whether the caller may add walk-ins: the owner, and those he gave it to
+     * @param cantFind     customers who can't find the salon, all of them, the first sent first (none on another day than today);
+     *                     null: as in the answer before (a delta in which nothing changed)
      */
     public record DayView(LocalDate date, List<BarberColumn> barbers, UUID myStaffId, boolean full, String seq,
-                          long setupVersion, List<AppointmentView> changed, List<UUID> removed, boolean mayAddWalkIns) {
+                          long setupVersion, List<AppointmentView> changed, List<UUID> removed, boolean mayAddWalkIns,
+                          List<CantFindCard> cantFind) {
     }
 
     /**

@@ -44,6 +44,7 @@ import in.apnidukan.salon.api.BookingResponses.ServiceLine;
 import in.apnidukan.salon.api.BookingResponses.Slot;
 import in.apnidukan.salon.api.BookingResponses.Slots;
 import in.apnidukan.salon.api.BookingResponses.TagCount;
+import in.apnidukan.salon.api.CantFindViews;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferPriceView;
 import in.apnidukan.salon.api.SalonOfferResponses.OfferView;
 import in.apnidukan.salon.api.SalonPageViews.SalonAsCustomer;
@@ -56,6 +57,7 @@ import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.Availability.BarberDay;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.CancelReasonCode;
+import in.apnidukan.salon.domain.CantFindMessage;
 import in.apnidukan.salon.domain.GoodToKnow;
 import in.apnidukan.salon.domain.Interval;
 import in.apnidukan.salon.domain.PublicPage;
@@ -192,6 +194,7 @@ public class BookingService {
     private final PublicNumberRule publicNumbers;
     private final OwnerNumbers ownerNumbers;
     private final PriceAnswerStore priceAnswers;
+    private final CantFind cantFind;
     /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
     private final Loyalty loyalty;
     private final int readsPerMinute;
@@ -213,7 +216,7 @@ public class BookingService {
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
                           SalonRegistrations registrations, PublicNumberRule publicNumbers, OwnerNumbers ownerNumbers,
-                          PriceAnswerStore priceAnswers,
+                          PriceAnswerStore priceAnswers, CantFind cantFind,
                           in.apnidukan.common.context.SalonLinks links,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
@@ -225,6 +228,7 @@ public class BookingService {
         this.publicNumbers = publicNumbers;
         this.ownerNumbers = ownerNumbers;
         this.priceAnswers = priceAnswers;
+        this.cantFind = cantFind;
         this.cities = cities;
         this.memberships = memberships;
         this.reviewAccounts = reviewAccounts;
@@ -636,7 +640,9 @@ public class BookingService {
         Appointment movingOne = moving == null ? null
                 : mine(customerId, appointments.find(moving).filter(a -> salonId.equals(a.shopId())));
         // Cancelled, done, missed or started: it can't move, so it has no free times (as reschedule answers)
-        if (movingOne != null) {
+        // After nobody answered "I can't find the salon" it still can, to a later time (CantFind)
+        boolean later = movingOne != null && cantFind.mayMoveLater(movingOne, now);
+        if (movingOne != null && !later) {
             requireChangeable(movingOne, now);
         }
         UUID except = movingOne == null ? null : movingOne.id();
@@ -670,7 +676,8 @@ public class BookingService {
                 .map(DayBusyView::of).toList();
         List<Instant> starts = day == null ? List.of()
                 : Availability.starts(except == null ? calendar.setupDays(current, barbers, date)
-                        : SalonCalendar.daysFrom(barbers, date, movingRows), length, day.start(), day.end());
+                        : SalonCalendar.daysFrom(barbers, date, movingRows), length, day.start(), day.end()).stream()
+                        .filter(t -> !later || t.isAfter(movingOne.startsAt())).toList();
         List<SalonOffer> running = setup.offersFrom(date);   // from memory with the setup: no read
         // A booking being moved is priced as the move will price it: from the prices it was booked at
         List<BookedService> base = booked.isEmpty() ? chosen : listPrices(booked);
@@ -1039,7 +1046,8 @@ public class BookingService {
         Appointment a = lockMine(customerId, bookingId);
         Instant now = now();
         requireChangeable(a, now);
-        boolean late = now.isAfter(lateCancelFrom(a));
+        // Not when nobody answered that they can't find the salon, once in 90 days
+        boolean late = now.isAfter(lateCancelFrom(a)) && !cantFind.letOffCancel(a, now);
         if (!appointments.close(a.id(), AppointmentStatus.CANCELLED_BY_CUSTOMER, null, now)) {
             throw SalonDayService.wrongStatus("It was changed in the meantime. Reload.");
         }
@@ -1072,8 +1080,13 @@ public class BookingService {
         ShopCard salon = shops.findForBooking(shopId).orElseThrow();   // see ShopDirectory.findForBooking
         Appointment a = lockMine(customerId, bookingId);
         Instant now = now();
-        requireChangeable(a, now);
-        if (Duration.between(now, a.startsAt()).compareTo(LATE_CANCEL) < 0) {
+        boolean later = cantFind.mayMoveLater(a, now);   // the one exception to the two rules below
+        if (!later) {
+            requireChangeable(a, now);
+        } else if (!newStart.isAfter(a.startsAt())) {
+            throw outsideWindow("Choose a later time than your booking's.");
+        }
+        if (!later && Duration.between(now, a.startsAt()).compareTo(LATE_CANCEL) < 0) {
             // Otherwise moving first, then cancelling more than an hour ahead, would dodge the late-cancel strike
             throw new ApiException(HttpStatus.CONFLICT, "TOO_LATE_TO_MOVE",
                     "Less than 1 hour to go: this booking can't be moved any more. You can still cancel it.");
@@ -1154,6 +1167,9 @@ public class BookingService {
         if (!repriced.equals(booked)) {
             appointments.reprice(a.id(), repriced);
         }
+        if (later) {
+            cantFind.movedLater(a, now);
+        }
         Appointment moved = appointments.find(a.id()).orElseThrow();
         appointments.event(a.id(), now, customerId, "RESCHEDULED", a.startsAt() + " -> " + newStart);
         if (!moved.staffId().equals(a.staffId())) {
@@ -1191,6 +1207,18 @@ public class BookingService {
         }
         alerts.on(a.id(), a.shopId(), a.startsAt(), now);
         return view(a, now);
+    }
+
+    /**
+     * "I can't find the salon": the salon is told. Again: nothing changes, or once more after 3 minutes without an answer. 409
+     * WRONG_STATUS with details.reason TOO_EARLY, HELD_OVER or CHANGED.
+     */
+    @Transactional
+    public BookingView sendCantFind(UUID customerId, UUID bookingId) {
+        Appointment a = lockMine(customerId, bookingId);
+        Instant now = now();
+        cantFind.send(a, now);
+        return view(a, now).withSalon(publicNumbers.shown(a.shopId()), setups.of(a.shopId()).page().landmark());
     }
 
     // ---------- rules ----------
@@ -1558,11 +1586,14 @@ public class BookingService {
         Map<UUID, Integer> rewarded = loyalty.percents(booked);
         // Kavya: when a held reward stops being valid (read only for visits priced with one)
         Map<UUID, Instant> rewardEnds = loyalty.heldEnds(rewarded.keySet());
+        Map<UUID, CantFindMessage> lost = cantFind.of(list, now);   // one read, none while it is too early for all of them
         return list.stream().map(a -> {
             ShopCard s = salons.get(a.shopId());
             List<BookedService> lines = booked.getOrDefault(a.id(), List.of());
             boolean changeable = a.status() == AppointmentStatus.CONFIRMED && now.isBefore(a.startsAt());
-            boolean movable = changeable && "APPROVED".equals(s.status()) && !pausedNow.get(s.id())
+            boolean takesChanges = "APPROVED".equals(s.status()) && !pausedNow.get(s.id());
+            CantFindMessage m = lost.get(a.id());
+            boolean movable = changeable && takesChanges
                     && Duration.between(now, a.startsAt()).compareTo(LATE_CANCEL) >= 0;
             return new BookingView(a.id(), a.bookingNo(), s.id(), s.name(),
                     s.fullAddress(), SalonNotices.mapLink(s),
@@ -1572,7 +1603,8 @@ public class BookingService {
                     lines.stream().anyMatch(BookedService::priceIsFrom), a.startsAt(), a.endsAt(),
                     a.startsAt().plus(SalonDayService.LATE_ALLOWANCE), a.status(),
                     a.status() == AppointmentStatus.CONFIRMED ? a.startCode() : null,
-                    a.cancelReason(), changeable, movable, a.createdAt(), lateCancelFrom(a),
+                    a.cancelReason(), changeable, movable, a.createdAt(),
+                    m != null && m.cancelWontCount(now) ? a.startsAt() : lateCancelFrom(a),
                     a.status() == AppointmentStatus.CONFIRMED && alertOn.contains(a.id()),
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
@@ -1582,7 +1614,8 @@ public class BookingService {
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
                     ahead(a) && a.barberChanged(),
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
-                    BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null, null)
+                    BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null, null,
+                    a.isBooking() ? CantFindViews.CantFind.of(a, m, now, takesChanges) : null)
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

@@ -70,6 +70,7 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.PublicNumberStore publicNumbers;
     private final NumberNeeded numberNeeded;
     private final in.apnidukan.salon.repo.PriceAnswerStore priceAnswers;
+    private final in.apnidukan.salon.repo.CantFindStore cantFind;
     private final WorkPictures workPictures;
     private final in.apnidukan.salon.repo.WorkPhotoStore workPhotoStore;
     private final Clock clock;
@@ -87,7 +88,8 @@ class SalonShopChanges implements ShopChangeListener {
                      in.apnidukan.salon.repo.PriceGroupStore priceGroupStore,
                      in.apnidukan.salon.repo.SalonPageStore pages, in.apnidukan.salon.repo.PageCheckStore pageChecks,
                      in.apnidukan.salon.repo.PublicNumberStore publicNumbers, NumberNeeded numberNeeded,
-                     in.apnidukan.salon.repo.PriceAnswerStore priceAnswers, WorkPictures workPictures,
+                     in.apnidukan.salon.repo.PriceAnswerStore priceAnswers, in.apnidukan.salon.repo.CantFindStore cantFind,
+                     WorkPictures workPictures,
                      in.apnidukan.salon.repo.WorkPhotoStore workPhotoStore, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.numbers = numbers;
@@ -98,6 +100,7 @@ class SalonShopChanges implements ShopChangeListener {
         this.publicNumbers = publicNumbers;
         this.numberNeeded = numberNeeded;
         this.priceAnswers = priceAnswers;
+        this.cantFind = cantFind;
         this.workPictures = workPictures;
         this.workPhotoStore = workPhotoStore;
         this.registrations = registrations;
@@ -304,6 +307,7 @@ class SalonShopChanges implements ShopChangeListener {
         pageChecks.retire(shopId);
         publicNumbers.retire(shopId);
         priceAnswers.retire(shopId);
+        cantFind.retire(shopId);
         workPhotoStore.retire(shopId);   // their files go with the salon's others (retireProfileFiles)
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();

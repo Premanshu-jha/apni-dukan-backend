@@ -463,6 +463,11 @@ public class AppointmentStore {
         return codes;
     }
 
+    /** Something that stands on it changed elsewhere (CantFind): the salon's screens read it again. The booking is locked. */
+    public void touch(UUID id) {
+        jdbc.update("UPDATE appointments SET change_seq = change_seq WHERE id = ?", id);
+    }
+
     public Optional<Appointment> find(UUID id) {
         return jdbc.query("SELECT " + COLUMNS + " FROM appointments WHERE id = ?", ROW, id).stream().findFirst();
     }

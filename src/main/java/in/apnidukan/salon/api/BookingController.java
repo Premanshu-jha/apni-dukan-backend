@@ -192,6 +192,12 @@ public class BookingController {
     public record KeepBarber(@jakarta.validation.constraints.NotNull UUID barberId) {
     }
 
+    /** "I can't find the salon", from 30 minutes before until the kept time ends. 409 WRONG_STATUS (details.reason). */
+    @PostMapping("/api/v1/bookings/{id}/cant-find")
+    public BookingView cantFind(@PathVariable UUID id) {
+        return bookings.sendCantFind(me(), id);
+    }
+
     /** Move to another free start. */
     @PostMapping("/api/v1/bookings/{id}/reschedule")
     public BookingView reschedule(@PathVariable UUID id, @Valid @RequestBody Reschedule body) {

@@ -32,7 +32,7 @@ public final class TestData {
                 + "changed_at = NULL, changed_by = NULL");
         jdbc.update("UPDATE app_update_settings SET min_version_code = NULL, store_version_code = NULL, version = 0, "
                 + "changed_at = NULL, changed_by = NULL");
-        for (String table : new String[] {"directions_yes", "salon_price_answers", "salon_price_checks", "salon_work_photo_reports", "salon_work_photos", "salon_public_numbers", "salon_number_grace", "salon_page_decisions", "salon_page_checks", "salon_women_staff", "salon_pages",
+        for (String table : new String[] {"directions_yes", "salon_cant_find", "salon_cant_find_free", "salon_price_answers", "salon_price_checks", "salon_work_photo_reports", "salon_work_photos", "salon_public_numbers", "salon_number_grace", "salon_page_decisions", "salon_page_checks", "salon_women_staff", "salon_pages",
                 "salon_price_suggestions", "salon_price_group_notes", "salon_price_group_events", "salon_price_groups",
                 "whatsapp_thanked", "whatsapp_salon_holds", "whatsapp_day_slots",
                 "whatsapp_day_people", "whatsapp_events", "whatsapp_words", "whatsapp_user_ids", "whatsapp_pauses",

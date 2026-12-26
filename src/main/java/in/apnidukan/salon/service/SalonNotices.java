@@ -13,6 +13,7 @@ import in.apnidukan.common.notify.Notifications.Notice;
 import in.apnidukan.common.notify.Notifications.Text;
 import in.apnidukan.salon.domain.Appointment;
 import in.apnidukan.salon.domain.BookedService;
+import in.apnidukan.salon.domain.CantFindMessage;
 import in.apnidukan.salon.domain.SalonStaff;
 import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.AppointmentStore;
@@ -363,6 +364,57 @@ public class SalonNotices {
                     .in("SALON_WALK_IN_CANCELLED_CHAIR", Map.of("time", TIME.format(a.startsAt()),
                             "guest", guest.value(), "reason", reason)));
         }
+    }
+
+    /**
+     * A customer can't find the salon: its owner, helpers and the booking's barber are told, in the app and by push.
+     * @param noAnswerAt when to tell the customer that nobody answered, unless somebody does before; null: never
+     */
+    public void cantFind(Appointment a, List<BookedService> services, ShopCard salon, Instant now, Instant noAnswerAt) {
+        withdrawCantFind(a.id());   // sent again: what hasn't gone out yet goes only once
+        Who who = customer(a);
+        List<Notice> out = new ArrayList<>();
+        for (Notice n : salonNotices(a, logins(List.of(a.staffId())), CANT_FIND, who.english() + " can't find your salon",
+                TIME.format(a.startsAt()) + ", " + names(services) + ". Tap to answer.", Map.of(), a.customerId(), now,
+                Text.of(CANT_FIND, Map.of("who", who.value(), "time", TIME.format(a.startsAt()), "services", names(services))))) {
+            // About the booking, so that an answer, a start or a cancel takes back what is still waiting
+            out.add(new Notice(n.userId(), n.type(), a.id(), n.sendAt(), n.title(), n.body(), n.url(), Map.of(), n.aboutUserId(), n.text()));
+        }
+        if (noAnswerAt != null) {
+            out.add(new Notice(a.customerId(), CANT_FIND_NO_ANSWER, a.id(), noAnswerAt, "The salon hasn't answered yet",
+                    "Open your booking at " + salon.name() + " to see what you can do.", url(a), Map.of())
+                    .in(CANT_FIND_NO_ANSWER, Map.of("salon", salon.name())));
+        }
+        notifications.queueAll(out);
+    }
+
+    private static final String CANT_FIND = "SALON_CANT_FIND";
+    private static final String CANT_FIND_NO_ANSWER = "CANT_FIND_NO_ANSWER";
+
+    private void withdrawCantFind(UUID bookingId) {
+        notifications.cancelPending(bookingId, CANT_FIND);
+        notifications.cancelPending(bookingId, CANT_FIND_NO_ANSWER);
+    }
+
+    public void cantFindAnswered(Appointment a, ShopCard salon, CantFindMessage.Answer answer, Instant now) {
+        withdrawCantFind(a.id());
+        boolean out = answer == CantFindMessage.Answer.COMING_OUT;
+        notifications.queue(new Notice(a.customerId(), "CANT_FIND_ANSWERED", a.id(), now,
+                out ? "The salon is coming out" : "The salon will call you",
+                salon.name() + (out ? ": stay where you are." : ": keep your phone near."), url(a), Map.of())
+                .in("CANT_FIND_" + answer.name(), Map.of("salon", salon.name())));
+    }
+
+    /** Missed after nobody answered: instead of noShows(), for those it doesn't count for. No SMS: that text says it counts. */
+    public void missedNotCounted(List<Appointment> bookings, java.util.function.Function<UUID, ShopCard> salonOf, Instant now) {
+        notifications.cancelPendingAll(bookings.stream().map(Appointment::id).toList());
+        notifications.queueAll(bookings.stream().map(a -> {
+            ShopCard salon = salonOf.apply(a.shopId());
+            return new Notice(a.customerId(), "CANT_FIND_NOT_COUNTED", a.id(), now, "This doesn't count as missed",
+                    "Nobody at " + salon.name() + " answered your message, so your booking at " + TIME.format(a.startsAt())
+                            + " doesn't count as missed.", url(a), Map.of())
+                    .in("CANT_FIND_NOT_COUNTED", Map.of("salon", salon.name(), "time", TIME.format(a.startsAt())));
+        }).toList());
     }
 
     /** Someone left the salon or lost their sign-in: their salon messages go. */
