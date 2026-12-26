@@ -231,7 +231,9 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
     /** Only mass and machine emails have one of these (a newsletter's, a list's, Outlook's on its own automatic ones, a report's). */
     private static final List<String> MACHINES = List.of("List-Unsubscribe", "List-Post", "List-Help", "List-Subscribe", "Mailing-List",
             "X-Auto-Response-Suppress", "Feedback-ID", "X-Loop", "X-Failed-Recipients");
-    private static final Pattern MACHINE_NAME = Pattern.compile("^(no|do|dont)[-_.]?(not[-_.]?)?reply.*|.*(mailer|bounce|notification|newsletter).*");
+    /** In the sender's name before the @, without its dots and dashes: the first ones at its start, the others anywhere. */
+    private static final List<String> NO_REPLY = List.of("noreply", "donotreply", "dontreply");
+    private static final List<String> MACHINE_WORDS = List.of("mailer", "bounce", "notification", "newsletter");
     private static final Pattern MACHINE_SUBJECT = Pattern.compile("(?i)^\\s*(auto(matic)?[ -]?(reply|response)|auto:|out of (the )?office|undeliver|"
             + "delivery status notification|mail delivery (failed|subsystem)|returned mail).*");
 
@@ -246,8 +248,13 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
                 return false;
             }
         }
-        return !m.isMimeType("multipart/report") && !MACHINE_NAME.matcher(address.substring(0, address.indexOf('@'))).matches()
+        return !m.isMimeType("multipart/report") && !machineName(address.substring(0, address.indexOf('@')))
                 && !MACHINE_SUBJECT.matcher(subject).matches() && toUs(m, ourDomain);
+    }
+
+    private static boolean machineName(String local) {
+        String plain = local.replaceAll("[-_.]", "");
+        return NO_REPLY.stream().anyMatch(plain::startsWith) || MACHINE_WORDS.stream().anyMatch(plain::contains);
     }
 
     private static boolean toUs(MimeMessage m, String ourDomain) {
