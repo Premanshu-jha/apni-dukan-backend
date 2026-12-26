@@ -51,8 +51,8 @@ import java.util.function.Supplier;
  * there. By service: the filters count, and it stays in the tab while anything is there. Which one it is: as the app says; else a
  * word of our service list is a service, and other words are a name when a salon's name matches them.
  *
- * <p>At most {@code app.salon.list.at-once} of these run on a server at the same time (then 503 SERVICE_BUSY with Retry-After), so
- * that a flood of them leaves bookings their connections; and a person gets so many pages a minute and a day (429), so that
+ * <p>At most {@code app.salon.list.at-once} of these run on a server at the same time, from the first read to the last card (then 503
+ * SERVICE_BUSY with Retry-After), so that a flood of them leaves bookings their connections; and a person gets so many pages a minute and a day (429), so that
  * nobody quietly copies a city.
  */
 @Service
@@ -90,7 +90,7 @@ public class CitySalons {
                       SalonSetups setups, SalonLoads loads, ListCards listCards, RateLimiter limits, Clock clock,
                       @Value("${app.salon.list.at-once:10}") int atOnce,
                       @Value("${app.salon.list.pages-per-minute:60}") int pagesPerMinute,
-                      @Value("${app.salon.list.pages-per-day:400}") int pagesPerDay) {
+                      @Value("${app.salon.list.pages-per-day:100}") int pagesPerDay) {
         this.list = list;
         this.cities = cities;
         this.bookings = bookings;
@@ -145,8 +145,12 @@ public class CitySalons {
                 w.longitude().doubleValue(), w.group(), w.categories(), w.womenStaff(), search,
                 reviewAccounts.seesTestSalons(customerId));
 
-        Found found = placed(() -> cursor == null ? first(asked, w.kind(), w.stayInGroup()) : next(asked, cursor));
+        // The cards too are made while it has its place: they are up to five reads more, on the connections bookings use
+        return placed(() -> made(cursor == null ? first(asked, w.kind(), w.stayInGroup()) : next(asked, cursor), asked, city, search,
+                cursor == null));
+    }
 
+    private SalonListPage made(Found found, Ask asked, Optional<CityAreas.City> city, Search search, boolean firstPage) {
         boolean more = found.salons().size() > PAGE;
         List<Listed> page = more ? found.salons().subList(0, PAGE) : found.salons();
         Choice choice = found.choice();
@@ -159,8 +163,8 @@ public class CitySalons {
         }
         return new SalonListPage(cards(page, search, matchedBy), next, city.map(CityAreas.City::name).orElse(null),
                 !found.everywhere() ? Scope.CITY : city.isPresent() ? Scope.NEAREST_NO_SALON_IN_CITY : Scope.NEAREST_CITY_UNKNOWN,
-                cursor != null || city.isEmpty() ? null : found.facts().map(CityFacts::total).filter(n -> n < TABS_FROM).orElse(null),
-                cursor != null ? null : found.facts().map(CitySalons::tabs).orElse(List.of()), choice.ask().group(),
+                !firstPage || city.isEmpty() ? null : found.facts().map(CityFacts::total).filter(n -> n < TABS_FROM).orElse(null),
+                !firstPage ? null : found.facts().map(CitySalons::tabs).orElse(List.of()), choice.ask().group(),
                 choice.foundIn(), matchedBy, asked.filtered() && !choice.ask().filtered(), found.allCount());
     }
 
@@ -168,7 +172,11 @@ public class CitySalons {
     public BookingService.SalonCount count(UUID customerId, Wanted w) {
         BookingService.requireInIndia(w.latitude(), w.longitude());
         Search search = SalonSearch.parse(w.words());
-        bookings.requireReadsLeft(customerId);
+        if (search == null) {
+            bookings.requireReadsLeft(customerId);
+        } else {
+            bookings.requireSearchesLeft(customerId);   // it costs what a search costs
+        }
         Optional<CityAreas.City> city = cities.cityOf(w.latitude().doubleValue(), w.longitude().doubleValue());
         Ask asked = new Ask(city.map(CityAreas.City::id).orElse(null), w.latitude().doubleValue(),
                 w.longitude().doubleValue(), w.group(), w.categories(), w.womenStaff(), search,

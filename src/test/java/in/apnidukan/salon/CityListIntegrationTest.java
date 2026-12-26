@@ -123,7 +123,7 @@ class CityListIntegrationTest {
         for (String q : List.of("haircut", "facial", "facal", "threding", "rajoo", "raju", "raju hair salon", "salon raju",
                 "rajoo saloon", "mehndi", "head massage", "massage", "hair", "ha", "shave", "0%", "a_b", "a\\b", "%%", "xyzzy",
                 "lakme salon", "राजू", "राजु", "हेयर सैलून", "రాజు", "ராஜு", "ರಾಜು", "फेशियल", "face", "acia", "spa", "కట్", "salon",
-                "raju haircut")) {
+                "raju haircut", "haircut facial", "facial haircut spa", "face clean", "threding shaping")) {
             customer = person();   // 30 searches a minute each
             List<String> today = pagesToday(q);
             List<String> now = all("&q=" + enc(q));
@@ -518,7 +518,7 @@ class CityListIntegrationTest {
     // ---------- limits and what is refused ----------
 
     @Test
-    void sixtyPagesAMinuteAndFourHundredADayThenRetryAfter() {
+    void sixtyPagesAMinuteAndAHundredADayThenRetryAfter() {
         for (int i = 0; i < 60; i++) {
             assertThat(get("/salons/list" + HERE).status()).isEqualTo(200);
         }
@@ -529,7 +529,7 @@ class CityListIntegrationTest {
         assertThat(get("/salons" + HERE).status()).isEqualTo(200);   // the older app's address has no such limit
 
         customer = person();
-        redis.opsForValue().set("rl:salon-list-day:" + customer, "399", Duration.ofHours(5));
+        redis.opsForValue().set("rl:salon-list-day:" + customer, "99", Duration.ofHours(5));
         assertThat(get("/salons/list" + HERE).status()).isEqualTo(200);
         Reply day = get("/salons/list" + HERE);
         assertThat(day.status()).isEqualTo(429);

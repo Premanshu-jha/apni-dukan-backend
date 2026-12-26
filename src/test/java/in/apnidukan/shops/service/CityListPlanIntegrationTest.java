@@ -4,6 +4,7 @@ import in.apnidukan.common.context.CityList.Ask;
 import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory.Cursor;
+import in.apnidukan.common.context.ShopDirectory.Search;
 import in.apnidukan.support.CapturingSenders;
 import in.apnidukan.support.TestContainers;
 import in.apnidukan.support.TestData;
@@ -66,6 +67,17 @@ class CityListPlanIntegrationTest {
             TestData.clean(jdbc);
             jdbc.execute("ANALYZE salon_list");
         }
+    }
+
+    /**
+     * Each word is in every salon here and no line has both: every line is asked the cheap question before the exact rule, which on a whole
+     * city took a second (Siddharth's S1: 20,000 salons, 617 to 115 ms and 1,084 to 230 ms).
+     */
+    @Test
+    void twoServicesInOneSearchAskEachLineTheCheapQuestionFirst() {
+        Ask ask = new Ask(null, 17.4, 78.4, null, Set.of(), false, new Search("%haircut facial%", "haircut facial", List.of()), false);
+        String plan = String.join("\n", reads.plan(ask, null, 31));
+        assertThat(plan).containsPattern("strpos\\((\\w+\\.)?name, 'haircut'").containsPattern("strpos\\((\\w+\\.)?name, 'facial'");
     }
 
     private void walks(Ask ask, Cursor after, String index) {

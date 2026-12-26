@@ -444,6 +444,7 @@ public class BookingService {
     public SalonDetails salon(UUID customerId, UUID salonId) {
         requireReadsLeft(customerId);
         ShopCard card = visible(customerId, salonId);
+        ownerNumbers.requirePageLeft(customerId, salonId);
         SalonSetups.Current current = setups.current(salonId);
         return details(customerId, card, current, current.setup().page(), facesLeft(customerId));
     }

@@ -5,6 +5,7 @@ import in.apnidukan.common.context.CityList;
 import in.apnidukan.common.context.CityList.CityFacts;
 import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.ReviewAccounts;
+import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.salon.service.CitySalons.Wanted;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
@@ -37,8 +39,9 @@ class CitySalonsTest {
     private final CityList list = mock(CityList.class);
     private final CityAreas cities = mock(CityAreas.class);
     private final RateLimiter limits = mock(RateLimiter.class);
+    private final ListCards listCards = mock(ListCards.class);
     private final CitySalons salons = new CitySalons(list, cities, mock(BookingService.class), mock(ReviewAccounts.class),
-            mock(SalonSetups.class), mock(SalonLoads.class), mock(ListCards.class), limits, Clock.systemUTC(), 2, 60, 400);
+            mock(SalonSetups.class), mock(SalonLoads.class), listCards, limits, Clock.systemUTC(), 2, 60, 100);
 
     CitySalonsTest() {
         when(cities.cityOf(anyDouble(), anyDouble())).thenReturn(Optional.of(new CityAreas.City(7, "Hyderabad")));
@@ -60,6 +63,22 @@ class CitySalonsTest {
         for (int i = 0; i < 5; i++) {
             assertThat(catchThrowableOfType(QueryTimeoutException.class, () -> salons.page(UUID.randomUUID(), HERE))).isNotNull();
         }
+        assertThat(salons.places.availablePermits()).isEqualTo(2);
+    }
+
+    /** Siddharth's S2: the cards are up to five reads more, on the connections that bookings need. */
+    @Test
+    void aPageHasItsPlaceUntilItsCardsAreMade() {
+        when(list.page(any(), any(), anyInt())).thenReturn(List.of(new CityList.Listed(new ShopDirectory.ShopCard(UUID.randomUUID(), "New Look",
+                "1", "Yapral", "Hyderabad", "500087", BigDecimal.ONE, BigDecimal.ONE, "APPROVED", "SALON", null, 1.0, 1000.0), null, null,
+                false)));
+        AtomicInteger free = new AtomicInteger(-1);
+        when(listCards.of(any(), any(), any(), anyBoolean(), any())).thenAnswer(i -> {
+            free.set(salons.places.availablePermits());
+            return List.of();
+        });
+        salons.page(UUID.randomUUID(), HERE);
+        assertThat(free.get()).isEqualTo(1);
         assertThat(salons.places.availablePermits()).isEqualTo(2);
     }
 

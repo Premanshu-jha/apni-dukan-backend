@@ -257,8 +257,8 @@ public class CityListReads implements CityList {
         if (search.typoWords() != null) {
             for (String w : search.typoWords().split(" ")) {
                 int letters = w.codePointCount(0, w.length());
-                typed.add(new Word(w, letters < 4 ? List.of() : reads.read(jdbc -> jdbc.queryForList(NEAR_WORDS, String.class,
-                        w, w, letters, letters >= 7 ? 2 : 1))));
+                typed.add(new Word(w, letters < 4 ? List.of() : run(new Sql().add(NEAR_WORDS, w, w, letters,
+                        letters >= 7 ? 2 : 1), (rs, i) -> rs.getString(1))));
             }
         }
         return new Words(search, typed);
@@ -271,7 +271,8 @@ public class CityListReads implements CityList {
     /**
      * A search against salon_list.words: the whole text in one line, or a picture it names; else, when slips are forgiven, a
      * rough look (each word or a near one is somewhere in it), and only for those it leaves the exact rule, line by line. So
-     * exactly what Search.textMatches finds is found.
+     * exactly what Search.textMatches finds is found. Each line is asked the same rough question first: "haircut facial" is somewhere in
+     * most salons and on one line of none, and the exact rule on every line of a whole city takes a second.
      */
     private record Words(Search search, List<Word> typed) {
 
@@ -281,18 +282,24 @@ public class CityListReads implements CityList {
             // One word that nobody spells nearly so: the first look said it all
             if (typed.size() > 1 || typed.stream().anyMatch(w -> !w.near().isEmpty())) {
                 sql.add(" OR (");
-                for (Word w : typed) {
-                    sql.add("(strpos(l.words, ?) > 0", w.word());
-                    if (!w.near().isEmpty()) {
-                        sql.add(" OR l.words LIKE ANY (string_to_array(?, chr(10)))",
-                                w.near().stream().map(n -> "%" + n + "%").collect(Collectors.joining("\n")));
-                    }
-                    sql.add(") AND ");
-                }
-                sql.add("EXISTS (SELECT 1 FROM unnest(string_to_array(l.words, chr(10))) AS line(name) WHERE line.name <> '' AND "
-                        + search.textMatches(Search.LIST_LINE) + "))", search.textArgs().toArray());
+                roughly(sql, "l.words");
+                sql.add("EXISTS (SELECT 1 FROM unnest(string_to_array(l.words, chr(10))) AS line(name) WHERE line.name <> '' AND ");
+                roughly(sql, Search.LIST_LINE);
+                sql.add(search.textMatches(Search.LIST_LINE) + "))", search.textArgs().toArray());
             }
             sql.add(")");
+        }
+
+        /** Each word, or a near one, is somewhere in this column, then " AND ". */
+        private void roughly(Sql sql, String column) {
+            for (Word w : typed) {
+                sql.add("(strpos(" + column + ", ?) > 0", w.word());
+                if (!w.near().isEmpty()) {
+                    sql.add(" OR " + column + " LIKE ANY (string_to_array(?, chr(10)))",
+                            w.near().stream().map(n -> "%" + n + "%").collect(Collectors.joining("\n")));
+                }
+                sql.add(") AND ");
+            }
         }
     }
 

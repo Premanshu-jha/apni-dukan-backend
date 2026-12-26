@@ -172,6 +172,25 @@ class NumberNeededIntegrationTest extends SalonPageTestBase {
         assertThat(field(ok(get("/salons/" + salon, asha)), "publicPhone")).isEqualTo(phone(owner));
     }
 
+    /** Nikhil's S1: a script that has read the list can't open every salon's page for its number. */
+    @Test
+    void twoHundredSalonsPagesADayAndTheSameOneAgainIsFree() {
+        String page = "/salons/" + salon;
+        ok(get(page, asha));
+        for (int i = 0; i < 199; i++) {
+            assertThat(limits.tryAddDistinct("salon-pages:" + asha, UUID.randomUUID().toString(), 200, Duration.ofDays(1))).isTrue();
+        }
+        ok(get(page, asha));
+        UUID other = person();
+        for (int i = 0; i < 200; i++) {
+            limits.tryAddDistinct("salon-pages:" + other, UUID.randomUUID().toString(), 200, Duration.ofDays(1));
+        }
+        Reply over = get(page, other);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(over.code()).isEqualTo("TOO_MANY_REQUESTS");
+        assertThat(over.text()).doesNotContain(phone(owner));
+    }
+
     @Autowired in.apnidukan.common.security.RateLimiter limits;
 
     private Object mine() {
