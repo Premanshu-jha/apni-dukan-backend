@@ -1,5 +1,6 @@
 package in.apnidukan.shops.repo;
 
+import in.apnidukan.shops.domain.PhotoKind;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -29,9 +30,6 @@ public class PublicPhotoStore {
     public record Check(UUID shopId, long version, int attempts) {
     }
 
-    /** As many inside photos as a salon can have (ShopPhotos.INSIDE_MAX), as its page in the app shows them. */
-    private static final int INSIDE_MOST = 6;
-
     /**
      * What customers see of a live salon now: the front photo a person approved last, then the inside ones they approved. A
      * front photo from before photos were checked one by one counts unless it waits for a person or was sent back.
@@ -46,7 +44,7 @@ public class PublicPhotoStore {
             + "AND w.kind = 'FRONT' AND w.file_id = s.shop_photo_file_id AND w.state <> 'OK')) "
             + "UNION ALL (SELECT p.file_id, 'INSIDE', p.position, p.in_use FROM shop_photos p JOIN shops s ON s.id = p.shop_id "
             + "WHERE p.shop_id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' AND p.kind = 'INSIDE' AND p.shown "
-            + "ORDER BY p.position, p.in_use DESC, p.file_id LIMIT " + INSIDE_MOST + ") "
+            + "ORDER BY p.position, p.in_use DESC, p.file_id LIMIT " + PhotoKind.INSIDE_MAX + ") "
             + "UNION ALL (SELECT c.photo_file_id, 'CARD', 0, true FROM salon_cards c JOIN shops s ON s.id = c.shop_id "
             + "WHERE c.shop_id = ? AND s.status = 'APPROVED' AND s.type = 'SALON' AND c.is_current AND c.is_on "
             + "AND c.kind = 'NEXT_VISIT' AND c.design = 0 AND c.check_state = 'OK' AND c.taken_off_at IS NULL AND c.hidden_at IS NULL "

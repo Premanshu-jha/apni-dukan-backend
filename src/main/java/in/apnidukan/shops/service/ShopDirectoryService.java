@@ -7,6 +7,7 @@ import in.apnidukan.common.context.NumberNeeded;
 import in.apnidukan.common.context.PaymentsReady;
 import in.apnidukan.common.context.SalonCategory;
 import in.apnidukan.common.context.ShopDirectory;
+import in.apnidukan.shops.domain.PhotoKind;
 import in.apnidukan.shops.domain.Shop;
 import in.apnidukan.shops.domain.ShopDetails;
 import in.apnidukan.shops.repo.ShopRepository;
@@ -234,7 +235,12 @@ public class ShopDirectoryService implements ShopDirectory {
         Shop shop = shops.findById(shopId).orElseThrow();
         Brand brand = brands.find(shop.salonBrandId()).map(b -> new Brand(b.name(), shop.salonBranchName(), b.branches()))
                 .orElse(null);
-        return new SalonLooks(photos.insideShown(shopId, ShopPhotos.INSIDE_MAX), brand);
+        return new SalonLooks(photos.insideShown(shopId, PhotoKind.INSIDE_MAX), brand);
+    }
+
+    @Override
+    public List<UUID> insidePhotos(UUID shopId) {
+        return photos.insideShown(shopId, Integer.MAX_VALUE);
     }
 
     private static final String COUNT_OF = "SELECT count(*) FROM (";

@@ -380,7 +380,7 @@ public class SalonOwnCards {
         if (shops.needsEditCode(shopId)) {
             shops.find(shopId).map(ShopCard::shopPhotoFileId).ifPresent(out::add);
         }
-        shops.salonLooks(shopId).insidePhotoFileIds().stream().filter(id -> !out.contains(id)).forEach(out::add);
+        shops.insidePhotos(shopId).stream().filter(id -> !out.contains(id)).forEach(out::add);
         return out;
     }
 

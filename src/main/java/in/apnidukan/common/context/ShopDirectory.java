@@ -105,8 +105,11 @@ public interface ShopDirectory {
     /** What a salon's page shows of it besides its card. */
     SalonLooks salonLooks(UUID shopId);
 
+    /** All its inside photos a person approved, in order, also those past what customers see on its page: for its own cards. */
+    List<UUID> insidePhotos(UUID shopId);
+
     /**
-     * @param insidePhotoFileIds those a person approved, in order
+     * @param insidePhotoFileIds the first of those a person approved, in order: as many as customers see
      * @param brand              the one our team linked it to; null for none, and while its level isn't a brand's
      */
     record SalonLooks(List<UUID> insidePhotoFileIds, Brand brand) {

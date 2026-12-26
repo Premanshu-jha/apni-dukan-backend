@@ -33,8 +33,6 @@ import java.util.UUID;
 @Service
 public class ShopPhotos {
 
-    public static final int INSIDE_MAX = 6;
-    public static final int INSIDE_MIN = 2;
     static final int REASONS_MAX = 3;
 
     private final ShopPhotoStore store;
@@ -140,11 +138,6 @@ public class ShopPhotos {
 
     boolean uses(UUID fileId) {
         return store.uses(fileId);
-    }
-
-    /** The inside photos customers see now, in order. */
-    List<UUID> insideShown(UUID shopId) {
-        return store.insideShown(shopId, INSIDE_MAX);
     }
 
     /** The inside photos now, in order. */

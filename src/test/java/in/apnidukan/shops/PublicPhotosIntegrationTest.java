@@ -212,6 +212,24 @@ class PublicPhotosIntegrationTest {
         assertThat(publicKeys()).hasSize(3).doesNotContain(gone);
     }
 
+    /** From when six were allowed: the web shows the first three, and none of the salon's own is deleted. */
+    @Test
+    void ofSixInsidePhotosTheWebShowsTheFirstThree() {
+        approvedFirst();
+        List<UUID> six = new java.util.ArrayList<>(inside);
+        for (int position = 3; position <= 6; position++) {
+            UUID more = photo();
+            jdbc.update("INSERT INTO shop_photos (shop_id, kind, file_id, position, state, in_use, shown, added_at) VALUES (?, 'INSIDE', ?, ?, "
+                    + "'OK', true, true, now())", salon, more, position);
+            six.add(more);
+        }
+        job.runOnce();
+        assertThat(web("insidePhotoUrls")).isEqualTo(six.subList(0, 3).stream().map(id -> AT + key(id)).toList());
+        assertThat(publicKeys()).hasSize(4);
+        assertThat(count("shop_photos WHERE kind = 'INSIDE' AND in_use")).isEqualTo(6);
+        assertThat(count("files WHERE purpose = 'SHOP_PHOTO'")).isEqualTo(7);
+    }
+
     @Test
     void theCardShowsThePublicCopyOfItsPhotoAndOneMadeWithAiIsNeverThePreview() {
         approvedFirst();

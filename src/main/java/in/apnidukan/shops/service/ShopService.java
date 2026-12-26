@@ -617,18 +617,20 @@ public class ShopService implements ShopMemberships {
     }
 
     /**
-     * A salon's inside photos as sent: SHOP_PHOTO uploads of this salon, each once and none its front photo; at most 6, and at
-     * least 2 once it was approved (while signing up they are saved as they come). 400 naming the field.
+     * A salon's inside photos as sent: SHOP_PHOTO uploads of this salon, each once and none its front photo; at most
+     * PhotoKind.INSIDE_MAX, or as many as it has when that is more (from before the limit: they stay, in any order, retaken or fewer), and at
+     * least INSIDE_MIN once it was approved (while signing up they are saved as they come). 400 naming the field.
      */
     private List<UUID> insidePhotos(List<UUID> ids, UUID front, Shop shop) {
         String field = "insidePhotoFileIds";
         if (shop.getType() != ShopType.SALON) {
             throw invalid(field, "only a salon has inside photos");
         }
-        int least = shop.isEverApproved() ? ShopPhotos.INSIDE_MIN : 0;
-        if (ids.size() < least || ids.size() > ShopPhotos.INSIDE_MAX) {
-            throw invalid(field, least == 0 ? "at most " + ShopPhotos.INSIDE_MAX + " photos"
-                    : least + " to " + ShopPhotos.INSIDE_MAX + " photos");
+        if (shop.isEverApproved() && ids.size() < PhotoKind.INSIDE_MIN) {
+            throw invalid(field, "at least " + PhotoKind.INSIDE_MIN + " photo of the inside");
+        }
+        if (ids.size() > PhotoKind.INSIDE_MAX && ids.size() > photos.inside(shop.getId()).size()) {
+            throw invalid(field, "at most " + PhotoKind.INSIDE_MAX + " photos of the inside");
         }
         if (new java.util.HashSet<>(ids).size() != ids.size() || ids.contains(front)) {
             throw invalid(field, "each photo once, and not the front photo again");
@@ -694,10 +696,9 @@ public class ShopService implements ShopMemberships {
                     "Take the photos we sent back again first.", Map.of("photoIds", again));
         }
         long inside = now.stream().filter(p -> p.kind() == PhotoKind.INSIDE).count();
-        if (shop.salonCategory() != null && inside < ShopPhotos.INSIDE_MIN) {
-            throw new ApiException(HttpStatus.CONFLICT, "PHOTOS_REQUIRED", "Add " + ShopPhotos.INSIDE_MIN
-                    + " photos of the inside of your salon first.", Map.of("insidePhotoFileIds", "add "
-                    + (ShopPhotos.INSIDE_MIN - inside) + " more"));
+        if (shop.salonCategory() != null && inside < PhotoKind.INSIDE_MIN) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHOTOS_REQUIRED", "Add a photo of the inside of your salon first.",
+                    Map.of("insidePhotoFileIds", "add " + (PhotoKind.INSIDE_MIN - inside) + " more"));
         }
     }
 

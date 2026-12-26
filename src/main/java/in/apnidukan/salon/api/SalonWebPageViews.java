@@ -32,7 +32,7 @@ public final class SalonWebPageViews {
      * @param registration      which paper the business has, never null
      * @param frontPhotoUrl     its front photo, a link that doesn't run out; null: none (yet). A photo the owner said was made
      *                          with AI is in none of these three: then the next one is here
-     * @param insidePhotoUrls   as frontPhotoUrl, at most 6, in order
+     * @param insidePhotoUrls   as frontPhotoUrl, at most 3, in order
      * @param previewPhotoUrl   the picture for a link's preview; null: none may be used
      * @param card              the salon's own card for the next visit, while it goes with its reminders; null: none
      * @param link              always null: the website of before V308 reads it
