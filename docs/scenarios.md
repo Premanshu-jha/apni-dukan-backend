@@ -1639,7 +1639,10 @@ TNI = TeamNotificationsIntegrationTest.
 | 34.68 | A brand level approved before the brand is linked; brand made twice with other capitals; linked; a second branch; one branch suspended | BRAND_NOT_LINKED; one brand (BRAND_EXISTS); approved, customers see our team's name and the branches count (2, then 1) | SPLI `aBrandIsApprovedOnlyOnceOurTeamLinkedIt…` | OK-tested |
 | 34.69 | Our team corrects the level; sets the one already set; agrees with what was asked | Owner told once with the old level; no second message; no message when it agrees | SPLI `theOwnerIsToldWhenOurTeamCorrects…`, `aLiveSalonThatAsksForABrand…` | OK-tested |
 | 34.70 | Customers filter by level and category with a search word; paused salons; a page past the first | The count equals the list each time; paused ones are in neither; each salon once over the pages | SPLI `customersFilterByLevelAndTheCountIs…`, `theCountIsRightPastTheListsFirstPage` | OK-tested |
-| 34.71 | The owner reads his photos; a barber reads them; 2 to 6 inside photos, doubles, the front photo, another salon's file, 7 | Each with its state and no camera claim; no owner photo for the barber; 400 naming `insidePhotoFileIds` | SPLI `theOwnerSeesEveryPhoto…`, `insidePhotosAreThisSalons…` | OK-tested |
+| 34.71 | The owner reads his photos; a barber reads them; 1 to 3 inside photos, doubles, the front photo, another salon's file, 4 | Each with its state and no camera claim; no owner photo for the barber; 400 naming `insidePhotoFileIds` | SPLI `theOwnerSeesEveryPhoto…`, `insidePhotosAreThisSalons…` | OK-tested |
+| 34.173 | A salon has 6 inside photos from before: reads, saves the same, reorders, retakes one, adds a 7th, removes to 4, to 2 | Keeps all; customers and the web see the first 3; 400 for more than it has until it is below 3 | SPLI `aSalonWithSix…`, PPI `ofSixInside…` | OK-tested |
+| 34.174 | A new salon with no inside photo submits; with one | 409 `PHOTOS_REQUIRED`; sent | SPLI `theNewAppNeedsAnInside…` | OK-tested |
+| 34.175 | A salon's card uses its 5th inside photo | In the app as before; on the web page the card is drawn without it, which has copies of the first 3 only | read in the code | INCONVENIENCE |
 | 34.72 | Our team sends the front and one inside photo back; the owner takes only those again; Submit before | Others `OK`; old apps get the general reasons; Submit 409 with `photoIds` until retaken | SPLI `ourTeamSendsPhotosBackOneByOne…`, `aMarkMustFitItsPhoto…` | OK-tested |
 | 34.73 | Approve without comparing the owner; with it; a new front photo later | OWNER_NOT_CHECKED; approved and written on the timeline; no second comparison | SPLI `theOwnersPhotoIsComparedOnce…` | OK-tested |
 | 34.74 | A live salon sends new photos; our team fixes one; approves early; the owner replaces it | Customers keep the approved ones; PHOTOS_NOT_CHECKED; new ones show only after approval; replaced rows go | SPLI `customersGoOnSeeingTheApprovedPhotos…`, `aLiveSalonTakesAPhotoAway…` | OK-tested |
@@ -2197,6 +2200,7 @@ Tests: `CLI` = `CityListIntegrationTest`, `CLP` = `CityListPlanIntegrationTest`,
 | 50.13 | A name with filters on; the app says `qKind` itself | Filters left out, `filtersIgnored`; as the app says | same | OK-tested |
 | 50.14 | The next page of a search that moved | Goes on in the new tab, filters still left out | CLI `aSearchThatMoved…` | OK-tested |
 | 50.15 | "Women staff" and the kind; a tab with none of them | Narrowed; `allCount` says how many are in All | CLI `filtersForTheKind…` | OK-tested (nothing sets women staff yet) |
+| 50.40 | 67 salons match a name, 2 in the tab he taps; a tab with none; also a service | Those two, no jump; empty with `allCount`; the same | CLI `aTabTapped…` | OK-tested |
 | 50.16 | More than 100 salons for the filter's button | `{count: 100, more: true}` | CLI `theCountStops…` | OK-tested |
 | 50.17 | The Play review salon | Only for test accounts | CLI `aTestSalon…` | OK-tested |
 | 50.18 | An unpaid salon while payments are set up | Left out (the same rule as `GET /salons`) | read in the code (`NOT_LAPSED`) | OK-untested |
@@ -2277,6 +2281,7 @@ Tests: `SPG` = `SalonPageIntegrationTest`.
 | 52.22 | It wasn't true | Off; he can't tick again until we allow it | SPG `takenOff…` | OK-tested |
 | 52.23 | A person opens more than 200 salons a day | The page without names and faces | read in the code | OK-untested |
 | 52.24 | The salon closes for good | Its page, ticks and words are deleted | read in the code (`SalonPageStore.retire`) | OK-untested |
+| 52.60 | The salon's page is opened from a link; its next times are taken; it pauses | The next free time of its card, always the same as there; none while paused; small photos beside the big ones, null where there is no copy | SPG `thePageHasTheSmall…` | OK-tested |
 
 ## 53. The number customers can call (V304)
 

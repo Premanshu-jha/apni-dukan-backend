@@ -2448,6 +2448,7 @@ first, 30 at a time. Distance alone decides the order. `GET /salons` stays as it
 | `q` | 2 to 60 characters; the same finds as the list with a search has (names, bookable services, their pictures, slips), in the whole city |
 | `qKind` | `NAME` or `SERVICE`, when the app knows (a chip is a service); left out: a word that names one of our service pictures is a service; other words are a name when a salon's name matches |
 | `group` | the open tab: `POCKET`, `MID`, `HIGHER`; left out: All |
+| `stayInGroup` | `true` only when the customer tapped that tab during this search: only what is found in it, page after page, never another tab (`foundIn` null) |
 | `category` | one or more `SalonCategory` |
 | `womenStaff` | `true`: only salons where a woman can serve you: the owner said who, with her yes, it isn't hidden, and she can be booked ("Your salon's page") |
 | `cursor` | the page before's `next`, with everything else the same |
@@ -2463,7 +2464,7 @@ first, 30 at a time. Distance alone decides the order. `GET /salons` stays as it
 | `foundIn` | null: nothing moved; `{where: GROUP, group}` or `{where: ALL, group: null}`: the search moved there. The next pages go on there by themselves |
 | `matchedBy` | `NAME`, `SERVICE`, null (no search, or nothing found) |
 | `filtersIgnored` | filters were on, and a search by name leaves them out |
-| `allCount` | this tab has none with these filters: how many are in All, to 100; else null |
+| `allCount` | this tab has none with these filters, or with `stayInGroup` nothing of what is searched: how many are in All, to 100; else null |
 
 `GET /salons/list/count` (the same, without `cursor`): `{count, more}`, to 100.
 
@@ -4908,6 +4909,10 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `GET /salons/{id}/barbers` | each has `woman`; `choose` true for one alone who is a woman | customer app: "Woman" under her name; older apps show one person to choose |
 | `GET /salons/list` | `knownFor` filled; `womenStaff=true` finds salons | — |
 | `GET /me/saved-salons` | each also has `card`, as in `GET /salons/list`; null when `NOT_ON_CLOZEST` | customer app: the same card on both screens; `salon` stays for older apps |
+| `GET /salons/{id}` | also `photoSmallUrl`, `insidePhotoSmallUrls` (640 px, in the order of `insidePhotoUrls`, null where there is no copy yet) and `load`, exactly as on the card (null: takes no online bookings now, or nobody can be booked this week) | customer app: small photos first; "Next free" from here, also after a link |
+| `GET /salons/list`, `/count` | take `stayInGroup` | customer app: send it once a tab is tapped during a search, and no filtering of its own |
+| `PUT /shops/me/photos` | at most 3 inside photos, at least 1 on a live salon (`PhotoKind`; they were 6 and 2): 400 `insidePhotoFileIds` "at most 3 photos of the inside". A salon that has more keeps them, may reorder, retake and remove, and adds none until it is below 3. `POST /shops/me/submit` asks for 1 | partner app: 3 places; an older one shows our message |
+| `GET /salons/{id}`, the web page | the first 3 approved inside photos in the owner's order; a card of the salon may still use any approved one | none |
 | `GET /salon/staff` | each has `woman` | partner app: "Woman" under her name |
 | `GET /bookings/{id}`, `POST /bookings/{id}/rating` | `priceQuestion`; `paidMore` | customer app: the price box under the stars, while `priceQuestion` isn't null. **Not before the backend is live:** an older server refuses `paidMore` |
 | `POST /files` (`WORK_PHOTO`), `/salon/page/photos…` | new; see "Our work" (V305) | partner app: "Our work" |
