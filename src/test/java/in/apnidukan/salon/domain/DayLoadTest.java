@@ -30,19 +30,21 @@ class DayLoadTest {
     }
 
     @Test
-    void halfOfTheBookableTimeTakenIsFillingFast() {
-        // 10:00-14:00 open (240 min), 120 min booked
+    void threeQuartersOfTheBookableTimeTakenIsFillingFast() {
+        // 10:00-14:00 open (240 min), 180 min booked
         DayLoad.Result r = DayLoad.of(List.of(chair(RAJU, "10:00", "14:00",
-                List.of(between("10:00", "12:00")), HALF_HOUR)), at("10:00"), at("23:59")).orElseThrow();
+                List.of(between("10:00", "13:00")), HALF_HOUR)), at("10:00"), at("23:59")).orElseThrow();
         assertThat(r.level()).isEqualTo(DayLoad.Level.FILLING);
-        assertThat(r.firstFree()).isEqualTo(at("12:00"));
+        assertThat(r.firstFree()).isEqualTo(at("13:00"));
     }
 
     @Test
-    void justUnderHalfIsStillManyFreeTimes() {
+    void halfOrJustUnderThreeQuartersIsStillManyFreeTimes() {
         DayLoad.Result r = DayLoad.of(List.of(chair(RAJU, "10:00", "14:00",
-                List.of(between("10:00", "11:45")), HALF_HOUR)), at("10:00"), at("23:59")).orElseThrow();
+                List.of(between("10:00", "12:45")), HALF_HOUR)), at("10:00"), at("23:59")).orElseThrow();
         assertThat(r.level()).isEqualTo(DayLoad.Level.MANY);
+        assertThat(DayLoad.of(List.of(chair(RAJU, "10:00", "14:00", List.of(between("10:00", "12:00")), HALF_HOUR)), at("10:00"),
+                at("23:59")).orElseThrow().level()).as("half").isEqualTo(DayLoad.Level.MANY);
     }
 
     @Test

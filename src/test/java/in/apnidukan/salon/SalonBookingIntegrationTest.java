@@ -3351,13 +3351,16 @@ class SalonBookingIntegrationTest {
         assertThat(field(load, "nextFree")).isEqualTo(at("10:30").toString());
         assertThat(field(load, "nextFreeTime")).isEqualTo("10:30");
 
-        // Raju busy the whole day: half of the bookable time is taken, Sunil is still free at 10:30
+        // Raju busy the whole day: half of the bookable time is taken, which isn't filling fast yet
         insertWalkIn(raju, "10:00", 660);
+        assertThat(field(load(), "level")).isEqualTo("MANY");
+        // Sunil too from 3 PM: more than three quarters; he is still free at 10:30
+        insertWalkIn(sunil, "15:00", 350);
         assertThat(field(load(), "level")).isEqualTo("FILLING");
         assertThat(field(load(), "nextFreeTime")).isEqualTo("10:30");
 
         // Sunil busy until 20:50: no 30-minute haircut or 45-minute facial fits any more today: full, free tomorrow
-        insertWalkIn(sunil, "10:00", 650);
+        insertWalkIn(sunil, "10:00", 300);
         load = load();
         assertThat(field(load, "date")).isEqualTo("2026-11-10");
         assertThat(field(load, "level")).isEqualTo("FULL");
@@ -3432,6 +3435,7 @@ class SalonBookingIntegrationTest {
         days = (List<?>) field(get(path, customer).body(), "days");
         assertThat(field(days.get(0), "level")).isEqualTo("FULL");
         assertThat(field(days.get(1), "level")).isEqualTo("MANY");
+        insertWalkIn(raju, "15:00", 360);
         List<?> haircutDays = (List<?>) field(get("/salons/" + salon + "/availability?services=" + haircut
                 + "&date=2026-11-11", customer).body(), "days");
         assertThat(field(haircutDays.get(0), "level")).isEqualTo("FILLING");

@@ -18,13 +18,16 @@ import java.util.Optional;
  */
 public final class DayLoad {
 
-    /** From this share of the bookable working time taken, the day is FILLING. */
-    public static final double FILLING_FROM = 0.5;
+    /**
+     * From this share of the bookable working time taken, the day is FILLING ("Filling fast"): little is left, so the words are true.
+     * Half of it wasn't (dark patterns: false urgency).
+     */
+    public static final double FILLING_FROM = 0.75;
 
     public enum Level {
-        /** Less than half of the bookable working time is taken, and a start is free. */
+        /** Less than three quarters of the bookable working time is taken, and a start is free. */
         MANY,
-        /** Half or more is taken, and a start is still free. */
+        /** Three quarters or more is taken, and a start is still free. */
         FILLING,
         /** No start is free for even the shortest service. */
         FULL
