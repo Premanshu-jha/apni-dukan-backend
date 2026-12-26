@@ -195,7 +195,7 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         assertThat(visits.find(List.of(id)).get(id).cantFind()).as("never for the customer").isNull();
         assertThat(visits.ofCustomer(asha, id).orElseThrow().cantFind()).isNull();
 
-        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN' WHERE id = ?", support);
+        jdbc.update("UPDATE users SET admin_role = 'SUPER_ADMIN', admin_designation = NULL WHERE id = ?", support);
         ok(post("/admin/salon/strikes/" + booking + "/remove", map("reason", "They answered and nobody came out"), support));
         assertThat(visits.findForTeam(List.of(id)).get(id).cantFind().counted()).isFalse();
         assertThat(told(asha)).contains("STRIKE_REMOVED|It doesn't count any more|We looked at your booking at New Look on Wed 30 Dec, 1:00 PM. "
