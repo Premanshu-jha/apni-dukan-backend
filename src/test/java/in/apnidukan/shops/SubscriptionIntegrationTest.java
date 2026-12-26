@@ -210,6 +210,7 @@ class SubscriptionIntegrationTest {
     @Autowired SessionRevocations sessions;
     @Autowired SubscriptionNoticeJob notices;
     @Autowired SubscriptionService subscriptions;
+    @Autowired in.apnidukan.common.context.OnlineBookings onlineBookings;
     @Autowired SubscriptionStore subscriptionStore;
     @Autowired in.apnidukan.shops.service.PlanChanges planChanges;
     @Autowired PlatformTransactionManager transactionManager;
@@ -1611,6 +1612,7 @@ class SubscriptionIntegrationTest {
         CLOCK.set(HIDDEN.minusSeconds(60));
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "GRACE");
         assertThat((List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody()).hasSize(1);
+        assertThat(onlineBookings.open(salon)).isTrue();
         String byCode = "/salons/by-code/" + jdbc.queryForObject("SELECT shop_code FROM shops WHERE id = ?",
                 Long.class, salon);
         assertThat(get(byCode, customer).body()).isEqualTo(Map.of("id", salon.toString()));
@@ -1621,6 +1623,7 @@ class SubscriptionIntegrationTest {
         assertThat(get("/shops/me/subscription", owner).body()).containsEntry("state", "HIDDEN");
         List<?> near = (List<?>) get("/salons?lat=17.466&lng=78.365", customer).rawBody();
         assertThat(near).isEmpty();
+        assertThat(onlineBookings.open(salon)).as("nobody tells its owner it is open for bookings").isFalse();
         assertThat(get("/salons/" + salon, customer).body()).containsEntry("notTakingBookings", true);
         // Its number (clozest.in/?from=) finds nothing while hidden, as the list
         Reply hiddenCode = get(byCode, customer);

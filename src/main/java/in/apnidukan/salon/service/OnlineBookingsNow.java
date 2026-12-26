@@ -7,6 +7,7 @@ import in.apnidukan.salon.repo.SalonVersionStore;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.UUID;
 
 /** {@link OnlineBookings}, by the same reads that refuse a booking (SalonSetups.Current). */
@@ -35,5 +36,14 @@ class OnlineBookingsNow implements OnlineBookings {
             return numbers.of(shopId).filter(a -> a.next() != null && a.nextLandline()).isPresent() ? State.OUR_CALL : State.NO_NUMBER;
         }
         return now.pausedUntil() != null && now.pausedUntil().isAfter(clock.instant()) ? State.PAUSED : State.ON;
+    }
+
+    @Override
+    public boolean open(UUID shopId) {
+        if (of(shopId) != State.ON) {
+            return false;
+        }
+        Instant until = versions.findWithPause(shopId).bookableUntil();
+        return until == null || until.isAfter(clock.instant());
     }
 }

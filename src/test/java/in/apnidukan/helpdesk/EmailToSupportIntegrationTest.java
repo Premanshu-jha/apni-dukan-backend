@@ -138,6 +138,16 @@ class EmailToSupportIntegrationTest {
     }
 
     @Test
+    void aLongComplaintComesBackWholeOnlyToAProvenSender() {
+        String words = "My booking went wrong. ".repeat(420) + "The end of it";   // 9,673 letters
+        assertThat(send(proven("vikram@gmail.com", "vikram@gmail.com", "Complaint", "", words))).isEqualTo("CREATED");
+        assertThat(send(unproven("ravi@gmail.com", "Complaint", "", words))).isEqualTo("CREATED");
+        emailJob.runOnce();
+        assertThat(LAST_EMAIL.get("vikram@gmail.com")).endsWith("Your message:\n> " + words);
+        assertThat(LAST_EMAIL.get("ravi@gmail.com")).contains("CLZ-1002").doesNotContain("went wrong").doesNotContain("The end of it");
+    }
+
+    @Test
     void aProvenAccountGetsItInTheirLanguageAndOnTheirAccountAnUnprovenOneNeither() {
         UUID asha = UUID.randomUUID();
         TestData.user(jdbc, asha, "9000000003");

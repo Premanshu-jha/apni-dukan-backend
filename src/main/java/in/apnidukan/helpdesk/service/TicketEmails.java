@@ -103,7 +103,7 @@ final class TicketEmails {
     }
 
     /**
-     * The automatic reply to a new email: the ticket's number and the day, and a copy of what they wrote (the E-Commerce Rules ask for one).
+     * The automatic reply to a new email: the ticket's number and the day, and a copy of all we keep of what they wrote (the E-Commerce Rules ask for one).
      * The copy only when the address is proven to be the sender's: anybody can put any address in an email, and would have us send their words
      * to a stranger. Never the subject or the name they gave, and no link in it can be tapped.
      * @param message what they wrote; null when the address isn't proven: then a reply to this email doesn't go into the ticket either
@@ -116,8 +116,11 @@ final class TicketEmails {
                 + (message == null ? "" : "\n\n" + text(l, "yourMessage", Map.of()) + "\n" + quoted(unlinked(shortened(message, COPY))));
     }
 
-    /** How much of a new email its automatic reply gives back. */
-    static final int COPY = 2000;
+    /**
+     * How much of a new email its automatic reply gives back: all that a ticket keeps of one. With the quote marks and the broken links the
+     * whole email stays under 50,000 letters, far below what the mail services take.
+     */
+    static final int COPY = InboundEmail.MAX_TEXT;
     private static final java.util.regex.Pattern DOT_IN_NAME = java.util.regex.Pattern.compile("(?<=[\\p{L}\\p{M}\\p{N}_-])\\.(?=[\\p{L}\\p{N}])");
 
     /** Mail programs make a link of anything that looks like an address: "www[.]x[.]com", "https[:]//x". Numbers like 3.5 stay. */
@@ -127,18 +130,20 @@ final class TicketEmails {
                 && !partOfAddress(t, m.start()) ? "." : "[.]");
     }
 
-    /** "3.5" is a number; "1.2.3.4" may be opened: a digit group with another dot beside it. */
+    /** "3.5" is a number; "1.2.3.4" may be opened: a digit group with another dot beside it. Looks no further than that dot: a text may be all dots. */
     private static boolean partOfAddress(String t, int dot) {
-        int from = dot;
-        while (from > 0 && (Character.isDigit(t.charAt(from - 1)) || t.charAt(from - 1) == '.')) {
+        int from = dot - 1;
+        while (from >= 0 && Character.isDigit(t.charAt(from))) {
             from--;
         }
+        if (from >= 0 && t.charAt(from) == '.') {
+            return true;
+        }
         int to = dot + 1;
-        while (to < t.length() && (Character.isDigit(t.charAt(to)) || t.charAt(to) == '.' && to + 1 < t.length()
-                && Character.isLetterOrDigit(t.charAt(to + 1)))) {
+        while (to < t.length() && Character.isDigit(t.charAt(to))) {
             to++;
         }
-        return t.substring(from, to).chars().filter(c -> c == '.').count() > 1;
+        return to + 1 < t.length() && t.charAt(to) == '.' && Character.isLetterOrDigit(t.charAt(to + 1));
     }
 
     /** All of a message, each line quoted. */

@@ -1,5 +1,6 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.OnlineBookings;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.common.context.ShopMemberships;
@@ -62,11 +63,14 @@ public class SalonChecksDesk {
     private final CardVerdicts locks;
     private final CardCheckBudget emails;
     private final FileRefs files;
+    private final OnlineBookings bookings;
     private final Clock clock;
 
     SalonChecksDesk(SalonPageDesk desk, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments, SalonPageStore pages,
                     PublicNumberStore numbers, PublicNumberRule rule, SalonOwnCardStore owners, SalonServiceItemRepository services, WorkPhotoStore codes,
-                    ShownPhotos shopPhotos, CardVerdicts locks, CardCheckBudget emails, FileRefs files, Clock clock) {
+                    ShownPhotos shopPhotos, CardVerdicts locks, CardCheckBudget emails, FileRefs files, OnlineBookings bookings,
+                    Clock clock) {
+        this.bookings = bookings;
         this.locks = locks;
         this.emails = emails;
         this.desk = desk;
@@ -162,8 +166,10 @@ public class SalonChecksDesk {
         }
         files.keepAway(photoId, now.plus(Retention.EVIDENCE));
         pages.decided(shopId, new Decision("SHOP_PHOTO", photoId, "OFF", adminId, why.name() + ": " + note.strip(), now));
-        desk.tellOwner(shopId, "SALON_PHOTO_TAKEN_OFF", "We took a photo of your salon down", "Take another one, and we look at it soon. Your salon "
-                + "stays open for bookings.", "SALON_PHOTO_TAKEN_OFF", "/setup/photos");
+        boolean open = bookings.open(shopId);   // one that is paused, not live, unpaid or without a number isn't told it stays open
+        desk.tellOwner(shopId, "SALON_PHOTO_TAKEN_OFF", "We took a photo of your salon down", "Take another one, and we look at it soon."
+                + (open ? " Your salon stays open for bookings." : ""), open ? "SALON_PHOTO_TAKEN_OFF" : "SALON_PHOTO_TAKEN_OFF_ONLY",
+                "/setup/photos");
         return photosNow(shopId);
     }
 

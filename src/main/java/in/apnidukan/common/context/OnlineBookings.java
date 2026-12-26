@@ -2,7 +2,7 @@ package in.apnidukan.common.context;
 
 import java.util.UUID;
 
-/** Whether customers can find and book this salon now, whatever it paid: for what the payments say to its owner. Implemented by the salon module. */
+/** Whether customers can find and book this salon now, whatever it paid: for what its owner is told. Implemented by the salon module. */
 public interface OnlineBookings {
 
     enum State {
@@ -19,4 +19,7 @@ public interface OnlineBookings {
 
     /** What stops them first, its subscription left out. Read now, also within the caller's transaction. */
     State of(UUID shopId);
+
+    /** It takes new online bookings now, its subscription counted too: what a booking itself is refused by. */
+    boolean open(UUID shopId);
 }

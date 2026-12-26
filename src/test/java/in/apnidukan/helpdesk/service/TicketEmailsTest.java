@@ -27,6 +27,26 @@ class TicketEmailsTest {
         assertThat(TicketEmails.unlinked("Paid 3.5 lakh. Then ₹2,000.50 at 5.30. Really")).isEqualTo(
                 "Paid 3.5 lakh. Then ₹2,000.50 at 5.30. Really");
         assertThat(TicketEmails.unlinked("వివరాలు.భారత్ చూడండి")).as("a name in another script").contains("[.]");
+        assertThat(TicketEmails.unlinked("12.5.x 1.2.3 7.5. a.9.5 .4.5")).isEqualTo("12[.]5[.]x 1[.]2[.]3 7.5. a[.]9[.]5 .4[.]5");
+    }
+
+    /** The E-Commerce Rules: a copy of the complaint, not of its start. */
+    @Test
+    void theAutomaticReplyGivesBackAllWeKeepQuotedAndWithoutLinks() {
+        java.time.Instant due = java.time.Instant.parse("2026-11-26T20:00:00Z");
+        String line = "It cost 3.5 lakh, see www.x.in\n";
+        String all = line.repeat(400).substring(0, InboundEmail.MAX_TEXT - 4) + "\nEnd";
+        assertThat(all).hasSize(InboundEmail.MAX_TEXT);
+        String reply = TicketEmails.autoBody(ticket("Refund"), due, all, Language.EN);
+        assertThat(reply).endsWith("\n> End").doesNotContain("…").doesNotContain("www.x").contains("> It cost 3.5 lakh, see www[.]x[.]in\n");
+        assertThat(reply.lines().filter(l -> l.startsWith("> "))).hasSize((int) all.lines().count());
+        // The most it can grow to, and an email of dots alone isn't slow (it is made under the helpdesk's lock)
+        for (String worst : List.of("@", "\n", "a.", "1.", "://")) {
+            String most = worst.repeat(InboundEmail.MAX_TEXT / worst.length());
+            assertThat(org.junit.jupiter.api.Assertions.assertTimeout(java.time.Duration.ofSeconds(2),
+                    () -> TicketEmails.autoBody(ticket("Refund"), due, most, Language.EN))).hasSizeLessThan(50_000);
+        }
+        assertThat(TicketEmails.autoBody(ticket("Refund"), due, null, Language.EN)).as("not proven: none of it").doesNotContain(">");
     }
 
     @Test

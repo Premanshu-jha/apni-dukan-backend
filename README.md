@@ -4279,8 +4279,9 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
 - **A new email to support makes a ticket again (V316), and its sender gets one automatic reply** with the number and the day
   (`TicketService.openByEmail`; round 2026-12 had made none). When Cloudflare proves the address (`MailProof`: its result line is read part by part, and only a line of exactly the
   shape we know, with one `dmarc=pass` for the domain in From and before anything the sender chose, counts), the reply has a copy of what
-  they wrote: plain text, quoted, at most 2,000 letters, no subject, no name, no files, and no link that can be tapped
-  (`TicketEmails.unlinked`). Not proven: the number only, and the ticket stays "Not acknowledged" until our team has asked, with the
+  they wrote: all that the ticket keeps of it (at most 10,000 letters, `InboundEmail.MAX_TEXT`; the rule of 1 January asks for the whole complaint),
+  plain text, quoted, no subject, no name, no files, and no link that can be tapped
+  (`TicketEmails.unlinked`); the whole reply stays under 50,000 letters. Not proven: the number only, and the ticket stays "Not acknowledged" until our team has asked, with the
   text given there, "Did you write to us?" (no word of theirs in it), so nobody can have us write to a stranger, by hand either. A `dmarc=fail` gets nothing. **Never** to an automatic reply, a bounce, a list or newsletter, a no-reply
   or notification address, one not sent to us in To or Cc, our own domain, or `SUPPORT_OWN_ADDRESSES`; and an unproven reply to one of our
   tickets makes none, so two robots can't go on. The reply says of itself that it is automatic (`Auto-Submitted`). In 24 hours at most 5 from one address (2 when it isn't
@@ -5123,7 +5124,7 @@ disturb it: a number taken back stays off, except "Show my number" of a salon li
 | `POST /admin/salon-checks/salons/{id}/landmark/take-off`; `GET …/numbers` | new; `couldBeMobile` | the admin website |
 | `POST /admin/salon-checks/photos/{id}/told` | new: told by email, phone or chat; `reports[]` has `how` and `note`, and no `userId` for these | the admin website |
 | `POST …/photos/{id}/decide` | `OFF` for any photo on the page, without a report | the admin website: "Take it off" |
-| `GET …/salons/{id}/shop-photos`, `POST …/shop-photos/{photoId}/take-off` | new; the notification `SALON_PHOTO_TAKEN_OFF` opens `/setup/photos`; the photo is `SENT_BACK` with the new reason `NOT_ALLOWED` | the admin website; partner app: the reason's words |
+| `GET …/salons/{id}/shop-photos`, `POST …/shop-photos/{photoId}/take-off` | new; the notification `SALON_PHOTO_TAKEN_OFF` opens `/setup/photos` and says the salon stays open for bookings only when it takes them (`OnlineBookings.open`: live, not paused, paid, with a number); the photo is `SENT_BACK` with the new reason `NOT_ALLOWED` | the admin website; partner app: the reason's words |
 | a visit named to support, for our team | adds `cantFind` | the admin website's ticket |
 | `POST /admin/salon/strikes/{id}/remove` | the customer is told: `STRIKE_REMOVED`, opens `/bookings/{id}` | customer app: nothing new, the usual booking page |
 

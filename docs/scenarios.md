@@ -2444,6 +2444,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 60.9 | The group moves after 30 days: by his prices; by our ranges; to none, found at 2 AM; two servers at once | Told once with the true reason; from 9 AM | PGI `sevenDays…`, `movedByOurRanges…`, `anotherKind…`, `twoServers…` | OK-tested |
 | 60.10 | A brand refused; taken off | No word about levels | SPL `aBrandIsRefused…` | OK-tested |
 | 60.11 | A new email from a proven address, delivered twice at once | One ticket, one reply: number, day, their words quoted, no link, not their subject or name | ESI `aProvenSender…`; TicketEmailsTest | OK-tested |
+| 60.11a | The same with a long complaint | All that the ticket keeps comes back (up to 10,000 letters; a longer email is cut there, in the ticket too, and is whole in the support Gmail); none of it to an address that isn't proven | ESI `aLongComplaint…`; TicketEmailsTest | OK-tested |
 | 60.12 | From an address that isn't proven | The number only; the ticket waits for our team to send the copy | ESI `aProvenAccount…` | OK-tested |
 | 60.13 | An automatic reply, bounce, list, newsletter, no-reply address, our own mailbox, a hidden copy, a forged address | No ticket, no reply | ESI `robots…`; InboundEmailTest | OK-tested |
 | 60.14 | A robot answers our reply | It ends there | ESI `anotherRobot…` | OK-tested |
@@ -2492,6 +2493,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 62.3 | A chat says "this isn't their work" | It stays until we decide, 7 days at most | WPH `whatIsNotUrgent…` | OK-tested |
 | 62.4 | Our team itself sees a bad photo; two of us tap; it was a mistake | Off with a reason, the owner told; the second is told somebody decided; back again | WPH `ourTeamTakesDown…` | OK-tested |
 | 62.5 | A bad outside or inside photo of a live salon | Gone at once, the salon stays open, the owner is asked for another; customers see the next one only when a person approved it | WPH `anOutsideAndAnInside…` | OK-tested |
+| 62.5a | The same for a salon that is paused, not live, unpaid or without a number | The message asks for another photo and doesn't say it stays open for bookings, in all six languages | WPH `whoTakesNoBookings…`, `NoticeTextsTest`, `SubscriptionIntegrationTest` `aLapsedSalon…` | OK-tested |
 | 62.6 | A photo said to be nude comes at midnight and everybody sleeps; one of somebody under 18 | Hidden at once (or after two hours); rings after 30, 60, 90, 120 minutes, then every 2 hours. Under 18: once at night, and again at 8:00 | WPH `nudeOrUnderAge…`, `SalonPageTeamWorkTest` | OK-tested |
 | 62.7 | A customer writes that a miss isn't fair | Our team sees when "I can't find the salon" was sent, seen and answered, by whom, and whether it counts; the customer never does | CFI `ourTeamSees…` | OK-tested |
 | 62.8 | Our team takes the strike away; twice | The customer is told once; 404 | CFI `ourTeamSees…` | OK-tested |
