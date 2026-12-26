@@ -289,6 +289,53 @@ class CantFindIntegrationTest extends SalonPageTestBase {
         assertThat(strikes()).isEqualTo(1);
     }
 
+    /** Nikhil's S3: book, call the salon outside, cancel, all within the free 10 minutes. */
+    @Test
+    void onceSentTheFreeTenMinutesAreOver() {
+        ok(post("/bookings/" + booking + "/cancel", null, asha));
+        jdbc.update("DELETE FROM customer_strikes");
+        CLOCK.set(START.minus(Duration.ofMinutes(31)));
+        booking = book(START, asha);
+        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).as("free for being new").isEqualTo("2026-12-30T07:09:00Z");
+        CLOCK.set(START.minus(Duration.ofMinutes(29)));
+        ok(send());
+        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).isEqualTo("2026-12-30T06:30:00Z");
+        assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(true);
+        assertThat(strikes()).isEqualTo(1);
+
+        // Nobody answered for three minutes: let off, also within those ten
+        CLOCK.set(START.minus(Duration.ofMinutes(20)));
+        booking = book(START.plus(Duration.ofMinutes(15)), asha);
+        CLOCK.set(START.minus(Duration.ofMinutes(15)));
+        ok(send());
+        CLOCK.set(START.minus(Duration.ofMinutes(12)));
+        assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(false);
+        assertThat(strikes()).isEqualTo(1);
+    }
+
+    /** Nikhil's S4: "Move to a later time", then cancel there, is the way round a late cancel. */
+    @Test
+    void movedLateAndThenCancelledCountsAsLateUnlessItIsTheOneInNinetyDays() {
+        Instant tomorrow = START.plus(Duration.ofDays(1));
+        at(Duration.ofMinutes(-25));
+        ok(send());
+        at(Duration.ofMinutes(-22));
+        ok(move(tomorrow));
+        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).as("nobody answered: free").isEqualTo(tomorrow.toString());
+        assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(false);
+        assertThat(count("salon_cant_find_free")).as("that was the one").isEqualTo(1);
+
+        booking = book(START.plus(Duration.ofHours(3)), asha);
+        CLOCK.set(START.plus(Duration.ofMinutes(160)));
+        ok(send());
+        CLOCK.set(START.plus(Duration.ofMinutes(163)));
+        ok(move(tomorrow));
+        assertThat(field(ok(get("/bookings/" + booking, asha)), "lateCancelFrom")).isEqualTo(START.plus(Duration.ofMinutes(163)).toString());
+        CLOCK.set(START.plus(Duration.ofMinutes(170)));
+        assertThat(field(ok(post("/bookings/" + booking + "/cancel", null, asha)), "countedAsLate")).isEqualTo(true);
+        assertThat(strikes()).isEqualTo(1);
+    }
+
     @Test
     void anAnswerAndACancelAtOnceAgree() throws Exception {
         for (int i = 0; i < 5; i++) {

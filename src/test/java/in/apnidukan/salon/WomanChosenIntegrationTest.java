@@ -117,6 +117,7 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
         ok(give(ravi, true, helper));
         Object given = mine();
         assertThat(field(given, "salonSaysYes")).isEqualTo(true);
+        assertThat(field(field(given, "cantFind"), "wontCount")).as("nothing was sent").isEqualTo(true);
         assertThat(field(given, "barberChanged")).isEqualTo(true);
         assertThat(field(given, "lateCancelFrom")).isEqualTo(START.toString());
         assertThat(changes()).anyMatch(t -> t.endsWith("New Look says you agreed that Ravi will serve you on Wed 30 Dec, 5:00 PM. Not right? "

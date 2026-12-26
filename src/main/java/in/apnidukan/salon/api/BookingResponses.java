@@ -446,7 +446,8 @@ public final class BookingResponses {
      * @param canMove      true while it can also be moved to another time (the salon is approved and not paused,
      *                     and it is more than 1 hour away)
      * @param lateCancelFrom a cancel after this moment counts as late (a strike): 1 hour before the start, or 10
-     *                     minutes after booking if that is later
+     *                     minutes after booking if that is later and "I can't find the salon" wasn't sent. In the past for a
+     *                     booking that was moved when it was too late for that
      * @param earlierAlert true if the customer asked to be told when an earlier time opens that day
      * @param rating       the customer's rating of this visit; null if not rated
      * @param rateUntil    while set, the customer can rate the visit (or change the rating) until this moment:

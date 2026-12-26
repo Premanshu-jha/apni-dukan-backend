@@ -57,6 +57,46 @@ class CantFind {
         this.users = users;
     }
 
+    /**
+     * What was sent for a booking.
+     * @param atThisTime for the time it has now; null: nothing
+     * @param movedFrom  for the time from which it was moved although it was too late for that; null: it wasn't
+     */
+    record Sent(CantFindMessage atThisTime, CantFindMessage movedFrom) {
+        static final Sent NOTHING = new Sent(null, null);
+
+        /** Cancelled now it wouldn't count as late, because the salon didn't answer: the customer's one in 90 days. */
+        boolean cancelWontCount(Instant now) {
+            return letOff(now).isPresent();
+        }
+
+        private Optional<CantFindMessage> letOff(Instant now) {
+            return Optional.ofNullable(atThisTime).filter(m -> m.cancelWontCount(now))
+                    .or(() -> Optional.ofNullable(movedFrom).filter(CantFindMessage::cancelAfterMoveWontCount));
+        }
+    }
+
+    /** One read for all: for a customer's screens and what they do. {@link Sent#NOTHING} for the others. */
+    Map<UUID, Sent> sent(Collection<Appointment> bookings, Instant now) {
+        Map<UUID, Instant> starts = bookings.stream().filter(a -> a.isBooking() && a.startsAt().isAfter(now.minus(CantFindMessage.FREE_AGAIN))
+                        && (a.status() == AppointmentStatus.CONFIRMED || !now.isBefore(a.startsAt().minus(CantFindMessage.FROM))))
+                .collect(Collectors.toMap(Appointment::id, Appointment::startsAt, (one, same) -> one));
+        if (starts.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Sent> out = new HashMap<>();
+        for (CantFindMessage m : store.of(starts.keySet())) {
+            Sent s = out.getOrDefault(m.appointmentId(), Sent.NOTHING);
+            boolean thisTime = m.startsAt().equals(starts.get(m.appointmentId()));
+            out.put(m.appointmentId(), new Sent(thisTime ? m : s.atThisTime(), m.movedAt() != null ? m : s.movedFrom()));
+        }
+        return out;
+    }
+
+    Sent sent(Appointment a, Instant now) {
+        return sent(List.of(a), now).getOrDefault(a.id(), Sent.NOTHING);
+    }
+
     /** What was sent for the times these bookings have; nothing is read for one it is too early for. */
     Map<UUID, CantFindMessage> of(Collection<Appointment> bookings, Instant now) {
         Map<UUID, Instant> starts = bookings.stream().filter(a -> a.isBooking() && !now.isBefore(a.startsAt().minus(CantFindMessage.FROM))
@@ -117,8 +157,8 @@ class CantFind {
     }
 
     /** A late cancel that doesn't count, and is the customer's one in 90 days from now on. */
-    boolean letOffCancel(Appointment a, Instant now) {
-        return of(a, now).filter(m -> m.cancelWontCount(now)).filter(store::letOff).isPresent();
+    boolean letOffCancel(Sent sent, Instant now) {
+        return sent.letOff(now).filter(store::letOff).isPresent();
     }
 
     // ---------- missed ----------

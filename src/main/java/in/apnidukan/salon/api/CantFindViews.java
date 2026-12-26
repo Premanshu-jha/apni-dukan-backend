@@ -23,7 +23,7 @@ public final class CantFindViews {
      * @param sentAt       the last time
      * @param noAnswerAt   when we say that nobody answered; null: nothing was sent
      * @param canSendAgain once
-     * @param wontCount    missing it won't count, or didn't
+     * @param wontCount    missing it won't count, or didn't; also with nothing sent, while the salon says the customer agreed to somebody else
      * @param canMoveLater it may be moved to a later time although it is too late for that; once a booking
      */
     public record CantFind(State state, boolean canSend, Instant sendFrom, Instant sendUntil, Instant sentAt, Instant seenAt, Instant answeredAt,
@@ -35,7 +35,8 @@ public final class CantFindViews {
             Instant until = a.startsAt().plus(CantFindMessage.KEPT);
             boolean open = a.status() == AppointmentStatus.CONFIRMED && now.isBefore(until);
             if (m == null) {
-                return new CantFind(State.NONE, open && !now.isBefore(from), from, until, null, null, null, null, false, false, false);
+                return new CantFind(State.NONE, open && !now.isBefore(from), from, until, null, null, null, null, false,
+                        a.givenOnSalonsWord(), false);
             }
             return new CantFind(open ? state(m, now) : State.ENDED, false, from, until, m.lastSentAt(), m.seenAt(), m.answeredAt(),
                     m.noAnswerAt(), open && m.canSendAgain(now), m.wontCount() || a.givenOnSalonsWord(), open && movable && m.canMoveLater(now));

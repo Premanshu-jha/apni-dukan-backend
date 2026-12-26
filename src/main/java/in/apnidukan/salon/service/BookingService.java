@@ -57,7 +57,6 @@ import in.apnidukan.salon.domain.Availability;
 import in.apnidukan.salon.domain.Availability.BarberDay;
 import in.apnidukan.salon.domain.BookedService;
 import in.apnidukan.salon.domain.CancelReasonCode;
-import in.apnidukan.salon.domain.CantFindMessage;
 import in.apnidukan.salon.domain.GoodToKnow;
 import in.apnidukan.salon.domain.Interval;
 import in.apnidukan.salon.domain.PublicPage;
@@ -1060,7 +1059,7 @@ public class BookingService {
 
     /**
      * Cancels my booking, any time before its start. Less than 1 hour before counts as a late cancel (a strike),
-     * which the reply says, except within 10 minutes of booking (see lateCancelFrom).
+     * which the reply says, except within 10 minutes of booking (see lateCancelFrom, also for one moved late).
      */
     @Transactional
     public CancelResult cancel(UUID customerId, UUID bookingId) {
@@ -1068,8 +1067,9 @@ public class BookingService {
         Appointment a = lockMine(customerId, bookingId);
         Instant now = now();
         requireChangeable(a, now);
+        CantFind.Sent sent = cantFind.sent(a, now);
         // Not when nobody answered that they can't find the salon, once in 90 days
-        boolean late = now.isAfter(lateCancelFrom(a)) && !cantFind.letOffCancel(a, now);
+        boolean late = now.isAfter(lateCancelFrom(a, sent)) && !cantFind.letOffCancel(sent, now);
         if (!appointments.close(a.id(), AppointmentStatus.CANCELLED_BY_CUSTOMER, null, now)) {
             throw SalonDayService.wrongStatus("It was changed in the meantime. Reload.");
         }
@@ -1346,12 +1346,21 @@ public class BookingService {
      * From when cancelling this booking counts as late (a strike): 1 hour before its start, but never within 10
      * minutes of it being made. Cancelling exactly at this moment is still on time. Never, while the salon has given it
      * to another barber than the one the customer asked for: they may cancel until its start.
+     * <p>Once "I can't find the salon" was sent for it, those 10 minutes are over: else somebody could book, call the salon outside and
+     * cancel, again and again. And one that was moved although it was too late for that counts as late from the move on. Whether it is let
+     * off because nobody answered is CantFind's.
      */
-    static Instant lateCancelFrom(Appointment a) {
+    static Instant lateCancelFrom(Appointment a, CantFind.Sent sent) {
         if (a.barberChanged()) {
             return a.startsAt();
         }
+        if (sent.movedFrom() != null) {
+            return sent.movedFrom().movedAt();
+        }
         Instant beforeStart = a.startsAt().minus(LATE_CANCEL);
+        if (sent.atThisTime() != null) {
+            return beforeStart;
+        }
         Instant afterBooking = a.createdAt().plus(FREE_CANCEL_AFTER_BOOKING);
         return beforeStart.isAfter(afterBooking) ? beforeStart : afterBooking;
     }
@@ -1615,13 +1624,13 @@ public class BookingService {
         Map<UUID, Integer> rewarded = loyalty.percents(booked);
         // Kavya: when a held reward stops being valid (read only for visits priced with one)
         Map<UUID, Instant> rewardEnds = loyalty.heldEnds(rewarded.keySet());
-        Map<UUID, CantFindMessage> lost = cantFind.of(list, now);   // one read, none while it is too early for all of them
+        Map<UUID, CantFind.Sent> lost = cantFind.sent(list, now);   // one read, none when all are over long ago
         return list.stream().map(a -> {
             ShopCard s = salons.get(a.shopId());
             List<BookedService> lines = booked.getOrDefault(a.id(), List.of());
             boolean changeable = a.status() == AppointmentStatus.CONFIRMED && now.isBefore(a.startsAt());
             boolean takesChanges = "APPROVED".equals(s.status()) && !pausedNow.get(s.id());
-            CantFindMessage m = lost.get(a.id());
+            CantFind.Sent sent = lost.getOrDefault(a.id(), CantFind.Sent.NOTHING);
             boolean movable = changeable && takesChanges
                     && Duration.between(now, a.startsAt()).compareTo(LATE_CANCEL) >= 0;
             return new BookingView(a.id(), a.bookingNo(), s.id(), s.name(),
@@ -1633,7 +1642,7 @@ public class BookingService {
                     a.startsAt().plus(SalonDayService.LATE_ALLOWANCE), a.status(),
                     a.status() == AppointmentStatus.CONFIRMED ? a.startCode() : null,
                     a.cancelReason(), changeable, movable, a.createdAt(),
-                    m != null && m.cancelWontCount(now) ? a.startsAt() : lateCancelFrom(a),
+                    sent.cancelWontCount(now) ? a.startsAt() : lateCancelFrom(a, sent),
                     a.status() == AppointmentStatus.CONFIRMED && alertOn.contains(a.id()),
                     myRating(rated.get(a.id())),
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
@@ -1644,7 +1653,7 @@ public class BookingService {
                     ahead(a) && a.barberChanged(),
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
                     BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null, null,
-                    a.isBooking() ? CantFindViews.CantFind.of(a, m, now, takesChanges) : null, a.womanChosen(),
+                    a.isBooking() ? CantFindViews.CantFind.of(a, sent.atThisTime(), now, takesChanges) : null, a.womanChosen(),
                     (a.status() == AppointmentStatus.CONFIRMED || a.status() == AppointmentStatus.NO_SHOW) && a.givenOnSalonsWord())
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();

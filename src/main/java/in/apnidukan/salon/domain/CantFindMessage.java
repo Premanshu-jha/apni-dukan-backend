@@ -12,11 +12,12 @@ import java.util.UUID;
  * @param answeredBy  null: nobody
  * @param notCounted  missed or cancelled late, and it didn't count
  * @param movedLater  this booking was already moved once although it was too late for that
+ * @param movedAt     it was moved from this time then, although it was too late for that; null: not from this one
  * @param freeUsedFor when the booking started that last didn't count for this customer; null: none
  */
 public record CantFindMessage(UUID appointmentId, Instant startsAt, UUID shopId, UUID customerId, Instant sentAt, Instant lastSentAt, int times,
                               Instant seenAt, Answer answer, Instant answeredAt, UUID answeredBy, boolean notCounted, boolean movedLater,
-                              Instant freeUsedFor) {
+                              Instant movedAt, Instant freeUsedFor) {
 
     public enum Answer { COMING_OUT, WILL_CALL }
 
@@ -47,8 +48,20 @@ public record CantFindMessage(UUID appointmentId, Instant startsAt, UUID shopId,
      * of this customer was let off in the 90 days before.
      */
     public boolean wontCount() {
-        return notCounted || answer == null && !sentAt.plus(ANSWER_WITHIN).isAfter(keptUntil())
-                && (freeUsedFor == null || !freeUsedFor.isAfter(startsAt.minus(FREE_AGAIN)));
+        return notCounted || answer == null && !sentAt.plus(ANSWER_WITHIN).isAfter(keptUntil()) && free();
+    }
+
+    /** No other booking of this customer was let off in the 90 days before. */
+    private boolean free() {
+        return freeUsedFor == null || !freeUsedFor.isAfter(startsAt.minus(FREE_AGAIN));
+    }
+
+    /**
+     * Cancelled at its new time after a late move from this one: the salon didn't answer then, so it is let off as a cancel would have been,
+     * once in 90 days. Otherwise it counts as late, however far ahead it is now: moving first would dodge the strike.
+     */
+    public boolean cancelAfterMoveWontCount() {
+        return movedAt != null && answer == null && free();
     }
 
     /** The same for a late cancel, once the salon had its 3 minutes: else sending and cancelling at once would always be free. */

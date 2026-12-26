@@ -20,7 +20,7 @@ public class CantFindStore {
 
     private static final String COLUMNS = "m.appointment_id, m.starts_at, m.shop_id, m.customer_id, m.sent_at, m.last_sent_at, m.times, m.seen_at, "
             + "m.answer, m.answered_at, m.answered_by, m.not_counted, EXISTS (SELECT 1 FROM salon_cant_find o WHERE o.appointment_id = "
-            + "m.appointment_id AND o.moved_at IS NOT NULL) AS moved_later, f.starts_at AS free_for ";
+            + "m.appointment_id AND o.moved_at IS NOT NULL) AS moved_later, m.moved_at, f.starts_at AS free_for ";
     private static final String FROM = "FROM salon_cant_find m LEFT JOIN salon_cant_find_free f ON f.customer_id = m.customer_id ";
 
     private final JdbcTemplate jdbc;
@@ -128,6 +128,6 @@ public class CantFindStore {
                 SalonOwnCardStore.instant(rs, "last_sent_at"), rs.getInt("times"), SalonOwnCardStore.instant(rs, "seen_at"),
                 answer == null ? null : Answer.valueOf(answer), SalonOwnCardStore.instant(rs, "answered_at"),
                 rs.getObject("answered_by", UUID.class), rs.getBoolean("not_counted"), rs.getBoolean("moved_later"),
-                SalonOwnCardStore.instant(rs, "free_for"));
+                SalonOwnCardStore.instant(rs, "moved_at"), SalonOwnCardStore.instant(rs, "free_for"));
     }
 }

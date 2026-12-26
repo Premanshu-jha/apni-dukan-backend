@@ -17,7 +17,7 @@ class CantFindMessageTest {
     private static CantFindMessage sent(Duration after, int times, Answer answer, boolean moved, Instant freeUsedFor) {
         Instant at = START.plus(after);
         return new CantFindMessage(UUID.randomUUID(), START, UUID.randomUUID(), UUID.randomUUID(), at, at, times, null, answer,
-                answer == null ? null : at, null, false, moved, freeUsedFor);
+                answer == null ? null : at, null, false, moved, null, freeUsedFor);
     }
 
     private static CantFindMessage at(Duration after) {
