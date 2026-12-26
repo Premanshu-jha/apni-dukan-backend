@@ -234,7 +234,7 @@ public class SalonNotices {
     /**
      * An earlier time opened the same day (EarlierSlotAlerts): each customer who asked is told, in the app and by
      * push (no SMS template: it is an offer, not news about their booking). Tapping it opens their booking with Move
-     * on that time (?earlier=), with that person (&with=); whoever moves first gets it. About the booking (refId), so a later change to it
+     * on that time (?earlier=), with that person (&with=&person=); whoever moves first gets it. About the booking (refId), so a later change to it
      * cancels the message if it hasn't gone out yet. Written in one batch.
      * @param offers each booking told, with the start offered to it
      */
@@ -248,7 +248,7 @@ public class SalonNotices {
                     "Earlier time at " + salon.name(),
                     DAY_TIME.format(t) + " with " + barber + " just opened up. You're booked for "
                             + TIME.format(c.startsAt()) + ". Tap to move your booking; the first to move gets it.",
-                    "/bookings/" + c.id() + "?earlier=" + t + "&with=" + with.id(), Map.of())
+                    "/bookings/" + c.id() + "?earlier=" + t + "&with=" + with.id() + "&person=" + with.person(), Map.of())
                     .in("BOOKING_EARLIER_SLOT", Map.of("salon", salon.name(), "when", new DayTime(t),
                             "barber", barber, "time", TIME.format(c.startsAt())));
         }).toList());
@@ -334,12 +334,14 @@ public class SalonNotices {
     }
 
     /**
-     * The profile these bookings are with is somebody else's now: their customers, who chose a woman, are told as when the salon gives one away,
-     * and that nobody told us the new person is one (the tick has just ended). An earlier time with the one before isn't offered any more.
+     * The profile these bookings are with is somebody else's now: their customers are told as when the salon gives one away,
+     * and that nobody told us the new person is one (the tick has just ended). Who asked for somebody without that reads the usual words.
      */
     public void anotherPerson(List<Appointment> bookings, String name, ShopCard salon, Instant now) {
-        bookings.forEach(a -> withdrawEarlierSlot(a.id()));
         notifications.queueAll(bookings.stream().map(a -> {
+            if (!a.womanChosen()) {
+                return notWhoTheyAsked(a, salon, Who.named(name), now);
+            }
             Who asked = a.askedName() != null ? Who.named(a.askedName()) : barber(a.requestedStaffId());
             return new Notice(a.customerId(), "BOOKING_YOUR_BARBER_CHANGED", a.id(), now,
                     "Someone else will serve you",

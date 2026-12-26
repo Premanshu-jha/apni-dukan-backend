@@ -2551,7 +2551,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 64.6 | She moves it without a person; she chooses Raju by name | A woman only, and the question stays; Raju is then her own choice | WCI `movedWithout…` | OK-tested |
 | 64.7 | A booking, or "Give to…", at the very moment of the new name | Told, or refused; never with somebody else unknown to her | WCI `aBookingOrAMove…`, `givingItToHer…` | OK-tested |
 | 64.8 | The owner says "the same person", and it is a man | We can't know. The bookings' history has what he said, with the time and who | WCI `theSamePerson…` | GAP (a complaint shows it; "Woman" is hidden then) |
-| 64.9 | The customer's screen still shows Lakshmi and she books minutes after the new name | Booked with Raju, whose name the answer and the booking show; the ordinary rules | read | INCONVENIENCE (small; the list reads again when opened) |
+| 64.9 | The customer's screen still shows Lakshmi and she books minutes after the new name | 409 `PERSON_CHANGED`, nothing booked: 66.2. An app from before that: booked with Raju, whose name the answer and the booking show | WCI `aPageLeftOpen…` | OK-tested |
 | 64.10 | The mover stands still for an hour, and the deletion job takes its copy | The row stays with the old key and its bytes; the next round moves it | WPH `aMoveThatTook…` | OK-tested |
 | 64.11 | The salon gave it to Ravi, she hasn't answered, and moves it; today's app sends Ravi by itself | Back with Lakshmi when she is free then, else a woman, else with Ravi and still a question, with the free cancel | WCI `aNewTimeIsNoYes…` | OK-tested |
 | 64.12 | The same for a man who asked for Raju and got Sunil; the answer is lost and the app sends it again | Raju when he is free; else Sunil, unanswered. Sent again: nothing moves | `SalonBookingIntegrationTest` `aNewTimeIsNoYes…` | OK-tested |
@@ -2575,3 +2575,18 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 65.6 | Redis goes right after a booking SMS was sent | It isn't sent again | ROI `anSmsSent…` | OK-tested |
 | 65.7 | SMS and push wait together while Redis is gone for an hour | Push goes out; the SMS waits without losing a try, and goes when Redis is back | ROI `anSmsSent…` | OK-tested |
 | 65.8 | Redis is there but hangs | Each command waits its 500 ms; an answer takes seconds | read | INCONVENIENCE (known) |
+
+## 66. Which person (Sneha's last check, 27 Dec 2026; V324)
+
+`WCI` as above, `SBI` = `SalonBookingIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 66.1 | The salon gives Lakshmi's bookings to Ravi, she leaves, her profile becomes Raju's. An older app: "Another time with Lakshmi", or the earlier time's button | A woman, else it stays with Ravi; whom she asked for stays Lakshmi, the question and the free cancel too. Never Raju | WCI `givenAwayFirst…` | OK-tested |
+| 66.2 | A page, a link or a list left open that means Lakshmi: booking, moving, keeping | 409 `PERSON_CHANGED` with who it is now; nothing happens | WCI `aPageLeftOpen…`, `givenAwayFirst…`, `keepingIt…` | OK-tested |
+| 66.3 | She reads "Raju" and taps him | He is her own choice, with his number | WCI `givenAwayFirst…`, `aPageLeftOpen…` | OK-tested |
+| 66.4 | The new person, and a booking or a move with Lakshmi, at the same moment | Booked before: it stays Lakshmi's and she is told. After: refused | WCI `theNewPersonAndABooking…` | OK-tested |
+| 66.5 | A man asked for Raju by name; Raju's profile becomes Imran's | He is told, cancels free until the start; a miss counts as always. Who asked for nobody hears nothing | SBI `whoAskedForSomebody…` | OK-tested |
+| 66.6 | "Book again" from a visit of before | The visit shows Lakshmi, number 1, without a photo; the list has Raju, number 2 | WCI `aVisitOfBefore…` | OK-tested |
+| 66.7 | A corrected name | The same number, nothing else | WCI `aPageLeftOpen…`, `theSamePerson…` | OK-tested |
+| 66.8 | The owner renames an ordinary profile in an older partner app, and it is somebody else | We don't hear of it: the same number | read | GAP (the partner app is urgent at go-live) |

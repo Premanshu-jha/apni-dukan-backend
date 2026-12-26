@@ -72,6 +72,7 @@ import in.apnidukan.salon.repo.EarlierSlotAlertStore;
 import in.apnidukan.salon.repo.PriceAnswerStore;
 import in.apnidukan.salon.repo.RatingStore;
 import in.apnidukan.salon.repo.SalonCardStore;
+import in.apnidukan.salon.repo.FormerPersonStore;
 import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.repo.SalonOfferStore;
 import in.apnidukan.salon.repo.SalonSaveStore;
@@ -196,6 +197,7 @@ public class BookingService {
     private final PriceAnswerStore priceAnswers;
     private final CantFind cantFind;
     private final SalonPageStore pages;
+    private final FormerPersonStore formerPersons;
     /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
     private final Loyalty loyalty;
     private final int readsPerMinute;
@@ -217,7 +219,7 @@ public class BookingService {
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
                           SalonRegistrations registrations, PublicNumberRule publicNumbers, OwnerNumbers ownerNumbers,
-                          PriceAnswerStore priceAnswers, CantFind cantFind, SalonPageStore pages,
+                          PriceAnswerStore priceAnswers, CantFind cantFind, SalonPageStore pages, FormerPersonStore formerPersons,
                           in.apnidukan.common.context.SalonLinks links,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
@@ -231,6 +233,7 @@ public class BookingService {
         this.priceAnswers = priceAnswers;
         this.cantFind = cantFind;
         this.pages = pages;
+        this.formerPersons = formerPersons;
         this.cities = cities;
         this.memberships = memberships;
         this.reviewAccounts = reviewAccounts;
@@ -527,7 +530,7 @@ public class BookingService {
     private static BarberCard person(SalonSetups.Setup setup, SalonSetups.Barber b, Map<UUID, String> links, Boolean free) {
         return new BarberCard(b.id(), b.name(), b.photoFileId() == null ? null : links.get(b.photoFileId()),
                 setup.services().stream().filter(s -> b.bestAt().contains(s.serviceId()))
-                        .map(s -> new BestAt(s.serviceId(), s.name())).toList(), free, setup.woman(b));
+                        .map(s -> new BestAt(s.serviceId(), s.name())).toList(), free, setup.woman(b), b.person());
     }
 
     /**
@@ -632,6 +635,34 @@ public class BookingService {
             return 3;
         }
         return who.equals(sent != null ? sent : a.staffId()) ? 1 : 2;
+    }
+
+    /**
+     * Which person they mean: the number their app sends, or as the setup read a moment ago has it. 409 BARBER_NOT_AVAILABLE, or
+     * PERSON_CHANGED when the profile is somebody else's by now.
+     */
+    private int seen(List<SalonSetups.Barber> able, UUID wanted, Integer person) {
+        if (person != null && appointments.personOf(wanted) != person) {
+            throw personChanged(wanted);
+        }
+        return only(able, wanted).get(0).person();
+    }
+
+    /** Under the row's lock: still the person of the setup in memory. One they chose: 409 PERSON_CHANGED; another: the next one is tried. */
+    private boolean samePerson(SalonSetups.Setup setup, UUID who, boolean chosen) {
+        if (setup.barber(who).filter(b -> b.person() == appointments.personOf(who)).isPresent()) {
+            return true;
+        }
+        if (chosen) {
+            throw personChanged(who);
+        }
+        return false;
+    }
+
+    private ApiException personChanged(UUID staffId) {
+        SalonStaff now = staff.findById(staffId).orElseThrow(BookingService::barberNotAvailable);
+        return new ApiException(HttpStatus.CONFLICT, "PERSON_CHANGED", "Somebody else works under this name now. Choose who serves you again.",
+                Map.of("staffId", staffId, "person", appointments.personOf(staffId), "name", now.getName()));
     }
 
     /** mayServe, as it is now that the person's row is ours: a woman's profile may have been given to somebody else a moment ago. */
@@ -1001,9 +1032,8 @@ public class BookingService {
                     java.util.Map.of("pricePaise", total, "priceIsFrom", from));
         }
         UUID wanted = in.staffId();
-        if (wanted != null) {
-            only(barbers, wanted);
-        }
+        // Whom they saw: as their app says, else (an older one) as it was when this began
+        int person = wanted == null ? 0 : seen(barbers, wanted, in.person());
         // Kept with the booking: the salon then asks before it gives it to a man. Also while our team looks at a complaint: they may have
         // seen "Woman" a moment before that
         boolean woman = wanted != null && pages.ticked(salon.id(), wanted);
@@ -1015,10 +1045,13 @@ public class BookingService {
             }
             if (!appointments.lockActiveBarber(barberId)
                     || !calendar.stillFits(salon.id(), setup.version(), barberId, serviceIds, slot)
-                    || woman && !pages.ticked(salon.id(), barberId)) {
+                    || woman && !pages.ticked(salon.id(), barberId) && appointments.personOf(barberId) == person) {
                 // Switched off, new hours or services saved for him, or her profile given to somebody else a moment ago (the setup in
                 // memory is checked against the database here, under his lock): the next barber
                 continue;
+            }
+            if (wanted != null && appointments.personOf(wanted) != person) {
+                throw personChanged(wanted);   // a moment ago
             }
             Appointment fresh = new Appointment(UUID.randomUUID(), salon.id(), barberId, AppointmentKind.BOOKING,
                     null, null, customerId, numbers.next(), null, codes.newCode(), slot.start(), slot.end(),
@@ -1123,7 +1156,7 @@ public class BookingService {
      */
     @Transactional
     public BookingView reschedule(UUID customerId, UUID bookingId, Instant newStart, UUID staffId,
-                                  Long expectedPricePaise, boolean anyone, boolean byName) {
+                                  Long expectedPricePaise, boolean anyone, boolean byName, Integer person) {
         appointments.lockCustomer(customerId);
         requireLiveAccount(customerId);
         // The shop row (FOR SHARE) before the booking's row, the same order as booking and suspending a shop
@@ -1151,11 +1184,17 @@ public class BookingService {
         }
         boolean unanswered = a.barberChanged();
         boolean sameTime = newStart.equals(a.startsAt());
-        // An app from before byName fills in whom it is with; also one the salon had given it to when that app last read it
-        boolean appsOwn = staffId != null && !byName && !a.isWhomTheyAsked(staffId) && (unanswered && staffId.equals(a.staffId())
-                || (unanswered || sameTime) && appointments.givenTo(a.id(), staffId));
+        // An app from before byName fills in whom it is with; also one the salon had given it to when that app last read it. Once the profile
+        // they asked for is somebody else's, an app that doesn't say which person it showed means the one before: nobody is chosen by that
+        boolean appsOwn = staffId != null && !a.isWhomTheyAsked(staffId) && (unanswered && a.askedForIsGone() && (person == null || !byName && staffId.equals(a.requestedStaffId()))
+                || !byName && (unanswered && staffId.equals(a.staffId()) || (unanswered || sameTime) && appointments.givenTo(a.id(), staffId)));
+        // Never the new one in place of the one they asked for, unless it is with that one already
+        UUID sent = appsOwn && staffId.equals(a.requestedStaffId()) && !staffId.equals(a.staffId()) ? null : staffId;
+        if (person != null && staffId != null && appointments.personOf(staffId) != person) {
+            throw personChanged(staffId);
+        }
         if (sameTime && (staffId == null || staffId.equals(a.staffId()) || appsOwn && !unanswered)) {
-            if (unanswered && byName && staffId != null) {
+            if (unanswered && byName && staffId != null && !appsOwn) {
                 appointments.keepBarber(a.id(), staffId, now);
                 return view(appointments.find(a.id()).orElseThrow(), now);
             }
@@ -1170,7 +1209,7 @@ public class BookingService {
         if (chosen) {
             only(barbers, staffId);
         } else if (womenOnly || appsOwn) {
-            barbers = mayServe(a, barbers, current.setup(), staffId);
+            barbers = mayServe(a, barbers, current.setup(), sent);
         }
         Interval window = calendar.window(current.setup(), now);
         requireInWindow(newStart, window);
@@ -1182,7 +1221,7 @@ public class BookingService {
         if (chosen) {
             candidates.retainAll(List.of(staffId));
         } else if (unanswered && !anyone) {
-            candidates.sort(java.util.Comparator.comparingInt(who -> turn(a, who, current.setup(), staffId)));
+            candidates.sort(java.util.Comparator.comparingInt(who -> turn(a, who, current.setup(), sent)));
         } else if (candidates.remove(a.staffId())) {
             candidates.add(0, a.staffId());   // keep the same barber when he is free
         }
@@ -1191,6 +1230,7 @@ public class BookingService {
         // first one still active who still fits under the setup as it is now.
         List<UUID> serviceIds = SalonDayService.ids(booked);
         while (!candidates.isEmpty() && (!appointments.lockActiveBarber(candidates.get(0))
+                || !samePerson(current.setup(), candidates.get(0), chosen)
                 || !calendar.stillFits(a.shopId(), current.setup().version(), candidates.get(0), serviceIds, slot)
                 || womenOnly && !candidates.get(0).equals(staffId) && !stillServes(a, candidates.get(0)))) {
             candidates.remove(0);
@@ -1367,13 +1407,16 @@ public class BookingService {
      * never agree to someone they didn't see; 409 as for a cancel once it can't be changed.
      */
     @Transactional
-    public BookingView keepBarber(UUID customerId, UUID bookingId, UUID barberId) {
+    public BookingView keepBarber(UUID customerId, UUID bookingId, UUID barberId, Integer person) {
         Appointment a = lockMine(customerId, bookingId);
         Instant now = now();
         requireChangeable(a, now);
         if (!a.staffId().equals(barberId)) {
             throw new ApiException(HttpStatus.CONFLICT, "BARBER_CHANGED",
                     "The salon changed who will serve you again. See who it is now.");
+        }
+        if (person != null && appointments.personOf(barberId) != person) {
+            throw personChanged(barberId);   // whoever changes it locks this booking first, so it can't change now
         }
         if (!a.barberChanged()) {
             return view(a, now);
@@ -1626,6 +1669,9 @@ public class BookingService {
                         .flatMap(a -> java.util.stream.Stream.of(a.staffId(), a.requestedStaffId()))
                         .filter(Objects::nonNull).collect(Collectors.toSet())).stream()
                 .collect(Collectors.toMap(SalonStaff::getId, b -> b));
+        // Who had a profile before, only when one of these ever became somebody else's
+        List<UUID> changedHands = barbers.values().stream().filter(b -> b.getPerson() > 1).map(SalonStaff::getId).toList();
+        Map<UUID, List<FormerPersonStore.Former>> formers = changedHands.isEmpty() ? Map.of() : formerPersons.of(changedHands);
         // Every salon of the page and its pause in one query each (a customer's list holds a few salons, many bookings)
         Set<UUID> shopIds = list.stream().map(Appointment::shopId).collect(Collectors.toSet());
         Map<UUID, ShopCard> salons = shops.findAll(shopIds);
@@ -1700,9 +1746,9 @@ public class BookingService {
                     a.status() == AppointmentStatus.COMPLETED && now.isBefore(rateUntil(a))
                             && !a.shopId().equals(worksAt) && !ratedRecently.contains(a.id()) ? rateUntil(a) : null,
                     false, rewardEnds.get(a.id()),
-                    shown(barbers.get(a.staffId()), ahead(a) ? photos : Map.of()),
-                    a.requestedStaffId() == null ? null : a.askedName() != null ? new BarberShown(a.requestedStaffId(), a.askedName(), null)
-                            : shown(barbers.get(a.requestedStaffId()), Map.of()),
+                    shown(a, barbers.get(a.staffId()), formers, ahead(a) ? photos : Map.of()),
+                    a.requestedStaffId() == null ? null : a.askedForIsGone() ? new BarberShown(a.requestedStaffId(), a.askedName(), null,
+                            a.askedPerson() == null ? 1 : a.askedPerson()) : shown(a, barbers.get(a.requestedStaffId()), formers, Map.of()),
                     ahead(a) && a.barberChanged(),
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
                     BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null, null,
@@ -1717,9 +1763,20 @@ public class BookingService {
         return a.status() == AppointmentStatus.CONFIRMED || a.status() == AppointmentStatus.IN_SERVICE;
     }
 
-    private static BarberShown shown(SalonStaff b, Map<UUID, String> photos) {
-        return b == null ? null : new BarberShown(b.getId(), b.getName(),
-                b.getPhotoFileId() == null ? null : photos.get(b.getPhotoFileId()));
+    /**
+     * This profile as the person it was for that booking: whoever has it now while it is still to come; else whoever had it when it began, or
+     * ended before that.
+     */
+    private static BarberShown shown(Appointment a, SalonStaff b, Map<UUID, List<FormerPersonStore.Former>> formers, Map<UUID, String> photos) {
+        if (b == null) {
+            return null;
+        }
+        Instant then = a.updatedAt().isBefore(a.startsAt()) ? a.updatedAt() : a.startsAt();
+        return (a.status() == AppointmentStatus.CONFIRMED ? List.<FormerPersonStore.Former>of() : formers.getOrDefault(b.getId(), List.of())).stream()
+                .filter(f -> then.isBefore(f.until())).findFirst()
+                .map(f -> new BarberShown(b.getId(), f.name(), null, f.person()))
+                .orElseGet(() -> new BarberShown(b.getId(), b.getName(), b.getPhotoFileId() == null ? null : photos.get(b.getPhotoFileId()),
+                        b.getPerson()));
     }
 
     private static MyRating myRating(RatingStore.Rating r) {

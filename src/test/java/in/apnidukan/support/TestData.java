@@ -51,7 +51,7 @@ public final class TestData {
                 "appointments", "walk_in_access", "salon_pauses", "notification_jobs", "push_devices_retired", "team_told", "support_chat_reads", "admin_push_devices", "push_subscriptions",
                 "staff_hours_aud", "staff_services_aud", "salon_staff_aud",
                 "salon_services_aud", "salon_settings_aud", "shop_members_aud", "shops_aud", "revinfo", "staff_hours",
-                "staff_services", "salon_staff", "salon_services", "salon_settings", "shop_members", "public_photos",
+                "staff_services", "salon_staff_former", "salon_staff", "salon_services", "salon_settings", "shop_members", "public_photos",
                 "public_photo_checks", "shops", "brands",
                 "admin_sessions", "refresh_tokens", "users", "salon_versions", "salon_list",
                 "salon_list_words"}) {

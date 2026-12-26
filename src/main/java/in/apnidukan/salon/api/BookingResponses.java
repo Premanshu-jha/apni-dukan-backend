@@ -328,8 +328,9 @@ public final class BookingResponses {
      * @param bestAt   what the owner ticked for him, at most 3 active services, in the salon's order
      * @param freeThatDay whether he has any free time on the day asked; null when no day was asked
      * @param woman       the salon says she is a woman, with her yes; false says nothing
+     * @param person      which person this profile is: the same id with another number is somebody else. Sent back when they are chosen
      */
-    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt, Boolean freeThatDay, boolean woman) {
+    public record BarberCard(UUID id, String name, String photoUrl, List<BestAt> bestAt, Boolean freeThatDay, boolean woman, int person) {
 
         public BarberCard {
             bestAt = List.copyOf(bestAt);
@@ -339,8 +340,12 @@ public final class BookingResponses {
     public record BestAt(UUID serviceId, String name) {
     }
 
-    /** A booking's barber. @param photoUrl only while the booking is ahead or in progress; null if he has none */
-    public record BarberShown(UUID id, String name, String photoUrl) {
+    /**
+     * A booking's barber: the person it was then, also when the profile is somebody else's now.
+     * @param photoUrl only while the booking is ahead or in progress; null if he has none
+     * @param person   as in BarberCard
+     */
+    public record BarberShown(UUID id, String name, String photoUrl, int person) {
     }
 
     /**

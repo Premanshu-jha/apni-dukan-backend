@@ -142,7 +142,7 @@ class EarlierSlotAlertIntegrationTest {
 
         for (UUID b : List.of(asked, asked2)) {
             Map<String, Object> job = offer(b);
-            assertThat(job.get("url")).isEqualTo("/bookings/" + b + "?earlier=" + at("12:00") + "&with=" + raju);
+            assertThat(job.get("url")).isEqualTo("/bookings/" + b + "?earlier=" + at("12:00") + "&with=" + raju + "&person=1");
             assertThat((String) job.get("title")).isEqualTo("Earlier time at Test Shop");
             assertThat((String) job.get("body")).contains("Tue 10 Nov, 12:00 PM with Raju just opened up");
         }

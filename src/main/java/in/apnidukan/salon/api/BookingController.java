@@ -186,11 +186,11 @@ public class BookingController {
      */
     @PostMapping("/api/v1/bookings/{id}/keep-barber")
     public BookingView keepBarber(@PathVariable UUID id, @Valid @RequestBody KeepBarber body) {
-        return bookings.keepBarber(me(), id, body.barberId());
+        return bookings.keepBarber(me(), id, body.barberId(), body.person());
     }
 
-    /** @param barberId the barber they were shown */
-    public record KeepBarber(@jakarta.validation.constraints.NotNull UUID barberId) {
+    /** @param barberId the barber they were shown @param person optional: the number beside that name; another one now is 409 PERSON_CHANGED */
+    public record KeepBarber(@jakarta.validation.constraints.NotNull UUID barberId, Integer person) {
     }
 
     /** "I can't find the salon", from 30 minutes before until the kept time ends. 409 WRONG_STATUS (details.reason). */
@@ -203,7 +203,7 @@ public class BookingController {
     @PostMapping("/api/v1/bookings/{id}/reschedule")
     public BookingView reschedule(@PathVariable UUID id, @Valid @RequestBody Reschedule body) {
         return bookings.reschedule(me(), id, body.startAt(), body.staffId(), body.expectedPricePaise(), Boolean.TRUE.equals(body.anyone()),
-                Boolean.TRUE.equals(body.byName()));
+                Boolean.TRUE.equals(body.byName()), body.person());
     }
 
     /**

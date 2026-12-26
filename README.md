@@ -2614,7 +2614,7 @@ On a Neon branch with 20,000 salons and 200,000 appointments, bookings running b
 - **A, single searches:** also "threading facial", "facial salon" and "haircut threading waxing". Pass: each under 250 ms alone. Once with `jit` on and once off; keep both numbers.
 - **B, list pages beside bookings:** a page keeps its place until its cards are made. When 503s pass 0.1%, look at how long that is before raising the 10 at once.
 - **D, 20 two-service searches a second:** at least 95% answered, the rest 503 with `Retry-After`; bookings as in B.
-- **E, V298 to V323** with one 6-second read of `appointments` in the middle: the job may fail once, and no write waits over 3.5 s.
+- **E, V298 to V324** with one 6-second read of `appointments` in the middle: the job may fail once, and no write waits over 3.5 s.
 - **G, 15 minutes, two backends on one database:** 500 salons removed from the list of those live before, 100 public copies deleted. Pass: each put right once, no message twice,
   and nobody who took his number back is on the list.
 
@@ -2836,11 +2836,19 @@ our team looks at a complaint, as they may have seen it a moment before). It sta
   Two servers: the bookings are locked first, then her row, as everybody who moves one does; a booking, a move or "Give to…" that comes at the same moment looks at the tick again
   under her row's lock, so it is either told of the new person or refused.
   Said to be somebody else (`samePerson: false`, not when it is left out), the photo and "Best at" leave the profile too; the file stays with the salon, as a replaced photo's does.
+- **Which person a profile is** (`salon_staff.person_no`, V324; `person` in every answer where customers see somebody of the staff). It goes up when the owner says "Somebody else" (left out by an older app: when her tick
+  or a chosen woman's booking makes it count as that); never for a corrected name. **Same id, other number: another human being.** The app sends back the number that stood beside the name:
+  - Booking, moving and "Keep it" with another number now: 409 `PERSON_CHANGED` (`staffId`, `person`, `name` of now), and nothing happens. Looked at first, and again under the profile's row lock, which the new name holds too: a booking
+    is either there before it, and its customer is told, or it is refused.
+  - **Whom she asked for stays the one before**, for everybody who asked by name: `asked_name` and `asked_person` keep her; from then on that profile is nobody's "asked for" (`Appointment.isWhomTheyAsked`): not when moving, giving, offering
+    an earlier time or keeping. An app from before `person` can't say whom it showed: **once the one asked for is gone, its id alone is never a choice**, so the question and the free cancel stay.
+  - Visits and bookings of before show who it was then (`salon_staff_former`: name, number, until when), without the new one's face. When the salon closes these names go too.
+  - An app from before `person` that makes a new booking from a page left open can still get the new person: the server can't know what it showed. Only the same moment is refused.
 - **A new time is no yes to a new person** (Kabir; for everybody who asked for somebody). While `barberChanged` is true, a move (`BookingService.reschedule`) tries whom they asked for first,
   then for a customer who chose a woman the women, then the one it is with. With anybody but the one they asked for the booking stays unanswered: the question, the free cancel and their choice stay. It ends
   with "Keep it", with `staffId` and `byName: true`, or with `anyone: true`. **Apps from before `byName`** fill in `staffId` by themselves with whom the booking is with; so an id is taken for theirs only when
   the salon never gave the booking to that person (`AppointmentStore.givenTo`): only a tap on a card can have sent it. If such an app sends a move again because the answer was lost, nothing moves twice.
-- **An earlier time** is offered to an unanswered booking only with whom they asked for, or a woman when they chose one; the message names that person and its link has `&with=`. Else none until they answered.
+- **An earlier time** is offered to an unanswered booking only with whom they asked for, or a woman when they chose one; the message names that person and its link has `&with=` and `&person=`. Else none until they answered.
 - **"The salon hasn't told us that Raju is a woman."**: `womanNotTold` on a booking, worked out at each reading, and in the message for a new name on her profile (`BOOKING_ANOTHER_PERSON`). A message already
   sent stays as it was when the owner ticks the new person afterwards.
 
@@ -5158,7 +5166,7 @@ ring; they wait in "Salon checks", counted beside its name.
 **A salon's own photos.** Taken off, one is gone from the app at once and from the web page within about a minute; a link somebody opened before works until it
 runs out. Locking away as evidence exists for work photos and cards' pictures only: for a salon's own photo, keep the ticket and tell the super admins.
 
-### API changes of the last round of 26 Dec 2026 (V321 to V323; deploy the backend first; old apps keep working)
+### API changes of the last round of 26 Dec 2026 (V321 to V324; deploy the backend first; old apps keep working)
 
 | Call | Now | What the apps should do |
 | --- | --- | --- |
@@ -5168,7 +5176,9 @@ runs out. Locking away as evidence exists for work photos and cards' pictures on
 | a customer's booking | `barber` and `requestedBarber` may have the same id with two names | go by `barberChanged`, never compare the ids |
 | `POST /bookings/{id}/reschedule` | also `byName`; `anyone` counts for every booking the salon changed the person of | customer app: `byName` when they tapped the person, or "Move to … with {name}" |
 | every booking | also `womanNotTold` | customer app: the line under "You chose …" |
-| `BOOKING_EARLIER_SLOT` | the link has `&with={staffId}` | customer app: name the person on the button; without it no button while `barberChanged` |
+| `POST /bookings`, `POST /bookings/{id}/reschedule`, `/keep-barber` | also `person`; 409 `PERSON_CHANGED` | customer app: send the number beside the name she saw |
+| `GET /salons/{id}`, `GET /salons/{id}/barbers`, every booking's `barber` and `requestedBarber` | also `person`; past bookings show who it was then | compare id and `person` |
+| `BOOKING_EARLIER_SLOT` | the link has `&with={staffId}&person={number}` | customer app: name the person on the button; without it no button while `barberChanged` |
 | `TeamPhoto` | also `ownSalon`; then `userId`, `name` and `note` of its reports are null | the admin website: "You belong to this salon" |
 
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
@@ -5385,7 +5395,7 @@ keep working):
 | `POST /bookings` | `{salonId, serviceIds, startAt}` | also takes `earlierAlert` (optional, default false) | customer app: the switch on the confirm screen |
 | every booking answer (`POST /bookings`, `GET /bookings/{id}`, `/me/bookings`, cancel, reschedule) | | adds `earlierAlert` (true only while the booking is waiting; a booking made less than an hour ahead stays false) | customer app: show the switch's state |
 | `PUT /bookings/{id}/earlier-alert {on}` | none | new: on only while the booking can still be moved (409 `TOO_LATE_TO_MOVE` within the last hour, 409 `WRONG_STATUS` once it can't change); off any time; returns the booking | customer app: the switch on the booking page |
-| messages | | new type `BOOKING_EARLIER_SLOT` (customer list), opening `/bookings/{id}?earlier=<startAt>` (since 27 Dec 2026 also `&with=<staffId>`) | customer app: open Move on that time |
+| messages | | new type `BOOKING_EARLIER_SLOT` (customer list), opening `/bookings/{id}?earlier=<startAt>` (since 27 Dec 2026 also `&with=<staffId>&person=<number>`) | customer app: open Move on that time |
 | `heldUntil` (bookings), `noShowFrom` (salon screens), the reminder's "Held until" | start + 15 min | start + 10 min; Start refused (`HELD_OVER`) and the automatic no-show from then | apps: nothing (they show what the backend sends); words like "15 minutes" in the apps change to 10 |
 
 **Field agents and assignment** (V30–V32; the admin website 0.6.0 needs this):
@@ -5908,7 +5918,7 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the
   website is unaffected and the apps can't turn notifications on.
 
-### The city-and-profile round (V298 to V323): the go-live list
+### The city-and-profile round (V298 to V324): the go-live list
 
 One line, one action. Tick it, then the next. **P** = Premanshu. **T** = the team (whoever runs the release; tonight one person, all night). "See" is what must be there before the next line.
 **At the first "See" that isn't there: stop, write down the line's number and what you see.** T stops, nobody else is needed for that. P decides: go on, or "Going back" below.
@@ -5937,10 +5947,10 @@ Every "Neon" is the live branch. (Its name is `dev`: check that it is the one wi
 | B3 | T | Railway: one copy of the backend, if there are more | One runs, health says `UP` |
 | B4 | T | Neon: a snapshot of the live branch, named with date and time | It is in the list. **It is only for damaged data. Once a booking came in after it, it is no way back: it would wipe that booking.** The way back is part D |
 | B5 | P | Neon, SQL editor: `ALTER ROLE <DB_USER> SET jit = off;` (the name in Railway's `DB_USER`) | `SELECT rolconfig FROM pg_roles WHERE rolname = '<DB_USER>';` shows `jit=off` |
-| B6 | T | Close every SQL window and report that is open on Neon | None is open. (One that reads `appointments` makes V314 and V323 give up, and a booking wait 3 seconds) |
+| B6 | T | Close every SQL window and report that is open on Neon | None is open. (One that reads `appointments` makes V314, V323 and V324 give up, and a booking wait 3 seconds) |
 | B7 | P | **"Go", or not tonight.** The next line can't be stopped halfway: **merging into `main` starts the Migrate job, and Railway puts the new backend live by itself when it and CI are green** | P's "go" in the chat |
 | B8 | P | Merge the backend's PR into `main`. Nothing else: no app, no website | GitHub, Actions: "Migrate" runs |
-| B9 | T | Watch "Migrate" | Green, and its log says `Database at version 323`. Then B10. Red: the box **"Migrate is red"** |
+| B9 | T | Watch "Migrate" | Green, and its log says `Database at version 324`. Then B10. Red: the box **"Migrate is red"** |
 | B10 | T | Watch Railway's new deployment | "Active". No deployment 5 minutes after both are green: P starts "Deploy latest commit". It fails: the server before goes on running; stop |
 | B11 | T | https://api.clozest.in/actuator/health and https://api.clozest.in/api/v1/auth/me | `UP`, and 401 |
 | B12 | T | Wait 2 minutes, then the log | No `ERROR`. "The city list was wrong" isn't there. A price-group line may be |
@@ -6488,6 +6498,9 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 **V318, V319** (reported photos stay until we decide; words taken off): two nullable or constant columns, a check and an index on the still empty
 `salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
 a customer: it stays hidden), and removing it there takes it from our team's list.
+
+**V324** (which person a profile is): a new, empty table, a column with a constant default on `salon_staff`, nullable ones on its history and on `appointments`; no rewrite. Rolled back, an older server ignores
+them: a name changed there doesn't move the number, so after going forward ask the owners who changed a name meanwhile.
 
 **V323** (somebody else under a chosen woman's profile): two nullable columns on `appointments`, no rewrite; it waits 3 seconds for the table, as V314. Rolled back, an older server
 ignores them: such a booking then looks as if it were with the one they asked for, and a miss or a late cancel counts. Look before a rollback:

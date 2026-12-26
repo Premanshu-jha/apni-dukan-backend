@@ -57,9 +57,10 @@ public class SalonSetups {
      * sign-in (null if he has none: the salon's messages about his bookings go to it).
      * @param photoFileId his photo, or null
      * @param bestAt      the services the owner says he is best at (at most 3), each one he does
+     * @param person      which person this profile is (SalonStaff.person)
      */
     public record Barber(UUID id, String name, Instant addedAt, Set<UUID> serviceIds, List<Shift> week, UUID login,
-                         UUID photoFileId, Set<UUID> bestAt) {
+                         UUID photoFileId, Set<UUID> bestAt, int person) {
 
         public Barber {
             serviceIds = Set.copyOf(serviceIds);
@@ -69,7 +70,7 @@ public class SalonSetups {
 
         /** Without the photo and "Best at" (working out free times needs neither). */
         public Barber(UUID id, String name, Instant addedAt, Set<UUID> serviceIds, List<Shift> week, UUID login) {
-            this(id, name, addedAt, serviceIds, week, login, null, Set.of());
+            this(id, name, addedAt, serviceIds, week, login, null, Set.of(), 1);
         }
 
         /** Someone can be booked with him: he does a service and has weekly hours. */
@@ -325,7 +326,7 @@ public class SalonSetups {
             List<Barber> barbers = staffByShop.getOrDefault(shopId, List.of()).stream()
                     .map(b -> new Barber(b.getId(), b.getName(), b.getCreatedAt(),
                             does.getOrDefault(b.getId(), Set.of()), weeks.getOrDefault(b.getId(), List.of()),
-                            b.getUserId(), b.getPhotoFileId(), best.getOrDefault(b.getId(), Set.of())))
+                            b.getUserId(), b.getPhotoFileId(), best.getOrDefault(b.getId(), Set.of()), b.getPerson()))
                     .toList();
             List<SalonServiceItem> activeServices = servicesByShop.getOrDefault(shopId, List.of());
             List<BookedService> offered = activeServices.stream()

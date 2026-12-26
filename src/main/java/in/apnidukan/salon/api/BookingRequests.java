@@ -40,6 +40,8 @@ public final class BookingRequests {
      * @param staffId            optional: the barber the customer chose; only he is booked (409 SLOT_TAKEN when his time
      *                           is gone, 409 BARBER_NOT_AVAILABLE when he can't be booked for these services). Left out:
      *                           any barber
+     * @param person             optional: the number shown beside that barber's name (BarberCard.person). Another one now: 409 PERSON_CHANGED,
+     *                           nothing is booked
      */
     public record Book(@NotNull UUID salonId,
                        @NotEmpty @Size(max = 10) List<@NotNull UUID> serviceIds,
@@ -47,7 +49,8 @@ public final class BookingRequests {
                        Boolean earlierAlert,
                        @PositiveOrZero Long expectedPricePaise,
                        Boolean expectedPriceIsFrom,
-                       UUID staffId) {
+                       UUID staffId,
+                       Integer person) {
     }
 
     /** Switch "tell me if an earlier slot opens" on or off for my booking. */
@@ -84,8 +87,11 @@ public final class BookingRequests {
      *                booking only goes to women, or stays with whom it is. Also ends the question who serves them, once the salon changed that
      * @param byName  the customer tapped staffId's name for this move. While they haven't answered to a person the salon changed, only then is
      *                that person their choice; an app that fills in whom it is with doesn't answer for them
+     * @param person  the number shown beside staffId's name. Another one now: 409 PERSON_CHANGED, nothing moves. Without it nobody is their
+     *                choice once the one they asked for is gone
      */
-    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise, Boolean anyone, Boolean byName) {
+    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise, Boolean anyone, Boolean byName,
+                             Integer person) {
     }
 
     /**

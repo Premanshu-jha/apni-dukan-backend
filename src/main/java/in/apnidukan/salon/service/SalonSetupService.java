@@ -46,6 +46,7 @@ import in.apnidukan.salon.domain.Shift;
 import in.apnidukan.salon.domain.StaffShift;
 import in.apnidukan.salon.domain.StaffSkill;
 import in.apnidukan.salon.repo.AppointmentStore;
+import in.apnidukan.salon.repo.FormerPersonStore;
 import in.apnidukan.salon.repo.PriceHistoryStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonOpenDayRepository;
@@ -129,6 +130,7 @@ public class SalonSetupService {
     private final SalonPriceGroups priceGroups;
     /** What is switched off leaves the salon's page too. */
     private final SalonPageStore page;
+    private final FormerPersonStore formers;
     private final WorkPictures workPictures;
     private final Clock clock;
 
@@ -138,9 +140,10 @@ public class SalonSetupService {
                              SessionRevocations sessions, SalonAccessStore salonAccess, FileRefs files,
                              AppointmentStore appointments, SalonNotices notices, SalonOpenDayRepository openDays,
                              PriceHistoryStore priceHistory, ShopDirectory shops, SalonPriceGroups priceGroups,
-                             SalonPageStore page, WorkPictures workPictures, Clock clock) {
+                             SalonPageStore page, FormerPersonStore formers, WorkPictures workPictures, Clock clock) {
         this.workPictures = workPictures;
         this.page = page;
+        this.formers = formers;
         this.priceGroups = priceGroups;
         this.shops = shops;
         this.priceHistory = priceHistory;
@@ -664,7 +667,7 @@ public class SalonSetupService {
         appointments.lockSalonCalendar(salon.shopId());   // before the barber's row lock (see joinClosedDays)
         if (in.name() != null) {
             // Before the person's row, as whoever moves or gives away a booking: so a new name and that never wait for each other
-            appointments.lockChosenAsWoman(salon.shopId(), staffId, now());
+            appointments.lockAskedByName(salon.shopId(), staffId, Boolean.FALSE.equals(in.samePerson()), now());
         }
         // Locked: a booking for him takes a shared lock on the same row, so switching him off and a new booking
         // run one after the other (see AppointmentStore.lockActiveBarber)
@@ -688,16 +691,24 @@ public class SalonSetupService {
             boolean renamed = !name.equalsIgnoreCase(before);
             boolean another = renamed && !Boolean.TRUE.equals(in.samePerson());
             boolean womanEnds = another && page.ticked(salon.shopId(), barber.getId());
+            boolean said = another && in.samePerson() != null;
+            // Read again under the person's lock: a booking made a moment ago is among them. Left out: who chose a woman only
+            List<Appointment> theirs = renamed ? appointments.lockAskedByName(salon.shopId(), barber.getId(), said, now()) : List.of();
+            FormerPersonStore.Former was = new FormerPersonStore.Former(barber.getId(), barber.getPerson(), before, now());
             barber.apply(name, active, now());
-            if (another && in.samePerson() != null) {   // said, not only left out: then most often only the name was corrected
+            if (said || another && (womanEnds || !theirs.isEmpty())) {
+                formers.add(was);
+                barber.becomesSomebodyElse();
+            }
+            if (said) {   // said, not only left out: then most often only the name was corrected
                 noFaceOfTheOneBefore(barber);
             }
             saveStaff(barber);
             if (womanEnds) {
                 page.notAWoman(salon.shopId(), barber.getId());
             }
-            if (renamed) {
-                whoChoseAWoman(salon, barber, before, another, userId);
+            if (!theirs.isEmpty()) {
+                whoAskedByName(theirs, barber, was, another, userId);
             }
             if (!active) {
                 page.womanOff(salon.shopId(), barber.getId());
@@ -724,24 +735,21 @@ public class SalonSetupService {
     }
 
     /**
-     * Coming bookings of customers who chose a woman, with a profile that has another name now. Somebody else: as when the salon gives the
-     * booking away, whatever became of her tick before, so that taking it off first hides nothing. Read again under the person's lock:
-     * a booking made a moment ago is among them. Either way the bookings' history says what the owner said.
+     * Coming bookings of customers who asked for somebody by name, with a profile that has another name now. Somebody else: as when the salon
+     * gives the booking away, whatever became of a "Woman" tick before, so that taking it off first hides nothing; whom they asked for stays the
+     * one before. Either way the bookings' history says what the owner said.
      */
-    private void whoChoseAWoman(Membership salon, SalonStaff person, String before, boolean another, UUID userId) {
+    private void whoAskedByName(List<Appointment> theirs, SalonStaff person, FormerPersonStore.Former was, boolean another, UUID userId) {
         Instant now = now();
-        List<Appointment> theirs = appointments.lockChosenAsWoman(salon.shopId(), person.getId(), now);
-        if (theirs.isEmpty()) {
-            return;
-        }
         List<UUID> ids = theirs.stream().map(Appointment::id).toList();
-        appointments.eventAll(ids, now, userId, another ? "ANOTHER_PERSON" : "SAME_PERSON", before + " -> " + person.getName());
+        appointments.eventAll(ids, now, userId, another ? "ANOTHER_PERSON" : "SAME_PERSON", was.name() + " -> " + person.getName());
         if (another) {
-            appointments.anotherPerson(ids, person.getId(), before, now);
+            appointments.anotherPerson(ids, person.getId(), was, now);
+            ids.forEach(notices::withdrawEarlierSlot);   // "with Lakshmi just opened up"
             List<Appointment> told = appointments.findAll(ids).stream().filter(a -> a.staffId().equals(person.getId()) && a.startsAt().isAfter(now))
                     .toList();
             if (!told.isEmpty()) {
-                notices.anotherPerson(told, person.getName(), shops.find(salon.shopId()).orElseThrow(), now);
+                notices.anotherPerson(told, person.getName(), shops.find(person.getShopId()).orElseThrow(), now);
             }
         }
     }

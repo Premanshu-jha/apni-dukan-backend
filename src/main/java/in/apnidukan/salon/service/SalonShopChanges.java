@@ -10,6 +10,7 @@ import in.apnidukan.salon.repo.CustomerStore;
 import in.apnidukan.salon.repo.SalonAccessStore;
 import in.apnidukan.salon.repo.SalonClosingStore;
 import in.apnidukan.salon.repo.SalonStaffRepository;
+import in.apnidukan.salon.repo.FormerPersonStore;
 import in.apnidukan.salon.repo.StaffHistoryStore;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -56,6 +57,7 @@ class SalonShopChanges implements ShopChangeListener {
     private final SalonStaffRepository staff;
     private final SalonClosingStore closings;
     private final StaffHistoryStore staffHistory;
+    private final FormerPersonStore formers;
     private final CustomerStore customers;
     private final in.apnidukan.salon.repo.BirthdayStore birthdays;
     private final in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp;
@@ -79,7 +81,7 @@ class SalonShopChanges implements ShopChangeListener {
 
     SalonShopChanges(AppointmentStore appointments, ShopDirectory shops, SalonNotices notices,
                      SalonAccessStore access, SalonStaffRepository staff, SalonClosingStore closings,
-                     StaffHistoryStore staffHistory, CustomerStore customers,
+                     StaffHistoryStore staffHistory, FormerPersonStore formers, CustomerStore customers,
                      in.apnidukan.salon.repo.BirthdayStore birthdays,
                      in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
                      in.apnidukan.salon.repo.LoyaltyStore loyalty,
@@ -111,6 +113,7 @@ class SalonShopChanges implements ShopChangeListener {
         this.birthdays = birthdays;
         this.whatsApp = whatsApp;
         this.staffHistory = staffHistory;
+        this.formers = formers;
         this.closings = closings;
         this.appointments = appointments;
         this.shops = shops;
@@ -306,6 +309,7 @@ class SalonShopChanges implements ShopChangeListener {
         }
         staff.flush();   // the photos' columns cleared before the shops module retires the files
         staffHistory.wipe(ids, RETIRED_BARBER);
+        formers.wipe(shopId, RETIRED_BARBER);
         // The walk-ins' phone numbers (and their WhatsApp yes): to the locked copy, then deleted
         java.util.List<java.util.Map<String, Object>> walkIns = customers.retireWalkInContacts(shopId);
         // ...and their birthdays (M10)
