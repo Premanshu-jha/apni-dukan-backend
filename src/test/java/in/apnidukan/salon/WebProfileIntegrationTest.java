@@ -128,6 +128,28 @@ class WebProfileIntegrationTest extends SalonPageTestBase {
         assertThat(keys()).isEmpty();
     }
 
+    /** Siddharth's S4: the server before knows no work photos. It deletes their copies and calls the salon done. */
+    @Test
+    void whatAnOlderServerTookAwayComesBackByItself() throws IOException {
+        agree(owner, "2026-12-28");
+        work(1);
+        copies.runOnce();
+        assertThat(copies.queueMissing()).as("nothing is missing").isZero();
+        String key = keys().get(0);
+        try (S3Client s3 = TestContainers.s3Client()) {
+            s3.deleteObject(b -> b.bucket(PUBLIC).key(key));
+        }
+        jdbc.update("DELETE FROM public_photos");
+        jdbc.update("DELETE FROM public_photo_checks");
+        copies.runOnce();
+        assertThat(keys()).as("nobody would look again").isEmpty();
+        assertThat(copies.queueMissing()).isEqualTo(1);
+        copies.runOnce();
+        assertThat(keys()).hasSize(1);
+        assertThat((List<?>) field(profile(), "workPhotos")).hasSize(1);
+        assertThat(copies.queueMissing()).isZero();
+    }
+
     @Test
     void theOldShowMyNumberIsNoYesForTheWeb() {
         agree(owner, "2026-12-28");

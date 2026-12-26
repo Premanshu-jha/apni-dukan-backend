@@ -1,10 +1,8 @@
-package db.migration;
+package db.fill;
 
 import in.apnidukan.leads.repo.PincodeDirectory;
 import in.apnidukan.leads.repo.PincodeDirectory.Pin;
 import in.apnidukan.leads.repo.PincodeDirectory.Place;
-import org.flywaydb.core.api.migration.BaseJavaMigration;
-import org.flywaydb.core.api.migration.Context;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
@@ -20,35 +18,28 @@ import java.util.UUID;
 /**
  * Says which city each pincode is in (list_cities, city_pincodes, V298) and makes every live salon's row of salon_list (V299).
  *
- * <p>A repeatable migration that Flyway runs after {@link R__India_places} (they go by name), and again whenever that data or
- * {@link #ROUND} changes. The cities are PincodeDirectory's own, so the list and the apps' "salons in Hyderabad" can't differ.
+ * <p>A part of the repeatable migration R__India_places: it runs after that data is loaded, and again whenever that data or
+ * {@link #ROUND} changes. Not a repeatable migration of its own: Flyway refuses a database on which one ran that the program doesn't
+ * know, so an older version (a revert on main) could neither migrate nor start; R__India_places every version since V96 knows. The cities are PincodeDirectory's own, so the list and the apps' "salons in Hyderabad" can't differ.
  *
  * <p>Not in one transaction: {@value #BATCH} salons at a time, each batch its own, so it holds no salon for long and never runs
  * out of locks. The triggers (V300) are on already, so a change meanwhile is never missed; stopped halfway, it runs again from the
  * start, which changes nothing that is right.
  */
-public class R__Salon_city_list extends BaseJavaMigration {
+public final class SalonCityList {
 
     /** One more when every salon's row must be made anew, because a function that makes it changed. */
-    static final int ROUND = 1;
+    public static final int ROUND = 1;
     private static final int BATCH = 500;
 
-    @Override
-    public Integer getChecksum() {
-        return 31 * new R__India_places().getChecksum() + ROUND;
+    private SalonCityList() {
     }
 
-    @Override
-    public boolean canExecuteInTransaction() {
-        return false;
-    }
-
-    @Override
-    public void migrate(Context context) throws SQLException {
-        Connection db = context.getConnection();
+    /** The caller's connection, on which nothing is open; each batch is committed. */
+    public static void fill(Connection db) throws SQLException {
         // As R__India_places: a database taken only part of the way (MigrationUpgradeIntegrationTest) has nothing to fill yet
         if (!exists(db, "salon_list") || !exists(db, "city_pincodes")) {
-            LoggerFactory.getLogger(R__Salon_city_list.class).warn("salon_list/city_pincodes missing: not filled");
+            LoggerFactory.getLogger(SalonCityList.class).warn("salon_list/city_pincodes missing: not filled");
             return;
         }
         boolean auto = db.getAutoCommit();

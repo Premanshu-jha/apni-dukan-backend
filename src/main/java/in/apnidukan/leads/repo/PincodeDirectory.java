@@ -88,7 +88,7 @@ public class PincodeDirectory {
         return data().byPincode().values();
     }
 
-    /** The pincode's city as the salon list knows it (city_pincodes, V298); empty until R__Salon_city_list filled it. */
+    /** The pincode's city as the salon list knows it (city_pincodes, V298); empty until SalonCityList filled it. */
     public Optional<Integer> listCity(String pincode) {
         Map<String, Integer> all = listCities;
         if (all.isEmpty()) {

@@ -35,6 +35,9 @@ import java.util.Map;
  *
  * <p>Every 10 minutes, on one server, from 9 AM to 9 PM in India, {@value #BATCH} salons a transaction. That an owner was told is
  * written with the message, under a key: two servers at once, or a restart, send nothing twice.
+ *
+ * <p>Beside it, from 20 seconds after a start: salons that an older server approved before the policy, while a new version went out or was
+ * taken back, are put on the list of those live before ({@link #keepWhoWasLive}), so each has its days to answer.
  */
 @Component
 public class NumberNotices {
@@ -75,8 +78,29 @@ public class NumberNotices {
         }
     }
 
+    @Scheduled(fixedDelay = 600_000, initialDelay = 20_000)
+    public void keep() {
+        if (jobs) {
+            leases.runExclusively("number-live-before", Duration.ofMinutes(10), this::keepWhoWasLive);
+        }
+    }
+
+    /** Returns how many were missing. Called by tests too. */
+    public int keepWhoWasLive() {
+        Who who = needed.who();
+        if (who == Who.EVERYBODY) {
+            return 0;   // nobody reads that list any more
+        }
+        int missing = store.keepLiveBefore(who == Who.NOBODY ? null : LocalDate.parse(needed.version()).atStartOfDay(SalonTime.ZONE).toInstant());
+        if (missing > 0) {
+            log.info("Number for customers: {} salons were live before the rule and are listed so now", missing);
+        }
+        return missing;
+    }
+
     /** One round; returns how many owners were told something. Called by tests too. */
     public int runOnce() {
+        keepWhoWasLive();   // before anybody reads that bookings have stopped
         Instant now = clock.instant();
         LocalTime time = LocalTime.ofInstant(now, SalonTime.ZONE);
         if (needed.who() == Who.NOBODY || time.isBefore(FROM) || !time.isBefore(UNTIL)) {

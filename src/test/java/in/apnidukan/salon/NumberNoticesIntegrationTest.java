@@ -52,6 +52,26 @@ class NumberNoticesIntegrationTest extends SalonPageTestBase {
         return who;
     }
 
+    /** Siddharth's S3: approved by the server from before this round, which keeps no such list. */
+    @Test
+    void aSalonAnOlderServerApprovedBeforeThePolicyKeepsItsDays() {
+        UUID before = another(false, "APPROVED");
+        UUID after = another(false, "APPROVED");
+        approvedAt(before, "2026-12-27T18:00:00+05:30");
+        approvedAt(after, "2026-12-28T00:00:00+05:30");
+        at("2026-12-28T09:00");
+        notices.runOnce();
+        assertThat(told(before)).containsExactly(BY_DAY);
+        assertThat(told(after)).containsExactly(STOPPED);
+        assertThat(count("salon_number_grace")).isEqualTo(2);
+        assertThat(notices.keepWhoWasLive()).isZero();
+    }
+
+    private void approvedAt(UUID who, String at) {
+        jdbc.update("INSERT INTO shop_events (id, shop_id, at, by_admin, event) SELECT gen_random_uuid(), shop_id, ?::timestamptz, true, 'APPROVED' "
+                + "FROM shop_members WHERE user_id = ?", at, who);
+    }
+
     @Test
     void oneNoticeOnTheDayAndOneReminderTwoDaysBefore() {
         UUID isNew = another(false, "APPROVED");

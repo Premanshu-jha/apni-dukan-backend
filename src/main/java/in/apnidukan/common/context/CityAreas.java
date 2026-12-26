@@ -17,7 +17,7 @@ public interface CityAreas {
     Optional<Area> around(double latitude, double longitude);
 
     /**
-     * The same city as the salon list knows it (list_cities, filled by R__Salon_city_list with the same rule). Empty also until
+     * The same city as the salon list knows it (list_cities, filled by SalonCityList with the same rule). Empty also until
      * that ran.
      */
     Optional<City> cityOf(double latitude, double longitude);

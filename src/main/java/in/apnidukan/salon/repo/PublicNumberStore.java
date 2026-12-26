@@ -149,6 +149,17 @@ public class PublicNumberStore {
         jdbc.update("INSERT INTO salon_number_grace (shop_id) VALUES (?) ON CONFLICT DO NOTHING", shopId);
     }
 
+    /**
+     * Every salon approved before then that isn't on the list of those live before, whichever version of the server approved it (V309 lists
+     * them once, and an older server can't). @param policy null: nobody could answer yet, so all of them
+     */
+    public int keepLiveBefore(Instant policy) {
+        return jdbc.update("INSERT INTO salon_number_grace (shop_id) SELECT s.id FROM shops s WHERE s.type = 'SALON' AND s.ever_approved AND "
+                + "s.status <> 'CLOSED' AND NOT EXISTS (SELECT 1 FROM salon_number_grace g WHERE g.shop_id = s.id) AND (?::timestamptz IS NULL OR "
+                + "EXISTS (SELECT 1 FROM shop_events e WHERE e.shop_id = s.id AND e.event = 'APPROVED' AND e.at < ?::timestamptz)) "
+                + "ON CONFLICT DO NOTHING", policy == null ? null : AppointmentStore.at(policy), policy == null ? null : AppointmentStore.at(policy));
+    }
+
     // ---------- telling owners (NumberNotices) ----------
 
     public enum Told { NOTICE, REMINDER }

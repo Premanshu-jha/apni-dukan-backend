@@ -82,6 +82,18 @@ public class PublicPhotoStore {
         return jdbc.query(SEEN, (rs, i) -> rs.getObject("file_id", UUID.class), shopId, shopId, shopId, shopId, version());
     }
 
+    /**
+     * Salons with a work photo that belongs on the web page and has no copy there are looked at again: an older server, which knows no work
+     * photos, deleted the copies and called the salon done. Returns how many.
+     */
+    public int missingWorkPhotos() {
+        return jdbc.update("INSERT INTO public_photo_checks (shop_id, due_at) SELECT DISTINCT p.shop_id, now() FROM salon_work_photos p JOIN shops s "
+                + "ON s.id = p.shop_id JOIN shop_members m ON m.shop_id = p.shop_id AND m.user_id = p.owner_id AND m.role = 'OWNER' WHERE "
+                + "p.state = 'ON' AND p.removed_at IS NULL AND s.status = 'APPROVED' AND s.type = 'SALON' AND EXISTS (SELECT 1 FROM "
+                + "policy_consents pc WHERE pc.user_id = p.owner_id AND pc.side = 'PARTNER' AND pc.version >= ?) AND NOT EXISTS (SELECT 1 FROM "
+                + "public_photos c WHERE c.file_id = p.file_id AND c.put_at IS NOT NULL) ON CONFLICT (shop_id) DO NOTHING", version());
+    }
+
     /** Of those, the ones whose copy is up, the front one first. */
     public List<Shown> shown(UUID shopId) {
         return jdbc.query(SHOWN, (rs, i) -> new Shown(rs.getObject("file_id", UUID.class),
