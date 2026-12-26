@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.salon.domain.BlockType;
+import in.apnidukan.salon.domain.PaidMore;
 import in.apnidukan.salon.domain.RatingTag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -55,10 +56,12 @@ public final class BookingRequests {
      * @param stars   1 to 5
      * @param tags    optional: what went well (ON_TIME, CLEAN, FRIENDLY, SKILLED, GOOD_VALUE); left out = none
      * @param comment optional, up to 300 characters; only the salon sees it. Blank or left out = none
+     * @param paidMore optional: "Did you pay more?" (the booking's priceQuestion); only our team sees it. Left out = no answer, also
+     *                when there was one. Not asked about this visit: nothing is kept
      */
     public record RateVisit(@NotNull @Min(1) @Max(5) Integer stars,
                             @Size(max = 5) List<@NotNull RatingTag> tags,
-                            @Size(max = 300) String comment) {
+                            @Size(max = 300) String comment, PaidMore paidMore) {
     }
 
     /**

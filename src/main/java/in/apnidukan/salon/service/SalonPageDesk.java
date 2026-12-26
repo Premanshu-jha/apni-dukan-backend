@@ -19,6 +19,7 @@ import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.PageCheck;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.PageCheckStore;
+import in.apnidukan.salon.repo.PriceAnswerStore;
 import in.apnidukan.salon.repo.PublicNumberStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import in.apnidukan.salon.repo.SalonPageStore;
@@ -59,12 +60,13 @@ public class SalonPageDesk {
     private final SalonOwnCardStore owners;
     private final PublicNumberStore numbers;
     private final WorkPhotoStore photos;
+    private final PriceAnswerStore prices;
     private final Notifications notifications;
     private final Clock clock;
 
     SalonPageDesk(UserDirectory users, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments,
                   SalonPageStore pages, PageCheckStore checks, PageVerdicts verdicts, SalonOwnCardStore owners,
-                  PublicNumberStore numbers, WorkPhotoStore photos, Notifications notifications, Clock clock) {
+                  PublicNumberStore numbers, WorkPhotoStore photos, PriceAnswerStore prices, Notifications notifications, Clock clock) {
         this.users = users;
         this.shops = shops;
         this.memberships = memberships;
@@ -75,6 +77,7 @@ public class SalonPageDesk {
         this.owners = owners;
         this.numbers = numbers;
         this.photos = photos;
+        this.prices = prices;
         this.notifications = notifications;
         this.clock = clock;
     }
@@ -82,7 +85,8 @@ public class SalonPageDesk {
     public WaitingCounts counts(UUID adminId) {
         requireSupport(adminId);
         WorkPhotoStore.Counts photo = photos.waiting();
-        return new WaitingCounts(photo.reported() + photo.checks(), checks.openWords(), pages.womenHidden(), numbers.waiting());
+        return new WaitingCounts(photo.reported() + photo.checks(), checks.openWords(), pages.womenHidden(), numbers.waiting(),
+                prices.forTeam(now().minus(PriceAnswerDesk.WITHIN), Integer.MAX_VALUE).size());
     }
 
     // ---------- own words ----------

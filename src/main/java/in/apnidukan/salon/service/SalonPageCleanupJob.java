@@ -2,6 +2,7 @@ package in.apnidukan.salon.service;
 
 import in.apnidukan.common.jobs.JobLeases;
 import in.apnidukan.salon.repo.PageCheckStore;
+import in.apnidukan.salon.repo.PriceAnswerStore;
 import in.apnidukan.salon.repo.WorkPhotoStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,21 +31,25 @@ public class SalonPageCleanupJob {
     /** What a customer told us of a photo, once we decided: so long an earlier false report counts. */
     static final Duration KEEP_REPORTS = Duration.ofDays(180);
     static final Duration NEVER_SENT = Duration.ofDays(1);
+    /** "Did you pay more?": our team looks at 30 days, and may have to ask back for as long again. */
+    static final Duration KEEP_PRICE_ANSWERS = Duration.ofDays(90);
     private static final Duration MAX_ROUND = Duration.ofMinutes(10);
     private static final Logger log = LoggerFactory.getLogger(SalonPageCleanupJob.class);
 
     private final PageCheckStore checks;
     private final WorkPhotoStore photos;
     private final WorkPictures pictures;
+    private final PriceAnswerStore prices;
     private final JobLeases leases;
     private final Clock clock;
     private final boolean jobs;
 
-    public SalonPageCleanupJob(PageCheckStore checks, WorkPhotoStore photos, WorkPictures pictures, JobLeases leases, Clock clock,
+    public SalonPageCleanupJob(PageCheckStore checks, WorkPhotoStore photos, WorkPictures pictures, PriceAnswerStore prices, JobLeases leases, Clock clock,
                                @Value("${app.jobs.enabled:true}") boolean jobs) {
         this.checks = checks;
         this.photos = photos;
         this.pictures = pictures;
+        this.prices = prices;
         this.leases = leases;
         this.clock = clock;
         this.jobs = jobs;
@@ -63,6 +68,7 @@ public class SalonPageCleanupJob {
         int gone = all(() -> checks.purge(now.minus(KEEP_CHECKS), BATCH));
         gone += all(() -> photos.purge(now.minus(KEEP_REMOVED), now.minus(KEEP_BAD), BATCH));
         gone += all(() -> photos.purgeReports(now.minus(KEEP_REPORTS), BATCH));
+        gone += all(() -> prices.purge(now.minus(KEEP_PRICE_ANSWERS), BATCH));
         gone += unusedFiles(now.minus(NEVER_SENT));
         if (gone > 0) {
             log.info("Salons' pages: {} rows past their time deleted", gone);

@@ -30,6 +30,7 @@ import in.apnidukan.salon.api.BookingResponses.MyRating;
 import in.apnidukan.salon.api.BookingResponses.OfferBadge;
 import in.apnidukan.salon.api.BookingResponses.OfferMessagesView;
 import in.apnidukan.salon.api.BookingResponses.PriceLine;
+import in.apnidukan.salon.api.BookingResponses.PriceQuestion;
 import in.apnidukan.salon.api.BookingResponses.RewardPriceView;
 import in.apnidukan.salon.api.BookingResponses.RewardShown;
 import in.apnidukan.salon.api.BookingResponses.RatingSummary;
@@ -67,6 +68,7 @@ import in.apnidukan.salon.domain.Shift;
 import in.apnidukan.salon.domain.StrikeKind;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.EarlierSlotAlertStore;
+import in.apnidukan.salon.repo.PriceAnswerStore;
 import in.apnidukan.salon.repo.RatingStore;
 import in.apnidukan.salon.repo.SalonCardStore;
 import in.apnidukan.salon.repo.SalonOfferStore;
@@ -189,6 +191,7 @@ public class BookingService {
     private final SalonRegistrations registrations;
     private final PublicNumberRule publicNumbers;
     private final OwnerNumbers ownerNumbers;
+    private final PriceAnswerStore priceAnswers;
     /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
     private final Loyalty loyalty;
     private final int readsPerMinute;
@@ -210,6 +213,7 @@ public class BookingService {
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
                           SalonRegistrations registrations, PublicNumberRule publicNumbers, OwnerNumbers ownerNumbers,
+                          PriceAnswerStore priceAnswers,
                           in.apnidukan.common.context.SalonLinks links,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
@@ -220,6 +224,7 @@ public class BookingService {
         this.registrations = registrations;
         this.publicNumbers = publicNumbers;
         this.ownerNumbers = ownerNumbers;
+        this.priceAnswers = priceAnswers;
         this.cities = cities;
         this.memberships = memberships;
         this.reviewAccounts = reviewAccounts;
@@ -803,7 +808,20 @@ public class BookingService {
         ratings.save(rating, before.orElse(null));
         followUps.ratedNow(a.id());   // waits for a round about to queue the request, so the cancel below sees it
         notifications.cancelPending(a.id(), VisitFollowUpJob.RATE_TYPE);
-        return view(a, now, customerId);
+        BookingView view = view(a, now, customerId);
+        if (asksPrice(a, view)) {
+            priceAnswers.save(a.id(), a.shopId(), customerId, in.paidMore(), now);
+        }
+        return asked(a, view);
+    }
+
+    /** Only where one price was said: a booking, completed, without a "from" price, while it can be rated. */
+    private static boolean asksPrice(Appointment a, BookingView v) {
+        return a.isBooking() && v.rateUntil() != null && !v.priceIsFrom() && v.totalPricePaise() > 0;
+    }
+
+    private BookingView asked(Appointment a, BookingView v) {
+        return asksPrice(a, v) ? v.withPriceQuestion(new PriceQuestion(v.totalPricePaise(), priceAnswers.of(a.id()).orElse(null))) : v;
     }
 
     /** A booking's services at the prices they were booked at before any offer (a move prices them again). */
@@ -986,7 +1004,7 @@ public class BookingService {
     @Transactional(readOnly = true)
     public BookingView booking(UUID customerId, UUID bookingId) {
         Appointment a = mineOrAsked(customerId, appointments.find(bookingId));
-        return view(a, now(), customerId).withSalon(publicNumbers.shown(a.shopId()), setups.of(a.shopId()).page().landmark());
+        return asked(a, view(a, now(), customerId)).withSalon(publicNumbers.shown(a.shopId()), setups.of(a.shopId()).page().landmark());
     }
 
     /**
@@ -1554,7 +1572,7 @@ public class BookingService {
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
                     ahead(a) && a.barberChanged(),
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
-                    BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null)
+                    BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null, null)
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

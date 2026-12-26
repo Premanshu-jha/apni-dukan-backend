@@ -67,6 +67,7 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.SalonPageStore pages;
     private final in.apnidukan.salon.repo.PageCheckStore pageChecks;
     private final in.apnidukan.salon.repo.PublicNumberStore publicNumbers;
+    private final in.apnidukan.salon.repo.PriceAnswerStore priceAnswers;
     private final WorkPictures workPictures;
     private final in.apnidukan.salon.repo.WorkPhotoStore workPhotoStore;
     private final Clock clock;
@@ -83,7 +84,8 @@ class SalonShopChanges implements ShopChangeListener {
                      in.apnidukan.salon.repo.SalonOwnCardStore cards, OwnPictures pictures, SalonPriceGroups priceGroups,
                      in.apnidukan.salon.repo.PriceGroupStore priceGroupStore,
                      in.apnidukan.salon.repo.SalonPageStore pages, in.apnidukan.salon.repo.PageCheckStore pageChecks,
-                     in.apnidukan.salon.repo.PublicNumberStore publicNumbers, WorkPictures workPictures,
+                     in.apnidukan.salon.repo.PublicNumberStore publicNumbers,
+                     in.apnidukan.salon.repo.PriceAnswerStore priceAnswers, WorkPictures workPictures,
                      in.apnidukan.salon.repo.WorkPhotoStore workPhotoStore, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.numbers = numbers;
@@ -92,6 +94,7 @@ class SalonShopChanges implements ShopChangeListener {
         this.pages = pages;
         this.pageChecks = pageChecks;
         this.publicNumbers = publicNumbers;
+        this.priceAnswers = priceAnswers;
         this.workPictures = workPictures;
         this.workPhotoStore = workPhotoStore;
         this.registrations = registrations;
@@ -293,6 +296,7 @@ class SalonShopChanges implements ShopChangeListener {
         pages.retire(shopId);   // the salon's page, and which of the staff is a woman
         pageChecks.retire(shopId);
         publicNumbers.retire(shopId);
+        priceAnswers.retire(shopId);
         workPhotoStore.retire(shopId);   // their files go with the salon's others (retireProfileFiles)
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();

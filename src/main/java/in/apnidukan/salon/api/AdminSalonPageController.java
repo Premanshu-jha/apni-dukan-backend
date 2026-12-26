@@ -1,6 +1,8 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.salon.api.PriceAnswerViews.DecidePrices;
+import in.apnidukan.salon.api.PriceAnswerViews.PriceSalon;
 import in.apnidukan.salon.api.PublicNumberViews.CalledNumber;
 import in.apnidukan.salon.api.PublicNumberViews.NumberToCall;
 import in.apnidukan.salon.api.SalonPageViews.Decided;
@@ -13,6 +15,7 @@ import in.apnidukan.salon.api.SalonPageViews.WaitingCounts;
 import in.apnidukan.salon.api.WorkPhotoViews.DecidePhoto;
 import in.apnidukan.salon.api.WorkPhotoViews.TeamPhoto;
 import in.apnidukan.salon.api.WorkPhotoViews.TeamPhotos;
+import in.apnidukan.salon.service.PriceAnswerDesk;
 import in.apnidukan.salon.service.SalonPageDesk;
 import in.apnidukan.salon.service.WorkPhotoDesk;
 import jakarta.validation.Valid;
@@ -33,11 +36,14 @@ public class AdminSalonPageController {
 
     private final SalonPageDesk desk;
     private final WorkPhotoDesk photos;
+    private final PriceAnswerDesk prices;
     private final CurrentUserProvider currentUser;
 
-    public AdminSalonPageController(SalonPageDesk desk, WorkPhotoDesk photos, CurrentUserProvider currentUser) {
+    public AdminSalonPageController(SalonPageDesk desk, WorkPhotoDesk photos, PriceAnswerDesk prices,
+                                    CurrentUserProvider currentUser) {
         this.desk = desk;
         this.photos = photos;
+        this.prices = prices;
         this.currentUser = currentUser;
     }
 
@@ -130,6 +136,18 @@ public class AdminSalonPageController {
     @PostMapping("/women-staff/{shopId}/take-off")
     public TeamWomen takeOff(@PathVariable UUID shopId, @Valid @RequestBody Note body) {
         return desk.takeWomenOff(me(), shopId, body.note());
+    }
+
+    /** Salons where several customers say they paid more than their booking said. */
+    @GetMapping("/prices")
+    public List<PriceSalon> prices() {
+        return prices.waiting(me());
+    }
+
+    /** ASKED, EXPLAINED or LATER. 409 PRICES_OVER. */
+    @PostMapping("/prices/{shopId}")
+    public List<PriceSalon> prices(@PathVariable UUID shopId, @Valid @RequestBody DecidePrices body) {
+        return prices.step(me(), shopId, body.step(), body.note());
     }
 
     /** Landlines to call once. */
