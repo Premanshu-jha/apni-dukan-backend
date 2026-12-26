@@ -512,6 +512,12 @@ public class AppointmentStore {
         return codes;
     }
 
+    /** Whether the salon ever gave this booking to this person. */
+    public boolean givenTo(UUID id, UUID staffId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM appointment_events WHERE appointment_id = ? "
+                + "AND event = 'REASSIGNED' AND detail LIKE ?)", Boolean.class, id, "%-> " + staffId));
+    }
+
     /** Something that stands on it changed elsewhere (CantFind): the salon's screens read it again. The booking is locked. */
     public void touch(UUID id) {
         jdbc.update("UPDATE appointments SET change_seq = change_seq WHERE id = ?", id);

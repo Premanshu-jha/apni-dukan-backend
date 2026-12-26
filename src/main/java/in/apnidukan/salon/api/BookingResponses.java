@@ -476,6 +476,7 @@ public final class BookingResponses {
      * @param choseWoman       this customer chose somebody told to them as a woman
      * @param salonSaysYes     the salon gave such a booking to somebody else and says the customer agreed; they haven't said "Keep it".
      *                         Also in one they then missed, which doesn't count
+     * @param womanNotTold     they chose a woman, haven't answered to the person the salon changed, and it doesn't say of that one that she is a woman
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -487,7 +488,7 @@ public final class BookingResponses {
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
                               String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode,
                               String publicPhone, String landmark, PriceQuestion priceQuestion, CantFind cantFind, boolean choseWoman,
-                              boolean salonSaysYes) {
+                              boolean salonSaysYes, boolean womanNotTold) {
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
@@ -496,7 +497,7 @@ public final class BookingResponses {
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
                     lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark,
-                    priceQuestion, cantFind, choseWoman, salonSaysYes);
+                    priceQuestion, cantFind, choseWoman, salonSaysYes, womanNotTold);
         }
 
         /** How to find and call the salon. */
@@ -505,7 +506,7 @@ public final class BookingResponses {
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
                     createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, itsPhone, itsLandmark,
-                    priceQuestion, cantFind, choseWoman, salonSaysYes);
+                    priceQuestion, cantFind, choseWoman, salonSaysYes, womanNotTold);
         }
 
         public BookingView withPriceQuestion(PriceQuestion q) {
@@ -513,7 +514,7 @@ public final class BookingResponses {
                     totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
                     createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
                     barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark, q, cantFind,
-                    choseWoman, salonSaysYes);
+                    choseWoman, salonSaysYes, womanNotTold);
         }
     }
 

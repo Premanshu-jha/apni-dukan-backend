@@ -1,7 +1,8 @@
 package in.apnidukan.salon;
 
-import in.apnidukan.salon.repo.EarlierSlotAlertStore;
 import in.apnidukan.salon.service.AutoEndJob;
+import in.apnidukan.salon.service.EarlierSlotAlerts;
+import in.apnidukan.salon.service.TestPictures;
 import in.apnidukan.support.TestData;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -26,7 +27,7 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
     private static final Instant START = Instant.parse("2026-12-30T11:30:00Z");
 
     @Autowired AutoEndJob ends;
-    @Autowired EarlierSlotAlertStore alerts;
+    @Autowired EarlierSlotAlerts earlierSlots;
 
     private UUID fatima;
     private UUID helper;
@@ -50,12 +51,16 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
     }
 
     private String book(UUID with, Instant at) {
+        return book(asha, with, at);
+    }
+
+    private String book(UUID who, UUID with, Instant at) {
         Map<String, Object> body = map("salonId", salon, "serviceIds", List.of(haircut), "startAt", at.toString());
         if (with != null) {
             body.put("staffId", with);
         }
         return (String) field(ok(http.post().uri("/bookings").headers(h -> {
-            h.setBearerAuth(token(asha));
+            h.setBearerAuth(token(who));
             h.set("Idempotency-Key", UUID.randomUUID().toString());
         }).contentType(MediaType.APPLICATION_JSON).body(body).exchange((rq, res) -> read(res))), "id");
     }
@@ -235,14 +240,35 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
     }
 
     @Test
-    void movedWithRaviAfterTheSalonGaveItToHimItStaysTheSame() {
+    void aNewTimeIsNoYesToRaviAndGoesBackToTheOneSheChoseWhenItCan() {
         ok(give(ravi, true, owner));
-        Object moved = ok(move("startAt", START.plus(Duration.ofHours(1)).toString()));
+        assertThat(field(mine(), "womanNotTold")).isEqualTo(true);
+        // Without a person, and as today's app sends it: with whom it is
+        for (UUID sent : new UUID[] {null, ravi}) {
+            Object back = ok(sent == null ? move("startAt", START.plus(Duration.ofMinutes(30)).toString())
+                    : move("startAt", START.plus(Duration.ofMinutes(60)).toString(), "staffId", sent));
+            assertThat(field(field(back, "barber"), "name")).isEqualTo("Lakshmi");
+            assertThat(field(back, "barberChanged")).isEqualTo(false);
+            assertThat(field(back, "womanNotTold")).isEqualTo(false);
+            ok(give(ravi, true, owner));
+        }
+        // Both women are busy then: it moves with Ravi, and nothing was accepted
+        Instant four = START.minus(Duration.ofHours(1));
+        for (UUID who : List.of(lakshmi, fatima)) {
+            ok(post("/salon/staff/" + who + "/blocks", map("type", "BREAK", "startAt", four.toString(), "endAt",
+                    four.plusSeconds(1800).toString()), owner));
+        }
+        Object moved = ok(move("startAt", four.toString(), "staffId", ravi));
+        assertThat(field(moved, "barberChanged")).isEqualTo(true);
+        assertThat(field(moved, "womanNotTold")).isEqualTo(true);
+        assertThat(field(moved, "lateCancelFrom")).isEqualTo(four.toString());
         assertThat(field(field(moved, "barber"), "name")).isEqualTo("Ravi");
         assertThat(field(moved, "salonSaysYes")).isEqualTo(true);
         assertThat(field(field(moved, "requestedBarber"), "name")).isEqualTo("Lakshmi");
         // By name he is the customer's own choice
-        Object chosen = ok(move("startAt", START.plus(Duration.ofHours(2)).toString(), "staffId", ravi));
+        Object chosen = ok(move("startAt", START.plus(Duration.ofHours(2)).toString(), "staffId", ravi, "byName", true));
+        assertThat(field(chosen, "barberChanged")).isEqualTo(false);
+        assertThat(field(chosen, "womanNotTold")).isEqualTo(false);
         assertThat(field(chosen, "choseWoman")).isEqualTo(false);
         assertThat(field(chosen, "salonSaysYes")).isEqualTo(false);
     }
@@ -304,7 +330,7 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
     }
 
     private static final String NOW_RAJU = "BOOKING_YOUR_BARBER_CHANGED|Someone else will serve you|You asked for Lakshmi at New Look. Your booking "
-            + "on Wed 30 Dec, 5:00 PM is now with Raju. You can keep it, move it or cancel it.";
+            + "on Wed 30 Dec, 5:00 PM is now with Raju. The salon hasn't told us that Raju is a woman. You can keep it, move it or cancel it.";
 
     @Test
     void theSamePersonWithACorrectedNameChangesNothingForAnybody() {
@@ -406,13 +432,11 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
 
     @Test
     void movedWithoutAPersonItGoesToAWomanAndByNameHeIsTheirOwnChoice() {
-        ok(put("/bookings/" + booking + "/earlier-alert", map("on", true), asha));
-        assertThat(alerts.candidates(salon, NOW, NOW, START.plusSeconds(1), UUID.randomUUID(), 10)).hasSize(1);
         ok(rename(lakshmi, "Raju", false));
-        assertThat(alerts.candidates(salon, NOW, NOW, START.plusSeconds(1), UUID.randomUUID(), 10)).as("an earlier time with whom?").isEmpty();
         Object moved = ok(move("startAt", START.plus(Duration.ofHours(1)).toString()));
         assertThat(field(field(moved, "barber"), "name")).isEqualTo("Fatima");
-        assertThat(field(moved, "barberChanged")).isEqualTo(false);
+        assertThat(field(moved, "barberChanged")).as("Fatima isn't Lakshmi").isEqualTo(true);
+        assertThat(field(moved, "womanNotTold")).isEqualTo(false);
         assertThat(field(moved, "choseWoman")).isEqualTo(true);
         ok(post("/bookings/" + booking + "/cancel", null, asha));
 
@@ -420,10 +444,68 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
         women(lakshmi, fatima);
         booking = book(lakshmi, START);
         ok(rename(lakshmi, "Raju", false));
-        Object chosen = ok(move("startAt", START.plus(Duration.ofHours(2)).toString(), "staffId", lakshmi));
+        ok(post("/salon/staff/" + fatima + "/blocks", map("type", "BREAK", "startAt", START.plusSeconds(3600).toString(), "endAt",
+                START.plusSeconds(5400).toString()), owner));
+        Object sentByTheApp = ok(move("startAt", START.plus(Duration.ofHours(1)).toString(), "staffId", lakshmi));
+        assertThat(field(sentByTheApp, "barberChanged")).isEqualTo(true);
+        assertThat(field(sentByTheApp, "womanNotTold")).isEqualTo(true);
+        assertThat(field(field(sentByTheApp, "requestedBarber"), "name")).isEqualTo("Lakshmi");
+        Object chosen = ok(move("startAt", START.plus(Duration.ofHours(2)).toString(), "staffId", lakshmi, "byName", true));
         assertThat(field(field(chosen, "requestedBarber"), "name")).isEqualTo("Raju");
         assertThat(field(chosen, "barberChanged")).isEqualTo(false);
         assertThat(field(chosen, "choseWoman")).isEqualTo(false);
+    }
+
+    /** "Move to 3:00 PM": with whom she chose, or a woman, and the message names that person. Never Ravi, whom she hasn't accepted. */
+    @Test
+    void anEarlierTimeIsOfferedWithAWomanAndTheMoveBooksThatWoman() throws Exception {
+        ok(put("/bookings/" + booking + "/earlier-alert", map("on", true), asha));
+        Instant three = START.minus(Duration.ofHours(2));
+        ok(post("/salon/staff/" + lakshmi + "/blocks", map("type", "BREAK", "startAt", three.toString(), "endAt",
+                three.plusSeconds(1800).toString()), owner));
+        ok(give(ravi, true, owner));
+        for (UUID freed : List.of(ravi, fatima)) {
+            UUID other = person();
+            String theirs = book(other, freed, three);
+            ok(post("/bookings/" + theirs + "/cancel", null, other));
+            assertThat(earlierSlots.awaitIdle(Duration.ofSeconds(20))).isTrue();
+            assertThat(told(asha).stream().filter(t -> t.startsWith("BOOKING_EARLIER_SLOT"))).as(freed.toString()).hasSize(freed.equals(ravi) ? 0 : 1)
+                    .allMatch(t -> t.contains("3:00 PM with Fatima just opened up"));
+        }
+        assertThat(jdbc.queryForObject("SELECT url FROM notification_jobs WHERE type = 'BOOKING_EARLIER_SLOT' AND channel = 'PUSH'", String.class))
+                .isEqualTo("/bookings/" + booking + "?earlier=" + three + "&with=" + fatima);
+        Object moved = ok(move("startAt", three.toString(), "staffId", ravi));   // today's app
+        assertThat(field(field(moved, "barber"), "name")).isEqualTo("Fatima");
+        assertThat(field(moved, "barberChanged")).isEqualTo(true);
+        Object named = ok(move("startAt", three.toString(), "staffId", fatima, "byName", true));   // the new one's button
+        assertThat(field(named, "barberChanged")).isEqualTo(false);
+    }
+
+    @Test
+    void somebodyElseHasNeitherHerFaceNorWhatSheIsBestAt() throws Exception {
+        for (Boolean said : new Boolean[] {true, null, false}) {
+            Object file = field(ok(upload("STAFF_PHOTO", owner, TestPictures.jpeg(1))), "id");
+            ok(put("/salon/staff/" + lakshmi + "/photo", map("fileId", file), owner));
+            ok(put("/salon/staff/" + lakshmi + "/best-at", map("version", field(profile(lakshmi), "version"), "serviceIds", List.of(haircut)),
+                    owner));
+            assertThat(field(field(mine(), "barber"), "photoUrl")).isNotNull();
+            boolean gone = Boolean.FALSE.equals(said);
+            Object saved = ok(rename(lakshmi, gone ? "Raju" : said == null ? "Lakshmi K" : "Laxmi", said));
+            for (Object shown : List.of(saved, profile(lakshmi))) {
+                assertThat(field(shown, "photoFileId")).as("said " + said).isEqualTo(gone ? null : file);
+                assertThat((List<?>) field(shown, "bestAt")).hasSize(gone ? 0 : 1);
+            }
+            assertThat(field(field(mine(), "barber"), "photoUrl") == null).isEqualTo(gone);
+            Object choice = ((List<?>) field(ok(get("/salons/" + salon + "/barbers?services=" + haircut, asha)), "barbers")).stream()
+                    .filter(b -> lakshmi.toString().equals(field(b, "id"))).findFirst().orElseThrow();
+            assertThat(field(choice, "photoUrl") == null).isEqualTo(gone);
+            assertThat(count("staff_services WHERE staff_id = '" + lakshmi + "' AND best_at")).isEqualTo(gone ? 0 : 1);
+            assertThat(count("files WHERE id = '" + file + "'")).as("the salon's file, as a replaced one").isEqualTo(1);
+        }
+        assertThat(field(mine(), "womanNotTold")).isEqualTo(true);
+        women(lakshmi, fatima);   // the new one is a woman too, and said yes
+        assertThat(field(mine(), "womanNotTold")).isEqualTo(false);
+        assertThat(field(mine(), "barberChanged")).isEqualTo(true);
     }
 
     /** Two servers: whoever is first, nobody who chose Lakshmi is with somebody else without knowing. */

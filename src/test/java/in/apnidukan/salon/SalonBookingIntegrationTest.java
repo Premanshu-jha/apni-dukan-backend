@@ -843,6 +843,57 @@ class SalonBookingIntegrationTest {
         assertThat(field(moved.body(), "barberChanged")).isEqualTo(false);
     }
 
+    /** Kabir: "she said yes to a time, not to a person". For everybody who asked for somebody. */
+    @Test
+    void aNewTimeIsNoYesToThePersonTheSalonChanged() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        String move = "/bookings/" + b + "/reschedule";
+        give(b, sunil);
+        // Today's app sends whom it is with; Raju is free then
+        Reply back = post(move, Map.of("startAt", at("13:00").toString(), "staffId", sunil.toString()), customer);
+        assertThat(back.status()).as(back.text()).isEqualTo(200);
+        assertThat(staffOf(b)).isEqualTo(raju);
+        assertThat(field(back.body(), "barberChanged")).isEqualTo(false);
+        // The answer was lost, and the app sends it again
+        assertThat(post(move, Map.of("startAt", at("13:00").toString(), "staffId", sunil.toString()), customer).status()).isEqualTo(200);
+        assertThat(staffOf(b)).isEqualTo(raju);
+
+        give(b, sunil);
+        insertWalkIn(raju, "14:00", 240);
+        String time = "14:00";
+        for (Map<String, Object> who : List.<Map<String, Object>>of(Map.of("staffId", sunil.toString()), Map.of())) {
+            Map<String, Object> body = new java.util.HashMap<>(who);
+            body.put("startAt", at(time).toString());
+            Reply moved = post(move, body, customer);
+            assertThat(moved.status()).as(moved.text()).isEqualTo(200);
+            assertThat(staffOf(b)).isEqualTo(sunil);
+            assertThat(field(moved.body(), "barberChanged")).as("still a question").isEqualTo(true);
+            assertThat(field(field(moved.body(), "requestedBarber"), "name")).isEqualTo("Raju");
+            assertThat(field(moved.body(), "lateCancelFrom")).isEqualTo(at(time).toString());
+            time = "15:00";
+        }
+        Reply chosen = post(move, Map.of("startAt", at("16:00").toString(), "staffId", sunil.toString(), "byName", true), customer);
+        assertThat(field(chosen.body(), "barberChanged")).as(chosen.text()).isEqualTo(false);
+        assertThat(field(field(chosen.body(), "requestedBarber"), "name")).isEqualTo("Sunil");
+        assertThat(field(chosen.body(), "lateCancelFrom")).isEqualTo(at("15:00").toString());
+    }
+
+    @Test
+    void anyoneOrTheirNameAtTheSameTimeEndsTheQuestionToo() {
+        UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));
+        String move = "/bookings/" + b + "/reschedule";
+        give(b, sunil);
+        assertThat(field(post(move, Map.of("startAt", at("12:00").toString(), "staffId", sunil.toString()), customer).body(), "barberChanged"))
+                .isEqualTo(true);
+        assertThat(field(post(move, Map.of("startAt", at("12:00").toString(), "staffId", sunil.toString(), "byName", true), customer).body(),
+                "barberChanged")).isEqualTo(false);
+        give(b, raju);
+        give(b, sunil);
+        Reply anyone = post(move, Map.of("startAt", at("13:00").toString(), "anyone", true), customer);
+        assertThat(field(anyone.body(), "barberChanged")).as(anyone.text()).isEqualTo(false);
+        assertThat(field(anyone.body(), "requestedBarber")).isNull();
+    }
+
     /** Asked for Raju at 12:00, given to Sunil, and the customer said "Keep it". */
     private UUID keptWithSunil() {
         UUID b = id(bookWith(customer, raju, at("12:00"), List.of(haircut), UUID.randomUUID()));

@@ -197,6 +197,12 @@ public class SalonPageStore {
                 .isEmpty();
     }
 
+    /** Of these people, those ticked as in {@link #ticked(UUID, UUID)}. */
+    public java.util.Set<UUID> tickedOf(Collection<UUID> staffIds) {
+        return new HashSet<>(jdbc.query("SELECT staff_id FROM salon_women_staff WHERE staff_id = ANY (?)", ps -> ps.setArray(1,
+                ps.getConnection().createArrayOf("uuid", staffIds.toArray())), (rs, i) -> rs.getObject(1, UUID.class)));
+    }
+
     public boolean womenHide(UUID shopId, String complaint, Instant now) {
         return jdbc.update("UPDATE salon_pages SET women_hidden_at = ?, women_complaint = ?, version = version + 1 WHERE shop_id = ? "
                 + "AND women_hidden_at IS NULL AND NOT women_stopped AND EXISTS (SELECT 1 FROM salon_women_staff w WHERE w.shop_id = "

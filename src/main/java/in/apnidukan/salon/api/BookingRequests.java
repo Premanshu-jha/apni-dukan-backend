@@ -81,9 +81,11 @@ public final class BookingRequests {
      * @param expectedPricePaise optional: the total the app showed for the new time; when it isn't the price now (an
      *                offer ended meanwhile), 409 PRICE_CHANGED and nothing moves
      * @param anyone  the customer chose a woman before, and now tapped "Anyone", which may be a man. Without it and without staffId such a
-     *                booking only goes to women, or stays with whom it is
+     *                booking only goes to women, or stays with whom it is. Also ends the question who serves them, once the salon changed that
+     * @param byName  the customer tapped staffId's name for this move. While they haven't answered to a person the salon changed, only then is
+     *                that person their choice; an app that fills in whom it is with doesn't answer for them
      */
-    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise, Boolean anyone) {
+    public record Reschedule(@NotNull Instant startAt, UUID staffId, @PositiveOrZero Long expectedPricePaise, Boolean anyone, Boolean byName) {
     }
 
     /**

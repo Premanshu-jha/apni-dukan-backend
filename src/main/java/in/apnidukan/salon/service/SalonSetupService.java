@@ -689,6 +689,9 @@ public class SalonSetupService {
             boolean another = renamed && !Boolean.TRUE.equals(in.samePerson());
             boolean womanEnds = another && page.ticked(salon.shopId(), barber.getId());
             barber.apply(name, active, now());
+            if (another && in.samePerson() != null) {   // said, not only left out: then most often only the name was corrected
+                noFaceOfTheOneBefore(barber);
+            }
             saveStaff(barber);
             if (womanEnds) {
                 page.notAWoman(salon.shopId(), barber.getId());
@@ -709,6 +712,15 @@ public class SalonSetupService {
             }
         }
         return staffResponse(barber);
+    }
+
+    /** Somebody else has this profile now: the photo and "Best at" were the one's before. The file stays with the salon, as a replaced one. */
+    private void noFaceOfTheOneBefore(SalonStaff person) {
+        person.setPhoto(null, now());
+        List<StaffSkill> best = skills.findByStaffId(person.getId()).stream().filter(StaffSkill::isBestAt).toList();
+        best.forEach(s -> s.setBestAt(false));
+        skills.saveAll(best);
+        skills.flush();
     }
 
     /**

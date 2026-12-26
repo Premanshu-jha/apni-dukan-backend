@@ -2833,6 +2833,14 @@ our team looks at a complaint, as they may have seen it a moment before). It sta
   What the owner said is in the bookings' history (`SAME_PERSON`, `ANOTHER_PERSON`, "Lakshmi -> Raju").
   Two servers: the bookings are locked first, then her row, as everybody who moves one does; a booking, a move or "Give to…" that comes at the same moment looks at the tick again
   under her row's lock, so it is either told of the new person or refused.
+  Said to be somebody else (`samePerson: false`, not when it is left out), the photo and "Best at" leave the profile too; the file stays with the salon, as a replaced photo's does.
+- **A new time is no yes to a new person** (Kabir; for everybody who asked for somebody). While `barberChanged` is true, a move (`BookingService.reschedule`) tries whom they asked for first,
+  then for a customer who chose a woman the women, then the one it is with. With anybody but the one they asked for the booking stays unanswered: the question, the free cancel and their choice stay. It ends
+  with "Keep it", with `staffId` and `byName: true`, or with `anyone: true`. **Apps from before `byName`** fill in `staffId` by themselves with whom the booking is with; so an id is taken for theirs only when
+  the salon never gave the booking to that person (`AppointmentStore.givenTo`): only a tap on a card can have sent it. If such an app sends a move again because the answer was lost, nothing moves twice.
+- **An earlier time** is offered to an unanswered booking only with whom they asked for, or a woman when they chose one; the message names that person and its link has `&with=`. Else none until they answered.
+- **"The salon hasn't told us that Raju is a woman."**: `womanNotTold` on a booking, worked out at each reading, and in the message for a new name on her profile (`BOOKING_ANOTHER_PERSON`). A message already
+  sent stays as it was when the owner ticks the new person afterwards.
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 
@@ -5156,6 +5164,9 @@ runs out. Locking away as evidence exists for work photos and cards' pictures on
 | `PATCH /salon/staff/{id}` | also `samePerson`, optional; left out counts as "somebody else" | send the answer |
 | a booking on the salon's screens | `requestedStaffId` null once whom they asked for is somebody else | none: `choseWoman` and nobody asked for means ask first |
 | a customer's booking | `barber` and `requestedBarber` may have the same id with two names | go by `barberChanged`, never compare the ids |
+| `POST /bookings/{id}/reschedule` | also `byName`; `anyone` counts for every booking the salon changed the person of | customer app: `byName` when they tapped the person, or "Move to … with {name}" |
+| every booking | also `womanNotTold` | customer app: the line under "You chose …" |
+| `BOOKING_EARLIER_SLOT` | the link has `&with={staffId}` | customer app: name the person on the button; without it no button while `barberChanged` |
 | `TeamPhoto` | also `ownSalon`; then `userId`, `name` and `note` of its reports are null | the admin website: "You belong to this salon" |
 
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
@@ -5372,7 +5383,7 @@ keep working):
 | `POST /bookings` | `{salonId, serviceIds, startAt}` | also takes `earlierAlert` (optional, default false) | customer app: the switch on the confirm screen |
 | every booking answer (`POST /bookings`, `GET /bookings/{id}`, `/me/bookings`, cancel, reschedule) | | adds `earlierAlert` (true only while the booking is waiting; a booking made less than an hour ahead stays false) | customer app: show the switch's state |
 | `PUT /bookings/{id}/earlier-alert {on}` | none | new: on only while the booking can still be moved (409 `TOO_LATE_TO_MOVE` within the last hour, 409 `WRONG_STATUS` once it can't change); off any time; returns the booking | customer app: the switch on the booking page |
-| messages | | new type `BOOKING_EARLIER_SLOT` (customer list), opening `/bookings/{id}?earlier=<startAt>` | customer app: open Move on that time |
+| messages | | new type `BOOKING_EARLIER_SLOT` (customer list), opening `/bookings/{id}?earlier=<startAt>` (since 27 Dec 2026 also `&with=<staffId>`) | customer app: open Move on that time |
 | `heldUntil` (bookings), `noShowFrom` (salon screens), the reminder's "Held until" | start + 15 min | start + 10 min; Start refused (`HELD_OVER`) and the automatic no-show from then | apps: nothing (they show what the backend sends); words like "15 minutes" in the apps change to 10 |
 
 **Field agents and assignment** (V30–V32; the admin website 0.6.0 needs this):

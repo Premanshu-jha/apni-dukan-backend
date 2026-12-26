@@ -81,7 +81,8 @@ public final class SalonRequests {
      * Rename a barber, or switch him off (left) and on.
      * @param version the version you last read; if someone saved in between you get 409 STAFF_CHANGED
      * @param samePerson with another name: "Is this still the same person?" (StaffResponse.askSamePerson). True: the name was corrected and
-     *                   nothing else changes. False or left out: "Woman" ends, and customers who chose a woman and have her booked are told
+     *                   nothing else changes. False or left out: "Woman" ends, and customers who chose a woman and have her booked are told.
+     *                   Said to be false, the photo and "Best at" go too
      */
     public record UpdateStaff(
             @NotNull Long version,

@@ -234,12 +234,13 @@ public class SalonNotices {
     /**
      * An earlier time opened the same day (EarlierSlotAlerts): each customer who asked is told, in the app and by
      * push (no SMS template: it is an offer, not news about their booking). Tapping it opens their booking with Move
-     * on that time (?earlier=); whoever moves first gets it. About the booking (refId), so a later change to it
+     * on that time (?earlier=), with that person (&with=); whoever moves first gets it. About the booking (refId), so a later change to it
      * cancels the message if it hasn't gone out yet. Written in one batch.
      * @param offers each booking told, with the start offered to it
      */
-    public void earlierSlots(Map<EarlierSlotAlertStore.Candidate, Instant> offers, ShopCard salon, String barber,
+    public void earlierSlots(Map<EarlierSlotAlertStore.Candidate, Instant> offers, ShopCard salon, SalonSetups.Barber with,
                              Instant now) {
+        String barber = with.name();
         notifications.queueAll(offers.entrySet().stream().map(e -> {
             EarlierSlotAlertStore.Candidate c = e.getKey();
             Instant t = e.getValue();
@@ -247,7 +248,7 @@ public class SalonNotices {
                     "Earlier time at " + salon.name(),
                     DAY_TIME.format(t) + " with " + barber + " just opened up. You're booked for "
                             + TIME.format(c.startsAt()) + ". Tap to move your booking; the first to move gets it.",
-                    "/bookings/" + c.id() + "?earlier=" + t, Map.of())
+                    "/bookings/" + c.id() + "?earlier=" + t + "&with=" + with.id(), Map.of())
                     .in("BOOKING_EARLIER_SLOT", Map.of("salon", salon.name(), "when", new DayTime(t),
                             "barber", barber, "time", TIME.format(c.startsAt())));
         }).toList());
@@ -332,9 +333,23 @@ public class SalonNotices {
                         new DayTime(a.startsAt()), "to", to.value()));
     }
 
-    /** The profile these bookings are with is somebody else's now: their customers, who chose a woman, are told as when the salon gives one away. */
+    /**
+     * The profile these bookings are with is somebody else's now: their customers, who chose a woman, are told as when the salon gives one away,
+     * and that nobody told us the new person is one (the tick has just ended). An earlier time with the one before isn't offered any more.
+     */
     public void anotherPerson(List<Appointment> bookings, String name, ShopCard salon, Instant now) {
-        notifications.queueAll(bookings.stream().map(a -> notWhoTheyAsked(a, salon, Who.named(name), now)).toList());
+        bookings.forEach(a -> withdrawEarlierSlot(a.id()));
+        notifications.queueAll(bookings.stream().map(a -> {
+            Who asked = a.askedName() != null ? Who.named(a.askedName()) : barber(a.requestedStaffId());
+            return new Notice(a.customerId(), "BOOKING_YOUR_BARBER_CHANGED", a.id(), now,
+                    "Someone else will serve you",
+                    "You asked for " + asked.english() + " at " + salon.name() + ". Your booking on "
+                            + DAY_TIME.format(a.startsAt()) + " is now with " + name + ". The salon hasn't told us that " + name
+                            + " is a woman. You can keep it, move it or cancel it.",
+                    url(a), Map.of())
+                    .in("BOOKING_ANOTHER_PERSON", Map.of("from", asked.value(), "salon", salon.name(), "when",
+                            new DayTime(a.startsAt()), "to", name));
+        }).toList());
     }
 
     /** The salon cancelled an online booking: the barber it was with is told (the customer already was). */

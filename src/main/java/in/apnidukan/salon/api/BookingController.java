@@ -202,7 +202,8 @@ public class BookingController {
     /** Move to another free start. */
     @PostMapping("/api/v1/bookings/{id}/reschedule")
     public BookingView reschedule(@PathVariable UUID id, @Valid @RequestBody Reschedule body) {
-        return bookings.reschedule(me(), id, body.startAt(), body.staffId(), body.expectedPricePaise(), Boolean.TRUE.equals(body.anyone()));
+        return bookings.reschedule(me(), id, body.startAt(), body.staffId(), body.expectedPricePaise(), Boolean.TRUE.equals(body.anyone()),
+                Boolean.TRUE.equals(body.byName()));
     }
 
     /**
