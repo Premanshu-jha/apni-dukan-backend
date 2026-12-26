@@ -28,12 +28,13 @@ public interface NumberNeeded {
 
     /**
      * SQL: the salon has one, "... AND pn.shop_id = " and the salon's id and ")" to follow. Its present owner chose it, it is confirmed,
-     * and he agreed to the policy ({@code ?}: {@link #version}).
+     * and he agreed to the policy ({@code ?}: {@link #version}). Counted, not EXISTS: that the database may answer by reading every
+     * owner's consent first, this it looks up by key for each salon it gets to.
      */
-    String HAS = "EXISTS (SELECT 1 FROM salon_public_numbers pn JOIN shop_members pm ON pm.shop_id = pn.shop_id "
+    String HAS = "(SELECT count(*) > 0 FROM salon_public_numbers pn JOIN shop_members pm ON pm.shop_id = pn.shop_id "
             + "AND pm.user_id = pn.owner_id AND pm.role = 'OWNER' JOIN policy_consents pc ON pc.user_id = pn.owner_id "
             + "AND pc.side = 'PARTNER' AND pc.version >= ? WHERE (pn.same OR pn.number IS NOT NULL) AND pn.shop_id = ";
 
     /** SQL: it was live before; the salon's id and ")" to follow. */
-    String LIVE_BEFORE = "EXISTS (SELECT 1 FROM salon_number_grace ng WHERE ng.shop_id = ";
+    String LIVE_BEFORE = "(SELECT count(*) > 0 FROM salon_number_grace ng WHERE ng.shop_id = ";
 }
