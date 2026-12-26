@@ -100,23 +100,24 @@ public final class WorkPhotoViews {
      * @param locked    nobody gets it any more
      * @param keptUntil it was up and we took it off: no link for anybody, and it erases itself then; null: neither
      * @param ownerTold false: he doesn't know yet what we were told, or decided
+     * @param ownSalon  whoever reads this belongs to the salon: they don't decide on it, and the reports don't say who told us
      */
     public record TeamPhoto(UUID id, UUID shopId, String salonName, long shopCode, String serviceName, String url, boolean covered, State state,
                             WhyPerson check, CardRefusal refusal, List<PhotoReportView> reports, String reply, Instant repliedAt,
                             Instant since, Instant dueBy, boolean removedByOwner, long version, boolean locked, Instant keptUntil,
-                            boolean ownerTold) {
+                            boolean ownerTold, boolean ownSalon) {
         public TeamPhoto {
             reports = List.copyOf(reports);
         }
 
         public TeamPhoto uncovered(String link) {
             return new TeamPhoto(id, shopId, salonName, shopCode, serviceName, link, false, state, check, refusal, reports, reply, repliedAt, since,
-                    dueBy, removedByOwner, version, locked, keptUntil, ownerTold);
+                    dueBy, removedByOwner, version, locked, keptUntil, ownerTold, ownSalon);
         }
     }
 
     /**
-     * @param userId      null, as the name, for one that didn't come in the app
+     * @param userId      null, as the name, for one that didn't come in the app; both, and the note, also for whoever belongs to the salon
      * @param falseBefore we found an earlier report of this person false
      */
     public record PhotoReportView(UUID userId, String name, PhotoReport reason, Instant at, boolean hid, boolean falseBefore, How how,

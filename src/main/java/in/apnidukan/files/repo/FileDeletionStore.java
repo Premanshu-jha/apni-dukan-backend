@@ -52,6 +52,14 @@ public class FileDeletionStore {
                 + "EXCLUDED.next_try_at)", storageKey, at(now), at(dueAt));
     }
 
+    /**
+     * Takes a key queued with {@link #queueFrom} off again because a row uses it from now on, in that row's transaction. False: the job has
+     * claimed it meanwhile and deletes it, so nothing may use it.
+     */
+    public boolean takeBack(String storageKey, Instant dueAt) {
+        return jdbc.update("DELETE FROM file_deletions WHERE storage_key = ? AND next_try_at = ?", storageKey, at(dueAt)) == 1;
+    }
+
     /** R2 confirmed the object is gone. */
     public void done(String storageKey) {
         jdbc.update("DELETE FROM file_deletions WHERE storage_key = ?", storageKey);

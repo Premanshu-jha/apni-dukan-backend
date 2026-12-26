@@ -929,6 +929,84 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(shown()).hasSize(both.get(0).status() == 200 ? 1 : 0);
     }
 
+    @Autowired in.apnidukan.files.repo.FileDeletionStore deletionQueue;
+    @Autowired in.apnidukan.files.storage.FileStorage storage;
+    @Autowired org.springframework.transaction.support.TransactionOperations transactions;
+    @Autowired in.apnidukan.common.jobs.JobLeases leases;
+
+    /** What storage has of this salon's work photos. */
+    private List<String> stored() {
+        try (S3Client s3 = TestContainers.s3Client()) {
+            return s3.listObjectsV2(b -> b.bucket(TestContainers.BUCKET).prefix("shops/" + salon + "/")).contents().stream()
+                    .map(o -> o.key()).sorted().toList();
+        }
+    }
+
+    /** The mover on storage where something happens right before a call with this name is made for the key of the new copy. */
+    private in.apnidukan.files.service.LockedFileMover moverWhere(String call, String keyPart, Runnable happens) {
+        java.util.Set<Object> copies = new java.util.HashSet<>();
+        Object on = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[] {in.apnidukan.files.storage.FileStorage.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals(call) && args[args.length - 1].toString().contains(keyPart)
+                            && (call.equals("copy") || copies.contains(args[0]))) {
+                        happens.run();
+                    }
+                    if (method.getName().equals("copy")) {
+                        copies.add(args[1]);
+                    }
+                    try {
+                        return method.invoke(storage, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        return new in.apnidukan.files.service.LockedFileMover(deletionQueue, (in.apnidukan.files.storage.FileStorage) on, transactions, leases, CLOCK,
+                false);
+    }
+
+    /** L1 of Siddharth's last check: a copy no row names was there for ever. */
+    @Test
+    void aServerThatStopsRightAfterTheCopyLeavesNothingBehind() throws IOException {
+        UUID one = on(1);
+        decide(one, "OFF", "COPIED");
+        List<String> before = stored();
+        in.apnidukan.files.service.LockedFileMover stops = moverWhere("size", "", () -> {
+            throw new IllegalStateException("The server stopped");
+        });
+        assertThat(stops.runOnce()).isZero();
+        assertThat(stops.runOnce()).isZero();
+        assertThat(stored()).as("two tries, two copies").hasSize(before.size() + 2).containsAll(before);
+        deletions.runOnce();
+        assertThat(stored()).as("one that is being made isn't touched").hasSize(before.size() + 2);
+        CLOCK.advance(Duration.ofMinutes(61));
+        deletions.runOnce();
+        assertThat(stored()).as("the picture is where its row says").isEqualTo(before);
+
+        assertThat(mover.runOnce()).isEqualTo(1);
+        CLOCK.advance(Duration.ofDays(1));
+        deletions.runOnce();
+        assertThat(stored()).hasSize(before.size()).doesNotContainAnyElementsOf(before);
+        assertThat(stored()).contains(jdbc.queryForObject("SELECT storage_key FROM files WHERE id = ?", String.class, fileOf(one)));
+        assertThat(count("file_deletions")).isZero();
+    }
+
+    /** The other server's deletion job comes while this one stands still in the middle of a move. */
+    @Test
+    void aMoveThatTookTooLongNeverPointsTheRowAtADeletedCopy() throws IOException {
+        UUID one = on(1);
+        decide(one, "OFF", "COPIED");
+        List<String> before = stored();
+        assertThat(moverWhere("copy", "-small", () -> {
+            CLOCK.advance(Duration.ofMinutes(61));
+            deletions.runOnce();
+        }).runOnce()).isZero();
+        assertThat(stored()).containsAll(before);
+        assertThat(before).contains(jdbc.queryForObject("SELECT storage_key FROM files WHERE id = ?", String.class, fileOf(one)));
+        deletions.runOnce();
+        assertThat(stored()).isEqualTo(before);
+        assertThat(mover.runOnce()).isEqualTo(1);
+    }
+
     @Test
     void anOutsidePhotoIsLockedAlsoWhileItWaitsAndCantComeBack() throws Exception {
         UUID front = UUID.fromString((String) field(ok(upload("SHOP_PHOTO", owner, TestPictures.jpeg(1))), "id"));
@@ -977,8 +1055,26 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
     void nobodyDecidesAboutTheSalonTheyWorkIn() throws IOException {
         UUID one = on(1);
         ok(tell(asha, one, "NUDITY_OR_FAKE"));
+        ok(post("/admin/salon-checks/photos/" + one + "/told", map("reason", "NOT_THEIRS", "how", "EMAIL", "note", "CLZ-1042"), support));
+        UUID colleague = person();
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'SUPPORT' WHERE id = ?", colleague);
         TestData.member(jdbc, salon, support, "HELPER");
-        ok(get("/admin/salon-checks/photos", support));
+        // L-S2: nor reads who told us, in the list or on the salon's page
+        for (String list : List.of("/admin/salon-checks/photos", "/admin/salon-checks/salons/" + salon + "/photos")) {
+            Object his = ((List<?>) field(ok(get(list, support)), "photos")).get(0);
+            assertThat(field(his, "ownSalon")).isEqualTo(true);
+            assertThat((List<?>) field(his, "reports")).hasSize(2).allSatisfy(r -> {
+                assertThat(field(r, "userId")).isNull();
+                assertThat(field(r, "name")).isNull();
+                assertThat(field(r, "note")).isNull();
+                assertThat(field(r, "reason")).isNotNull();
+            });
+            Object theirs = ((List<?>) field(ok(get(list, colleague)), "photos")).get(0);
+            assertThat(field(theirs, "ownSalon")).isEqualTo(false);
+            assertThat((List<?>) field(theirs, "reports")).anyMatch(r -> asha.toString().equals(field(r, "userId")))
+                    .anyMatch(r -> "CLZ-1042".equals(field(r, "note")));
+        }
+        assertThat(field(ok(post("/admin/salon-checks/photos/" + one + "/show", null, support)), "reports").toString()).doesNotContain(asha.toString());
         String base = "/admin/salon-checks/";
         Map<String, Object> calls = map("photos/" + one + "/decide", map("decision", "BACK"), "photos/" + one + "/lock", null,
                 "photos/" + one + "/tell-owner", null, "photos/" + one + "/told", map("reason", "ME", "how", "EMAIL"),

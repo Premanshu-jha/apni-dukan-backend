@@ -120,7 +120,7 @@ public class WorkPhotoDesk {
                 .collect(Collectors.toMap(PageCheck::id, Function.identity()));
         Function<Photo, List<Report>> of = p -> told.getOrDefault(p.id(), List.of());
         // Sorted before anything else of them is read: links, names and people for one page only
-        return new TeamPhotos(views(all.stream().sorted(Comparator.comparing((Photo p) -> due(p, of.apply(p), asked.get(p.checkId())))
+        return new TeamPhotos(views(adminId, all.stream().sorted(Comparator.comparing((Photo p) -> due(p, of.apply(p), asked.get(p.checkId())))
                 .thenComparing(p -> since(p, of.apply(p), asked.get(p.checkId()))).thenComparing(Photo::id)).skip(skip).limit(LISTED).toList()));
     }
 
@@ -149,13 +149,13 @@ public class WorkPhotoDesk {
     /** What our team took or kept off in the last 30 days, the latest first: BACK undoes it. */
     public TeamPhotos takenOff(UUID adminId, int page) {
         desk.requireSupport(adminId);
-        return new TeamPhotos(views(photos.takenOff(now().minus(UNDO_FOR), SalonPageDesk.skip(page), LISTED)));
+        return new TeamPhotos(views(adminId, photos.takenOff(now().minus(UNDO_FOR), SalonPageDesk.skip(page), LISTED)));
     }
 
     /** One salon's photos, whatever their state, for its page on the admin website. */
     public TeamPhotos ofSalon(UUID adminId, UUID shopId) {
         desk.requireSupport(adminId);
-        return new TeamPhotos(views(photos.ofSalon(shopId)));
+        return new TeamPhotos(views(adminId, photos.ofSalon(shopId)));
     }
 
     /** What was decided about this salon's page, photos, words, numbers and women staff, the latest first. */
@@ -171,7 +171,7 @@ public class WorkPhotoDesk {
     public TeamPhoto show(UUID adminId, UUID id) {
         desk.requireSupport(adminId);
         Photo p = photos.find(id).filter(x -> !x.removed()).orElseThrow(WorkPhotos::noPhoto);
-        TeamPhoto v = view(p);
+        TeamPhoto v = view(adminId, p);
         if (v.locked() || v.keptUntil() != null) {
             throw new ApiException(HttpStatus.CONFLICT, "PHOTO_KEPT", "Nobody can see this photo any more.");
         }
@@ -362,14 +362,16 @@ public class WorkPhotoDesk {
 
     // ---------- what our team sees ----------
 
-    private TeamPhoto view(Photo p) {
-        return views(List.of(p)).stream().findFirst().orElseThrow(WorkPhotos::noPhoto);
+    private TeamPhoto view(UUID adminId, Photo p) {
+        return views(adminId, List.of(p)).stream().findFirst().orElseThrow(WorkPhotos::noPhoto);
     }
 
-    private List<TeamPhoto> views(List<Photo> list) {
+    private List<TeamPhoto> views(UUID adminId, List<Photo> list) {
         if (list.isEmpty()) {
             return List.of();
         }
+        // We never tell a salon who told us, so neither one of our team who belongs to it
+        UUID own = memberships.find(adminId).map(ShopMemberships.Membership::shopId).orElse(null);
         List<UUID> ids = list.stream().map(Photo::id).toList();
         Map<UUID, List<Report>> told = photos.open(ids).stream().collect(Collectors.groupingBy(Report::photoId));
         Map<UUID, Person> people = told.isEmpty() ? Map.of() : users.find(told.values().stream().flatMap(List::stream).map(Report::userId)
@@ -393,14 +395,15 @@ public class WorkPhotoDesk {
             PageCheck check = asked.get(p.checkId());
             boolean person = check != null && check.state() == CardCheck.State.PERSON;
             Away gone = away.get(p.fileId());
+            boolean his = p.shopId().equals(own);
             boolean covered = gone == null && covered(p, of, check);   // out of everybody's reach there is nothing to uncover
             out.add(new TeamPhoto(p.id(), p.shopId(), salon.name(), codes.getOrDefault(p.shopId(), 0L), names.get(p.serviceId()),
                     covered || gone != null ? null : urls.get(p.fileId()), covered, p.state(), person ? check.whyPerson() : null,
-                    p.reason() != null ? p.reason() : person ? check.reason() : null, of.stream().map(r -> new PhotoReportView(r.userId(),
-                    r.userId() != null && people.containsKey(r.userId()) ? people.get(r.userId()).name() : null, r.reason(), r.at(), r.hid(), r.falseBefore(),
-                    r.how(), r.note()))
+                    p.reason() != null ? p.reason() : person ? check.reason() : null, of.stream().map(r -> new PhotoReportView(his ? null : r.userId(),
+                    !his && r.userId() != null && people.containsKey(r.userId()) ? people.get(r.userId()).name() : null, r.reason(), r.at(), r.hid(),
+                    r.falseBefore(), r.how(), his ? null : r.note()))
                     .toList(), p.reply(), p.repliedAt(), since(p, of, check), due(p, of, check), p.taken(), p.version(),
-                    gone != null && gone.lockedAway(), gone == null ? null : gone.until(), !p.untold()));
+                    gone != null && gone.lockedAway(), gone == null ? null : gone.until(), !p.untold(), his));
         }
         return out;
     }

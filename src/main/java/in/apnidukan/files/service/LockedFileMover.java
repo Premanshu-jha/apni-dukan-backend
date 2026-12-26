@@ -13,6 +13,8 @@ import org.springframework.transaction.support.TransactionOperations;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.OptionalLong;
 import java.util.UUID;
 
@@ -21,8 +23,9 @@ import java.util.UUID;
  * file that is locked, or kept out of use, move to a new key, and every link of before opens nothing. Every 20 seconds, one server at a
  * time.
  *
- * <p>First the copy, then the row, then the old object goes, so a server that stops anywhere loses nothing: the picture is always
- * there under the key its row says. What is left over is in the deletion queue.
+ * <p>First the new key goes into the deletion queue, due in {@link #UNUSED_AFTER}; then the copy, then the row, which takes it off the
+ * queue again, then the old object goes. So a server that stops anywhere loses nothing, the picture is always there under the key its row
+ * says, and leaves nothing: a copy no row names is deleted.
  */
 @Component
 public class LockedFileMover {
@@ -32,6 +35,8 @@ public class LockedFileMover {
     /** No new one after this long, inside the lease: one is a few calls to storage, at most two minutes each. */
     private static final Duration WORK_FOR = Duration.ofMinutes(2);
     static final int SLICE = 50;
+    /** A copy that got no row by then is deleted: far longer than one move takes. */
+    private static final Duration UNUSED_AFTER = Duration.ofHours(1);
 
     private final FileDeletionStore store;
     private final FileStorage storage;
@@ -87,6 +92,9 @@ public class LockedFileMover {
             return false;
         }
         String key = beside(f.storageKey());
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        Instant due = now.plus(UNUSED_AFTER);
+        store.queueFrom(key, now, due);
         storage.copy(f.storageKey(), key);
         OptionalLong copied = storage.size(key);
         if (copied.isEmpty() || copied.getAsLong() != size.getAsLong()) {
@@ -94,10 +102,20 @@ public class LockedFileMover {
         }
         boolean small = f.small() && copySmall(f.storageKey(), key);
         String over = transactions.execute(s -> {
-            String old = store.moved(f, key, small) ? f.storageKey() : key;
-            store.queue(old, clock.instant());
-            return old;
+            if (!store.moved(f, key, small)) {
+                return key;   // still queued
+            }
+            if (!store.takeBack(key, due)) {
+                s.setRollbackOnly();   // the deletion job has the copy already: the row stays as it was
+                return null;
+            }
+            store.queue(f.storageKey(), clock.instant());
+            return f.storageKey();
         });
+        if (over == null) {
+            store.queue(key, clock.instant());   // a small copy made after the job was here
+            throw new IllegalStateException("The copy waited too long and was deleted");
+        }
         delete(over);
         return f.storageKey().equals(over);
     }
@@ -122,7 +140,7 @@ public class LockedFileMover {
             }
             store.done(key);
         } catch (RuntimeException e) {
-            log.warn("The old bytes of a locked file are deleted later: {}", e.getClass().getSimpleName());
+            log.warn("Bytes of a locked file that nothing uses are deleted later: {}", e.getClass().getSimpleName());
         }
     }
 
