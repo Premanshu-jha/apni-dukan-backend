@@ -297,10 +297,10 @@ public class FileRefService implements FileRefs {
 
     @Override
     @Transactional
-    public java.util.List<String> retireProfileFiles(UUID shopId) {
+    public java.util.List<String> retireProfileFiles(UUID shopId, java.util.Set<UUID> except) {
         java.util.List<String> keys = new java.util.ArrayList<>();
         for (StoredFile f : repository.findByShopIdAndPurposeIn(shopId, PROFILE)) {
-            if (!f.isLocked()) {   // kept as it is, until a super admin ends the lock
+            if (!f.isLocked() && !except.contains(f.getId())) {   // a locked one is kept as it is, until a super admin ends the lock
                 retire(f.getId()).ifPresent(keys::add);
             }
         }

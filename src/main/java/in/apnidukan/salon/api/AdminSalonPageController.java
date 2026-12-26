@@ -11,6 +11,7 @@ import in.apnidukan.salon.api.SalonPageViews.FoundSalon;
 import in.apnidukan.salon.api.SalonPageViews.HideWomen;
 import in.apnidukan.salon.api.SalonPageViews.NoWords;
 import in.apnidukan.salon.api.SalonPageViews.Note;
+import in.apnidukan.salon.api.SalonPageViews.TakeLandmarkOff;
 import in.apnidukan.salon.api.SalonPageViews.TeamPage;
 import in.apnidukan.salon.api.SalonPageViews.TeamWomen;
 import in.apnidukan.salon.api.SalonPageViews.TeamWords;
@@ -88,10 +89,10 @@ public class AdminSalonPageController {
         return photos.show(me(), id);
     }
 
-    /** 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: somebody else decided this; 400 for OFF without a reason. */
+    /** 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: somebody else decided this; 400 for OFF without a reason, or FALSE_REPORT without whose. */
     @PostMapping("/photos/{id}/decide")
     public TeamPhotos decide(@PathVariable UUID id, @Valid @RequestBody DecidePhoto body) {
-        return photos.decide(me(), id, body.decision(), body.reason());
+        return photos.decide(me(), id, body.decision(), body.reason(), body.falseReportsOf());
     }
 
     /** Nobody may see it any more: off and locked away, by the written procedure. */
@@ -179,6 +180,12 @@ public class AdminSalonPageController {
     @PostMapping("/numbers/{shopId}/take-off")
     public TeamPage takeNumberOff(@PathVariable UUID shopId, @Valid @RequestBody TakeNumberOff body) {
         return salons.takeNumberOff(me(), shopId, body.number(), body.note());
+    }
+
+    /** "How to find us" isn't right: off the page, and the same words can't come back. The owner is told. 409 LANDMARK_CHANGED. */
+    @PostMapping("/salons/{shopId}/landmark/take-off")
+    public TeamPage takeLandmarkOff(@PathVariable UUID shopId, @Valid @RequestBody TakeLandmarkOff body) {
+        return salons.takeLandmarkOff(me(), shopId, body.landmark(), body.note());
     }
 
     /** A salon by its number (clozest.in/?from=1001). 404 SALON_NOT_FOUND. */

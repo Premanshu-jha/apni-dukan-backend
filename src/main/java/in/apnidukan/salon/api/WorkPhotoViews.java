@@ -93,16 +93,17 @@ public final class WorkPhotoViews {
      * @param refusal  what was found before, when the owner asks about a refusal
      * @param reports  who told us what; for our team only, never for the owner
      * @param dueBy    when we must have decided
+     * @param removedByOwner he took it away meanwhile; it stays here until we decided
      */
     public record TeamPhoto(UUID id, UUID shopId, String salonName, long shopCode, String serviceName, String url, boolean covered, State state,
                             WhyPerson check, CardRefusal refusal, List<PhotoReportView> reports, String reply, Instant repliedAt,
-                            Instant since, Instant dueBy) {
+                            Instant since, Instant dueBy, boolean removedByOwner) {
         public TeamPhoto {
             reports = List.copyOf(reports);
         }
     }
 
-    /** @param falseBefore we found an earlier report of this person false, so this one hid nothing */
+    /** @param falseBefore we found an earlier report of this person false */
     public record PhotoReportView(UUID userId, String name, PhotoReport reason, Instant at, boolean hid, boolean falseBefore) {
     }
 
@@ -110,7 +111,7 @@ public final class WorkPhotoViews {
     public enum PhotoDecision {
         /** It is fine: on, or on again; what was said of it can't hide it by itself any more. */
         BACK,
-        /** The same, and who told us said something false: their next report is looked at before anything is hidden. */
+        /** The same, and one who told us said something false: their next report is looked at before anything is hidden. */
         FALSE_REPORT,
         /** Off for a reason, which counts. */
         OFF,
@@ -118,7 +119,10 @@ public final class WorkPhotoViews {
         CANT_TELL
     }
 
-    /** @param reason needed for OFF only */
-    public record DecidePhoto(@NotNull PhotoDecision decision, CardRefusal reason) {
+    /**
+     * @param reason         needed for OFF only
+     * @param falseReportsOf for FALSE_REPORT: whose reports were false ({@code reports[].userId}); needed when more than one person told us
+     */
+    public record DecidePhoto(@NotNull PhotoDecision decision, CardRefusal reason, @Size(max = 50) List<@NotNull UUID> falseReportsOf) {
     }
 }

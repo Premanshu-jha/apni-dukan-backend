@@ -51,7 +51,8 @@ import java.util.stream.Stream;
 /**
  * Work photos our team must look at (403 SUPPORT_ONLY for others): those customers told us of and those the check left to a person,
  * in one list, the most urgent first. A decision settles both at once, is kept with who and when (salon_page_decisions), and the
- * owner is told what became of his photo, never by whom.
+ * owner is told what became of his photo, never by whom. One he took away while it was said to be nude, faked or of somebody under 18 is
+ * here too, until we decided: a decision counts as for any other, and one that was fine is gone then.
  */
 @Service
 public class WorkPhotoDesk {
@@ -68,6 +69,7 @@ public class WorkPhotoDesk {
     private final ShopMemberships memberships;
     private final AppointmentStore appointments;
     private final WorkPhotoStore photos;
+    private final WorkPictures pictures;
     private final PageCheckStore checks;
     private final SalonPageStore pages;
     private final SalonServiceItemRepository services;
@@ -79,14 +81,15 @@ public class WorkPhotoDesk {
     private final Clock clock;
 
     WorkPhotoDesk(SalonPageDesk desk, UserDirectory users, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments,
-                  WorkPhotoStore photos, PageCheckStore checks, SalonPageStore pages, SalonServiceItemRepository services, CardVerdicts cards,
-                  CardCheckBudget budget, SalonOwnCardStore owners, FileRefs files, Notifications notifications, Clock clock) {
+                  WorkPhotoStore photos, WorkPictures pictures, PageCheckStore checks, SalonPageStore pages,
+                  SalonServiceItemRepository services, CardVerdicts cards, CardCheckBudget budget, SalonOwnCardStore owners, FileRefs files, Notifications notifications, Clock clock) {
         this.desk = desk;
         this.users = users;
         this.shops = shops;
         this.memberships = memberships;
         this.appointments = appointments;
         this.photos = photos;
+        this.pictures = pictures;
         this.checks = checks;
         this.pages = pages;
         this.services = services;
@@ -109,18 +112,25 @@ public class WorkPhotoDesk {
                 .collect(Collectors.toMap(PageCheck::id, Function.identity()));
         Function<Photo, List<Report>> of = p -> told.getOrDefault(p.id(), List.of());
         // Sorted before anything else of them is read: links, names and people for one page only
-        return new TeamPhotos(views(all.stream().sorted(Comparator.comparing((Photo p) -> due(of.apply(p), asked.get(p.checkId())))
-                .thenComparing(p -> since(of.apply(p), asked.get(p.checkId()))).thenComparing(Photo::id)).skip(skip).limit(LISTED).toList()));
+        return new TeamPhotos(views(all.stream().sorted(Comparator.comparing((Photo p) -> due(p, of.apply(p), asked.get(p.checkId())))
+                .thenComparing(p -> since(p, of.apply(p), asked.get(p.checkId()))).thenComparing(Photo::id)).skip(skip).limit(LISTED).toList()));
     }
 
     /** By when our team decides on it; null when nothing waits. */
-    private static Instant due(List<Report> told, PageCheck check) {
-        return Stream.concat(told.stream().map(r -> r.at().plus(r.reason().within())), askedAt(check).map(t ->
-                t.plus(PhotoReport.OTHER.within()))).min(Comparator.naturalOrder()).orElse(null);
+    private static Instant due(Photo p, List<Report> told, PageCheck check) {
+        return Stream.concat(Stream.concat(told.stream().map(r -> r.at().plus(r.reason().within())), hiddenAt(p).map(t ->
+                t.plus(p.hiddenFor().within()))), askedAt(check).map(t -> t.plus(PhotoReport.OTHER.within())))
+                .min(Comparator.naturalOrder()).orElse(null);
     }
 
-    private static Instant since(List<Report> told, PageCheck check) {
-        return Stream.concat(told.stream().map(Report::at), askedAt(check)).min(Comparator.naturalOrder()).orElse(null);
+    private static Instant since(Photo p, List<Report> told, PageCheck check) {
+        return Stream.concat(Stream.concat(told.stream().map(Report::at), hiddenAt(p)), askedAt(check)).min(Comparator.naturalOrder())
+                .orElse(null);
+    }
+
+    /** While it is hidden; also when who told us has deleted their account. */
+    private static Stream<Instant> hiddenAt(Photo p) {
+        return p.state() == State.HIDDEN ? Stream.of(p.hiddenAt()) : Stream.empty();
     }
 
     /** When its check left it to a person, while it does. */
@@ -137,7 +147,7 @@ public class WorkPhotoDesk {
     /** One salon's photos, whatever their state, for its page on the admin website. */
     public TeamPhotos ofSalon(UUID adminId, UUID shopId) {
         desk.requireSupport(adminId);
-        return new TeamPhotos(views(photos.of(shopId)));
+        return new TeamPhotos(views(photos.ofSalon(shopId)));
     }
 
     /** What was decided about this salon's page, photos, words, numbers and women staff, the latest first. */
@@ -152,15 +162,17 @@ public class WorkPhotoDesk {
         Photo p = photos.find(id).filter(x -> !x.removed()).orElseThrow(WorkPhotos::noPhoto);
         TeamPhoto v = view(p);
         return new TeamPhoto(v.id(), v.shopId(), v.salonName(), v.shopCode(), v.serviceName(), files.links(List.of(p.fileId())).get(p.fileId()),
-                false, v.state(), v.check(), v.refusal(), v.reports(), v.reply(), v.repliedAt(), v.since(), v.dueBy());
+                false, v.state(), v.check(), v.refusal(), v.reports(), v.reply(), v.repliedAt(), v.since(), v.dueBy(), v.removedByOwner());
     }
 
     /**
      * 404 PHOTO_NOT_FOUND; 409 PHOTO_OVER: somebody else decided, or there was nothing to decide. BACK also undoes a take-off of the last
      * 30 days.
+     *
+     * @param liars for FALSE_REPORT: whose reports were false, of those open; only theirs count so. May be left out while only one person told us
      */
     @Transactional
-    public TeamPhotos decide(UUID adminId, UUID id, PhotoDecision what, CardRefusal why) {
+    public TeamPhotos decide(UUID adminId, UUID id, PhotoDecision what, CardRefusal why, List<UUID> liars) {
         desk.requireSupport(adminId);
         if (what == PhotoDecision.OFF && (why == null || !why.ofWorkPhoto())) {
             throw SalonCalendar.invalid("reason", "choose why, one for a photo");
@@ -169,7 +181,8 @@ public class WorkPhotoDesk {
         Instant now = now();
         PageCheck check = checks.find(p.checkId()).orElse(null);
         boolean asked = check != null && check.state() == CardCheck.State.PERSON;
-        boolean told = !photos.open(List.of(id)).isEmpty();
+        List<Report> open = photos.open(List.of(id));
+        boolean told = !open.isEmpty() || p.state() == State.HIDDEN;
         boolean undo = what == PhotoDecision.BACK && p.state() == State.REFUSED && check != null && check.state() == CardCheck.State.REFUSED
                 && check.decidedAt() != null && check.decidedAt().isAfter(now.minus(UNDO_FOR))
                 && !files.links(List.of(p.fileId())).isEmpty();   // never one that is locked away
@@ -179,14 +192,19 @@ public class WorkPhotoDesk {
         boolean shown = p.state() == State.ON;
         switch (what) {
             case BACK, FALSE_REPORT -> {
+                if (what == PhotoDecision.FALSE_REPORT) {
+                    photos.decideFalse(id, chosen(open, liars), now);
+                }
                 photos.fine(id);
-                photos.decide(id, what == PhotoDecision.BACK ? "FINE" : "FALSE", now);
+                photos.decide(id, "FINE", now);
                 checks.putBack(p.checkId(), adminId, now);
-                if (!shown) {
+                if (p.taken()) {
+                    pictures.fineAfterAll(p, now);
+                } else if (!shown) {
                     photos.on(id);
                 }
                 // One that only waited for its first check was never away
-                if (!shown && (p.state() != State.CHECKING || check != null && check.reason() != null)) {
+                if (!shown && !p.taken() && (p.state() != State.CHECKING || check != null && check.reason() != null)) {
                     tell(p, "SALON_WORK_PHOTO_BACK", "Your photo is back on your page", "We looked, and it's fine.", now);
                 }
             }
@@ -196,11 +214,24 @@ public class WorkPhotoDesk {
                 photos.decide(id, off ? "RIGHT" : "FINE", now);
                 checks.takenOff(p.checkId(), adminId, reason, off && reason.counts(), now);
                 photos.refused(id, reason);
-                tell(p, PageVerdicts.PHOTO_REFUSED, "We couldn't use a photo", "See why, or choose another one.", now);
+                if (!p.taken()) {
+                    tell(p, PageVerdicts.PHOTO_REFUSED, "We couldn't use a photo", "See why, or choose another one.", now);
+                } else if (off) {   // it isn't on his page any more, and it counts
+                    tell(p, "SALON_WORK_PHOTO_GONE_BAD", "A photo you removed", "Our team looked at it. It isn't allowed on Clozest.", now);
+                }
             }
         }
         pages.decided(p.shopId(), new Decision(PHOTO, id, what.name(), adminId, what == PhotoDecision.OFF ? why.name() : null, now));
         return waiting(adminId, 1);
+    }
+
+    private static List<UUID> chosen(List<Report> open, List<UUID> liars) {
+        List<UUID> all = open.stream().map(Report::userId).toList();
+        boolean said = liars != null && !liars.isEmpty();
+        if (said ? !all.containsAll(liars) : all.size() > 1) {
+            throw SalonCalendar.invalid("falseReportsOf", "say whose reports were false, of those who told us of this photo");
+        }
+        return said ? liars : all;
     }
 
     /** Nobody may see it any more, by the written procedure: off, locked away, and the super admins are told. */
@@ -231,7 +262,8 @@ public class WorkPhotoDesk {
     }
 
     private void tell(Photo p, String type, String title, String body, Instant now) {
-        owners.ownerOf(p.shopId()).ifPresent(owner -> notifications.queue(new Notice(owner, type, p.id(), now, title, body, PageVerdicts.PAGE,
+        // Not whoever has the salon now, when he took his photos along
+        owners.ownerOf(p.shopId()).filter(p.ownerId()::equals).ifPresent(owner -> notifications.queue(new Notice(owner, type, p.id(), now, title, body, PageVerdicts.PAGE,
                 Map.of()).in(type, Map.of())));
     }
 
@@ -265,19 +297,19 @@ public class WorkPhotoDesk {
             List<Report> of = told.getOrDefault(p.id(), List.of());
             PageCheck check = asked.get(p.checkId());
             boolean person = check != null && check.state() == CardCheck.State.PERSON;
-            boolean covered = covered(of, check);
+            boolean covered = covered(p, of, check);
             out.add(new TeamPhoto(p.id(), p.shopId(), salon.name(), codes.getOrDefault(p.shopId(), 0L), names.get(p.serviceId()),
                     covered ? null : urls.get(p.fileId()), covered, p.state(), person ? check.whyPerson() : null,
                     p.reason() != null ? p.reason() : person ? check.reason() : null, of.stream().map(r -> new PhotoReportView(r.userId(),
                     people.containsKey(r.userId()) ? people.get(r.userId()).name() : null, r.reason(), r.at(), r.hid(), r.falseBefore()))
-                    .toList(), p.reply(), p.repliedAt(), since(of, check), due(of, check)));
+                    .toList(), p.reply(), p.repliedAt(), since(p, of, check), due(p, of, check), p.taken()));
         }
         return out;
     }
 
     /** Not to be met by surprise: said to be nude, found indecent or violent, or seen by nobody yet. */
-    private static boolean covered(List<Report> told, PageCheck check) {
-        return told.stream().anyMatch(r -> r.reason() == PhotoReport.NUDITY_OR_FAKE) || check != null && (check.reason() == CardRefusal.SEXUAL
+    private static boolean covered(Photo p, List<Report> told, PageCheck check) {
+        return p.hiddenFor() == PhotoReport.NUDITY_OR_FAKE || told.stream().anyMatch(r -> r.reason() == PhotoReport.NUDITY_OR_FAKE) || check != null && (check.reason() == CardRefusal.SEXUAL
                 || check.reason() == CardRefusal.VIOLENT || check.whyPerson() == WhyPerson.NO_ANSWER && check.state() == CardCheck.State.PERSON);
     }
 

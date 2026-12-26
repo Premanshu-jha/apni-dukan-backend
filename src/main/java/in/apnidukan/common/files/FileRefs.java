@@ -94,8 +94,10 @@ public interface FileRefs {
      * A closed shop's photos (shop, owner, barbers, its card), video and registration documents, every one it ever uploaded,
      * retired as {@link #retire} does; returns their storage keys. Nothing may still point at them (the shop's and
      * the barbers' columns are cleared first). Other files (a kirana's bills) stay: they are the business's records.
+     *
+     * @param except files that aren't let go yet: whoever keeps them does it later
      */
-    java.util.List<String> retireProfileFiles(UUID shopId);
+    java.util.List<String> retireProfileFiles(UUID shopId, java.util.Set<UUID> except);
 
     /**
      * The file's bytes (for reading a registration document), if it exists and is at most {@code maxBytes} long;

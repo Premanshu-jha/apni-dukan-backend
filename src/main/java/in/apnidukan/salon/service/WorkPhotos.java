@@ -29,6 +29,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -76,7 +78,7 @@ public class WorkPhotos {
     }
 
     /**
-     * All of them or none. 409 TOO_MANY_PHOTOS; CARD_REFUSED for a picture that was refused, hidden or taken off before (details index,
+     * All of them or none. 409 TOO_MANY_PHOTOS; NO_PHOTOS_OF_CHILDREN for a service like "Kids haircut" (details index); CARD_REFUSED for a picture that was refused, hidden or taken off before (details index,
      * reason); 400 CARD_PICTURE_GONE, VALIDATION_FAILED; the limits of PageChecks.
      */
     @Transactional
@@ -100,15 +102,16 @@ public class WorkPhotos {
             throw new ApiException(HttpStatus.CONFLICT, "TOO_MANY_PHOTOS", MOST + " photos is the most. Remove one to add another.",
                     Map.of("max", MOST, "have", now.size()));
         }
-        Set<UUID> offered = active(shopId, fresh.stream().map(AddPhoto::serviceId).toList());
+        Map<UUID, SalonServiceItem> offered = active(shopId, fresh.stream().map(AddPhoto::serviceId).toList());
         Instant at = now();
         checks.requireAllowed(shopId, userId, fresh.size(), at);
         pages.begin(shopId, userId, at);
         for (AddPhoto p : fresh) {
             int index = in.indexOf(p);
-            if (!offered.contains(p.serviceId())) {
+            if (!offered.containsKey(p.serviceId())) {
                 throw SalonCalendar.invalid("photos[" + index + "].serviceId", "isn't an active service of this salon");
             }
+            requireNotForChildren(offered.get(p.serviceId()), index);
             String print = photos.print(p.fileId(), shopId, userId).filter(x -> files.tryKeep(p.fileId())).orElseThrow(() ->
                     new ApiException(HttpStatus.BAD_REQUEST, "CARD_PICTURE_GONE", "This picture isn't here any more. Send it again.",
                             Map.of("index", index)));
@@ -122,17 +125,20 @@ public class WorkPhotos {
             CardRefusal known = files.saysMadeWithAi(p.fileId()) ? CardRefusal.MADE_WITH_AI : null;
             UUID check = checks.start(shopId, userId, id, null, known, at);
             photos.add(new Photo(id, shopId, userId, p.fileId(), p.serviceId(), known == null ? State.CHECKING : State.REFUSED, known, null,
-                    null, false, false, null, null, check, false), print, at);
+                    null, false, false, null, null, check, false, false, false), print, at);
         }
         return view(shopId);
     }
 
+    /** 409 NO_PHOTOS_OF_CHILDREN. */
     @Transactional
     public OwnPhotos service(UUID userId, UUID photoId, UUID serviceId) {
         Photo p = his(userId, photoId);
-        if (!active(p.shopId(), List.of(serviceId)).contains(serviceId)) {
+        SalonServiceItem service = active(p.shopId(), List.of(serviceId)).get(serviceId);
+        if (service == null) {
             throw SalonCalendar.invalid("serviceId", "isn't an active service of this salon");
         }
+        requireNotForChildren(service, 0);
         photos.service(photoId, serviceId);
         return view(p.shopId());
     }
@@ -144,13 +150,16 @@ public class WorkPhotos {
         return view(p.shopId());
     }
 
-    /** Again: nothing changes (404 PHOTO_NOT_FOUND only for one that was never his). */
+    /**
+     * Again: nothing changes (404 PHOTO_NOT_FOUND only for one that was never his). Gone from his page at once in every case; one that was
+     * said to be nude, faked or of somebody under 18 stays for our team until we decided.
+     */
     @Transactional
     public OwnPhotos remove(UUID userId, UUID photoId) {
         UUID shopId = access.owner(userId).shopId();
         hold(shopId, userId);
         Photo p = photos.lock(photoId).filter(x -> x.shopId().equals(shopId)).orElseThrow(WorkPhotos::noPhoto);
-        if (!p.removed()) {
+        if (!p.removed() && !p.taken()) {
             pictures.takeAway(p, now());
         }
         return view(shopId);
@@ -187,7 +196,7 @@ public class WorkPhotos {
     private Photo his(UUID userId, UUID photoId) {
         UUID shopId = access.owner(userId).shopId();
         hold(shopId, userId);
-        return photos.lock(photoId).filter(p -> p.shopId().equals(shopId) && !p.removed()).orElseThrow(WorkPhotos::noPhoto);
+        return photos.lock(photoId).filter(p -> p.shopId().equals(shopId) && !p.removed() && !p.taken()).orElseThrow(WorkPhotos::noPhoto);
     }
 
     private void hold(UUID shopId, UUID userId) {
@@ -201,9 +210,23 @@ public class WorkPhotos {
         return new ApiException(HttpStatus.NOT_FOUND, "PHOTO_NOT_FOUND", "This photo isn't there any more.");
     }
 
-    private Set<UUID> active(UUID shopId, List<UUID> ids) {
-        return services.findAllById(ids).stream().filter(s -> s.getShopId().equals(shopId) && s.isActive()).map(SalonServiceItem::getId)
-                .collect(Collectors.toSet());
+    private Map<UUID, SalonServiceItem> active(UUID shopId, List<UUID> ids) {
+        return services.findAllById(ids).stream().filter(s -> s.getShopId().equals(shopId) && s.isActive())
+                .collect(Collectors.toMap(SalonServiceItem::getId, Function.identity()));
+    }
+
+    /** "Kids haircut" of our list, or a name he typed that says the same: a photo of it is one of a child, and nobody under 18 may be shown. */
+    private static final Pattern FOR_CHILDREN = Pattern.compile("(?i)\\b(kids?|child|children)\\b");
+
+    static boolean forChildren(String serviceName) {
+        return FOR_CHILDREN.matcher(serviceName).find();
+    }
+
+    private static void requireNotForChildren(SalonServiceItem service, int index) {
+        if (forChildren(service.details().name())) {
+            throw new ApiException(HttpStatus.CONFLICT, "NO_PHOTOS_OF_CHILDREN", "Photos of anyone under 18 can't be shown. Choose another "
+                    + "service or photo.", Map.of("index", index));
+        }
     }
 
     private OwnPhotos view(UUID shopId) {

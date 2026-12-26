@@ -3,24 +3,29 @@ package in.apnidukan.salon.service;
 import in.apnidukan.common.files.AttachedFiles;
 import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.salon.domain.PageCheck;
+import in.apnidukan.salon.domain.PhotoReport;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.PageCheckStore;
 import in.apnidukan.salon.repo.WorkPhotoStore.State;
 import in.apnidukan.salon.repo.WorkPhotoStore;
 import in.apnidukan.salon.repo.WorkPhotoStore.Photo;
+import in.apnidukan.salon.repo.WorkPhotoStore.Report;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 /**
  * The files of work photos: one goes the moment its owner takes the photo away or leaves the salon, and a day after an upload that
  * was never sent. As with every file taken out of use, nobody can open it from then on, and its bytes follow a year later; those of one that
- * was refused or taken off 30 days after that decision, wherever it was by then.
+ * was refused or taken off 30 days after that decision, wherever it was by then, and of one hidden for "This is me" 30 days after he took it
+ * away.
  */
 @Component
 class WorkPictures implements AttachedFiles {
@@ -47,15 +52,40 @@ class WorkPictures implements AttachedFiles {
         return photos.isPhoto(fileId);
     }
 
-    /** Off the page for good. The caller holds the salon. One that is locked away stays for our team. */
+    /**
+     * Off the page for good. The caller holds the salon and the photo's row. One that is locked away stays for our team, and so does, until
+     * we decided, one that was said to be nude, faked or of somebody under 18: nobody makes that disappear by taking it away.
+     */
     @Transactional(propagation = Propagation.MANDATORY)
     public void takeAway(Photo p, Instant now) {
+        PhotoReport serious = serious(p);
+        if (serious != null) {
+            photos.takenAway(p.id(), serious, now);
+            return;
+        }
         letGo(p, now);
         checks.drop(p.checkId());
         photos.remove(p.id(), now);
     }
 
+    /** Our team found nothing wrong with one its owner took away: now it goes, as any other he takes away. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void fineAfterAll(Photo p, Instant now) {
+        photos.fineAndGone(p.id(), now);
+        files.release(p.fileId());
+    }
+
+    /** The worst that somebody said of it and we haven't decided on, when it is one of the two that our team must see. */
+    private PhotoReport serious(Photo p) {
+        return Stream.concat(photos.open(List.of(p.id())).stream().map(Report::reason), Stream.ofNullable(p.hiddenFor()))
+                .filter(PhotoReport::staysUntilDecided).min(Comparator.naturalOrder()).orElse(null);
+    }
+
     private void letGo(Photo p, Instant now) {
+        if (p.state() == State.HIDDEN) {   // somebody in it may not want it: not a year
+            files.releaseUntil(p.fileId(), now.plus(KEEP_REFUSED));
+            return;
+        }
         if (p.state() != State.REFUSED) {
             files.release(p.fileId());
             return;
@@ -64,10 +94,16 @@ class WorkPictures implements AttachedFiles {
         files.releaseUntil(p.fileId(), due.isBefore(now) ? now : due);
     }
 
-    /** The salon closes: refused ones don't stay a year with its other files. Before the checks go. */
+    /** The salon closes: refused and hidden ones don't stay a year with its other files, and what we must decide on stays. Before the checks go. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void closing(UUID shopId, Instant now) {
-        photos.refused(shopId).forEach(p -> letGo(p, now));
+        for (Photo p : photos.ofSalon(shopId)) {
+            if (serious(p) != null) {
+                takeAway(p, now);
+            } else if (p.state() == State.REFUSED || p.state() == State.HIDDEN) {
+                letGo(p, now);
+            }
+        }
     }
 
     List<Photo> refusedLongAgo(Instant now) {

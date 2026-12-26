@@ -25,13 +25,16 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 /**
- * "Something wrong with this photo". Nudity or a faked picture always hides it at once. "This is me" and "under 18" do too, unless our
- * team put this photo back after the same was said of it, or found an earlier report of this person false: then our team looks first.
- * The other two never do. One report a person and photo; a worse one takes its place. The owner is told what was said, never by whom.
+ * "Something wrong with this photo". Nudity or a faked picture hides it at once, always the first time. Once our team found the photo fine
+ * for that, the word of somebody with an earlier false report, or who never booked there, doesn't by itself: it is the first on our team's
+ * list, and when nobody decided within the law's two hours, the photo hides itself ({@link #hideUndecided}). "This is me" and "under 18"
+ * hide it too, unless our team put this photo back after the same was said of it, or found an earlier report of this person false: then our
+ * team looks first. The other two never do. One report a person and photo; a worse one takes its place. The owner is told what was said, never by whom.
  */
 @Service
 public class WorkPhotoReports {
@@ -78,13 +81,13 @@ public class WorkPhotoReports {
             throw WorkPhotos.noPhoto();
         }
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        boolean hides = why == PhotoReport.NUDITY_OR_FAKE || why.hides() && !p.fine(why) && !photos.falseBefore(userId);
+        boolean hides = why == PhotoReport.NUDITY_OR_FAKE
+                ? !p.fineNude() || !photos.falseBefore(userId) && photos.everBooked(userId, salonId)
+                : why.hides() && !p.fine(why) && !photos.falseBefore(userId);
         boolean hid = hides && p.state() == State.ON;
         photos.tell(photoId, userId, salonId, why, hid, now);
         if (hid) {
-            photos.hide(photoId, why, now);
-            owners.ownerOf(salonId).ifPresent(owner -> notifications.queue(new Notice(owner, HIDDEN, photoId, now, "A photo is hidden",
-                    WorkPhotos.told(why), PageVerdicts.PAGE, Map.of()).in(HIDDEN, Map.of("why", Text.of("workPhoto." + why.name())))));
+            hide(photoId, salonId, why, now);
         } else if (hides && p.hiddenFor().compareTo(why) > 0) {
             photos.hide(photoId, why, p.hiddenAt());   // hidden for something less urgent before
         }
@@ -92,6 +95,31 @@ public class WorkPhotoReports {
     }
 
     static final String HIDDEN = "SALON_WORK_PHOTO_HIDDEN";
+    /** Of one round; the next is a minute later. */
+    private static final int SLICE = 100;
+
+    private void hide(UUID photoId, UUID salonId, PhotoReport why, Instant now) {
+        photos.hide(photoId, why, now);
+        owners.ownerOf(salonId).ifPresent(owner -> notifications.queue(new Notice(owner, HIDDEN, photoId, now, "A photo is hidden",
+                WorkPhotos.told(why), PageVerdicts.PAGE, Map.of()).in(HIDDEN, Map.of("why", Text.of("workPhoto." + why.name())))));
+    }
+
+    /** Photos still shown two hours after somebody said they are nude or faked. */
+    List<UUID> undecided() {
+        return photos.nudityWaiting(clock.instant().minus(PhotoReport.NUDITY_OR_FAKE.within()), SLICE);
+    }
+
+    /** Its row is held, as for a report and our team's decision: whichever comes first, the other sees it. False: decided meanwhile. */
+    @Transactional
+    public boolean hideUndecided(UUID photoId) {
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        Photo p = photos.lock(photoId).orElse(null);
+        if (p == null || !photos.nudityHides(photoId, now.minus(PhotoReport.NUDITY_OR_FAKE.within()))) {
+            return false;
+        }
+        hide(photoId, p.shopId(), PhotoReport.NUDITY_OR_FAKE, now);
+        return true;
+    }
 
     private void requireLeft(UUID userId) {
         String key = "photo-reports:" + userId;

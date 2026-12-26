@@ -137,6 +137,12 @@ class SalonShopChanges implements ShopChangeListener {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
+    public void memberLeaving(UUID shopId) {
+        appointments.lockSalonCalendar(shopId);
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
     public void memberRemoved(UUID shopId, UUID userId) {
         access.revokeWalkIns(shopId, userId);
         notices.forgetSalonMessages(userId);
@@ -182,6 +188,7 @@ class SalonShopChanges implements ShopChangeListener {
         staff.findByUserId(userId).filter(b -> b.getShopId().equals(shopId)).ifPresent(barber -> {
             barber.unlinkLogin(clock.instant());
             staff.saveAndFlush(barber);
+            pages.notAWoman(shopId, barber.getId());   // the owner's word for her ends when she leaves
         });
     }
 
@@ -226,6 +233,10 @@ class SalonShopChanges implements ShopChangeListener {
         SalonStaff barber = staff.lockByIdAndShopId(staffId, shopId).orElseThrow();
         barber.linkLogin(userId, clock.instant());
         staff.saveAndFlush(barber);
+        if (pages.ticked(shopId, staffId)) {
+            // Ticked before she could sign in
+            shops.find(shopId).ifPresent(salon -> notices.shownAsWoman(salon, staffId, userId, clock.instant()));
+        }
     }
 
     @Override
@@ -262,6 +273,12 @@ class SalonShopChanges implements ShopChangeListener {
     public void suspended(UUID shopId) {
         Instant now = clock.instant();
         closings.queue(shopId, SUSPENDED_REASON, SUSPENDED_DETAIL, now.minus(SalonDayService.LATE_ALLOWANCE), now);
+    }
+
+    /** Work photos said to be nude, faked or of somebody under 18: ours to decide on first, also when the salon closes. */
+    @Override
+    public java.util.Set<UUID> keptFiles(UUID shopId) {
+        return java.util.Set.copyOf(workPhotoStore.filesToDecideOn(shopId));
     }
 
     /** What a retired salon's staff are called from then on (past bookings still show a person). */

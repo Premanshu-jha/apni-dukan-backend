@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
-/** Work photos on salons' pages, and what customers told us of them (salon_work_photos, salon_work_photo_reports, V305). */
+/** Work photos on salons' pages, and what customers told us of them (salon_work_photos, salon_work_photo_reports, V305, V318). */
 @Repository
 public class WorkPhotoStore {
 
@@ -24,11 +24,13 @@ public class WorkPhotoStore {
     /**
      * @param reason    why it was refused, or taken off by our team
      * @param hiddenFor what somebody told us, while it is hidden for that
-     * @param fineMe    our team put it back once: "This is me" can't hide it by itself any more; fineMinor: nor "under 18"
+     * @param fineMe    our team put it back once: "This is me" can't hide it by itself any more; fineMinor: nor "under 18"; fineNude: "nude
+     *                  or faked" only from somebody who came there and was never wrong
+     * @param taken     its owner took it away while something serious about it was open: it is here for our team only
      */
     public record Photo(UUID id, UUID shopId, UUID ownerId, UUID fileId, UUID serviceId, State state, CardRefusal reason,
                         PhotoReport hiddenFor, Instant hiddenAt, boolean fineMe, boolean fineMinor, String reply, Instant repliedAt,
-                        UUID checkId, boolean removed) {
+                        UUID checkId, boolean removed, boolean fineNude, boolean taken) {
 
         /** A guard our team's look put on it. */
         public boolean fine(PhotoReport why) {
@@ -37,7 +39,7 @@ public class WorkPhotoStore {
     }
 
     private static final String COLUMNS = "p.id, p.shop_id, p.owner_id, p.file_id, p.service_id, p.state, p.reason, p.hidden_for, p.hidden_at, "
-            + "p.fine_me, p.fine_minor, p.reply, p.replied_at, p.check_id, p.removed_at IS NOT NULL AS removed";
+            + "p.fine_me, p.fine_minor, p.reply, p.replied_at, p.check_id, p.removed_at IS NOT NULL AS removed, p.fine_nude, p.taken_at IS NOT NULL AS taken";
 
     private final JdbcTemplate jdbc;
 
@@ -45,8 +47,13 @@ public class WorkPhotoStore {
         this.jdbc = jdbc;
     }
 
-    /** In the order to show them. */
+    /** What its owner has, in the order to show them. */
     public List<Photo> of(UUID shopId) {
+        return ofSalon(shopId).stream().filter(p -> !p.taken()).toList();
+    }
+
+    /** For our team: also what he took away and we still have to decide on. */
+    public List<Photo> ofSalon(UUID shopId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p WHERE p.shop_id = ? AND p.removed_at IS NULL ORDER BY p.place, "
                 + "p.created_at, p.id", (rs, i) -> photo(rs), shopId);
     }
@@ -98,11 +105,23 @@ public class WorkPhotoStore {
         decide(id, "REMOVED", now);
     }
 
+    /** Gone from the owner's page, and hidden for the worst that was said of it, until our team decided. */
+    public void takenAway(UUID id, PhotoReport why, Instant now) {
+        jdbc.update("UPDATE salon_work_photos SET taken_at = COALESCE(taken_at, ?), state = 'HIDDEN', reason = NULL, hidden_for = ?, hidden_at "
+                + "= COALESCE(hidden_at, ?) WHERE id = ?", AppointmentStore.at(now), why.name(), AppointmentStore.at(now), id);
+    }
+
     // ---------- what becomes of it: the caller holds its row ----------
 
     public void on(UUID id) {
         jdbc.update("UPDATE salon_work_photos SET state = 'ON', reason = NULL, hidden_for = NULL, hidden_at = NULL, reply = NULL, "
                 + "replied_at = NULL WHERE id = ?", id);
+    }
+
+    /** Its owner took it away, and nothing was wrong with it: gone, and the same picture may come again. */
+    public void fineAndGone(UUID id, Instant now) {
+        jdbc.update("UPDATE salon_work_photos SET state = 'ON', reason = NULL, hidden_for = NULL, hidden_at = NULL, reply = NULL, "
+                + "replied_at = NULL, removed_at = ? WHERE id = ?", AppointmentStore.at(now), id);
     }
 
     /** Being checked again: the owner says a refusal is a mistake. */
@@ -122,10 +141,13 @@ public class WorkPhotoStore {
 
     /** Our team looked and it is fine: what was said of it can't hide it by itself again. */
     public void fine(UUID id) {
-        jdbc.update("UPDATE salon_work_photos p SET fine_me = fine_me OR EXISTS (SELECT 1 FROM salon_work_photo_reports r WHERE r.photo_id = "
-                + "p.id AND r.reason = 'ME'), fine_minor = fine_minor OR EXISTS (SELECT 1 FROM salon_work_photo_reports r WHERE r.photo_id = "
-                + "p.id AND r.reason = 'UNDER_18') WHERE id = ?", id);
+        jdbc.update("UPDATE salon_work_photos p SET fine_me = fine_me OR " + SAID + "'ME'), fine_minor = fine_minor OR " + SAID
+                + "'UNDER_18'), fine_nude = fine_nude OR " + SAID + "'NUDITY_OR_FAKE') WHERE id = ?", id);
     }
+
+    /** By somebody, or by one who deleted their account since: then only what it is hidden for says so. */
+    private static final String SAID = "EXISTS (SELECT 1 FROM (SELECT r.reason FROM salon_work_photo_reports r WHERE r.photo_id = p.id UNION "
+            + "ALL SELECT p.hidden_for) said WHERE said.reason = ";
 
     public void reply(UUID id, String words, Instant now) {
         jdbc.update("UPDATE salon_work_photos SET reply = ?, replied_at = ? WHERE id = ?", words, AppointmentStore.at(now), id);
@@ -156,16 +178,52 @@ public class WorkPhotoStore {
                 + "NULL, decided_at = NULL", photoId, userId, shopId, why.name(), hid, AppointmentStore.at(now));
     }
 
+    /** Whether this person ever booked at this salon, whatever came of it. */
+    public boolean everBooked(UUID userId, UUID shopId) {
+        return !jdbc.queryForList("SELECT 1 FROM appointments WHERE customer_id = ? AND shop_id = ? LIMIT 1", Integer.class, userId, shopId)
+                .isEmpty();
+    }
+
+    /** These people's reports of it, not looked at yet, are false; what others said of it isn't touched. */
+    public void decideFalse(UUID photoId, Collection<UUID> of, Instant now) {
+        jdbc.update("UPDATE salon_work_photo_reports SET verdict = 'FALSE', was_false = true, decided_at = ? WHERE photo_id = ? AND verdict IS "
+                + "NULL AND user_id = ANY (?)", ps -> {
+                    ps.setObject(1, AppointmentStore.at(now));
+                    ps.setObject(2, photoId);
+                    ps.setArray(3, ps.getConnection().createArrayOf("uuid", of.toArray()));
+                });
+    }
+
+    /** Shown, and somebody said before then that it is nude or faked, and nobody decided. */
+    public List<UUID> nudityWaiting(Instant until, int most) {
+        return jdbc.queryForList("SELECT p.id FROM salon_work_photos p WHERE p.state = 'ON' AND p.removed_at IS NULL AND " + NUDITY_WAITS
+                + " ORDER BY p.id LIMIT ?", UUID.class, AppointmentStore.at(until), most);
+    }
+
+    private static final String NUDITY_WAITS = "p.id IN (SELECT r.photo_id FROM salon_work_photo_reports r WHERE r.verdict IS NULL AND r.reason "
+            + "= 'NUDITY_OR_FAKE' AND r.at <= ?)";
+
+    /** Those reports hide it now. False: it is decided, hidden or gone. The caller holds its row. */
+    public boolean nudityHides(UUID photoId, Instant until) {
+        if (jdbc.queryForList("SELECT p.id FROM salon_work_photos p WHERE p.id = ? AND p.state = 'ON' AND p.removed_at IS NULL AND "
+                + NUDITY_WAITS, UUID.class, photoId, AppointmentStore.at(until)).isEmpty()) {
+            return false;
+        }
+        jdbc.update("UPDATE salon_work_photo_reports SET hid = true WHERE photo_id = ? AND verdict IS NULL AND reason = 'NUDITY_OR_FAKE' AND at "
+                + "<= ?", photoId, AppointmentStore.at(until));
+        return true;
+    }
+
     /** Everything told of it and not looked at yet has this verdict. */
     public int decide(UUID photoId, String verdict, Instant now) {
         return jdbc.update("UPDATE salon_work_photo_reports SET verdict = ?, was_false = was_false OR ? = 'FALSE', decided_at = ? "
                 + "WHERE photo_id = ? AND verdict IS NULL", verdict, verdict, AppointmentStore.at(now), photoId);
     }
 
-    /** Photos somebody told us of, or whose check left them to a person, that nobody decided on yet. */
+    /** Photos somebody told us of, those hidden for that, or whose check left them to a person, that nobody decided on yet. */
     public List<Photo> forTeam(int most) {
-        return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p WHERE p.removed_at IS NULL AND (p.id IN (SELECT photo_id FROM "
-                + "salon_work_photo_reports WHERE verdict IS NULL) OR p.id IN (SELECT photo FROM salon_page_checks WHERE state = 'PERSON')) "
+        return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p WHERE p.removed_at IS NULL AND (p.state = 'HIDDEN' OR p.id IN (SELECT "
+                + "photo_id FROM salon_work_photo_reports WHERE verdict IS NULL) OR p.id IN (SELECT photo FROM salon_page_checks WHERE state = 'PERSON')) "
                 + "ORDER BY p.created_at, p.id LIMIT ?", (rs, i) -> photo(rs), most);
     }
 
@@ -179,7 +237,8 @@ public class WorkPhotoStore {
     }
 
     public Counts waiting() {
-        return jdbc.query("SELECT (SELECT count(DISTINCT photo_id) FROM salon_work_photo_reports WHERE verdict IS NULL), (SELECT count(*) FROM "
+        return jdbc.query("SELECT (SELECT count(*) FROM (SELECT photo_id FROM salon_work_photo_reports WHERE verdict IS NULL UNION SELECT id FROM "
+                + "salon_work_photos WHERE state = 'HIDDEN' AND removed_at IS NULL) open), (SELECT count(*) FROM "
                 + "salon_page_checks WHERE state = 'PERSON' AND photo IS NOT NULL)", (rs, i) -> new Counts(rs.getInt(1), rs.getInt(2))).get(0);
     }
 
@@ -190,20 +249,15 @@ public class WorkPhotoStore {
                 + "DESC, p.id OFFSET ? LIMIT ?", (rs, i) -> photo(rs), AppointmentStore.at(since), skip, most);
     }
 
-    /** @param urgent of them, those with nudity or a faked picture */
-    public record Untold(int all, int urgent) {
+    /** Reports the super admins got no email about yet, the oldest first. */
+    public List<Report> untold(int most) {
+        return jdbc.query(REPORT + "WHERE r.told_at IS NULL ORDER BY r.at, r.photo_id, r.user_id LIMIT ?", (rs, i) -> report(rs), most);
     }
 
-    /** Reports the super admins got no email about yet, marked as told. */
-    public Untold takeUntold(Instant now) {
-        List<String> reasons = jdbc.queryForList("UPDATE salon_work_photo_reports SET told_at = ? WHERE told_at IS NULL RETURNING reason",
-                String.class, AppointmentStore.at(now));
-        return new Untold(reasons.size(), (int) reasons.stream().filter(PhotoReport.NUDITY_OR_FAKE.name()::equals).count());
-    }
-
-    /** That email didn't go. */
-    public void untold(Instant told) {
-        jdbc.update("UPDATE salon_work_photo_reports SET told_at = NULL WHERE told_at = ?", AppointmentStore.at(told));
+    /** The email about exactly these went. One that said something worse meanwhile is a new report, and stays untold. */
+    public void told(List<Report> reports, Instant now) {
+        jdbc.batchUpdate("UPDATE salon_work_photo_reports SET told_at = ? WHERE photo_id = ? AND user_id = ? AND at = ? AND told_at IS NULL",
+                reports.stream().map(r -> new Object[] {AppointmentStore.at(now), r.photoId(), r.userId(), AppointmentStore.at(r.at())}).toList());
     }
 
     public record Waiting(UUID photoId, String salonName, Instant since) {
@@ -264,12 +318,6 @@ public class WorkPhotoStore {
         return !jdbc.queryForList("SELECT 1" + REFUSED + " AND p.id = ?", Integer.class, AppointmentStore.at(then), id).isEmpty();
     }
 
-    /** All that are refused now, of a salon that closes. */
-    public List<Photo> refused(UUID shopId) {
-        return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p WHERE p.shop_id = ? AND p.state = 'REFUSED' AND p.removed_at IS NULL",
-                (rs, i) -> photo(rs), shopId);
-    }
-
     /** This owner's photos for this salon. Not of a closed one: those go with the rest of its files (ShopRetirement). */
     public List<Photo> ofOwner(UUID shopId, UUID ownerId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p JOIN shops s ON s.id = p.shop_id WHERE p.shop_id = ? AND p.owner_id = ? "
@@ -282,9 +330,19 @@ public class WorkPhotoStore {
         jdbc.update("DELETE FROM salon_work_photo_reports WHERE user_id = ?", userId);
     }
 
-    /** A closed salon's: what was written and told of them, and the rows themselves. Their files go with the salon's others. */
+    /**
+     * A closed salon's: what was written and told of them, and the rows themselves. Their files go with the salon's others. Not of those
+     * our team must decide on first ({@link #takenAway}).
+     */
     public void retire(UUID shopId) {
-        jdbc.update("DELETE FROM salon_work_photos WHERE shop_id = ?", shopId);
+        jdbc.update("DELETE FROM salon_work_photos WHERE shop_id = ? AND (taken_at IS NULL OR removed_at IS NOT NULL OR state <> 'HIDDEN')",
+                shopId);
+    }
+
+    /** The files of a closed salon's photos that our team still has to decide on. */
+    public List<UUID> filesToDecideOn(UUID shopId) {
+        return jdbc.queryForList("SELECT file_id FROM salon_work_photos WHERE shop_id = ? AND taken_at IS NOT NULL AND removed_at IS NULL AND "
+                + "state = 'HIDDEN'", UUID.class, shopId);
     }
 
     /** Taken away by their owners: before {@code before}, and before {@code badBefore} when something was wrong with it. */
@@ -308,7 +366,8 @@ public class WorkPhotoStore {
                 rs.getObject("file_id", UUID.class), rs.getObject("service_id", UUID.class), State.valueOf(rs.getString("state")),
                 reason == null ? null : CardRefusal.valueOf(reason), hiddenFor == null ? null : PhotoReport.valueOf(hiddenFor),
                 SalonOwnCardStore.instant(rs, "hidden_at"), rs.getBoolean("fine_me"), rs.getBoolean("fine_minor"), rs.getString("reply"),
-                SalonOwnCardStore.instant(rs, "replied_at"), rs.getObject("check_id", UUID.class), rs.getBoolean("removed"));
+                SalonOwnCardStore.instant(rs, "replied_at"), rs.getObject("check_id", UUID.class), rs.getBoolean("removed"),
+                rs.getBoolean("fine_nude"), rs.getBoolean("taken"));
     }
 
     private static Report report(ResultSet rs) throws SQLException {
