@@ -931,8 +931,9 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
 
     @Autowired in.apnidukan.files.repo.FileDeletionStore deletionQueue;
     @Autowired in.apnidukan.files.storage.FileStorage storage;
-    @Autowired org.springframework.transaction.support.TransactionOperations transactions;
+    @Autowired org.springframework.transaction.support.TransactionOperations inOneGo;
     @Autowired in.apnidukan.common.jobs.JobLeases leases;
+    @Autowired in.apnidukan.files.service.FileDeletionJob storageDeletions;
 
     /** What storage has of this salon's work photos. */
     private List<String> stored() {
@@ -960,7 +961,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
                         throw e.getCause();
                     }
                 });
-        return new in.apnidukan.files.service.LockedFileMover(deletionQueue, (in.apnidukan.files.storage.FileStorage) on, transactions, leases, CLOCK,
+        return new in.apnidukan.files.service.LockedFileMover(deletionQueue, (in.apnidukan.files.storage.FileStorage) on, inOneGo, leases, CLOCK,
                 false);
     }
 
@@ -976,15 +977,15 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(stops.runOnce()).isZero();
         assertThat(stops.runOnce()).isZero();
         assertThat(stored()).as("two tries, two copies").hasSize(before.size() + 2).containsAll(before);
-        deletions.runOnce();
+        storageDeletions.runOnce();
         assertThat(stored()).as("one that is being made isn't touched").hasSize(before.size() + 2);
         CLOCK.advance(Duration.ofMinutes(61));
-        deletions.runOnce();
+        storageDeletions.runOnce();
         assertThat(stored()).as("the picture is where its row says").isEqualTo(before);
 
         assertThat(mover.runOnce()).isEqualTo(1);
         CLOCK.advance(Duration.ofDays(1));
-        deletions.runOnce();
+        storageDeletions.runOnce();
         assertThat(stored()).hasSize(before.size()).doesNotContainAnyElementsOf(before);
         assertThat(stored()).contains(jdbc.queryForObject("SELECT storage_key FROM files WHERE id = ?", String.class, fileOf(one)));
         assertThat(count("file_deletions")).isZero();
@@ -998,11 +999,11 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         List<String> before = stored();
         assertThat(moverWhere("copy", "-small", () -> {
             CLOCK.advance(Duration.ofMinutes(61));
-            deletions.runOnce();
+            storageDeletions.runOnce();
         }).runOnce()).isZero();
         assertThat(stored()).containsAll(before);
         assertThat(before).contains(jdbc.queryForObject("SELECT storage_key FROM files WHERE id = ?", String.class, fileOf(one)));
-        deletions.runOnce();
+        storageDeletions.runOnce();
         assertThat(stored()).isEqualTo(before);
         assertThat(mover.runOnce()).isEqualTo(1);
     }
