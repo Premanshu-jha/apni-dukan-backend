@@ -44,7 +44,7 @@ import java.util.UUID;
  *       come-back reminder is sent any more;</li>
  *   <li>the salons they saved and those whose messages they stopped go, and which salons' cards they got and opened, and ads they
  *       saw or hid;</li>
- *   <li>what they told us of work photos and of prices they paid goes;</li>
+ *   <li>what they told us of work photos and of prices they paid goes, and their yes to Google's directions;</li>
  *   <li>their day-summary settings go.</li>
  * </ul>
  * Past bookings and strikes stay as they are.
@@ -73,6 +73,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
     private final CardSendStore cardSends;
     private final in.apnidukan.salon.repo.WorkPhotoStore workPhotos;
     private final in.apnidukan.salon.repo.PriceAnswerStore priceAnswers;
+    private final in.apnidukan.salon.repo.DirectionsYesStore directionsYes;
     private final OfferMessageStore offerMessages;
     private final SalonSummaryStore summaries;
     private final PrivacyVault vault;
@@ -90,7 +91,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
                          SalonVersionStore versions, RatingStore ratings, VisitFollowUpStore followUps,
                          SalonStopStore stops, SalonSaveStore saves, CardSendStore cardSends,
                          in.apnidukan.salon.repo.WorkPhotoStore workPhotos, in.apnidukan.salon.repo.PriceAnswerStore priceAnswers,
-                         OfferMessageStore offerMessages,
+                         in.apnidukan.salon.repo.DirectionsYesStore directionsYes, OfferMessageStore offerMessages,
                          SalonSummaryStore summaries, PrivacyVault vault,
                          in.apnidukan.salon.repo.BirthdayStore birthdays,
                          in.apnidukan.salon.repo.WalkInWhatsAppStore whatsApp,
@@ -104,6 +105,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         this.cardSends = cardSends;
         this.workPhotos = workPhotos;
         this.priceAnswers = priceAnswers;
+        this.directionsYes = directionsYes;
         this.offerMessages = offerMessages;
         this.summaries = summaries;
         this.ratings = ratings;
@@ -178,6 +180,7 @@ class SalonAccountDeletion implements AccountDeletionListener {
         cardSends.forget(userId);
         workPhotos.forgetReporter(userId);
         priceAnswers.forgetCustomer(userId);
+        directionsYes.forget(userId);
         offerMessages.forget(userId);   // which salons wrote to it this week
         // The number's WhatsApp day count (read before AuthService wipes the phone)
         in.apnidukan.common.context.UserDirectory.Person person = users.find(java.util.List.of(userId)).get(userId);
