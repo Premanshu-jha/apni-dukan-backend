@@ -619,8 +619,8 @@ public class SalonSetupService {
         unlink(salon, barber, userId, Unlink.REMOVED);
     }
 
-    /** Why a barber's sign-in is being unlinked: the owner's own profile keeps his link unless it is removed. */
-    private enum Unlink { REMOVED, SWITCHED_OFF, ASKED }
+    /** Why a barber's sign-in is being unlinked: the owner's own profile keeps his link unless it is removed, or somebody else's now. */
+    private enum Unlink { REMOVED, SOMEBODY_ELSE, SWITCHED_OFF, ASKED }
 
     private void unlink(Membership salon, SalonStaff barber, UUID by, Unlink why) {
         memberships.cancelBarberInvite(salon.shopId(), barber.getId(), by);   // a waiting one goes too
@@ -631,12 +631,12 @@ public class SalonSetupService {
         if (memberships.find(login).filter(m -> m.shopId().equals(salon.shopId()) && OWNER.equals(m.role()))
                 .isPresent()) {
             // The owner's own barber profile. He can't be invited back (it's his own number), so the link stays
-            // while it's switched off and goes only when it's removed; he stays the owner, signed in, either way.
+            // while it's switched off and goes only when it's removed or somebody else's; he stays the owner, signed in, either way.
             switch (why) {
                 case ASKED -> throw new ApiException(HttpStatus.CONFLICT, "OWNER_PROFILE",
                         "This is you. Switch yourself off or remove yourself instead.");
                 case SWITCHED_OFF -> { }
-                case REMOVED -> {
+                case REMOVED, SOMEBODY_ELSE -> {
                     barber.unlinkLogin(now());
                     saveStaff(barber);
                 }
@@ -697,7 +697,8 @@ public class SalonSetupService {
             List<Appointment> theirs = renamed ? appointments.lockAskedByName(salon.shopId(), barber.getId(), now()) : List.of();
             FormerPersonStore.Former was = new FormerPersonStore.Former(barber.getId(), barber.getPerson(), before, now());
             barber.apply(name, active, now());
-            if (said || another && (womanEnds || !theirs.isEmpty())) {
+            boolean somebodyElse = said || another && (womanEnds || !theirs.isEmpty());
+            if (somebodyElse) {
                 formers.add(was);
                 barber.becomesSomebodyElse();
             }
@@ -705,6 +706,9 @@ public class SalonSetupService {
                 noFaceOfTheOneBefore(barber);
             }
             saveStaff(barber);
+            if (somebodyElse) {
+                unlink(salon, barber, userId, Unlink.SOMEBODY_ELSE);   // whoever left can't open the salon under the next one's name
+            }
             if (womanEnds) {
                 page.notAWoman(salon.shopId(), barber.getId());
             }

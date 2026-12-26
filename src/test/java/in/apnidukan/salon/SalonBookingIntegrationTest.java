@@ -1529,6 +1529,90 @@ class SalonBookingIntegrationTest {
         assertThat(oldTokenStatus).isEqualTo(401);
     }
 
+    private Reply rename(UUID who, String name, Boolean samePerson) {
+        Map<String, Object> body = new java.util.HashMap<>(Map.of("version", field(staffRow(who), "version"), "name", name));
+        if (samePerson != null) {
+            body.put("samePerson", samePerson);
+        }
+        return patch("/salon/staff/" + who, body, owner);
+    }
+
+    private int with(String token, String path) {
+        return http.get().uri(path).headers(h -> h.setBearerAuth(token)).exchange((rq, res) -> Integer.valueOf(res.getStatusCode().value()));
+    }
+
+    /** Padma: Priya left, the owner typed Kavitha and tapped "Somebody else". Priya could go on opening the salon's bookings. */
+    @Test
+    void whoeverHadTheProfileCantOpenTheSalonAnyMoreOnceItIsSomebodyElses() {
+        for (Boolean said : new Boolean[] {false, null}) {
+            String phone = said == null ? "9000000202" : "9000000201";
+            UUID who = said == null ? sunil : raju;
+            UUID login = linkBarber(who, phone);
+            put("/salon/members/" + login + "/walk-in-access", Map.of("allowed", true), owner);
+            if (said == null) {   // an older app: only because somebody asked for him by name
+                id(bookWith(customer, who, at("12:00"), List.of(haircut), UUID.randomUUID()));
+            }
+            String token = token(login);
+            assertThat(with(token, "/salon/day")).isEqualTo(200);
+            // A corrected name leaves the sign-in alone
+            assertThat(field(rename(who, said == null ? "Priyanka" : "Priya", true).body(), "loginPhone")).isEqualTo(phone);
+            assertThat(with(token, "/salon/day")).isEqualTo(200);
+
+            Reply next = rename(who, said == null ? "Kavitha" : "Imran", said);
+            assertThat(next.status()).as(next.text()).isEqualTo(200);
+            assertThat(field(next.body(), "loginPhone")).isNull();
+            assertThat(field(next.body(), "invitedPhone")).isNull();
+            assertThat(count("shop_members WHERE user_id = '" + login + "'")).isZero();
+            assertThat(count("walk_in_access WHERE user_id = '" + login + "'")).isZero();
+            assertThat(count("salon_message_purges WHERE user_id = '" + login + "'")).as("his salon messages go").isEqualTo(1);
+            assertThat(with(token, "/salon/day")).as("signed out at once").isEqualTo(401);
+            assertThat(get("/salon/day", login).status()).as("signed in again: not of this salon").isIn(403, 404);
+            // The new one gets an invitation of their own
+            UUID theirs = linkBarber(who, "900000030" + (said == null ? 2 : 1));
+            assertThat(get("/salon/day", theirs).status()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void aWaitingInvitationOfTheOneBeforeCantBeAcceptedAnyMore() {
+        assertThat(put("/salon/staff/" + raju + "/login", Map.of("phone", "9000000201"), owner).status()).isEqualTo(200);
+        assertThat(field(rename(raju, "Rajesh", null).body(), "invitedPhone")).as("a corrected name").isEqualTo("9000000201");
+        assertThat(field(rename(raju, "Imran", false).body(), "invitedPhone")).isNull();
+        assertThat(count("shop_invites WHERE status = 'PENDING'")).isZero();
+    }
+
+    /** His own profile given to somebody else: he stays the owner, signed in. */
+    @Test
+    void theOwnerNeverLocksHimselfOut() {
+        Reply me = post("/salon/staff/me", null, owner);
+        assertThat(me.status()).as(me.text()).isBetween(200, 201);
+        UUID mine = id(me);
+        String token = token(owner);
+        assertThat(field(rename(mine, "Imran", false).body(), "loginPhone")).isNull();
+        assertThat(with(token, "/salon/day")).as("the same session").isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT role FROM shop_members WHERE user_id = ?", String.class, owner)).isEqualTo("OWNER");
+        assertThat(count("salon_message_purges WHERE user_id = '" + owner + "'")).isZero();
+        linkBarber(mine, "9000000201");
+        assertThat(post("/salon/staff/me", null, owner).status()).as("and can have a profile of his own again").isBetween(200, 201);
+    }
+
+    /** Two servers: he leaves by himself, or is removed, at the very moment the profile becomes somebody else's. */
+    @Test
+    void leavingAndTheNewPersonAtTheSameMomentLeaveNobodySignedIn() throws Exception {
+        for (int i = 1; i <= 5; i++) {
+            UUID login = linkBarber(raju, "900000040" + i);
+            String name = "Person " + (char) ('A' + i);
+            List<Reply> both = race(() -> rename(raju, name, false), () -> post("/shops/me/leave", Map.of(), login));
+            assertThat(both.get(0).status() == 200 || List.of("TRY_AGAIN", "STAFF_CHANGED").contains(field(both.get(0).body(), "code")))
+                    .as(both.toString()).isTrue();
+            if (both.get(0).status() != 200) {
+                assertThat(rename(raju, name, false).status()).isEqualTo(200);
+            }
+            assertThat(count("shop_members WHERE user_id = '" + login + "'")).isZero();
+            assertThat(count("salon_staff WHERE user_id = '" + login + "'")).isZero();
+        }
+    }
+
     @Test
     void aBarberWithWalkInAccessSeesEveryBarberAndStartsHisOwnBookingWithTheCode() {
         UUID rajuUser = linkBarber(raju, "9000000201");

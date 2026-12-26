@@ -2596,3 +2596,8 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 66.12 | The salon closes | No name of its staff stays: profiles, their history, those before, `asked_name`; the bookings' history has numbers only | WCI `aVisitOfBefore…`, SBI `anOlderPartnerApp…` | OK-tested |
 | 66.13 | V324 runs while somebody reads `salon_staff` | It tries again and again for a moment; no booking waits longer than that | WCI `theMigrationNever…` | OK-tested |
 | 66.14 | "Somebody else" tapped by mistake | Can't be undone; the old name back is a third person. The button says so | read | INCONVENIENCE |
+| 66.15 | Priya left; the owner types Kavitha and taps "Somebody else" (or an older app doesn't ask, and somebody asked for Priya) | Priya is signed out at once, no rights, no salon messages, no message to her; Kavitha needs her own invitation | SBI `whoeverHadTheProfile…` | OK-tested |
+| 66.16 | An invitation to Priya still waits | Cancelled; for a corrected name it stays | SBI `aWaitingInvitation…` | OK-tested |
+| 66.17 | It is the owner's own profile | He stays the owner, in the same session, and can have a new profile | SBI `theOwnerNever…` | OK-tested |
+| 66.18 | She leaves by herself at the same moment | Neither a membership nor a link is left | SBI `leavingAndTheNewPerson…` | OK-tested |
+| 66.19 | A spelling corrected in an older partner app, while a coming booking asked for this one by name | Counts as somebody else: signed out too, and has to be invited again | read | INCONVENIENCE (the new app asks; it is urgent at go-live) |
