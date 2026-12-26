@@ -20,7 +20,7 @@ import java.util.UUID;
  *
  * <p>A part of the repeatable migration R__India_places: it runs after that data is loaded, and again whenever that data or
  * {@link #ROUND} changes. Not a repeatable migration of its own: Flyway refuses a database on which one ran that the program doesn't
- * know, so an older version (a revert on main) could neither migrate nor start; R__India_places every version since V96 knows. The cities are PincodeDirectory's own, so the list and the apps' "salons in Hyderabad" can't differ.
+ * know, so an older version (a revert on main) could neither migrate nor start; R__India_places every version since V96 knows. V298 and V299 still call it R__Salon_city_list. The cities are PincodeDirectory's own, so the list and the apps' "salons in Hyderabad" can't differ.
  *
  * <p>Not in one transaction: {@value #BATCH} salons at a time, each batch its own, so it holds no salon for long and never runs
  * out of locks. The triggers (V300) are on already, so a change meanwhile is never missed; stopped halfway, it runs again from the

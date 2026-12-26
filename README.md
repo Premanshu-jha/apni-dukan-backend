@@ -2477,19 +2477,26 @@ first, 30 at a time. Distance alone decides the order. `GET /salons` stays as it
   live, so a pause works at once.
 - **Across the border.** Salons within 2 km are listed whatever city they are in, by distance among the others. A city without a
   live salon, or none known around the point: the nearest ones, wherever.
-- **Which city.** `city_pincodes`, filled by `R__Salon_city_list` from the same directory the Leads page uses. A pincode nobody knows
+- **Which city.** `city_pincodes`, filled by `SalonCityList` (a part of `R__India_places`) from the same directory the Leads page uses. A pincode nobody knows
   takes the nearest known one's city. The table says it for the salons and for the customer's point.
 - **How it stays right.** A change of a salon's services, staff, hours, name, place, status, kind, brand or price group moves its
   `setup_version`; that makes its row anew at commit, in the same transaction, under a lock for that salon. If the row can't be made,
   the change isn't saved. `CityListCheckJob` compares all rows at 3:20 every night; anything it finds is an ERROR in the log.
-- **Limits.** 60 pages a minute and 400 a day for a person (429 `TOO_MANY_REQUESTS`), 30 new searches a minute (a search's next
-  pages count as pages only); at most 10 list reads at once on a server, each at most a second (503 `SERVICE_BUSY`). All with
-  `Retry-After`. Redis down: let through.
+- **Limits.** 60 pages a minute and 100 a day for a person (429 `TOO_MANY_REQUESTS`), 30 new searches a minute (a search's next
+  pages count as pages only; its count counts as one); at most 10 lists at once on a server, from the first read to the last card, each
+  statement at most a second (503 `SERVICE_BUSY`). And the pages of at most 200 different salons a day (`SALON_PAGES_PER_DAY`, `GET
+  /salons/{id}`): each has the owner's number, and nobody collects a city's. All with `Retry-After`. Redis down: let through.
+- **Two services in one search** ("haircut facial") are somewhere in most salons and on one line of none: each line is asked the cheap question
+  (is each word, or one spelled nearly so, in it?) before the exact rule. 20,000 salons: 1,076 to 77 ms, measured on a laptop-sized Postgres.
+- **Words** no salon uses any more leave `salon_list_words` at night (`CityListCheckJob.forgetWords`).
 - **Not stored:** the list itself. Only which groups a city has is kept, for 60 seconds.
 
 **By hand in the database.** A statement that changes thousands of salons at once takes a lock for each and may run out of them
 ("out of shared memory"): do it a few hundred at a time. After changing `salon_list_made`, add one to `ROUND` in
-`R__Salon_city_list`.
+`SalonCityList`.
+
+**Never a new repeatable migration of its own.** Flyway refuses a database on which one ran that the program doesn't know, so a revert on `main`
+could not migrate any more; newer numbered ones it leaves alone. `MigrationUpgradeIntegrationTest.theVersionBeforeStillMigrates…` proves both.
 
 **Small photos.** A shop's photo gets a small copy at upload (`SmallPhotos`: the whole picture, 640 px wide, about 40 KB, beside the big one in
 R2). `SmallPhotoJob` makes the ones from before, at most 60 a minute, and stops a round when storage doesn't answer; one that can't be
@@ -2503,7 +2510,10 @@ A salon's group comes from its own list prices, never from the owner's choice. I
 - **The rule** (`PriceGroupRule`): each common service that counts for the salon's kind is compared with its own range; the salon gets
   the middle group, of two the lower. Men's: haircut, beard trim, facial. Parlour: women's haircut, eyebrow threading, clean-up,
   facial. Unisex, other: all six. Spa: 60-minute body massage, then the parlour's four. It needs two of them, or the men's haircut or the massage
-  alone; with fewer it has no group and is only in All. Offers don't count, a "from" price counts by its start, ₹0 isn't a price.
+  alone; with fewer it has no group and is only in All. Offers don't count, ₹0 isn't a price, and **neither is a "from"
+  price**: "Haircut from ₹99" that costs ₹600 would buy the lowest group, and what customers paid is never asked for it. The owner reads which
+  service needs one fixed price (`fromPrices`); a live salon keeps its group for the 30 days, with the date. Our list suggests "from" for no
+  service that counts.
 - **Common services** are recognised by their exact names in our service list (`CommonService`), and "Threading" as that list called
   it before; a name the owner typed is never guessed at. "Haircut" uses the men's range, in a beauty parlour the women's; a salon with
   "Haircut" and "Women's haircut" has both counted. The service list now has "Eyebrow threading", "Bridal trial" and "Body massage, 60 minutes"; salons'
@@ -2521,7 +2531,7 @@ A salon's group comes from its own list prices, never from the owner's choice. I
 
 | Call | |
 | --- | --- |
-| `GET /salon/price-group` | The owner (403 `OWNER_ONLY`), before the salon is live too. `{now, live, counted: [{serviceId, serviceName, pricePaise, priceIsFrom, group, ranges: {midFromPaise, higherFromPaise}}], next: {group, on} or null, missing: [names in our service list], bridalOnly, correctsUntil, levelsGone, suggestions: [{id, serviceId, serviceName, pricePaise, suggestedPaise}], note: {words, at, answer, reason} or null}`. `next.group` null: to none |
+| `GET /salon/price-group` | The owner (403 `OWNER_ONLY`), before the salon is live too. `{now, live, counted: [{serviceId, serviceName, pricePaise, priceIsFrom, group, ranges: {midFromPaise, higherFromPaise}}], next: {group, on} or null, missing: [names in our service list], fromPrices: [{serviceId, serviceName, pricePaise}], bridalOnly, correctsUntil, levelsGone, suggestions: [{id, serviceId, serviceName, pricePaise, suggestedPaise}], note: {words, at, answer, reason} or null}`. `next.group` null: to none |
 | `PUT /salon/price-group/note` | `{words}` (2 to 500): "Is this wrong? Tell us". Answers with the group. One waits for each salon; new words replace it |
 | `POST /salon/price-group/levels-gone-seen` | 204: `levelsGone` is false from now on |
 | `POST /salon/price-suggestions/{id}/answer` | `{yes}`. Answers with the group. 404 `SUGGESTION_NOT_FOUND`; 409 `SUGGESTION_OVER` (answered, replaced, or the price changed meanwhile) |
@@ -2545,7 +2555,7 @@ again asks nothing new. Only the owner's yes changes a price.
 **What the owner is told** (`PriceNotices`; in the app and by push, written with the change, so once): `SALON_PRICE_ASKED`; `SALON_PRICE_SETTLED` when our team
 answered his note, set the group, or closed what customers paid after having asked him (the question itself is the chat's message; who was never
 asked hears nothing); `SALON_PRICE_GROUP_MOVED` when the group moves after its 30 days, from 9 AM to 9 PM, with why: his new prices, or his kind of
-salon or our ranges (`SalonPriceGroups.byPrices` reads it from the price history), or no group any more.
+salon or our ranges (`SalonPriceGroups.byPrices` reads it from the price history), or no group any more (with a "from" price: which service).
 
 **A brand.** `POST /admin/shops/{id}/no-brand` `{version}` refuses the one asked for or takes the linked one off. Nothing about levels is sent
 (`SHOP_BRAND_CHANGED`).
@@ -2567,12 +2577,15 @@ moves `setup_version`, which also makes the salon's row of the list anew.
 | `PUT /salon/page/says` | `{version, readyLine}` (`ready1` to `ready5`: the apps have the words), or `{version, ownWords}` (2 to 80 letters), or neither. Own words are checked first, as on a card; what customers read goes on until then. 400 `PAGE_TEXT_REFUSED` (`details` `field`, `reason`: `PHONE`, `LINK`, `PRICE`); 409 `CARD_REFUSED`, `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`; 429 `CARD_CHECKS_LIMIT` |
 | `PUT /salon/page/known-for` | `{version, serviceIds}`: at most 3 active services of his. One switched off leaves by itself, and isn't back by itself |
 | `PUT /salon/page/good-to-know` | `{version, goodToKnow, womenStaff: {staffIds, saidYes} or null}`. `womenStaff` null: stays; `staffIds` empty: off. 400 on `womenStaff.saidYes` when somebody new is ticked without it; 409 `WOMEN_STAFF_HIDDEN`, `WOMEN_STAFF_STOPPED` |
-| `PUT /salon/page/landmark` | `{version, landmark}`: 2 to 60 letters, no phone number or link; blank: none |
+| `PUT /salon/page/landmark` | `{version, landmark}`: 2 to 60 letters, no phone number or link; blank: none. It shows at once. 409 `LANDMARK_TAKEN_OFF`: our team took these words off |
+| `GET`, `DELETE /salon/page/shown-as-woman` | for each of the staff about herself: `{shown, salonName}`; DELETE takes it off |
 | `POST /salon/page/women-staff/reply` | `{words}`: his side while it is hidden. 409 `NOTHING_HIDDEN` |
 | `GET /salon/page/as-customer` | `{salon, services}`: exactly what the customer app gets of `GET /salons/{id}` and its services. Before the first approval with his own words that still wait for their check |
 
 - **Women staff.** `salon_women_staff` keeps who, when he told us she said yes, and that he did. Her row goes when she is switched off or
-  removed (under the salon's calendar lock, so ticking her at that moment can't leave it); the owner reads `offBecause`. **One credible
+  removed (under the salon's calendar lock, so ticking her at that moment can't leave it); the owner reads `offBecause`. It goes too when she
+  leaves, deletes her account or takes it off herself. She is told each time she is newly ticked (`SALON_SHOWN_AS_WOMAN`), so an owner who
+  didn't ask her is found out. **One credible
   complaint hides it** everywhere at once: customers tell us in the chat, and our team says which is credible. The owner is told (never
   by whom, nor her words) and can answer; he can't change it until we decided: true, shown again; not true, off, and he can't tick
   it until we allow it. `GET /salon/staff` has `woman` for the salon itself.
@@ -2589,6 +2602,7 @@ moves `setup_version`, which also makes the salon's row of the list anew.
 | `GET /admin/salon-checks/salons/{shopId}/decisions` | everything we decided about a salon's page: who, when, why |
 | `GET /admin/salon-checks/words`, `POST …/words/{id}/yes`, `…/no` `{reason}` | own words a person must decide on: `[{id, shopId, salonName, shopCode, words, why, since}]`. 404 `CHECK_NOT_FOUND`, 409 `CHECK_OVER` |
 | `GET /admin/salon-checks/women-staff`, `…/{shopId}` | `{shopId, salonName, category, state, women: [{staffId, name, saidYesAt}], complaint, hiddenAt, reply, repliedAt, decisions: [{about, item, decision, byName, note, at}]}` |
+| `POST /admin/salon-checks/salons/{shopId}/landmark/take-off` `{landmark, note}` | "How to find us" isn't right: off, the owner is told, the same words can't come back (`salon_pages.landmark_off`). 409 `LANDMARK_CHANGED` |
 | `POST …/women-staff/{shopId}/hide` `{words}`, `/back`, `/take-off` `{note}` | 404 `SALON_NOT_FOUND`, 409 `WOMEN_STAFF_OVER` |
 
 ### Our work: photos (V305, V306)
@@ -2601,27 +2615,32 @@ salon's setup; their links are one read together with the page's other photos, a
 | --- | --- |
 | `POST /files` | `purpose=WORK_PHOTO`, JPEG or PNG to 10 MB. Drawn again by us: where it was taken is gone. One never sent goes after a day |
 | `GET /salon/page/photos` | |
-| `POST /salon/page/photos` | `{photos: [{fileId, serviceId}], agreed: true}`: 1 to 12 with one tick, kept with each photo; all or none, and sent twice is sent once. 409 `TOO_MANY_PHOTOS` (`details` `max`, `have`), `CARD_REFUSED` (`index`, `reason`: this picture was refused, hidden or taken off before), `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`; 429 `CARD_CHECKS_LIMIT`; 400 `CARD_PICTURE_GONE` |
+| `POST /salon/page/photos` | `{photos: [{fileId, serviceId}], agreed: true}`: 1 to 12 with one tick, kept with each photo; all or none, and sent twice is sent once. 409 `TOO_MANY_PHOTOS` (`details` `max`, `have`), `CARD_REFUSED` (`index`, `reason`: this picture was refused, hidden or taken off before), `NO_PHOTOS_OF_CHILDREN` (`index`: a service like "Kids haircut"; also when changing the service), `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`; 429 `CARD_CHECKS_LIMIT`; 400 `CARD_PICTURE_GONE` |
 | `PUT …/photos/{id}/service` `{serviceId}`, `POST …/first`, `DELETE …/{id}` | 404 `PHOTO_NOT_FOUND` |
 | `POST …/photos/{id}/reply` `{words}` | after a refusal, once: our team looks again; while it is hidden: his side. 409 `NOTHING_TO_ANSWER` |
 
 - **The check** is the cards' (`PageCheckJob`): copied pictures, stars, other salons, contacts, prices, QR codes, indecent ones. Two more
-  reasons are a work photo's alone: `MADE_WITH_AI` (the file says so, or the bigger model is sure) and `UNDER_18` (our team: the AI isn't
-  asked anybody's age). After our team took one off, a person looks at that salon's next ones for 30 days. A picture nobody may see is
+  reasons are a work photo's alone: `MADE_WITH_AI` (the file says so, or the bigger model is sure) and `UNDER_18` (our team). The AI is
+  asked one thing more of a work photo: is somebody clearly a child? A yes refuses nothing; the photo waits, unseen, for our team (`CHILD_SEEN`). After our team took one off, a person looks at that salon's next ones for 30 days. A picture nobody may see is
   locked away as a card's (`salon_card_locks`).
 - **A customer tells us** (`POST /salons/{id}/work-photos/{photoId}/reports` `{reason}` → `{hidden, already}`; 404 `PHOTO_NOT_FOUND`, 429
-  past 10 a day). `NUDITY_OR_FAKE` always hides it at once. `ME` and `UNDER_18` do too, unless our team put this photo back after the same was
+  past 10 a day). `NUDITY_OR_FAKE` hides it at once, always the first time. Once our team
+  found the photo fine for that, it hides only on the word of somebody who booked there and was never wrong; another's is first on our list, and
+  the photo hides itself after two hours if we haven't decided (`WorkPhotoAlerts`, every minute). `ME` and `UNDER_18` do too, unless our team put this photo back after the same was
   said of it, or found an earlier report of this person false: then our team looks first. `NOT_THEIRS` and `OTHER` never do. One report a
   person and photo; a worse one takes its place. The owner is told what was said, never by whom.
 - **Our team** (`GET /admin/salon-checks/photos`, 403 `SUPPORT_ONLY`): the soonest due first (nudity 2 hours, under 18 and "This is me" a day,
   the others 7 days), 50 a page: `{photos: [{id, shopId, salonName, shopCode, serviceName, url, covered, state, check, refusal, reports: [{userId,
   name, reason, at, hid, falseBefore}], reply, repliedAt, since, dueBy}]}`. `covered`: no link, `POST …/{id}/show` gives it. `POST
-  …/{id}/decide` `{decision, reason}`: `BACK`; `FALSE_REPORT` (back, and that person's next reports wait for us); `OFF` with a reason, which
+  …/{id}/decide` `{decision, reason, falseReportsOf}`: `BACK`; `FALSE_REPORT` (back, and the next reports of those named wait for us; with one report
+  the name may be left out); `OFF` with a reason, which
   counts; `CANT_TELL` (stays off, no mark). 409 `PHOTO_OVER`. `GET …/taken-off`: the last 30 days, `BACK` undoes one. `POST …/{id}/lock`. `GET
   /admin/salon-checks/salons/{shopId}/photos`: one salon's. The super admins get an email within a minute, at any hour.
 - **A link** given before a photo was hidden works until it runs out, 30 minutes at most.
 - **What goes when:** one that was refused or taken off, 30 days after that decision, from storage too, also when he took it away or
-  the salon closed before; while he or a customer has something open about it, it stays until we decided. A photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
+  the salon closed before; while he or a customer has something open about it, it stays until we decided. **One said to be nude, faked or of
+  somebody under 18 doesn't go when its owner removes it, leaves or closes the salon:** it is off his page, and stays with its file for our team
+  until we decided (`taken_at`, V318; `removedByOwner`); a decision counts as usual. One hidden for "This is me" and taken away: 30 days. A photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
   was wrong with it, so that the same picture can't come back; what customers told us, 180 days after we decided, and with their account; all
   of it with the salon, or with an owner who leaves (the tick was his).
 
@@ -2653,7 +2672,8 @@ list and booking, by keys: nothing runs when an answer, a consent, an owner or t
 - **From when.** A salon approved once the policy is in force (`POLICY_PUBLIC_NUMBER_VERSION` not later than `POLICY_PARTNER_VERSION`): from its
   approval. One that was live before (`salon_number_grace`): from `POLICY_NUMBER_NEEDED_FROM`, midnight in India, at least 7 days after the
   policy (an earlier day counts as that one; `NumberNeed`). **Set it, never later than the day the public can book**; not set, those go on
-  without, with a warning in the log. Until its day such a salon is as before: "Show my number" counts, and it takes bookings.
+  without, with a warning in the log. A salon that an older server approved before the policy is put on that list by itself, within 20 seconds
+  of a start and every 10 minutes (`NumberNotices.keepWhoWasLive`). Until its day such a salon is as before: "Show my number" counts, and it takes bookings.
 - **Changing it later:** the old number shows until the new one is confirmed, and bookings go on. A new owner hasn't answered: off until he does.
 
 `GET /salons/{id}` has it as `publicPhone` (and as `phone`, for older apps), `GET /bookings/{id}` as `publicPhone`, with `landmark`: 10
@@ -2663,10 +2683,10 @@ of the rule of before ("Show my number") end at 100 salons a person a day.
 | Call | The owner only (403 `OWNER_ONLY`), from sign-up on |
 | --- | --- |
 | `GET /salon/public-number` | `{needsAnswer, sameAsSignIn, number, landline, waiting: {number, landline} or null, refused, signInNumber, shown, bookings, stopsOn}`. `bookings`: `ON`, `STOP_ON_A_DAY` (from `stopsOn`, a date, not without a number) or `STOPPED` (off until one shows). `needsAnswer`: the card on Today; `shown`: customers see it (he answered and agreed) |
-| `PUT /salon/public-number` | `{sameAsSignIn: true}`: at once. `{number}`: a code by SMS, again when sent again. `{number, landline: true}`: our team calls once. What customers see stays until it is confirmed. 400 `INVALID_PHONE`; 429 `TOO_MANY_CODES` with `Retry-After` (5 a day for an account, and the codes' own limits) |
+| `PUT /salon/public-number` | `{sameAsSignIn: true}`: at once. `{number}`: a code by SMS, again when sent again. `{number, landline: true}`: our team calls once. What customers see stays until it is confirmed. 400 `INVALID_PHONE`; 429 `TOO_MANY_CODES` with `Retry-After` (5 a day for an account, 5 a day to one number whoever asks, and the codes' own limits), `TOO_MANY_REQUESTS` for a fourth landline in a day |
 | `POST /salon/public-number/confirm` | `{code}`. 400 `WRONG_CODE`, `CODE_EXPIRED`; 409 `NOTHING_TO_CONFIRM`; 429 `TOO_MANY_ATTEMPTS` |
 | `POST /admin/salon-checks/numbers/{shopId}/take-off` | `{number, note}`: he wrote to us that he wants none. See below. 409 `NUMBER_CHANGED` |
-| `GET /admin/salon-checks/numbers` | our team: landlines to call, `[{shopId, salonName, shopCode, number, since, bookings, stopsOn}]`: first `STOPPED` (no online bookings until we called), then `STOP_ON_A_DAY` (so from `stopsOn`), then the rest; the longest waiting first in each |
+| `GET /admin/salon-checks/numbers` | our team: landlines to call, `[{shopId, salonName, shopCode, number, since, bookings, stopsOn, couldBeMobile}]` (`couldBeMobile`: ask first who has it): first `STOPPED` (no online bookings until we called), then `STOP_ON_A_DAY` (so from `stopsOn`), then the rest; the longest waiting first in each |
 | `POST …/numbers/{shopId}/confirm`, `/not-theirs` | `{number}`: the one that was called. 409 `NUMBER_CHANGED` |
 
 The answer goes when its owner leaves the salon or the salon closes.
@@ -2694,7 +2714,7 @@ cache or log.** Google gets the two points and the language of its warnings; no 
 | --- | --- |
 | 409 `DIRECTIONS_YES_NEEDED` | the customer hasn't said yes to it (`GET`/`PUT /me/directions` `{allowed}`; `directions_yes` keeps only since when, until it is taken back or the account goes) |
 | 503 `DIRECTIONS_OFF` | no key, or this kind's cap is 0 |
-| 429 `DIRECTIONS_LIMIT` with `Retry-After` | this person's 10 an hour or 30 a day, or everybody's cap of the day for that kind (`DIRECTIONS_WALKS_PER_DAY`, `DIRECTIONS_TWO_WHEELERS_PER_DAY`; Google's day, from midnight Pacific time) |
+| 429 `DIRECTIONS_LIMIT` with `Retry-After` | this person's 10 a day, or everybody's cap of the day for that kind (`DIRECTIONS_WALKS_PER_DAY`, `DIRECTIONS_TWO_WHEELERS_PER_DAY`; Google's day, from midnight Pacific time). Half of each cap is for customers with a booking at that salon today |
 | 409 `NO_ROUTE` | Google knows none, or it is over 100 km (then Google isn't asked) |
 | 503 `DIRECTIONS_UNAVAILABLE` | Google fails or takes over 4 seconds, or 20 are being asked at once on this server |
 
@@ -2715,7 +2735,8 @@ rules, `CantFind` does it.
   `TOO_LATE_TO_MOVE`. An answer may still come until the kept time ends.
 - **It doesn't count:** never answered and sent at least 3 minutes before the kept time ended, a miss gives no strike; nor does a cancel
   under an hour, once the 3 minutes are over. Once in 90 days for a customer: `salon_cant_find_free` has one row each, and the database
-  decides between two at once. The salon can mark the no-show and free the chair as ever; undone, the customer has the one time back.
+  decides between two at once. **Two ways round a late cancel are closed:** once it was sent, the free 10 minutes after booking are over; and a
+  booking moved late counts as late when it is cancelled at its new time, unless that one time is still free. The salon can mark the no-show and free the chair as ever; undone, the customer has the one time back.
 - **At the same moment:** whoever sends, answers, starts, cancels, moves or marks holds the booking's row and looks at the clock after that. So
   of two answers the second is 409 `ALREADY_ANSWERED`, and an answer after a cancel or the end is refused.
 - **Kept 90 days**, no longer than the account or the salon: when it was sent, seen and answered, by whom, and whether it counted. No place.
@@ -5046,6 +5067,20 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 **Going back** to a server from before V314: it gives a booking away without asking, so take the apps back last, and not for long. V315 to V317 don't
 disturb it: a number taken back stays off, except "Show my number" of a salon live before the rule.
 
+### API changes after the reviews of 26 Dec 2026 (V318, V319; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `GET /salon/price-group`, `/admin/price-groups/{id}` | also `fromPrices`; a "from" price isn't in `counted` or `missing` | partner app: "Give {service} one fixed price" |
+| `POST /salon/page/photos`, `PUT …/{id}/service` | 409 `NO_PHOTOS_OF_CHILDREN` | partner app: the line, and no such service to choose |
+| `GET`, `DELETE /salon/page/shown-as-woman` | new; the notification `SALON_SHOWN_AS_WOMAN` opens `/salon/shown-as-woman` | partner app: that screen, also for barbers and helpers |
+| `PUT /salon/page/landmark` | 409 `LANDMARK_TAKEN_OFF` | partner app: its words |
+| `PUT /salon/public-number` | 429 also for a number that got five codes, and for a fourth landline in a day | none: today's words |
+| a customer's booking | `lateCancelFrom` in the past after a late move, and an hour before the start once "I can't find the salon" was sent; `cantFind.wontCount` with `salonSaysYes` | customer app: only what `lateCancelFrom` says; say it before a late move |
+| `GET /salons/{id}`; `GET /salons/list`; `POST /directions` | 429 past 200 salons, 100 pages, 10 ways a day | customer app: the message; round `lat` and `lng` to 3 decimals in web addresses |
+| `/admin/salon-checks/photos…` | `falseReportsOf` in `decide`; `removedByOwner`; `check` `CHILD_SEEN` | the admin website |
+| `POST /admin/salon-checks/salons/{id}/landmark/take-off`; `GET …/numbers` | new; `couldBeMobile` | the admin website |
+
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
 
 | Call | Now | Who uses it |
@@ -5783,15 +5818,25 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the
   website is unaffected and the apps can't turn notifications on.
 
-### The city-and-profile round (V298 to V317): in this order
+### The city-and-profile round (V298 to V319): in this order
 
 1. A Neon snapshot or branch, a quiet hour, one server.
-2. The Migrate job. On "lock timeout" or "deadlock detected" run it again: nothing of the file that failed is left.
-3. The new backend. Wait for the first round of the price groups (45 s) and look for "The city list was wrong" in the log.
-4. Write to support@ from an address outside: one reply comes, with the number and your words.
-5. The apps. The policy versions last.
-6. Going back: the apps first, then Railway's rollback to the image before with `MIGRATE_ON_START=false`; never a revert on `main` until it is
-   proven that Flyway allows it (a repeatable migration, `R__Salon_city_list`, came with this round).
+2. Two looks at the database, reading only. Did a salon ever pay for Pro (its ads leave the plan)? `SELECT shop_id, amount_paise, paid_at, test
+   FROM subscription_payments WHERE plan = 'PRO';`. And whose pin may have come unmoved from
+   Google's search: `SELECT shop_code, name, status, latitude, longitude FROM shops WHERE type = 'SALON' AND status <> 'CLOSED' ORDER BY
+   shop_code;`: our team opens each on a map, asks the owner, and moves it on the admin website where it isn't the door. One live salon today.
+3. Google: `GOOGLE_ROUTES_KEY`, a key of its own, restricted to the Routes API, with the same caps as daily quotas in Google's console.
+4. The Migrate job. On "lock timeout" or "deadlock detected" run it again: nothing of the file that failed is left.
+5. The new backend. Wait for the first round of the price groups (45 s) and look for "The city list was wrong" in the log.
+6. Once, in Neon's SQL editor, beside the `statement_timeout` of the backend's role: `ALTER ROLE <DB_USER> SET jit = off;`. Compiling a statement took a
+   second in a search over 20,000 salons that itself takes 77 ms.
+7. Write to support@ from an address outside: one reply comes, with the number and your words.
+8. The apps and the websites' policy pages, then the policy versions, all with the same date: `POLICY_CUSTOMER_VERSION`,
+   `POLICY_PARTNER_VERSION`, `POLICY_PUBLIC_NUMBER_VERSION` (and `POLICY_SALON_PAGE_VERSION` if it is empty). `POLICY_NUMBER_NEEDED_FROM`: at least 7
+   days later, and not after the day the public can book.
+9. Going back: the apps first, then Railway's rollback to the image before with `MIGRATE_ON_START=false`. A revert on `main` works too: an older
+   version migrates this database (proven in CI). After going forward again the server puts right by itself which salons were live before the
+   number rule (20 seconds after its start) and the work photos on the web page (within an hour).
 
 ## Uploads: limits and photos
 
@@ -6107,7 +6152,8 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `CARD_CHECK_USD_PER_DAY` | 2 | What it may cost a day |
 | `CARD_CHECK_FIRST_MODEL`, `CARD_CHECK_SECOND_MODEL` | claude-haiku-5-5, claude-sonnet-5-6 | The same name twice: only that one is asked. With other models also `CARD_CHECK_{FIRST,SECOND}_{INPUT,OUTPUT}_USD_PER_MTOK` (0.10, 0.50, 2, 10) and `CARD_CHECK_{FIRST,SECOND}_EFFORT` (none, low) |
 | `SALON_LIST_AT_ONCE`, `SALON_LIST_SECONDS` | 10, 1 | `GET /salons/list`: reads at once on one server, and the longest one may take (then 503) |
-| `SALON_LIST_PAGES_PER_MINUTE`, `SALON_LIST_PAGES_PER_DAY` | 60, 400 | Its pages for one person (then 429) |
+| `SALON_LIST_PAGES_PER_MINUTE`, `SALON_LIST_PAGES_PER_DAY` | 60, 100 | Its pages for one person (then 429) |
+| `SALON_PAGES_PER_DAY` | 200 | Different salons' own pages one person opens a day (then 429) |
 | `POLICY_PUBLIC_NUMBER_VERSION` | none | The partner policy's date from which every customer sees the number the owner chose, once he agreed and chose; none: as before. The same date as `POLICY_PARTNER_VERSION` on the day those words go live, and left so afterwards |
 | `GOOGLE_ROUTES_KEY` | (`GOOGLE_GEOCODING_KEY`) | Google's key for directions, restricted to the Routes API |
 | `DIRECTIONS_WALKS_PER_DAY`, `DIRECTIONS_TWO_WHEELERS_PER_DAY` | 2200, 225 | Most ways asked of Google a day, all customers together; 0: that kind is off |
@@ -6243,6 +6289,10 @@ checks `NOT VALID`). The new tables and the backfill come first, and everything 
 only until the commit right after. V35 builds the `shops` indexes for the document CONCURRENTLY (see above if it
 fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer read now that closed days have their own table; V36 validates V34's checks and key.
 
+**V318, V319** (reported photos stay until we decide; words taken off): two nullable or constant columns, a check and an index on the still empty
+`salon_work_photos`, one nullable column on `salon_pages`. Rolled back, an older server shows its owner a photo he took away while we were deciding (never
+a customer: it stays hidden), and removing it there takes it from our team's list.
+
 **V303** (the salon's page): new, empty tables, and three functions of the list made anew with `women_staff` (V299's others stay).
 Rolled back, an older server ignores the tables; someone it switches off keeps her tick and loses it from sight (the list and the page ask
 whether she works).
@@ -6259,8 +6309,8 @@ go forward again rather than leave it there.
 **V298–V302** (price groups, the city list, small photos): V298 and V299 make new tables and functions, nothing in use is touched
 but `users` and `salon_services` for the new keys (a moment). V300 puts triggers on `shops` and `salon_versions` (a moment each, at most
 3 s of waiting; if it gives up, deploy again). V301: two columns with constant defaults on `files` (no rewrite); V302: its index,
-CONCURRENTLY. Then `R__Salon_city_list` fills `city_pincodes` and makes every live salon's row, 500 at a time, each batch its own
-transaction (0.2 ms a salon). It runs again whenever the pincode data changes.
+CONCURRENTLY. Then `R__India_places` runs again and its `SalonCityList` fills `city_pincodes` and makes every live salon's row, 500 at a time, each
+batch its own transaction (2 to 3 ms a salon the first time, 0.3 ms again). It runs again whenever the pincode data changes.
 The first hour after the deploy: `PriceGroupJob` works out every live salon's group 45 seconds after the start (until then all are in
 All, no tabs), and `SmallPhotoJob` makes the old small photos.
 **Rolled back** to a server from before: the triggers stay and keep `salon_list` right for it too; price groups stand still (the
@@ -6268,7 +6318,7 @@ night after going forward again finds what changed); new photos get their small 
 `NOT_FOUND`, so the apps go back first.
 A failing trigger refuses the salon's own change (chosen on purpose). To take the list out of the way in an emergency: `DROP TRIGGER
 tr_salon_versions_list_upd ON salon_versions; DROP TRIGGER tr_salon_versions_list_ins ON salon_versions;`, and make them again with
-V300's last two statements and a `SELECT salon_list_fill(...)` walk (as `R__Salon_city_list` does).
+V300's last two statements and a `SELECT salon_list_fill(...)` walk (as `SalonCityList` does).
 
 **V296, V297** (a walk-in from a missed booking): an empty, nullable column with a key on `appointments` (no rewrite, no scan), then
 its unique index CONCURRENTLY (as V24). An older server ignores the column: bookings linked meanwhile read "No-show undone" there.

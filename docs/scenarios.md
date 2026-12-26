@@ -2204,9 +2204,9 @@ Tests: `CLI` = `CityListIntegrationTest`, `CLP` = `CityListPlanIntegrationTest`,
 | 50.16 | More than 100 salons for the filter's button | `{count: 100, more: true}` | CLI `theCountStops…` | OK-tested |
 | 50.17 | The Play review salon | Only for test accounts | CLI `aTestSalon…` | OK-tested |
 | 50.18 | An unpaid salon while payments are set up | Left out (the same rule as `GET /salons`) | read in the code (`NOT_LAPSED`) | OK-untested |
-| 50.19 | The 61st page in a minute; the 401st in a day; the 31st new search; the older app's address | 429 with `Retry-After`; the search's next page still comes; no limit there | CLI `sixtyPages…`, `thirtyNewSearches…` | OK-tested |
+| 50.19 | The 61st page in a minute; the 101st in a day; the 31st new search; the older app's address | 429 with `Retry-After`; the search's next page still comes; no limit there | CLI `sixtyPages…`, `thirtyNewSearches…` | OK-tested |
 | 50.20 | The database is slow | 503 `SERVICE_BUSY` with `Retry-After` after a second | CLI `aSlowDatabase…` | OK-tested |
-| 50.21 | More than 10 lists at the same moment on a server | A short wait, then 503 with `Retry-After: 2` | `CitySalonsTest` | OK-tested |
+| 50.21 | More than 10 lists at the same moment on a server; the database is slow while the cards are made | A short wait, then 503 with `Retry-After: 2`; a page has its place until its cards are made | `CitySalonsTest` | OK-tested |
 | 50.22 | Redis is down | The list goes on without limits | `CitySalonsTest` | OK-tested |
 | 50.23 | A cursor somebody made up; a point outside India; one letter; an unknown group | 400 | CLI `whatIsRefused`, LCT | OK-tested |
 | 50.24 | A service is switched off, renamed; its barber has no hours; the salon is renamed, moved, suspended | The list follows with the change itself | CLI `theListFollows…` | OK-tested |
@@ -2326,7 +2326,7 @@ Tests: `WPH` = `WorkPhotosIntegrationTest`.
 | 54.9 | A picture nobody may see | Locked away; stays when he removes it; nothing else can be added | WPH `aPictureNobody…` | OK-tested |
 | 54.10 | "This is me"; twice; he replies; he removes it and sends it again | Only that photo, at once; `already`; our team reads it; 409 | WPH `thisIsMe…` | OK-tested |
 | 54.11 | The owner's messages and answers after a report | What was said, never who | same | OK-tested |
-| 54.12 | The same said again after we put it back; nudity | We look first; hidden at once, always, with 2 hours, and no picture by surprise | WPH `putBack…` | OK-tested |
+| 54.12 | The same said again after we put it back; nudity the first time | We look first; hidden at once, with 2 hours, and no picture by surprise | WPH `putBack…` | OK-tested |
 | 54.13 | A person whose earlier report was false | We look first; nudity still hides; another person's word counts | WPH `afterOneFalse…` | OK-tested |
 | 54.14 | "Isn't the salon's work", something else; we can't tell; a mistake of ours | Stays until we looked; off without a mark; undone | WPH `theOtherTwo…` | OK-tested |
 | 54.15 | Two people at the same moment | Hidden once, told once, both kept, the more urgent counts | WPH `twoPeople…` | OK-tested |
@@ -2336,7 +2336,7 @@ Tests: `WPH` = `WorkPhotosIntegrationTest`.
 | 54.22 | Refused, taken off, taken away by him after a refusal; he wrote to us about one | From storage too 30 days after the decision; that one stays until we decided, then 30 days | WPH `refusedAndTakenOff…` | OK-tested |
 | 54.19 | The owner leaves; the salon closes | His photos go; rows and files go with it | WPH `aLeavingOwner…`; read in the code | OK-tested |
 | 54.20 | The bigger picture of a hidden photo is open on somebody's phone | Its link works at most 30 more minutes | read in the code | INCONVENIENCE |
-| 54.21 | A photo with somebody under 18 that nobody reports | The AI isn't asked anybody's age: only the tick, our team and reports find it | — | GAP (Pooja, Nikhil) |
+| 54.21 | A photo of a child: with "Kids haircut"; with another service, where the AI sees a child; a teenager nobody reports | 409 `NO_PHOTOS_OF_CHILDREN`, also when changing the service; our team looks before it is shown; only the tick and reports find it | WPH `noPhotoOf…`, `whereTheAi…` | OK-tested; the last a GAP we don't promise to close |
 
 ## 55. "Did you pay more?" (V307)
 
@@ -2363,7 +2363,8 @@ Tests: `DIR` = `DirectionsIntegrationTest`, `GRT` = `GoogleRoutesTest`.
 | 56.2 | What stays of it | No point, line, time or key in Redis or the log; Google gets no name, number or booking | same | OK-tested |
 | 56.3 | 550 m; 1.4 km | On foot; two-wheeler | same | OK-tested |
 | 56.4 | No way; 200 km; Google refuses, stops, sends nonsense; no such salon; a point in London | 409 `NO_ROUTE` (the second without asking); 503 `DIRECTIONS_UNAVAILABLE` within 4 s; 404; 400 | DIR `whatGoesWrong…`, GRT | OK-tested |
-| 56.5 | An 11th in an hour | 429 with `Retry-After`; others go on | DIR `tenAnHour…` | OK-tested |
+| 56.5 | An 11th in a day | 429 with `Retry-After`; others go on | DIR `tenADay…` | OK-tested |
+| 56.10 | A few accounts use up the day's ways | Only half: who has a booking there today still gets one | DIR `halfOfTheDays…` | OK-tested |
 | 56.6 | Ten people for the last four ways of the day | Google is asked four times; the refused lose nothing of their own | DIR `theDaysCap…` | OK-tested |
 | 56.7 | No key; Redis is down | 503 `DIRECTIONS_OFF`; 503 `SERVICE_BUSY`, Google isn't asked | read in the code | OK-untested |
 | 56.8 | A two-wheeler rider who is 900 m away | Gets the walking way | — | INCONVENIENCE |
@@ -2448,3 +2449,34 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 60.14 | A robot answers our reply | It ends there | ESI `anotherRobot…` | OK-tested |
 | 60.15 | 9 at once from one address; 12 at once from everybody (limit 8) | 5; 8 | ESI `atMostFive…`, `atMostSoMany…` | OK-tested |
 | 60.16 | INCONVENIENCE: the same person writes a second email without the number | A second ticket. "Add to CLZ-…" joins them | read | OK-reviewed |
+
+## 61. After the reviews of 26 Dec 2026: what somebody could abuse, and what goes wrong in a deploy (V318, V319)
+
+`WPH` = `WorkPhotosIntegrationTest`, `SPG` = `SalonPageIntegrationTest`, `CFI` = `CantFindIntegrationTest`, `PNI` = `PublicNumberIntegrationTest`, `NNI` =
+`NumberNeededIntegrationTest`, `PGI` = `PriceGroupIntegrationTest`, `CLI` = `CityListIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 61.1 | The owner removes a photo said to be nude, twice; we take it off | Off his page; still on our list, with its file; it counts, he is told, a person looks at his next | WPH `aPhotoSaidToBeNude…` | OK-tested |
+| 61.2 | The same, under 18, and we lock it; and we find it fine | Locked; gone for good, may come again | WPH `oneThatMayShow…`, `oneWeFindFine…` | OK-tested |
+| 61.3 | **At once:** the report and his removing | The report counts, or the photo was gone before it | WPH `aReportAndHis…` | OK-tested |
+| 61.4 | He closes the salon, or leaves it, instead | The photo stays for our team | WPH `leavingOrClosing…` | OK-tested |
+| 61.5 | Who told us deletes their account | The hidden photo stays on our list, by the same time | WPH `whatIsHidden…` | OK-tested |
+| 61.6 | "Nude" again on a photo we found fine: by a rival; nobody decides for 2 hours; we decide; by a customer of the salon; by one who was wrong before | Shown, first on our list; hides itself; stays; hidden at once; shown | WPH `onAPhotoWeFound…`, `somebodyWhoBooked…` | OK-tested |
+| 61.7 | "False report" while two people told us | 400 without whose; only the named one's next report waits | WPH `aFalseReport…` | OK-tested |
+| 61.8 | A server stops while it writes to our team | Told again, never not | `WorkPhotoAlertsTest` | OK-tested |
+| 61.9 | She leaves; deletes her account; is ticked; takes it off herself | "Woman" ends everywhere; told once, off at once | SPG `whenSheLeaves…`, `whenSheDeletes…`, `sheIsTold…` | OK-tested |
+| 61.10 | **At once:** she leaves and the owner saves | One after the other, no deadlock | SPG `herLeaving…` | OK-tested |
+| 61.11 | "Next to Raju's, who cheats" | Shows at once; our team takes it off; the same words don't come back | `SalonChecksIntegrationTest` `wordsAboutTheWay…` | OK-tested |
+| 61.12 | Books, sends "I can't find the salon", cancels within 10 minutes | Late, unless nobody answered for 3 minutes | CFI `onceSent…` | OK-tested |
+| 61.13 | Moves late to tomorrow, then cancels; again within 90 days | Free, the one in 90 days; late | CFI `movedLate…` | OK-tested |
+| 61.14 | Six accounts send a code to one stranger; four landlines in a day; a mobile typed as a landline | The sixth 429; the fourth 429; marked for our team | PNI `fiveCodesADayToOne…`, `threeLandlines…` | OK-tested |
+| 61.15 | A script opens the 201st salon's page of the day | 429; the same salon again is free | NNI `twoHundred…` | OK-tested |
+| 61.16 | "Haircut from ₹99" alone; a live salon makes its haircut a "from" price; fixes it | No group, and which service to fix; 30 days with the date, then told; back at once | `PriceGroupRuleTest`, PGI `aPriceThatBecomes…` | OK-tested |
+| 61.17 | "haircut facial" in a city of 20,000 | The same salons, each line asked cheaply first | `CityListPlanIntegrationTest` `twoServices…`, CLI `aSearchFindsTheSame…` | OK-tested (time: measured by hand) |
+| 61.18 | Salons are renamed for years | Words nobody uses go at night | CLI `wordsNoSalon…` | OK-tested |
+| 61.19 | An older server approves a salon before the policy; deletes the copies of work photos | It has its days to answer; the copies come back | `NumberNoticesIntegrationTest` `aSalonAnOlder…`, `WebProfileIntegrationTest` `whatAnOlder…` | OK-tested |
+| 61.20 | `main` is reverted after this round | The older version migrates the newer database | `MigrationUpgradeIntegrationTest` `theVersionBefore…` | OK-tested |
+| 61.21 | An owner renames a service to "Kids haircut" after its photo is shown | The photo stays, with the new name | — | GAP (small: our team, reports) |
+| 61.22 | INCONVENIENCE: a town's landline that begins like a mobile (0674, 080) | Marked "could be a mobile" for our team, who ask | — | INCONVENIENCE |
+| 61.23 | Redis is down | Photo reports, list pages and salon pages are let through without a count | read in the code | GAP (Siddharth's N6) |
