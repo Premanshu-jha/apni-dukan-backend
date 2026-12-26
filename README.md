@@ -2617,10 +2617,44 @@ moves `setup_version`, which also makes the salon's row of the list anew.
 
 | Our team: support people and super admins (403 `SUPPORT_ONLY`) | |
 | --- | --- |
-| `GET /admin/salon-checks/counts` | how much waits, for the numbers beside "Salon checks" |
+| `GET /admin/salon-checks/counts` | `{photos, words, womenStaff, numbers}`: how much waits, for the numbers beside "Salon checks" |
+| `GET /admin/salon-checks/salons/{shopId}/decisions` | everything we decided about a salon's page: who, when, why |
 | `GET /admin/salon-checks/words`, `POST …/words/{id}/yes`, `…/no` `{reason}` | own words a person must decide on: `[{id, shopId, salonName, shopCode, words, why, since}]`. 404 `CHECK_NOT_FOUND`, 409 `CHECK_OVER` |
 | `GET /admin/salon-checks/women-staff`, `…/{shopId}` | `{shopId, salonName, category, state, women: [{staffId, name, saidYesAt}], complaint, hiddenAt, reply, repliedAt, decisions: [{about, item, decision, byName, note, at}]}` |
 | `POST …/women-staff/{shopId}/hide` `{words}`, `/back`, `/take-off` `{note}` | 404 `SALON_NOT_FOUND`, 409 `WOMEN_STAFF_OVER` |
+
+### Our work: photos (V305, V306)
+
+Up to 12 photos an owner shows of his salon's own work, each with a service, from the camera or the gallery. Customers get them as
+`workPhotos` in `GET /salons/{id}`: `[{id, url, smallUrl, serviceName}]`, only those that were checked, in his order. They are read with the
+salon's setup; their links are one read together with the page's other photos, and one for the small copies (640 px wide).
+
+| Call | The owner only (403 `OWNER_ONLY`). Each answers `{max: 12, photos: [{id, url, smallUrl, serviceId, state: CHECKING, ON, REFUSED or HIDDEN, reason, hiddenFor: PERSON, UNDER_18 or NOT_RIGHT, canReply, reply, repliedAt}]}` |
+| --- | --- |
+| `POST /files` | `purpose=WORK_PHOTO`, JPEG or PNG to 10 MB. Drawn again by us: where it was taken is gone. One never sent goes after a day |
+| `GET /salon/page/photos` | |
+| `POST /salon/page/photos` | `{photos: [{fileId, serviceId}], agreed: true}`: 1 to 12 with one tick, kept with each photo; all or none, and sent twice is sent once. 409 `TOO_MANY_PHOTOS` (`details` `max`, `have`), `CARD_REFUSED` (`index`, `reason`: this picture was refused, hidden or taken off before), `CARD_CHECK_OFF`, `CARD_OWN_STOPPED`; 429 `CARD_CHECKS_LIMIT`; 400 `CARD_PICTURE_GONE` |
+| `PUT …/photos/{id}/service` `{serviceId}`, `POST …/first`, `DELETE …/{id}` | 404 `PHOTO_NOT_FOUND` |
+| `POST …/photos/{id}/reply` `{words}` | after a refusal, once: our team looks again; while it is hidden: his side. 409 `NOTHING_TO_ANSWER` |
+
+- **The check** is the cards' (`PageCheckJob`): copied pictures, stars, other salons, contacts, prices, QR codes, indecent ones. Two more
+  reasons are a work photo's alone: `MADE_WITH_AI` (the file says so, or the bigger model is sure) and `UNDER_18` (our team: the AI isn't
+  asked anybody's age). After our team took one off, a person looks at that salon's next ones for 30 days. A picture nobody may see is
+  locked away as a card's (`salon_card_locks`).
+- **A customer tells us** (`POST /salons/{id}/work-photos/{photoId}/reports` `{reason}` → `{hidden, already}`; 404 `PHOTO_NOT_FOUND`, 429
+  past 10 a day). `NUDITY_OR_FAKE` always hides it at once. `ME` and `UNDER_18` do too, unless our team put this photo back after the same was
+  said of it, or found an earlier report of this person false: then our team looks first. `NOT_THEIRS` and `OTHER` never do. One report a
+  person and photo; a worse one takes its place. The owner is told what was said, never by whom.
+- **Our team** (`GET /admin/salon-checks/photos`, 403 `SUPPORT_ONLY`): the soonest due first (nudity 2 hours, under 18 and "This is me" a day,
+  the others 7 days), at most 50: `{photos: [{id, shopId, salonName, shopCode, serviceName, url, covered, state, check, refusal, reports: [{userId,
+  name, reason, at, hid, falseBefore}], reply, repliedAt, since, dueBy}]}`. `covered`: no link, `POST …/{id}/show` gives it. `POST
+  …/{id}/decide` `{decision, reason}`: `BACK`; `FALSE_REPORT` (back, and that person's next reports wait for us); `OFF` with a reason, which
+  counts; `CANT_TELL` (stays off, no mark). 409 `PHOTO_OVER`. `GET …/taken-off`: the last 30 days, `BACK` undoes one. `POST …/{id}/lock`. `GET
+  /admin/salon-checks/salons/{shopId}/photos`: one salon's. The super admins get an email within a minute, at any hour.
+- **A link** given before a photo was hidden works until it runs out, 30 minutes at most.
+- **What goes when:** a photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
+  was wrong with it, so that the same picture can't come back; what customers told us, 180 days after we decided, and with their account; all
+  of it with the salon, or with an owner who leaves (the tick was his).
 
 ### The number customers can call (V304)
 
@@ -4899,6 +4933,8 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `GET /salons/{id}/barbers` | each has `woman`; `choose` true for one alone who is a woman | customer app: "Woman" under her name; older apps show one person to choose |
 | `GET /salons/list` | `knownFor` filled; `womenStaff=true` finds salons | — |
 | `GET /salon/staff` | each has `woman` | partner app: "Woman" under her name |
+| `POST /files` (`WORK_PHOTO`), `/salon/page/photos…` | new; see "Our work" (V305) | partner app: "Our work" |
+| `GET /salons/{id}`, `POST /salons/{id}/work-photos/{photoId}/reports` | `workPhotos`; new | customer app: "Our work", and "Something wrong with this photo" |
 | `/salon/public-number…` | new; see "The number customers can call" (V304) | partner app: the question in Salon details, and the card on Today while `needsAnswer` |
 | `GET /salons/{id}`, `GET /bookings/{id}` | `publicPhone`; the booking also `landmark` | customer app: plain text, no call button |
 | `/admin/salon-checks…` | new | admin website: "Salon checks" |
@@ -6076,6 +6112,10 @@ fails) and drops `ix_appointments_shop_closures` (V18) CONCURRENTLY, no longer r
 **V303** (the salon's page): new, empty tables, and three functions of the list made anew with `women_staff` (V299's others stay).
 Rolled back, an older server ignores the tables; someone it switches off keeps her tick and loses it from sight (the list and the page ask
 whether she works).
+
+**V305, V306** (work photos): two new, empty tables, and an index on `files` CONCURRENTLY (as V24). Rolled back, an older server ignores
+them; it can't read a file of the purpose `WORK_PHOTO`, so a shop's own file list and a closing on it would fail for a salon that has some:
+go forward again rather than leave it there.
 
 **V304** (the number for customers): one new, empty table. Rolled back, an older server ignores it and shows no number.
 

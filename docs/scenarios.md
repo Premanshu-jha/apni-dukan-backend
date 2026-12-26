@@ -2328,3 +2328,31 @@ Tests: `PNI` = `PublicNumberIntegrationTest`.
 | 53.9 | A hand-over | The new owner is asked; the old one's number is never shown | PNI `aNewOwner…` | OK-tested |
 | 53.10 | Two phones answer at once | One answer, whole | PNI `ofTwoPhones…` | OK-tested |
 | 53.11 | Redis is down | No number on salons' pages (`OwnerNumbers`), shown on the booking; no code can be sent (503) | read in the code | OK-untested |
+
+## 54. Our work: photos (V305, V306)
+
+Tests: `WPH` = `WorkPhotosIntegrationTest`.
+
+| # | Scenario | Answer / what happens | Tests | Verdict |
+| --- | --- | --- | --- | --- |
+| 54.1 | A photo from the gallery with a place in it | Drawn again without it; seen once checked, with its service and a small copy | WPH `aPhotoIsDrawn…` | OK-tested |
+| 54.2 | Several with one tick; without it; one of them wrong; sent twice | Together; 400; none; once | WPH `severalAtOnce…` | OK-tested |
+| 54.3 | The 12th and 13th at the same moment | One is added, the other 409 `TOO_MANY_PHOTOS` | WPH `twelveStay…` | OK-tested |
+| 54.4 | Show first, another service, remove twice; its service is switched off | His order; the name is left out | WPH `hisOrder…` | OK-tested |
+| 54.5 | A helper; another owner's file; a card's picture; another salon's photo | 403; 400 `CARD_PICTURE_GONE`; 404 | WPH `whoMay…` | OK-tested |
+| 54.6 | A copied photo; he writes to us; we say no; he removes it and sends it again | Why; our team; no second time; 409 `CARD_REFUSED` | WPH `aCopiedPhoto…` | OK-tested |
+| 54.7 | Made with AI | Refused | WPH `onePhotoMade…` | OK-tested |
+| 54.8 | The next photo after we took one off | A person looks | WPH `afterWeTook…` | OK-tested |
+| 54.9 | A picture nobody may see | Locked away; stays when he removes it; nothing else can be added | WPH `aPictureNobody…` | OK-tested |
+| 54.10 | "This is me"; twice; he replies; he removes it and sends it again | Only that photo, at once; `already`; our team reads it; 409 | WPH `thisIsMe…` | OK-tested |
+| 54.11 | The owner's messages and answers after a report | What was said, never who | same | OK-tested |
+| 54.12 | The same said again after we put it back; nudity | We look first; hidden at once, always, with 2 hours, and no picture by surprise | WPH `putBack…` | OK-tested |
+| 54.13 | A person whose earlier report was false | We look first; nudity still hides; another person's word counts | WPH `afterOneFalse…` | OK-tested |
+| 54.14 | "Isn't the salon's work", something else; we can't tell; a mistake of ours | Stays until we looked; off without a mark; undone | WPH `theOtherTwo…` | OK-tested |
+| 54.15 | Two people at the same moment | Hidden once, told once, both kept, the more urgent counts | WPH `twoPeople…` | OK-tested |
+| 54.16 | An eleventh report in a day; a photo nobody is shown; another salon | 429; 404 | WPH `tenReports…` | OK-tested |
+| 54.17 | Our team is told | Email within a minute, again when it failed, once; the admin website; without who | WPH `ourTeam…` | OK-tested |
+| 54.18 | Never sent; removed; decided long ago | Gone after a day, 40 days or a year, 180 days | WPH `whatIsPast…` | OK-tested |
+| 54.19 | The owner leaves; the salon closes | His photos go; rows and files go with it | WPH `aLeavingOwner…`; read in the code | OK-tested |
+| 54.20 | The bigger picture of a hidden photo is open on somebody's phone | Its link works at most 30 more minutes | read in the code | INCONVENIENCE |
+| 54.21 | A photo with somebody under 18 that nobody reports | The AI isn't asked anybody's age: only the tick, our team and reports find it | — | GAP (Pooja, Nikhil) |
