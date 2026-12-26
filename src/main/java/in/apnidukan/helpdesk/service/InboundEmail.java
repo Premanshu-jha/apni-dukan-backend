@@ -35,8 +35,8 @@ import java.util.regex.Pattern;
  * @param automated   an auto-reply, bounce, newsletter or our own email: never a ticket, never answered
  * @param ticketNumber the CLZ number in the subject (a reply to one of our emails), or null
  * @param answerable  a person's new email to us, as far as its headers say: it may make a ticket and get the automatic reply ({@link #answerable})
- * @param senderVerified Cloudflare checked the From address (DMARC pass, in the topmost ARC-Authentication-Results or
- *                    Authentication-Results it added); false means the From may be forged
+ * @param senderVerified Cloudflare checked the From address (DMARC pass for its domain, in the topmost
+ *                    ARC-Authentication-Results or Authentication-Results it added: {@link MailProof}); false means the From may be forged
  */
 public record InboundEmail(String fromAddress, String fromName, String subject, String messageId, String text,
                            int attachments, boolean automated, Long ticketNumber, boolean senderVerified,
@@ -56,8 +56,6 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
     static final int MAX_HTML = 200_000;
     /** The longest address an email column takes. */
     static final int MAX_ADDRESS = 254;
-    /** Who adds the authentication results we trust: Cloudflare's inbound mail servers. */
-    static final String OUR_MX = "mx.cloudflare.net";
     private static final Pattern OUTLOOK = Pattern.compile("(?m)^(-{2,}\\s*Original Message\\s*-{2,}|_{10,})\\s*$");
     private static final Set<String> ROBOTS = Set.of("mailer-daemon", "postmaster", "no-reply", "noreply",
             "do-not-reply", "donotreply", "bounce", "bounces");
@@ -89,7 +87,7 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
             Long number = n.find() ? Long.valueOf(n.group(1)) : null;
             boolean robot = automated(m, address, ourDomain) || address.length() > MAX_ADDRESS;
             return new InboundEmail(address, cut(name, 100), cut(subject, 200), sha256(address + "|" + id.strip()),
-                    cut(text, MAX_TEXT), files[0], robot, number, !truncated && verified(m),
+                    cut(text, MAX_TEXT), files[0], robot, number, !truncated && verified(m, address),
                     !robot && answerable(m, address, subject, ourDomain) && (truncated || !failed(m)));
         } catch (MessagingException | IOException | RuntimeException e) {
             throw new IllegalArgumentException("Not a readable email: " + e.getClass().getSimpleName(), e);
@@ -362,31 +360,31 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
 
     /**
      * Whether Cloudflare proved the From address: the topmost results header of the whole email (of either name;
-     * headers added on the way in sit above everything the sender wrote) is Cloudflare's and says dmarc=pass. Any
-     * results header below it, whatever it claims, was written by the sender. An email cut to its headers (over
+     * headers added on the way in sit above everything the sender wrote) is Cloudflare's and has its DMARC pass for this very domain
+     * ({@link MailProof}). Any results header below it, whatever it claims, was written by the sender. An email cut to its headers (over
      * 1 MB) is never proven: the worker can't keep their order.
+     * @param from the address in the email's From
      */
-    static boolean verified(MimeMessage m) throws MessagingException {
-        return result(m, "pass");
+    static boolean verified(MimeMessage m, String from) throws MessagingException {
+        return MailProof.proves(topmostResults(m), from.substring(from.lastIndexOf('@') + 1));
     }
 
     /** Its own domain says that this isn't from there: a forged From, which gets no answer. Seen as in {@link #verified}. */
     static boolean failed(MimeMessage m) throws MessagingException {
-        return result(m, "fail");
+        return MailProof.fails(topmostResults(m));
     }
 
-    private static boolean result(MimeMessage m, String dmarc) throws MessagingException {
+    /** Null: there is none. */
+    private static String topmostResults(MimeMessage m) throws MessagingException {
         java.util.Enumeration<jakarta.mail.Header> all = m.getAllHeaders();
         while (all.hasMoreElements()) {
             jakarta.mail.Header h = all.nextElement();
             String name = h.getName();
             if (name.equalsIgnoreCase("ARC-Authentication-Results") || name.equalsIgnoreCase("Authentication-Results")) {
-                String top = h.getValue().replaceAll("\\s+", " ").strip().toLowerCase(Locale.ROOT);
-                return top.matches("^(i=\\d+; ?)?" + Pattern.quote(OUR_MX) + ";.*")
-                        && top.matches(".*\\bdmarc=" + dmarc + "\\b.*");
+                return h.getValue();
             }
         }
-        return false;
+        return null;
     }
 
     /** indexOf, ASCII case ignored (positions stay those of the text itself). One pass. */

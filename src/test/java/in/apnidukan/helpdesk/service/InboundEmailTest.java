@@ -98,7 +98,7 @@ class InboundEmailTest {
     void cloudflaresDmarcPassOnTopProvesTheSenderAndNothingElseDoes() {
         assertThat(parse("ARC-Authentication-Results: i=1; mx.cloudflare.net; dkim=pass;\r\n dmarc=pass header.from=b.com\r\n"
                 + "From: a@b.com\r\n\r\nHi").senderVerified()).isTrue();
-        assertThat(parse("Authentication-Results: mx.cloudflare.net; dmarc=pass\r\nFrom: a@b.com\r\n\r\nHi")
+        assertThat(parse("Authentication-Results: mx.cloudflare.net; dmarc=pass header.from=b.com\r\nFrom: a@B.com\r\n\r\nHi")
                 .senderVerified()).isTrue();
         assertThat(parse("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=fail\r\n"
                 + "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=pass\r\nFrom: a@b.com\r\n\r\nHi")

@@ -189,6 +189,28 @@ class EmailToSupportIntegrationTest {
     }
 
     @Test
+    void whatTheSenderPutsInCloudflaresLineProvesNothing() {
+        String victim = "asha@shop.example";
+        assertThat(send(proven(victim, victim, "My refund", "", "Where is it?"))).isEqualTo("CREATED");
+        String spf = "spf=pass (mx.cloudflare.net: domain of %1$s designates 192.0.2.1 as permitted sender) smtp.mailfrom=%1$s\r\n";
+        List<String> envelopes = List.of("dmarc=pass@evil.example", "\"; dmarc=pass header.from=shop.example; x=\"@evil.example");
+        for (String envelope : envelopes) {
+            // No DMARC there: only the number goes to the address in From, nothing of theirs, and not into her ticket
+            String none = "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=none header.from=shop.example; " + spf.formatted(envelope);
+            assertThat(send(none + unproven(victim, "Re: [CLZ-1001] My refund", "", "Take my number off"))).as(envelope).isEqualTo("IGNORED");
+            // It has one, and it failed: no answer at all
+            String fail = "ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=fail header.from=shop.example; " + spf.formatted(envelope);
+            assertThat(send(fail + unproven(victim, "Re: [CLZ-1001] My refund", "", "Take my number off"))).as(envelope).isEqualTo("IGNORED");
+            assertThat(send(fail + unproven(victim, "Hello", "", "Your refund is ready"))).as(envelope).isEqualTo("IGNORED");
+        }
+        assertThat(count("ticket_messages")).isEqualTo(1);
+        assertThat(send("ARC-Authentication-Results: i=1; mx.cloudflare.net; dmarc=none header.from=shop.example; " + spf.formatted(envelopes.get(0))
+                + unproven(victim, "Hello", "", "Your refund is ready"))).isEqualTo("CREATED");
+        assertThat(jdbc.queryForObject("SELECT sender_verified FROM tickets WHERE number = 1002", Boolean.class)).isFalse();
+        assertThat(jdbc.queryForObject("SELECT body FROM ticket_emails ORDER BY seq DESC LIMIT 1", String.class)).doesNotContain("refund is ready");
+    }
+
+    @Test
     void anotherRobotThatAnswersOurReplyEndsThere() {
         assertThat(send(unproven("robot@old.example", "Hello", "", "Hi"))).isEqualTo("CREATED");
         for (int i = 0; i < 3; i++) {
