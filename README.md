@@ -2549,7 +2549,7 @@ A salon's group comes from its own list prices, never from the owner's choice. I
 
 - **The rule** (`PriceGroupRule`): each common service that counts for the salon's kind is compared with its own range; the salon gets
   the middle group, of two the lower. Men's: haircut, beard trim, facial. Parlour: women's haircut, eyebrow threading, clean-up,
-  facial. Unisex, other: all six. Spa: 60-minute body massage, facial. It needs two of them, or the men's haircut or the massage
+  facial. Unisex, other: all six. Spa: 60-minute body massage, then the parlour's four. It needs two of them, or the men's haircut or the massage
   alone; with fewer it has no group and is only in All. Offers don't count, a "from" price counts by its start, ₹0 isn't a price.
 - **Common services** are recognised by their exact names in our service list (`CommonService`), and "Threading" as that list called
   it before; a name the owner typed is never guessed at. "Haircut" uses the men's range, in a beauty parlour the women's; a salon with

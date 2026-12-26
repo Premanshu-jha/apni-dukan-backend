@@ -30,7 +30,7 @@ public enum CommonService {
     private static final List<CommonService> WOMENS = List.of(WOMENS_HAIRCUT, THREADING, CLEAN_UP, FACIAL);
     private static final List<CommonService> UNISEX = List.of(MENS_HAIRCUT, WOMENS_HAIRCUT, BEARD_TRIM, THREADING, CLEAN_UP,
             FACIAL);
-    private static final List<CommonService> SPA = List.of(MASSAGE, FACIAL);
+    private static final List<CommonService> SPA = List.of(MASSAGE, WOMENS_HAIRCUT, THREADING, CLEAN_UP, FACIAL);
 
     private final String inOurList;
     private final String before;

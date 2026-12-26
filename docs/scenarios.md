@@ -2261,6 +2261,7 @@ Tests: `PGI` = `PriceGroupIntegrationTest`, `PGR` = `PriceGroupRuleTest`, `PGS` 
 | 51.4 | Kids, bridal, packages, a price of ₹0 | Don't count | PGR `onlyWhatCounts…` | OK-tested |
 | 51.5 | "Threading" from before; "Hair cut", "Ladies haircut", "Haircut and beard" typed by the owner; a 90-minute massage | Eyebrow threading; none of these counts | PGR `onlyTheExactNames…` | OK-tested |
 | 51.5b | "Haircut" in a men's, unisex or other salon; in a parlour; with "Women's haircut" beside it | The men's range; the women's; both count | PGR `aHaircutIsAMans…` | OK-tested |
+| 51.5c | A spa: all five; only the massage; two without it; one without it; a men's haircut | Each in its own range, the middle one; enough alone; a group; none; doesn't count. `missing`: massage, women's haircut, threading, clean-up, facial, in this order | PGR `aSpaCounts…` | OK-tested |
 | 51.6 | A salon whose services have names of its own, or in Hindi or Telugu | No group: only in All, and `missing` says what to add from our list | PGR `onlyTheExactNames…` | INCONVENIENCE (Padma's rule: never guess) |
 | 51.7 | The owner looks before sending the salon | The group, each service with its range; nothing is kept yet | PGI `theOwnerReads…` | OK-tested |
 | 51.8 | A bridal specialist | No group, `bridalOnly` | same | OK-tested |

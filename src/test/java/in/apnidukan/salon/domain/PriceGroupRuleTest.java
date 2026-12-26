@@ -73,6 +73,24 @@ class PriceGroupRuleTest {
     }
 
     @Test
+    void aSpaCountsTheMassageAndTheParloursFourEachInItsOwnRange() {
+        Result massage = of(SPA_WELLNESS, "Body massage, 60 minutes", 1600);
+        assertThat(massage.missing()).extracting(CommonService::inOurList).containsExactly("Women's haircut", "Eyebrow threading",
+                "Face clean-up", "Facial");
+        assertThat(PriceGroupRule.of(SPA_WELLNESS, List.of(), HYDERABAD).missing()).extracting(CommonService::inOurList)
+                .containsExactly("Body massage, 60 minutes", "Women's haircut", "Eyebrow threading", "Face clean-up", "Facial");
+        Result all = of(SPA_WELLNESS, "Facial", 900, "Face clean-up", 600, "Eyebrow threading", 120, "Women's haircut", 1200,
+                "Body massage, 60 minutes", 1600);
+        assertThat(all.counted()).extracting(PriceGroupRule.Counted::group).containsExactly(MID, HIGHER, HIGHER, MID, POCKET);
+        assertThat(all.group()).isEqualTo(MID);
+        assertThat(all.missing()).isEmpty();
+        // Without the massage two of the others are needed, and a man's haircut or beard doesn't count
+        assertThat(of(SPA_WELLNESS, "Facial", 900, "Eyebrow threading", 40).group()).isEqualTo(POCKET);
+        assertThat(of(SPA_WELLNESS, "Women's haircut", 500).group()).isNull();
+        assertThat(of(SPA_WELLNESS, "Haircut", 300, "Beard trim", 200).counted()).isEmpty();
+    }
+
+    @Test
     void onlyWhatCountsForItsKindAndNeverKidsBridalPackagesOrAPriceOfNothing() {
         assertThat(of(MENS_SALON, "Haircut", 150, "Threading", 500, "Women's haircut", 5000).counted()).hasSize(1);
         assertThat(of(UNISEX_SALON, "Kids haircut", 100, "Bridal make-up", 9000, "Haircut and beard", 200, "Bridal trial", 500,
