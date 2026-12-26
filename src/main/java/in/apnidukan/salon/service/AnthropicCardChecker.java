@@ -56,6 +56,8 @@ final class AnthropicCardChecker implements CardChecker {
     private static final String SYSTEM = resource("system.txt").strip();
     private static final JsonNode PICTURE = JSON.readTree(resource("picture.json"));
     private static final JsonNode WORDS = JSON.readTree(resource("words.json"));
+    private static final JsonNode WORK_PHOTO = JSON.readTree(resource("work-photo.json"));
+    private static final String CHILD = "clearlyChild";
 
     /** @param effort what to ask of the model's effort; blank: nothing */
     record Model(String name, String effort) {
@@ -79,11 +81,20 @@ final class AnthropicCardChecker implements CardChecker {
 
     @Override
     public Report check(boolean bigger, byte[] picture, String words) {
+        return ask(bigger, picture, words, false);
+    }
+
+    @Override
+    public Report checkWork(boolean bigger, byte[] picture) {
+        return ask(bigger, picture, null, true);
+    }
+
+    private Report ask(boolean bigger, byte[] picture, String words, boolean work) {
         HttpRequest request = HttpRequest.newBuilder(endpoint).timeout(timeout)
                 .header("content-type", "application/json")
                 .header("x-api-key", key)
                 .header("anthropic-version", "2023-06-01")
-                .POST(HttpRequest.BodyPublishers.ofString(body(bigger ? second : first, picture, words),
+                .POST(HttpRequest.BodyPublishers.ofString(body(bigger ? second : first, picture, words, work),
                         StandardCharsets.UTF_8))
                 .build();
         HttpResponse<String> answer;
@@ -130,7 +141,7 @@ final class AnthropicCardChecker implements CardChecker {
         }
     }
 
-    String body(Model model, byte[] picture, String words) {
+    String body(Model model, byte[] picture, String words, boolean work) {
         ObjectNode root = JSON.createObjectNode();
         root.put("model", model.name());
         root.put("max_tokens", MAX_TOKENS);
@@ -139,7 +150,7 @@ final class AnthropicCardChecker implements CardChecker {
         if (!model.effort().isBlank()) {
             output.put("effort", model.effort());
         }
-        output.putObject("format").put("type", "json_schema").set("schema", schema(picture != null, words != null));
+        output.putObject("format").put("type", "json_schema").set("schema", schema(picture != null, words != null, work));
         ArrayNode content = root.putArray("messages").addObject().put("role", "user").putArray("content");
         if (picture != null) {
             content.addObject().put("type", "image").putObject("source").put("type", "base64")
@@ -152,7 +163,7 @@ final class AnthropicCardChecker implements CardChecker {
         return root.toString();
     }
 
-    private static ObjectNode schema(boolean picture, boolean words) {
+    private static ObjectNode schema(boolean picture, boolean words, boolean work) {
         ObjectNode schema = JSON.createObjectNode();
         schema.put("type", "object");
         ObjectNode parts = schema.putObject("properties");
@@ -164,6 +175,10 @@ final class AnthropicCardChecker implements CardChecker {
         if (words) {
             parts.set("words", WORDS);
             required.add("words");
+        }
+        if (work) {
+            parts.set(CHILD, WORK_PHOTO);
+            required.add(CHILD);
         }
         schema.put("additionalProperties", false);
         return schema;
@@ -196,7 +211,8 @@ final class AnthropicCardChecker implements CardChecker {
                     throw new UnusableException("a part is missing", in, out);
                 }
                 return new Report(new CardFacts(picture ? part(said.path("picture"), CardPart.PICTURE) : null,
-                        words ? part(said.path("words"), CardPart.WORDS) : null), in, out);
+                        words ? part(said.path("words"), CardPart.WORDS) : null,
+                        level(said, CHILD) == Level.YES), in, out);   // only a plain yes: a person looks then
             }
         }
         throw new UnusableException("no answer in it", in, out);

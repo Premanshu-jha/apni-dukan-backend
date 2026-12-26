@@ -513,6 +513,27 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
     // ---------- children (Nikhil's S6) ----------
 
     @Test
+    void whereTheAiSeesAChildAPersonLooksAndNothingIsRefusedByItself() throws IOException {
+        ai = asked -> new CardFacts(Part.clear(CardPart.PICTURE), null, true);
+        ok(add(uploaded(TestPictures.jpeg(1)), haircut));
+        checks.runOnce();
+        assertThat(ASKED).as("the smaller model's word is enough for that").hasSize(1);
+        assertThat(field(photo(mine(), 0), "state")).isEqualTo("CHECKING");
+        assertThat(shown()).isEmpty();
+        assertThat(told(owner)).isEmpty();
+        Object forTeam = team().get(0);
+        assertThat(field(forTeam, "check")).isEqualTo("CHILD_SEEN");
+        decide(field(forTeam, "id"), "BACK", null);
+        assertThat(shown()).hasSize(1);
+
+        ok(add(uploaded(TestPictures.jpeg(2)), haircut));
+        checks.runOnce();
+        decide(field(team().get(0), "id"), "OFF", "UNDER_18");
+        assertThat(shown()).hasSize(1);
+        assertThat(field(photo(mine(), 1), "reason")).isEqualTo("UNDER_18");
+    }
+
+    @Test
     void noPhotoOfAHaircutForChildren() throws IOException {
         UUID kids = service(salon, "Kids haircut", 15_000, 5);
         Reply no = add(uploaded(TestPictures.jpeg(1)), kids);

@@ -170,7 +170,7 @@ public class PageCheckJob {
         }
         CardChecker.Report said;
         try {
-            said = ai.check(second, picture, t.words());
+            said = t.check().words() ? ai.check(second, null, t.words()) : ai.checkWork(second, picture);
         } catch (CardChecker.NoAnswerException e) {
             budget.noAnswer(held.get(), e.maybeBilled());
             if (e.problem() != null) {
@@ -205,6 +205,8 @@ public class PageCheckJob {
                     checks.toPerson(t, WhyPerson.QR_CODE, now());
                 } else if (o.madeWithAi()) {
                     verdicts.refused(t, by, CardRefusal.MADE_WITH_AI);
+                } else if (said.facts().child()) {
+                    checks.toPerson(t, WhyPerson.CHILD_SEEN, now());   // nobody sees it until a person has looked
                 } else {
                     verdicts.passed(t, by);
                 }

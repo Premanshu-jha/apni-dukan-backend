@@ -15,6 +15,11 @@ public interface CardChecker {
      */
     Report check(boolean second, byte[] picture, String words);
 
+    /** The same of a photo of a salon's work, and whether somebody in it is clearly a child ({@link CardFacts#child}): one question, one answer. */
+    default Report checkWork(boolean second, byte[] picture) {
+        return check(second, picture, null);
+    }
+
     /** @param inputTokens as billed */
     record Report(CardFacts facts, long inputTokens, long outputTokens) {
     }

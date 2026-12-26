@@ -131,6 +131,23 @@ class AnthropicCardCheckerTest {
         }
     }
 
+    /** Asked of a work photo only: a card may show a child's first haircut. Only a plain yes counts. */
+    @Test
+    void whetherSomebodyIsClearlyAChildIsAskedOfAWorkPhotoOnly() {
+        body = answer(plain("picture"), null);
+        assertThat(checker.check(false, PHOTO, null).facts().child()).isFalse();
+        assertThat(asked.get()).doesNotContain("clearlyChild");
+        assertThat(checker.checkWork(false, PHOTO).facts().child()).as("no answer to it isn't a yes").isFalse();
+        JsonNode schema = JSON.readTree(asked.get()).path("output_config").path("format").path("schema");
+        assertThat(schema.path("properties").propertyNames()).containsExactlyInAnyOrder("picture", "clearlyChild");
+        assertThat(schema.path("required").size()).isEqualTo(2);
+
+        String both = JSON.writeValueAsString(JSON.createObjectNode().put("clearlyChild", "yes").set("picture", plain("picture")));
+        body = JSON.writeValueAsString(JSON.createObjectNode().put("stop_reason", "end_turn").set("content", JSON.createArrayNode()
+                .add(JSON.createObjectNode().put("type", "text").put("text", both))));
+        assertThat(checker.checkWork(true, PHOTO).facts().child()).isTrue();
+    }
+
     @Test
     void anOddAnswerIsNeverANo() {
         ObjectNode picture = plain("picture");
