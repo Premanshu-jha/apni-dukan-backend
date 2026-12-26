@@ -152,7 +152,7 @@ class DirectionsIntegrationTest extends SalonPageTestBase {
     }
 
     @Test
-    void tenAnHourForAPerson() {
+    void tenADayForAPerson() {
         yes(asha);
         for (int i = 0; i < 10; i++) {
             ok(way(0.01, asha));
@@ -170,11 +170,39 @@ class DirectionsIntegrationTest extends SalonPageTestBase {
     void theDaysCapHoldsForManyAtOnceAndARefusalUsesNothingUp() throws Exception {
         List<UUID> people = java.util.stream.IntStream.range(0, 10).mapToObj(i -> person()).toList();
         people.forEach(this::yes);
+        people.forEach(this::comesToday);
         List<Integer> answers = people.parallelStream().map(p -> way(0.005, p).status()).toList();
         assertThat(answers.stream().filter(s -> s == 200).count()).isEqualTo(4);
         assertThat(answers.stream().filter(s -> s == 429).count()).isEqualTo(6);
         assertThat(CALLS.get()).as("asked of Google").isEqualTo(4);
         assertThat(redis.keys("rl:directions-user:*").stream().mapToInt(k -> Integer.parseInt(redis.opsForValue().get(k))).sum()).isEqualTo(4);
         ok(way(0.01, people.get(0)));   // the other kind goes on
+    }
+
+    /** Nikhil's S8: a few accounts can't take the way from everybody who must find their salon now. */
+    @Test
+    void halfOfTheDaysWaysAreForWhoComesToday() {
+        for (int i = 0; i < 2; i++) {
+            UUID looking = person();
+            yes(looking);
+            ok(way(0.005, looking));
+        }
+        yes(asha);
+        Reply over = way(0.005, asha);
+        assertThat(over.code()).isEqualTo("DIRECTIONS_LIMIT");
+        comesToday(asha);
+        ok(way(0.005, asha));
+        ok(way(0.005, asha));
+        assertThat(way(0.005, asha).code()).as("the whole day's are used").isEqualTo("DIRECTIONS_LIMIT");
+        assertThat(CALLS.get()).isEqualTo(4);
+    }
+
+    private int booked;
+
+    private void comesToday(UUID who) {
+        java.sql.Timestamp start = java.sql.Timestamp.from(NOW.plusSeconds(3_600 + 1_800L * booked));
+        jdbc.update("INSERT INTO appointments (id, booking_no, shop_id, staff_id, customer_id, kind, status, starts_at, ends_at, start_code, "
+                + "created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'BOOKING', 'CONFIRMED', ?, ?::timestamptz + interval '30 minutes', "
+                + "'1234', ?, now(), now())", UUID.randomUUID(), "D%06d".formatted(++booked), salon, lakshmi, who, start, start, who);
     }
 }

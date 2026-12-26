@@ -9,6 +9,7 @@ import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.salon.api.DirectionsViews.GoogleYes;
 import in.apnidukan.salon.api.DirectionsViews.Mode;
 import in.apnidukan.salon.api.DirectionsViews.Way;
+import in.apnidukan.salon.domain.SalonTime;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.DirectionsYesStore;
 import org.slf4j.Logger;
@@ -35,8 +36,8 @@ import java.util.concurrent.Semaphore;
  * two-wheeler. Where they are and the way itself are only passed on: not stored, not kept for the next one who asks, in no log.
  *
  * <p>Google asks money past a free amount each month, so before it is asked, in this order: the customer's yes; everybody's count of
- * the day for that kind of way (Google's day, which starts at midnight Pacific time); this person's, {@value #PER_HOUR} an hour and
- * {@value #PER_DAY} a day; and at most {@value #AT_ONCE} questions at once on one server, so a slow Google holds no more threads than
+ * the day for that kind of way (Google's day, which starts at midnight Pacific time), half of which is kept for people who have a booking
+ * at that salon today, so a few accounts can't take the way from who must find it now; this person's, {@value #PER_DAY} a day; and at most {@value #AT_ONCE} questions at once on one server, so a slow Google holds no more threads than
  * that. The counts are in Redis, for all servers; while it is down nobody is asked for (503 SERVICE_BUSY). No database
  * transaction is open while Google is asked.
  */
@@ -46,8 +47,7 @@ public class Directions {
     static final int WALK_UNDER_METRES = 1_000;
     /** Further than anybody goes to a salon. */
     static final int FURTHEST_METRES = 100_000;
-    static final int PER_HOUR = 10;
-    static final int PER_DAY = 30;
+    static final int PER_DAY = 10;
     static final int AT_ONCE = 20;
     private static final ZoneId GOOGLE_ZONE = ZoneId.of("America/Los_Angeles");
     private static final int AHEAD = 50;
@@ -131,7 +131,7 @@ public class Directions {
             throw unavailable();
         }
         try {
-            count(userId, mode);
+            count(userId, mode, comesToday(userId, salonId));
             GoogleRoutes.Route r = google.find(lat, lng, toLat, toLng, mode, language).orElseThrow(Directions::noRoute);
             return new Way(mode, r.metres(), r.seconds(), r.line(), r.warnings(), straight, bearing(lat, lng, toLat, toLng));
         } catch (GoogleRoutes.NoAnswer e) {
@@ -150,33 +150,46 @@ public class Directions {
     }
 
     /** One question to Google. Counted also when it then fails: Google may have counted it. A refusal here uses nothing up. */
-    private void count(UUID userId, Mode mode) {
+    private void count(UUID userId, Mode mode, boolean comesToday) {
         int most = mode == Mode.WALK ? walksPerDay : twoWheelersPerDay;
         if (most <= 0) {
             throw off();
         }
-        String everybody = "directions-day:" + mode + ":" + LocalDate.now(clock.withZone(GOOGLE_ZONE));
-        if (limits.current(everybody) >= most) {
+        String today = mode + ":" + LocalDate.now(clock.withZone(GOOGLE_ZONE));
+        String everybody = "directions-day:" + today;
+        String looking = "directions-looking:" + today;   // of them, those without a booking there today
+        int mostLooking = (most + 1) / 2;
+        if (limits.current(everybody) >= most || !comesToday && limits.current(looking) >= mostLooking) {
             throw limit(untilGooglesMidnight());
         }
-        String hour = "directions-hour:" + userId;
         String day = "directions-user:" + userId;
-        if (!limits.tryHit(hour, PER_HOUR, Duration.ofHours(1))) {
-            limits.giveBack(hour);
-            throw limit(limits.secondsLeft(hour));
-        }
         if (!limits.tryHit(day, PER_DAY, Duration.ofDays(1))) {
             limits.giveBack(day);
-            limits.giveBack(hour);
             throw limit(limits.secondsLeft(day));
         }
-        if (limits.hit(everybody, Duration.ofHours(25)) > most) {   // others came between the look and this
-            limits.giveBack(everybody);
+        // Others may have come between the look above and these
+        if (!comesToday && limits.hit(looking, Duration.ofHours(25)) > mostLooking) {
+            limits.giveBack(looking);
             limits.giveBack(day);
-            limits.giveBack(hour);
+            log.warn("Directions: today's {} {} ways for people without a booking are used up", mostLooking, mode);
+            throw limit(untilGooglesMidnight());
+        }
+        if (limits.hit(everybody, Duration.ofHours(25)) > most) {
+            limits.giveBack(everybody);
+            if (!comesToday) {
+                limits.giveBack(looking);
+            }
+            limits.giveBack(day);
             log.warn("Directions: today's {} {} ways are used up", most, mode);
             throw limit(untilGooglesMidnight());
         }
+    }
+
+    private boolean comesToday(UUID userId, UUID salonId) {
+        Instant now = clock.instant();
+        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
+        return appointments.forCustomer(userId, true, now, null, AHEAD).stream().anyMatch(a -> a.shopId().equals(salonId)
+                && LocalDate.ofInstant(a.startsAt(), SalonTime.ZONE).equals(today));
     }
 
     private long untilGooglesMidnight() {
