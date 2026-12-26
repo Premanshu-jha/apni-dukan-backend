@@ -391,17 +391,17 @@ class SalonPhotosAndLevelIntegrationTest {
     }
 
     @Test
-    void theNewAppNeedsTwoInsidePhotosAndALevelBeforeSubmitAndTodaysAppSubmitsAsBefore() {
+    void theNewAppNeedsTwoInsidePhotosBeforeSubmitButNoLevelAndTodaysAppSubmitsAsBefore() {
         assertThat(insides(List.of(inside.get(0))).status()).isEqualTo(200);
         edit(Map.of("category", "UNISEX_SALON"));
         Reply one = submit();
         assertThat(field(one.body(), "code")).as(one.text()).isEqualTo("PHOTOS_REQUIRED");
         assertThat(one.text()).contains("insidePhotoFileIds");
         assertThat(insides(inside).status()).isEqualTo(200);
-        Reply noLevel = submit();
-        assertThat(field(noLevel.body(), "code")).as(noLevel.text()).isEqualTo("REGISTRATION_INCOMPLETE");
-        assertThat(((Map<?, ?>) field(noLevel.body(), "details")).keySet()).isEqualTo(java.util.Set.of("level"));
-        edit(Map.of("level", "NEIGHBOURHOOD"));
+        // Its prices say its group now: no level is needed, and one an older app sends is kept
+        assertThat(field(submit().body(), "status")).isEqualTo("PENDING_VISIT");
+        jdbc.update("UPDATE shops SET status = 'DRAFT' WHERE id = ?", salon);
+        assertThat(field(edit(Map.of("level", "NEIGHBOURHOOD")).body(), "level")).isEqualTo("NEIGHBOURHOOD");
         assertThat(field(submit().body(), "status")).isEqualTo("PENDING_VISIT");
 
         // An app from before: no kind, no level, no inside photos
@@ -409,6 +409,29 @@ class SalonPhotosAndLevelIntegrationTest {
         assertThat(insides(List.of()).status()).isEqualTo(200);
         Reply old = submit();
         assertThat(field(old.body(), "status")).as(old.text()).isEqualTo("PENDING_VISIT");
+    }
+
+    @Test
+    void aBrandIsAskedForByItsNamesAloneAndABlankNameSaysTheSalonIsOfNone() {
+        Reply half = patch(Map.of("brandName", "Looks"));
+        assertThat(half.status()).isEqualTo(400);
+        assertThat(half.text()).contains("branchName");
+        Reply asked = edit(Map.of("brandName", "Looks", "branchName", "Kondapur"));
+        assertThat(field(asked.body(), "levelRequested")).isEqualTo("CITY_BRAND");   // as our team's page knows a brand
+        assertThat(field(asked.body(), "brandName")).isEqualTo("Looks");
+        assertThat(field(asked.body(), "level")).isNull();
+
+        Reply none = edit(Map.of("brandName", ""));
+        assertThat(field(none.body(), "levelRequested")).isNull();
+        assertThat(field(none.body(), "brandName")).isNull();
+        assertThat(field(none.body(), "branchName")).isNull();
+        // An approved brand goes the same way
+        UUID brand = UUID.randomUUID();
+        jdbc.update("INSERT INTO brands (id, name, name_key, created_at) VALUES (?, 'Looks', 'looks', now())", brand);
+        jdbc.update("UPDATE shops SET level = 'BIG_BRAND', brand_id = ?, brand_name = 'Looks', branch_name = 'Kondapur' "
+                + "WHERE id = ?", brand, salon);
+        assertThat(field(edit(Map.of("brandName", " ")).body(), "level")).isNull();
+        assertThat(jdbc.queryForObject("SELECT brand_id FROM shops WHERE id = ?", UUID.class, salon)).isNull();
     }
 
     // ---------- photos: our team ----------

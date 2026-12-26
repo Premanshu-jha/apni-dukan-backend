@@ -1403,8 +1403,9 @@ class SalonScaleIntegrationTest {
         STATEMENTS.set(0);
         new TransactionTemplate(transactions).executeWithoutResult(s ->
                 shopListeners.forEach(l -> l.locationChanged(salon)));
-        // The shop (one read) and the rewrite (one statement), whatever the number of bookings
-        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(3);
+        // The shop (one read) and the rewrite (one statement), whatever the number of bookings; and the price group, which
+        // another city may change (its lock, the salon, ranges, prices, state, and saving its first one)
+        assertThat(STATEMENTS.get()).isLessThanOrEqualTo(3 + 7);
 
         var card = shopDirectory.find(salon).orElseThrow();
         for (UUID b : bookings) {
