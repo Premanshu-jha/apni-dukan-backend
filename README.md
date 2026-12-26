@@ -2601,7 +2601,8 @@ salon's setup; their links are one read together with the page's other photos, a
   counts; `CANT_TELL` (stays off, no mark). 409 `PHOTO_OVER`. `GET …/taken-off`: the last 30 days, `BACK` undoes one. `POST …/{id}/lock`. `GET
   /admin/salon-checks/salons/{shopId}/photos`: one salon's. The super admins get an email within a minute, at any hour.
 - **A link** given before a photo was hidden works until it runs out, 30 minutes at most.
-- **What goes when:** a photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
+- **What goes when:** one that was refused or taken off, 30 days after that decision, from storage too, also when he took it away or
+  the salon closed before; while he or a customer has something open about it, it stays until we decided. A photo he takes away, at once (its bytes a year later, as every file's); its row after 40 days, or a year when something
   was wrong with it, so that the same picture can't come back; what customers told us, 180 days after we decided, and with their account; all
   of it with the salon, or with an owner who leaves (the tick was his).
 
@@ -2621,17 +2622,28 @@ account or the salon.
 ### The number customers can call (V304)
 
 "Which number can customers call?" The owner chooses the number he signs in with, or another one. Which number customers are shown is one
-rule, `PublicNumberRule.shown`, and nothing else decides it: **with his agreement to a partner policy that says every customer sees it
+rule, `PublicNumberRule.of`, and nothing else decides it: **with his agreement to a partner policy that says every customer sees it
 (`POLICY_PUBLIC_NUMBER_VERSION`; kept in `policy_consents` as every consent: when, which version, from where) and his answer, that number.
-Else as before this version**: none, or his own if he had asked for it with "Show my number"; and the salon goes on taking bookings.
-Change that last sentence there once the advocate has answered.
+Else none, and no new online bookings** (rule 5(3)(a) of the E-Commerce Rules: whoever books must see it before).
+
+**No number, no new online bookings** (`NumberNeeded`). It works like a pause without an end: the salon isn't in the lists or their counts, its
+page opens from a link and says `notTakingBookings`, a booking is refused (409 `SALON_NOT_BOOKABLE`), no come-back reminder goes; walk-ins, its
+own tools and bookings already made go on, also moving one. With a confirmed number it takes bookings again at once. Read live with each
+list and booking, by keys: nothing runs when an answer, a consent, an owner or the day changes.
+
+- **From when.** A salon approved once the policy is in force (`POLICY_PUBLIC_NUMBER_VERSION` not later than `POLICY_PARTNER_VERSION`): from its
+  approval. One that was live before (`salon_number_grace`): from `POLICY_NUMBER_NEEDED_FROM`, midnight in India, at least 7 days after the
+  policy (an earlier day counts as that one; `NumberNeed`). **Set it, never later than the day the public can book**; not set, those go on
+  without, with a warning in the log. Until its day such a salon is as before: "Show my number" counts, and it takes bookings.
+- **Changing it later:** the old number shows until the new one is confirmed, and bookings go on. A new owner hasn't answered: off until he does.
 
 `GET /salons/{id}` has it as `publicPhone` (and as `phone`, for older apps), `GET /bookings/{id}` as `publicPhone`, with `landmark`: 10
-digits, or 0 and 10 digits for a landline. One person sees at most 100 salons' numbers a day on salons' pages.
+digits, or 0 and 10 digits for a landline. It is always there, as whoever books must see it; only numbers
+of the rule of before ("Show my number") end at 100 salons a person a day.
 
 | Call | The owner only (403 `OWNER_ONLY`), from sign-up on |
 | --- | --- |
-| `GET /salon/public-number` | `{needsAnswer, sameAsSignIn, number, landline, waiting: {number, landline} or null, refused, signInNumber, shown}`. `needsAnswer`: the card on Today; `shown`: customers see it (he answered and agreed) |
+| `GET /salon/public-number` | `{needsAnswer, sameAsSignIn, number, landline, waiting: {number, landline} or null, refused, signInNumber, shown, bookings, stopsOn}`. `bookings`: `ON`, `STOP_ON_A_DAY` (from `stopsOn`, a date, not without a number) or `STOPPED` (off until one shows). `needsAnswer`: the card on Today; `shown`: customers see it (he answered and agreed) |
 | `PUT /salon/public-number` | `{sameAsSignIn: true}`: at once. `{number}`: a code by SMS, again when sent again. `{number, landline: true}`: our team calls once. What customers see stays until it is confirmed. 400 `INVALID_PHONE`; 429 `TOO_MANY_CODES` with `Retry-After` (5 a day for an account, and the codes' own limits) |
 | `POST /salon/public-number/confirm` | `{code}`. 400 `WRONG_CODE`, `CODE_EXPIRED`; 409 `NOTHING_TO_CONFIRM`; 429 `TOO_MANY_ATTEMPTS` |
 | `GET /admin/salon-checks/numbers` | our team: landlines to call, `[{shopId, salonName, shopCode, number, since}]` |
@@ -3636,8 +3648,9 @@ role check.
 Customers see how busy a salon is before they open it, the way BookMyShow shows showtimes:
 
 - **Each salon card** (`GET /salons`) has `load: {date, level, nextFree, nextFreeTime}`:
-  - `level` `MANY` ("Many free times"): less than half of the day's bookable working time is taken.
-  - `FILLING` ("Filling fast"): half or more is taken, and a start is still free.
+  - `level` `MANY` ("Many free times"): less than three quarters of the day's bookable working time is taken.
+  - `FILLING` ("Filling fast"): three quarters or more is taken, and a start is still free. Until V309 it was half, which
+    said more than was true.
   - `FULL` ("Full today"): no start is free for even the salon's shortest service.
   - `date` is today while today still has bookable time; after closing (or on a closed day) it is the next day the
     salon works, so the label is about that day ("Tomorrow: Many free times").
@@ -4899,7 +4912,8 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `GET /bookings/{id}`, `POST /bookings/{id}/rating` | `priceQuestion`; `paidMore` | customer app: the price box under the stars, while `priceQuestion` isn't null. **Not before the backend is live:** an older server refuses `paidMore` |
 | `POST /files` (`WORK_PHOTO`), `/salon/page/photos…` | new; see "Our work" (V305) | partner app: "Our work" |
 | `GET /salons/{id}`, `POST /salons/{id}/work-photos/{photoId}/reports` | `workPhotos`; new | customer app: "Our work", and "Something wrong with this photo" |
-| `/salon/public-number…` | new; see "The number customers can call" (V304) | partner app: the question in Salon details, and the card on Today while `needsAnswer` |
+| `/salon/public-number…` | new; see "The number customers can call" (V304) | partner app: the question in Salon details, and the card on Today while `needsAnswer`, with `bookings` and `stopsOn` |
+| `GET /salons/{id}` | `notTakingBookings` also without a number for customers | none: today's words |
 | `GET /salons/{id}`, `GET /bookings/{id}` | `publicPhone`; the booking also `landmark` | customer app: plain text, no call button |
 | `/admin/salon-checks…` | new | admin website: "Salon checks" |
 
@@ -5955,6 +5969,7 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `SALON_LIST_AT_ONCE`, `SALON_LIST_SECONDS` | 10, 1 | `GET /salons/list`: reads at once on one server, and the longest one may take (then 503) |
 | `SALON_LIST_PAGES_PER_MINUTE`, `SALON_LIST_PAGES_PER_DAY` | 60, 400 | Its pages for one person (then 429) |
 | `POLICY_PUBLIC_NUMBER_VERSION` | none | The partner policy's date from which every customer sees the number the owner chose, once he agreed and chose; none: as before. The same date as `POLICY_PARTNER_VERSION` on the day those words go live, and left so afterwards |
+| `POLICY_NUMBER_NEEDED_FROM` | none | The day (YYYY-MM-DD) from which a salon that was live before needs a number customers can call to take online bookings: at least 7 days after `POLICY_PUBLIC_NUMBER_VERSION`, never later than the day the public can book; none: those go on without |
 | `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. Its free times don't wait for it. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |
 | `SALON_WEB_PAGE_PER_MINUTE` | 1200 | Pages worked out a minute, all together (then 429). The website keeps answers 1 to 5 minutes, so this is far more people |
@@ -6118,6 +6133,9 @@ Rolling back with a partner app out that sends `lateBookingId`: that walk-in is 
 **V295** (walk-ins with an invitation): a column with a constant default on `shop_invites` (no rewrite). An older server ignores it:
 invitations accepted while it runs give no walk-in access. **Rolling back** to a server from before V295 with a partner app out that
 sends `walkIns`: every invitation sent with it is refused (400), so the partner app goes back first.
+
+**V309** (a number for customers): a new table with the salons approved so far, and an index on the few refused work photos. An older server
+ignores both, so while it runs, or after a rollback, a salon without a number takes bookings.
 
 **V308** (no ads, no link or Call on cards): empties `salon_ad_seen` and `salon_ad_hides`, deletes the cards of kind `NEW_PEOPLE` with
 their reports and checks (a refusal goes on counting), empties the links, and narrows the kinds in a check on `salon_cards` (a small

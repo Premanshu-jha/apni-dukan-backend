@@ -2280,11 +2280,11 @@ Tests: `SPG` = `SalonPageIntegrationTest`.
 
 ## 53. The number customers can call (V304)
 
-Tests: `PNI` = `PublicNumberIntegrationTest`.
+Tests: `PNI` = `PublicNumberIntegrationTest`, `NNI` = `NumberNeededIntegrationTest`.
 
 | # | Scenario | Answer / what happens | Tests | Verdict |
 | --- | --- | --- | --- | --- |
-| 53.1 | The owner never answered | As before: no number (or his own by "Show my number"), and bookings go on | PNI `withoutAnAnswer…` | OK-tested |
+| 53.1 | The owner never answered, and no policy that asks him is in force | As before: no number (or his own by "Show my number"), and bookings go on | PNI `withoutAnAnswer…` | OK-tested |
 | 53.2 | He answered, but agreed only to the old policy; then to the new one | Not shown; shown, also on the booking and to older apps | PNI `theSignInNumber…` | OK-tested |
 | 53.3 | He changes the number he signs in with | The new one is shown | same | OK-tested |
 | 53.4 | Another number: before its code, a wrong code, the right one, twice | The old one stays; 400 `WRONG_CODE`; shown; 409 `NOTHING_TO_CONFIRM` | PNI `anotherNumber…` | OK-tested |
@@ -2294,7 +2294,13 @@ Tests: `PNI` = `PublicNumberIntegrationTest`.
 | 53.8 | Nothing, both, a wrong number; a helper; a customer in our team's list | 400; 403 | PNI `whatIsRefused…` | OK-tested |
 | 53.9 | A hand-over | The new owner is asked; the old one's number is never shown | PNI `aNewOwner…` | OK-tested |
 | 53.10 | Two phones answer at once | One answer, whole | PNI `ofTwoPhones…` | OK-tested |
-| 53.11 | Redis is down | No number on salons' pages (`OwnerNumbers`), shown on the booking; no code can be sent (503) | read in the code | OK-untested |
+| 53.11 | Redis is down | The chosen number is shown, one of "Show my number" isn't (`OwnerNumbers`); no code can be sent (503) | read in the code | OK-untested |
+| 53.12 | A salon that was live before: until its day, at midnight in India, then without a number | As before, told the date; not in the lists nor their counts, its page says it takes no bookings, 409 `SALON_NOT_BOOKABLE`, "not taking bookings" among the saved; bookings made stay | NNI `aSalonLiveBefore…` | OK-tested |
+| 53.13 | It agrees, then chooses; later wants another number; gets a new owner | Off, on at once; on meanwhile; off | NNI `aSalonLiveBefore…` | OK-tested |
+| 53.14 | A new salon is approved without a number; had "Show my number"; its landline waits for our call | Off from the start; doesn't count; on once we called | NNI `aNewSalon…` | OK-tested |
+| 53.15 | The day is set too early, or not at all; the policy isn't in force | Seven days after the policy; only new salons; nobody | `NumberNeedTest` | OK-tested |
+| 53.16 | Somebody looks at her 101st salon of the day | The chosen number is there all the same | NNI `whoeverBooks…` | OK-tested |
+| 53.17 | An older partner app, which can't ask the question | A new salon can't take bookings before its owner updates the app | — | INCONVENIENCE |
 
 ## 54. Our work: photos (V305, V306)
 
@@ -2320,6 +2326,7 @@ Tests: `WPH` = `WorkPhotosIntegrationTest`.
 | 54.16 | An eleventh report in a day; a photo nobody is shown; another salon | 429; 404 | WPH `tenReports…` | OK-tested |
 | 54.17 | Our team is told | Email within a minute, again when it failed, once; the admin website; without who | WPH `ourTeam…` | OK-tested |
 | 54.18 | Never sent; removed; decided long ago | Gone after a day, 40 days or a year, 180 days | WPH `whatIsPast…` | OK-tested |
+| 54.22 | Refused, taken off, taken away by him after a refusal; he wrote to us about one | From storage too 30 days after the decision; that one stays until we decided, then 30 days | WPH `refusedAndTakenOff…` | OK-tested |
 | 54.19 | The owner leaves; the salon closes | His photos go; rows and files go with it | WPH `aLeavingOwner…`; read in the code | OK-tested |
 | 54.20 | The bigger picture of a hidden photo is open on somebody's phone | Its link works at most 30 more minutes | read in the code | INCONVENIENCE |
 | 54.21 | A photo with somebody under 18 that nobody reports | The AI isn't asked anybody's age: only the tick, our team and reports find it | — | GAP (Pooja, Nikhil) |
