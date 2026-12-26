@@ -24,8 +24,16 @@ public interface EmailSender {
      *                       person's own words), e.g. "ticket email"
      * @param idempotencyKey the same key for every try of one email, so a provider that got it before (its answer
      *                       lost) doesn't send it twice; null for none
+     * @param automatic      an automatic reply: sent with {@link #AUTOMATIC}
      */
     record Email(String to, String subject, String body, String from, String replyTo, String logAs,
-                 String idempotencyKey) {
+                 String idempotencyKey, boolean automatic) {
+
+        public Email(String to, String subject, String body, String from, String replyTo, String logAs, String idempotencyKey) {
+            this(to, subject, body, from, replyTo, logAs, idempotencyKey, false);
+        }
     }
+
+    /** What an automatic reply says of itself (RFC 3834, and what Outlook reads), so that no other robot answers it. */
+    java.util.Map<String, String> AUTOMATIC = java.util.Map.of("Auto-Submitted", "auto-replied", "X-Auto-Response-Suppress", "All");
 }

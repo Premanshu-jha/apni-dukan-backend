@@ -1582,7 +1582,7 @@ SCI = SupportChatIntegrationTest, WIT = WhatsAppIntegrationTest, VFT = VoiceForm
 | 34.39a | A recorder that writes the place or the phone into the file | Blanked before it is stored; the sound is untouched | VFT `whatThePhoneWroteBesideTheSound…` | OK-tested |
 | 34.39b | A file named "bill[turned text]gpj.exe" | Kept and shown as "billgpj.exe" | TicketFileNameTest | OK-tested |
 | 34.39c | One person has 150 MB with us and no email; then verifies one | 409 `FILES_FULL`; then room again, up to 500 MB | SCI `whatOnePersonHasStored…` | OK-tested |
-| 34.40 | A new email to support@: from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
+| 34.40 | A new email to support@ with `SUPPORT_EMAIL_TICKETS_PER_DAY=0` (on by default since V316: section 60): from a stranger, from an account, with files, with a number never given out, sent twice | No ticket, no answer, no file stored; only in the company inbox | HIT `aNewEmailToSupportMakesNoTicketAndGetsNoAnswer` | OK-tested |
 | 34.41 | A reply to one of our emails, its sender proven by Cloudflare and the ticket's own account (or, on a ticket with no account, its address) | Goes onto its ticket and opens it again if resolved, with its files | HIT `aReplyToAResolvedTicket…`, `aReplyFromTheirNewVerifiedEmail…`, `everyFileOfAnEmail…` | OK-tested |
 | 34.42 | Someone else quotes the number; an unproven sender with the ticket's own address; an address the account gave up | Nothing is added, no ticket, no file stored | HIT `aReplyToAResolvedTicket…`, `anUnprovenReplyIsNeverAdded`, `anEmailFromAnAddressTheyGaveUpIsNeverAdded` | OK-tested |
 | 34.42a | A genuine reply whose sender can't be proven (their own mail server without DMARC) | Not on its ticket and no answer: only in the mailbox, where a person reads it and writes back | HIT `anUnprovenReplyIsNeverAdded` | OK-tested, needs the named reader |
@@ -2403,3 +2403,48 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 58.2 | Who works there, "best at", which of them is a woman | Never | same | OK-tested |
 | 58.3 | A work photo is reported, refused, taken away | Off the page at once here (the website keeps an answer at most 5 minutes), its copy goes within about a minute | WPF `aPhotoHidden…` | OK-tested |
 | 58.4 | Only "Show my number" of before | Not on the web | WPF `theOldShow…` | OK-tested |
+
+## 59. A customer who chose a woman (V314; `feat/city-and-profile-2026-12`)
+
+`WCI` = `WomanChosenIntegrationTest` (real Postgres and Redis).
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 59.1 | The salon gives it to another woman customers see as one, or back to her | As any booking: the customer is told, may cancel free | WCI `anotherWoman…` | OK-tested |
+| 59.2 | To a man, without having asked; from an app of before | 409 `ASK_CUSTOMER_FIRST`, nothing changes, nobody is told | same | OK-tested |
+| 59.3 | To a man, with "I asked, and the answer was yes" (owner or helper) | Given; the customer reads what the salon says of them; who said it is kept | same | OK-tested |
+| 59.4 | Then on to another man | Asked again: the yes was about one person | same | OK-tested |
+| 59.5 | The other woman's mark was taken back, hidden after a complaint, or taken off by us | She counts as nobody told: asked first. Back to the one they asked for: always | WCI `aMarkTakenBack…` | OK-tested |
+| 59.6 | Leave for her; she is switched off or removed | Refused while the booking is there | WCI `timeOff…` | OK-tested |
+| 59.7 | The customer never agreed: cancels 5 minutes before; doesn't come (by hand, or the job) | Never a strike; said so; the one free time in 90 days isn't used | WCI `theCustomerMayCancel…` | OK-tested |
+| 59.8 | "Keep it", then doesn't come | Counts, as any | WCI `onceTheyKeepIt…` | OK-tested |
+| 59.9 | They move it, no person chosen (or an app of before) | Only women's times; another woman may take it; never a man | WCI `movingIt…` | OK-tested |
+| 59.10 | They move it and tap "Anyone" | Also a man; from then on an ordinary booking | same | OK-tested |
+| 59.11 | They move it while it is with the man | He stays, or they choose by name | WCI `movedWithRavi…` | OK-tested |
+| 59.12 | "Anyone", or a man chosen, when booking | Ordinary | WCI `anyoneOrAMan…` | OK-tested |
+| 59.13 | **At once:** her mark taken back and the booking given; cancelled and given | One after the other; never given to somebody unmarked without asking | WCI `takingHerMarkBack…`, `cancelling…` | OK-tested |
+| 59.14 | An earlier time opens and the one they asked for has left the salon | Offered only with whom it is | read | OK-untested |
+
+## 60. Our team and owners: numbers, lists, prices, brands, emails (V315 to V317)
+
+`SCI2` = `SalonChecksIntegrationTest`, `NNI` = `NumberNeededIntegrationTest`, `PGI` = `PriceGroupIntegrationTest`, `PAI` = `PriceAnswersIntegrationTest`, `SPL` =
+`SalonPhotosAndLevelIntegrationTest`, `ESI` = `EmailToSupportIntegrationTest`.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 60.1 | An owner writes that he wants no number; two of our team do it at once | Off everywhere, also the one that waited; bookings stop at once; one did it, the other reads 409 `NUMBER_CHANGED`; he is told, and never asked again | NNI `takenBack…` | OK-tested |
+| 60.2 | He chooses one again | As before; bookings go on | same | OK-tested |
+| 60.3 | "Show my number" of before | Off too | NNI `theOldShowMyNumber…` | OK-tested |
+| 60.4 | Lists with 51: pages 1, 2, 3; page 0, 1001, x | 50, 1, none; nothing twice; 400 | SCI2 `everyList…`, `salonsWhereCustomersPaidMore…` | OK-tested |
+| 60.5 | A salon by its number; what its page says; somebody not of support | Found, or 404; 403 | SCI2 `aSalonIsFound…` | OK-tested |
+| 60.6 | The field agent asks about any price; one of another's salon; of the salon he works in; two taps | Asked once, the owner told once; 404; 403 `OWN_SHOP` | PGI `aFieldAgentAsks…` | OK-tested |
+| 60.7 | Our team answers his note, or sets the group | Told, once | PGI `theOwnerTellsUs…` | OK-tested |
+| 60.8 | What customers paid is explained | Told only when we had asked him | PAI `theSalonHears…` | OK-tested |
+| 60.9 | The group moves after 30 days: by his prices; by our ranges; to none, found at 2 AM; two servers at once | Told once with the true reason; from 9 AM | PGI `sevenDays…`, `movedByOurRanges…`, `anotherKind…`, `twoServers…` | OK-tested |
+| 60.10 | A brand refused; taken off | No word about levels | SPL `aBrandIsRefused…` | OK-tested |
+| 60.11 | A new email from a proven address, delivered twice at once | One ticket, one reply: number, day, their words quoted, no link, not their subject or name | ESI `aProvenSender…`; TicketEmailsTest | OK-tested |
+| 60.12 | From an address that isn't proven | The number only; the ticket waits for our team to send the copy | ESI `aProvenAccount…` | OK-tested |
+| 60.13 | An automatic reply, bounce, list, newsletter, no-reply address, our own mailbox, a hidden copy, a forged address | No ticket, no reply | ESI `robots…`; InboundEmailTest | OK-tested |
+| 60.14 | A robot answers our reply | It ends there | ESI `anotherRobot…` | OK-tested |
+| 60.15 | 9 at once from one address; 12 at once from everybody (limit 8) | 5; 8 | ESI `atMostFive…`, `atMostSoMany…` | OK-tested |
+| 60.16 | INCONVENIENCE: the same person writes a second email without the number | A second ticket. "Add to CLZ-…" joins them | read | OK-reviewed |

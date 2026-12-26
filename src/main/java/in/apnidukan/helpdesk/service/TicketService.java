@@ -101,6 +101,8 @@ public class TicketService {
     private final List<ProfileFacts> facts;
     private final Clock clock;
     private final int newPerHour;
+    private final int emailTicketsPerDay;
+    private final Set<String> ownAddresses;
     private final WhatsAppStore whatsapp;
     private final WhatsAppSettings whatsappSettings;
     private final ShopMemberships memberships;
@@ -120,7 +122,14 @@ public class TicketService {
                          WhatsAppSettings whatsappSettings, ShopMemberships memberships, PrivacyVault vault,
                          List<in.apnidukan.common.context.WhatsAppReplies> replies,
                          List<in.apnidukan.common.context.ProSalons> proSalons, SupportVisits visits,
-                         SupportChatStore chats) {
+                         SupportChatStore chats,
+                         @Value("${app.helpdesk.email-tickets-per-day}") int emailTicketsPerDay,
+                         @Value("${app.helpdesk.own-addresses}") List<String> ownAddresses) {
+        if (emailTicketsPerDay < 0) {
+            throw new IllegalStateException("app.helpdesk.email-tickets-per-day must be 0 (off) or more");
+        }
+        this.emailTicketsPerDay = emailTicketsPerDay;
+        this.ownAddresses = ownAddresses.stream().map(a -> a.strip().toLowerCase(Locale.ROOT)).collect(java.util.stream.Collectors.toUnmodifiableSet());
         this.visits = visits;
         this.chats = chats;
         this.vault = vault;
@@ -199,11 +208,11 @@ public class TicketService {
     // ---------- from the support inbox ----------
 
     /**
-     * An email to the support address. Only a reply to one of our emails is kept: its CLZ number in the subject, its
+     * An email to the support address. A reply to one of our emails, its CLZ number in the subject, its
      * sender proven (by Cloudflare) and the ticket's own account by its verified email, or, on a ticket with no account,
-     * its address. It goes into that ticket and opens it again if it was resolved. Any other email makes no ticket and gets no answer from here (people
-     * write in the app; the email itself is in the support Gmail), as do an auto-reply, a bounce, our own email and
-     * the same email a second time. Its files kept from the
+     * its address, goes into that ticket and opens it again if it was resolved. A person's other email makes a ticket of its own and gets
+     * one automatic reply ({@link #openByEmail}). An auto-reply, a bounce, a list, our own email and
+     * the same email a second time make none and get no answer: they are in the support Gmail. Its files kept from the
      * email ({@code fileIds}, stored by InboundMail beforehand) go with its message; when nothing is saved they are
      * deleted after a day as unsent.
      */
@@ -216,11 +225,10 @@ public class TicketService {
         if (store.hasEmail(e.messageId())) {
             return Received.DUPLICATE;
         }
-        if (!joins(e)) {   // before the helpdesk lock: most emails end here
-            log.info("Support email makes no ticket: it stays in the support inbox");
-            return Received.IGNORED;
-        }
         Instant now = clock.instant();
+        if (!joins(e)) {
+            return openByEmail(e, now);
+        }
         assigner.lock();
         if (store.hasEmail(e.messageId())) {
             return Received.DUPLICATE;   // the same email delivered twice at once: the other one saved it first
@@ -244,8 +252,69 @@ public class TicketService {
     }
 
     /**
-     * Whether this email is a reply that goes into a ticket (see {@link #receive}); any other is left in the support
-     * Gmail, its files never even stored.
+     * A new email of somebody who would hear nothing: a ticket, given to someone, and one automatic reply with its number, in that
+     * transaction; so one reply for each ticket. With a proven sender (Cloudflare's DMARC result, never what the email says of itself) it has a
+     * copy of what they wrote, and the ticket is their account's, if there is one. Else only the number goes there, and the ticket stays "Not
+     * acknowledged" with the text to copy, until our team has sent it. Its files stay in the support Gmail; the ticket says how many.
+     * <p>Not for what InboundEmail.answerable leaves out, our own addresses, or an unproven reply to a ticket of ours (else two robots could go
+     * on for ever). Limits, over a day: {@value #PROVEN_A_DAY} from one address, {@value #UNPROVEN_A_DAY} when it isn't proven, and
+     * app.helpdesk.email-tickets-per-day from everybody. Counted under the helpdesk lock, so emails that arrive together can't pass them; past
+     * them an email stays in the support Gmail only.
+     */
+    private Received openByEmail(InboundEmail e, Instant now) {
+        if (!e.answerable() || ownAddresses.contains(e.fromAddress()) || couldJoin(e) || pastEmailLimits(e, now)) {
+            log.info("Support email makes no ticket: it stays in the support inbox");
+            return Received.IGNORED;   // looked at before the lock too: a flood ends here
+        }
+        assigner.lock();
+        if (store.hasEmail(e.messageId())) {
+            return Received.DUPLICATE;
+        }
+        if (pastEmailLimits(e, now)) {
+            return Received.IGNORED;
+        }
+        UUID account = !e.senderVerified() ? null : users.findByVerifiedEmail(e.fromAddress()).orElse(null);
+        if (account != null) {
+            store.lockPerson(account);
+            if (!users.lockIfActive(account)) {
+                account = null;   // deleted meanwhile
+            }
+        }
+        String subject = e.subject().length() < 2 ? MessageText.subjectFrom(e.text(), SUBJECT_MAX) : e.subject();
+        Ticket t = made(TicketSource.EMAIL, subject, account, e.fromAddress(), e.fromName().isBlank() ? null : e.fromName(), e.text(),
+                e.attachments(), e.messageId(), e.senderVerified(), null, now);
+        Language language = emailLanguage(t);
+        store.queueEmail(t.id(), e.fromAddress(), TicketEmails.ackSubject(t, TicketEmails.usable(language)), TicketEmails.autoBody(t,
+                t.dueFrom().plus(Duration.ofDays(DUE_DAYS)), e.senderVerified() ? e.text() : null, language), true, now);
+        if (!e.senderVerified()) {
+            store.notAcknowledged(t.id());
+            store.addEvent(t.id(), null, "ACK_BY_HAND", "Their address isn't proven, so our automatic reply has the number only: send them the "
+                    + "copy of what they wrote within 24 hours, if this looks like a real person", now);
+        }
+        return Received.CREATED;
+    }
+
+    private boolean pastEmailLimits(InboundEmail e, Instant now) {
+        Instant since = now.minus(Duration.ofDays(1));
+        if (store.byEmailSince(e.fromAddress(), since) >= (e.senderVerified() ? PROVEN_A_DAY : UNPROVEN_A_DAY)) {
+            return true;
+        }
+        if (store.byEmailSince(since) < emailTicketsPerDay) {
+            return false;
+        }
+        if (emailTicketsPerDay > 0) {
+            log.warn("Emails made {} tickets in a day, the most there may be: new ones stay in the support inbox", emailTicketsPerDay);
+        }
+        return true;
+    }
+
+    /** Tickets one address can make by email in a day, each with one automatic reply. */
+    static final int PROVEN_A_DAY = 5;
+    static final int UNPROVEN_A_DAY = 2;
+
+    /**
+     * Whether this email is a reply that goes into a ticket (see {@link #receive}); the files of any other are never stored: they stay in the
+     * support Gmail.
      */
     @Transactional(readOnly = true)
     public boolean joins(InboundEmail e) {
@@ -334,6 +403,21 @@ public class TicketService {
     /** A new ticket with its first message, given to someone, its acknowledgement queued. Holds the assigner's locks. */
     Ticket open(TicketSource source, String subject, UUID requesterId, String email, String name, String text,
                         int attachments, String messageId, boolean verified, String about, Instant now) {
+        Ticket t = made(source, subject, requesterId, email, name, text, attachments, messageId, verified, about, now);
+        if (email == null) {
+            toldInTheApp(t, now);   // the support chat of someone without a verified email
+        } else {
+            // A From we couldn't prove may be someone else's address: their own words are never quoted back to it
+            Language language = emailLanguage(t);
+            store.queueEmail(t.id(), email, TicketEmails.ackSubject(t, language),
+                    TicketEmails.ackBody(t, requesterName(t), verified ? text : null, language), now);
+        }
+        return t;
+    }
+
+    /** The ticket with its first message, given to someone; nobody is told anything yet. */
+    private Ticket made(TicketSource source, String subject, UUID requesterId, String email, String name, String text, int attachments,
+                        String messageId, boolean verified, String about, Instant now) {
         UUID to = assigner.next(requesterId);
         Ticket t = tagged(store.insert(source, subject, requesterId, email, name, to, verified, now));
         store.addMessage(t.id(), "IN", requesterId, text, attachments, messageId, verified, about, now);
@@ -346,14 +430,6 @@ public class TicketService {
         }, now);
         store.addEvent(t.id(), null, to == null ? "UNASSIGNED" : "ASSIGNED",
                 to == null ? "Nobody is in support yet" : "Given to " + name(to), now);
-        if (email == null) {
-            toldInTheApp(t, now);   // the support chat of someone without a verified email
-        } else {
-            // A From we couldn't prove may be someone else's address: their own words are never quoted back to it
-            Language language = emailLanguage(t);
-            store.queueEmail(t.id(), email, TicketEmails.ackSubject(t, language),
-                    TicketEmails.ackBody(t, requesterName(t), verified ? text : null, language), now);
-        }
         return t;
     }
 
@@ -2102,7 +2178,7 @@ public class TicketService {
                 (t.source() == TicketSource.WHATSAPP || t.source() == TicketSource.EMAIL_MANUAL)
                         && t.requesterId() != null,
                 t.source() == TicketSource.EMAIL_MANUAL && t.requesterPhone() != null ? t.phoneConfirmed() : null,
-                "BY_HAND".equals(via) ? manualAck(t, first.map(TicketMessage::body).orElse("")) : null, older);
+                "BY_HAND".equals(via) || t.source() == TicketSource.EMAIL && t.notAcknowledged() ? manualAck(t, first.map(TicketMessage::body).orElse("")) : null, older);
     }
 
     /** Messages the ticket screen shows at once: the newest; the older ones a page at a time. */
@@ -2734,7 +2810,7 @@ public class TicketService {
      *                       own (false: not linked to any account, nothing sent to it until a WhatsApp from it
      *                       names the ticket's CLZ number); null otherwise
      * @param olderMessages  there are messages before the ones here (GET /{id}/messages?before= the first one's seq)
-     * @param manualAck      for BY_HAND: the acknowledgement to copy and send (English first, then their language
+     * @param manualAck      for BY_HAND, and for an email from an address that isn't proven until it is acknowledged: the acknowledgement to copy and send (English first, then their language
      *                       when known); null otherwise
      */
     public record Detail(Summary ticket, UUID requesterId, String requesterEmail, List<Message> messages,

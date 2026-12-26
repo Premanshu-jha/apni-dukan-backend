@@ -82,6 +82,8 @@ class HelpdeskIntegrationTest {
         TestContainers.register(registry);
         registry.add("app.helpdesk.inbound-secret", () -> SECRET);
         registry.add("app.helpdesk.new-per-hour", () -> 3);
+        // Off here: only replies come in by email. EmailToSupportIntegrationTest has the tickets that emails make
+        registry.add("app.helpdesk.email-tickets-per-day", () -> 0);
     }
 
     @Autowired Environment environment;

@@ -7,6 +7,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.MimeMailMessage;
+import org.springframework.mail.javamail.MimeMessageHelper;
 
 /**
  * Sends real email over SMTP, the same setup as Vidyavriti (Gmail: smtp.gmail.com:587 with an app password).
@@ -61,7 +63,16 @@ public class SmtpEmailSender implements EmailSender {
         message.setSubject(subject);
         message.setText(body);
         try {
-            mailSender.send(message);
+            if (email.automatic()) {
+                mailSender.send(mime -> {   // a simple message has no headers of its own
+                    message.copyTo(new MimeMailMessage(new MimeMessageHelper(mime, "UTF-8")));
+                    for (var h : AUTOMATIC.entrySet()) {
+                        mime.setHeader(h.getKey(), h.getValue());
+                    }
+                });
+            } else {
+                mailSender.send(message);
+            }
         } catch (MailException e) {
             log.error("Could not send email ({}): {}", email.logAs(), e.getClass().getSimpleName());
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_FAILED",

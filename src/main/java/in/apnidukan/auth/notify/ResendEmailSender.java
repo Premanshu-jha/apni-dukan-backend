@@ -82,7 +82,10 @@ public class ResendEmailSender implements EmailSender {
         String subject = email.logAs();
         String json = "{\"from\":" + json(email.from()) + ",\"to\":[" + json(email.to()) + "],\"subject\":"
                 + json(email.subject()) + ",\"text\":" + json(email.body())
-                + (replyTo == null ? "" : ",\"reply_to\":" + json(replyTo)) + "}";
+                + (replyTo == null ? "" : ",\"reply_to\":" + json(replyTo))
+                + (email.automatic() ? ",\"headers\":{" + AUTOMATIC.entrySet().stream().sorted(java.util.Map.Entry.comparingByKey())
+                        .map(h -> json(h.getKey()) + ":" + json(h.getValue())).collect(java.util.stream.Collectors.joining(",")) + "}" : "")
+                + "}";
         HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint)
                 .timeout(ANSWER_TIMEOUT)
                 .header("Authorization", "Bearer " + apiKey)

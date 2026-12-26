@@ -2538,6 +2538,18 @@ Nothing new reads them. Sending a salon for its visit needs none any more. A bra
 lowest allowed version is raised), `level` leaves the requests and answers and `GET /salons`, a migration adds
 `shops.brand_approved` in place of the two brand levels, and `level` and `level_requested` are dropped.
 
+**Asking about a price.** `GET /admin/price-groups/{shopId}/prices` has every active service, and `POST …/prices/{serviceId}/ask` `{pricePaise}` asks the
+owner whether it is typed wrong: super admins, and the field agent the salon is assigned to (another: 404; 403 `OWN_SHOP`). The same question
+again asks nothing new. Only the owner's yes changes a price.
+
+**What the owner is told** (`PriceNotices`; in the app and by push, written with the change, so once): `SALON_PRICE_ASKED`; `SALON_PRICE_SETTLED` when our team
+answered his note, set the group, or closed what customers paid after having asked him (the question itself is the chat's message; who was never
+asked hears nothing); `SALON_PRICE_GROUP_MOVED` when the group moves after its 30 days, from 9 AM to 9 PM, with why: his new prices, or his kind of
+salon or our ranges (`SalonPriceGroups.byPrices` reads it from the price history), or no group any more.
+
+**A brand.** `POST /admin/shops/{id}/no-brand` `{version}` refuses the one asked for or takes the linked one off. Nothing about levels is sent
+(`SHOP_BRAND_CHANGED`).
+
 ### Your salon's page (V303)
 
 What an owner tells customers of his salon. All of it optional, in every plan, from sign-up on; it never changes a place in the list.
@@ -2570,6 +2582,9 @@ moves `setup_version`, which also makes the salon's row of the list anew.
 
 | Our team: support people and super admins (403 `SUPPORT_ONLY`) | |
 | --- | --- |
+| every list here, and `decisions` | `?page=2`: 50 a page, 1 to 1000. What is decided leaves the list, so after a decision page 1 is read again |
+| `GET /admin/salon-checks/salons?code=1234` | a salon by its number: `{shopId, salonName, shopCode, area, city, status}` |
+| `GET /admin/salon-checks/salons/{shopId}/page` | what its page says, and its number |
 | `GET /admin/salon-checks/counts` | `{photos, words, womenStaff, numbers, prices}`: how much waits, for the numbers beside "Salon checks" |
 | `GET /admin/salon-checks/salons/{shopId}/decisions` | everything we decided about a salon's page: who, when, why |
 | `GET /admin/salon-checks/words`, `POST …/words/{id}/yes`, `…/no` `{reason}` | own words a person must decide on: `[{id, shopId, salonName, shopCode, words, why, since}]`. 404 `CHECK_NOT_FOUND`, 409 `CHECK_OVER` |
@@ -2599,7 +2614,7 @@ salon's setup; their links are one read together with the page's other photos, a
   said of it, or found an earlier report of this person false: then our team looks first. `NOT_THEIRS` and `OTHER` never do. One report a
   person and photo; a worse one takes its place. The owner is told what was said, never by whom.
 - **Our team** (`GET /admin/salon-checks/photos`, 403 `SUPPORT_ONLY`): the soonest due first (nudity 2 hours, under 18 and "This is me" a day,
-  the others 7 days), at most 50: `{photos: [{id, shopId, salonName, shopCode, serviceName, url, covered, state, check, refusal, reports: [{userId,
+  the others 7 days), 50 a page: `{photos: [{id, shopId, salonName, shopCode, serviceName, url, covered, state, check, refusal, reports: [{userId,
   name, reason, at, hid, falseBefore}], reply, repliedAt, since, dueBy}]}`. `covered`: no link, `POST …/{id}/show` gives it. `POST
   …/{id}/decide` `{decision, reason}`: `BACK`; `FALSE_REPORT` (back, and that person's next reports wait for us); `OFF` with a reason, which
   counts; `CANT_TELL` (stays off, no mark). 409 `PHOTO_OVER`. `GET …/taken-off`: the last 30 days, `BACK` undoes one. `POST …/{id}/lock`. `GET
@@ -2650,10 +2665,16 @@ of the rule of before ("Show my number") end at 100 salons a person a day.
 | `GET /salon/public-number` | `{needsAnswer, sameAsSignIn, number, landline, waiting: {number, landline} or null, refused, signInNumber, shown, bookings, stopsOn}`. `bookings`: `ON`, `STOP_ON_A_DAY` (from `stopsOn`, a date, not without a number) or `STOPPED` (off until one shows). `needsAnswer`: the card on Today; `shown`: customers see it (he answered and agreed) |
 | `PUT /salon/public-number` | `{sameAsSignIn: true}`: at once. `{number}`: a code by SMS, again when sent again. `{number, landline: true}`: our team calls once. What customers see stays until it is confirmed. 400 `INVALID_PHONE`; 429 `TOO_MANY_CODES` with `Retry-After` (5 a day for an account, and the codes' own limits) |
 | `POST /salon/public-number/confirm` | `{code}`. 400 `WRONG_CODE`, `CODE_EXPIRED`; 409 `NOTHING_TO_CONFIRM`; 429 `TOO_MANY_ATTEMPTS` |
+| `POST /admin/salon-checks/numbers/{shopId}/take-off` | `{number, note}`: he wrote to us that he wants none. See below. 409 `NUMBER_CHANGED` |
 | `GET /admin/salon-checks/numbers` | our team: landlines to call, `[{shopId, salonName, shopCode, number, since, bookings, stopsOn}]`: first `STOPPED` (no online bookings until we called), then `STOP_ON_A_DAY` (so from `stopsOn`), then the rest; the longest waiting first in each |
 | `POST …/numbers/{shopId}/confirm`, `/not-theirs` | `{number}`: the one that was called. 409 `NUMBER_CHANGED` |
 
 The answer goes when its owner leaves the salon or the salon closes.
+
+**Taken back completely (V315).** He writes to us; our team takes the number off (`SalonChecksDesk.takeNumberOff`). The one customers see and the one
+that waits are deleted, "Show my number" of before doesn't bring one back, and new online bookings stop at once, also for a salon that was live
+before the rule. The row stays with only `taken_back_at`, so that he isn't asked again; choosing a number ends it. Kept: who took it off, when and
+the note (`salon_page_decisions`, `TAKEN_BACK`), never the number. He is told in the app and by push.
 
 **Telling the owners** (`NumberNotices`, V312): once the policy is in force every live salon's owner without a number gets one notice, and
 from 2 days before `POLICY_NUMBER_NEEDED_FROM` counts, those live before get one reminder. In the app and by push, from 9 AM to 9 PM; no
@@ -2726,6 +2747,23 @@ The contract is in `docs/round-2026-12/api.md`, part 2. `appointments.requested_
 - **Earlier slots:** a booking that asked for a barber is offered his freed times only (`EarlierSlotAlerts.earliest`).
 - **"Best at"** is `staff_services.best_at`, so it goes with the row when he no longer does the service; switching a
   service off clears it under the salon's calendar lock, which `PUT /salon/staff/{id}/best-at` takes too.
+
+### A customer who chose a woman (V314)
+
+`appointments.woman_chosen`: who the customer asked for was told to customers as a woman when they chose her (`salon_women_staff`; also while
+our team looks at a complaint, as they may have seen it a moment before). It stays, whatever becomes of her mark.
+
+- **Giving it away** (`POST /salon/appointments/{id}/reassign`): to a woman customers see as one now, or back to the one they asked for, as any
+  booking. To anybody else only with `customerSaidYes: true`; else 409 `ASK_CUSTOMER_FIRST` and nothing changes, also for an app from before
+  this, which can't say it. Looked at under the booking's lock, so a mark taken back or hidden a moment ago counts. The yes is about that one
+  person (`woman_yes_id`); who said it is in the booking's history (`CUSTOMER_SAID_YES`).
+- **Every other way leads there.** A break, leave, a closed day, switching somebody off or removing them refuse while bookings are in the way.
+- **What only the app chooses** (`BookingService.mayServe`): moving it without `staffId` offers and takes only women, the one asked for and the one
+  it is with, unless the customer tapped "Anyone" (`anyone: true`). An earlier time is offered with her alone.
+- **The customer** reads what the salon says ("… says you agreed that Ravi will serve you. Not right? …"), can cancel free until the start, and a
+  miss gives no strike (`Appointment.givenOnSalonsWord`), until they tap "Keep it". It doesn't use up the one time in 90 days of "I can't find
+  the salon".
+- **A walk-in** is added with whoever is free: that customer stands in the salon.
 
 ### Customers, and walk-ins' phone numbers (V118–V119; partner app "Customers")
 
@@ -3365,7 +3403,7 @@ wait until the new deployment shows **Active** before the next action.
      `curl -i -H "X-Clozest-Edge: wrong" https://<service>.up.railway.app/api/v1/auth/me` → a line appears at once with
      `with a wrong value: 1` (not 6: the five through Cloudflare were fixed by the rule).
    - Reply to one of our request emails (keep `[CLZ-…]` in the subject): it must show on that ticket. A new email to
-     support@clozest.in must arrive in the company inbox, and makes no ticket.
+     support@clozest.in must arrive in the company inbox, make a ticket and get one reply with its number and your words.
    - Security → Events: nothing blocked that should pass.
    *Undo (only before step 6):* `EDGE_SECRET` empty → Deploy.
 6. **Switch the live address** (late at night, salons closed):
@@ -4177,9 +4215,17 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
   day, 500 MB stored (150 MB without a verified email). Limits and repeats are looked at before any lock, then decided
   under the person's lock; deleting an account takes that lock too.
   "My requests" in older apps shares the day's messages and the calls a minute.
-- **Email to support makes no ticket.** `TicketService.joins` lets in only a reply to one of our emails; for any other,
-  nothing is saved, no file is stored and nobody is answered. It must come from a proven sender who is the ticket's own
-  person. **The copy in the company inbox is then the only one**:
+- **A new email to support makes a ticket again (V316), and its sender gets one automatic reply** with the number and the day
+  (`TicketService.openByEmail`; round 2026-12 had made none). When Cloudflare proves the address (`dmarc=pass`), the reply has a copy of what
+  they wrote: plain text, quoted, at most 2,000 letters, no subject, no name, no files, and no link that can be tapped
+  (`TicketEmails.unlinked`). Not proven: the number only, and the ticket stays "Not acknowledged" with the text to copy until our team has sent
+  it, so nobody can have us write to a stranger. A `dmarc=fail` gets nothing. **Never** to an automatic reply, a bounce, a list or newsletter, a no-reply
+  or notification address, one not sent to us in To or Cc, our own domain, or `SUPPORT_OWN_ADDRESSES`; and an unproven reply to one of our
+  tickets makes none, so two robots can't go on. The reply says of itself that it is automatic (`Auto-Submitted`). In 24 hours at most 5 from one address (2 when it isn't
+  proven) and `SUPPORT_EMAIL_TICKETS_PER_DAY` (200) from everybody, counted under the helpdesk lock; past that an email is in the company inbox
+  only. The setting at 0: as in round 2026-12.
+- **A reply to one of our emails** goes onto its ticket only from a proven sender who is the ticket's own
+  person (`TicketService.joins`). For the rest **the copy in the company inbox is the only one**, and always for files of a new email:
   before deploying, check that `GMAIL_COPY` works. When it can't be made, the worker hands the email to the backend and then
   fails, so the sender's mail server tries again, and the super admins are alerted (`SUPPORT_INBOX`; `SUPPORT_INBOX_DOWN` from 3 different emails in an hour). **The new
   `support-email-worker/worker.js` has to be pasted and deployed in Cloudflare by hand**, after the backend. Emails over 1 MB
@@ -4189,8 +4235,8 @@ and `SupportChatStore` (the conversation, read by `seq` through one index).
 
 ### New ticket by hand (V111–V113; admin website "Unreleased — New ticket by hand")
 
-Since round 2026-12 a new email to support@clozest.in makes no ticket by itself (see "Support chat"): the team reads it
-in the company inbox, and this is how it becomes one when it should. **New ticket by hand** on the admin website is for a
+A person's new email to support@clozest.in makes a ticket by itself (V316, see "Support chat"); one past the limits, or that looked like a
+machine's, is only in the company inbox, and this is how it becomes one when it should. **New ticket by hand** on the admin website is for a
 complaint that didn't arrive as a ticket: **by phone, by letter, in person, or an email that didn't arrive as a
 ticket** (sent straight to the company inbox, forwarded by someone, or one the backend didn't take: it was down, or
 the sender was over the limits). From then on it is a ticket like any other, with its number and its 24-hour and
@@ -4295,8 +4341,8 @@ Variables and Secrets; the address must be a verified destination in Email Routi
 
 **The company inbox (owner and support)**:
 
-- Every email to support@ arrives there as a copy. **Since round 2026-12 that copy is the only place a new email is**:
-  only a reply to one of our own emails (its `[CLZ-…]` in the subject) also goes onto its ticket by itself.
+- Every email to support@ arrives there as a copy. A person's new email also makes a ticket (V316), and a reply to one of our own emails
+  (its `[CLZ-…]` in the subject) goes onto its ticket; **for all others, and for every file of a new one, that copy is the only place**.
 - **"To ticket" label**: read every new email daily. One that needs work (a complaint, a data request, the grievance
   officer) gets the label "To ticket" by hand, whether it came through support@, straight to the inbox or forwarded. Each labelled email is made a ticket with **New
   ticket by hand** (or added to its ticket with "Add to CLZ-…"), and the label comes off only once its ticket exists
@@ -4790,8 +4836,8 @@ Questions from **Need help** and the support chat in the customer and partner ap
   `ARC-Authentication-Results`/`Authentication-Results` from `mx.cloudflare.net`) says `dmarc=pass` is the sender's
   account found by verified email (profile shown); otherwise the ticket is from an unknown sender, marked
   `senderVerified: false`, and the acknowledgement doesn't quote their words. A reply with `[CLZ-n]` in the subject
-  from the ticket's address (or the account's current verified email) goes into that ticket and reopens it. **Any other
-  email makes no ticket and gets no answer (round 2026-12)**: it stays in the support Gmail. HTML is read in one pass (at most
+  from the ticket's address (or the account's current verified email) goes into that ticket and reopens it. **A person's other
+  email makes a ticket and gets one automatic reply (V316, see "Support chat")**; a machine's stays in the support Gmail. HTML is read in one pass (at most
   200 KB), NUL and control characters are dropped.
 - **Emails we send** (queued in `ticket_emails` with the change, sent by `TicketEmailJob` every 15 s, one at a time,
   each claimed just before sending and with Resend's `Idempotency-Key` = the email's id, so none goes twice; from
@@ -4984,6 +5030,21 @@ Unknown fields are refused, so **no app may send anything of this before the bac
 | `POST /salon/appointments/{id}/cant-find/seen`, `/answer` `{answer}` | new: 204; the card. 409 `ALREADY_ANSWERED` (`details.answer`, `answeredBy`), 403 `NOT_ALLOWED`, 409 `WRONG_STATUS` (`HELD_OVER`, `CHANGED`, `NOT_ASKED`, `REASSIGNED`) | partner app: "seen" once the card is on the screen |
 | `POST /shops/geocode`, `/me/places/geocode` | an address somebody asked for before comes with `precision` `AREA` and the address as typed | none: the pin is dragged as today |
 | `GET /web/salons/…` | also `profile`; `level` null with it | the website |
+
+### API changes for a chosen woman, our team's lists and prices (V314 to V317; deploy the backend first; old apps keep working)
+
+| Call | Now | What the apps should do |
+| --- | --- | --- |
+| `POST /salon/appointments/{id}/reassign` | also `customerSaidYes`; 409 `ASK_CUSTOMER_FIRST` | partner app: "Ask first", then the tick |
+| every appointment; `GET /salon/day` | also `choseWoman`; `woman` on each column | who to ask about: chose a woman, isn't one, and isn't who was asked for |
+| every booking | also `choseWoman`, `salonSaysYes` | customer app: the words of "says you agreed" |
+| `POST /bookings/{id}/reschedule`, `GET /salons/{id}/availability?moving=` | also `anyone`; without it and without `staffId` a booking with `choseWoman` goes to women only | send it when the customer tapped "Anyone" |
+| `GET /salon/public-number` | also `takenBack` | partner app: don't ask again |
+| `/admin/salon-checks/*`, `/admin/price-groups/{id}/prices`, `/admin/shops/{id}/no-brand` | `page`; new calls, see "Your salon's page", "Price groups" and "The number customers can call" | the admin website |
+| `POST /helpdesk/inbound` | `CREATED` for a new email that made a ticket | nobody: the worker reads the status only |
+
+**Going back** to a server from before V314: it gives a booking away without asking, so take the apps back last, and not for long. V315 to V317 don't
+disturb it: a number taken back stays off, except "Show my number" of a salon live before the rule.
 
 ### API changes for the salon web page (V288; deploy the backend first; old apps keep working)
 
@@ -5722,6 +5783,16 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
   service-account key file (Project settings → Service accounts → Generate new private key). Optional: without it the
   website is unaffected and the apps can't turn notifications on.
 
+### The city-and-profile round (V298 to V317): in this order
+
+1. A Neon snapshot or branch, a quiet hour, one server.
+2. The Migrate job. On "lock timeout" or "deadlock detected" run it again: nothing of the file that failed is left.
+3. The new backend. Wait for the first round of the price groups (45 s) and look for "The city list was wrong" in the log.
+4. Write to support@ from an address outside: one reply comes, with the number and your words.
+5. The apps. The policy versions last.
+6. Going back: the apps first, then Railway's rollback to the image before with `MIGRATE_ON_START=false`; never a revert on `main` until it is
+   proven that Flyway allows it (a repeatable migration, `R__Salon_city_list`, came with this round).
+
 ## Uploads: limits and photos
 
 - The **salon video**: 15–45 s, up to 100 MB, MP4/MOV/WebM, 5 upload links a shop a day (see "The salon video").
@@ -6040,6 +6111,8 @@ All optional (environment variables on Railway; defaults in `application.propert
 | `POLICY_PUBLIC_NUMBER_VERSION` | none | The partner policy's date from which every customer sees the number the owner chose, once he agreed and chose; none: as before. The same date as `POLICY_PARTNER_VERSION` on the day those words go live, and left so afterwards |
 | `GOOGLE_ROUTES_KEY` | (`GOOGLE_GEOCODING_KEY`) | Google's key for directions, restricted to the Routes API |
 | `DIRECTIONS_WALKS_PER_DAY`, `DIRECTIONS_TWO_WHEELERS_PER_DAY` | 2200, 225 | Most ways asked of Google a day, all customers together; 0: that kind is off |
+| `SUPPORT_EMAIL_TICKETS_PER_DAY` | 200 | Tickets that new emails to support may make in 24 hours, each with one automatic reply; 0: none, as in round 2026-12 |
+| `SUPPORT_OWN_ADDRESSES` | `clozestnetwork@gmail.com` | Mailboxes of ours outside clozest.in, comma-separated: never answered automatically |
 | `POLICY_NUMBER_NEEDED_FROM` | none | The day (YYYY-MM-DD) from which a salon that was live before needs a number customers can call to take online bookings: at least 7 days after `POLICY_PUBLIC_NUMBER_VERSION`, never later than the day the public can book; none: those go on without |
 | `POLICY_SALON_PAGE_VERSION` | none | The partner policy's date from which a salon's address, closed days, level, brand and praise are on its web page, once its owner agreed; none: on no page. Its free times don't wait for it. The same date as `POLICY_PARTNER_VERSION` on the day those words go live |
 | `SALON_WEB_PAGE_ENABLED`, `SALON_WEB_PAGE_SECRET` | true, none | The salon web page's data; off without the secret (then 503 `WEB_PAGE_OFF`) |

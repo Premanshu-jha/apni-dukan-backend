@@ -21,6 +21,15 @@ class TicketEmailsTest {
     }
 
     @Test
+    void nothingInACopyCanBeTapped() {
+        assertThat(TicketEmails.unlinked("See https://x.co/a?b=c.d, www.y.in, mailto:me@z.com, bit.ly/1a, 10.0.0.1/x, tel:98480"))
+                .isEqualTo("See https[:]//x[.]co/a?b=c[.]d, www[.]y[.]in, mailto[:]me[at]z[.]com, bit[.]ly/1a, 10[.]0[.]0[.]1/x, tel[:]98480");
+        assertThat(TicketEmails.unlinked("Paid 3.5 lakh. Then ₹2,000.50 at 5.30. Really")).isEqualTo(
+                "Paid 3.5 lakh. Then ₹2,000.50 at 5.30. Really");
+        assertThat(TicketEmails.unlinked("వివరాలు.భారత్ చూడండి")).as("a name in another script").contains("[.]");
+    }
+
+    @Test
     void theManualAcknowledgementNamesTheTicketAndTheDueDayInTheirLanguage() {
         Ticket t = ticket("Refund");
         java.time.Instant due = java.time.Instant.parse("2026-11-26T20:00:00Z");   // 27 Nov in India

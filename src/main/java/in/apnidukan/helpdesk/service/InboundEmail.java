@@ -34,11 +34,13 @@ import java.util.regex.Pattern;
  *                    {@link #leftInGmail})
  * @param automated   an auto-reply, bounce, newsletter or our own email: never a ticket, never answered
  * @param ticketNumber the CLZ number in the subject (a reply to one of our emails), or null
+ * @param answerable  a person's new email to us, as far as its headers say: it may make a ticket and get the automatic reply ({@link #answerable})
  * @param senderVerified Cloudflare checked the From address (DMARC pass, in the topmost ARC-Authentication-Results or
  *                    Authentication-Results it added); false means the From may be forged
  */
 public record InboundEmail(String fromAddress, String fromName, String subject, String messageId, String text,
-                           int attachments, boolean automated, Long ticketNumber, boolean senderVerified) {
+                           int attachments, boolean automated, Long ticketNumber, boolean senderVerified,
+                           boolean answerable) {
 
     /** The longest text kept from one email (the column allows 20,000). */
     public static final int MAX_TEXT = 10_000;
@@ -87,7 +89,8 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
             Long number = n.find() ? Long.valueOf(n.group(1)) : null;
             boolean robot = automated(m, address, ourDomain) || address.length() > MAX_ADDRESS;
             return new InboundEmail(address, cut(name, 100), cut(subject, 200), sha256(address + "|" + id.strip()),
-                    cut(text, MAX_TEXT), files[0], robot, number, !truncated && verified(m));
+                    cut(text, MAX_TEXT), files[0], robot, number, !truncated && verified(m),
+                    !robot && answerable(m, address, subject, ourDomain) && (truncated || !failed(m)));
         } catch (MessagingException | IOException | RuntimeException e) {
             throw new IllegalArgumentException("Not a readable email: " + e.getClass().getSimpleName(), e);
         }
@@ -180,7 +183,7 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
             words = words + "\n\n(Only in the email: " + cut(names, 300) + ")";
         }
         return new InboundEmail(fromAddress, fromName, subject, messageId, cut(words, MAX_TEXT), left.size(),
-                automated, ticketNumber, senderVerified);
+                automated, ticketNumber, senderVerified, answerable);
     }
 
     static final String NO_TEXT = "(No text.)";
@@ -223,6 +226,45 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
         String local = address.substring(0, address.indexOf('@'));
         String domain = address.substring(address.indexOf('@') + 1);
         return ROBOTS.contains(local) || domain.equals(ourDomain) || domain.endsWith("." + ourDomain);
+    }
+
+    /** Only mass and machine emails have one of these (a newsletter's, a list's, Outlook's on its own automatic ones, a report's). */
+    private static final List<String> MACHINES = List.of("List-Unsubscribe", "List-Post", "List-Help", "List-Subscribe", "Mailing-List",
+            "X-Auto-Response-Suppress", "Feedback-ID", "X-Loop", "X-Failed-Recipients");
+    private static final Pattern MACHINE_NAME = Pattern.compile("^(no|do|dont)[-_.]?(not[-_.]?)?reply.*|.*(mailer|bounce|notification|newsletter).*");
+    private static final Pattern MACHINE_SUBJECT = Pattern.compile("(?i)^\\s*(auto(matic)?[ -]?(reply|response)|auto:|out of (the )?office|undeliver|"
+            + "delivery status notification|mail delivery (failed|subsystem)|returned mail).*");
+
+    /**
+     * Whether a person seems to have written this to us: stricter than {@link #automated}, for an email that would get an automatic reply
+     * (RFC 3834). Never one of a list, a robot or a report, by its headers, its sender's name or its subject; and it must name an address of
+     * ours in To or Cc, so not one we only got a hidden copy of.
+     */
+    static boolean answerable(MimeMessage m, String address, String subject, String ourDomain) throws MessagingException {
+        for (String h : MACHINES) {
+            if (m.getHeader(h, null) != null) {
+                return false;
+            }
+        }
+        return !m.isMimeType("multipart/report") && !MACHINE_NAME.matcher(address.substring(0, address.indexOf('@'))).matches()
+                && !MACHINE_SUBJECT.matcher(subject).matches() && toUs(m, ourDomain);
+    }
+
+    private static boolean toUs(MimeMessage m, String ourDomain) {
+        for (jakarta.mail.Message.RecipientType type : List.of(jakarta.mail.Message.RecipientType.TO, jakarta.mail.Message.RecipientType.CC)) {
+            try {
+                Address[] all = m.getRecipients(type);
+                for (Address a : all == null ? new Address[0] : all) {
+                    if (a instanceof InternetAddress i && i.getAddress() != null
+                            && i.getAddress().toLowerCase(Locale.ROOT).endsWith("@" + ourDomain)) {
+                        return true;
+                    }
+                }
+            } catch (MessagingException unreadable) {
+                return false;
+            }
+        }
+        return false;
     }
 
     /** The plain text of the email (its HTML turned into text when there is no plain part); counts the files. */
@@ -318,6 +360,15 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
      * 1 MB) is never proven: the worker can't keep their order.
      */
     static boolean verified(MimeMessage m) throws MessagingException {
+        return result(m, "pass");
+    }
+
+    /** Its own domain says that this isn't from there: a forged From, which gets no answer. Seen as in {@link #verified}. */
+    static boolean failed(MimeMessage m) throws MessagingException {
+        return result(m, "fail");
+    }
+
+    private static boolean result(MimeMessage m, String dmarc) throws MessagingException {
         java.util.Enumeration<jakarta.mail.Header> all = m.getAllHeaders();
         while (all.hasMoreElements()) {
             jakarta.mail.Header h = all.nextElement();
@@ -325,7 +376,7 @@ public record InboundEmail(String fromAddress, String fromName, String subject, 
             if (name.equalsIgnoreCase("ARC-Authentication-Results") || name.equalsIgnoreCase("Authentication-Results")) {
                 String top = h.getValue().replaceAll("\\s+", " ").strip().toLowerCase(Locale.ROOT);
                 return top.matches("^(i=\\d+; ?)?" + Pattern.quote(OUR_MX) + ";.*")
-                        && top.matches(".*\\bdmarc=pass\\b.*");
+                        && top.matches(".*\\bdmarc=" + dmarc + "\\b.*");
             }
         }
         return false;

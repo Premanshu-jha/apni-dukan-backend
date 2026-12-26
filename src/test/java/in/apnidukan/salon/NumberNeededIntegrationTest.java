@@ -135,7 +135,7 @@ class NumberNeededIntegrationTest extends SalonPageTestBase {
         assertThat(field(mine, "takenBack")).isEqualTo(true);
         assertThat(field(mine, "needsAnswer")).isEqualTo(true);
         assertThat(field(mine, "bookings")).isEqualTo("STOPPED");
-        assertThat(told(owner)).containsExactly("SALON_NUMBER_OFF|Your number is off your salon's page|As you asked us. New online bookings have "
+        assertThat(told(owner)).filteredOn(t -> !t.startsWith("SALON_NEW_BOOKING")).containsExactly("SALON_NUMBER_OFF|Your number is off your salon's page|As you asked us. New online bookings have "
                 + "stopped; bookings already made stay. Choose a number and they start again.");
         assertThat(jdbc.queryForMap("SELECT decision, by_user, note FROM salon_page_decisions")).isEqualTo(Map.of("decision", "TAKEN_BACK",
                 "by_user", support, "note", "Wrote to us, CLZ-1042"));

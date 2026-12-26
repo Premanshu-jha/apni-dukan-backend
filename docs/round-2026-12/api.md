@@ -175,6 +175,9 @@ Multipart `file`. 201 with the same answer as `POST /files/ticket`, plus `durati
 - Not sent within a day: deleted, as every ticket file. Sent: kept as long as the request's other files.
 
 ### Email to support
+**Changed on 26 Dec 2026 (V316):** a person's new email makes a ticket and gets one automatic reply again; see "Support chat" in the README. What follows is how it
+was in this round.
+
 A new email to support@clozest.in makes no ticket and gets no automatic answer: the team reads it in the mailbox. A
 reply to one of our own emails still goes into that request: its `[CLZ-…]` in the subject, its sender proven by Cloudflare,
 and the request's own account by its verified email (on a request with no account: its address). This is checked before any
