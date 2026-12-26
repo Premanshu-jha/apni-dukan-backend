@@ -2560,3 +2560,18 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 64.15 | She taps "with Lakshmi" in an older app, and Lakshmi is taken meanwhile | A woman, or Ravi, at that time; it stays a question. The new app names the person and gets 409 | read | INCONVENIENCE (older apps only) |
 | 64.16 | Lakshmi's profile becomes Raju's: her photo, "Best at" | Gone at once when the owner said "somebody else"; kept for "the same person" and for an older app. A link opened before works until it ends, up to 2 hours | WCI `somebodyElseHasNeither…` | OK-tested |
 | 64.17 | Is Raju a woman? | "The salon hasn't told us that Raju is a woman", in the message and on the booking; on the booking it goes when the owner ticks her | WCI `somebodyElseHasNeither…`, `aNewTimeIsNoYes…` | OK-tested |
+
+## 65. Redis is gone (F1 of the load test, 27 Dec 2026)
+
+`ROI` = `RedisOutageIntegrationTest`: a Redis of its own, really stopped and started again.
+
+| # | Scenario | What happens | Test | Verdict |
+| --- | --- | --- | --- | --- |
+| 65.1 | Redis stops; people look, book, open their bookings | As always, and as fast: each command is refused at once | ROI `withoutRedis…` | OK-tested |
+| 65.2 | Somebody asks for a code or for directions meanwhile | 503 `SERVICE_BUSY` at once, no SMS, Google isn't asked | ROI `withoutRedis…`, `GlobalExceptionHandlerTest` | OK-tested |
+| 65.3 | It is back, without its data | Codes and directions within seconds, limits count again from 0 | ROI `withoutRedis…` | OK-tested |
+| 65.4 | The connection breaks ten times while people ask | Nobody gets an error | ROI `aBrokenConnection…`, `RedisGapTest` | OK-tested |
+| 65.5 | A command was sent and Redis went before it answered | We don't send it again: a code is used up at most once, a count is at most too high | `RedisGapTest` `whatWasSent…` | OK-tested |
+| 65.6 | Redis goes right after a booking SMS was sent | It isn't sent again | ROI `anSmsSent…` | OK-tested |
+| 65.7 | SMS and push wait together while Redis is gone for an hour | Push goes out; the SMS waits without losing a try, and goes when Redis is back | ROI `anSmsSent…` | OK-tested |
+| 65.8 | Redis is there but hangs | Each command waits its 500 ms; an answer takes seconds | read | INCONVENIENCE (known) |

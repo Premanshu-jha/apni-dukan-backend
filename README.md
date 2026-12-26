@@ -2605,7 +2605,9 @@ moves `setup_version`, which also makes the salon's row of the list anew.
 | `POST /admin/salon-checks/salons/{shopId}/landmark/take-off` `{landmark, note}` | "How to find us" isn't right: off, the owner is told, the same words can't come back (`salon_pages.landmark_off`). 409 `LANDMARK_CHANGED` |
 | `POST …/women-staff/{shopId}/hide` `{words}`, `/back`, `/take-off` `{note}` | 404 `SALON_NOT_FOUND`, 409 `WOMEN_STAFF_OVER` |
 
-### The load test on Neon before launch (Siddharth, after his re-check)
+### The full load test on Neon (Siddharth): at 1,000 live salons in one city, 10 list pages a second, or before a big campaign
+
+For this release a smaller one was enough: the go-live list, A1.
 
 On a Neon branch with 20,000 salons and 200,000 appointments, bookings running beside it; the test accounts' limits raised (100 list pages and 200 salon pages a day).
 
@@ -5916,7 +5918,7 @@ Every "Neon" is the live branch. (Its name is `dev`: check that it is the one wi
 
 | # | Who | Do | See |
 | --- | --- | --- | --- |
-| A1 | T | The load test on a Neon copy ("The load test on Neon before launch") | Every "Pass" met, written down |
+| A1 | done | **The load test for this release** (Siddharth, 27 Dec 2026, `880034fe`): 25,000 made-up salons on one machine with 4 cores: 125 list pages a second held, lists 95% within 47 ms and bookings within 49 ms beside 93 pages a second, no booking lost or doubled, migrations at most 141 ms each on GitHub and through on a Neon copy.<br>**Not tried:** the server together with Neon, more than 4 minutes at a time, migrations while people book. The full one on Neon comes at **1,000 live salons in one city, 10 list pages a second, or before a big campaign**, whichever is first | Nothing to do that night |
 | A2 | T | CI on the very commit that will be merged, joined with everything else | Green; write down its first 8 letters |
 | A3 | T | In Neon: the four queries **"Did anybody buy Pro?"** below | 1 has no row with `test = false`; 2 and 3 are empty. **A row: stop. P talks to that owner first** (he bought something that goes away) |
 | A4 | P | Razorpay, Payments; Play Console, Orders | No payment that query 1 doesn't have. One more: stop, as A3 |
@@ -6295,6 +6297,23 @@ Setting up Resend:
    refuses to start with the test address.
 3. On Railway: Variables → add `RESEND_API_KEY` (the key, starting `re_`) and `EMAIL_FROM`, then redeploy. The Gmail
    variables can be removed afterwards. Never commit the key.
+
+### When Redis is gone (`common/config/RedisSettings`, `RedisGap`)
+
+A command without a connection is refused **at once** (`REJECT_COMMANDS`), not after its 500 ms; a request sends several, and an answer took 2 to 3 seconds (F1 of the load test, 27 Dec 2026).
+
+| Who asks Redis | Without it |
+| --- | --- |
+| Limits on reading, booking, reporting, inviting; the sign-out check; counts kept for speed | let through or worked out again, as before |
+| Codes (send and check), directions, address search, a search by a customer's number, an edit code, Google for the email, a licence sent for checking, a new device for push | 503 `SERVICE_BUSY` with `Retry-After: 5`. Nothing was done, no SMS or Google call went out |
+| Booking SMS (`NotificationSendJob`) | wait, no try counted, and go out when it is back; push messages go on. **One already sent is never sent again** because it couldn't be counted |
+| Jobs and their locks | not touched: they are in Postgres (`JobLeases`) |
+
+- **A moment's break is no error.** A command that was refused, so never left, is tried again for half a second after the first refusal (`RedisGap`). After that everybody is refused at once, until one gets through. One that was sent
+  and got no answer is never repeated by us: it may have counted, or used up a code.
+- After an outage the client is connected again within about 2 seconds of Redis being there (by itself it would wait up to 30).
+- Redis there but hanging: each command still waits its 500 ms.
+- After a restart without its data (as in the test): codes sent before are gone (ask for a new one), limits start from 0, sign-outs of the last 15 minutes may be forgotten.
 
 ## Configuration for scale
 
