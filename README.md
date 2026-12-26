@@ -2669,7 +2669,7 @@ salon's setup; their links are one read together with the page's other photos, a
 | Owner, staff, video, documents | the same store | their own screens | none | not part of this: they have no "take off" and no lock. For one of those: suspend the salon |
 
 - **Kept out of use** (`files.locked` with `kept_until`; `FileRefs.keepAway`): what was up and our team took off. No call gives a link, to anybody: not the owner, not
-  us (409 `PHOTO_KEPT`), but for one while its owner's question about it is open, and that link dies with our answer. "Put back" works for 30 days without seeing it.
+  us (409 `PHOTO_KEPT`). "Put back" works for 30 days without seeing it.
   After 180 days (`Retention.EVIDENCE`; IT Rules 3(1)(g)) it erases itself, bytes too (`KeptPictures`, every hour), but never while something about it is open.
 - **Locked** (`salon_card_locks`, `files.locked` without an end): every photo our team can see, in any state, and any file in a ticket (`PictureLocks`). Only a
   super admin ends it. One that was up then goes back to being kept, until its 180 days are over.
@@ -5875,8 +5875,33 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
 ### The city-and-profile round (V298 to V322): in this order
 
 1. A Neon snapshot or branch, a quiet hour, one server.
-2. Two looks at the database, reading only. Did a salon ever pay for Pro (its ads leave the plan)? `SELECT shop_id, amount_paise, paid_at, test
-   FROM subscription_payments WHERE plan = 'PRO';`. And whose pin may have come unmoved from
+2. Looks at the database, reading only, **before the Migrate job** (V308 deletes the ads that Pro had). **Did a salon pay for Pro, or will it be charged for it?** (Neha's
+   four queries, on the live branch):
+
+   ```sql
+   BEGIN READ ONLY;
+   -- 1. Every charge, with what was given back. Look at PRO and at an empty plan; test = true is not real money
+   SELECT s.shop_code, p.shop_id, p.source, p.plan, p.purpose, p.external_id, p.amount_paise, p.paid_at, p.period_end, p.test,
+          (SELECT COALESCE(sum(r.amount_paise), 0) FROM subscription_payments r
+            WHERE r.kind = 'REFUND' AND r.charge_id = p.external_id) AS given_back_paise
+     FROM subscription_payments p JOIN shops s ON s.id = p.shop_id
+    WHERE p.kind = 'CHARGE' ORDER BY p.paid_at;
+   -- 2. Who has Pro, or will be charged for it (also in a trial, with nothing paid yet)
+   SELECT shop_id, trial_ends_at, paid_until, plan, paid_plan, razorpay_status, play_plan, play_next_plan, play_state, play_auto_renewing
+     FROM salon_subscriptions WHERE 'PRO' IN (plan, paid_plan, play_plan, play_next_plan);
+   -- 3. A change to Pro on its way
+   SELECT shop_id, status, amount_paise, paid_at, period_end FROM salon_plan_changes
+    WHERE to_plan = 'PRO' AND status IN ('OPEN', 'PAID', 'APPROVED');
+   -- 4. Who made an ad or put a link on a card: V308 deletes this
+   SELECT shop_id, kind, is_on, on_since FROM salon_cards WHERE is_current AND (kind = 'NEW_PEOPLE' OR link IS NOT NULL);
+   ROLLBACK;
+   ```
+
+   "Nobody has paid" is proven when 1 has no row with `test = false`, and 2 and 3 are empty. **Then compare once with the Payments page in Razorpay and the orders in Play
+   Console:** a payment whose webhook never came isn't in our tables. Anybody found in 1, 2 or 3: stop, and ask Premanshu first (they bought something that goes). Keep the
+   answer of 4: the partner app can't tell those owners any more, so our team does.
+
+   And whose pin may have come unmoved from
    Google's search: `SELECT shop_code, name, status, latitude, longitude FROM shops WHERE type = 'SALON' AND status <> 'CLOSED' ORDER BY
    shop_code;`: our team opens each on a map, asks the owner, and moves it on the admin website where it isn't the door. One live salon today.
 3. Google: `GOOGLE_ROUTES_KEY`, a key of its own, restricted to the Routes API, with the same caps as daily quotas in Google's console.
@@ -5889,7 +5914,12 @@ a customer's inbox keep the salon's address as it was when sent until their 90 d
    Cloudflare writes its line in another way than `MailProof` knows: nothing unsafe happens, but no reply by email goes onto its ticket. The log has "Support email not
    proven … Shape: …"; open that email in the support Gmail, "Show original", take the line `ARC-Authentication-Results: i=1; mx.cloudflare.net; …`, put it into
    `MailProofTest` and let the parser learn it. Then answer that reply once: it must land on the ticket.
-8. The apps and the websites' policy pages, then the policy versions, all with the same date: `POLICY_CUSTOMER_VERSION`,
+8. The partner app's screens **right after the backend: an installed old one still sells "Featured nearby" with Pro**, and the server takes that payment; nothing here refuses a sale by
+   an app's version. What there is ("App updates", V92, V95): the new screens reach a phone at its next start by themselves (`LIVE` screen update), when its native part is new
+   enough; marked **urgent** the app asks its user to load them; and `minVersionCode` on the admin website (App releases) makes a Play Store app older than that show only "Please
+   update to continue". So: publish the new partner screens as urgent, then set `minVersionCode` to the first build that has them once Google has approved it. A phone that
+   stays open, or a test APK, keeps its old screens until its next start.
+   Then the customer app and the websites' policy pages, then the policy versions, all with the same date: `POLICY_CUSTOMER_VERSION`,
    `POLICY_PARTNER_VERSION`, `POLICY_PUBLIC_NUMBER_VERSION` (and `POLICY_SALON_PAGE_VERSION` if it is empty). `POLICY_NUMBER_NEEDED_FROM`: at least 7
    days later, and not after the day the public can book.
 9. Going back. First: does a live salon have no outside photo because we took it off (the query at V320)? Approve its next photo, or put the safety net there (V320). Then the apps first, then Railway's rollback to the image before with `MIGRATE_ON_START=false`. A revert on `main` works too: an older

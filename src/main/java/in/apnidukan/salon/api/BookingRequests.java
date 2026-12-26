@@ -35,6 +35,8 @@ public final class BookingRequests {
     /**
      * @param expectedPricePaise optional: the total the app showed (the free time's price, with the reward when
      *                           shown); a different total now is 409 PRICE_CHANGED and nothing is booked
+     * @param expectedPriceIsFrom optional: whether the app showed that total as "from" (one of the services chosen has such a price); another
+     *                           answer now is 409 PRICE_CHANGED too: a fixed price must not become an open one between looking and booking
      * @param staffId            optional: the barber the customer chose; only he is booked (409 SLOT_TAKEN when his time
      *                           is gone, 409 BARBER_NOT_AVAILABLE when he can't be booked for these services). Left out:
      *                           any barber
@@ -44,6 +46,7 @@ public final class BookingRequests {
                        @NotNull Instant startAt,
                        Boolean earlierAlert,
                        @PositiveOrZero Long expectedPricePaise,
+                       Boolean expectedPriceIsFrom,
                        UUID staffId) {
     }
 

@@ -541,7 +541,12 @@ class SubscriptionIntegrationTest {
         // The first month charged at the trial's end, paid for a month after it
         long paidTo = TUESDAY_10_00.plus(Duration.ofDays(61)).getEpochSecond();
         String charged = event("subscription.charged", sub, "active", paidTo, t + 100);
+        jdbc.update("INSERT INTO salon_pauses (shop_id, paused_until, updated_by, updated_at) VALUES (?, ?, ?, now())", salon,
+                java.sql.Timestamp.from(TUESDAY_10_00.plus(Duration.ofDays(400))), owner);
         assertThat(webhook(charged, sign(charged), "evt_2").body()).containsEntry("result", "UPDATED");
+        assertThat(jdbc.queryForObject("SELECT max(body) FROM notification_jobs WHERE type = 'SUBSCRIPTION_PAID'", String.class))
+                .as("paying doesn't end his own pause").contains("Paid up to").contains("Start them again").doesNotContain("can find and book it");
+        jdbc.update("DELETE FROM salon_pauses");
         Map<String, Object> mine = get("/shops/me/subscription", owner).body();
         assertThat(Instant.parse((String) mine.get("paidUntil"))).isEqualTo(Instant.ofEpochSecond(paidTo));
         assertThat(Instant.parse((String) mine.get("hiddenFrom")))

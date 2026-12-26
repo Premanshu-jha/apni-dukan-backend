@@ -778,15 +778,6 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(post("/admin/salon-checks/photos/" + one + "/show", null, support).code()).isEqualTo("PHOTO_KEPT");
         assertThat(ok(get("/admin/salon-checks/photos/taken-off", support)).toString()).doesNotContain("http");
 
-        // He asks: a person has to look, and only then
-        ok(post(PHOTOS + "/" + one + "/reply", map("words", "I took it myself"), owner));
-        assertThat(field(team().get(0), "covered")).isEqualTo(true);
-        Object link = field(ok(post("/admin/salon-checks/photos/" + one + "/show", null, support)), "url");
-        assertThat(opened(link)).isEqualTo(200);
-        decide(one, "OFF", "COPIED");
-        assertThat(mover.runOnce()).as("our own look ends too").isEqualTo(1);
-        assertThat(opened(link)).isEqualTo(404);
-
         // A mistake of ours: it is there again, whole
         decide(one, "BACK", null);
         assertThat(opened(field(shown().get(0), "url"))).isEqualTo(200);
@@ -1096,7 +1087,6 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         assertThat(count("salon_work_photos WHERE id = '" + off + "' AND removed_at IS NOT NULL")).as("customers saw it").isZero();
         assertThat(count("files WHERE storage_key = '" + keys.get(asked) + "'")).as("still open").isEqualTo(1);
         assertThat(count("files WHERE storage_key = '" + keys.get(his) + "'")).isEqualTo(1);
-        assertThat(add(uploaded(TestPictures.jpeg(1)), haircut).code()).as("the same one can't come back").isEqualTo("CARD_REFUSED");
 
         decide(asked, "OFF", "COPIED");
         CLOCK.set(NOW.plus(Duration.ofDays(59)));
@@ -1112,6 +1102,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         CLOCK.set(NOW.plus(Duration.ofDays(180)));
         cleanup.runOnce();
         assertThat(erasedOn(keys.get(off))).as("due now").isEqualTo(CLOCK.instant());
+        assertThat(add(uploaded(TestPictures.jpeg(1)), haircut).code()).as("the same one can't come back").isEqualTo("CARD_REFUSED");
         assertThat(count("salon_work_photos WHERE id = '" + off + "' AND removed_at IS NOT NULL")).isEqualTo(1);
     }
 

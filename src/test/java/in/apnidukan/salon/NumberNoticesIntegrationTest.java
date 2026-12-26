@@ -1,5 +1,6 @@
 package in.apnidukan.salon;
 
+import in.apnidukan.common.context.OnlineBookings;
 import in.apnidukan.salon.service.NumberNotices;
 import in.apnidukan.support.TestData;
 import org.junit.jupiter.api.BeforeEach;
@@ -91,6 +92,30 @@ class NumberNoticesIntegrationTest extends SalonPageTestBase {
         assertThat(numbers.liveBefore(shop)).as("he chose one again").isTrue();
     }
 
+    /** Neha's S2: he pays, and customers still can't book: the receipt must not say they can. */
+    @Test
+    void whatTheReceiptSaysCustomersCanDo() {
+        at("2026-12-28T12:00");
+        UUID who = another(false, "APPROVED");
+        UUID shop = jdbc.queryForObject("SELECT shop_id FROM shop_members WHERE user_id = ?", UUID.class, who);
+        assertThat(online.of(shop)).isEqualTo(OnlineBookings.State.NO_NUMBER);
+        numbers.next(shop, who, "04027840000", true, CLOCK.instant());
+        assertThat(online.of(shop)).as("he did his part").isEqualTo(OnlineBookings.State.OUR_CALL);
+        agree(who, "2026-12-28");
+        numbers.same(shop, who, CLOCK.instant());
+        assertThat(online.of(shop)).isEqualTo(OnlineBookings.State.ON);
+        jdbc.update("INSERT INTO salon_pauses (shop_id, paused_until, updated_by, updated_at) VALUES (?, ?, ?, now())", shop,
+                java.sql.Timestamp.from(CLOCK.instant().plusSeconds(60)), who);
+        assertThat(online.of(shop)).isEqualTo(OnlineBookings.State.PAUSED);
+        CLOCK.advance(java.time.Duration.ofSeconds(60));
+        assertThat(online.of(shop)).isEqualTo(OnlineBookings.State.ON);
+        jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", shop);
+        assertThat(online.of(shop)).isEqualTo(OnlineBookings.State.NOT_LIVE);
+        jdbc.update("DELETE FROM salon_number_grace WHERE shop_id = ?", salon);
+        assertThat(online.of(salon)).isEqualTo(OnlineBookings.State.NO_NUMBER);
+    }
+
+    @Autowired OnlineBookings online;
     @Autowired in.apnidukan.salon.repo.PublicNumberStore numbers;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
 

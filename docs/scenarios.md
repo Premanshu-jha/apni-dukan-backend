@@ -2508,7 +2508,7 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | # | Scenario | What happens | Test | Verdict |
 | --- | --- | --- | --- | --- |
 | 63.1 | Somebody saved the link of a photo before we took it off | It opens nothing within about 20 seconds; the small copy neither. The owner, our team and `/files/{id}/link` get none | WPH `oneWeTookOffHasNoLink…` | OK-tested |
-| 63.2 | He writes that it was a mistake; we look; we were wrong | A link for our team only, dead with our answer; put back, the photo is there whole | WPH `oneWeTookOffHasNoLink…` | OK-tested |
+| 63.2 | We took the wrong one off | Put back within 30 days, without seeing it; the photo is there whole. He tells us in a chat: the app takes no question about what our team decided | WPH `oneWeTookOffHasNoLink…` | OK-tested |
 | 63.3 | He closes the salon the day after; a year of clean-ups | Kept 180 days all the same, then erased by itself; a locked one until a super admin | WPH `neitherClosing…` | OK-tested |
 | 63.4 | "Lock it" on a photo that is on, hidden, taken off, refused; twice; unlocked too early | Locked once each; unlocked it stays out of use until its 180 days are over | WPH `theLockWorks…` | OK-tested |
 | 63.5 | A photo said to be nude or of somebody under 18: what the owner sees | "Being checked", no message, until our team tells him; found fine, he never hears of it. "This is me": told at once | WPH `ofNudityAndUnder18…` | OK-tested |
@@ -2528,3 +2528,6 @@ Tests: `WPF` = `WebProfileIntegrationTest`.
 | 63.19 | Our team takes a strike away from somebody who had tapped "I can't find the salon" | The booking doesn't say "counts as missed" any more | CFI `ourTeamSees…` | OK-tested |
 | 63.20 | Moved to a later time with that button, then the ticket; then cancelled a day ahead | The ticket says when and for which time they tapped; the booking still says the cancel was late | CFI `movedLate…` | OK-tested |
 | 63.21 | Somebody's false report, and the owner removes the photo | It counts for its 180 days | WPH `aFalseReport…` | OK-tested |
+| 63.22 | The screen shows ₹500, and the owner makes it "from ₹500" before she books | 409 `PRICE_CHANGED`, also with the same amount; an app that doesn't say what it showed: as before | `OfferPricesIntegrationTest` `aFixedPrice…` | OK-tested |
+| 63.23 | An owner pays while his salon has no number, waits for our call, is paused or isn't approved | The receipt says what is missing, never "Customers can find and book it"; without a number it opens that page | `SubscriptionIntegrationTest` `webhooksAreChecked…`, NNI `whatTheReceiptSays…` | OK-tested |
+| 63.24 | An installed old partner app sells Pro with "Featured nearby" | The server takes the payment. New screens, urgent, and the oldest version allowed end it | README, step 8 | GAP (by hand at go-live) |

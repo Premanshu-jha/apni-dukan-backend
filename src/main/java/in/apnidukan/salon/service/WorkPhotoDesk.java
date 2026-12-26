@@ -49,7 +49,6 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -167,17 +166,16 @@ public class WorkPhotoDesk {
 
     /**
      * A covered one, on a tap of its own (in the security log). 409 PHOTO_KEPT for one that is locked, or that we took off after it was up:
-     * nobody sees that again, but for our team while its owner's question about it is open.
+     * nobody sees that again, our team neither. What we took off by mistake is put back without looking (decide, BACK).
      */
     public TeamPhoto show(UUID adminId, UUID id) {
         desk.requireSupport(adminId);
         Photo p = photos.find(id).filter(x -> !x.removed()).orElseThrow(WorkPhotos::noPhoto);
         TeamPhoto v = view(p);
-        if (!v.locked() && v.keptUntil() == null) {
-            return v.uncovered(files.links(List.of(p.fileId())).get(p.fileId()));
+        if (v.locked() || v.keptUntil() != null) {
+            throw new ApiException(HttpStatus.CONFLICT, "PHOTO_KEPT", "Nobody can see this photo any more.");
         }
-        return v.uncovered(Optional.of(p).filter(x -> !v.locked() && x.state() == State.CHECKING).flatMap(x -> files.keptLink(x.fileId()))
-                .orElseThrow(() -> new ApiException(HttpStatus.CONFLICT, "PHOTO_KEPT", "Nobody can see this photo any more.")));
+        return v.uncovered(files.links(List.of(p.fileId())).get(p.fileId()));
     }
 
     /**
@@ -395,8 +393,7 @@ public class WorkPhotoDesk {
             PageCheck check = asked.get(p.checkId());
             boolean person = check != null && check.state() == CardCheck.State.PERSON;
             Away gone = away.get(p.fileId());
-            // Out of everybody's reach there is nothing to uncover, but for one its owner asks about
-            boolean covered = gone == null ? covered(p, of, check) : !gone.lockedAway() && p.state() == State.CHECKING;
+            boolean covered = gone == null && covered(p, of, check);   // out of everybody's reach there is nothing to uncover
             out.add(new TeamPhoto(p.id(), p.shopId(), salon.name(), codes.getOrDefault(p.shopId(), 0L), names.get(p.serviceId()),
                     covered || gone != null ? null : urls.get(p.fileId()), covered, p.state(), person ? check.whyPerson() : null,
                     p.reason() != null ? p.reason() : person ? check.reason() : null, of.stream().map(r -> new PhotoReportView(r.userId(),

@@ -125,14 +125,6 @@ public class FileRefService implements FileRefs {
     }
 
     @Override
-    @Transactional(readOnly = true)
-    public Optional<String> keptLink(UUID fileId) {
-        Away away = away(java.util.List.of(fileId)).get(fileId);
-        return away == null || away.lockedAway() ? Optional.empty()
-                : deletions.storageKey(fileId).map(key -> storage.signedLinkAt(key, quarter(), OWN_PICTURE));
-    }
-
-    @Override
     @Transactional
     public boolean erase(UUID fileId, Instant now) {
         Optional<String> key = deletions.endKept(fileId, now);

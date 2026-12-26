@@ -972,11 +972,13 @@ public class BookingService {
                 SalonOffer.price(listed, setup.offersFrom(date), start), now);
         List<BookedService> chosen = loyal.lines();
         long total = chosen.stream().mapToLong(BookedService::pricePaise).sum();
-        if (in.expectedPricePaise() != null && in.expectedPricePaise() != total) {
-            // An offer started or ended, or the reward changed, after the app showed the price: nothing is booked
+        boolean from = chosen.stream().anyMatch(BookedService::priceIsFrom);
+        if (in.expectedPricePaise() != null && in.expectedPricePaise() != total
+                || in.expectedPriceIsFrom() != null && in.expectedPriceIsFrom() != from) {
+            // An offer started or ended, the reward changed, or a fixed price is "from" now, after the app showed it: nothing is booked
             throw new ApiException(HttpStatus.CONFLICT, "PRICE_CHANGED",
                     "The price changed just now. Check the new price, then book again.",
-                    java.util.Map.of("pricePaise", total));
+                    java.util.Map.of("pricePaise", total, "priceIsFrom", from));
         }
         UUID wanted = in.staffId();
         if (wanted != null) {

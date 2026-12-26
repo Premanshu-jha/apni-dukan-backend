@@ -509,6 +509,25 @@ class OfferPricesIntegrationTest {
                 Long.class, half)).isEqualTo(50L);
     }
 
+    /** Neha's S4: the amount is the same, and yet it isn't the price she saw. */
+    @Test
+    void aFixedPriceDoesntBecomeAnOpenOneBetweenLookingAndBooking() {
+        UUID customer = person();
+        Map<String, Object> body = new HashMap<>(Map.of("salonId", salon.toString(), "serviceIds", List.of(haircut), "startAt",
+                at("2026-12-11T11:00").toString(), "expectedPricePaise", 20000, "expectedPriceIsFrom", false));
+        jdbc.update("UPDATE salon_services SET price_is_from = true, version = version + 1 WHERE id = ?", haircut);
+        Reply refused = call(HttpMethod.POST, "/bookings", body, customer, UUID.randomUUID());
+        assertThat(refused.status()).as(refused.text()).isEqualTo(409);
+        assertThat(field(refused.body(), "code")).isEqualTo("PRICE_CHANGED");
+        assertThat(field(refused.body(), "details")).isEqualTo(Map.of("pricePaise", 20000, "priceIsFrom", true));
+        assertThat(count("appointments")).isZero();
+        body.put("expectedPriceIsFrom", true);   // she saw it now
+        assertThat(call(HttpMethod.POST, "/bookings", body, customer, UUID.randomUUID()).status()).isEqualTo(201);
+        body.remove("expectedPriceIsFrom");      // an app of before says nothing of it
+        body.put("startAt", at("2026-12-11T15:00").toString());
+        assertThat(call(HttpMethod.POST, "/bookings", body, customer, UUID.randomUUID()).status()).isEqualTo(201);
+    }
+
     @Test
     void aMoveIsRefusedWhenThePriceShownHasChanged() {
         UUID customer = person();

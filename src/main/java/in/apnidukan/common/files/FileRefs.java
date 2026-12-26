@@ -40,9 +40,6 @@ public interface FileRefs {
     /** Those of these files that nobody gets a link to. Read from the database now, not from what this transaction read before. */
     java.util.Map<UUID, Away> away(java.util.Collection<UUID> fileIds);
 
-    /** A link to a kept one, for our team while its owner's question about it is open; empty for one locked away. */
-    Optional<String> keptLink(UUID fileId);
-
     /** The time of a kept one is over: its row goes, and its bytes with the next round. False: it isn't, or it is locked away. */
     boolean erase(UUID fileId, java.time.Instant now);
 
