@@ -176,10 +176,10 @@ public class PriceGroupStore {
                 + "WHERE id = ? AND answer IS NULL", answer, reason, by, at(now), noteId) == 1;
     }
 
-    /** The salon's waiting note, if any, is answered by a correction. */
-    public void decideOpen(UUID shopId, String reason, UUID by, Instant now) {
-        jdbc.update("UPDATE salon_price_group_notes SET answer = 'CORRECTED', reason = ?, decided_by = ?, decided_at = ? "
-                + "WHERE shop_id = ? AND answer IS NULL", reason, by, at(now), shopId);
+    /** The salon's waiting note, if any, is answered by a correction; false: none waited. */
+    public boolean decideOpen(UUID shopId, String reason, UUID by, Instant now) {
+        return jdbc.update("UPDATE salon_price_group_notes SET answer = 'CORRECTED', reason = ?, decided_by = ?, decided_at = ? "
+                + "WHERE shop_id = ? AND answer IS NULL", reason, by, at(now), shopId) > 0;
     }
 
     /** A closed shop's personal data goes (ShopRetirement): the owner's own words. */
@@ -207,6 +207,22 @@ public class PriceGroupStore {
     public List<Suggestion> suggestions(UUID shopId, int most) {
         return jdbc.query(SUGGESTION + "WHERE g.shop_id = ? ORDER BY g.suggested_at DESC, g.id LIMIT ?", (rs, i) -> suggestion(rs),
                 shopId, most);
+    }
+
+    /**
+     * The newest question about each of its services, and the newest the owner answered. By service (ix_salon_price_suggestions_shop), however
+     * many there ever were: a service has few.
+     */
+    public List<Suggestion> latestSuggestions(UUID shopId) {
+        return jdbc.query(SUGGESTION + "WHERE g.id IN (SELECT DISTINCT ON (l.service_id, l.answer IN ('YES', 'NO')) l.id FROM "
+                + "salon_price_suggestions l WHERE l.shop_id = ? ORDER BY l.service_id, l.answer IN ('YES', 'NO'), l.suggested_at DESC, l.id) "
+                + "ORDER BY g.suggested_at DESC, g.id", (rs, i) -> suggestion(rs), shopId);
+    }
+
+    /** The one about this service nobody answered; the caller holds the service's row. */
+    public Optional<Suggestion> openSuggestion(UUID serviceId) {
+        return jdbc.query(SUGGESTION + "WHERE g.service_id = ? AND g.answer IS NULL", (rs, i) -> suggestion(rs), serviceId).stream()
+                .findFirst();
     }
 
     public Optional<Suggestion> suggestion(UUID id) {

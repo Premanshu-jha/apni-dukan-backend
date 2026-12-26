@@ -112,6 +112,29 @@ public final class PriceGroupViews {
     public record GroupIsRight(@NotBlank @Size(max = 300) String reason) {
     }
 
+    /** Every active service of a salon with its price, for our team to ask about. */
+    public record TeamPrices(UUID shopId, String salonName, List<TeamPrice> prices) {
+        public TeamPrices {
+            prices = List.copyOf(prices);
+        }
+    }
+
+    /**
+     * @param asked      the question that waits for the owner; null: none
+     * @param lastAnswer what he answered last, YES or NO; null: never
+     */
+    public record TeamPrice(UUID serviceId, String name, long pricePaise, boolean priceIsFrom, int durationMinutes, WaitingQuestion asked,
+                            String lastAnswer) {
+    }
+
+    /** @param byName null for somebody who left the team */
+    public record WaitingQuestion(UUID id, long suggestedPaise, Instant at, String byName) {
+    }
+
+    /** @param pricePaise what we think was meant */
+    public record AskPrice(@NotNull @Min(100) @Max(10_000_000) Long pricePaise) {
+    }
+
     /** @param pricePaise what we think was meant */
     public record SuggestPrice(@NotNull UUID serviceId, @NotNull @Min(100) @Max(10_000_000) Long pricePaise) {
     }

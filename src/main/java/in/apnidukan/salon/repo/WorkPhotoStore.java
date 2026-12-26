@@ -184,10 +184,10 @@ public class WorkPhotoStore {
     }
 
     /** Taken off or kept off in the last days, for undoing a mistake; the latest decision first. */
-    public List<Photo> takenOff(Instant since, int most) {
+    public List<Photo> takenOff(Instant since, int skip, int most) {
         return jdbc.query("SELECT " + COLUMNS + " FROM salon_work_photos p JOIN salon_page_checks k ON k.id = p.check_id WHERE p.removed_at IS "
                 + "NULL AND p.state = 'REFUSED' AND k.decided_by = 'TEAM' AND k.state = 'REFUSED' AND k.decided_at >= ? ORDER BY k.decided_at "
-                + "DESC, p.id LIMIT ?", (rs, i) -> photo(rs), AppointmentStore.at(since), most);
+                + "DESC, p.id OFFSET ? LIMIT ?", (rs, i) -> photo(rs), AppointmentStore.at(since), skip, most);
     }
 
     /** @param urgent of them, those with nudity or a faked picture */

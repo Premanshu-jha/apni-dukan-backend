@@ -1,0 +1,136 @@
+package in.apnidukan.salon.service;
+
+import in.apnidukan.common.context.ShopDirectory;
+import in.apnidukan.common.context.ShopDirectory.ShopCard;
+import in.apnidukan.common.context.ShopMemberships;
+import in.apnidukan.common.error.ApiException;
+import in.apnidukan.salon.api.PublicNumberViews.Bookings;
+import in.apnidukan.salon.api.PublicNumberViews.TeamNumber;
+import in.apnidukan.salon.api.PublicNumberViews.WaitingNumber;
+import in.apnidukan.salon.api.SalonPageViews.FoundSalon;
+import in.apnidukan.salon.api.SalonPageViews.NewWords;
+import in.apnidukan.salon.api.SalonPageViews.TeamPage;
+import in.apnidukan.salon.domain.SalonServiceItem;
+import in.apnidukan.salon.repo.PublicNumberStore;
+import in.apnidukan.salon.repo.PublicNumberStore.Answer;
+import in.apnidukan.salon.repo.SalonOwnCardStore;
+import in.apnidukan.salon.repo.SalonPageStore;
+import in.apnidukan.salon.repo.SalonPageStore.Decision;
+import in.apnidukan.salon.repo.SalonPageStore.Row;
+import in.apnidukan.salon.repo.SalonServiceItemRepository;
+import in.apnidukan.salon.repo.WorkPhotoStore;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+/**
+ * One salon for "Salon checks" (403 SUPPORT_ONLY): found by its number, what its page says, and its number for customers taken off when
+ * its owner wrote to us that he wants none.
+ */
+@Service
+public class SalonChecksDesk {
+
+    private final SalonPageDesk desk;
+    private final ShopDirectory shops;
+    private final ShopMemberships memberships;
+    private final SalonPageStore pages;
+    private final PublicNumberStore numbers;
+    private final PublicNumberRule rule;
+    private final SalonOwnCardStore owners;
+    private final SalonServiceItemRepository services;
+    private final WorkPhotoStore codes;
+    private final Clock clock;
+
+    SalonChecksDesk(SalonPageDesk desk, ShopDirectory shops, ShopMemberships memberships, SalonPageStore pages, PublicNumberStore numbers,
+                    PublicNumberRule rule, SalonOwnCardStore owners, SalonServiceItemRepository services, WorkPhotoStore codes, Clock clock) {
+        this.desk = desk;
+        this.shops = shops;
+        this.memberships = memberships;
+        this.pages = pages;
+        this.numbers = numbers;
+        this.rule = rule;
+        this.owners = owners;
+        this.services = services;
+        this.codes = codes;
+        this.clock = clock;
+    }
+
+    @Transactional(readOnly = true)
+    public FoundSalon byCode(UUID adminId, String typed) {
+        desk.requireSupport(adminId);
+        String code = typed.strip();
+        if (!code.matches("[0-9]{1,12}")) {
+            throw SalonCalendar.invalid("code", "digits only");
+        }
+        ShopCard s = shops.findByCode(Long.parseLong(code)).filter(x -> "SALON".equals(x.type())).orElseThrow(() ->
+                new ApiException(HttpStatus.NOT_FOUND, "SALON_NOT_FOUND", "No such salon."));
+        return new FoundSalon(s.id(), s.name(), Long.parseLong(code), s.area(), s.city(), s.status());
+    }
+
+    @Transactional(readOnly = true)
+    public TeamPage page(UUID adminId, UUID shopId) {
+        desk.requireSupport(adminId);
+        return view(desk.salon(shopId));
+    }
+
+    /**
+     * No number shows from now on, in the app, on bookings and on the web page (which may keep a copy for a minute), and new online bookings
+     * stop, as for every salon without one. Bookings already made stay. He can choose one again any time. 409 NUMBER_CHANGED when it isn't
+     * the one our team saw: he chose another meanwhile, or somebody did this already.
+     */
+    @Transactional
+    public TeamPage takeNumberOff(UUID adminId, UUID shopId, String number, String note) {
+        desk.requireSupport(adminId);
+        ShopCard salon = desk.salon(shopId);
+        // Held as when he answers himself, so his new answer and this are one after the other
+        UUID owner = owners.ownerOf(shopId).filter(o -> memberships.lockOwner(shopId, o)).orElseThrow(SalonChecksDesk::changed);
+        Answer a = numbers.of(shopId).filter(x -> x.ownerId().equals(owner)).orElse(null);
+        String his = a != null && a.settled() ? rule.number(a) : rule.shown(shopId);
+        if (!number.strip().equals(his) && (a == null || !number.strip().equals(a.next()))) {
+            throw changed();
+        }
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        numbers.takeBack(shopId, owner, now);
+        pages.decided(shopId, new Decision("NUMBER", null, "TAKEN_BACK", adminId, note.strip(), now));
+        desk.tellOwner(shopId, "SALON_NUMBER_OFF", "Your number is off your salon's page", rule.missing(shopId)
+                ? "As you asked us. New online bookings have stopped; bookings already made stay. Choose a number and they start again."
+                : "As you asked us. You can choose a number again any time.", rule.missing(shopId) ? "SALON_NUMBER_OFF" : "SALON_NUMBER_OFF_ONLY",
+                "/setup/number");
+        return view(salon);
+    }
+
+    private static ApiException changed() {
+        return new ApiException(HttpStatus.CONFLICT, "NUMBER_CHANGED", "Someone else did this, or the owner chose another number.");
+    }
+
+    private TeamPage view(ShopCard salon) {
+        UUID shopId = salon.id();
+        Row r = pages.of(shopId);
+        Map<UUID, String> names = services.findAllById(r.knownFor()).stream().filter(SalonServiceItem::isActive)
+                .collect(Collectors.toMap(SalonServiceItem::getId, s -> s.details().name()));
+        NewWords words = r.nextWords() == null ? null : new NewWords(r.nextWords(), r.nextRefused() == null ? NewWords.State.CHECKING
+                : NewWords.State.REFUSED, r.nextRefused(), r.nextRefused() == null && !shops.needsEditCode(shopId));
+        return new TeamPage(shopId, salon.name(), codes.shopCodes(List.of(shopId)).getOrDefault(shopId, 0L), salon.status(), number(shopId),
+                r.readyLine(), r.ownWords(), words, r.knownFor().stream().map(names::get).filter(java.util.Objects::nonNull).toList(),
+                r.ticks().stream().filter(t -> t.fits(salon.category())).sorted().toList(), SalonPages.state(r), r.landmark());
+    }
+
+    private TeamNumber number(UUID shopId) {
+        PublicNumberRule.Shown shown = rule.of(shopId);
+        Answer a = numbers.of(shopId).orElse(null);
+        boolean stopped = !shown.chosen() && rule.missing(shopId);
+        LocalDate on = shown.chosen() || stopped ? null : rule.stopsOn();
+        return new TeamNumber(shown.number(), shown.chosen(), a != null && a.same(), a != null && a.landline(), a == null || a.next() == null
+                ? null : new WaitingNumber(a.next(), a.nextLandline()), a != null && a.takenBack(), stopped ? Bookings.STOPPED
+                : on != null ? Bookings.STOP_ON_A_DAY : Bookings.ON, on);
+    }
+}

@@ -103,6 +103,7 @@ class PriceAnswersIntegrationTest extends SalonPageTestBase {
         CLOCK.advance(Duration.ofDays(1).plusSeconds(1));
         assertThat(team()).hasSize(1);
         assertThat((List<?>) ok(post(path, map("step", "EXPLAINED", "note", "He raised his prices"), support))).isEmpty();
+        assertThat(told(owner)).as("he was never asked since").isEmpty();
         CLOCK.advance(Duration.ofMinutes(1));
         yes(asha);
         yes(person());
@@ -112,6 +113,19 @@ class PriceAnswersIntegrationTest extends SalonPageTestBase {
         assertThat(field(again, "yes")).isEqualTo(3);
         assertThat(((List<?>) field(again, "earlier")).stream().map(d -> field(d, "decision")).toList())
                 .isEqualTo(List.of("EXPLAINED", "LATER", "ASKED"));
+    }
+
+    @Test
+    void theSalonHearsThatItIsSettledOnlyWhenWeHadAsked() {
+        yes(asha);
+        yes(person());
+        yes(person());
+        String path = "/admin/salon-checks/prices/" + salon;
+        ok(post(path, map("step", "ASKED"), support));
+        assertThat(told(owner)).as("our question is the chat's own message").isEmpty();
+        ok(post(path, map("step", "EXPLAINED", "note", "Long hair costs more"), support));
+        assertThat(told(owner)).containsExactly("SALON_PRICE_SETTLED|Your prices: this is settled|Thank you for your answer about what customers "
+                + "paid. There's nothing more to do.");
     }
 
     @Test

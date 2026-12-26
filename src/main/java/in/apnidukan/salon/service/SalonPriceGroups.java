@@ -24,18 +24,21 @@ import java.util.UUID;
 /**
  * Salons' price groups: worked out by PriceGroupRule, moved by PriceGroupState, kept in salon_price_groups, from where the salon
  * list takes them. Each change of a price, of the salon's kind or place, and each approval looks at it again in its own
- * transaction; PriceGroupJob does what only time brings. What the owner reads and our team decides is PriceGroupDesk's.
+ * transaction; PriceGroupJob does what only time brings. A move after the 30 days is told to the owner, with its reason, in the same
+ * transaction: once. What the owner reads and our team decides is PriceGroupDesk's.
  */
 @Service
 public class SalonPriceGroups {
 
     private final PriceGroupStore store;
     private final PriceHistoryStore history;
+    private final PriceNotices notices;
     private final Clock clock;
 
-    public SalonPriceGroups(PriceGroupStore store, PriceHistoryStore history, Clock clock) {
+    public SalonPriceGroups(PriceGroupStore store, PriceHistoryStore history, PriceNotices notices, Clock clock) {
         this.store = store;
         this.history = history;
+        this.notices = notices;
         this.clock = clock;
     }
 
@@ -77,7 +80,19 @@ public class SalonPriceGroups {
             store.add(shopId, new Event(step.change().name(), had == null ? null : had.group(), step.state().group(), null, null,
                     now));
         }
+        if (step.change() == Change.MOVED && had != null) {
+            notices.moved(shopId, salon.name(), step.state().group(), byPrices(shopId, salon, says, ranges, had, now), now);
+        }
         return step.change();
+    }
+
+    /**
+     * Whether his new prices moved it: what they say by today's ranges, they say since it started to move. Longer than that, the salon's
+     * kind changed or our ranges did. An hour's room: the history has the database's time.
+     */
+    private boolean byPrices(UUID shopId, Salon salon, PriceGroup says, Map<CommonService, Range> ranges, PriceGroupState had, Instant now) {
+        Instant stood = PriceGroupRule.stoodSince(says, salon.kind(), history.stood(shopId), ranges, now);
+        return stood == null || had.nextSince() == null || !stood.isBefore(had.nextSince().minus(1, ChronoUnit.HOURS));
     }
 
     /** Now as the database keeps it, so that a moment read back is the one written. */

@@ -64,7 +64,7 @@ public class SalonPageTeamWork implements TeamWork {
             add(out, people, CHECK, w.checkId(), w.since(), "A salon's page to decide",
                     LockScreenName.of(w.salonName(), NAME, "A salon") + " waits for a person to look at its page.");
         }
-        for (PublicNumberStore.ToCall n : numbers.toCall(needed, SalonPageDesk.LISTED)) {
+        for (PublicNumberStore.ToCall n : numbers.toCall(needed, 0, SalonPageDesk.LISTED)) {
             add(out, people, NUMBER, n.shopId(), n.since(), "A landline to call",
                     LockScreenName.of(n.salonName(), NAME, "A salon") + " wants customers to call its landline. Call it once.");
         }

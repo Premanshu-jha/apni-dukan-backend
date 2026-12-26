@@ -56,12 +56,12 @@ public class PriceAnswerStore {
             + " AND count(*) FILTER (WHERE a.answer = 'YES') * " + ONE_IN + " >= count(*)";
 
     /** Those our team must look at, the most yeses first. @param since 30 days ago: also how long LATER lasts */
-    public List<Salon> forTeam(Instant since, int most) {
+    public List<Salon> forTeam(Instant since, int skip, int most) {
         return jdbc.query("SELECT x.*, s.name, s.shop_code, CASE WHEN c.what = 'ASKED' THEN c.at END AS asked FROM (" + SALONS + ") x JOIN "
                         + "shops s ON s.id = x.shop_id LEFT JOIN salon_price_checks c ON c.shop_id = x.shop_id WHERE s.status <> 'CLOSED' "
-                        + "ORDER BY x.yes DESC, x.shop_id LIMIT ?", (rs, i) -> new Salon(rs.getObject("shop_id", UUID.class),
+                        + "ORDER BY x.yes DESC, x.shop_id OFFSET ? LIMIT ?", (rs, i) -> new Salon(rs.getObject("shop_id", UUID.class),
                         rs.getString("name"), rs.getLong("shop_code"), rs.getInt("people"), rs.getInt("yes"), rs.getInt("answers"),
-                        SalonOwnCardStore.instant(rs, "asked")), AppointmentStore.at(since), AppointmentStore.at(since), most);
+                        SalonOwnCardStore.instant(rs, "asked")), AppointmentStore.at(since), AppointmentStore.at(since), skip, most);
     }
 
     /** A visit somebody said yes about. Without who. */

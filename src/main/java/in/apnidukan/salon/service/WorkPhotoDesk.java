@@ -99,16 +99,39 @@ public class WorkPhotoDesk {
     }
 
     /** What nobody decided on yet, the soonest due first. */
-    public TeamPhotos waiting(UUID adminId) {
+    public TeamPhotos waiting(UUID adminId, int page) {
         desk.requireSupport(adminId);
-        return new TeamPhotos(views(photos.forTeam(READ)).stream().sorted(Comparator.comparing(TeamPhoto::dueBy)
-                .thenComparing(TeamPhoto::since)).limit(LISTED).toList());
+        int skip = SalonPageDesk.skip(page);
+        List<Photo> all = photos.forTeam(READ);
+        List<UUID> ids = all.stream().map(Photo::id).toList();
+        Map<UUID, List<Report>> told = photos.open(ids).stream().collect(Collectors.groupingBy(Report::photoId));
+        Map<UUID, PageCheck> asked = checks.findAll(all.stream().map(Photo::checkId).toList()).stream()
+                .collect(Collectors.toMap(PageCheck::id, Function.identity()));
+        Function<Photo, List<Report>> of = p -> told.getOrDefault(p.id(), List.of());
+        // Sorted before anything else of them is read: links, names and people for one page only
+        return new TeamPhotos(views(all.stream().sorted(Comparator.comparing((Photo p) -> due(of.apply(p), asked.get(p.checkId())))
+                .thenComparing(p -> since(of.apply(p), asked.get(p.checkId()))).thenComparing(Photo::id)).skip(skip).limit(LISTED).toList()));
+    }
+
+    /** By when our team decides on it; null when nothing waits. */
+    private static Instant due(List<Report> told, PageCheck check) {
+        return Stream.concat(told.stream().map(r -> r.at().plus(r.reason().within())), askedAt(check).map(t ->
+                t.plus(PhotoReport.OTHER.within()))).min(Comparator.naturalOrder()).orElse(null);
+    }
+
+    private static Instant since(List<Report> told, PageCheck check) {
+        return Stream.concat(told.stream().map(Report::at), askedAt(check)).min(Comparator.naturalOrder()).orElse(null);
+    }
+
+    /** When its check left it to a person, while it does. */
+    private static Stream<Instant> askedAt(PageCheck check) {
+        return check != null && check.state() == CardCheck.State.PERSON ? Stream.of(check.personSince()) : Stream.empty();
     }
 
     /** What our team took or kept off in the last 30 days, the latest first: BACK undoes it. */
-    public TeamPhotos takenOff(UUID adminId) {
+    public TeamPhotos takenOff(UUID adminId, int page) {
         desk.requireSupport(adminId);
-        return new TeamPhotos(views(photos.takenOff(now().minus(UNDO_FOR), LISTED)));
+        return new TeamPhotos(views(photos.takenOff(now().minus(UNDO_FOR), SalonPageDesk.skip(page), LISTED)));
     }
 
     /** One salon's photos, whatever their state, for its page on the admin website. */
@@ -118,9 +141,9 @@ public class WorkPhotoDesk {
     }
 
     /** What was decided about this salon's page, photos, words, numbers and women staff, the latest first. */
-    public List<Decided> decisions(UUID adminId, UUID shopId) {
+    public List<Decided> decisions(UUID adminId, UUID shopId, int page) {
         desk.requireSupport(adminId);
-        return desk.decided(pages.decisions(shopId, LISTED));
+        return desk.decided(pages.decisions(shopId, SalonPageDesk.skip(page), LISTED));
     }
 
     /** A covered one, on a tap of its own (in the security log). */
@@ -177,7 +200,7 @@ public class WorkPhotoDesk {
             }
         }
         pages.decided(p.shopId(), new Decision(PHOTO, id, what.name(), adminId, what == PhotoDecision.OFF ? why.name() : null, now));
-        return waiting(adminId);
+        return waiting(adminId, 1);
     }
 
     /** Nobody may see it any more, by the written procedure: off, locked away, and the super admins are told. */
@@ -192,7 +215,7 @@ public class WorkPhotoDesk {
         cards.lock(p.fileId(), p.shopId(), p.ownerId(), WhyLocked.TEAM, adminId);
         pages.decided(p.shopId(), new Decision(PHOTO, id, "LOCKED", adminId, null, now));
         budget.lockedEmail(WhyLocked.TEAM, p.fileId());
-        return waiting(adminId);
+        return waiting(adminId, 1);
     }
 
     /** The salon and its owner first, as every change of the salon's page, then the photo. */
@@ -243,16 +266,11 @@ public class WorkPhotoDesk {
             PageCheck check = asked.get(p.checkId());
             boolean person = check != null && check.state() == CardCheck.State.PERSON;
             boolean covered = covered(of, check);
-            Instant since = Stream.concat(of.stream().map(Report::at), person ? Stream.of(check.personSince()) : Stream.empty())
-                    .min(Comparator.naturalOrder()).orElse(null);
-            Instant due = Stream.concat(of.stream().map(r -> r.at().plus(r.reason().within())), person
-                    ? Stream.of(check.personSince().plus(PhotoReport.OTHER.within())) : Stream.empty()).min(Comparator.naturalOrder())
-                    .orElse(null);
             out.add(new TeamPhoto(p.id(), p.shopId(), salon.name(), codes.getOrDefault(p.shopId(), 0L), names.get(p.serviceId()),
                     covered ? null : urls.get(p.fileId()), covered, p.state(), person ? check.whyPerson() : null,
                     p.reason() != null ? p.reason() : person ? check.reason() : null, of.stream().map(r -> new PhotoReportView(r.userId(),
                     people.containsKey(r.userId()) ? people.get(r.userId()).name() : null, r.reason(), r.at(), r.hid(), r.falseBefore()))
-                    .toList(), p.reply(), p.repliedAt(), since, due));
+                    .toList(), p.reply(), p.repliedAt(), since(of, check), due(of, check)));
         }
         return out;
     }

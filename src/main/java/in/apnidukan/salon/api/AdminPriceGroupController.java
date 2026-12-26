@@ -1,10 +1,12 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.salon.api.PriceGroupViews.AskPrice;
 import in.apnidukan.salon.api.PriceGroupViews.CorrectGroup;
 import in.apnidukan.salon.api.PriceGroupViews.GroupIsRight;
 import in.apnidukan.salon.api.PriceGroupViews.SuggestPrice;
 import in.apnidukan.salon.api.PriceGroupViews.TeamPriceGroup;
+import in.apnidukan.salon.api.PriceGroupViews.TeamPrices;
 import in.apnidukan.salon.api.PriceGroupViews.WaitingNotes;
 import in.apnidukan.salon.service.PriceSuggestions;
 import in.apnidukan.salon.service.PriceGroupDesk;
@@ -23,8 +25,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.UUID;
 
 /**
- * The admin website: salons' price groups. Super admins only (403 SUPER_ADMIN_ONLY). Our team corrects a group, never a price: for
- * that it asks the owner.
+ * The admin website: salons' price groups. Super admins only (403 SUPER_ADMIN_ONLY), but for the prices, about which the field agent a
+ * salon is assigned to may ask too. Our team corrects a group, never a price: for that it asks the owner.
  */
 @RestController
 @RequestMapping("/api/v1/admin/price-groups")
@@ -69,6 +71,18 @@ public class AdminPriceGroupController {
     @PostMapping("/{shopId}/price-suggestions")
     public TeamPriceGroup suggest(@PathVariable UUID shopId, @Valid @RequestBody SuggestPrice body) {
         return suggestions.suggest(me(), shopId, body.serviceId(), body.pricePaise());
+    }
+
+    /** Every price of a salon: for super admins, and the field agent it is assigned to (else 404). */
+    @GetMapping("/{shopId}/prices")
+    public TeamPrices prices(@PathVariable UUID shopId) {
+        return suggestions.prices(me(), shopId);
+    }
+
+    /** Asks the owner about one of them; the same question again asks nothing new. 404 SERVICE_NOT_FOUND; 400 on pricePaise; 403 OWN_SHOP. */
+    @PostMapping("/{shopId}/prices/{serviceId}/ask")
+    public TeamPrices ask(@PathVariable UUID shopId, @PathVariable UUID serviceId, @Valid @RequestBody AskPrice body) {
+        return suggestions.ask(me(), shopId, serviceId, body.pricePaise());
     }
 
     private UUID me() {

@@ -44,12 +44,16 @@ class PublicNumberRule {
     /**
      * THE RULE. The owner agreed to a policy that says everybody sees it, and answered which number: that one. Else none, and the salon
      * takes no new online bookings ({@link NumberNeeded}, with which this must agree). Only a salon that was live before the rule goes
-     * on as before until its day: the number shows if he had asked for it with "Show my number", and it takes bookings.
+     * on as before until its day: the number shows if he had asked for it with "Show my number", and it takes bookings. One he took back
+     * shows nowhere.
      */
     Shown of(UUID shopId) {
         Answer a = store.settled(shopId).orElse(null);
         if (a != null && consent.numberShown(shopId)) {
             return new Shown(number(a), true);
+        }
+        if (store.of(shopId).filter(Answer::takenBack).isPresent()) {
+            return new Shown(null, false);
         }
         return new Shown(missing(shopId) ? null : cards.phoneShown(shopId), false);
     }

@@ -202,11 +202,11 @@ public class PageCheckStore {
     }
 
     /** Own words a person must decide on, the longest waiting first. */
-    public List<ForTeam> wordsForTeam(int most) {
+    public List<ForTeam> wordsForTeam(int skip, int most) {
         return jdbc.query("SELECT " + COLUMNS + ", s.name AS salon_name, s.shop_code, p.next_words FROM salon_page_checks k JOIN shops s "
                         + "ON s.id = k.shop_id LEFT JOIN salon_pages p ON p.shop_id = k.shop_id AND p.next_check = k.id WHERE k.photo IS NULL AND k.state = "
-                        + "'PERSON' ORDER BY k.person_since, k.id LIMIT ?",
-                (rs, i) -> new ForTeam(read(rs), rs.getString("salon_name"), rs.getLong("shop_code"), rs.getString("next_words")), most);
+                        + "'PERSON' ORDER BY k.person_since, k.id OFFSET ? LIMIT ?",
+                (rs, i) -> new ForTeam(read(rs), rs.getString("salon_name"), rs.getLong("shop_code"), rs.getString("next_words")), skip, most);
     }
 
     public record Waiting(UUID checkId, String salonName, Instant since) {

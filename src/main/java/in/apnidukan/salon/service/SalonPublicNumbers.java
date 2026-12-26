@@ -134,7 +134,8 @@ public class SalonPublicNumbers {
         return new PublicNumber(!settled, a.map(Answer::same).orElse(false), settled ? rule.number(a.get()) : null,
                 a.map(Answer::landline).orElse(false), a.filter(x -> x.next() != null).map(x -> new WaitingNumber(x.next(),
                 x.nextLandline())).orElse(null), a.map(Answer::refused).orElse(false), rule.phoneOf(userId),
-                shown, stopped ? Bookings.STOPPED : stopsOn != null ? Bookings.STOP_ON_A_DAY : Bookings.ON, stopsOn);
+                shown, stopped ? Bookings.STOPPED : stopsOn != null ? Bookings.STOP_ON_A_DAY : Bookings.ON, stopsOn,
+                a.filter(Answer::takenBack).isPresent());
     }
 
     private Instant now() {

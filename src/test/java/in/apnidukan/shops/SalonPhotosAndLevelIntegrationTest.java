@@ -232,6 +232,41 @@ class SalonPhotosAndLevelIntegrationTest {
     }
 
     @Test
+    void aBrandIsRefusedOrTakenOffWithoutAWordAboutLevels() {
+        edit(Map.of("level", "BIG_BRAND", "brandName", "Looks", "branchName", "Kondapur"));
+        waiting();
+        long before = version();
+        Reply refused = noBrand(before);
+        assertThat(refused.status()).as(refused.text()).isEqualTo(200);
+        Object level = field(get("/admin/shops/" + salon, admin).body(), "level");
+        assertThat(field(level, "requested")).isNull();
+        assertThat(field(level, "brandName")).isNull();
+        String said = "Customers see Sharma Hair without a brand name. Not right? Write to us in the app.";
+        assertThat(brandTold()).containsExactly(said);
+        assertThat(field(noBrand(before).body(), "code")).isEqualTo("SHOP_CHANGED");
+        assertThat(noBrand(version()).status()).as("nothing there: nothing happens").isEqualTo(200);
+        assertThat(brandTold()).hasSize(1);
+
+        edit(Map.of("level", "CITY_BRAND", "brandName", "Looks", "branchName", "Kondapur"));
+        link(id(post("/admin/brands", Map.of("name", "Looks"), admin)));
+        assertThat(level("CITY_BRAND").status()).isEqualTo(200);
+        assertThat(noBrand(version()).status()).isEqualTo(200);
+        assertThat(jdbc.queryForMap("SELECT level, level_requested, brand_id, brand_name FROM shops WHERE id = ?", salon).values())
+                .containsOnlyNulls();
+        assertThat(brandTold()).containsExactly(said, said);
+    }
+
+    private List<String> brandTold() {
+        assertThat(told()).as("nothing about levels").isEmpty();
+        return jdbc.queryForList("SELECT body FROM notification_jobs WHERE type = 'SHOP_BRAND_CHANGED' AND user_id = ? AND channel = 'PUSH'",
+                String.class, owner);
+    }
+
+    private Reply noBrand(long version) {
+        return post("/admin/shops/" + salon + "/no-brand", Map.of("version", version), admin);
+    }
+
+    @Test
     void theOwnerIsToldWhenOurTeamCorrectsTheLevelAndNotWhenItAgrees() {
         edit(Map.of("level", "BIG_BRAND", "brandName", "Looks", "branchName", "Kondapur"));
         waiting();

@@ -100,6 +100,69 @@ class NumberNeededIntegrationTest extends SalonPageTestBase {
     }
 
     @Test
+    void takenBackByAMessageToUsItIsAsWithoutOneUntilHeChoosesAgain() throws Exception {
+        jdbc.update("INSERT INTO salon_number_grace (shop_id) VALUES (?)", salon);   // live before: it would go on until its day
+        agree(owner, "2026-12-28");
+        ok(put("/salon/public-number", map("sameAsSignIn", true), owner));
+        ok(put("/salon/public-number", map("number", "040 2345 6789", "landline", true), owner));
+        Object booking = ok(book("2026-12-31T06:30:00Z"));
+        String path = "/admin/salon-checks/numbers/" + salon + "/take-off";
+        Object number = field(ok(get("/admin/salon-checks/salons/" + salon + "/page", support)), "number");
+        assertThat(field(number, "shown")).isEqualTo(phone(owner));
+        assertThat(field(number, "waiting")).isEqualTo(Map.of("number", "04023456789", "landline", true));
+        assertThat(post(path, map("number", phone(owner), "note", "x"), owner).status()).isEqualTo(403);
+        assertThat(post(path, map("number", phone(owner)), support).status()).isEqualTo(400);
+        assertThat(post(path, map("number", "9848000000", "note", "x"), support).code()).isEqualTo("NUMBER_CHANGED");
+
+        // Two of our team at the same moment: one of them did it
+        java.util.concurrent.Callable<Reply> tap = () -> post(path, map("number", phone(owner), "note", "Wrote to us, CLZ-1042"), support);
+        List<Reply> both = together(tap, tap);
+        assertThat(both).extracting(Reply::status).containsExactlyInAnyOrder(200, 409);
+        assertThat(both).filteredOn(r -> r.status() == 409).extracting(Reply::code).containsExactly("NUMBER_CHANGED");
+        Object off = field(both.stream().filter(r -> r.status() == 200).findFirst().orElseThrow().body(), "number");
+        assertThat(field(off, "shown")).isNull();
+        assertThat(field(off, "waiting")).isNull();
+        assertThat(field(off, "takenBack")).isEqualTo(true);
+        assertThat(field(off, "bookings")).isEqualTo("STOPPED");
+
+        assertThat(field(ok(get("/salons/" + salon, asha)), "publicPhone")).isNull();
+        assertThat(listed()).isFalse();
+        assertThat(book("2026-12-31T08:30:00Z").code()).isEqualTo("SALON_NOT_BOOKABLE");
+        Object his = ok(get("/bookings/" + field(booking, "id"), asha));
+        assertThat(field(his, "status")).isEqualTo("CONFIRMED");
+        assertThat(field(his, "publicPhone")).as("nowhere").isNull();
+        Object mine = mine();
+        assertThat(field(mine, "takenBack")).isEqualTo(true);
+        assertThat(field(mine, "needsAnswer")).isEqualTo(true);
+        assertThat(field(mine, "bookings")).isEqualTo("STOPPED");
+        assertThat(told(owner)).containsExactly("SALON_NUMBER_OFF|Your number is off your salon's page|As you asked us. New online bookings have "
+                + "stopped; bookings already made stay. Choose a number and they start again.");
+        assertThat(jdbc.queryForMap("SELECT decision, by_user, note FROM salon_page_decisions")).isEqualTo(Map.of("decision", "TAKEN_BACK",
+                "by_user", support, "note", "Wrote to us, CLZ-1042"));
+        assertThat(notices.runOnce()).as("he isn't asked for one").isZero();
+        assertThat(jdbc.queryForList("SELECT 1 FROM salon_public_numbers WHERE number IS NOT NULL OR next_number IS NOT NULL OR same")).isEmpty();
+
+        ok(put("/salon/public-number", map("sameAsSignIn", true), owner));
+        assertThat(field(mine(), "takenBack")).isEqualTo(false);
+        assertThat(listed()).isTrue();
+        ok(book("2026-12-31T08:30:00Z"));
+    }
+
+    @Autowired in.apnidukan.salon.service.NumberNotices notices;
+
+    @Test
+    void theOldShowMyNumberCanBeTakenBackToo() {
+        jdbc.update("INSERT INTO salon_number_grace (shop_id) VALUES (?)", salon);
+        jdbc.update("INSERT INTO salon_plans (shop_id, plan, changed_at) VALUES (?, 'GROW', now())", salon);
+        jdbc.update("UPDATE salon_services SET return_after_days = 21 WHERE shop_id = ?", salon);
+        ok(put("/salon/cards/NEXT_VISIT", map("design", 2, "line", "SOON", "showPhone", true), owner));
+        assertThat(field(ok(get("/salons/" + salon, asha)), "publicPhone")).isEqualTo(phone(owner));
+        ok(post("/admin/salon-checks/numbers/" + salon + "/take-off", map("number", phone(owner), "note", "By chat"), support));
+        assertThat(field(ok(get("/salons/" + salon, asha)), "publicPhone")).isNull();
+        assertThat(listed()).isFalse();
+    }
+
+    @Test
     void whoeverBooksSeesTheNumberAlsoAfterAHundredSalons() {
         agree(owner, "2026-12-28");
         ok(put("/salon/public-number", map("sameAsSignIn", true), owner));

@@ -5,10 +5,13 @@ import in.apnidukan.salon.api.PriceAnswerViews.DecidePrices;
 import in.apnidukan.salon.api.PriceAnswerViews.PriceSalon;
 import in.apnidukan.salon.api.PublicNumberViews.CalledNumber;
 import in.apnidukan.salon.api.PublicNumberViews.NumberToCall;
+import in.apnidukan.salon.api.PublicNumberViews.TakeNumberOff;
 import in.apnidukan.salon.api.SalonPageViews.Decided;
+import in.apnidukan.salon.api.SalonPageViews.FoundSalon;
 import in.apnidukan.salon.api.SalonPageViews.HideWomen;
 import in.apnidukan.salon.api.SalonPageViews.NoWords;
 import in.apnidukan.salon.api.SalonPageViews.Note;
+import in.apnidukan.salon.api.SalonPageViews.TeamPage;
 import in.apnidukan.salon.api.SalonPageViews.TeamWomen;
 import in.apnidukan.salon.api.SalonPageViews.TeamWords;
 import in.apnidukan.salon.api.SalonPageViews.WaitingCounts;
@@ -16,6 +19,7 @@ import in.apnidukan.salon.api.WorkPhotoViews.DecidePhoto;
 import in.apnidukan.salon.api.WorkPhotoViews.TeamPhoto;
 import in.apnidukan.salon.api.WorkPhotoViews.TeamPhotos;
 import in.apnidukan.salon.service.PriceAnswerDesk;
+import in.apnidukan.salon.service.SalonChecksDesk;
 import in.apnidukan.salon.service.SalonPageDesk;
 import in.apnidukan.salon.service.WorkPhotoDesk;
 import jakarta.validation.Valid;
@@ -24,12 +28,13 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.UUID;
 
-/** The admin website: "Salon checks", for support people and super admins (403 SUPPORT_ONLY). */
+/** The admin website: "Salon checks", for support people and super admins (403 SUPPORT_ONLY). Each list has {@code page}, from 1, 50 a page. */
 @RestController
 @RequestMapping("/api/v1/admin/salon-checks")
 public class AdminSalonPageController {
@@ -37,10 +42,12 @@ public class AdminSalonPageController {
     private final SalonPageDesk desk;
     private final WorkPhotoDesk photos;
     private final PriceAnswerDesk prices;
+    private final SalonChecksDesk salons;
     private final CurrentUserProvider currentUser;
 
     public AdminSalonPageController(SalonPageDesk desk, WorkPhotoDesk photos, PriceAnswerDesk prices,
-                                    CurrentUserProvider currentUser) {
+                                    SalonChecksDesk salons, CurrentUserProvider currentUser) {
+        this.salons = salons;
         this.desk = desk;
         this.photos = photos;
         this.prices = prices;
@@ -52,16 +59,16 @@ public class AdminSalonPageController {
         return desk.counts(me());
     }
 
-    /** Work photos to decide on, the soonest due first, at most 50. */
+    /** Work photos to decide on, the soonest due first. */
     @GetMapping("/photos")
-    public TeamPhotos photos() {
-        return photos.waiting(me());
+    public TeamPhotos photos(@RequestParam(defaultValue = "1") int page) {
+        return photos.waiting(me(), page);
     }
 
     /** What we took or kept off in the last 30 days: BACK undoes it. */
     @GetMapping("/photos/taken-off")
-    public TeamPhotos takenOff() {
-        return photos.takenOff(me());
+    public TeamPhotos takenOff(@RequestParam(defaultValue = "1") int page) {
+        return photos.takenOff(me(), page);
     }
 
     @GetMapping("/salons/{shopId}/photos")
@@ -71,8 +78,8 @@ public class AdminSalonPageController {
 
     /** Everything our team decided about this salon's page. */
     @GetMapping("/salons/{shopId}/decisions")
-    public List<Decided> decisions(@PathVariable UUID shopId) {
-        return photos.decisions(me(), shopId);
+    public List<Decided> decisions(@PathVariable UUID shopId, @RequestParam(defaultValue = "1") int page) {
+        return photos.decisions(me(), shopId, page);
     }
 
     /** One the list doesn't show, after a warning. */
@@ -95,8 +102,8 @@ public class AdminSalonPageController {
 
     /** Owners' own words a person must decide on. */
     @GetMapping("/words")
-    public List<TeamWords> words() {
-        return desk.words(me());
+    public List<TeamWords> words(@RequestParam(defaultValue = "1") int page) {
+        return desk.words(me(), page);
     }
 
     /** They are shown from now on; the owner is told. 404 CHECK_NOT_FOUND, 409 CHECK_OVER. */
@@ -112,8 +119,8 @@ public class AdminSalonPageController {
 
     /** "Women staff" that is hidden or that we took off. */
     @GetMapping("/women-staff")
-    public List<TeamWomen> women() {
-        return desk.women(me());
+    public List<TeamWomen> women(@RequestParam(defaultValue = "1") int page) {
+        return desk.women(me(), page);
     }
 
     @GetMapping("/women-staff/{shopId}")
@@ -140,8 +147,8 @@ public class AdminSalonPageController {
 
     /** Salons where several customers say they paid more than their booking said. */
     @GetMapping("/prices")
-    public List<PriceSalon> prices() {
-        return prices.waiting(me());
+    public List<PriceSalon> prices(@RequestParam(defaultValue = "1") int page) {
+        return prices.waiting(me(), page);
     }
 
     /** ASKED, EXPLAINED or LATER. 409 PRICES_OVER. */
@@ -152,8 +159,8 @@ public class AdminSalonPageController {
 
     /** Landlines to call once. */
     @GetMapping("/numbers")
-    public List<NumberToCall> numbers() {
-        return desk.numbers(me());
+    public List<NumberToCall> numbers(@RequestParam(defaultValue = "1") int page) {
+        return desk.numbers(me(), page);
     }
 
     /** It is the salon's: customers see it from now on. 409 NUMBER_CHANGED. */
@@ -166,6 +173,24 @@ public class AdminSalonPageController {
     @PostMapping("/numbers/{shopId}/not-theirs")
     public List<NumberToCall> numberIsnt(@PathVariable UUID shopId, @Valid @RequestBody CalledNumber body) {
         return desk.called(me(), shopId, body.number(), false);
+    }
+
+    /** The owner wrote to us that he wants no number for customers: none shows from now on, and new online bookings stop. 409 NUMBER_CHANGED. */
+    @PostMapping("/numbers/{shopId}/take-off")
+    public TeamPage takeNumberOff(@PathVariable UUID shopId, @Valid @RequestBody TakeNumberOff body) {
+        return salons.takeNumberOff(me(), shopId, body.number(), body.note());
+    }
+
+    /** A salon by its number (clozest.in/?from=1001). 404 SALON_NOT_FOUND. */
+    @GetMapping("/salons")
+    public FoundSalon salon(@RequestParam String code) {
+        return salons.byCode(me(), code);
+    }
+
+    /** What a salon's page says, and its number. 404 SALON_NOT_FOUND. */
+    @GetMapping("/salons/{shopId}/page")
+    public TeamPage page(@PathVariable UUID shopId) {
+        return salons.page(me(), shopId);
     }
 
     private UUID me() {

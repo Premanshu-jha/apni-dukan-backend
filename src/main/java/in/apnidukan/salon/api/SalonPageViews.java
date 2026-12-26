@@ -1,6 +1,7 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.SalonCategory;
+import in.apnidukan.salon.api.PublicNumberViews.TeamNumber;
 import in.apnidukan.salon.api.BookingResponses.SalonDetails;
 import in.apnidukan.salon.api.BookingResponses.SalonService;
 import in.apnidukan.salon.domain.CardCheck.WhyPerson;
@@ -133,6 +134,25 @@ public final class SalonPageViews {
 
     /** @param byName null for somebody who left the team */
     public record Decided(String about, UUID item, String decision, String byName, String note, Instant at) {
+    }
+
+    /** @param status DRAFT, PENDING_VISIT, APPROVED, SUSPENDED or CLOSED */
+    public record FoundSalon(UUID shopId, String salonName, long shopCode, String area, String city, String status) {
+    }
+
+    /**
+     * What a salon tells customers, for our team: as the owner reads it, with names instead of ids.
+     *
+     * @param newWords   own words that wait for their check, or were refused; null: none
+     * @param womenStaff its state; who is ticked is in TeamWomen
+     */
+    public record TeamPage(UUID shopId, String salonName, long shopCode, String status, TeamNumber number, String readyLine, String ownWords,
+                           NewWords newWords, List<String> knownFor, List<GoodToKnow> goodToKnow, WomenStaff.State womenStaff,
+                           String landmark) {
+        public TeamPage {
+            knownFor = List.copyOf(knownFor);
+            goodToKnow = List.copyOf(goodToKnow);
+        }
     }
 
     /** @param words what we were told, for our team only; without the customer's name or number */

@@ -24,10 +24,11 @@ public final class PublicNumberViews {
      * @param shown        customers see it: he agreed to the policy that says so too
      * @param bookings     what comes of it for new online bookings
      * @param stopsOn      the first day without them, India's; only with STOP_ON_A_DAY
+     * @param takenBack    he wrote to us that he wants none, and our team took it off: he isn't asked again, but may choose one any time
      */
     public record PublicNumber(boolean needsAnswer, boolean sameAsSignIn, String number, boolean landline, WaitingNumber waiting,
                                boolean refused, String signInNumber, boolean shown,
-                               Bookings bookings, LocalDate stopsOn) {
+                               Bookings bookings, LocalDate stopsOn, boolean takenBack) {
     }
 
     /** Whether the salon takes new online bookings, as far as its number goes; a pause or a lapsed plan is said elsewhere. */
@@ -59,6 +60,24 @@ public final class PublicNumberViews {
      */
     public record NumberToCall(UUID shopId, String salonName, long shopCode, String number, Instant since, Bookings bookings,
                                LocalDate stopsOn) {
+    }
+
+    /**
+     * A salon's number, as our team sees it.
+     * @param shown   what customers see now; null: none
+     * @param chosen  the owner chose it for everybody; false with a number: "Show my number" of before
+     * @param waiting the one he wants instead, not confirmed yet
+     */
+    public record TeamNumber(String shown, boolean chosen, boolean sameAsSignIn, boolean landline, WaitingNumber waiting, boolean takenBack,
+                             Bookings bookings, LocalDate stopsOn) {
+    }
+
+    /**
+     * The owner wrote to us that he wants none.
+     * @param number the one our team saw, shown or waiting: 409 NUMBER_CHANGED when it isn't that one any more
+     * @param note   where he wrote, for our team only
+     */
+    public record TakeNumberOff(@NotBlank @Size(max = 11) String number, @NotBlank @Size(max = 500) String note) {
     }
 
     /** @param number the one that was called: 409 NUMBER_CHANGED when the owner chose another one meanwhile */

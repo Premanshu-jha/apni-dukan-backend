@@ -157,7 +157,7 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
         Object version = ((List<?>) ok(get("/salon/staff", owner))).stream().filter(s -> lakshmi.toString().equals(field(s, "id")))
                 .map(s -> field(s, "version")).findFirst().orElseThrow();
         assertThat(call(HttpMethod.PATCH, "/salon/staff/" + lakshmi, map("version", version, "active", false), owner).code())
-                .isEqualTo("BOOKINGS_IN_THE_WAY");
+                .isEqualTo("STAFF_HAS_BOOKINGS");
         assertThat(with()).isEqualTo(lakshmi.toString());
         assertThat(count("salon_women_staff WHERE staff_id = '" + lakshmi + "'")).isEqualTo(1);
     }
@@ -265,7 +265,7 @@ class WomanChosenIntegrationTest extends SalonPageTestBase {
                     "womenStaff", map("staffIds", List.of(lakshmi))), owner), () -> give(fatima, null, helper));
             ok(both.get(0));
             boolean given = both.get(1).status() == 200;
-            assertThat(given || List.of("ASK_CUSTOMER_FIRST", "SETUP_CHANGED").contains(both.get(1).code())).as(both.get(1).text()).isTrue();
+            assertThat(given || List.of("ASK_CUSTOMER_FIRST", "TRY_AGAIN").contains(both.get(1).code())).as(both.get(1).text()).isTrue();
             assertThat(with()).isEqualTo(given ? fatima.toString() : lakshmi.toString());
             if (given) {
                 ok(give(lakshmi, null, owner));

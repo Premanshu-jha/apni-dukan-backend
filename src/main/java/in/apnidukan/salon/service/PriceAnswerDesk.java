@@ -34,20 +34,23 @@ public class PriceAnswerDesk {
     private final SalonPageDesk desk;
     private final PriceAnswerStore answers;
     private final SalonPageStore pages;
+    private final PriceNotices notices;
     private final Clock clock;
 
-    PriceAnswerDesk(SalonPageDesk desk, PriceAnswerStore answers, SalonPageStore pages, Clock clock) {
+    PriceAnswerDesk(SalonPageDesk desk, PriceAnswerStore answers, SalonPageStore pages, PriceNotices notices, Clock clock) {
         this.desk = desk;
         this.answers = answers;
         this.pages = pages;
+        this.notices = notices;
         this.clock = clock;
     }
 
     @Transactional(readOnly = true)
-    public List<PriceSalon> waiting(UUID adminId) {
+    public List<PriceSalon> waiting(UUID adminId, int page) {
         desk.requireSupport(adminId);
+        int skip = SalonPageDesk.skip(page);
         Instant since = now().minus(WITHIN);
-        return answers.forTeam(since, LISTED).stream().map(s -> new PriceSalon(s.shopId(), s.name(), s.shopCode(), s.people(), s.yes(),
+        return answers.forTeam(since, skip, LISTED).stream().map(s -> new PriceSalon(s.shopId(), s.name(), s.shopCode(), s.people(), s.yes(),
                 s.answers(), s.asked(), answers.visits(s.shopId(), since, VISITS).stream().map(v -> new PriceVisit(v.bookingId(),
                 v.bookingNo(), v.startsAt(), v.pricePaise(), v.services())).toList(), desk.decided(pages.decisions(s.shopId(), LISTED)
                 .stream().filter(d -> PRICES.equals(d.about())).toList()))).toList();
@@ -59,13 +62,15 @@ public class PriceAnswerDesk {
         desk.requireSupport(adminId);
         Instant now = now();
         pages.lockDecisions(shopId);
-        if (answers.forTeam(now.minus(WITHIN), Integer.MAX_VALUE).stream().noneMatch(s -> s.shopId().equals(shopId)
-                && (what != PriceCheckStep.ASKED || s.asked() == null))) {
-            throw new ApiException(HttpStatus.CONFLICT, "PRICES_OVER", "Someone else decided this.");
-        }
+        PriceAnswerStore.Salon waits = answers.forTeam(now.minus(WITHIN), 0, Integer.MAX_VALUE).stream().filter(s -> s.shopId().equals(shopId)
+                && (what != PriceCheckStep.ASKED || s.asked() == null)).findFirst().orElseThrow(() -> new ApiException(HttpStatus.CONFLICT,
+                "PRICES_OVER", "Someone else decided this."));
         answers.checked(shopId, what.name(), adminId, now);
         pages.decided(shopId, new Decision(PRICES, null, what.name(), adminId, note, now));
-        return waiting(adminId);
+        if (what == PriceCheckStep.EXPLAINED && waits.asked() != null) {
+            notices.paidMoreSettled(shopId, now);   // only who was asked: the others never heard of it
+        }
+        return waiting(adminId, 1);
     }
 
     private Instant now() {

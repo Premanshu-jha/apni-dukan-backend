@@ -198,9 +198,9 @@ public class SalonPageStore {
     }
 
     /** Hidden while our team looks, the longest first; then those we took it off from. */
-    public List<Row> womenForTeam(int most) {
+    public List<Row> womenForTeam(int skip, int most) {
         return jdbc.query(ROW + "WHERE p.women_hidden_at IS NOT NULL OR p.women_stopped ORDER BY p.women_hidden_at NULLS LAST, p.shop_id "
-                + "LIMIT ?", (rs, i) -> row(rs), most);
+                + "OFFSET ? LIMIT ?", (rs, i) -> row(rs), skip, most);
     }
 
     public int womenHidden() {
@@ -234,9 +234,13 @@ public class SalonPageStore {
 
     /** The latest first. */
     public List<Decision> decisions(UUID shopId, int most) {
+        return decisions(shopId, 0, most);
+    }
+
+    public List<Decision> decisions(UUID shopId, int skip, int most) {
         return jdbc.query("SELECT about, item, decision, by_user, note, at FROM salon_page_decisions WHERE shop_id = ? ORDER BY id DESC "
-                + "LIMIT ?", (rs, i) -> new Decision(rs.getString("about"), rs.getObject("item", UUID.class), rs.getString("decision"),
-                rs.getObject("by_user", UUID.class), rs.getString("note"), SalonOwnCardStore.instant(rs, "at")), shopId, most);
+                + "OFFSET ? LIMIT ?", (rs, i) -> new Decision(rs.getString("about"), rs.getObject("item", UUID.class), rs.getString("decision"),
+                rs.getObject("by_user", UUID.class), rs.getString("note"), SalonOwnCardStore.instant(rs, "at")), shopId, skip, most);
     }
 
     // ---------- the end ----------

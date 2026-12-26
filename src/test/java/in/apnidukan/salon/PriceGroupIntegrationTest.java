@@ -162,6 +162,11 @@ class PriceGroupIntegrationTest {
         assertThat(job.runOnce()).isZero();
         assertThat(jdbc.queryForList("SELECT kind FROM salon_price_group_events ORDER BY id", String.class))
                 .containsExactly("FIRST", "FOLLOWED", "MOVED");
+        // Once, that day, with why
+        assertThat(job.runAll()).isZero();
+        assertThat(told("SALON_PRICE_GROUP_MOVED")).containsExactly("Your price group changed|Customers now see " + name() + " as ₹₹₹ "
+                + "Higher-priced, because your new prices have stood for 30 days.");
+        assertThat(sendAt()).isEqualTo(CLOCK.instant());
     }
 
     @Test
@@ -215,6 +220,42 @@ class PriceGroupIntegrationTest {
         toNone.put("on", "2027-03-08");
         assertThat(field(mine(), "next")).isEqualTo(toNone);
         assertThat(field(mine(), "now")).isEqualTo("POCKET");
+        assertThat(told("SALON_PRICE_GROUP_MOVED")).isEmpty();
+
+        // Found at 2 in the night: he reads it from 9
+        CLOCK.set(Instant.parse("2027-03-08T20:40:00Z"));
+        assertThat(job.runAll()).isEqualTo(1);
+        assertThat(told("SALON_PRICE_GROUP_MOVED")).singleElement().asString().startsWith("Your salon has no price group now|");
+        assertThat(sendAt()).isEqualTo("2027-03-09T03:30:00Z");
+    }
+
+    @Test
+    void movedByOurRangesTheOwnerIsToldThatAndNotHisPrices() {
+        approve();
+        CLOCK.advance(Duration.ofDays(40));
+        jdbc.update("INSERT INTO price_group_ranges (city_id, service, mid_from_paise, higher_from_paise) SELECT id, 'MENS_HAIRCUT', "
+                + "10000, 40000 FROM list_cities WHERE kind = 'CITY' AND name = 'Hyderabad'");
+        try {
+            assertThat(job.runAll()).isZero();
+            CLOCK.advance(Duration.ofDays(30));
+            assertThat(job.runOnce()).isEqualTo(1);
+            assertThat(told("SALON_PRICE_GROUP_MOVED")).containsExactly("Your price group changed|Customers now see " + name() + " as ₹₹ "
+                    + "Mid-range. 30 days ago your kind of salon changed, or the price ranges we compare with.");
+        } finally {
+            jdbc.update("DELETE FROM price_group_ranges WHERE city_id IS NOT NULL");
+        }
+    }
+
+    @Test
+    void twoServersMoveItOnceAndTellHimOnce() throws Exception {
+        approve();
+        CLOCK.advance(Duration.ofDays(8));
+        price(haircut(), 60_000);
+        CLOCK.advance(Duration.ofDays(30));
+        CompletableFuture<Integer> a = CompletableFuture.supplyAsync(job::runOnce);
+        CompletableFuture<Integer> b = CompletableFuture.supplyAsync(job::runOnce);
+        assertThat(a.get() + b.get()).isEqualTo(1);
+        assertThat(told("SALON_PRICE_GROUP_MOVED")).hasSize(1);
     }
 
     @Test
@@ -264,6 +305,8 @@ class PriceGroupIntegrationTest {
         Reply asked = suggest(haircut(), 20_000);
         assertThat(asked.status()).as(asked.text()).isEqualTo(200);
         assertThat(priceOf(haircut())).isEqualTo(200_000);   // nothing changed
+        assertThat(told("SALON_PRICE_ASKED")).containsExactly("Is this price right?|We think Haircut ₹2,000 is typed wrong. Change it to ₹200? "
+                + "Open the app to answer. It changes only with your yes.");
 
         Object question = ((List<?>) field(mine(), "suggestions")).get(0);
         assertThat(field(question, "serviceName")).isEqualTo("Haircut");
@@ -325,6 +368,7 @@ class PriceGroupIntegrationTest {
         assertThat(post(right, Map.of("reason", "A haircut for ₹150 is pocket-friendly here"), admin).status()).isEqualTo(204);
         assertThat(field(post(right, Map.of("reason", "Again"), admin).body(), "code")).isEqualTo("NOTE_OVER");
         assertThat(field(field(mine(), "note"), "answer")).isEqualTo("RIGHT");
+        assertThat(told("SALON_PRICE_SETTLED")).containsExactly("We looked at your price group|It stays as it is. See why in the app.");
         assertThat(field(field(mine(), "note"), "reason")).isEqualTo("A haircut for ₹150 is pocket-friendly here");
 
         // Told once more, and corrected this time: with a name, a reason and a date, and it stays
@@ -340,12 +384,55 @@ class PriceGroupIntegrationTest {
         assertThat(field(line, "at")).isEqualTo("2026-12-28T04:31:00Z");
         assertThat(field(get("/admin/price-groups/notes", admin).body(), "total")).isEqualTo(0);
         assertThat(field(field(mine(), "note"), "answer")).isEqualTo("CORRECTED");
+        assertThat(told("SALON_PRICE_SETTLED")).hasSize(2).last().isEqualTo("We looked at your price group|Our team changed it. See it in the app.");
         assertThat(field(mine(), "now")).isEqualTo("MID");
         assertThat(listed()).isEqualTo("MID");
         assertThat(job.runAll()).isZero();
         price(haircut(), 16_000);   // still what it was corrected against
         assertThat(listed()).isEqualTo("MID");
         assertThat(priceOf(haircut())).isEqualTo(16_000);   // and never a price of his
+    }
+
+    @Test
+    void aFieldAgentAsksAboutAnyPriceOfTheSalonHeChecks() throws Exception {
+        UUID head = UUID.randomUUID();
+        jdbc.update("INSERT INTO salon_services (id, shop_id, name, duration_min, price_paise, price_is_from, active, sort_order, version, "
+                + "created_at, updated_at) VALUES (?, ?, 'Head massage', 20, 900000, true, true, 5, 0, now(), now())", head, salon);
+        UUID agent = person();
+        jdbc.update("UPDATE users SET admin_role = 'ADMIN', admin_designation = 'FIELD_AGENT', name = 'Kiran' WHERE id = ?", agent);
+        String prices = "/admin/price-groups/" + salon + "/prices";
+        assertThat(get(prices, agent).status()).as("somebody else's").isEqualTo(404);
+        assertThat(post(prices + "/" + head + "/ask", Map.of("pricePaise", 90_000), agent).status()).isEqualTo(404);
+        assertThat(get(prices, owner).status()).isEqualTo(403);
+        jdbc.update("UPDATE shops SET assigned_admin_id = ?, assigned_at = now() WHERE id = ?", agent, salon);
+
+        List<?> all = (List<?>) field(get(prices, agent).body(), "prices");
+        assertThat(all).extracting(p -> field(p, "name")).containsExactly("Haircut", "Head massage");
+        assertThat(field(all.get(1), "asked")).isNull();
+        assertThat(field(post(prices + "/" + UUID.randomUUID() + "/ask", Map.of("pricePaise", 90_000), agent).body(), "code"))
+                .isEqualTo("SERVICE_NOT_FOUND");
+        assertThat(post(prices + "/" + head + "/ask", Map.of("pricePaise", 900_000), agent).status()).isEqualTo(400);
+
+        // Two taps ask once
+        CompletableFuture<Reply> a = CompletableFuture.supplyAsync(() -> post(prices + "/" + head + "/ask", Map.of("pricePaise", 90_000), agent));
+        Reply b = post(prices + "/" + head + "/ask", Map.of("pricePaise", 90_000), agent);
+        assertThat(a.get().status()).as(a.get().text()).isEqualTo(200);
+        assertThat(b.status()).as(b.text()).isEqualTo(200);
+        assertThat(count("salon_price_suggestions")).isEqualTo(1);
+        assertThat(told("SALON_PRICE_ASKED")).containsExactly("Is this price right?|We think Head massage ₹9,000 is typed wrong. Change it to "
+                + "₹900? Open the app to answer. It changes only with your yes.");
+        Object asked = field(((List<?>) field(b.body(), "prices")).get(1), "asked");
+        assertThat(field(asked, "suggestedPaise")).isEqualTo(90_000);
+        assertThat(field(asked, "byName")).isEqualTo("Kiran");
+
+        answer((String) field(asked, "id"), false, owner);
+        Object after = ((List<?>) field(get(prices, admin).body(), "prices")).get(1);
+        assertThat(field(after, "asked")).isNull();
+        assertThat(field(after, "lastAnswer")).isEqualTo("NO");
+
+        // Never about the salon somebody works in
+        TestData.member(jdbc, salon, agent, "HELPER");
+        assertThat(field(post(prices + "/" + head + "/ask", Map.of("pricePaise", 80_000), agent).body(), "code")).isEqualTo("OWN_SHOP");
     }
 
     @Test
@@ -368,6 +455,21 @@ class PriceGroupIntegrationTest {
     }
 
     // ---------- helpers ----------
+
+    /** What the owner was told of this type, the first first: "title|body". */
+    private List<String> told(String type) {
+        return jdbc.queryForList("SELECT title || '|' || body FROM notification_jobs WHERE user_id = ? AND type = ? AND channel = 'PUSH' "
+                + "ORDER BY created_at", String.class, owner, type);
+    }
+
+    private Instant sendAt() {
+        return jdbc.queryForObject("SELECT send_at FROM notification_jobs WHERE type = 'SALON_PRICE_GROUP_MOVED' AND channel = 'PUSH'",
+                java.time.OffsetDateTime.class).toInstant();
+    }
+
+    private String name() {
+        return jdbc.queryForObject("SELECT name FROM shops WHERE id = ?", String.class, salon);
+    }
 
     private void approve() {
         Reply r = post("/admin/shops/" + salon + "/approve", Map.of("version", version(), "sameOwner", true), admin);

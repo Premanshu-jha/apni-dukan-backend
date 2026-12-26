@@ -18,9 +18,10 @@ public class PublicNumberStore {
      * @param same   the number he signs in with
      * @param number another one, confirmed; null: none yet
      * @param next   the one that waits for its code, or for our team's call when it is a landline
+     * @param takenBack he wants none any more: our team took it off when he wrote to us
      */
     public record Answer(UUID shopId, UUID ownerId, boolean same, String number, boolean landline, String next, boolean nextLandline,
-                         Instant nextAt, boolean refused) {
+                         Instant nextAt, boolean refused, boolean takenBack) {
 
         /** There is a number customers can have. */
         public boolean settled() {
@@ -38,7 +39,7 @@ public class PublicNumberStore {
         return jdbc.query("SELECT * FROM salon_public_numbers WHERE shop_id = ?", (rs, i) -> new Answer(rs.getObject("shop_id", UUID.class),
                 rs.getObject("owner_id", UUID.class), rs.getBoolean("same"), rs.getString("number"), rs.getBoolean("landline"),
                 rs.getString("next_number"), rs.getBoolean("next_landline"), SalonOwnCardStore.instant(rs, "next_at"),
-                rs.getBoolean("refused")), shopId).stream().findFirst();
+                rs.getBoolean("refused"), rs.getObject("taken_back_at") != null), shopId).stream().findFirst();
     }
 
     /** The answer of the owner the salon has now, once there is a number: never one of somebody who left. */
@@ -57,15 +58,27 @@ public class PublicNumberStore {
     public void same(UUID shopId, UUID ownerId, Instant now) {
         begin(shopId, ownerId, now);
         jdbc.update("UPDATE salon_public_numbers SET same = true, number = NULL, landline = false, confirmed_at = NULL, confirmed_by = NULL, "
-                + "next_number = NULL, next_landline = false, next_at = NULL, refused = false, answered_at = ? WHERE shop_id = ?",
+                + "next_number = NULL, next_landline = false, next_at = NULL, refused = false, taken_back_at = NULL, answered_at = ? WHERE shop_id = "
+                + "?", AppointmentStore.at(now), shopId);
+    }
+
+    /**
+     * No number any more, neither the one customers see nor the one that waits, and nothing of before brings one back. The caller holds the
+     * owner. A salon live before the rule doesn't go on without one until its day: its owner knows what taking it back means.
+     */
+    public void takeBack(UUID shopId, UUID ownerId, Instant now) {
+        begin(shopId, ownerId, now);
+        jdbc.update("UPDATE salon_public_numbers SET same = false, number = NULL, landline = false, confirmed_at = NULL, confirmed_by = NULL, "
+                + "next_number = NULL, next_landline = false, next_at = NULL, refused = false, taken_back_at = ? WHERE shop_id = ?",
                 AppointmentStore.at(now), shopId);
+        jdbc.update("DELETE FROM salon_number_grace WHERE shop_id = ?", shopId);
     }
 
     /** Waits; the same landline again keeps its place in our team's list. */
     public void next(UUID shopId, UUID ownerId, String number, boolean landline, Instant now) {
         begin(shopId, ownerId, now);
         jdbc.update("UPDATE salon_public_numbers SET next_at = CASE WHEN next_number = ? AND next_landline = ? THEN next_at ELSE ? END, "
-                        + "next_number = ?, next_landline = ?, refused = false, answered_at = ? WHERE shop_id = ?", number, landline,
+                        + "next_number = ?, next_landline = ?, refused = false, taken_back_at = NULL, answered_at = ? WHERE shop_id = ?", number, landline,
                 AppointmentStore.at(now), number, landline, AppointmentStore.at(now), shopId);
     }
 
@@ -101,16 +114,16 @@ public class PublicNumberStore {
     }
 
     /** Whose bookings have stopped first, then those with a day ahead, then the rest; the longest waiting first in each. */
-    public List<ToCall> toCall(NumberNeeded needed, int most) {
+    public List<ToCall> toCall(NumberNeeded needed, int skip, int most) {
         String who = needed.who().name();
         return jdbc.query("SELECT x.* FROM (SELECT n.shop_id, s.name, s.shop_code, n.next_number, n.next_at, CASE WHEN ? = 'NOBODY' OR s.status "
                 + "<> 'APPROVED' OR " + NumberNeeded.HAS + "s.id) THEN 'NONE' WHEN ? = 'NEW_SALONS' AND " + NumberNeeded.LIVE_BEFORE
                 + "s.id) THEN 'UNTIL_THE_DAY' ELSE 'STOPPED' END AS urgency FROM salon_public_numbers n JOIN shops s ON s.id = n.shop_id "
                 + "WHERE n.next_landline AND n.next_number IS NOT NULL) x ORDER BY CASE x.urgency WHEN 'STOPPED' THEN 0 WHEN 'UNTIL_THE_DAY' "
-                + "THEN 1 ELSE 2 END, x.next_at, x.shop_id LIMIT ?",
+                + "THEN 1 ELSE 2 END, x.next_at, x.shop_id OFFSET ? LIMIT ?",
                 (rs, i) -> new ToCall(rs.getObject("shop_id", UUID.class), rs.getString("name"), rs.getLong("shop_code"),
                         rs.getString("next_number"), SalonOwnCardStore.instant(rs, "next_at"),
-                        Urgency.valueOf(rs.getString("urgency"))), who, needed.version(), who, most);
+                        Urgency.valueOf(rs.getString("urgency"))), who, needed.version(), who, skip, most);
     }
 
     public int waiting() {
@@ -152,11 +165,12 @@ public class PublicNumberStore {
             + "waiting FROM "
             + "shops s JOIN shop_members m ON m.shop_id = s.id AND m.role = 'OWNER' WHERE s.type = 'SALON' AND s.status = 'APPROVED' AND NOT "
             + "EXISTS (SELECT 1 FROM salon_number_notices n WHERE n.shop_id = s.id AND n.owner_id = m.user_id AND n.kind = ? AND n.about = ?) "
-            + "AND NOT " + NumberNeeded.HAS + "s.id)) x WHERE (x.live_before OR NOT ?) AND (NOT x.waiting OR ?) ORDER BY x.id LIMIT ?";
+            + "AND NOT EXISTS (SELECT 1 FROM salon_public_numbers b WHERE b.shop_id = s.id AND b.owner_id = m.user_id AND b.taken_back_at IS "
+            + "NOT NULL) AND NOT " + NumberNeeded.HAS + "s.id)) x WHERE (x.live_before OR NOT ?) AND (NOT x.waiting OR ?) ORDER BY x.id LIMIT ?";
 
     /**
      * Live salons without a number whose present owner wasn't told this yet. One whose landline waits for our own team's call did his part:
-     * he gets only the reminder, before he would lose bookings because of us.
+     * he gets only the reminder, before he would lose bookings because of us. Who took his number back is told nothing: he knows.
      * @param version    of the policy, as NumberNeeded.HAS wants it
      * @param onlyBefore only those live before the rule
      */

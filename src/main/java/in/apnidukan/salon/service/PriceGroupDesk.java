@@ -64,12 +64,15 @@ public class PriceGroupDesk {
     private final PriceGroupStore store;
     private final ShopMemberships memberships;
     private final UserDirectory users;
+    private final PriceNotices notices;
     private final Clock clock;
 
-    public PriceGroupDesk(PriceGroupStore store, ShopMemberships memberships, UserDirectory users, Clock clock) {
+    public PriceGroupDesk(PriceGroupStore store, ShopMemberships memberships, UserDirectory users, PriceNotices notices,
+                          Clock clock) {
         this.store = store;
         this.memberships = memberships;
         this.users = users;
+        this.notices = notices;
         this.clock = clock;
     }
 
@@ -134,7 +137,11 @@ public class PriceGroupDesk {
                 : new PriceGroupState(says, PriceGroupState.NOT_LIVE, null, null, false, null, salon.choseALevel(), now));
         store.save(shopId, had.corrected(to, says, now));
         store.add(shopId, new Event("CORRECTED", had.group(), to, adminId, reason, now));
-        store.decideOpen(shopId, reason, adminId, now);
+        boolean told = store.decideOpen(shopId, reason, adminId, now);
+        boolean changed = !Objects.equals(had.group(), to);
+        if (told || changed) {
+            notices.groupSettled(shopId, changed, now);
+        }
         return teamView(shopId);
     }
 
@@ -142,12 +149,12 @@ public class PriceGroupDesk {
     @Transactional
     public void groupIsRight(UUID adminId, UUID noteId, String reason) {
         requireSuperAdmin(adminId);
-        if (store.note(noteId).isEmpty()) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "NOTE_NOT_FOUND", "No such note.");
-        }
-        if (!store.decide(noteId, "RIGHT", clean(REASON, reason), adminId, now())) {
+        Note note = store.note(noteId).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOTE_NOT_FOUND", "No such note."));
+        Instant now = now();
+        if (!store.decide(noteId, "RIGHT", clean(REASON, reason), adminId, now)) {
             throw new ApiException(HttpStatus.CONFLICT, "NOTE_OVER", "Someone else decided this.");
         }
+        notices.groupSettled(note.shopId(), false, now);
     }
 
     // ---------- views ----------

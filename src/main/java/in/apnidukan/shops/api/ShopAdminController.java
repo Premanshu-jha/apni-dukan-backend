@@ -155,6 +155,15 @@ public class ShopAdminController {
     public record LinkBrand(@NotNull Long version, UUID brandId) {
     }
 
+    /** Refuse the brand a salon asked for, or take its brand off: {"version"}. Super admins. 409 as above; nothing about levels is sent. */
+    @PostMapping("/shops/{id}/no-brand")
+    public AdminShopResponse noBrand(@PathVariable UUID id, @Valid @RequestBody NoBrand body) {
+        return admin.noBrand(caller(), id, body.version());
+    }
+
+    public record NoBrand(@NotNull Long version) {
+    }
+
     /** Brands whose name holds these words (at least 2 letters), at most 20: [{id, name, branches}]. */
     @GetMapping("/brands")
     public List<in.apnidukan.shops.domain.Brand> brands(@RequestParam String q) {

@@ -92,15 +92,23 @@ public class SalonPageDesk {
         requireSupport(adminId);
         WorkPhotoStore.Counts photo = photos.waiting();
         return new WaitingCounts(photo.reported() + photo.checks(), checks.openWords(), pages.womenHidden(), numbers.waiting(),
-                prices.forTeam(now().minus(PriceAnswerDesk.WITHIN), Integer.MAX_VALUE).size());
+                prices.forTeam(now().minus(PriceAnswerDesk.WITHIN), 0, Integer.MAX_VALUE).size());
+    }
+
+    /** How many of a list come before this page of {@value #LISTED}. What our team decides leaves the list, so it reads page 1 again after that. */
+    static int skip(int page) {
+        if (page < 1 || page > 1_000) {
+            throw SalonCalendar.invalid("page", "must be from 1 to 1000");
+        }
+        return (page - 1) * LISTED;
     }
 
     // ---------- own words ----------
 
-    /** The longest waiting first, at most {@value #LISTED}. */
-    public List<TeamWords> words(UUID adminId) {
+    /** The longest waiting first, {@value #LISTED} a page. */
+    public List<TeamWords> words(UUID adminId, int page) {
         requireSupport(adminId);
-        return checks.wordsForTeam(LISTED).stream().map(w -> new TeamWords(w.check().id(), w.check().shopId(), w.salonName(), w.shopCode(),
+        return checks.wordsForTeam(skip(page), LISTED).stream().map(w -> new TeamWords(w.check().id(), w.check().shopId(), w.salonName(), w.shopCode(),
                 w.words(), w.check().whyPerson(), w.check().personSince())).toList();
     }
 
@@ -110,7 +118,7 @@ public class SalonPageDesk {
         if (!verdicts.teamPassed(open(id), adminId)) {
             throw over();
         }
-        return words(adminId);
+        return words(adminId, 1);
     }
 
     public List<TeamWords> wordsNo(UUID adminId, UUID id, CardRefusal why) {
@@ -121,7 +129,7 @@ public class SalonPageDesk {
         if (!verdicts.teamRefused(open(id), adminId, why)) {
             throw over();
         }
-        return words(adminId);
+        return words(adminId, 1);
     }
 
     private PageCheck open(UUID id) {
@@ -139,10 +147,10 @@ public class SalonPageDesk {
 
     // ---------- women staff ----------
 
-    /** Hidden ones, the longest first, then those we took it off from, at most {@value #LISTED}. */
-    public List<TeamWomen> women(UUID adminId) {
+    /** Hidden ones, the longest first, then those we took it off from, {@value #LISTED} a page. */
+    public List<TeamWomen> women(UUID adminId, int page) {
         requireSupport(adminId);
-        List<Row> rows = pages.womenForTeam(LISTED);
+        List<Row> rows = pages.womenForTeam(skip(page), LISTED);
         Map<UUID, ShopDirectory.ShopCard> cards = rows.isEmpty() ? Map.of() : shops.findAll(rows.stream().map(Row::shopId).toList());
         return rows.stream().filter(r -> cards.containsKey(r.shopId())).map(r -> view(r, cards.get(r.shopId()))).toList();
     }
@@ -188,17 +196,23 @@ public class SalonPageDesk {
     }
 
     private void tellOwner(UUID shopId, String type, String title, String body, String url) {
+        tellOwner(shopId, type, title, body, type, url);
+    }
+
+    /** @param text its key in notices/*.properties */
+    void tellOwner(UUID shopId, String type, String title, String body, String text, String url) {
         owners.ownerOf(shopId).filter(owner -> memberships.lockOwner(shopId, owner)).ifPresent(owner -> notifications.queue(new Notice(
-                owner, type, shopId, now(), title, body, url, Map.of()).in(type, Map.of())));
+                owner, type, shopId, now(), title, body, url, Map.of()).in(text, Map.of())));
     }
 
     // ---------- landlines ----------
 
     /** Landlines an owner wants customers to call, which can't get a code: called once by us. Who loses bookings soonest comes first. */
-    public List<NumberToCall> numbers(UUID adminId) {
+    public List<NumberToCall> numbers(UUID adminId, int page) {
         requireSupport(adminId);
+        int skip = skip(page);
         LocalDate day = needed.everybodyFrom().orElse(null);
-        return numbers.toCall(needed, LISTED).stream().map(n -> {
+        return numbers.toCall(needed, skip, LISTED).stream().map(n -> {
             boolean ahead = n.urgency() == PublicNumberStore.Urgency.UNTIL_THE_DAY && day != null;
             return new NumberToCall(n.shopId(), n.salonName(), n.shopCode(), n.number(), n.since(), ahead ? Bookings.STOP_ON_A_DAY
                     : n.urgency() == PublicNumberStore.Urgency.STOPPED ? Bookings.STOPPED : Bookings.ON, ahead ? day : null);
@@ -220,7 +234,7 @@ public class SalonPageDesk {
             tellOwner(shopId, "SALON_NUMBER_NO", "We couldn't confirm your landline", "We called it and didn't reach your salon. Choose the "
                     + "number again.", PageVerdicts.PAGE);
         }
-        return numbers(adminId);
+        return numbers(adminId, 1);
     }
 
     private TeamWomen view(Row r, ShopDirectory.ShopCard salon) {
@@ -240,7 +254,7 @@ public class SalonPageDesk {
 
     // ---------- shared ----------
 
-    private ShopDirectory.ShopCard salon(UUID shopId) {
+    ShopDirectory.ShopCard salon(UUID shopId) {
         return shops.find(shopId).filter(s -> "SALON".equals(s.type())).orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
                 "SALON_NOT_FOUND", "No such salon."));
     }
