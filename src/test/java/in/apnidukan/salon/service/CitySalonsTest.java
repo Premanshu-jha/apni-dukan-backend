@@ -6,7 +6,6 @@ import in.apnidukan.common.context.CityList.CityFacts;
 import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.ReviewAccounts;
 import in.apnidukan.common.error.ApiException;
-import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.security.RateLimiter;
 import in.apnidukan.salon.service.CitySalons.Wanted;
 import org.junit.jupiter.api.Test;
@@ -39,7 +38,7 @@ class CitySalonsTest {
     private final CityAreas cities = mock(CityAreas.class);
     private final RateLimiter limits = mock(RateLimiter.class);
     private final CitySalons salons = new CitySalons(list, cities, mock(BookingService.class), mock(ReviewAccounts.class),
-            mock(SalonSetups.class), mock(SalonLoads.class), mock(FileRefs.class), limits, Clock.systemUTC(), 2, 60, 400);
+            mock(SalonSetups.class), mock(SalonLoads.class), mock(ListCards.class), limits, Clock.systemUTC(), 2, 60, 400);
 
     CitySalonsTest() {
         when(cities.cityOf(anyDouble(), anyDouble())).thenReturn(Optional.of(new CityAreas.City(7, "Hyderabad")));

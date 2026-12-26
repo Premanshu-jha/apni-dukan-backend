@@ -4,8 +4,11 @@ import in.apnidukan.common.context.ShopDirectory.Cursor;
 import in.apnidukan.common.context.ShopDirectory.Search;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Every live salon of a city, nearest first, for GET /salons/list. Read from salon_list (V299), one short row for each salon,
@@ -28,6 +31,9 @@ public interface CityList {
 
     /** What there is in a city, without its neighbours. */
     CityFacts facts(int cityId, boolean withTestSalons, int most);
+
+    /** The approved brand of each of these live salons that has one. One statement. */
+    Map<UUID, BrandTag> brands(Collection<UUID> shopIds);
 
     /**
      * @param cityId         null: the whole country, for a customer whose city isn't known or has no salon

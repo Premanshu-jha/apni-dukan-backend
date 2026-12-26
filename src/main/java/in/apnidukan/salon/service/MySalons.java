@@ -1,5 +1,9 @@
 package in.apnidukan.salon.service;
 
+import in.apnidukan.common.context.CityList;
+import in.apnidukan.common.context.CityList.BrandTag;
+import in.apnidukan.common.context.CityList.Listed;
+import in.apnidukan.common.context.PriceGroup;
 import in.apnidukan.common.context.ReviewAccounts;
 import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
@@ -13,6 +17,7 @@ import in.apnidukan.salon.api.MySalonsResponses.SavedSalons;
 import in.apnidukan.salon.api.MySalonsResponses.SavedState;
 import in.apnidukan.salon.api.MySalonsResponses.StoppedSalon;
 import in.apnidukan.salon.api.MySalonsResponses.StoppedSalons;
+import in.apnidukan.salon.api.SalonListResponses;
 import in.apnidukan.salon.domain.ListedSalon;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.SalonOfferStore;
@@ -60,11 +65,13 @@ public class MySalons {
     private final SalonSetups setups;
     private final SalonLoads loads;
     private final FileRefs files;
+    private final CityList cityList;
+    private final ListCards listCards;
     private final Clock clock;
 
     public MySalons(SalonSaveStore saves, SalonStopStore stops, SalonOfferStore offers, AppointmentStore appointments,
                     BookingService bookings, ShopDirectory shops, ReviewAccounts reviewAccounts, SalonSetups setups,
-                    SalonLoads loads, FileRefs files, Clock clock) {
+                    SalonLoads loads, FileRefs files, CityList cityList, ListCards listCards, Clock clock) {
         this.saves = saves;
         this.stops = stops;
         this.offers = offers;
@@ -75,6 +82,8 @@ public class MySalons {
         this.setups = setups;
         this.loads = loads;
         this.files = files;
+        this.cityList = cityList;
+        this.listCards = listCards;
         this.clock = clock;
     }
 
@@ -129,16 +138,25 @@ public class MySalons {
         // A salon that takes no bookings has no "next free" time to show
         Map<UUID, SalonLoads.CardLoad> busy = loads.forCards(currents.values().stream()
                 .filter(c -> !c.closedAt(now)).toList(), now);
-        Map<UUID, SalonSummary> cards = bookings.summaries(live, null, null, currents, busy, now).stream()
-                .collect(Collectors.toMap(SalonSummary::id, Function.identity()));
+        List<SalonSummary> summaries = bookings.summaries(live, null, null, currents, busy, now);
+        Map<UUID, SalonSummary> cards = summaries.stream().collect(Collectors.toMap(SalonSummary::id, Function.identity()));
+        Map<UUID, BrandTag> brands = cityList.brands(liveById.keySet());
+        List<Listed> listed = live.stream().map(c -> new Listed(c, priceGroup(currents.get(c.id())), brands.get(c.id()), false))
+                .toList();
+        Map<UUID, SalonListResponses.ListedSalon> asListed = listCards.of(listed, summaries, currents, false, now).stream()
+                .collect(Collectors.toMap(SalonListResponses.ListedSalon::id, Function.identity()));
         List<SavedSalon> out = page.stream().map(row -> {
             UUID id = row.shopId();
             SavedState state = liveById.containsKey(id) ? state(currents.get(id), now) : SavedState.NOT_ON_CLOZEST;
             return new SavedSalon(id, found.get(id).name(), row.at(), state,
                     state == SavedState.PAUSED ? currents.get(id).pausedUntil() : null,
-                    liveById.containsKey(id) ? liveById.get(id).distanceKm() : null, cards.get(id));
+                    liveById.containsKey(id) ? liveById.get(id).distanceKm() : null, cards.get(id), asListed.get(id));
         }).toList();
         return new SavedSalons(saves.count(userId), rows.size() > PAGE, out);
+    }
+
+    private static PriceGroup priceGroup(SalonSetups.Current current) {
+        return current == null ? null : current.setup().page().priceGroup();
     }
 
     /** Whether a live salon takes bookings; a lapsed one says so also while it is paused (it can't end that itself). */

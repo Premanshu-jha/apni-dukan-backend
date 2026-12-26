@@ -15,20 +15,13 @@ import in.apnidukan.common.context.ShopDirectory;
 import in.apnidukan.common.context.ShopDirectory.Search;
 import in.apnidukan.common.context.ShopDirectory.ShopCard;
 import in.apnidukan.common.error.ApiException;
-import in.apnidukan.common.files.FileRefs;
 import in.apnidukan.common.security.RateLimiter;
-import in.apnidukan.salon.api.BookingResponses.PriceLine;
-import in.apnidukan.salon.api.BookingResponses.SalonSummary;
 import in.apnidukan.salon.api.SalonListResponses.FoundIn;
-import in.apnidukan.salon.api.SalonListResponses.KnownFor;
 import in.apnidukan.salon.api.SalonListResponses.ListedSalon;
 import in.apnidukan.salon.api.SalonListResponses.SalonListPage;
 import in.apnidukan.salon.api.SalonListResponses.Scope;
-import in.apnidukan.salon.domain.BookedService;
-import in.apnidukan.salon.domain.CommonService;
 import in.apnidukan.salon.domain.ListCursor;
 import in.apnidukan.salon.domain.MatchedBy;
-import in.apnidukan.salon.domain.SalonTime;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -40,20 +33,15 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 
 /**
  * GET /salons/list: every live salon of the customer's city, nearest first, with those within 2 km across its border; where the
@@ -75,7 +63,6 @@ public class CitySalons {
     static final int TABS_FROM = 10;
     static final int COUNT_MAX = 100;
     /** Prices on a card. */
-    private static final int PRICES = 2;
     static final Duration FACTS_KEPT = Duration.ofSeconds(60);
     private static final Duration WAIT = Duration.ofMillis(200);
 
@@ -90,7 +77,7 @@ public class CitySalons {
     private final ReviewAccounts reviewAccounts;
     private final SalonSetups setups;
     private final SalonLoads loads;
-    private final FileRefs files;
+    private final ListCards listCards;
     private final RateLimiter limits;
     private final Clock clock;
     private final int pagesPerMinute;
@@ -100,7 +87,7 @@ public class CitySalons {
     private final Cache<FactsKey, CityFacts> facts;
 
     public CitySalons(CityList list, CityAreas cities, BookingService bookings, ReviewAccounts reviewAccounts,
-                      SalonSetups setups, SalonLoads loads, FileRefs files, RateLimiter limits, Clock clock,
+                      SalonSetups setups, SalonLoads loads, ListCards listCards, RateLimiter limits, Clock clock,
                       @Value("${app.salon.list.at-once:10}") int atOnce,
                       @Value("${app.salon.list.pages-per-minute:60}") int pagesPerMinute,
                       @Value("${app.salon.list.pages-per-day:400}") int pagesPerDay) {
@@ -110,7 +97,7 @@ public class CitySalons {
         this.reviewAccounts = reviewAccounts;
         this.setups = setups;
         this.loads = loads;
-        this.files = files;
+        this.listCards = listCards;
         this.limits = limits;
         this.clock = clock;
         this.places = new Semaphore(Math.max(1, atOnce), true);
@@ -292,66 +279,8 @@ public class CitySalons {
         Instant now = clock.instant();
         List<ShopCard> cards = page.stream().map(Listed::card).toList();
         Map<UUID, SalonSetups.Current> currents = setups.currentAll(cards.stream().map(ShopCard::id).toList());
-        List<SalonSummary> summaries = bookings.summaries(cards, search, null, currents,
-                loads.forCards(currents.values(), now), now);
-        Map<UUID, String> small = files.smallLinks(cards.stream().map(ShopCard::shopPhotoFileId).filter(Objects::nonNull)
-                .toList());
-        List<ListedSalon> out = new ArrayList<>();
-        for (int i = 0; i < page.size(); i++) {
-            UUID photo = cards.get(i).shopPhotoFileId();
-            SalonSummary s = summaries.get(i);
-            SalonSetups.Current current = currents.get(s.id());
-            out.add(ListedSalon.of(s, page.get(i), photo == null ? null : small.get(photo),
-                    prices(s, current, matchedBy == MatchedBy.SERVICE), offerFreeToday(s, current, now).orElse(null),
-                    knownFor(current)));
-        }
-        return out;
-    }
-
-    /** What it is known for, from its setup in memory: no read. */
-    static List<KnownFor> knownFor(SalonSetups.Current current) {
-        return current == null ? List.of() : current.setup().knownFor().stream()
-                .map(k -> new KnownFor(k.name(), current.setup().icon(k.serviceId()))).toList();
-    }
-
-    /**
-     * The card's two prices: the service that was searched (the summary has those first), then the most common one for this
-     * kind of salon, the first it is known for, the next common ones, then the salon's own order. From its setup in memory.
-     */
-    static List<PriceLine> prices(SalonSummary s, SalonSetups.Current current, boolean searched) {
-        Map<String, PriceLine> out = new LinkedHashMap<>();
-        if (searched && !s.topServices().isEmpty()) {
-            PriceLine found = s.topServices().get(0);
-            out.put(found.name(), found);
-        }
-        if (current != null) {
-            List<BookedService> bookable = current.setup().bookable();
-            List<BookedService> usual = new ArrayList<>();
-            for (CommonService common : CommonService.of(s.category())) {
-                bookable.stream().filter(b -> CommonService.recognise(b.name(), b.durationMin(), s.category())
-                        .filter(common::equals).isPresent()).findFirst().ifPresent(usual::add);
-            }
-            current.setup().knownFor().stream().findFirst().ifPresent(k -> usual.add(Math.min(1, usual.size()), k));
-            usual.forEach(b -> out.putIfAbsent(b.name(), new PriceLine(b.name(), b.pricePaise(), b.priceIsFrom())));
-        }
-        s.topServices().forEach(p -> out.putIfAbsent(p.name(), p));
-        return out.values().stream().limit(PRICES).toList();
-    }
-
-    /**
-     * Whether something in the card's offer can still be booked today inside its hours; empty when it doesn't run today. No
-     * read: today's busy times are in memory already, for how busy the salon is (SalonLoads.forCards).
-     */
-    private Optional<Boolean> offerFreeToday(SalonSummary s, SalonSetups.Current current, Instant now) {
-        LocalDate today = LocalDate.ofInstant(now, SalonTime.ZONE);
-        if (s.offer() == null || !s.offer().lower() || current == null || today.isBefore(s.offer().startsOn())
-                || today.isAfter(s.offer().endsOn())) {
-            return Optional.empty();
-        }
-        return current.setup().offersFrom(today).stream().filter(o -> o.id().equals(s.offer().id())).findFirst()
-                .map(o -> loads.part(current, current.setup().bookable().stream().filter(b -> o.priced(b) != null)
-                        .map(BookedService::serviceId).collect(Collectors.toSet()), today, o.fromMin(), o.toMin(), now)
-                        .filter(r -> r.firstFree() != null).isPresent());
+        return listCards.of(page, bookings.summaries(cards, search, null, currents, loads.forCards(currents.values(), now), now),
+                currents, matchedBy == MatchedBy.SERVICE, now);
     }
 
     // ---------- limits ----------

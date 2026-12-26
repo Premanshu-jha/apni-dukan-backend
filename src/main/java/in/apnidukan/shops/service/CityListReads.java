@@ -19,7 +19,10 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -156,6 +159,19 @@ public class CityListReads implements CityList {
             }
             return new CityFacts(rs.getInt("total"), groups);
         }).get(0);
+    }
+
+    @Override
+    public Map<UUID, BrandTag> brands(Collection<UUID> shopIds) {
+        Map<UUID, BrandTag> out = new HashMap<>();
+        if (!shopIds.isEmpty()) {
+            run(new Sql().add("SELECT s.id, b.name, (SELECT count(*) FROM shops t WHERE t.brand_id = s.brand_id "
+                    + "AND t.status = 'APPROVED' AND t.level IN ('CITY_BRAND', 'BIG_BRAND')) AS branches FROM shops s JOIN brands b "
+                    + "ON b.id = s.brand_id WHERE s.id = ANY (string_to_array(?, ',')::uuid[]) AND s.status = 'APPROVED' "
+                    + "AND s.level IN ('CITY_BRAND', 'BIG_BRAND')", shopIds.stream().map(UUID::toString).collect(Collectors.joining(","))),
+                    (rs, i) -> out.put(rs.getObject("id", UUID.class), new BrandTag(rs.getString("name"), rs.getInt("branches"))));
+        }
+        return out;
     }
 
     private void bothParts(Sql sql, Ask ask, Integer most) {
