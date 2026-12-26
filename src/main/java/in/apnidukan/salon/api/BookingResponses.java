@@ -225,8 +225,9 @@ public final class BookingResponses {
      * @param salonMessages     whether it can send this customer such messages: "Stop messages from this salon" shows
      *                          only when ON
      * @param registration      the one line about the business's registration, never null
-     * @param phone             the owner's number, while his own card for the next visit goes out with "Show my number";
-     *                          else null
+     * @param phone             see publicPhone
+     * @param publicPhone       the number customers can call (PublicNumberRule), 10 digits, or 11 with a 0 for a landline; null:
+     *                          none. {@code phone} is the same, for older apps
      * @param priceGroup        as on the card; null for none
      * @param says              what it stands for; null: the owner didn't say
      * @param knownFor          up to three of the services customers can book there, in the owner's order
@@ -243,7 +244,7 @@ public final class BookingResponses {
                                SalonCategory category, SalonLevel level, BrandShown brand,
                                List<String> insidePhotoUrls, boolean saved, boolean messagesStopped,
                                SalonMessages salonMessages,
-                               SalonRegistrationViews.RegistrationShown registration, String phone, PriceGroup priceGroup,
+                               SalonRegistrationViews.RegistrationShown registration, String phone, String publicPhone, PriceGroup priceGroup,
                                Says says, List<KnownForService> knownFor, List<GoodToKnow> goodToKnow, String landmark,
                                List<BarberCard> people) {
 
@@ -454,6 +455,8 @@ public final class BookingResponses {
      *                        it, move it or cancel it (a cancel is then never late: lateCancelFrom is the start). False again once
      *                        they keep it
      * @param cancelReasonCode null: cancelReason is what somebody typed, or none
+     * @param publicPhone      the number to call, as on the salon's page; in GET /bookings/{id} only, null in lists
+     * @param landmark         what is near its door, the same way
      */
     public record BookingView(UUID id, String bookingNo, UUID salonId, String salonName, String salonAddress,
                               String mapLink, List<ServiceLine> services, long totalPricePaise,
@@ -463,7 +466,8 @@ public final class BookingResponses {
                               boolean canMove, Instant createdAt, Instant lateCancelFrom, boolean earlierAlert,
                               MyRating rating, Instant rateUntil, boolean loyaltyKept, Instant rewardEnds,
                               BarberShown barber, BarberShown requestedBarber, boolean barberChanged,
-                              String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode) {
+                              String salonPhotoUrl, Long totalLowestPricePaise, CancelReasonCode cancelReasonCode,
+                              String publicPhone, String landmark) {
 
         /** The answer of the booking just made: the reward's percent on its lines, and whether it was kept. */
         public BookingView withLoyalty(Integer percent, boolean kept) {
@@ -471,7 +475,15 @@ public final class BookingResponses {
                     ServiceLine.withLoyalty(services, percent), totalPricePaise, totalListPricePaise, priceIsFrom,
                     startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove, createdAt,
                     lateCancelFrom, earlierAlert, rating, rateUntil, kept, rewardEnds, barber, requestedBarber,
-                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode);
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, publicPhone, landmark);
+        }
+
+        /** How to find and call the salon. */
+        public BookingView withSalon(String itsPhone, String itsLandmark) {
+            return new BookingView(id, bookingNo, salonId, salonName, salonAddress, mapLink, services, totalPricePaise,
+                    totalListPricePaise, priceIsFrom, startsAt, endsAt, heldUntil, status, startCode, cancelReason, canChange, canMove,
+                    createdAt, lateCancelFrom, earlierAlert, rating, rateUntil, loyaltyKept, rewardEnds, barber, requestedBarber,
+                    barberChanged, salonPhotoUrl, totalLowestPricePaise, cancelReasonCode, itsPhone, itsLandmark);
         }
     }
 

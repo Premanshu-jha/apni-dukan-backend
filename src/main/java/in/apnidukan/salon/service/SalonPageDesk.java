@@ -7,6 +7,7 @@ import in.apnidukan.common.context.UserDirectory.Person;
 import in.apnidukan.common.error.ApiException;
 import in.apnidukan.common.notify.Notifications;
 import in.apnidukan.common.notify.Notifications.Notice;
+import in.apnidukan.salon.api.PublicNumberViews.NumberToCall;
 import in.apnidukan.salon.api.SalonPageViews.Decided;
 import in.apnidukan.salon.api.SalonPageViews.TeamWomen;
 import in.apnidukan.salon.api.SalonPageViews.TeamWords;
@@ -18,6 +19,7 @@ import in.apnidukan.salon.domain.CardRefusal;
 import in.apnidukan.salon.domain.PageCheck;
 import in.apnidukan.salon.repo.AppointmentStore;
 import in.apnidukan.salon.repo.PageCheckStore;
+import in.apnidukan.salon.repo.PublicNumberStore;
 import in.apnidukan.salon.repo.SalonOwnCardStore;
 import in.apnidukan.salon.repo.SalonPageStore;
 import in.apnidukan.salon.repo.SalonPageStore.Decision;
@@ -54,12 +56,13 @@ public class SalonPageDesk {
     private final PageCheckStore checks;
     private final PageVerdicts verdicts;
     private final SalonOwnCardStore owners;
+    private final PublicNumberStore numbers;
     private final Notifications notifications;
     private final Clock clock;
 
     SalonPageDesk(UserDirectory users, ShopDirectory shops, ShopMemberships memberships, AppointmentStore appointments,
                   SalonPageStore pages, PageCheckStore checks, PageVerdicts verdicts, SalonOwnCardStore owners,
-                  Notifications notifications, Clock clock) {
+                  PublicNumberStore numbers, Notifications notifications, Clock clock) {
         this.users = users;
         this.shops = shops;
         this.memberships = memberships;
@@ -68,13 +71,14 @@ public class SalonPageDesk {
         this.checks = checks;
         this.verdicts = verdicts;
         this.owners = owners;
+        this.numbers = numbers;
         this.notifications = notifications;
         this.clock = clock;
     }
 
     public WaitingCounts counts(UUID adminId) {
         requireSupport(adminId);
-        return new WaitingCounts(checks.openWords(), pages.womenHidden());
+        return new WaitingCounts(checks.openWords(), pages.womenHidden(), numbers.waiting());
     }
 
     // ---------- own words ----------
@@ -165,9 +169,40 @@ public class SalonPageDesk {
             throw new ApiException(HttpStatus.CONFLICT, "WOMEN_STAFF_OVER", "Someone else decided this, or the owner changed it.");
         }
         pages.decided(shopId, new Decision(WOMEN, null, what, adminId, note, now()));
-        owners.ownerOf(shopId).filter(owner -> memberships.lockOwner(shopId, owner)).ifPresent(owner -> notifications.queue(new Notice(
-                owner, type, shopId, now(), title, body, PageVerdicts.PAGE, Map.of()).in(type, Map.of())));
+        tellOwner(shopId, type, title, body, PageVerdicts.PAGE);
         return view(pages.of(shopId), salon);
+    }
+
+    private void tellOwner(UUID shopId, String type, String title, String body, String url) {
+        owners.ownerOf(shopId).filter(owner -> memberships.lockOwner(shopId, owner)).ifPresent(owner -> notifications.queue(new Notice(
+                owner, type, shopId, now(), title, body, url, Map.of()).in(type, Map.of())));
+    }
+
+    // ---------- landlines ----------
+
+    /** Landlines an owner wants customers to call, which can't get a code: called once by us. The longest waiting first. */
+    public List<NumberToCall> numbers(UUID adminId) {
+        requireSupport(adminId);
+        return numbers.toCall(LISTED).stream().map(n -> new NumberToCall(n.shopId(), n.salonName(), n.shopCode(), n.number(), n.since()))
+                .toList();
+    }
+
+    /** We called it. @param his it is the salon's: customers see it from now on; else he chooses again */
+    @Transactional
+    public List<NumberToCall> called(UUID adminId, UUID shopId, String number, boolean his) {
+        requireSupport(adminId);
+        if (!(his ? numbers.confirmedLandline(shopId, number, adminId, now()) : numbers.refused(shopId, number))) {
+            throw new ApiException(HttpStatus.CONFLICT, "NUMBER_CHANGED", "Someone else decided this, or the owner chose another number.");
+        }
+        pages.decided(shopId, new Decision("NUMBER", null, his ? "CONFIRMED" : "NOT_THEIRS", adminId, null, now()));
+        if (his) {
+            tellOwner(shopId, "SALON_NUMBER_ON", "Your landline is confirmed", "Customers can call it from your salon's page.",
+                    PageVerdicts.PAGE);
+        } else {
+            tellOwner(shopId, "SALON_NUMBER_NO", "We couldn't confirm your landline", "We called it and didn't reach your salon. Choose the "
+                    + "number again.", PageVerdicts.PAGE);
+        }
+        return numbers(adminId);
     }
 
     private TeamWomen view(Row r, ShopDirectory.ShopCard salon) {

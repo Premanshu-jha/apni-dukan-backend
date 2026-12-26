@@ -101,7 +101,7 @@ public final class SalonPageViews {
     // ---------- our team ----------
 
     /** How much waits, for the numbers beside "Salon checks". */
-    public record WaitingCounts(int words, int womenStaff) {
+    public record WaitingCounts(int words, int womenStaff, int numbers) {
     }
 
     /**

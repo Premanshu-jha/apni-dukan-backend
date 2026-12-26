@@ -186,7 +186,7 @@ public class BookingService {
     private final SalonSaveStore saves;
     private final SalonStopStore stops;
     private final SalonRegistrations registrations;
-    private final SalonOwnCards ownCards;
+    private final PublicNumberRule publicNumbers;
     private final OwnerNumbers ownerNumbers;
     /** Pro loyalty: an earned reward in the booking's price (Loyalty.price). */
     private final Loyalty loyalty;
@@ -208,7 +208,7 @@ public class BookingService {
                           Notifications notifications, ShopMemberships memberships, SalonOfferStore offers,
                           SalonLoads loads, Loyalty loyalty, in.apnidukan.common.context.ReviewAccounts reviewAccounts,
                           SalonStaffRepository staff, CityAreas cities, SalonSaveStore saves, SalonStopStore stops,
-                          SalonRegistrations registrations, SalonOwnCards ownCards, OwnerNumbers ownerNumbers,
+                          SalonRegistrations registrations, PublicNumberRule publicNumbers, OwnerNumbers ownerNumbers,
                           in.apnidukan.common.context.SalonLinks links,
                           @Value("${app.salon.reads-per-minute:60}") int readsPerMinute,
                           @Value("${app.salon.searches-per-minute:30}") int searchesPerMinute) {
@@ -217,7 +217,7 @@ public class BookingService {
         this.saves = saves;
         this.stops = stops;
         this.registrations = registrations;
-        this.ownCards = ownCards;
+        this.publicNumbers = publicNumbers;
         this.ownerNumbers = ownerNumbers;
         this.cities = cities;
         this.memberships = memberships;
@@ -464,6 +464,7 @@ public class BookingService {
                 .map(SalonSetups.Barber::photoFileId)).filter(Objects::nonNull).distinct().toList();
         Map<UUID, String> inside = pictures.isEmpty() ? Map.of() : files.links(pictures);   // one read for all of them
         boolean known = customerId != null;
+        String phone = known ? publicNumber(customerId, salonId) : publicNumbers.shown(salonId);
         SalonStopStore.Stops stopped = known ? stops.of(customerId, salonId) : SalonStopStore.Stops.NONE;
         Boolean offerMessages = !known || !offers.visited(customerId, salonId) ? null : !stopped.offers();
         return new SalonDetails(card.id(), card.name(), card.addressLine(), card.area(), card.city(), card.pincode(),
@@ -480,7 +481,7 @@ public class BookingService {
                 looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList(),
                 known && saves.saved(customerId, salonId), stopped.all(),
                 known ? salonMessages(customerId, salonId, stopped) : SalonMessages.NONE,
-                registrations.shown(salonId), known ? ownersNumber(customerId, salonId) : ownCards.phoneShown(salonId),
+                registrations.shown(salonId), phone, phone,
                 page.priceGroup(), Says.of(page), current.setup().knownFor().stream().map(k -> new KnownForService(k.serviceId(),
                         k.name(), current.setup().icon(k.serviceId()))).toList(), goodToKnow(page, current.setup(), card.category()),
                 page.landmark(), people.stream().map(b -> person(current.setup(), b, inside, null)).toList());
@@ -500,9 +501,9 @@ public class BookingService {
                         .map(s -> new BestAt(s.serviceId(), s.name())).toList(), free, setup.woman(b));
     }
 
-    /** Null too past a hundred salons' numbers a day (OwnerNumbers). */
-    private String ownersNumber(UUID customerId, UUID salonId) {
-        String phone = ownCards.phoneShown(salonId);
+    /** Null too past a hundred salons' numbers a day (OwnerNumbers): nobody choosing a salon needs that many. */
+    private String publicNumber(UUID customerId, UUID salonId) {
+        String phone = publicNumbers.shown(salonId);
         return phone != null && ownerNumbers.allowed(customerId, salonId) ? phone : null;
     }
 
@@ -974,7 +975,8 @@ public class BookingService {
     /** One of my bookings; 404 for anyone else's. */
     @Transactional(readOnly = true)
     public BookingView booking(UUID customerId, UUID bookingId) {
-        return view(mineOrAsked(customerId, appointments.find(bookingId)), now(), customerId);
+        Appointment a = mineOrAsked(customerId, appointments.find(bookingId));
+        return view(a, now(), customerId).withSalon(publicNumbers.shown(a.shopId()), setups.of(a.shopId()).page().landmark());
     }
 
     /**
@@ -1542,7 +1544,7 @@ public class BookingService {
                     a.requestedStaffId() == null ? null : shown(barbers.get(a.requestedStaffId()), Map.of()),
                     ahead(a) && a.barberChanged(),
                     s.shopPhotoFileId() == null ? null : photos.get(s.shopPhotoFileId()),
-                    BookedService.lowestTotal(lines), cancelled.get(a.id()))
+                    BookedService.lowestTotal(lines), cancelled.get(a.id()), null, null)
                     .withLoyalty(rewarded.get(a.id()), false);
         }).toList();
     }

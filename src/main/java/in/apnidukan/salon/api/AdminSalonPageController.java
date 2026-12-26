@@ -1,6 +1,8 @@
 package in.apnidukan.salon.api;
 
 import in.apnidukan.common.context.CurrentUserProvider;
+import in.apnidukan.salon.api.PublicNumberViews.CalledNumber;
+import in.apnidukan.salon.api.PublicNumberViews.NumberToCall;
 import in.apnidukan.salon.api.SalonPageViews.HideWomen;
 import in.apnidukan.salon.api.SalonPageViews.NoWords;
 import in.apnidukan.salon.api.SalonPageViews.Note;
@@ -80,6 +82,24 @@ public class AdminSalonPageController {
     @PostMapping("/women-staff/{shopId}/take-off")
     public TeamWomen takeOff(@PathVariable UUID shopId, @Valid @RequestBody Note body) {
         return desk.takeWomenOff(me(), shopId, body.note());
+    }
+
+    /** Landlines to call once. */
+    @GetMapping("/numbers")
+    public List<NumberToCall> numbers() {
+        return desk.numbers(me());
+    }
+
+    /** It is the salon's: customers see it from now on. 409 NUMBER_CHANGED. */
+    @PostMapping("/numbers/{shopId}/confirm")
+    public List<NumberToCall> numberIsTheirs(@PathVariable UUID shopId, @Valid @RequestBody CalledNumber body) {
+        return desk.called(me(), shopId, body.number(), true);
+    }
+
+    /** It isn't: the owner is asked again. 409 NUMBER_CHANGED. */
+    @PostMapping("/numbers/{shopId}/not-theirs")
+    public List<NumberToCall> numberIsnt(@PathVariable UUID shopId, @Valid @RequestBody CalledNumber body) {
+        return desk.called(me(), shopId, body.number(), false);
     }
 
     private UUID me() {

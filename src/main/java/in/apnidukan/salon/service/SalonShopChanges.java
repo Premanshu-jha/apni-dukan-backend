@@ -66,6 +66,7 @@ class SalonShopChanges implements ShopChangeListener {
     private final in.apnidukan.salon.repo.PriceGroupStore priceGroupStore;
     private final in.apnidukan.salon.repo.SalonPageStore pages;
     private final in.apnidukan.salon.repo.PageCheckStore pageChecks;
+    private final in.apnidukan.salon.repo.PublicNumberStore publicNumbers;
     private final Clock clock;
     /** MSG91's STOP/START words and Meta's user ids of a number (the helpdesk module's). */
     private final in.apnidukan.common.context.WhatsAppNumbers numbers;
@@ -79,13 +80,15 @@ class SalonShopChanges implements ShopChangeListener {
                      in.apnidukan.salon.repo.SalonRegistrationStore registrations,
                      in.apnidukan.salon.repo.SalonOwnCardStore cards, OwnPictures pictures, SalonPriceGroups priceGroups,
                      in.apnidukan.salon.repo.PriceGroupStore priceGroupStore,
-                     in.apnidukan.salon.repo.SalonPageStore pages, in.apnidukan.salon.repo.PageCheckStore pageChecks, Clock clock,
+                     in.apnidukan.salon.repo.SalonPageStore pages, in.apnidukan.salon.repo.PageCheckStore pageChecks,
+                     in.apnidukan.salon.repo.PublicNumberStore publicNumbers, Clock clock,
                      in.apnidukan.common.context.WhatsAppNumbers numbers) {
         this.numbers = numbers;
         this.priceGroups = priceGroups;
         this.priceGroupStore = priceGroupStore;
         this.pages = pages;
         this.pageChecks = pageChecks;
+        this.publicNumbers = publicNumbers;
         this.registrations = registrations;
         this.cards = cards;
         this.pictures = pictures;
@@ -124,6 +127,7 @@ class SalonShopChanges implements ShopChangeListener {
         registrations.forgetOwner(shopId, userId);
         cards.forgetOwner(shopId, userId, clock.instant());
         pictures.forgetOwner(shopId, userId);
+        publicNumbers.forgetOwner(shopId, userId);
     }
 
     /**
@@ -282,6 +286,7 @@ class SalonShopChanges implements ShopChangeListener {
         priceGroupStore.forgetWords(shopId);   // what the owner wrote to us about his price group
         pages.retire(shopId);   // the salon's page, and which of the staff is a woman
         pageChecks.retire(shopId);
+        publicNumbers.retire(shopId);
         loyalty.retire(shopId);   // the loyalty rows keyed by those numbers (and by accounts) go too
         java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
         registrations.retire(shopId).ifPresent(r -> {
