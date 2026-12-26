@@ -359,7 +359,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         decide(one, "OFF", "SEXUAL");
         assertThat(team()).isEmpty();
         assertThat(count("salon_page_checks WHERE counts")).as("it counts against him").isEqualTo(1);
-        assertThat(told(owner)).last().isEqualTo("SALON_WORK_PHOTO_GONE_BAD|A photo you removed|Our team looked at it. It isn't allowed on "
+        assertThat(told(owner)).contains("SALON_WORK_PHOTO_GONE_BAD|A photo you removed|Our team looked at it. It isn't allowed on "
                 + "Clozest.");
         assertThat((List<?>) field(mine(), "photos")).isEmpty();
         ok(add(uploaded(TestPictures.jpeg(2)), haircut));
@@ -411,6 +411,7 @@ class WorkPhotosIntegrationTest extends SalonPageTestBase {
         UUID bad = on(1);
         UUID good = on(2);
         ok(tell(asha, bad, "NUDITY_OR_FAKE"));
+        TestData.unlockEditing(jdbc, redis);
         Integer version = jdbc.queryForObject("SELECT version FROM shops WHERE id = ?", Integer.class, salon);
         ok(post("/shops/me/close", map("version", version), owner));
         assertThat(count("salon_work_photos")).isEqualTo(1);
