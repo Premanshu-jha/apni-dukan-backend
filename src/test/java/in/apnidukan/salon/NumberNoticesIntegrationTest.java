@@ -115,6 +115,37 @@ class NumberNoticesIntegrationTest extends SalonPageTestBase {
         assertThat(online.of(salon)).isEqualTo(OnlineBookings.State.NO_NUMBER);
     }
 
+    /** Lakshmi's note: "stays open for bookings" only to a salon that takes bookings (one that hasn't paid: SubscriptionIntegrationTest). */
+    @Test
+    void whoTakesNoBookingsIsntToldTheSalonStaysOpen() throws java.io.IOException {
+        agree(owner, "2026-12-28");
+        ok(put("/salon/public-number", map("sameAsSignIn", true), owner));
+        takeAnInsidePhotoOff(1);
+        jdbc.update("INSERT INTO salon_pauses (shop_id, paused_until, updated_by, updated_at) VALUES (?, ?, ?, now())", salon,
+                java.sql.Timestamp.from(NOW.plus(java.time.Duration.ofDays(1))), owner);
+        takeAnInsidePhotoOff(2);
+        jdbc.update("DELETE FROM salon_pauses");
+        jdbc.update("UPDATE shops SET status = 'SUSPENDED' WHERE id = ?", salon);
+        takeAnInsidePhotoOff(3);
+        jdbc.update("UPDATE shops SET status = 'APPROVED' WHERE id = ?", salon);
+        jdbc.update("DELETE FROM salon_public_numbers");
+        jdbc.update("DELETE FROM salon_number_grace");
+        takeAnInsidePhotoOff(4);
+
+        String only = "SALON_PHOTO_TAKEN_OFF|We took a photo of your salon down|Take another one, and we look at it soon.";
+        assertThat(told(owner)).filteredOn(t -> t.startsWith("SALON_PHOTO_TAKEN_OFF|")).as("open, paused, not live, no number")
+                .containsExactly(only + " Your salon stays open for bookings.", only, only, only);
+    }
+
+    private void takeAnInsidePhotoOff(int n) throws java.io.IOException {
+        UUID file = UUID.fromString((String) field(ok(upload("SHOP_PHOTO", owner, in.apnidukan.salon.service.TestPictures.jpeg(n))), "id"));
+        jdbc.update("INSERT INTO shop_photos (shop_id, kind, file_id, position, state, in_use, shown, added_at) VALUES (?, 'INSIDE', ?, 1, 'OK', "
+                + "true, true, now())", salon, file);
+        CLOCK.advance(java.time.Duration.ofMinutes(1));
+        ok(post("/admin/salon-checks/salons/" + salon + "/shop-photos/" + file + "/take-off", map("reason", "NOT_ALLOWED", "note", "Mail, CLZ-1042"),
+                support));
+    }
+
     @Autowired OnlineBookings online;
     @Autowired in.apnidukan.salon.repo.PublicNumberStore numbers;
     @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
