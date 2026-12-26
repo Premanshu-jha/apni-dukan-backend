@@ -187,6 +187,7 @@ class SalonPageIntegrationTest extends SalonPageTestBase {
             return fine(asked);
         };
         checks.runOnce();
+        checks.runOnce();   // the second words came after that round had taken its checks
         assertThat(field(field(page(), "says"), "ownWords")).isEqualTo("Second words of mine");
         assertThat(jdbc.queryForList("SELECT state FROM salon_page_checks ORDER BY created_at, state", String.class))
                 .containsExactlyInAnyOrder("DROPPED", "PASSED");

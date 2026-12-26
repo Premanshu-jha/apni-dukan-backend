@@ -432,7 +432,11 @@ class CityListIntegrationTest {
         UUID mens = salon("Raju", lat(200));
         kind(mens, "MENS_SALON");
         group(mens, 3);
-        jdbc.update("UPDATE salon_list SET women_staff = true WHERE shop_id = ?", parlour);
+        service(parlour, "Facial", true, null, true);
+        UUID someone = jdbc.queryForObject("SELECT user_id FROM shop_members WHERE shop_id = ?", UUID.class, parlour);
+        jdbc.update("INSERT INTO salon_pages (shop_id, updated_by, updated_at) VALUES (?, ?, now())", parlour, someone);
+        jdbc.update("INSERT INTO salon_women_staff (staff_id, shop_id, said_yes_at, told_by) SELECT id, shop_id, now(), ? FROM salon_staff "
+                + "WHERE shop_id = ?", someone, parlour);
 
         assertThat(ids(list("&category=MENS_SALON"))).containsExactly(mens.toString());
         assertThat(ids(list("&category=MENS_SALON&category=BEAUTY_PARLOUR"))).hasSize(2);
