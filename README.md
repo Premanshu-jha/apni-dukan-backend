@@ -482,15 +482,15 @@ sequenceDiagram
     P->>B: POST /shops/geocode {addressLine, area, city, pincode}
     Note over B: a helper or barber: 403 OWNER_ONLY
     B->>R: this person's searches this hour (max 20, else 429 TRY_LATER)
-    B->>R: this address asked before? (found: 30 days, partial match: 1 day, not found: 6 hours)
+    B->>R: this address asked before? (its point: 30 days, partial match: 1 day)
     alt asked before
-        B-->>P: 200 the kept answer, or 404 (Google isn't asked)
+        B-->>P: 200 the kept point (Google isn't asked)
     else new address
         B->>R: this person's Google lookups today (max 10, else 429 TRY_LATER)
         B->>R: everyone's Google lookups this Pacific day (max 280, else 503 GEOCODING_UNAVAILABLE)
         B->>G: address, components=country:IN|postal_code, region=in, key (4 s in all)
         G-->>B: OK / ZERO_RESULTS / an error status
-        B->>R: keep the answer (if Redis doesn't take it, the answer still goes back)
+        B->>R: keep the point (if Redis doesn't take it, the answer still goes back)
         B-->>P: 200 {latitude, longitude, precision, formattedAddress} / 404 ADDRESS_NOT_FOUND / 503
     end
 ```
@@ -512,9 +512,11 @@ sequenceDiagram
   person's allowance. The day is Google's: it starts at midnight Pacific time
   (12:30 IST in summer, 13:30 IST in winter), the moment Google's own quota resets. Per person: 20 searches an hour
   and 10 calls to Google a day (only new addresses count, and not once everyone's day is used up), so one account
-  can't use up everyone's day. Answers are
-  kept in Redis by a hash of the tidied address: found 30 days, a partial match 1 day, not found 6 hours, so a repeat
-  costs nothing. If Redis is down the search answers 503 `SERVICE_BUSY` before Google is called; only keeping an
+  can't use up everyone's day. What is
+  shared between people is in Redis by a hash of the tidied address: **only the point**, 30 days (a partial match 1 day). Google's
+  terms let nothing else be shared, and the point no longer. A kept point comes back with precision `AREA` and the address as this
+  person typed it. Until 26 Dec 2026 the address text was kept too: nobody reads those entries, and `OldAddressCache` deletes them 10
+  minutes after a start. If Redis is down the search answers 503 `SERVICE_BUSY` before Google is called; only keeping an
   answer may fail (logged as a WARN), and the owner still gets the pin.
 - **The key:** `GOOGLE_GEOCODING_KEY`, restricted in Google Cloud to the Geocoding API only. It goes only in the
   request URL to Google, which is never logged; logs carry Google's status word only, never the address or Google's
@@ -526,7 +528,7 @@ fills only the address fields the owner left empty. The backend asks Google with
 and maps the first result's `address_components`: `addressLine` = the building (premise, else street number) and the
 street (route), `area` = sublocality_level_1, else sublocality, else neighborhood, `city` = locality, else the
 district (administrative_area_level_2), `pincode` = the postal code only when it is a 6-digit Indian pincode. Answers
-are kept by the rounded point, 30 days (nothing there: 6 hours). It shares everything with the forward search: who may
+are address text, so they are never kept. It shares everything with the forward search: who may
 ask, the per-person limits and the day's Google cap, timeouts, key safety and the Redis rules.
 
 ### Customers' saved places
