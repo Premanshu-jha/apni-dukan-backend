@@ -470,6 +470,12 @@ public class BookingService {
         List<UUID> pictures = Stream.of(looks.insidePhotoFileIds().stream(), people.stream().map(SalonSetups.Barber::photoFileId),
                 work.stream()).flatMap(x -> x).filter(Objects::nonNull).distinct().toList();
         Map<UUID, String> inside = pictures.isEmpty() ? Map.of() : files.links(pictures);   // one read for all of them
+        List<UUID> rooms = looks.insidePhotoFileIds().stream().filter(inside::containsKey).toList();
+        List<UUID> copied = Stream.of(Stream.ofNullable(card.shopPhotoFileId()), rooms.stream(), work.stream()).flatMap(x -> x)
+                .distinct().toList();
+        Map<UUID, String> small = copied.isEmpty() ? Map.of() : files.smallLinks(copied);   // and one for their copies
+        // As the list's cards; nothing is read while nothing of the salon changed
+        LoadView load = current.closedAt(now) ? null : LoadView.of(loads.forCards(List.of(current), now).get(salonId));
         boolean known = customerId != null;
         String phone = known ? publicNumber(customerId, salonId) : publicNumbers.shown(salonId);
         SalonStopStore.Stops stopped = known ? stops.of(customerId, salonId) : SalonStopStore.Stops.NONE;
@@ -485,14 +491,15 @@ public class BookingService {
                         .map(r -> new RewardShown(r.percent())).orElse(null), card.category(), card.level(),
                 looks.brand() == null ? null : new BrandShown(looks.brand().name(),
                         looks.brand().branchName(), looks.brand().branches()),
-                looks.insidePhotoFileIds().stream().map(inside::get).filter(Objects::nonNull).toList(),
+                rooms.stream().map(inside::get).toList(),
                 known && saves.saved(customerId, salonId), stopped.all(),
                 known ? salonMessages(customerId, salonId, stopped) : SalonMessages.NONE,
                 registrations.shown(salonId), phone, phone,
                 page.priceGroup(), Says.of(page), current.setup().knownFor().stream().map(k -> new KnownForService(k.serviceId(),
                         k.name(), current.setup().icon(k.serviceId()))).toList(), goodToKnow(page, current.setup(), card.category()),
                 page.landmark(), people.stream().map(b -> person(current.setup(), b, inside, null)).toList(),
-                workPhotos(page, current.setup(), inside, work.isEmpty() ? Map.of() : files.smallLinks(work)));
+                workPhotos(page, current.setup(), inside, small),
+                card.shopPhotoFileId() == null ? null : small.get(card.shopPhotoFileId()), rooms.stream().map(small::get).toList(), load);
     }
 
     /** What is ticked and fits this kind of salon; "women staff" while one of them can be booked. */

@@ -218,7 +218,7 @@ public final class BookingResponses {
      * @param licensedUntil always null since December 2026 (as registered on the cards)
      * @param level         as on the card
      * @param brand         the brand our team linked it to; null for none
-     * @param insidePhotoUrls its inside photos a person approved, in order, links valid for at least 15 minutes
+     * @param insidePhotoUrls its inside photos a person approved, the first 3 in the owner's order, links valid for at least 15 minutes
      * @param notTakingBookings the salon isn't taking new online bookings for now (its Clozest subscription lapsed, or it has no number customers can call);
      *                          the page says so instead of offering times. Bookings already made stay
      * @param saved             this customer saved it
@@ -237,6 +237,10 @@ public final class BookingResponses {
      * @param people            who works there and can be booked, the oldest first (freeThatDay is null); empty for somebody
      *                          who opened very many salons today: these are people's names and faces
      * @param workPhotos        photos of its work, at most 12, checked, in the owner's order
+     * @param photoSmallUrl     photoUrl's copy, 640 px wide, the whole picture; null: none (yet), use photoUrl
+     * @param insidePhotoSmallUrls the same of each of insidePhotoUrls, in its order and as many; null in it: none (yet)
+     * @param load              how busy it is and its next free time, exactly as on its card in the list; null: it takes no online bookings now,
+     *                          or nobody there can be booked this week
      */
     public record SalonDetails(UUID id, String name, String addressLine, String area, String city, String pincode,
                                BigDecimal latitude, BigDecimal longitude, String mapLink, List<DayHours> hours,
@@ -248,9 +252,11 @@ public final class BookingResponses {
                                SalonMessages salonMessages,
                                SalonRegistrationViews.RegistrationShown registration, String phone, String publicPhone, PriceGroup priceGroup,
                                Says says, List<KnownForService> knownFor, List<GoodToKnow> goodToKnow, String landmark,
-                               List<BarberCard> people, List<WorkPhotoViews.WorkPhoto> workPhotos) {
+                               List<BarberCard> people, List<WorkPhotoViews.WorkPhoto> workPhotos, String photoSmallUrl,
+                               List<String> insidePhotoSmallUrls, LoadView load) {
 
         public SalonDetails {
+            insidePhotoSmallUrls = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(insidePhotoSmallUrls));   // with nulls
             insidePhotoUrls = List.copyOf(insidePhotoUrls);
             knownFor = List.copyOf(knownFor);
             goodToKnow = List.copyOf(goodToKnow);

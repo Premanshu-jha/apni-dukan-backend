@@ -40,7 +40,8 @@ public final class SalonListResponses {
      * @param foundIn        where the search found them instead of in the tab asked for; null: nothing moved
      * @param matchedBy      what the search was taken for; null without one, and when nothing was found
      * @param filtersIgnored filters were on, and a search by name leaves them out
-     * @param allCount       the tab asked for has none with these filters: how many there are in all (to 100); else null
+     * @param allCount       the tab asked for has none with these filters, or with stayInGroup none of what is searched: how many there are in all
+     *                       (to 100); else null
      */
     public record SalonListPage(List<ListedSalon> salons, String next, String city, Scope scope, Integer cityTotal,
                                 List<PriceGroup> tabs, PriceGroup shownGroup, FoundIn foundIn, MatchedBy matchedBy,

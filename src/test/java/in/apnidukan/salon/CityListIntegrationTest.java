@@ -408,6 +408,49 @@ class CityListIntegrationTest {
         assertThat(salons(list("&q=glow&qKind=SERVICE&category=UNISEX_SALON"))).isEmpty();
     }
 
+    /** 67 names, 2 of them in the tab he tapped: he sees those two, not a search that jumps away again. */
+    @Test
+    void aTabTappedDuringASearchIsObeyed() {
+        for (int i = 0; i < 65; i++) {
+            group(salon("Lakme " + i, lat(100 + i * 100)), 1);
+        }
+        UUID near = salon("Lakme Royal", lat(3_050));
+        group(near, 3);
+        UUID far = salon("Lakme Grand", lat(9_000));
+        group(far, 3);
+        service(far, "Keratin", true, null, true);
+
+        moved(list("&group=HIGHER&q=lakme&stayInGroup=true"), "HIGHER", null, "NAME", near, far);
+        moved(list("&group=HIGHER&q=lakme&qKind=NAME&stayInGroup=true"), "HIGHER", null, "NAME", near, far);
+        assertThat(field(list("&group=HIGHER&q=lakme&stayInGroup=true"), "next")).isNull();
+        assertThat(field(list("&group=HIGHER&q=lakme&stayInGroup=true"), "allCount")).isNull();
+        assertThat(count("&group=HIGHER&q=lakme&stayInGroup=true")).isEqualTo(2);
+        // The big tab, page after page, with nothing of the other one
+        assertThat(all("&group=POCKET&q=lakme&stayInGroup=true")).hasSize(65).doesNotHaveDuplicates()
+                .doesNotContain(near.toString(), far.toString());
+        // A name leaves the filters out, as ever
+        assertThat(field(list("&group=HIGHER&q=lakme&category=SPA_WELLNESS&stayInGroup=true"), "filtersIgnored")).isEqualTo(true);
+
+        // None there: said, with how many there are in all; for a service too
+        Object none = list("&group=MID&q=lakme&stayInGroup=true");
+        assertThat(salons(none)).isEmpty();
+        assertThat(field(none, "shownGroup")).isEqualTo("MID");
+        assertThat(field(none, "foundIn")).isNull();
+        assertThat(field(none, "allCount")).isEqualTo(67);
+        Object service = list("&group=POCKET&q=keratin&stayInGroup=true");
+        assertThat(salons(service)).isEmpty();
+        assertThat(field(service, "foundIn")).isNull();
+        assertThat(field(service, "allCount")).isEqualTo(1);
+
+        // Without it nothing changed, nor does it do anything without a tab or a search
+        Object before = list("&group=HIGHER&q=lakme");
+        assertThat(field(before, "foundIn")).isEqualTo(IN_ALL);
+        assertThat(salons(before)).hasSize(30);
+        assertThat(field(before, "allCount")).isNull();
+        assertThat(ids(list("&q=lakme&stayInGroup=true"))).isEqualTo(ids(list("&q=lakme")));
+        assertThat(ids(list("&group=HIGHER&stayInGroup=true"))).isEqualTo(ids(list("&group=HIGHER")));
+    }
+
     @Test
     void aSearchThatMovedGoesOnInItsNewTabOnTheNextPages() {
         for (int i = 0; i < 35; i++) {

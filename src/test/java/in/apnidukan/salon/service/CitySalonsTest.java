@@ -32,7 +32,7 @@ import static org.mockito.Mockito.when;
 class CitySalonsTest {
 
     private static final Wanted HERE = new Wanted(new BigDecimal("17.466"), new BigDecimal("78.365"), null, null, null, Set.of(),
-            false, null);
+            false, false, null);
 
     private final CityList list = mock(CityList.class);
     private final CityAreas cities = mock(CityAreas.class);

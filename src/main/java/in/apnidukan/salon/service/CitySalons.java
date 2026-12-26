@@ -113,10 +113,11 @@ public class CitySalons {
      * @param kind       what the words are, when the app knows (a chip is a service); null: decided here
      * @param group      the open tab; null: all
      * @param categories only these kinds of salon; empty: all
+     * @param stayInGroup he tapped this tab while he searched: what is found stays in it, though all of it is elsewhere
      * @param cursor     the last page's next; null: the first page
      */
     public record Wanted(BigDecimal latitude, BigDecimal longitude, String words, MatchedBy kind, PriceGroup group,
-                         Set<SalonCategory> categories, boolean womenStaff, String cursor) {
+                         Set<SalonCategory> categories, boolean womenStaff, boolean stayInGroup, String cursor) {
         public Wanted {
             categories = Set.copyOf(categories);
         }
@@ -144,7 +145,7 @@ public class CitySalons {
                 w.longitude().doubleValue(), w.group(), w.categories(), w.womenStaff(), search,
                 reviewAccounts.seesTestSalons(customerId));
 
-        Found found = placed(() -> cursor == null ? first(asked, w.kind()) : next(asked, cursor));
+        Found found = placed(() -> cursor == null ? first(asked, w.kind(), w.stayInGroup()) : next(asked, cursor));
 
         boolean more = found.salons().size() > PAGE;
         List<Listed> page = more ? found.salons().subList(0, PAGE) : found.salons();
@@ -174,7 +175,7 @@ public class CitySalons {
                 reviewAccounts.seesTestSalons(customerId));
         int n = placed(() -> {
             Ask scoped = inScope(asked, cityFacts(asked));
-            return list.count(search == null ? scoped : choose(scoped, w.kind()).ask(), COUNT_MAX + 1);
+            return list.count(search == null ? scoped : choose(scoped, w.kind(), w.stayInGroup()).ask(), COUNT_MAX + 1);
         });
         return new BookingService.SalonCount(Math.min(n, COUNT_MAX), n > COUNT_MAX);
     }
@@ -186,10 +187,10 @@ public class CitySalons {
 
     // ---------- which salons ----------
 
-    private Found first(Ask asked, MatchedBy kind) {
+    private Found first(Ask asked, MatchedBy kind, boolean stay) {
         Optional<CityFacts> city = cityFacts(asked);
         Ask scoped = inScope(asked, city);
-        Choice choice = scoped.search() == null ? new Choice(scoped, null, null) : choose(scoped, kind);
+        Choice choice = scoped.search() == null ? new Choice(scoped, null, null) : choose(scoped, kind, stay);
         List<Listed> page = list.page(choice.ask(), null, PAGE + 1);
         if (page.isEmpty() && scoped.cityId() != null && scoped.search() == null && scoped.group() == null
                 && !scoped.filtered()) {
@@ -200,7 +201,7 @@ public class CitySalons {
             choice = new Choice(scoped, null, null);
             page = list.page(scoped, null, PAGE + 1);
         }
-        if (choice.ask().search() != null && choice.matchedBy() == MatchedBy.SERVICE && page.isEmpty()
+        if (!stay && choice.ask().search() != null && choice.matchedBy() == MatchedBy.SERVICE && page.isEmpty()
                 && choice.ask().group() != null) {
             choice = moved(choice.ask(), MatchedBy.SERVICE, list.matches(choice.ask().ofGroup(null)));
             page = choice.foundIn() == null ? page : list.page(choice.ask(), null, PAGE + 1);
@@ -208,7 +209,7 @@ public class CitySalons {
         if (choice.ask().search() != null && choice.matchedBy() == null) {
             choice = new Choice(choice.ask(), page.stream().anyMatch(Listed::byName) ? MatchedBy.NAME : MatchedBy.SERVICE, null);
         }
-        Integer all = page.isEmpty() && choice.ask().search() == null && choice.ask().group() != null && choice.ask().filtered()
+        Integer all = page.isEmpty() && choice.ask().group() != null && (choice.ask().search() == null ? choice.ask().filtered() : stay)
                 ? list.count(choice.ask().ofGroup(null), COUNT_MAX) : null;
         return new Found(choice, page, scoped.cityId() == null, city, all);
     }
@@ -241,20 +242,23 @@ public class CitySalons {
         return Optional.of(had);
     }
 
-    /** What the search is about and which tab it opens; {@code matchedBy} null: nothing depends on it, the page will tell. */
-    private Choice choose(Ask ask, MatchedBy said) {
+    /**
+     * What the search is about and which tab it opens; {@code matchedBy} null: nothing depends on it, the page will tell.
+     * @param stay in the tab asked for, whatever is found elsewhere
+     */
+    private Choice choose(Ask ask, MatchedBy said, boolean stay) {
         MatchedBy kind = said != null ? said : SalonSearch.namesAService(ask.search()) ? MatchedBy.SERVICE : null;
         if (kind == MatchedBy.SERVICE || kind == null && ask.group() == null && !ask.filtered()) {
             return new Choice(ask, kind, null);
         }
-        if (kind == MatchedBy.NAME && ask.group() == null) {
+        if (kind == MatchedBy.NAME && (stay || ask.group() == null)) {
             return new Choice(ask.unfiltered(), kind, null);
         }
         List<Match> matches = list.matches(ask.unfiltered().ofGroup(null));
         if (kind == null && !matches.isEmpty() && matches.stream().noneMatch(Match::byName)) {
             return new Choice(ask, MatchedBy.SERVICE, null);
         }
-        return moved(ask.unfiltered(), MatchedBy.NAME, matches);
+        return stay ? new Choice(ask.unfiltered(), MatchedBy.NAME, null) : moved(ask.unfiltered(), MatchedBy.NAME, matches);
     }
 
     /** The tab to open for what was found: the one asked for when all of it is there (or nothing is), the only other one, or all. */

@@ -3,6 +3,7 @@ package in.apnidukan.salon;
 import in.apnidukan.salon.domain.CardFacts.Level;
 import in.apnidukan.salon.domain.CardPart;
 import in.apnidukan.salon.domain.CardRefusal;
+import in.apnidukan.salon.service.TestPictures;
 import in.apnidukan.support.TestData;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +22,54 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SalonPageIntegrationTest extends SalonPageTestBase {
 
     // ---------- what we stand for, known for, good to know, landmark ----------
+
+    /** Its next free time is worked out once for both, so page and card never differ. */
+    @Test
+    void thePageHasTheSmallPhotosAndTheSameNextFreeTimeAsTheCard() throws java.io.IOException {
+        List<UUID> photos = new java.util.ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            photos.add(UUID.fromString((String) field(ok(upload("SHOP_PHOTO", owner, TestPictures.jpeg(i))), "id")));
+        }
+        Object bare = ok(get("/salons/" + salon, asha));
+        assertThat(field(bare, "photoSmallUrl")).isNull();
+        assertThat((List<?>) field(bare, "insidePhotoSmallUrls")).isEmpty();
+        jdbc.update("UPDATE shops SET shop_photo_file_id = ?, shown_photo_file_id = ? WHERE id = ?", photos.get(0), photos.get(0), salon);
+        for (int i = 1; i < 3; i++) {
+            jdbc.update("INSERT INTO shop_photos (shop_id, kind, file_id, position, state, in_use, shown, added_at) VALUES (?, 'INSIDE', ?, ?, "
+                    + "'OK', true, true, now())", salon, photos.get(i), i);
+        }
+        jdbc.update("UPDATE files SET has_small = false WHERE id = ?", photos.get(1));   // from before there were copies
+        Object page = ok(get("/salons/" + salon, asha));
+        assertThat((String) field(page, "photoSmallUrl")).contains("-small.jpg");
+        assertThat((List<?>) field(page, "insidePhotoUrls")).hasSize(2);
+        List<?> small = (List<?>) field(page, "insidePhotoSmallUrls");
+        assertThat(small).hasSize(2);
+        assertThat(small.get(0)).as("no copy yet, in its place").isNull();
+        assertThat((String) small.get(1)).contains("-small.jpg");
+
+        assertThat(field(page, "load")).isNotNull().isEqualTo(cardLoad());
+        String free = (String) field(field(page, "load"), "nextFree");
+        for (UUID barber : List.of(lakshmi, ravi)) {   // both taken then: the next one, on both
+            jdbc.update("INSERT INTO appointments (id, shop_id, staff_id, kind, starts_at, ends_at, status, created_by, created_at, updated_at) "
+                    + "VALUES (gen_random_uuid(), ?, ?, 'WALK_IN', ?, ?, 'IN_SERVICE', ?, now(), now())", salon, barber,
+                    java.sql.Timestamp.from(java.time.Instant.parse(free)),
+                    java.sql.Timestamp.from(java.time.Instant.parse(free).plusSeconds(3600)), owner);
+        }
+        Object later = field(ok(get("/salons/" + salon, asha)), "load");
+        assertThat(field(later, "nextFree")).isNotEqualTo(free);
+        assertThat(later).isEqualTo(cardLoad());
+        assertThat(field(field(ok(get("/salon/page/as-customer", owner)), "salon"), "load")).isEqualTo(later);
+
+        jdbc.update("INSERT INTO salon_pauses (shop_id, paused_until, updated_by, updated_at) VALUES (?, ?, ?, now())", salon,
+                java.sql.Timestamp.from(NOW.plusSeconds(7200)), owner);
+        assertThat(field(ok(get("/salons/" + salon, asha)), "load")).as("paused: no time to name").isNull();
+    }
+
+    private Object cardLoad() {
+        Map<String, Object> at = jdbc.queryForMap("SELECT latitude, longitude FROM shops WHERE id = ?", salon);
+        return field(((List<?>) field(ok(get("/salons/list?lat=" + at.get("latitude") + "&lng=" + at.get("longitude"), asha)), "salons"))
+                .get(0), "load");
+    }
 
     @Test
     void anEmptyPageIsNothingAnywhere() {

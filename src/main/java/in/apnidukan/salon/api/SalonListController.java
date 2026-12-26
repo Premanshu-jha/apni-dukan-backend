@@ -29,7 +29,8 @@ public class SalonListController {
     }
 
     /**
-     * 30 at a time; for the next page the same request with {@code cursor}, the page's {@code next}. 400 VALIDATION_FAILED on
+     * 30 at a time; for the next page the same request with {@code cursor}, the page's {@code next}. {@code stayInGroup}: the customer tapped the tab {@code group} during this search, so it is
+     * obeyed: only what is found in it, never another tab. 400 VALIDATION_FAILED on
      * "lat", "q" (2 to 60 characters) or "cursor"; 429 TOO_MANY_REQUESTS past 60 pages a minute or 400 a day (and 30 new
      * searches a minute); 503 SERVICE_BUSY; each with Retry-After.
      */
@@ -39,9 +40,10 @@ public class SalonListController {
                               @RequestParam(required = false) PriceGroup group,
                               @RequestParam(required = false) Set<SalonCategory> category,
                               @RequestParam(defaultValue = "false") boolean womenStaff,
+                              @RequestParam(defaultValue = "false") boolean stayInGroup,
                               @RequestParam(required = false) String cursor) {
         return salons.page(currentUser.get().userId(), new CitySalons.Wanted(lat, lng, q, qKind, group,
-                category == null ? Set.of() : category, womenStaff, cursor));
+                category == null ? Set.of() : category, womenStaff, stayInGroup, cursor));
     }
 
     /** How many there are for the same request, to 100: {"count": 12, "more": false}. Counts as a salon read (60 a minute). */
@@ -51,8 +53,9 @@ public class SalonListController {
                                            @RequestParam(required = false) MatchedBy qKind,
                                            @RequestParam(required = false) PriceGroup group,
                                            @RequestParam(required = false) Set<SalonCategory> category,
-                                           @RequestParam(defaultValue = "false") boolean womenStaff) {
+                                           @RequestParam(defaultValue = "false") boolean womenStaff,
+                                           @RequestParam(defaultValue = "false") boolean stayInGroup) {
         return salons.count(currentUser.get().userId(), new CitySalons.Wanted(lat, lng, q, qKind, group,
-                category == null ? Set.of() : category, womenStaff, null));
+                category == null ? Set.of() : category, womenStaff, stayInGroup, null));
     }
 }
